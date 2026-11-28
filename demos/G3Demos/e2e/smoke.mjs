@@ -73,6 +73,8 @@ for (const tab of allTabs) {
     const headline = await page.textContent('#headline');
     const cls = await page.getAttribute('#headline', 'class');
     console.log(`${tab}: ${headline.trim()} [${cls}]`);
+    if (cls && cls.includes('bad'))
+        problems.push(`${tab} headline bad: ${headline.trim()}`);
     await page.screenshot({ path: join(shotDir, `${tab}.png`) });
 }
 
@@ -86,9 +88,12 @@ await page.setInputFiles('#mesh-upload', { name: 'tetra.obj', mimeType: 'text/pl
 await page.waitForTimeout(200);
 await waitDone('analysis (uploaded tetra.obj)');
 const uploadSummary = await page.textContent('.upload-info');
-console.log(`upload: ${uploadSummary?.trim()}`);
+const uploadCls = await page.getAttribute('#headline', 'class');
+console.log(`upload: ${uploadSummary?.trim()} [${uploadCls}]`);
 if (!uploadSummary || !uploadSummary.includes('tetra.obj'))
     problems.push('upload did not display tetra.obj summary: ' + uploadSummary);
+if (uploadCls && uploadCls.includes('bad'))
+    problems.push('upload analysis headline bad: ' + (await page.textContent('#headline'))?.trim());
 
 if (casesFile) {
     const { writeFile } = await import('node:fs/promises');

@@ -257,7 +257,9 @@ namespace G3Demos.Demos
         public static DemoResult Compute(ContourParams p, UploadedMesh uploaded = null)
         {
             var res = new DemoResult { FitKey = $"contour:{p.Mode}:{p.TpmsDomain}:{p.OffsetShape}" };
-            res.InputHash = $"{p.Mode}/{p.Type}/{p.Style}/{p.TpmsDomain}/{p.OffsetShape}";
+            res.InputHash = (p.TpmsDomain == "box" && p.OffsetShape == "box")
+                ? $"{p.Mode}/{p.Type}/{p.Style}"
+                : $"{p.Mode}/{p.Type}/{p.Style}/{p.TpmsDomain}/{p.OffsetShape}";
             Run run = Execute(p, p.ScaleExp, uploaded);
             double frame = Math.Pow(2, p.ScaleExp);
             StatusGroup g = run.Group ?? new StatusGroup(p.Mode);

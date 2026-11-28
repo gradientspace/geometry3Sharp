@@ -51,8 +51,11 @@ namespace G3Demos.Demos
 
             if (p.OverlappingShell) {
                 DMesh3 second = BaseShape(p, uploaded);
-                double shift = clean.GetBounds().DiagonalLength * 0.22;
-                MeshTransforms.Translate(second, new Vector3d(0.8 * shift, 0.45 * shift, 0.3 * shift));
+                bool legacyShape = p.Shape is "sphere" or "box" or "torus";
+                Vector3d overlapShift = legacyShape
+                    ? new Vector3d(0.31, 0.17, 0.11)
+                    : clean.GetBounds().DiagonalLength * 0.22 * new Vector3d(0.8, 0.45, 0.3);
+                MeshTransforms.Translate(second, overlapShift);
                 if (!isUploaded) {
                     var union = new ExactMeshBoolean(clean, second, ExactMeshBoolean.Operations.Union);
                     union.Compute();
@@ -104,9 +107,10 @@ namespace G3Demos.Demos
                 int a = soup.AppendVertex(soup.GetVertex(t.a)), b = soup.AppendVertex(soup.GetVertex(t.b)), c = soup.AppendVertex(soup.GetVertex(t.c));
                 soup.AppendTriangle(a, b, c);
             }
+            bool legacyFinDir = p.Shape is "sphere" or "box" or "torus";
             for (int i = 0; i < p.Fins; ++i) {
                 Vector3d c = clean.GetVertex(clean.VertexIndices().ElementAt(rnd.Next(clean.VertexCount)));
-                Vector3d n = (c - bounds.Center).Normalized;
+                Vector3d n = legacyFinDir ? c.Normalized : (c - bounds.Center).Normalized;
                 if (n.Length < 1e-6) n = Vector3d.AxisZ;
                 Vector3d u = n.Cross(Math.Abs(n.x) < 0.9 ? Vector3d.AxisX : Vector3d.AxisY).Normalized;
                 double s = 0.08 * size;

@@ -134,7 +134,7 @@ namespace G3Demos.Demos
                 if (refPoly.Compute(new[] { seedVid }) == PolyhedralGeodesicStatus.Ok && maxD > 0) {
                     double maxErr = 0, sumErr = 0; int cnt = 0;
                     foreach (int vid in vids) {
-                        if (double.IsFinite(dist[vid]) && double.IsFinite(refPoly.Distance[vid])) {
+                        if (vid < dist.Length && vid < refPoly.Distance.Length && double.IsFinite(dist[vid]) && double.IsFinite(refPoly.Distance[vid])) {
                             double e = Math.Abs(dist[vid] - refPoly.Distance[vid]);
                             maxErr = Math.Max(maxErr, e); sumErr += e; cnt++;
                         }
@@ -166,21 +166,29 @@ namespace G3Demos.Demos
                 var swp = Stopwatch.StartNew();
                 List<Vector3d> pathPts = null;
                 string pathStatus = "";
-                if (poly != null && ok) {
-                    PolyhedralGeodesicPath pp = poly.TracePath(targetVid);
-                    pathStatus = pp.Status.ToString();
-                    if (pp.Status == PolyhedralGeodesicPathStatus.Ok && pp.Points.Count >= 2) {
-                        pathPts = pp.Points.Select(pt => pt.Position).ToList();
-                        pathLen = pp.Length;
+                try {
+                    if (p.Method == "exact") {
+                        if (poly != null && ok) {
+                            PolyhedralGeodesicPath pp = poly.TracePath(targetVid);
+                            pathStatus = pp.Status.ToString();
+                            if (pp.Status == PolyhedralGeodesicPathStatus.Ok && pp.Points.Count >= 2) {
+                                pathPts = pp.Points.Select(pt => pt.Position).ToList();
+                                pathLen = pp.Length;
+                            }
+                        } else {
+                            pathStatus = "skipped (exact distance failed)";
+                        }
+                    } else {
+                        var gp = new MeshGeodesicPath(mesh);
+                        GeodesicPathStatus st = gp.Compute(seedVid, targetVid);
+                        pathStatus = st.ToString();
+                        if (st == GeodesicPathStatus.Success) {
+                            pathPts = gp.Path;
+                            pathLen = gp.Length;
+                        }
                     }
-                } else {
-                    var gp = new MeshGeodesicPath(mesh);
-                    GeodesicPathStatus st = gp.Compute(seedVid, targetVid);
-                    pathStatus = st.ToString();
-                    if (st == GeodesicPathStatus.Success) {
-                        pathPts = gp.Path;
-                        pathLen = gp.Length;
-                    }
+                } catch (Exception e) {
+                    pathStatus = e.GetType().Name + ": " + e.Message;
                 }
                 swp.Stop();
                 var pg = new StatusGroup("Geodesic path (source -> target)")
@@ -199,14 +207,20 @@ namespace G3Demos.Demos
                 if (midIdx == seedIdx || midIdx == targetIdx) midIdx = (seedIdx + vids.Count / 3) % vids.Count;
                 int midVid = vids[midIdx];
                 var swb = Stopwatch.StartNew();
-                var bz = new MeshGeodesicBezier(mesh);
-                GeodesicPathStatus bst = bz.Compute(new[] { seedVid, midVid, targetVid }, 14);
-                swb.Stop();
-                res.Groups.Add(new StatusGroup("Geodesic Bezier (3 control vertices)")
-                    .Add("status", bst.ToString(), bst == GeodesicPathStatus.Success ? RowState.Good : RowState.Warn)
-                    .Add("curve length / time", $"{MeshCheck.F(bz.Length)} / {swb.ElapsedMilliseconds} ms"));
-                if (bst == GeodesicPathStatus.Success && bz.Path.Count >= 2)
-                    res.Meshes.Add(RenderMesh.Polyline(bz.Path, "#f59e0b"));
+                try {
+                    var bz = new MeshGeodesicBezier(mesh);
+                    GeodesicPathStatus bst = bz.Compute(new[] { seedVid, midVid, targetVid }, 14);
+                    swb.Stop();
+                    res.Groups.Add(new StatusGroup("Geodesic Bezier (3 control vertices)")
+                        .Add("status", bst.ToString(), bst == GeodesicPathStatus.Success ? RowState.Good : RowState.Warn)
+                        .Add("curve length / time", $"{MeshCheck.F(bz.Length)} / {swb.ElapsedMilliseconds} ms"));
+                    if (bst == GeodesicPathStatus.Success && bz.Path.Count >= 2)
+                        res.Meshes.Add(RenderMesh.Polyline(bz.Path, "#f59e0b"));
+                } catch (Exception e) {
+                    swb.Stop();
+                    res.Groups.Add(new StatusGroup("Geodesic Bezier (3 control vertices)")
+                        .Add("exception", e.GetType().Name + ": " + e.Message, RowState.Bad));
+                }
             }
 
             res.ExportMesh = mesh;

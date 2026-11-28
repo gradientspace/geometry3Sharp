@@ -198,19 +198,23 @@ namespace G3Demos.Demos
                     .Add("time", $"{ms} ms");
                 res.Groups.Add(g);
 
-                Vector3d usedOrigin3 = p.UtmLocalFrame ? new Vector3d(design.UsedOrigin.x, design.UsedOrigin.y, 0) : Vector3d.Zero;
+                // Shift all displayed geometries consistently to local ~[-40,40]^2 near the origin so float32 WebGL never loses precision:
+                // - design.Composite and design.CatchLines are in the design.UsedOrigin frame (offset by origin - usedOrigin3 from local zero)
+                // - terrain and toe are always in world frame (offset by origin from local zero)
+                Vector3d usedOrigin3 = new Vector3d(design.UsedOrigin.x, design.UsedOrigin.y, 0);
+                Vector3d outputShift = origin - usedOrigin3;
                 DMesh3 shown = design.Composite ?? terrain;
-                Vector3d meshShift = (design.Composite != null && p.UtmLocalFrame) ? Vector3d.Zero : origin;
-                res.Meshes.Add(ColorByElevation(shown, meshShift, out double zMin, out double zMax));
+                Vector3d shownShift = design.Composite != null ? outputShift : origin;
+                res.Meshes.Add(ColorByElevation(shown, shownShift, out double zMin, out double zMax));
                 res.ColorLegend = $"Terrain elevation Z: {zMin:F1} m (purple) -> {zMax:F1} m (yellow); red = catch lines";
                 res.ExportMesh = shown;
 
                 if (design.CatchLines != null) {
                     foreach (var line in design.CatchLines)
                         if (line.Points != null && line.Points.Count >= 2)
-                            res.Meshes.Add(RenderMesh.Polyline(line.Points.Select(v => v - meshShift + new Vector3d(0, 0, 0.15)).ToList(), "#e11d48", closed: line.Closed));
+                            res.Meshes.Add(RenderMesh.Polyline(line.Points.Select(v => v - outputShift + new Vector3d(0, 0, 0.15)).ToList(), "#e11d48", closed: line.Closed));
                 }
-                var localToe = toe.Select(v => v - usedOrigin3 + new Vector3d(0, 0, 0.15)).ToList();
+                var localToe = toe.Select(v => v - origin + new Vector3d(0, 0, 0.15)).ToList();
                 res.Meshes.Add(RenderMesh.Polyline(localToe, "#f59e0b", closed: true));
 
                 res.InputHash = $"slope:{p.SlopeRatio:F2}:{p.PadElevation:F1}:{p.Direction}:{p.UtmLocalFrame}";

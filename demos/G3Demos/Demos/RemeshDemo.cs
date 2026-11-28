@@ -198,7 +198,8 @@ namespace G3Demos.Demos
             q.Check("inverted triangles", inverted == 0, "0", inverted.ToString());
             q.Add("min triangle quality", MeshCheck.F(minQ), minQ >= 0.2 ? RowState.Good : minQ >= 0.05 ? RowState.Warn : RowState.Bad);
             q.Add("slivers (quality < 0.1)", slivers.ToString(), slivers == 0 ? RowState.Good : RowState.Warn);
-            q.Add("max vertex distance / diagonal", MeshCheck.F(maxDist / diag), maxDist / diag < 1e-2 ? RowState.Good : RowState.Warn);
+            double distWarn = p.Mode == "simplify" ? 1e-2 : 1e-3;
+            q.Add("max vertex distance / diagonal", MeshCheck.F(maxDist / diag), maxDist / diag < distWarn ? RowState.Good : RowState.Warn);
             res.Groups.Add(q);
 
             if (p.CheckScaleInvariance && p.ScaleExp != 0) {

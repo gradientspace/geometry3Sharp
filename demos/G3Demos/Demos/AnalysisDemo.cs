@@ -53,13 +53,24 @@ namespace G3Demos.Demos
             res.Groups.Add(mc.ToGroup($"Input ({p.Shape})"));
 
             var sw = Stopwatch.StartNew();
+            try {
             if (p.Mode == "thickness") {
                 var wt = new MeshWallThickness(mesh) {
                     Method = p.ThicknessMethod,
                     RayCount = 16
                 };
-                wt.Compute();
+                bool ok = wt.Compute();
                 long ms = sw.ElapsedMilliseconds;
+                if (!ok || wt.VertexThickness == null || wt.Statistics == null) {
+                    res.Meshes.Add(RenderMesh.Of(mesh, "#94a3b8", 0.7, edges: true));
+                    res.Groups.Add(new StatusGroup($"MeshWallThickness ({p.ThicknessMethod})")
+                        .Check("Compute() returned", false, "true", "false")
+                        .Add("time", $"{ms} ms"));
+                    res.OutputHash = "wt:failed";
+                    res.Headline = $"Wall thickness ({p.ThicknessMethod}) failed ({ms} ms)";
+                    res.HeadlineState = RowState.Bad;
+                    return res;
+                }
                 double[] vals = wt.VertexThickness;
                 double mn = double.MaxValue, mx = 0;
                 int valid = 0;
@@ -136,8 +147,16 @@ namespace G3Demos.Demos
                     ComputeCertifiedBound = p.CertifiedHausdorff,
                     CertifiedTolerance = 1e-3 * diag
                 };
-                dev.Compute();
+                bool devOk = dev.Compute();
                 long ms = sw.ElapsedMilliseconds;
+                if (!devOk || dev.VertexDeviation == null || dev.Statistics == null) {
+                    res.Meshes.Add(RenderMesh.Of(mesh, "#94a3b8", 0.7, edges: true));
+                    res.Groups.Add(new StatusGroup("MeshDeviation").Check("Compute() returned", false, "true", "false").Add("time", $"{ms} ms"));
+                    res.OutputHash = "dev:failed";
+                    res.Headline = $"MeshDeviation failed ({ms} ms)";
+                    res.HeadlineState = RowState.Bad;
+                    return res;
+                }
                 double[] vals = dev.VertexDeviation;
                 double maxAbs = 0;
                 foreach (int vid in testMesh.VertexIndices())
@@ -160,7 +179,8 @@ namespace G3Demos.Demos
                     .Add("time", $"{ms} ms");
                 res.Groups.Add(g);
                 res.OutputHash = $"dev:{dev.Statistics.RMS:G6}:{dev.HausdorffUpperBound:G6}";
-                res.Headline = $"Deviation RMS={dev.Statistics.RMS:G4}, certified Hausdorff <= {dev.HausdorffUpperBound:G4} ({ms} ms)";
+                string hText = (p.CertifiedHausdorff && !double.IsNaN(dev.HausdorffUpperBound)) ? $", certified Hausdorff <= {dev.HausdorffUpperBound:G4}" : "";
+                res.Headline = $"Deviation RMS={dev.Statistics.RMS:G4}{hText} ({ms} ms)";
                 res.HeadlineState = RowState.Good;
                 return res;
             }
@@ -175,13 +195,15 @@ namespace G3Demos.Demos
                 };
                 fit.Compute();
                 long ms = sw.ElapsedMilliseconds;
+                // PrimitiveFit3(DMesh3) skips isolated vertices (GetVtxEdgeCount == 0); mirror that exact indexing
                 var vidToIndex = new Dictionary<int, int>();
                 int k = 0;
-                foreach (int vid in mesh.VertexIndices()) vidToIndex[vid] = k++;
+                foreach (int vid in mesh.VertexIndices())
+                    if (mesh.GetVtxEdgeCount(vid) > 0)
+                        vidToIndex[vid] = k++;
 
                 res.Meshes.Add(RenderMesh.OfVertexColored(mesh, vid => {
-                    int idx = vidToIndex[vid];
-                    bool inlier = fit.IsInlier != null && idx < fit.IsInlier.Length && fit.IsInlier[idx];
+                    bool inlier = vidToIndex.TryGetValue(vid, out int idx) && fit.IsInlier != null && idx < fit.IsInlier.Length && fit.IsInlier[idx];
                     return inlier ? (0.13f, 0.72f, 0.38f) : (0.65f, 0.70f, 0.78f);
                 }, edges: true));
                 res.ColorLegend = "PrimitiveFit3: green = RANSAC inliers, gray = other faces";
@@ -208,6 +230,14 @@ namespace G3Demos.Demos
                     ? $"Fitted {p.FitPrimitive}: {fit.InlierCount}/{fit.Points.Length} inliers, RMS={fit.RMSError:G4} ({ms} ms)"
                     : $"PrimitiveFit3 {p.FitPrimitive}: {fit.Result} ({ms} ms)";
                 res.HeadlineState = fit.Result == PrimitiveFit3.Results.Success ? RowState.Good : RowState.Warn;
+                return res;
+            }
+            } catch (Exception e) {
+                res.Meshes.Add(RenderMesh.Of(mesh, "#94a3b8", 0.7, edges: true));
+                res.Groups.Add(new StatusGroup("Analysis error").Add("exception", e.GetType().Name + ": " + e.Message, RowState.Bad));
+                res.Headline = $"Analysis exception: {e.GetType().Name}: {e.Message}";
+                res.HeadlineState = RowState.Bad;
+                res.OutputHash = "exception";
                 return res;
             }
         }

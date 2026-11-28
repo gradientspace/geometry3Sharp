@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,6 +18,8 @@ namespace G3Demos.Demos
 
         public static string RunCase(string demo, string json)
         {
+            CultureInfo prev = CultureInfo.CurrentCulture;
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             DemoResult r;
             try {
                 switch (demo) {
@@ -37,6 +40,8 @@ namespace G3Demos.Demos
                 }
             } catch (Exception e) {
                 return "EXCEPTION " + e.GetType().Name + ": " + e.Message;
+            } finally {
+                CultureInfo.CurrentCulture = prev;
             }
             var sb = new StringBuilder();
             sb.Append(r.HeadlineState).Append(" | ").Append(r.Headline).Append(" | input=").Append(r.InputHash).Append(" | output=").Append(r.OutputHash);

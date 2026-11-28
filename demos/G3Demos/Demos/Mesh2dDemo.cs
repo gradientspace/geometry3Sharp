@@ -44,18 +44,25 @@ namespace G3Demos.Demos
                 Clipper2Result freeArea = Clipper2Polygons.Difference(new[] { parcel }, setback.Polygons);
                 long ms = sw.ElapsedMilliseconds;
 
-                var input = PolygonsToMesh2Input(freeArea.Polygons);
-                ConstrainedTriangulation2Result tri = new ConstrainedDelaunayMesh2().Compute(input);
+                bool allOk = footprints.Ok && setback.Ok && freeArea.Ok;
+                ConstrainedTriangulation2Result tri = null;
+                if (allOk && freeArea.Polygons.Count > 0) {
+                    var input = PolygonsToMesh2Input(freeArea.Polygons);
+                    tri = new ConstrainedDelaunayMesh2().Compute(input);
+                }
 
-                res.Groups.Add(new StatusGroup("Clipper2Polygons (parcel - offset(footprints))")
-                    .Check("Union/Diff/Offset succeeded", freeArea.Ok, "Success", freeArea.Status.ToString())
+                var cg = new StatusGroup("Clipper2Polygons (parcel - offset(footprints))")
+                    .Check("Union/Diff/Offset succeeded", allOk, "Success", $"footprints:{footprints.Status}, setback:{setback.Status}, diff:{freeArea.Status}")
                     .Add("building polygons / holes", $"{footprints.Polygons.Count} / {footprints.Polygons.Sum(g => g.Holes.Count)}")
                     .Add("free-area polygons / holes", $"{freeArea.Polygons.Count} / {freeArea.Polygons.Sum(g => g.Holes.Count)}")
                     .Add("free area", MeshCheck.F(freeArea.Polygons.Sum(g => g.Area)))
                     .Add("setback / join type", $"{p.OffsetDistance:F3} / {p.JoinType}")
-                    .Add("time", $"{ms} ms"));
+                    .Add("time", $"{ms} ms");
+                if (tri != null && tri.Status != Triangulation2Status.Success)
+                    cg.Add("fill triangulation", tri.Status.ToString(), RowState.Warn);
+                res.Groups.Add(cg);
 
-                if (tri.Status == Triangulation2Status.Success && tri.Mesh != null) {
+                if (tri != null && tri.Status == Triangulation2Status.Success && tri.Mesh != null) {
                     DMesh3 fill = tri.Mesh.ToDMesh3();
                     res.Meshes.Add(RenderMesh.Of(fill, "#93c5fd", 0.85, edges: false));
                     res.ExportMesh = fill;
@@ -67,7 +74,7 @@ namespace G3Demos.Demos
                 res.InputHash = $"clipper:{p.OffsetDistance:F3}:{p.JoinType}";
                 res.OutputHash = $"{freeArea.Status}:{freeArea.Polygons.Count}:{freeArea.Polygons.Sum(g => g.Area):G6}";
                 res.Headline = $"Clipper2 {freeArea.Status}: {freeArea.Polygons.Count} free region(s), area={freeArea.Polygons.Sum(g => g.Area):G5}, {ms} ms";
-                res.HeadlineState = freeArea.Ok ? RowState.Good : RowState.Bad;
+                res.HeadlineState = allOk ? RowState.Good : RowState.Bad;
                 return res;
             }
 
@@ -76,13 +83,14 @@ namespace G3Demos.Demos
             ConstrainedTriangulation2Result qr = qm.Compute(meshIn);
             long qms = sw.ElapsedMilliseconds;
 
-            double minAngleFound = 180;
+            double minAngleFound = double.NaN;
             int tris = 0, verts = 0;
             DMesh3 m3 = null;
             if (qr.Status == Triangulation2Status.Success && qr.Mesh != null) {
                 m3 = qr.Mesh.ToDMesh3(labelsAsGroups: true);
                 tris = m3.TriangleCount;
                 verts = m3.VertexCount;
+                minAngleFound = 180;
                 foreach (int tid in m3.TriangleIndices()) {
                     Vector3d a = Vector3d.Zero, b = Vector3d.Zero, c = Vector3d.Zero;
                     m3.GetTriVertices(tid, ref a, ref b, ref c);
@@ -104,11 +112,13 @@ namespace G3Demos.Demos
                 .Check("Status == Success", qr.Status == Triangulation2Status.Success, "Success", qr.Status.ToString())
                 .Add("triangles / vertices", $"{tris} / {verts}")
                 .Add("Steiner points inserted", Math.Max(0, verts - meshIn.Points.Count).ToString())
-                .Add("min triangle angle", $"{minAngleFound:F2} deg (target >= {p.MinAngle:F0})", minAngleFound >= p.MinAngle - 0.5 ? RowState.Good : RowState.Warn)
+                .Add("min triangle angle",
+                    double.IsNaN(minAngleFound) ? "-" : $"{minAngleFound:F2} deg (target >= {p.MinAngle:F0})",
+                    double.IsNaN(minAngleFound) ? RowState.Bad : minAngleFound >= p.MinAngle - 0.5 ? RowState.Good : RowState.Warn)
                 .Add("time", $"{qms} ms"));
 
             res.InputHash = $"m2d:{p.Mode}:{p.MinAngle:F1}:{p.MaxArea:F3}";
-            res.OutputHash = $"{qr.Status}:{tris}:{verts}:{minAngleFound:F2}";
+            res.OutputHash = $"{qr.Status}:{tris}:{verts}:{(double.IsNaN(minAngleFound) ? "none" : minAngleFound.ToString("F2"))}";
             res.Headline = qr.Status == Triangulation2Status.Success
                 ? $"QualityMesh2: {tris} tris, {verts} verts, min angle {minAngleFound:F1} deg, {qms} ms"
                 : $"QualityMesh2 failed: {qr.Status}";

@@ -301,10 +301,12 @@ namespace G3Demos.Demos
                 g.Add("WrapStatus", pw.WrapStatus.ToString());
                 g.Add("FallbackSteps / BoundPremisesHeld", $"{pw.FallbackSteps} / {pw.BoundPremisesHeld}", pw.FallbackSteps > 0 ? RowState.Warn : RowState.Info);
                 g.Add("EstimatedTriangles", $"{pw.EstimatedTriangles:F0}");
-                int pi = 0;
-                foreach (PassagePinResult pr in pw.PinResults)
-                    g.Add($"pin {++pi}", $"passed {pr.Passed}, clearance [{MeshCheck.F(pr.ClearanceLow)}, {MeshCheck.F(pr.ClearanceHigh)}], input clearance {MeshCheck.F(pr.InputClearance)}, axis outside {pr.AxisOutside}",
+                int pi = 0, pinTotal = pw.PinResults.Count();
+                foreach (PassagePinResult pr in pw.PinResults) {
+                    string pinKey = pinTotal == 1 ? "pin" : $"pin {++pi}";
+                    g.Add(pinKey, $"passed {pr.Passed}, clearance [{MeshCheck.F(pr.ClearanceLow)}, {MeshCheck.F(pr.ClearanceHigh)}], input clearance {MeshCheck.F(pr.InputClearance)}, axis outside {pr.AxisOutside}",
                         pr.Passed ? RowState.Good : RowState.Bad);
+                }
             }
             res.Groups.Add(g);
 

@@ -65,8 +65,15 @@ namespace G3Demos.Demos
             }
 
             IOReadResult rr;
-            using (var ms = new MemoryStream(bytes, writable: false))
-                rr = reader.Read(ms, ext, ReadOptions.Defaults);
+            using (var ms = new MemoryStream(bytes, writable: false)) {
+                if (ext == "3mf") {
+                    // Cap 3MF element expansion in 32-bit WebAssembly (default ThreeMFReader.MaxElements is 50M)
+                    var tmf = new ThreeMFReader { MaxElements = 500_000 };
+                    rr = tmf.Read(ms, ReadOptions.Defaults, builder);
+                } else {
+                    rr = reader.Read(ms, ext, ReadOptions.Defaults);
+                }
+            }
 
             if (rr.code != IOCode.Ok) {
                 u.Error = $"Read failed ({rr.code}): {rr.message}";
@@ -85,6 +92,14 @@ namespace G3Demos.Demos
             if (combined.VertexCount == 0) {
                 u.Error = "Mesh has zero vertices.";
                 return u;
+            }
+            foreach (int vid in combined.VertexIndices()) {
+                Vector3d v = combined.GetVertex(vid);
+                if (!(double.IsFinite(v.x) && double.IsFinite(v.y) && double.IsFinite(v.z))
+                    || Math.Abs(v.x) > 1e30 || Math.Abs(v.y) > 1e30 || Math.Abs(v.z) > 1e30) {
+                    u.Error = "Mesh contains non-finite or extreme (> 1e30) coordinates unsuitable for WebGL.";
+                    return u;
+                }
             }
 
             u.OriginalBounds = combined.GetBounds();

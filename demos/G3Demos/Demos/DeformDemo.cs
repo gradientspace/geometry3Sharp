@@ -132,10 +132,11 @@ namespace G3Demos.Demos
 
             if (p.ShowRestGhost)
                 res.Meshes.Add(RenderMesh.Of(input, "#94a3b8", 0.16));
+            double ptSize = Math.Max(1e-4, 0.025 * box.DiagonalLength);
             if (fixedPts.Count > 0)
-                res.Meshes.Add(RenderMesh.PointCloud(fixedPts, "#2563eb", pointSize: 0.04));
+                res.Meshes.Add(RenderMesh.PointCloud(fixedPts, "#2563eb", pointSize: ptSize));
             if (movedPts.Count > 0)
-                res.Meshes.Add(RenderMesh.PointCloud(movedPts, "#e11d48", pointSize: 0.04));
+                res.Meshes.Add(RenderMesh.PointCloud(movedPts, "#e11d48", pointSize: ptSize));
 
             bool bad = !ok || exception != null || rc == null || !rc.Finite;
             res.Headline = bad

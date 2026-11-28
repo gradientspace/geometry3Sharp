@@ -98,16 +98,18 @@ namespace G3Demos.Demos
                 // Build cutaway solid mesh of exposed tet faces colored by min dihedral angle
                 res.Meshes.Add(BuildCutawayMesh(tm, tetMinDih, p.SliceAxis, p.SliceFraction));
                 res.ColorLegend = "Tet min dihedral angle: 0 deg (red) -> 30 deg (amber) -> 60+ deg (green)";
+                DMesh3 surf = tm.ToSurfaceMesh();
                 if (p.ShowSurfaceGhost && p.SliceAxis != "none")
-                    res.Meshes.Add(RenderMesh.Of(tm.ToSurfaceMesh(), "#94a3b8", 0.14));
+                    res.Meshes.Add(RenderMesh.Of(surf, "#94a3b8", 0.14));
 
-                res.ExportMesh = tm.ToSurfaceMesh();
-                using (var swMsh = new StringWriter()) {
+                res.ExportMesh = surf;
+                res.ExportCustomName = $"tet-{p.Shape}.msh";
+                res.ExportCustomFactory = () => {
+                    using var swMsh = new StringWriter();
                     TetMeshMarkers markers = TetMeshMarkers.Compute(tm, input);
                     TetMeshWriter.Write(swMsh, tm, markers, TetMeshWriter.Format.Msh41);
-                    res.ExportCustomText = swMsh.ToString();
-                    res.ExportCustomName = $"tet-{p.Shape}.msh";
-                }
+                    return swMsh.ToString();
+                };
                 res.OutputHash = $"{tm.Vertices.Count}:{tm.Tets.Count}:{stats.TotalVolume:G8}";
             } else {
                 res.Meshes.Add(RenderMesh.Of(input, "#94a3b8", 0.5, edges: true));

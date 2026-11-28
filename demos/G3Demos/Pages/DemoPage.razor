@@ -589,14 +589,14 @@
                 }
             </div>
 
-            @if (result != null && (result.ExportMesh != null || result.ExportPolyMesh != null || result.ExportCustomText != null)) {
+            @if (result != null && (result.ExportMesh != null || result.ExportPolyMesh != null || result.ExportCustomFactory != null)) {
                 <div class="export-box">
                     <span class="muted">Export result:</span>
                     <div class="buttons">
                         @if (result.ExportPolyMesh != null) {
                             <button class="mini" @onclick="ExportPolyObj">OBJ (quads)</button>
                         }
-                        @if (result.ExportCustomText != null) {
+                        @if (result.ExportCustomFactory != null) {
                             <button class="mini" @onclick="ExportCustom">@result.ExportCustomName</button>
                         }
                         @if (result.ExportMesh != null) {
@@ -701,6 +701,7 @@
 
     async Task OnUploadA(InputFileChangeEventArgs e)
     {
+        if (e.FileCount == 0) return;
         uploadedA = await ReadUploaded(e.File);
         if (uploadedA.IsValid) {
             if (uploadedA.IsLarge) autoRun = false;
@@ -712,11 +713,16 @@
 
     async Task OnUploadB(InputFileChangeEventArgs e)
     {
+        if (e.FileCount == 0) return;
         uploadedB = await ReadUploaded(e.File);
-        if (uploadedB.IsValid && !uploadedB.IsPointCloud) {
-            if (uploadedB.IsLarge) autoRun = false;
-            bp.ShapeB = "uploaded";
-            if (autoRun) await RunNow();
+        if (uploadedB.IsValid) {
+            if (uploadedB.IsPointCloud) {
+                uploadedB.Error = "Operand B must be a triangle mesh (point clouds are supported in Alpha wrap).";
+            } else {
+                if (uploadedB.IsLarge) autoRun = false;
+                bp.ShapeB = "uploaded";
+                if (autoRun) await RunNow();
+            }
         }
         StateHasChanged();
     }
@@ -734,10 +740,26 @@
         }
     }
 
+    void ResetTriangleUploads()
+    {
+        if (bp.ShapeA == "uploaded") bp.ShapeA = "box";
+        if (rp.Shape == "uploaded") rp.Shape = "sphere";
+        if (mp.Shape == "uploaded") mp.Shape = "box";
+        if (cp.TpmsDomain == "uploaded") cp.TpmsDomain = "box";
+        if (cp.OffsetShape == "uploaded") cp.OffsetShape = "box";
+        if (qp.Shape == "uploaded") qp.Shape = "torus";
+        if (gp.Shape == "uploaded") gp.Shape = "torus";
+        if (tp.Shape == "uploaded") tp.Shape = "box";
+        if (ap.Shape == "uploaded") ap.Shape = "rib";
+        if (up.Shape == "uploaded") up.Shape = "torus";
+        if (dp.Shape == "uploaded") dp.Shape = "bar";
+    }
+
     void SelectUploadedForCurrentTab()
     {
         if (uploadedA == null || !uploadedA.IsValid) return;
         if (uploadedA.IsPointCloud) {
+            ResetTriangleUploads();
             wp.Shape = "uploaded";
             return;
         }
@@ -762,19 +784,9 @@
     async Task ClearUpload()
     {
         uploadedA = null; uploadedB = null;
-        if (bp.ShapeA == "uploaded") bp.ShapeA = "box";
+        ResetTriangleUploads();
         if (bp.ShapeB == "uploaded") bp.ShapeB = "box";
-        if (rp.Shape == "uploaded") rp.Shape = "sphere";
-        if (mp.Shape == "uploaded") mp.Shape = "box";
         if (wp.Shape == "uploaded") wp.Shape = "sphere-holes";
-        if (cp.TpmsDomain == "uploaded") cp.TpmsDomain = "box";
-        if (cp.OffsetShape == "uploaded") cp.OffsetShape = "box";
-        if (qp.Shape == "uploaded") qp.Shape = "torus";
-        if (gp.Shape == "uploaded") gp.Shape = "torus";
-        if (tp.Shape == "uploaded") tp.Shape = "box";
-        if (ap.Shape == "uploaded") ap.Shape = "rib";
-        if (up.Shape == "uploaded") up.Shape = "torus";
-        if (dp.Shape == "uploaded") dp.Shape = "bar";
         await RunNow();
     }
 
@@ -813,28 +825,42 @@
     async Task ExportMesh(string ext)
     {
         if (viewer == null || result?.ExportMesh == null) return;
-        var (bytes, mime, name, err) = UploadedMesh.ExportMesh(result.ExportMesh, $"g3-{tab}", ext);
-        if (err != null) { exportMessage = err; return; }
-        await viewer.InvokeVoidAsync("downloadBytes", name, mime, bytes);
-        exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        try {
+            var (bytes, mime, name, err) = UploadedMesh.ExportMesh(result.ExportMesh, $"g3-{tab}", ext);
+            if (err != null) { exportMessage = err; return; }
+            await viewer.InvokeVoidAsync("downloadBytes", name, mime, bytes);
+            exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        } catch (Exception ex) {
+            exportMessage = "Export failed: " + ex.Message;
+        }
     }
 
     async Task ExportPolyObj()
     {
         if (viewer == null || result?.ExportPolyMesh == null) return;
-        var (bytes, mime, name, err) = UploadedMesh.ExportPolyMeshObj(result.ExportPolyMesh, $"g3-{tab}-quads");
-        if (err != null) { exportMessage = err; return; }
-        await viewer.InvokeVoidAsync("downloadBytes", name, mime, bytes);
-        exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        try {
+            var (bytes, mime, name, err) = UploadedMesh.ExportPolyMeshObj(result.ExportPolyMesh, $"g3-{tab}-quads");
+            if (err != null) { exportMessage = err; return; }
+            await viewer.InvokeVoidAsync("downloadBytes", name, mime, bytes);
+            exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        } catch (Exception ex) {
+            exportMessage = "Export failed: " + ex.Message;
+        }
     }
 
     async Task ExportCustom()
     {
-        if (viewer == null || string.IsNullOrEmpty(result?.ExportCustomText)) return;
-        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(result.ExportCustomText);
-        string name = result.ExportCustomName ?? $"g3-{tab}.txt";
-        await viewer.InvokeVoidAsync("downloadBytes", name, "text/plain", bytes);
-        exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        if (viewer == null || result?.ExportCustomFactory == null) return;
+        try {
+            string text = result.ExportCustomFactory();
+            if (string.IsNullOrEmpty(text)) { exportMessage = "Export produced empty content."; return; }
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            string name = result.ExportCustomName ?? $"g3-{tab}.txt";
+            await viewer.InvokeVoidAsync("downloadBytes", name, "text/plain", bytes);
+            exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        } catch (Exception ex) {
+            exportMessage = "Export failed: " + ex.Message;
+        }
     }
 
     async Task RunNow()
@@ -876,8 +902,13 @@
     async Task Show()
     {
         if (viewer == null) return;
-        var meshes = result?.Meshes ?? new List<RenderMesh>();
-        await viewer.InvokeAsync<int>("setMeshes", meshes, result?.FitKey ?? "", result?.FitMode ?? "3d");
+        try {
+            var meshes = result?.Meshes ?? new List<RenderMesh>();
+            await viewer.InvokeAsync<int>("setMeshes", meshes, result?.FitKey ?? "", result?.FitMode ?? "3d");
+        } catch (Exception ex) {
+            error = "Viewer error: " + ex.Message;
+            Console.Error.WriteLine("viewer interop exception: " + ex);
+        }
     }
 
     public async ValueTask DisposeAsync()

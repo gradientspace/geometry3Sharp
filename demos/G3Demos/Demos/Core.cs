@@ -21,6 +21,8 @@ namespace G3Demos.Demos
         public bool points { get; set; }
         public double pointSize { get; set; } = 0.025;
 
+        public static float SafeFloat(double d) => (double.IsFinite(d) && Math.Abs(d) <= 1e30) ? (float)d : 0f;
+
         /// <summary> the triangles of m, positions divided by frameScale (so a 2^k scale does not move the camera) </summary>
         public static RenderMesh Of(DMesh3 m, string color, double opacity = 1, double frameScale = 1, bool edges = false)
         {
@@ -30,7 +32,7 @@ namespace G3Demos.Demos
             foreach (int vid in m.VertexIndices()) {
                 map[vid] = n++;
                 Vector3d v = m.GetVertex(vid) / frameScale;
-                pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
+                pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
             }
             var idx = new List<int>(m.TriangleCount * 3);
             foreach (int tid in m.TriangleIndices()) {
@@ -50,9 +52,9 @@ namespace G3Demos.Demos
             foreach (int vid in m.VertexIndices()) {
                 map[vid] = n++;
                 Vector3d v = m.GetVertex(vid) / frameScale;
-                pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
+                pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
                 var (r, g, b) = colorOf(vid);
-                col.Add(r); col.Add(g); col.Add(b);
+                col.Add(SafeFloat(r)); col.Add(SafeFloat(g)); col.Add(SafeFloat(b));
             }
             var idx = new List<int>(m.TriangleCount * 3);
             foreach (int tid in m.TriangleIndices()) {
@@ -74,8 +76,8 @@ namespace G3Demos.Demos
                 var (r, g, b) = colorOf(tid);
                 foreach (int vid in new[] { t.a, t.b, t.c }) {
                     Vector3d v = m.GetVertex(vid) / frameScale;
-                    pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
-                    col.Add(r); col.Add(g); col.Add(b);
+                    pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
+                    col.Add(SafeFloat(r)); col.Add(SafeFloat(g)); col.Add(SafeFloat(b));
                     idx.Add(n++);
                 }
             }
@@ -93,9 +95,9 @@ namespace G3Demos.Demos
             foreach (int vid in m.VertexIndices()) {
                 map[vid] = n++;
                 Vector3d v = m.GetVertex(vid) / frameScale;
-                pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
-                Vector2f t = hasUv ? m.GetVertexUV(vid) : new Vector2f((float)v.x, (float)v.y);
-                uv.Add(t.x); uv.Add(t.y);
+                pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
+                Vector2f t = hasUv ? m.GetVertexUV(vid) : new Vector2f(SafeFloat(v.x), SafeFloat(v.y));
+                uv.Add(SafeFloat(t.x)); uv.Add(SafeFloat(t.y));
             }
             var idx = new List<int>(m.TriangleCount * 3);
             foreach (int tid in m.TriangleIndices()) {
@@ -113,7 +115,7 @@ namespace G3Demos.Demos
             var pos = new List<float>(nv * 3);
             for (int vid = 0; vid < nv; ++vid) {
                 Vector3d v = pm.GetVertex(vid) / frameScale;
-                pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
+                pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
             }
             var idx = new List<int>();
             var edgePos = new List<float>();
@@ -130,8 +132,8 @@ namespace G3Demos.Demos
                     long key = (long)lo * Math.Max(1, nv) + hi;
                     if (!seenEdges.Add(key)) continue;
                     Vector3d va = pm.GetVertex(a) / frameScale, vb = pm.GetVertex(b) / frameScale;
-                    edgePos.Add((float)va.x); edgePos.Add((float)va.y); edgePos.Add((float)va.z);
-                    edgePos.Add((float)vb.x); edgePos.Add((float)vb.y); edgePos.Add((float)vb.z);
+                    edgePos.Add(SafeFloat(va.x)); edgePos.Add(SafeFloat(va.y)); edgePos.Add(SafeFloat(va.z));
+                    edgePos.Add(SafeFloat(vb.x)); edgePos.Add(SafeFloat(vb.y)); edgePos.Add(SafeFloat(vb.z));
                 }
             }
             outList.Add(new RenderMesh { positions = pos.ToArray(), indices = idx.ToArray(), color = fillColor, opacity = 1, edges = false });
@@ -146,8 +148,8 @@ namespace G3Demos.Demos
             var pos = new List<float>(segs.Count * 6);
             foreach (var (a, b) in segs) {
                 Vector3d pa = a / frameScale, pb = b / frameScale;
-                pos.Add((float)pa.x); pos.Add((float)pa.y); pos.Add((float)pa.z);
-                pos.Add((float)pb.x); pos.Add((float)pb.y); pos.Add((float)pb.z);
+                pos.Add(SafeFloat(pa.x)); pos.Add(SafeFloat(pa.y)); pos.Add(SafeFloat(pa.z));
+                pos.Add(SafeFloat(pb.x)); pos.Add(SafeFloat(pb.y)); pos.Add(SafeFloat(pb.z));
             }
             return new RenderMesh { positions = pos.ToArray(), indices = new int[0], color = color, lines = true, opacity = opacity };
         }
@@ -170,10 +172,10 @@ namespace G3Demos.Demos
             List<float> col = colorOf != null ? new List<float>(pts.Count * 3) : null;
             for (int i = 0; i < pts.Count; ++i) {
                 Vector3d v = pts[i] / frameScale;
-                pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
+                pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
                 if (col != null) {
                     var (r, g, b) = colorOf(i);
-                    col.Add(r); col.Add(g); col.Add(b);
+                    col.Add(SafeFloat(r)); col.Add(SafeFloat(g)); col.Add(SafeFloat(b));
                 }
             }
             return new RenderMesh {
@@ -190,7 +192,7 @@ namespace G3Demos.Demos
                 Index2i ev = m.GetEdgeV(eid);
                 foreach (int vid in new[] { ev.a, ev.b }) {
                     Vector3d v = m.GetVertex(vid) / frameScale;
-                    pos.Add((float)v.x); pos.Add((float)v.y); pos.Add((float)v.z);
+                    pos.Add(SafeFloat(v.x)); pos.Add(SafeFloat(v.y)); pos.Add(SafeFloat(v.z));
                 }
             }
             return new RenderMesh { positions = pos.ToArray(), indices = new int[0], color = "#e11d48", lines = true };
@@ -273,7 +275,7 @@ namespace G3Demos.Demos
         /// <summary> optional primary outputs for client-side file export </summary>
         public DMesh3 ExportMesh;
         public DPolyMesh ExportPolyMesh;
-        public string ExportCustomText;
+        public Func<string> ExportCustomFactory;
         public string ExportCustomName;
         /// <summary> a hash of the input coordinates (bit patterns), to tell a platform difference of the input from one of the operation </summary>
         public string InputHash = "";
