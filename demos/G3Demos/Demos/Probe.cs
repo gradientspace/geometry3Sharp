@@ -25,6 +25,14 @@ namespace G3Demos.Demos
                     case "remesh": r = RemeshDemo.Compute(JsonSerializer.Deserialize<RemeshParams>(json, options)); break;
                     case "wrap": r = WrapDemo.Compute(JsonSerializer.Deserialize<WrapParams>(json, options)); break;
                     case "contour": r = ContourDemo.Compute(JsonSerializer.Deserialize<ContourParams>(json, options)); break;
+                    case "quad": r = QuadDemo.Compute(JsonSerializer.Deserialize<QuadParams>(json, options)); break;
+                    case "geodesic": r = GeodesicDemo.Compute(JsonSerializer.Deserialize<GeodesicParams>(json, options)); break;
+                    case "tet": r = TetDemo.Compute(JsonSerializer.Deserialize<TetParams>(json, options)); break;
+                    case "analysis": r = AnalysisDemo.Compute(JsonSerializer.Deserialize<AnalysisParams>(json, options)); break;
+                    case "uv": r = UvDemo.Compute(JsonSerializer.Deserialize<UvParams>(json, options)); break;
+                    case "mesh2d": r = Mesh2dDemo.Compute(JsonSerializer.Deserialize<Mesh2dParams>(json, options)); break;
+                    case "terrain": r = TerrainDemo.Compute(JsonSerializer.Deserialize<TerrainParams>(json, options)); break;
+                    case "deform": r = DeformDemo.Compute(JsonSerializer.Deserialize<DeformParams>(json, options)); break;
                     default: return "unknown demo " + demo;
                 }
             } catch (Exception e) {
@@ -36,7 +44,10 @@ namespace G3Demos.Demos
                 foreach (StatusRow row in g.Rows)
                     if (row.State == RowState.Bad || row.State == RowState.Warn || row.Name.StartsWith("V(") || row.Name == "ResultPath"
                         || row.Name == "triangles / vertices" || row.Name == "volume / area" || row.Name == "Status"
-                        || row.Name.StartsWith("shells") || row.Name.StartsWith("min distance") || row.Name == "pin" || row.Name.StartsWith("VolumeFraction") || row.Name.StartsWith("measured") || row.Name.StartsWith("BandCertified") || row.Name.StartsWith("EstimatedTriangles"))
+                        || row.Name.StartsWith("shells") || row.Name.StartsWith("min distance") || row.Name.StartsWith("pin")
+                        || row.Name.StartsWith("VolumeFraction") || row.Name.StartsWith("measured") || row.Name.StartsWith("BandCertified")
+                        || row.Name.StartsWith("EstimatedTriangles") || row.Name == "quad share" || row.Name == "min dihedral angle"
+                        || row.Name == "NotValidReason" || row.Name == "packing coverage")
                         sb.Append(" | ").Append(g.Title.Split(' ')[0]).Append('.').Append(row.Name).Append('=').Append(row.Value);
             return sb.ToString();
         }
