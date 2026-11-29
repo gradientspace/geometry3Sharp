@@ -94,14 +94,14 @@ namespace g3cli
         /// files are written or neither is left: a failed mesh write removes the temporary file, a failed move also removes the
         /// mesh just written (write_error)
         /// </summary>
-        internal static void WriteMeshAndGradient(string output, DMesh3 mesh, bool binary, string temp, string gradientPath)
+        internal static void WriteMeshAndGradient(string output, DMesh3 mesh, bool binary, string temp, string gradientPath, List<string> warnings = null)
         {
             if (temp == null) {
-                MeshFiles.Write(output, mesh, binary);
+                MeshFiles.Write(output, mesh, binary, warnings: warnings);
                 return;
             }
             try {
-                MeshFiles.Write(output, mesh, binary);
+                MeshFiles.Write(output, mesh, binary, warnings: warnings);
             } catch (Exception) {
                 TryDelete(temp);
                 throw;

@@ -220,7 +220,7 @@ namespace g3cli
                     o["output"] = outPath; o["output_format"] = fmt;
                 }
                 if (mesh != null) {
-                    MeshFiles.Write(args.String("mesh"), mesh, args.Bool("binary"));
+                    MeshFiles.Write(args.String("mesh"), mesh, args.Bool("binary"), warnings: warnings);
                     o["mesh_file"] = args.String("mesh");
                     o["mesh"] = MeshReport.Metrics(mesh, false);
                 }
@@ -275,7 +275,8 @@ namespace g3cli
                         : tin.Status == TerrainGridTinStatus.NoData ? ResultCodes.EmptyMesh : ResultCodes.OperationFailed;
                     throw new CommandException(code, $"dgm_tin: {tin.Status}: {tin.Message}", status);
                 }
-                MeshFiles.Write(args.String("output"), tin.Result, args.Bool("binary"));
+                var warnings = new List<string>();
+                MeshFiles.Write(args.String("output"), tin.Result, args.Bool("binary"), warnings: warnings);
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output"), ["epsilon"] = MeshReport.Num(eps) };
                 foreach (var kv in status.ToList()) { status.Remove(kv.Key); o[kv.Key] = kv.Value; }
                 o["grid"] = DgmReport(g);
@@ -283,7 +284,8 @@ namespace g3cli
                 o["breakline_edges"] = tin.BreaklineEdges.Count;
                 o["dropped_breakline_segments"] = tin.DroppedBreaklineSegments;
                 o["locked_creases"] = tin.LockedCreases;
-                                o["mesh"] = MeshReport.Metrics(tin.Result, false);
+                o["mesh"] = MeshReport.Metrics(tin.Result, false);
+                o["warnings"] = Warnings(warnings);
                 return o;
             };
             return c;
