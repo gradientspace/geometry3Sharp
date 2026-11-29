@@ -94,7 +94,7 @@ namespace gs
         /// Fill the hole: FillLoop if set, otherwise the loop with the most edges in BorderHintTris, otherwise
         /// the loop with the most vertices. Sets FillTriangles and FillVertices.
         /// </summary>
-        /// <returns>false if the mesh has no boundary loop, the initial fill (or offset extrusion) failed, or with ConstrainToHoleInterior no attempt gave a fill without a fold or intersection (the mesh is then unchanged); true otherwise</returns>
+        /// <returns>false if the mesh has no boundary loop, the initial fill (or offset extrusion) failed, or no attempt gave a fill without a fold or intersection (the mesh is then unchanged, in either mode, #1830); true otherwise</returns>
         public bool Apply()
         {
             EdgeLoop useLoop = null;
@@ -119,6 +119,9 @@ namespace gs
             bool guarded = ConstrainToHoleInterior && OffsetDistance <= 0 && useLoop.Vertices.Length > 3;
             AttemptCount = 0;
             Dictionary<int, Vector3f> savedNormals = (guarded && Mesh.HasVertexNormals) ? save_normals_near(useLoop) : null;
+            // the unconstrained fill remeshes triangles of the input around the hole, which undo_fill cannot bring back (#1830):
+            // keep the mesh for a failed Apply (copy with the ids, normals and the other attributes)
+            DMesh3 snapshot = guarded ? null : new DMesh3(Mesh);
             List<double> lengths = new List<double> { TargetEdgeLength };
             if (guarded) {
                 double boundary = mean_boundary_edge(useLoop);
@@ -131,12 +134,19 @@ namespace gs
             for (int attempt = 0; attempt < lengths.Count; ++attempt) {
                 ++AttemptCount;
                 int fill_result = fill_once(useLoop, lengths[attempt]);
-                if (fill_result <= 0)
-                    return fill_result == 0 ? false : true;
+                if (fill_result == 0) {
+                    if (snapshot != null) { Mesh.Copy(snapshot); FillTriangles = new int[0]; FillVertices = new int[0]; }
+                    return false;
+                }
+                if (fill_result < 0)
+                    return true;
                 if (FillIsSound(Mesh, FillTriangles))
                     return true;
+                if (snapshot != null) break;
                 undo_fill();
             }
+            if (snapshot != null)
+                Mesh.Copy(snapshot);
             if (savedNormals != null) {
                 foreach (KeyValuePair<int, Vector3f> kv in savedNormals)
                     if (Mesh.IsVertex(kv.Key))
