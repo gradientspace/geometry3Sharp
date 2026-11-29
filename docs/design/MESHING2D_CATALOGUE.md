@@ -1,4 +1,4 @@
-oracle self-check: 496 checks passed
+oracle self-check: 509 checks passed
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
 | F-1/a | Three crossing segments | covered | f-1/a |  |
@@ -67,7 +67,7 @@ oracle self-check: 496 checks passed
 | F-31/a | Min angle and area with locked outer boundary | covered | f-31/a |  |
 | F-31/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
 | F-32 | Extreme edge lengths in refinement | covered | f-32 |  |
-| F-33 | Per-triangle area limits on a point-set mesh | pending | m3.refine-again | I8. The input to refine again is the mesh of this point set; session 2 adds the area map to the fixture when the API exists |
+| F-33 | Per-triangle area limits on a point-set mesh | covered | f-33 | I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh |
 | F-34 | Area-only refinement (performance row) | covered | f-34 | time target about 14 ms; the time is measured by the benchmark |
 | F-35 | Refining a point-set mesh keeps the hull | covered | f-35 |  |
 | F-36 | Crossing locked breaklines: no vertex outside | covered | f-36 |  |
