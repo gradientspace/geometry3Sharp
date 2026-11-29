@@ -103,16 +103,22 @@ namespace gs
         /// <summary> a crease vertex whose crease turns by more than this keeps its position </summary>
         internal double CornerAngleDegrees = 45;
         /// <summary>
-        /// keep the crease vertices with other than two crease edges or a turn above CornerAngleDegrees (corners, junctions,
-        /// ends of crease spans) at their position; false: they move too, along the reference's creases, each of their
-        /// crease edges kept within MaxDeviation of them
+        /// keep the crease vertices with other than two crease edges or a turn above 45 degrees (corners, junctions, ends of
+        /// crease spans) at their position (default true). False: they move too, along the reference's creases, each of their
+        /// crease edges kept within MaxDeviation of the reference's creases (the crease band). The crease band is one-sided: a
+        /// chord that cuts an L-shaped corner can leave the corner up to sqrt(2) times farther from the new crease than the
+        /// crease is from the reference's (docs/design/REMESH_QUALITY_PASS.md 3.2), which is why the default keeps them.
+        /// On 20 Thingi10K meshes the 1 % worst angle rose from 11.72 to 13.18 degrees (the default: 9.67 before the pass).
         /// </summary>
-        internal bool PinCreaseCorners = true;
+        public bool PinCreaseCorners = true;
         /// <summary>
-        /// allow collapsing an edge between two creases (a needle across a narrow strip): the creases join at the kept
-        /// vertex, every crease edge kept within MaxDeviation of the reference's creases
+        /// allow collapsing an edge between two creases (a needle across a narrow strip between two crease lines; default
+        /// false): the creases join at the kept vertex, every crease edge kept within MaxDeviation of the reference's creases.
+        /// It changes the crease graph (two crease lines become one along the collapsed edge), so it is off by default. Most
+        /// useful with PinCreaseCorners false (the strip's ends move); on 20 Thingi10K meshes both together reached 13.82 degrees
+        /// at the 1 % worst angle, against 13.18 with free corners alone.
         /// </summary>
-        internal bool MergeCreases = false;
+        public bool MergeCreases = false;
         /// <summary> the Remesher's constraints (optional): constrained edges are the creases, Fixed vertices keep their position </summary>
         public MeshConstraints Constraints = null;
         public bool PreventSelfIntersections = true;
