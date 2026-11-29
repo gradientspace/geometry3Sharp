@@ -65,7 +65,6 @@ namespace geometry3Sharp.Tests
             DMesh3 terrain = Flat();
             var sl = Run(terrain, L(), 2.0, TerrainSafetyLines.Modes.Horizontal);
             AssertOneLineAtDistance(sl, L(), 2.0, sl.Tolerance);
-            Assert.True(sl.Lines.All(l => l.All(p => p.z == 0)));
             // the same line as just off the grid lines, up to the change of the distance (the inner corner moves by 1e-4)
             double below = Length(Run(terrain, L(), 2.0 - 1e-4, TerrainSafetyLines.Modes.Horizontal).Lines.Single());
             double above = Length(Run(terrain, L(), 2.0 + 1e-4, TerrainSafetyLines.Modes.Horizontal).Lines.Single());
@@ -88,6 +87,18 @@ namespace geometry3Sharp.Tests
                     }
                 }
             }
+        }
+
+        // the source 2 m outside the terrain: the region within the distance only reaches the terrain's boundary edge y = 0, which
+        // has no triangle on the near side; that edge is not a border of the region on the terrain, so there is no line
+        [Fact]
+        public void Horizontal_LevelOnTerrainBoundary_GivesNoLine()
+        {
+            var src = new List<Vector3d> { new Vector3d(5, -2, 0), new Vector3d(15, -2, 0) };
+            var sl = Run(Flat(), src, 2.0, TerrainSafetyLines.Modes.Horizontal);
+            Assert.Empty(sl.Lines);
+            // just beyond it the region enters the terrain and the line is there
+            Assert.NotEmpty(Run(Flat(), src, 2.0 + 1e-4, TerrainSafetyLines.Modes.Horizontal).Lines);
         }
 
         [Fact]

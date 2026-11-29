@@ -271,7 +271,11 @@ namespace gs
     ///     usually are. The edges near the sources are split (the surface stays the same, coarse survey
     ///     TINs are fine) and the line points found by bisection on them, so they lie exactly at the
     ///     distance; between them, around convex corners and line ends, the chords of the arcs lie at
-    ///     most Tolerance inside it.
+    ///     most Tolerance inside it (across a concave bend of the sources they can lie outside it, on the
+    ///     safe side). The lines are the border of the region within the distance: where the distance runs
+    ///     along terrain edges (sources on grid lines, a distance of whole cells) a terrain point exactly at
+    ///     the distance counts as outside, so an edge between two parts within the distance (two sources
+    ///     2 x SafetyDistance apart) is a line, and an edge that the region only touches from outside is not (#1793).
     ///   - AlongSurface: the geodesic distance along the terrain (heat method), on the band within
     ///     3 x SafetyDistance of the sources, cut out and remeshed to EdgeLength (default SafetyDistance / 8)
     ///     with its boundary and break lines kept; RemeshedTerrain and Geodesic.Distance give the distance
