@@ -35,7 +35,7 @@ namespace Meshing2Acceptance
   cases                             list the cases with their generators and input hashes
   compare [--rows <file>]           our rows against rows of another producer, read from <file> or G3_MESH2_REFERENCE_ROWS;
                                     skipped with a message if there are none; not part of CI
-  catalogue                         print the failure catalogue table
+  catalogue                         print the failure catalogue table (the table only: paste it below the legend of docs/design/MESHING2D_CATALOGUE.md, do not redirect over the file)
   format-tables                     print the generated parts of docs/design/MESHING2D_GOLDEN_FORMAT.md
   perf [--sizes 1000,4096,...] [--kinds uniform,grid,utm,clustered] [--repeats 5]
                                     time and allocation of the M1 kernel alone (spec 3.1)
@@ -73,7 +73,8 @@ namespace Meshing2Acceptance
             var failed = items.Where(i => !i.Passed).ToList();
             foreach (var item in failed) Console.Error.WriteLine("SELF-CHECK FAILED: " + item.Name + ": " + item.Detail);
             if (failed.Count > 0) return 3;
-            Console.WriteLine("oracle self-check: " + items.Count + " checks passed");
+            // (the commands that print a generated document part keep stdout for that part: a redirect must not capture this line)
+            (args[0] == "catalogue" || args[0] == "format-tables" ? Console.Error : Console.Out).WriteLine("oracle self-check: " + items.Count + " checks passed");
             try {
                 switch (args[0]) {
                     case "selfcheck": return 0;

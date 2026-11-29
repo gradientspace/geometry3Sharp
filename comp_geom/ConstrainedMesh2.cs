@@ -46,9 +46,8 @@ namespace g3
         /// in input order; -1 for a hull edge that refinement constrained. Null when not known (snap rounding, whose mesh is of the
         /// snapped input) and for an empty result. Internal: the acceptance oracle reads it (#870) </summary>
         internal int[][] SubsegmentSources;
-        /// <summary> per vertex: it existed before quality refinement (an input point or a crossing of constraints), which is where
-        /// refinement puts concentric shells; true for every vertex without refinement. Null when not known (snap rounding) and for an
-        /// empty result. Internal:
+        /// <summary> per vertex: it existed before quality refinement (an input point, a wedge-collapse foot, or a crossing of constraints),
+        /// which is where refinement puts concentric shells; true for every vertex without refinement. Null for an empty result. Internal:
         /// the acceptance oracle reads it (#870) </summary>
         internal bool[] ExistedBeforeRefinement;
         /// <summary> Active input constraint sources (with Ring = -1; VA/VB in this mesh's vertex ids or -1) and per-subsegment indices into
@@ -107,7 +106,8 @@ namespace g3
 
         /// <summary>
         /// The same mesh with fewer input points: the points appended by snap rounding (crossing and restore pixels, SnapRounding2)
-        /// become vertices made by the mesher, so ids at or above <paramref name="inputCount"/> are no input points
+        /// or wedge collapse (foot vertices, WedgeCollapse2) become vertices made by the mesher, so ids at or above
+        /// <paramref name="inputCount"/> are no input points
         /// </summary>
         internal ConstrainedMesh2 WithInputCount(int inputCount)
         {
@@ -139,9 +139,10 @@ namespace g3
                     BadTriangles = BadTriangles, SteinerLimitReached = SteinerLimitReached,
                     DroppedInputPoints = DroppedInputPoints, DroppedInputSegments = DroppedInputSegments
                 };
+                // (which vertices existed before refinement is kept also when the sources are not: the wedge collapse (O13) and its oracle need it on snap-rounded meshes)
+                same.ExistedBeforeRefinement = ExistedBeforeRefinement;
                 if (keepMetadata) {
                     same.SubsegmentSources = SubsegmentSources;
-                    same.ExistedBeforeRefinement = ExistedBeforeRefinement;
                     same.SavedSources = SavedSources;
                     same.SubsegmentSourceIds = SubsegmentSourceIds;
                 }
@@ -160,14 +161,14 @@ namespace g3
                 BadTriangles = BadTriangles, SteinerLimitReached = SteinerLimitReached,
                 DroppedInputPoints = DroppedInputPoints, DroppedInputSegments = DroppedInputSegments
             };
+            if (ExistedBeforeRefinement != null) {
+                var keptBefore = new bool[count];
+                for (int v = 0; v < vertices.Length; ++v) if (keep[v]) keptBefore[newId[v]] = ExistedBeforeRefinement[v];
+                compacted.ExistedBeforeRefinement = keptBefore;
+            }
             if (keepMetadata) {
                 compacted.SubsegmentSources = SubsegmentSources;
                 compacted.SubsegmentSourceIds = SubsegmentSourceIds;
-                if (ExistedBeforeRefinement != null) {
-                    var keptBefore = new bool[count];
-                    for (int v = 0; v < vertices.Length; ++v) if (keep[v]) keptBefore[newId[v]] = ExistedBeforeRefinement[v];
-                    compacted.ExistedBeforeRefinement = keptBefore;
-                }
                 if (SavedSources != null) {
                     var keptSources = new ConstrainedDelaunayMesh2.Source[SavedSources.Length];
                     for (int i = 0; i < SavedSources.Length; ++i) {

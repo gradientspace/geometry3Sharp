@@ -76,6 +76,14 @@ namespace g3
         public double SnapTolerance;
 
         /// <summary>
+        /// Thin-wedge collapse tolerance in coordinate units (spec O13, F-19), as <see cref="ConstrainedDelaunayMesh2.WedgeTolerance"/>;
+        /// 0 (default): off. A moved vertex lies on its host within rounding, not exactly (see there). Typical production value:
+        /// <c>3 * SnapTolerance</c>.
+        /// </summary>
+        public double WedgeTolerance;
+
+
+        /// <summary>
         /// Optional decimal output grid precision (spec O12, F-65): when set to <c>d</c> in <c>0..15</c>, snaps the input and
         /// every constructed or Steiner vertex onto the decimal grid of spacing <c>10^-d</c> with exact decimal centres
         /// <c>k / 10^d</c> (bit-identical to <see cref="Math.Round(double, int)"/> to <c>d</c> places, so post-export decimal
@@ -104,7 +112,7 @@ namespace g3
         /// </summary>
         public int SmoothingPasses;
 
-        /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
+        /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, an invalid WedgeTolerance, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
         {
@@ -113,7 +121,27 @@ namespace g3
             if (input.Regions != null)
                 foreach (var r in input.Regions)
                     if (r != null && r.MaxArea != null && !(r.MaxArea.Value > 0)) throw new ArgumentException("a region's MaxArea must be positive");
-            return ComputeCore(input, null, snapTolerance, decimalPlaces, cancellationToken);
+
+            // Thin-wedge collapse (spec O13) preprocesses the input; Refine of an existing mesh has no such step
+            int origInputCount = input.Points?.Count ?? 0;
+            int mergedV = 0, reroutedE = 0;
+            if (WedgeTolerance > 0) {
+                new ConstrainedDelaunayMesh2.Builder(input, true, cancellationToken).Validate();
+                if (!ConstrainedDelaunayMesh2.HullHasNoArea(input))
+                    input = WedgeCollapse2.Apply(input, WedgeTolerance, cancellationToken, out mergedV, out reroutedE);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            var result = ComputeCore(input, null, snapTolerance, decimalPlaces, cancellationToken);
+            if (mergedV == 0 && reroutedE == 0) return result;
+
+            var diagnostics = new List<string> {
+                "wedge: tolerance " + WedgeTolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+                + ", merged " + mergedV + " vertices, rerouted " + reroutedE + " edges"
+            };
+            if (result.Diagnostics != null) diagnostics.AddRange(result.Diagnostics);
+            return new ConstrainedTriangulation2Result(result.Status, result.FailureKind, result.Mesh?.WithInputCount(origInputCount), diagnostics,
+                result.ProblemCoordinate, result.FailureDetail);
         }
 
         /// <summary>
@@ -345,6 +373,8 @@ namespace g3
             if (double.IsNaN(MinAngle) || MinAngle < 0 || MinAngle >= 60) throw new ArgumentException("MinAngle must be at least 0 and below 60 degrees (decision D12)");
             if (MaxArea != null && !(MaxArea.Value > 0) || MaxArea != null && double.IsInfinity(MaxArea.Value)) throw new ArgumentException("MaxArea must be positive and finite");
             if (SteinerLimit != null && SteinerLimit.Value < 0) throw new ArgumentException("SteinerLimit must not be negative");
+            if (WedgeTolerance != 0 && (double.IsNaN(WedgeTolerance) || !(WedgeTolerance > 0) || double.IsInfinity(WedgeTolerance)))
+                throw new ArgumentException("WedgeTolerance must be zero or positive and finite (spec O13)");
             ConstrainedDelaunayMesh2.ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out snapTolerance, out decimalPlaces);
             if (snapTolerance != 0 && (!(snapTolerance > 0) || double.IsInfinity(snapTolerance))) throw new ArgumentException("SnapTolerance must be zero or positive and finite (spec O11)");
             if (SmoothingPasses < 0) throw new ArgumentOutOfRangeException(nameof(SmoothingPasses), "SmoothingPasses must not be negative (spec O15)");

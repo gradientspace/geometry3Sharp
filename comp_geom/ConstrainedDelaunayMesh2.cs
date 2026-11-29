@@ -50,6 +50,20 @@ namespace g3
         public double SnapTolerance;
 
         /// <summary>
+        /// Thin-wedge collapse tolerance in coordinate units (spec O13, F-19); 0 (default): off.
+        /// When positive, non-locked constraint segments leaving a host constraint segment at an angle below 10 degrees
+        /// whose far endpoint lies within <see cref="WedgeTolerance"/> of the host are collapsed into the host
+        /// (moving free drifting-polyline vertices onto the host or rerouting corners via a perpendicular foot while
+        /// keeping corner vertices present). Short features at &gt;= 10 degrees and segments farther than the tolerance
+        /// are left untouched; host segments never move, and no segment moves more than <see cref="WedgeTolerance"/>
+        /// from its original input position. A moved vertex lies on its host within rounding (a few ulp of the coordinates; the
+        /// projection foot of a rotated host is not representable), not exactly. A move or a corner reroute that would make an edge meet a
+        /// constraint that it did not meet before is not made, and a host that a corner reroute replaced (or that an earlier collapse already
+        /// used) is no host of a later edge. Typical production value: <c>3 * SnapTolerance</c>.
+        /// </summary>
+        public double WedgeTolerance;
+
+        /// <summary>
         /// Optional decimal output grid precision (spec O12, F-65): when set to <c>d</c> in <c>0..15</c>, snaps the input and
         /// every constructed vertex onto the decimal grid of spacing <c>10^-d</c> with exact decimal centres <c>k / 10^d</c>
         /// (bit-identical to <see cref="Math.Round(double, int)"/> to <c>d</c> places, so post-export decimal rounding changes
@@ -59,13 +73,39 @@ namespace g3
         /// </summary>
         public int? OutputDecimalPlaces;
 
-        /// <exception cref="ArgumentException">The input is invalid, or SnapTolerance / OutputDecimalPlaces is invalid or conflicting.</exception>
+        /// <exception cref="ArgumentException">The input is invalid, or SnapTolerance / WedgeTolerance / OutputDecimalPlaces is invalid or conflicting.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
             ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out double tolerance, out int decimalPlaces);
-            return Snapped(input, tolerance, cancellationToken, (snapped, snap) => new Builder(snapped, ResolveCrossings, cancellationToken) { OuterRingsCollapsed = snap?.OuterRingsCollapsed ?? false, SnapRounded = snap != null }.Run(), decimalPlaces);
+            return Preprocess(input, tolerance, WedgeTolerance, cancellationToken, (snapped, snap) => new Builder(snapped, ResolveCrossings, cancellationToken) { OuterRingsCollapsed = snap?.OuterRingsCollapsed ?? false, SnapRounded = snap != null }.Run(), decimalPlaces);
+        }
+
+        internal static ConstrainedTriangulation2Result Preprocess(ConstrainedMesh2Input input, double snapTolerance, double wedgeTolerance, CancellationToken cancel,
+            Func<ConstrainedMesh2Input, SnapRounding2, ConstrainedTriangulation2Result> run, int decimalPlaces = -1)
+        {
+            if (wedgeTolerance != 0 && (double.IsNaN(wedgeTolerance) || !(wedgeTolerance > 0) || double.IsInfinity(wedgeTolerance)))
+                throw new ArgumentException("WedgeTolerance must be zero or positive and finite (spec O13)");
+            if (wedgeTolerance == 0) return Snapped(input, snapTolerance, cancel, run, decimalPlaces);
+
+            new Builder(input, true, cancel).Validate();
+            bool noArea = HullHasNoArea(input);
+            int origCount = input.Points.Count;
+            int mergedV = 0, reroutedE = 0;
+            var wedged = noArea ? input : WedgeCollapse2.Apply(input, wedgeTolerance, cancel, out mergedV, out reroutedE);
+            cancel.ThrowIfCancellationRequested();
+
+            var result = Snapped(wedged, snapTolerance, cancel, run, decimalPlaces);
+            if (mergedV == 0 && reroutedE == 0) return result;
+
+            var diagnostics = new List<string> {
+                "wedge: tolerance " + wedgeTolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+                + ", merged " + mergedV + " vertices, rerouted " + reroutedE + " edges"
+            };
+            if (result.Diagnostics != null) diagnostics.AddRange(result.Diagnostics);
+            return new ConstrainedTriangulation2Result(result.Status, result.FailureKind, result.Mesh?.WithInputCount(origCount), diagnostics,
+                result.ProblemCoordinate, result.FailureDetail);
         }
 
         internal static void ResolveSnapGrid(double snapTolerance, int? outputDecimalPlaces, out double tolerance, out int decimalPlaces)
@@ -170,7 +210,7 @@ namespace g3
         /// the input has no area, exactly: a hull domain (no outer ring) whose points are all on one line, or whose outer rings each have
         /// all their vertices on one line (or fewer than two distinct points)
         /// </summary>
-        static bool HullHasNoArea(ConstrainedMesh2Input input)
+        internal static bool HullHasNoArea(ConstrainedMesh2Input input)
         {
             var outer = new List<Mesh2Ring>();
             if (input.Rings != null)

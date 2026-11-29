@@ -1,4 +1,18 @@
-oracle self-check: 509 checks passed
+# 2D meshing: the failure catalogue
+
+The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 119 covered, 0 pending, 8 deferred by the owner's scope, 2 blocked.
+The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue` (it prints the table only: replace the table below the legend with it, never redirect over this file); a test keeps it in sync.
+
+- **covered**: runs now through the oracle (or the named test), on the registered production mesher.
+- **pending**: the fixture exists and its input is checked now, including its area against the specification's value. `Meshing2CatalogueTests.Row_IsInItsState`
+  fails as soon as the row's feature is registered in `Candidates/CandidateRegistry.cs` while the row still says pending, and another test fails when the production type
+  appears without its feature. So nothing stays silently skipped.
+- **deferred**: out of the first version by a numbered decision of the owner (section 5 of the specification).
+- **blocked**: cannot run here, for the stated reason.
+
+Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. The
+`m4.*` rows (grid, wedge and Steiner post-processing, which #200's stage list calls M4) are covered, and so is `m3.refine-again`; no row is pending.
+
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
 | F-1/a | Three crossing segments | covered | f-1/a |  |
@@ -46,7 +60,7 @@ oracle self-check: 509 checks passed
 | F-17/b | A hole marker inside a hole smaller than the tolerance | covered | f-17/b | the contour collapses into one pixel; its marker must not empty the domain (area 100, at most 5 vertices); from the clean-room Q&A, MESHING2D_SNAP_QA.md answer 6 |
 | F-18/a | Building wall 4 mm along a parcel border, tolerance merges it | covered | f-18/a | dyadic analog: 2^-8 instead of 5 mm; band case (D14, w = tol): the wall at exactly tol/2, merged or not both pass |
 | F-18/b | Wall 62 mm away is kept | covered | f-18/b |  |
-| F-19 | Thin wedges, wedge tolerance | pending | m4.wedge | O13: beyond this brief; the fixture is the first of the spec's five |
+| F-19 | Thin wedges, wedge tolerance | covered | f-19 | O13: dyadic analog (o=1/32, snap=1/128, wedge=5/128); the fixture is the first of the spec's five |
 | F-20 | Long edges cross a dense polyline at tiny angles, procedural analog | covered | f-20 | the public input CDT issue-211 is not fetched here; this is an analog built from its description |
 | F-21 | Long parallel stripes: scaling check | covered | f-21 | the time target needs 20 000 stripes, run by the benchmark, not in the oracle's quadratic segment check |
 | F-22/a | Back-and-forth border, no snapping: limit stops it | covered | f-22/a |  |
