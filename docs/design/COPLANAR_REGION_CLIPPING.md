@@ -288,7 +288,7 @@ hashes move with a reason each, and a release note says "the triangulation of co
   depends on the triangle order), get no join: a triangle outside a candidate pair is a one-triangle region, exactly the old clip. A missed join costs speed (and can make the
   triangulation depend on the operand order), never exactness. A `same_plane` fallback where the reps differ would close the gap; it is a follow-up, not in this PR (the corpus run
   of this head stays valid).
-- **Known limit**: a certificate file (`CertificateFile`) of a region-clipped result cannot be checked stand-alone; the in-process certificate checks it.
+- **Certificate files**: a certificate file (`CertificateFile`, format R version 2) of a region-clipped result is checked stand-alone: the header flags carry `RegionClipping` (bit 1), and the checker applies the region rule (C2 straddle) when it is set. A version 1 file is read as `RegionClipping = false`; tampering the flag off on a region-clipped certificate is rejected (`CertificateFileTests`).
 
 Cost of the switch on procedural inputs of the corpus's sizes (`dotnet run --project benchmarks/CoplanarRegionClipping -c Release`, 4 cores, median of 3, ms; phases of the last run):
 

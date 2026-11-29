@@ -22,8 +22,8 @@ namespace geometry3Sharp.Tests
         readonly ITestOutputHelper log;
         public CertificateFileTests(ITestOutputHelper log) { this.log = log; }
 
-        // (RegionClipping = false: the file format has no regions; a certificate of a region-clipped result is checked in process only, so the
-        // stand-alone verdict would differ from the in-process one)
+        // (RegionClipping = false: these cases are the ones of format version 1; the region-clipped certificates of format version 2 have
+        // their own test below)
         static BooleanCertificate Run(DMesh3 a, DMesh3 b, Ops op, out ExactMeshBoolean eb) =>
             BooleanCertificate.Run(a, b, op, out eb, x => { x.RegionClipping = false; if (op == Ops.Intersection) x.CullOutsideA = false; });
 

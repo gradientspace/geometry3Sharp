@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
+using System.Reflection;
 using System.Threading;
 using g3;
 using gs;
@@ -1653,6 +1655,79 @@ namespace geometry3Sharp.Tests
                 $"distant union 1e8: 2 not in [{farUnion1e8.Report.ExactVolumeMin:R}, {farUnion1e8.Report.ExactVolumeMax:R}]");
             Assert.True(farUnion1e8.Report.ExactVolumeMax - farUnion1e8.Report.ExactVolumeMin < 1e-11 * 2.0);
             Assert.Equal(2.0, SolidBooleanPipeline.ComponentShiftedVolume(farUnion1e8.Result), 12);
+        }
+
+        [Fact]
+        public void ExactQuantities_FastInterval_OfAnInputPoint_EnclosesItsExactGridValue_WhenTheApproximationRounds()
+        {
+            // Two boxes along x, [0, 1] and [2^60 - 128, 2^60]: the grid center is 2^59 and the grid value of the input coordinate x = 1 is
+            // 1 - 2^59, which needs 59 bits: the approximation (grid value minus center, rounded once) is -2^59, off by 1, and the point's bound
+            // is U |a| = 64. makeFastInterval3 must widen the point by that bound, or the interval is the single double -2^59 and misses the point
+            // (the mutant that never widens, err > 0 -> err < 0, fails here). The call is by reflection: the method is private.
+            double big = Math.Pow(2, 60);
+            Func<double, double, DMesh3> slab = (x0, x1) => RoundingThinVolumeTests.Box(Vector3d.Zero, new Vector3d(1, 1, 1), q => new Vector3d(q.x == 0 ? x0 : x1, q.y, q.z));
+            DMesh3 small = slab(0, 1), far = slab(big - 128, big);
+            var arr = new ExactMeshArrangement(new List<DMesh3> { small, far });
+            arr.Compute();
+            int vid = small.VertexIndices().First(v => small.GetVertex(v).x == 1.0);
+            int id = arr.VertexPoints[0][vid];
+            Assert.Equal(ExactMeshArrangement.PointKind.Input, arr.KindOf(id));
+
+            BigInteger exactX = arr.GridValue(1.0, 0);
+            Assert.Equal(BigInteger.One - BigInteger.Pow(2, 59), exactX);
+            Assert.NotEqual(exactX, new BigInteger(arr.Approx(id).x));    // the premise: the approximation is rounded
+            Assert.True(arr.ApproxError(id) >= 1.0);                       // and its bound covers the rounding
+
+            MethodInfo method = typeof(SolidBooleanPipeline).GetMethod("makeFastInterval3", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.NotNull(method);
+            object iv = method.Invoke(null, new object[] { arr, new Dictionary<int, ExactPoint3>(), id, 0, false, Vector3d.Zero });
+            ExactInterval sx = (ExactInterval)iv.GetType().GetField("X").GetValue(iv);
+            Assert.True(new BigInteger(sx.Lo) <= exactX && exactX <= new BigInteger(sx.Hi), $"x = {exactX} not in [{sx.Lo:R}, {sx.Hi:R}]");
+            Assert.True(sx.Lo < sx.Hi);
+        }
+
+        static (DMesh3, DMesh3, ExactMeshBoolean.Operations) ContactCase(string name)
+        {
+            switch (name) {
+                case "FaceTouchPartialUnion": return (CubeAt(0, 1), Box(new Vector3d(1, 0.5, 0.5), new Vector3d(2, 1.5, 1.5)), U);
+                case "EdgeTouchUnion": return (CubeAt(0, 1), Box(new Vector3d(1, 1, 0), new Vector3d(2, 2, 1)), U);
+                case "VertexTouchUnion": return (CubeAt(0, 1), CubeAt(1, 2), U);
+                case "FaceTouchDifference": return (CubeAt(0, 1), Box(new Vector3d(1, 0, 0), new Vector3d(2, 1, 1)), D);
+                case "InnerFaceTouchDifference": return (CubeAt(0, 4), Box(new Vector3d(0, 1, 1), new Vector3d(2, 3, 3)), D);
+                case "SphereTouchUnion": return (Sphere(Vector3d.Zero, 1, 5), Sphere(new Vector3d(2, 0, 0), 1, 5), U);
+                case "SphereInSphereTouchDifference": return (Sphere(Vector3d.Zero, 2, 5), Sphere(new Vector3d(1, 0, 0), 1, 5), D);
+                default: return (Sphere(Vector3d.Zero, 1, 5), Sphere(new Vector3d(2, 0, 0), 1, 5), D);   // SphereTouchDifference
+            }
+        }
+
+        [Theory]
+        [InlineData("FaceTouchPartialUnion")]
+        [InlineData("EdgeTouchUnion")]
+        [InlineData("VertexTouchUnion")]
+        [InlineData("FaceTouchDifference")]
+        [InlineData("InnerFaceTouchDifference")]
+        [InlineData("SphereTouchUnion")]
+        [InlineData("SphereInSphereTouchDifference")]
+        [InlineData("SphereTouchDifference")]
+        public void Standard_ContactingInputs_AreNotRefused_UnderEverySimilarity(string name)
+        {
+            // Inputs that touch (a face, an edge, a vertex, a sphere on a sphere) give contacts, pairs and zips in the exact result and in the rounding repair.
+            // TopologyPreservation compares the components and the Euler characteristic of the exact and the rounded result, so a legitimate contact
+            // must not make Standard refuse: the run succeeds in every placement (the rotated one makes the contacts approximate), and the verified result is
+            // the unverified one (Standard changes nothing but the report)
+            foreach (Similarity sim in Similarity.All()) {
+                var (a, b, op) = ContactCase(name);
+                var std = new SolidBooleanPipeline(Invariance.Transformed(a, sim), Invariance.Transformed(b, sim), op) { Verification = V.Standard };
+                Assert.True(std.Compute(), sim.Name + ": " + std.Status + " " + std.Error);
+                var none = new SolidBooleanPipeline(Invariance.Transformed(a, sim), Invariance.Transformed(b, sim), op);
+                Assert.True(none.Compute(), sim.Name + ": " + none.Status + " " + none.Error);
+                Assert.Equal(none.Result.TriangleCount, std.Result.TriangleCount);
+                Assert.Equal(none.Result.VertexCount, std.Result.VertexCount);
+                Assert.Equal(std.Report.ExactComponents, std.Report.RoundedComponents);
+                Assert.Equal(std.Report.ExactEulerCharacteristic, std.Report.RoundedEulerCharacteristic);
+                // (a contact result is not a manifold, by design; it is the same one with and without the checks)
+                Assert.Equal(MeshRobustRepair.NotCleanReason(none.Result), MeshRobustRepair.NotCleanReason(std.Result));
+            }
         }
 
         [Fact]
