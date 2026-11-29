@@ -67,7 +67,7 @@ Columns: Switch (default) | Determinism test (parallel == serial, repeats) | Str
 | ContouringSmoothCertificate | `ParallelCompute` (true) | Affine3Tests.ContouringSmoothCertificate_UsesCacheAndMatchesSerialParallelAndReuse | bit | none |
 | ContouringTopologyCertificate | none | ContouringTopologyCertificateTests.Cells_ParallelEqualsSerial_Repeated; OrderAdversaryTests.TopologyCertificate_AnyLoopOrder_SameCellsAndReasons | cells and reasons | none |
 | WindingContouring, VolumeSampleCells | none | OrderAdversaryTests.Contouring_AnyLoopOrder_BitIdentical (indirect) | bit | no test of its own |
-| WindingNumberOctree | none | none | - | **defect #1878**: the sign of a zero node value follows the schedule. Probed otherwise equal |
+| WindingNumberOctree | none | WindingNumberOctreeDeterminismTests (serial, loop orders, parallel builds, thread witness, two meshes, similarity, reuse) | bit | #1878 fixed: a rounded zero is +0 |
 | TerrainDualContouring | none | ParallelOrderDeterminismTests.TerrainDualContouring_RepeatedRuns_BitIdentical | bit, repeats only | no parallel == serial test. Probed (adaptive and uniform, 8 runs): bit-equal |
 | TerrainGridTin | none (`Parallel.For` with per-thread maxima) | TerrainGridTinTests.Compute_InParallelThreads_GivesTheSameResult | mesh equal | reduction is a max (exact); no serial run |
 | TerrainVolumeDifference, TerrainSlope | none | ParallelOrderDeterminismTests.XYOverlapPairs_Sorted | sorted | `TerrainSlope.tanCache` is a static cache (H6), no concurrency test |
@@ -174,7 +174,7 @@ to turn the pattern into one.
 | Issue | Operation | Difference | Runs |
 |---|---|---|---|
 | [#1877](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1877) | `MarchingCubesPro.Generate`, `ParallelCompute` = true | vertex and triangle ids / order differ between runs and from serial; geometry equal as a set | 20 of 20 |
-| [#1878](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1878) | `WindingNumberOctree.NodeValue`, `PropagateValues` = true | the sign of a zero value is +0 or -0 by schedule; cells and values otherwise equal | 12 of 12 (2365 nodes) |
+| [#1878](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1878) | `WindingNumberOctree.NodeValue`, `PropagateValues` = true | the sign of a zero value is +0 or -0 by schedule; cells and values otherwise equal | 12 of 12 (2365 nodes); fixed |
 
 Probed without a difference (bit compare, loop orders -1/1/2/3 and 6 to 20 parallel runs, also under load): MarchingCubes,
 MeshSignedDistanceGrid (narrow band, flood fill), CachingMeshSDF, MeshScalarSamplingGrid, MeshWallThickness (3 methods), MeshICP,

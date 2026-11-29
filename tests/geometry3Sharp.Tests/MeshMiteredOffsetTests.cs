@@ -1497,6 +1497,77 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void ValidationMessages_DegenerateAndOutOfRangeInputs_And_RoundingCleanFlag()
+        {
+            // Each refusal names its reason (mutation shard mitered-offset-1: the messages were unchecked).
+            void refused(MeshMiteredOffset o, MeshMiteredOffset.OffsetStatus status, string phrase)
+            {
+                Assert.False(o.Compute());
+                Assert.Equal(status, o.Status);
+                Assert.Null(o.Result);
+                Assert.Contains(phrase, o.Error);
+            }
+            var op = new MeshMiteredOffset { Mesh = null, Distance = 0.1 };
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidInput, "null or empty");
+            op.Mesh = Box(Vector3d.Zero, Vector3d.One);
+            op.Mode = (MeshMiteredOffset.OffsetModes)99;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidParameters, "Mode");
+            op.Mode = MeshMiteredOffset.OffsetModes.Outward;
+            op.Distance = 0;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidParameters, "Distance must be finite and positive");
+            op.Distance = 0.1;
+            op.MiterLimit = 0.5;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidParameters, "MiterLimit");
+            op.MiterLimit = 4.0;
+            DMesh3 bad = Box(Vector3d.Zero, Vector3d.One);
+            bad.SetVertex(0, new Vector3d(0, double.PositiveInfinity, 0));
+            op.Mesh = bad;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidInput, "non-finite");
+            using (var cts = new CancellationTokenSource()) {
+                cts.Cancel();
+                var c = new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, Vector3d.One), Distance = 0.1, Cancellation = cts.Token };
+                refused(c, MeshMiteredOffset.OffsetStatus.Cancelled, "cancelled");
+            }
+
+            // Only degenerate triangles (coincident vertices): nothing to offset
+            var degen = new DMesh3();
+            int v0 = degen.AppendVertex(Vector3d.Zero), v1 = degen.AppendVertex(Vector3d.AxisX), v2 = degen.AppendVertex(Vector3d.AxisX);
+            degen.AppendTriangle(v0, v1, v2);
+            refused(new MeshMiteredOffset { Mesh = degen, Distance = 0.1 }, MeshMiteredOffset.OffsetStatus.InvalidInput, "no non-degenerate triangles");
+
+            // Extent below 2^-900 and above 2^900
+            double tiny = Math.Pow(2, -950), huge = Math.Pow(2, 950);
+            refused(new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, new Vector3d(tiny, tiny, tiny)), Distance = tiny * 0.1 },
+                MeshMiteredOffset.OffsetStatus.InvalidInput, "extent");
+            refused(new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, new Vector3d(huge, huge, huge)), Distance = huge * 0.1 },
+                MeshMiteredOffset.OffsetStatus.InvalidInput, "extent");
+
+            // A Distance below the resolution of the world coordinates (unit cube at 2^20)
+            double w = Math.Pow(2, 20);
+            refused(new MeshMiteredOffset { Mesh = Box(new Vector3d(w, w, w), new Vector3d(w + 1, w + 1, w + 1)), Distance = Math.Pow(2, -30) },
+                MeshMiteredOffset.OffsetStatus.InvalidParameters, "below floating-point resolution");
+
+            // RoundingClean: true after the strict check, false without it; both on a cube centred at the origin
+            // (the verification in normalized coordinates) and off it (the world-coordinate verification), and for the
+            // empty result of a deep inset
+            foreach (Vector3d lo in new[] { new Vector3d(-0.5, -0.5, -0.5), Vector3d.Zero }) {
+                foreach (bool safe in new[] { true, false }) {
+                    var r = new MeshMiteredOffset { Mesh = Box(lo, lo + Vector3d.One), Distance = 0.1, SafeRounding = safe };
+                    Assert.True(r.Compute(), r.Error);
+                    Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, r.Status);
+                    Assert.Equal(safe, r.RoundingClean);
+                    Assert.Equal(0, r.Contacts);
+                    Assert.Equal(1.2 * 1.2 * 1.2, Volume(r.Result), 8);
+                    r.Mode = MeshMiteredOffset.OffsetModes.Inward;
+                    r.Distance = 0.6;
+                    Assert.True(r.Compute(), r.Error);
+                    Assert.Equal(MeshMiteredOffset.OffsetStatus.Empty, r.Status);
+                    Assert.Equal(safe, r.RoundingClean);
+                }
+            }
+        }
+
+        [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
             // Strictly convex 5-sided pyramid whose apex has two unequal oblique dual apices
@@ -2215,6 +2286,102 @@ namespace geometry3Sharp.Tests
             Assert.False(disjointSliverOp.Compute());
             Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, disjointSliverOp.Status);
             Assert.Null(disjointSliverOp.Result);
+        }
+
+        [Fact]
+        public void VerifyResultDistances_RimExemption_MatchesBruteForceSegmentDistance()
+        {
+            // The DoubleSided rim exemption asks the boundary-edge BVH for the nearest rim edge (mutation shard
+            // mitered-offset-3: the box distance, the split and the pruning of SegmentBvh). Each query is one result
+            // vertex lying on the input (distance 0 < 0.9 d), so it passes exactly when the nearest of 65 boundary edges
+            // in general 3D position (a random walk, plus one zero-length edge) is within 1.1 d; the expected answer is
+            // the brute-force minimum over all edges.
+            var rnd = new Random(20261129);
+            double d = 0.1, rim = 1.1 * d;
+            var segs = new List<(Vector3d a, Vector3d b)>();
+            Vector3d cur = Vector3d.Zero;
+            Vector3d rdir() => new Vector3d(rnd.NextDouble() * 2 - 1, rnd.NextDouble() * 2 - 1, rnd.NextDouble() * 2 - 1);
+            for (int i = 0; i < 64; ++i) {
+                Vector3d next = cur + 0.35 * rdir();
+                segs.Add((cur, next));
+                cur = next;
+            }
+            segs.Add((new Vector3d(2, -1, 0.5), new Vector3d(2, -1, 0.5)));
+            double segDist(Vector3d a, Vector3d b, Vector3d q)
+            {
+                Vector3d ab = b - a;
+                double l2 = ab.LengthSquared;
+                double s = l2 > 0 ? MathUtil.Clamp((q - a).Dot(ab) / l2, 0, 1) : 0;
+                return (q - (a + s * ab)).Length;
+            }
+            int accepted = 0, rejected = 0;
+            for (int k = 0; k < 400; ++k) {
+                var (a, b) = segs[k % segs.Count];
+                Vector3d dir = rdir();
+                if (dir.Length < 1e-3) continue;
+                Vector3d q = Vector3d.Lerp(a, b, rnd.NextDouble()) + (rnd.NextDouble() * 2.5 * d) * dir.Normalized;
+                double best = double.MaxValue;
+                foreach (var s in segs) best = Math.Min(best, segDist(s.a, s.b, q));
+                if (Math.Abs(best - rim) < 1e-3 * d) continue;
+                var input = new DMesh3();
+                input.AppendTriangle(input.AppendVertex(q), input.AppendVertex(q + new Vector3d(1e-3, 0, 0)), input.AppendVertex(q + new Vector3d(0, 1e-3, 0)));
+                var res = new DMesh3();
+                res.AppendVertex(q);
+                bool ok = MeshMiteredOffset.verify_result_distances_core(res, input, segs, d, MeshMiteredOffset.OffsetModes.DoubleSided, 4.0,
+                    CancellationToken.None, out var st, out var msg);
+                Assert.True(ok == (best <= rim), $"query {k} at {q}: nearest rim edge {best / d:G6} d, accepted {ok} ({msg})");
+                if (ok) accepted++; else { rejected++; Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st); }
+            }
+            Assert.True(accepted > 100 && rejected > 100, accepted + " accepted, " + rejected + " rejected");
+        }
+
+        [Fact]
+        public void SplitClosedAndOpenComponents_WeldsSoups_AndRoutesDegenerateTrianglesToTheOpenPart()
+        {
+            // (mutation shard mitered-offset-3: the split was only reached through SolidBooleanPipeline)
+            static void appendSoup(DMesh3 dst, DMesh3 src, Vector3d shift)
+            {
+                foreach (int tid in src.TriangleIndices()) {
+                    Index3i f = src.GetTriangle(tid);
+                    dst.AppendTriangle(dst.AppendVertex(src.GetVertex(f.a) + shift), dst.AppendVertex(src.GetVertex(f.b) + shift),
+                        dst.AppendVertex(src.GetVertex(f.c) + shift));
+                }
+            }
+            var input = new DMesh3();
+            appendSoup(input, Box(Vector3d.Zero, Vector3d.One), Vector3d.Zero);                        // closed, unwelded
+            appendSoup(input, Box(Vector3d.Zero, Vector3d.One), new Vector3d(3, 0, 0));                // a second closed body
+            appendSoup(input, OpenFlatPlate(0, 1, 0, 1, 0), new Vector3d(0, 3, 0));                     // open sheet
+            input.AppendTriangle(input.AppendVertex(new Vector3d(5, 5, 5)), input.AppendVertex(new Vector3d(5, 5, 5)), input.AppendVertex(new Vector3d(6, 5, 5)));
+            input.AppendTriangle(input.AppendVertex(new Vector3d(7, 5, 5)), input.AppendVertex(new Vector3d(8, 5, 5)), input.AppendVertex(new Vector3d(8, 6, 5)));
+            input.AppendTriangle(input.AppendVertex(new Vector3d(9, 5, 5)), input.AppendVertex(new Vector3d(10, 5, 5)), input.AppendVertex(new Vector3d(10, 5, 5)));
+            int plateTris = OpenFlatPlate(0, 1, 0, 1, 0).TriangleCount;
+
+            MeshMiteredOffset.SplitClosedAndOpenComponents(input, out DMesh3 closedPart, out DMesh3 openPart);
+            Assert.Equal(24, closedPart.TriangleCount);
+            Assert.True(ExactMeshBoolean.IsWindingClosed(closedPart));
+            Assert.Equal(2.0, Volume(closedPart), 12);
+            // the open sheet, the free triangle and the two degenerate ones (kept as they are)
+            Assert.Equal(plateTris + 3, openPart.TriangleCount);
+            Assert.False(ExactMeshBoolean.IsWindingClosed(openPart));
+            AxisAlignedBox3d ob = openPart.CachedBounds;
+            Assert.Equal(0, ob.Min.x);
+            Assert.Equal(10, ob.Max.x);
+            Assert.Equal(3, ob.Min.y);
+
+            // a non-finite triangle goes to the open part as well, and does not touch the closed part
+            var bad = new DMesh3(input);
+            bad.AppendTriangle(bad.AppendVertex(new Vector3d(double.NaN, 0, 0)), bad.AppendVertex(new Vector3d(1, 0, 0)), bad.AppendVertex(new Vector3d(0, 1, 0)));
+            MeshMiteredOffset.SplitClosedAndOpenComponents(bad, out DMesh3 closed2, out DMesh3 open2);
+            Assert.Equal(24, closed2.TriangleCount);
+            Assert.Equal(plateTris + 4, open2.TriangleCount);
+
+            MeshMiteredOffset.SplitClosedAndOpenComponents(null, out DMesh3 cn, out DMesh3 on);
+            Assert.Equal(0, cn.TriangleCount + on.TriangleCount);
+
+            DMesh3 all = MeshMiteredOffset.CombinePreservingAll(closedPart, openPart);
+            Assert.Equal(closedPart.TriangleCount + openPart.TriangleCount, all.TriangleCount);
+            Assert.Equal(closedPart.TriangleCount, MeshMiteredOffset.CombinePreservingAll(closedPart, null).TriangleCount);
+            Assert.Equal(openPart.TriangleCount, MeshMiteredOffset.CombinePreservingAll(new DMesh3(), openPart).TriangleCount);
         }
 
         [Fact]
