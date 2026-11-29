@@ -283,7 +283,7 @@ namespace gs
             }
             if (ComputeCertifiedBound) {
                 var h = new MeshHausdorffDistance(from, refMesh) {
-                    SpatialB = refSpatial, Symmetric = false, Tolerance = CertifiedTolerance, CancelF = CancelF
+                    SpatialB = refSpatial, Symmetric = false, CertifiedUpper = true, Tolerance = CertifiedTolerance, CancelF = CancelF
                 };
                 if (h.Compute() == false)
                     return false;
@@ -312,13 +312,25 @@ namespace gs
                 lo[i] = hi[i] = double.NaN;
                 converged[i] = true;
             }
-            var bounds = new TriangleDeviationBounds(refSpatial.Mesh);
+            // certified (#1814): the corner distances' upper bounds are certified (to their closest triangle), the subdivision is the
+            // rounding-aware one of MeshHausdorffDistance; the lower bound stays the computed distance of the corners and points
+            var bounds = new TriangleDeviationBounds(refSpatial.Mesh) { Certified = true, PointDistance = true };
+            double[] cornerUpper = new double[Mesh.MaxVertexID];
+            gParallel.ForEach(Mesh.VertexIndices(), (vid) => {
+                int near = ClosestTriangle[vid];
+                if (CancelF() || Mesh.GetVtxEdgeCount(vid) == 0 || near == DMesh3.InvalidID) { cornerUpper[vid] = double.NaN; return; }
+                Vector3d p = from.GetVertex(vid);
+                DistPoint3Triangle3 q = MeshQueries.TriangleDistance(refSpatial.Mesh, near, p);
+                cornerUpper[vid] = CertifiedTriangleBounds.PointTriangleUpper(p, q.Triangle.V0, q.Triangle.V1, q.Triangle.V2,
+                    q.TriangleBaryCoords.y, q.TriangleBaryCoords.z);
+            });
             gParallel.ForEach(Mesh.TriangleIndices(), (tid) => {
                 if (CancelF()) return;
                 Index3i t = Mesh.GetTriangle(tid);
                 Vector3d w;
-                converged[tid] = bounds.MaxDistance(refSpatial, from.GetVertex(t.a), from.GetVertex(t.b), from.GetVertex(t.c),
+                converged[tid] = bounds.MaxDistanceCertified(refSpatial, from.GetVertex(t.a), from.GetVertex(t.b), from.GetVertex(t.c),
                     Math.Abs(VertexDeviation[t.a]), Math.Abs(VertexDeviation[t.b]), Math.Abs(VertexDeviation[t.c]),
+                    cornerUpper[t.a], cornerUpper[t.b], cornerUpper[t.c],
                     ClosestTriangle[t.a], ClosestTriangle[t.b], ClosestTriangle[t.c],
                     tol, MaxTriangleSubdivisions, out lo[tid], out hi[tid], out w);
                 worst[tid] = w + refOffset;
