@@ -182,14 +182,15 @@ namespace geometry3Sharp.Tests
                 new Similarity("2^" + e, ExactPoint3.ScaleB(1.0, e), Matrix3d.Identity, Vector3d.Zero))).ToList();
             Func<double, long> bits = BitConverter.DoubleToInt64Bits;
             for (int i = 0; i < 400; ++i) {
-                double r = 1.0 + 4 * rnd.NextDouble(), ratio = 3.0 + 100.0 * rnd.NextDouble();
+                double r = 1.0 + 4 * rnd.NextDouble(), ratio = i % 5 == 4 ? 1.0 + ExactPoint3.ScaleB(rnd.NextDouble(), -20) : 3.0 + 100.0 * rnd.NextDouble();
                 // a third of the samples near the blocked limit (relative gap 2^-45 .. 2^-21), the others anywhere below r
                 double p = i % 3 == 0 ? r * (1 - ExactPoint3.ScaleB(1.0 + rnd.NextDouble(), -45 + rnd.Next(24))) : r * rnd.NextDouble();
                 foreach (bool pull in new[] { false, true }) {
                     double k = (pull ? 2.0 : 1.0) / ratio;
+                    if (!(k < 1)) continue;
                     double a0 = PassageWrap.MaxAlpha(r, p, ratio, pull);
                     double scaled0 = PassageWrap.MaxAlphaScaled(r, p, k);
-                    bool nearBlocked = !(r - p >= 9.5367431640625e-07 * r);
+                    bool nearBlocked = !(r - p >= 9.5367431640625e-07 * r) || !((1 - k * k) >= 9.765625e-04);
                     if (nearBlocked) Assert.Equal(bits(scaled0), bits(a0));
                     foreach (var sim in frames) {
                         double a = PassageWrap.MaxAlpha(sim.ApplyLength(r), sim.ApplyLength(p), ratio, pull);
@@ -231,12 +232,25 @@ namespace geometry3Sharp.Tests
         [InlineData(3.0, -40, false)]
         [InlineData(1.0, -30, false)]
         [InlineData(5.0, -22, true)]
-        [InlineData(5.0, -19, false)]    // closed form side of the threshold: error well below 1e-3
-        public void MaxAlpha_NearBlocked_OrdinaryScale_MatchesTheDefiningEquation(double r, int gapExp, bool pull)
+        [InlineData(1.0, -26, false)]    // relative gap between 2^-30 and 2^-20: the scaled form; the closed form is off by ~1e-7 there
+        [InlineData(3.0, -24, false)]
+        [InlineData(7.0, -23, false)]
+        [InlineData(5.0, -17, false)]    // closed form side of the threshold (gap 7.6e-6 > 2^-20 r): the accuracy of the closed form is checked here
+        public void MaxAlpha_NearBlocked_OrdinaryScale_MatchesTheDefiningEquation(double r, int gapExp, bool pull) => CheckNearBlocked(r, gapExp, pull, 30.0);
+
+        // ratio 3: the closed form's error is about 1e-7 at relative gaps between 2^-30 and 2^-20 (a threshold of 2^-30 would keep the closed form there)
+        [Theory]
+        [InlineData(7.0, -27, false)]
+        [InlineData(7.0, -26, false)]
+        [InlineData(3.0, -27, false)]
+        [InlineData(5.0, -31, false)]
+        [InlineData(3.0, -30, false)]
+        public void MaxAlpha_NearBlocked_Ratio3_MatchesTheDefiningEquation(double r, int gapExp, bool pull) => CheckNearBlocked(r, gapExp, pull, 3.0);
+
+        static void CheckNearBlocked(double r, int gapExp, bool pull, double ratio)
         {
             double gap = ExactPoint3.ScaleB(1.0, gapExp);
             double p = r - gap;
-            const double ratio = 30.0;
             double a = PassageWrap.MaxAlpha(r, p, ratio, pull);
             decimal rd = (decimal)r, pd = rd - 1m / (decimal)(1L << -gapExp), kd = (pull ? 2m : 1m) / (decimal)ratio;
             decimal exact = ReferenceMaxAlpha(rd, pd, kd);
@@ -246,6 +260,27 @@ namespace geometry3Sharp.Tests
             // the residual of the defining equation at the exact root is 0: (r - k a)^2 - a^2 - p^2
             decimal t = rd - kd * exact;
             Assert.True(Math.Abs(t * t - exact * exact - pd * pd) < 1e-20m);
+        }
+
+        // k near 1 (#1777, the review of 850e45ec5): 1 - k^2 in the denominator of the closed form cancels; the scaled form is used below 1 - k^2 = 2^-10
+        [Theory]
+        [InlineData(3.0, 1.0, 0, false)]     // ratio 1 + 2^-50: k = 1 - 2^-50
+        [InlineData(3.0, 1.0, 0, true)]      // pulled: k = 2 / ratio, ratio 2 + 2^-46
+        [InlineData(3.0, 1.0, 1, false)]
+        [InlineData(3.0, 2.0, 1, true)]
+        [InlineData(7.0, 3.0, 1, false)]
+        public void MaxAlpha_KNearOne_MatchesTheDefiningEquation(double r, double p, int variant, bool pull)
+        {
+            // ratio as an exact double and as a decimal: 1 + 2^-50 (k < 1 without pulling), or 2 + 2^-46 (k = 2 / ratio < 1 with pulling); variant 1: 1 + 2^-30 / 2 + 2^-26
+            int e = variant == 0 ? 50 : 30;
+            double ratio = (pull ? 2.0 : 1.0) + ExactPoint3.ScaleB(1.0, -(pull ? e - 4 : e));
+            decimal ratioD = (pull ? 2m : 1m) + 1m / (decimal)(1L << (pull ? e - 4 : e));
+            double a = PassageWrap.MaxAlpha(r, p, ratio, pull);
+            decimal kd = (pull ? 2m : 1m) / ratioD;
+            decimal exact = ReferenceMaxAlpha((decimal)r, (decimal)p, kd);
+            Assert.True(exact > 0m && a > 0);
+            decimal rel = Math.Abs((decimal)a - exact) / exact;
+            Assert.True(rel < 1e-9m, $"a={a:R} exact={exact} rel={rel}");
         }
 
         // the root a = r (1 - u^2) / (k + sqrt(k^2 + (1 - k^2)(1 - u^2))) in decimal arithmetic, u = p / r, 1 - u^2 = (r - p)(r + p) / r^2: no cancellation

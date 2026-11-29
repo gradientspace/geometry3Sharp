@@ -157,12 +157,15 @@ namespace gs
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
         // clearances in [2^-100, 2^100]: r^2 and p^2 cannot overflow or lose their precision to underflow
         const double OrdinaryMin = 7.888609052210118e-31, OrdinaryMax = 1.2676506002282294e30;
-        // below this relative gap (r - p) / r = 2^-20 the closed form cancels catastrophically (#1777). With w = r^2 - p^2 ~ 2 r^2 delta the
-        // numerator sqrt(S) - r k = (1 - k^2) w / (sqrt(S) + r k) of the closed form is ~ (1 - k^2) r delta / k, and it carries an absolute error of a
-        // few eps r max(k, (1 - k^2) / k) from the rounding of r^2, p^2, w and S, so its relative error is at most about
-        // 4 eps / ((1 - k^2) delta): 9.3e-10 / (1 - k^2) at delta = 2^-20, far below 1 - BoundSafety (1e-3) unless the offset ratio is within 1e-6 of 1.
-        // At and above the threshold the closed form of the original code is kept bit for bit.
+        // The closed form cancels catastrophically in two places (#1777), so the scaled form is used there instead. (1) Near the blocked limit, below the
+        // relative gap (r - p) / r = delta = 2^-20: with w = r^2 - p^2 ~ 2 r^2 delta the numerator sqrt(S) - r k = (1 - k^2) w / (sqrt(S) + r k) of the
+        // closed form is ~ (1 - k^2) r delta / k, and it carries an absolute error of a few eps r max(k, (1 - k^2) / k) from the rounding of r^2, p^2, w and S.
+        // (2) For k near 1 (an offset ratio near 1, or near 2 with pulled points), where 1 - k^2 in the denominator cancels: below 1 - k^2 = 2^-10.
+        // At and above both thresholds the relative error of the closed form is at most about 4 eps / ((1 - k^2) delta) <= 4 eps 2^10 2^20 = 9.5e-10,
+        // far below 1 - BoundSafety (1e-3), and the closed form of the original code is kept bit for bit.
         const double NearBlockedFraction = 9.5367431640625e-07;
+        // 2^-10: the smallest 1 - k^2 for which the closed form is used
+        const double NearOneMinusKSquared = 9.765625e-04;
 
         public PassageWrap(DMesh3 mesh)
         {
@@ -173,7 +176,7 @@ namespace gs
         /// The largest alpha for which a pin of radius pinRadius is kept clear at an input clearance r with offset alpha / offsetRatio
         /// (or 2 alpha / offsetRatio with pulled points): the root of (r - k a)^2 - a^2 = p^2 with k = 1 / offsetRatio (2 / offsetRatio),
         /// 0 if r &lt;= p (also for a negative pin radius, and for an infinite clearance, where the result used to be NaN).
-        /// Closed form on clearances in [2^-100, 2^100] with (r - p) / r at least 2^-20 (the bits of the original code); outside it, and nearer to the blocked limit (#1777),
+        /// Closed form on clearances in [2^-100, 2^100] with (r - p) / r at least 2^-20 and 1 - k^2 at least 2^-10 (the bits of the original code); outside it, nearer to the blocked limit or with k near 1 (#1777),
         /// computed in scaled rationalized form a = r (1 - u^2) / (k + sqrt(k^2 + (1 - k^2)(1 - u^2))) with u = p / r
         /// and 1 - u = (r - p) / r to avoid overflow/underflow of r^2, p^2 and cancellation near p = r.
         /// </summary>
@@ -184,7 +187,7 @@ namespace gs
                 return 0;
             double r = inputClearance, p = pinRadius;
             // the ordinary range away from the blocked limit keeps the closed form of the original code bit for bit (the scaled form below differs in the last bits)
-            if (r >= OrdinaryMin && r <= OrdinaryMax && p <= OrdinaryMax && r - p >= NearBlockedFraction * r)
+            if (r >= OrdinaryMin && r <= OrdinaryMax && p <= OrdinaryMax && r - p >= NearBlockedFraction * r && (1 - k * k) >= NearOneMinusKSquared)
                 return (-r * k + Math.Sqrt(r * r * k * k + (1 - k * k) * (r * r - p * p))) / (1 - k * k);
             return MaxAlphaScaled(r, p, k);
         }

@@ -11,11 +11,11 @@ What is shown, by kind:
   layer is not observable: halfSum, halfLen and the result are each rounded outward, which is a redundancy of the code.
 * `lemma_*` and `design_doc_*`: facts of real arithmetic from their premises alone (optimality, monotonicity in the pin radius, the barycentric
   identity and Claims 1-2 and the 1-Lipschitz bound of docs/design/PASSAGE_WRAP.md). They hold whatever the C# text says; they have no controls.
-* Replays (binary64, Z3 floating point on concrete values, or exact fractions): the constants of the C# text are 2^-100, 2^100 and 2^-20 (the
-  ordinary range and the near-blocked threshold of #1777), the dispatch of MaxAlpha at r = 3, p = 3 - 2^-50 picks the scaled form, and the closed form
+* Replays (binary64, Z3 floating point on concrete values, or exact fractions): the constants of the C# text are 2^-100, 2^100, 2^-20 and 2^-10 (the
+  ordinary range and the thresholds of #1777), the dispatch of MaxAlpha at r = 3, p = 3 - 2^-50 and at k = 1 - 2^-50 picks the scaled form, and the closed form
   over-estimates at r = 7, p = r - ulp(r), ratio 3 by more than 5 %, the two forms agree to 1e-8 at the threshold, and the extreme-scale witnesses (2^600, 2^-600,
   `IntervalLowerBound` overflow, `SafeLength` subnormal squares, `PolylineDistance` dot underflow, `estimate` division order, adjacent-double
-  stall). The replays of `MaxAlpha` at 2^+-600 evaluate the scaled form's expression as a Python transcription, not the C# text.
+  stall). All `MaxAlpha` replays (the 2^+-600 witnesses, the dispatch, the closed form and the scaled form) evaluate a Python transcription of the C# expressions, not the C# text; the `lemma_` row of the error bound is arithmetic on the formula of the C# comment, not a derivation.
 * Pinned but not modelled, for drift detection only: the closed-form dispatch condition itself (checked by the replay values, not parsed),
   `SafeLength`, the rest of `PolylineClearance` (the margin 1e-12 * diag, the branch and bound loop), `estimate` and `SegmentDistance` beyond the
   dot-underflow replay. A changed span fails `source_contract` until it is reviewed and its hash updated.
@@ -31,9 +31,9 @@ from check_pilot_obligations import ROOT, check_expr, main, report, source_contr
 SOURCE = 'mesh_ops/PassageWrap.cs'
 ANCHORS = [
     ('const double MinNormal', 'public PassageWrap(DMesh3 mesh)',
-     '9d0d02c46d4a6fc36fb2d06e8b17d1d3478131ba9ae18a03845b4c350cce1998'),
+     '8021655adbab34c0dcf7512a5a0c06d63099fbd26292ce59956f64724436ab06'),
     ('public static double MaxAlpha(', 'static double SafeLength(',
-     'b6b1fdc04cd40ce4c523e8d2d6ba5267c8850cfe259bae529a0e8cae9450a875'),
+     '03283ee829794d3d843beaebd3d51f36758c2e94c4bb3e2ace0f3416c1611658'),
     ('static double SafeLength(', 'internal static void PolylineClearance(',
      '4590fbddece271709362b724e4f8754d39f50c09eba5450de319435dddc99f50'),
     ('internal static void PolylineClearance(', 'public bool Compute()',
@@ -143,10 +143,11 @@ def closed_form_from_source(text, r, p, k):
 
 
 def source_constants(text):
-    """OrdinaryMin, OrdinaryMax and NearBlockedFraction from the C# text."""
+    """OrdinaryMin, OrdinaryMax, NearBlockedFraction and NearOneMinusKSquared from the C# text."""
     m = re.search(r'const double OrdinaryMin = ([^,]+), OrdinaryMax = ([^;]+);', text)
     f = re.search(r'const double NearBlockedFraction = ([^;]+);', text)
-    return float(m.group(1)), float(m.group(2)), float(f.group(1))
+    n = re.search(r'const double NearOneMinusKSquared = ([^;]+);', text)
+    return float(m.group(1)), float(m.group(2)), float(f.group(1)), float(n.group(1))
 
 
 def max_alpha_obligations(timeout_ms, text=None):
@@ -354,13 +355,17 @@ def replay_fp():
     # 3. Near-blocked r = 3, p = 3 - 2^-50 (#1777): the dispatch of MaxAlpha (r - p >= NearBlockedFraction * r) is false there, so the C# runs the scaled
     # form: positive and accurate (~30*gap); the closed form of the original code over-estimates it by more than 5 %.
     text = (ROOT / SOURCE).read_text(encoding='utf-8-sig')
-    ordinary_min, ordinary_max, near_blocked_fraction = source_constants(text)
+    ordinary_min, ordinary_max, near_blocked_fraction, near_one_minus_k_squared = source_constants(text)
     r_nb = 3.0
     gap = 2.0**-50
     p_nb = r_nb - gap
     sterbenz_gap = z3.fpSub(rnd, fp(r_nb), fp(p_nb))
-    closed_side = lambda rv, pv: z3.is_true(z3.simplify(z3.fpGEQ(
-        z3.fpSub(rnd, fp(rv), fp(pv)), z3.fpMul(rnd, fp(near_blocked_fraction), fp(rv)))))
+    def closed_side(rv, pv, ratio=30.0):
+        # the dispatch of MaxAlpha, transcribed: r - p >= NearBlockedFraction * r and 1 - k * k >= NearOneMinusKSquared (k = 1 / ratio)
+        k = z3.fpDiv(rnd, fp(1.0), fp(ratio))
+        return z3.is_true(z3.simplify(z3.And(
+            z3.fpGEQ(z3.fpSub(rnd, fp(rv), fp(pv)), z3.fpMul(rnd, fp(near_blocked_fraction), fp(rv))),
+            z3.fpGEQ(z3.fpSub(rnd, fp(1.0), z3.fpMul(rnd, k, k)), fp(near_one_minus_k_squared)))))
     new_nb = _fp_max_alpha(f64, rnd, r_nb, p_nb, 30.0)
     approx_nb = 30.0 * gap
     nb_err = z3.fpAbs(z3.fpSub(rnd, new_nb, fp(approx_nb)))
@@ -413,14 +418,17 @@ def replay_fp():
             and not closed_side(r_nb, p_nb) and closed_side(3.0, p_thr)
             and z3.is_true(z3.simplify(z3.fpLT(nb_err, fp(1e-9 * approx_nb)))),
         'closed_form_over_estimates_alpha_near_the_blocked_limit_issue_1777':
-            z3.is_true(z3.simplify(z3.fpGT(old_over, z3.fpMul(rnd, fp(0.05), new_12)))) and not closed_side(r_12, p_12),
+            z3.is_true(z3.simplify(z3.fpGT(old_over, z3.fpMul(rnd, fp(0.05), new_12)))) and not closed_side(r_12, p_12, 3.0)
+            and not closed_side(3.0, 1.0, 1.0 + 2.0**-50),
         'closed_form_and_scaled_form_agree_to_1e_8_at_the_threshold':
             z3.is_true(z3.simplify(z3.fpLT(thr_diff, z3.fpMul(rnd, fp(1e-8), thr_scaled)))),
-        'ordinary_range_constants_are_2_pow_pm100_and_the_threshold_is_2_pow_m20':
-            ordinary_min == 2.0**-100 and ordinary_max == 2.0**100 and near_blocked_fraction == 2.0**-20,
-        'lemma_closed_form_error_bound_at_the_threshold_is_below_the_bound_safety_margin':
-            # the derivation in the comment at NearBlockedFraction: relative error <= 4 eps / ((1 - k^2) delta), for 1 - k^2 >= 2^-10
-            Fraction(4) * Fraction(2)**-52 / (Fraction(2)**-10 * Fraction(near_blocked_fraction)) < Fraction(1, 1000),
+        'ordinary_range_constants_are_2_pow_pm100_and_the_thresholds_are_2_pow_m20_and_2_pow_m10':
+            ordinary_min == 2.0**-100 and ordinary_max == 2.0**100 and near_blocked_fraction == 2.0**-20
+            and near_one_minus_k_squared == 2.0**-10,
+        'lemma_the_error_formula_of_the_comment_at_both_thresholds_is_below_the_bound_safety_margin':
+            # arithmetic on the formula of the C# comment at NearBlockedFraction (not derived here): relative error <= 4 eps / ((1 - k^2) delta),
+            # evaluated at the two thresholds delta = NearBlockedFraction, 1 - k^2 = NearOneMinusKSquared, against 1 - BoundSafety
+            Fraction(4) * Fraction(2)**-52 / (Fraction(near_one_minus_k_squared) * Fraction(near_blocked_fraction)) < Fraction(1, 1000),
         'interval_lower_bound_avoids_fa_plus_fb_overflow':
             same(old_sum_big, math.inf) and same(new_half_sum, 1e308),
         'safe_length_4x_min_normal_catches_subnormal_component_squares':
