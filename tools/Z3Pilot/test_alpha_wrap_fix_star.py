@@ -19,6 +19,11 @@ class AlphaWrapFixStarZ3Tests(unittest.TestCase):
         for name, _, _, expected, _ in controls:
             self.assertEqual('sat', expected, name)
         names = [r[0] for r in rows]
+        for name, _, _, expected, _ in rows:
+            if expected != 'unsat' or name.startswith('lemma_'):
+                continue
+            self.assertTrue(any(c.startswith(name + '_control') and c_exp == 'sat'
+                                for c, _, _, c_exp, _ in rows), f'{name}: no lemma_ prefix and no sat control')
         for dropped in ('join_non_fallback_strictly_decreases_positive_outside', 'comb_reattach_beats_any_linear_bound'):
             self.assertNotIn(dropped, names)
 

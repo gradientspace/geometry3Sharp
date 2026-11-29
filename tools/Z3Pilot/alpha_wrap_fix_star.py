@@ -8,11 +8,11 @@ Tied to the C# (transcribed expressions): `before` is a strict total order on di
 `join_flip`'s `nIn = nIn + 1 - distinct` equals the exact inside-component count; the spanning-forest cut-off with BFS
 reattachment equals the exact outside disconnection; the connectivity criterion behind `outside_stays_connected`.
 
-Lemmas (`lemma_*`; they follow from the model, not from the code): dead-cell isolation, non-neighbour Joins never improve,
+Lemmas (`lemma_*`; they follow from the model or are generic graph facts, not from the code): dead-cell isolation, non-neighbour Joins never improve, degree-one removal keeps connectivity, neighbour reachability equals global connectivity,
 the reattached forest invariant GIVEN a strictly lower BFS layer for the new parent (an assumption about the C# BFS order).
 
 Controls (`*_control_*`): mutated reruns of the matching obligation, all sat: reversed K, preferred_flip alone, one-hop
-reattachment, non-root boundary, dropped `+ 1`, unfinished reachability, no layer decrease.
+reattachment, non-root boundary, dropped `+ 1`, unfinished reachability, no layer decrease, `<=` on K (irreflexivity), a volume tolerance (transitivity).
 
 Pinned for drift detection only (no obligation): fix_star, heap_push, heap_pop, uf_find, join_candidate, build_outside_tree,
 star_components. Dropped as premise arithmetic: the non-fallback progress step and the comb-star work bound W > c * k (the
@@ -92,6 +92,28 @@ def candidate_order_obligations():
         [ab, bc],
         z3.Not(ac),
         'unsat',
+        'QF_LIA',
+    ))
+    # Mutated reruns of the code side (the transcription of `before`): `<=` on K breaks irreflexivity, a volume comparison with a
+    # tolerance (va < vb - 1, ties fall through to K) breaks transitivity
+    aa_le = z3.If(ca != ca, z3.Not(ca), z3.If(ja != ja, ja, z3.If(va != va, va < va, ka <= ka)))
+    tol = lambda c1, j1, v1, k1, c2, j2, v2, k2: z3.If(
+        c1 != c2, z3.Not(c1), z3.If(j1 != j2, j1, z3.If(v1 < v2 - 1, z3.BoolVal(True), z3.If(v2 < v1 - 1, z3.BoolVal(False), k1 < k2))))
+    ab_t = tol(ca, ja, va, ka, cb, jb, vb, kb)
+    bc_t = tol(cb, jb, vb, kb, cc, jc, vc, kc)
+    ac_t = tol(ca, ja, va, ka, cc, jc, vc, kc)
+    rows.append((
+        'before_is_irreflexive_and_asymmetric_control_le_on_k',
+        [],
+        aa_le,
+        'sat',
+        'QF_LIA',
+    ))
+    rows.append((
+        'before_is_transitive_control_volume_tolerance',
+        [ab_t, bc_t],
+        z3.Not(ac_t),
+        'sat',
         'QF_LIA',
     ))
     rows.append((
@@ -441,14 +463,14 @@ def outside_stays_connected_obligations():
         'QF_LIA',
     ))
     rows.append((
-        'degree_one_removal_keeps_connectivity',
+        'lemma_degree_one_removal_keeps_connectivity',
         prem + [nn == 1],
         z3.Not(global_conn),
         'unsat',
         'QF_LIA',
     ))
     rows.append((
-        'neighbour_reachability_equals_global_connectivity',
+        'lemma_neighbour_reachability_equals_global_connectivity',
         prem + [nn >= 1],
         z3.Xor(nbrs_conn, global_conn),
         'unsat',
