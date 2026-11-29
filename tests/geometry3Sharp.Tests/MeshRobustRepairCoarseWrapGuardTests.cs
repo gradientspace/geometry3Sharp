@@ -18,7 +18,7 @@ namespace geometry3Sharp.Tests
         readonly ITestOutputHelper o;
         public MeshRobustRepairCoarseWrapGuardTests(ITestOutputHelper output) { o = output; }
 
-        static DMesh3 Box(Vector3d c, double h)
+        internal static DMesh3 Box(Vector3d c, double h)
         {
             var g = new TrivialBox3Generator { Box = new Box3d(c, new Vector3d(h, h, h)), NoSharedVertices = false };
             g.Generate();
@@ -173,23 +173,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(6.855784178760918, ResultChecks.Volume(rr.Mesh), 6);
         }
 
-        [Fact]
-        public void SeveralParts_BoundsAreTwoAndSixtyFour()
-        {
-            Func<int, DMesh3> parts = n => {
-                DMesh3 m = new DMesh3();
-                for (int i = 0; i < n; ++i)
-                    new MeshEditor(m).AppendMesh(Box(new Vector3d(3 * i, 0, 0), 0.5));
-                return m;
-            };
-            Assert.False(MeshRobustRepair.several_parts(parts(1)));
-            Assert.True(MeshRobustRepair.several_parts(parts(2)));
-            Assert.True(MeshRobustRepair.several_parts(parts(64)));
-            Assert.False(MeshRobustRepair.several_parts(parts(65)));
-        }
-
         // an open sphere (diagonal D) and a cube at x = d, with d chosen so that the diagonal of all triangles is ratio * D
-        static DMesh3 SphereAndCube(double ratio)
+        internal static DMesh3 SphereAndCube(double ratio)
         {
             DMesh3 scene = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
             scene.RemoveTriangle(5, true, false);
@@ -223,26 +208,6 @@ namespace geometry3Sharp.Tests
             Assert.False(ra.Apply());
             Assert.Equal(MeshRobustRepair.WrapTooCoarse, ra.WrapReason);
             Assert.False(ra.UsedAlphaWrap);
-        }
-
-        [Fact]
-        public void FarApartParts_BoundIsStrictlyAbove13()
-        {
-            // the comparison is ratio > 13: a hair below 13 is not far apart, a hair above is
-            Assert.False(MeshRobustRepair.far_apart_parts(Box(Vector3d.Zero, 0.5)));      // one part
-            // 65 parts (a soup of pieces, not parts) far apart: not guarded; 64 are
-            Func<int, DMesh3> row = n => {
-                DMesh3 m = new DMesh3();
-                for (int i = 0; i < n; ++i)
-                    new MeshEditor(m).AppendMesh(Box(new Vector3d(100 * i, 0, 0), 0.5));
-                return m;
-            };
-            Assert.True(MeshRobustRepair.far_apart_parts(row(64)));
-            Assert.False(MeshRobustRepair.far_apart_parts(row(65)));
-            Assert.True(MeshRobustRepair.far_apart_parts(SphereAndCube(13.1)));
-            Assert.False(MeshRobustRepair.far_apart_parts(SphereAndCube(12.9)));
-            Assert.True(MeshRobustRepair.far_apart_parts(SphereAndCube(13.000001)));
-            Assert.False(MeshRobustRepair.far_apart_parts(SphereAndCube(12.999999)));
         }
 
         [Fact]
