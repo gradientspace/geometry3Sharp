@@ -752,6 +752,8 @@ namespace geometry3Sharp.Tests
                 new RestrictedDelaunayRefinement { RMax = 1e160 },                  // 16 r_max^2 overflows
                 new RestrictedDelaunayRefinement { RMax = 0.2, HMin = Math.Pow(2, -103) },  // below 2^-100 of the extent (the largest coordinate is in [0.5, 1))
                 new RestrictedDelaunayRefinement { RMax = Math.Pow(2, -99) },       // h_min = r_max / 16 below 2^-100
+                new RestrictedDelaunayRefinement { RMax = 0.2, Rho = 1e200 },       // rho^2 overflows (review: it threw)
+                new RestrictedDelaunayRefinement { RMax = 0.2, Rho = 1e-200 },      // rho^2 underflows
                 new RestrictedDelaunayRefinement { RMax = 0.2, MaxSamples = 8 } }) {
                 bad.Compute(good);
                 Assert.Equal(invalid, bad.Status);
@@ -794,6 +796,31 @@ namespace geometry3Sharp.Tests
             Assert.Equal(bt, mt);
             Assert.Equal(bv.Select(p => p * s).ToArray(), mv);
             Assert.Equal(baseRun.ScaleExponent + k, rdr.ScaleExponent);
+        }
+
+        [Theory]
+        [InlineData(-1020)]
+        [InlineData(-1040)]
+        public void ResultsBelowTheNormalRange_AreNotCertified(int k)
+        {
+            // review finding: the scale-back of the sites rounds in the subnormal range, so the output was not the certified
+            // sites; such an output vertex is an OutputError (Uncertified, every clause count 0)
+            DMesh3 input = Make("sphere");
+            double rmax = input.CachedBounds.Diagonal.Length / 10, s = Math.Pow(2, k);
+            DMesh3 moved = new DMesh3(input);
+            foreach (int v in moved.VertexIndices()) moved.SetVertex(v, moved.GetVertex(v) * s);
+            var rdr = new RestrictedDelaunayRefinement { RMax = rmax * s };
+            rdr.Compute(moved);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Uncertified, rdr.Status);
+            Assert.True(rdr.OutputErrors > 0);
+            Assert.Equal(0, rdr.BadEdges + rdr.BadArcs + rdr.BadCells + rdr.CornerCells + rdr.FarBalls + rdr.FarCells);
+            // at 2^-1000 every coordinate still scales back exactly
+            DMesh3 ok = new DMesh3(input);
+            foreach (int v in ok.VertexIndices()) ok.SetVertex(v, ok.GetVertex(v) * Math.Pow(2, -1000));
+            var r2 = new RestrictedDelaunayRefinement { RMax = rmax * Math.Pow(2, -1000) };
+            r2.Compute(ok);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, r2.Status);
+            Assert.Equal(0, r2.OutputErrors);
         }
 
         [Fact]

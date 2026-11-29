@@ -1032,9 +1032,12 @@ end is an end of the curve. So S ∩ F_pq is one arc iff these edges form one co
   parameters are refused first; vertices without triangles are not on S and are ignored.
 - **Exact pre-scaling.** S is the input times 2^-e, with e = floor(log2) of the largest coordinate's magnitude, so its
   coordinates are below 2 (InvalidInput if a coordinate, r_max or h_min does not scale back exactly, or e > 1019, which
-  keeps the scaled-back sites finite; a non-finite output coordinate is an `OutputErrors` count). Every predicate is a
+  keeps the scaled-back sites finite; an output coordinate that does not scale back exactly, a rounding in the
+  subnormal range for e < 0, is an `OutputErrors` count: the output would not be the certified sites). Rho² must be
+  finite and normal (the R3 test reads it). Every predicate is a
   homogeneous sign, so scaling by a power of two changes no decision. The float constructions (the kind-2 and kind-3
-  points, the queue keys) then see the same bits at every scale 2^k: the output is the same bits times 2^k
+  points, the queue keys) then see the same bits at every scale 2^k: the output is the same bits times 2^k, unless a
+  coordinate leaves the normal range
   (`ExtremePowerOfTwoScales_GiveTheSameBits` at 2^-900 to 2^1000). A floor h_min ≥ 2^-100 (in the frame of S) and the
   area bound of the gate keep the terms of the degree-5 kind-3 construction far from under- and overflow (it is a
   heuristic point either way; `Delaunay3` itself inserts correctly at any scale, its predicates being exact).

@@ -74,11 +74,22 @@ namespace geometry3Sharp.Tests
             Assert.Equal((d.BadEdges, d.BadArcs, d.BadCells, d.CornerCells, d.FarBalls + d.FarCells), (v.EdgeClause, v.ArcClause, v.CellClause, v.CornerClause, v.FarClause));
             Assert.True(v.EdgeClause > 0 && v.ArcClause > 0 && v.CellClause > 0);
             Assert.Equal(v.EdgeClause + v.ArcClause + v.CellClause + v.CornerClause + v.FarClause, v.Total);
-            // MinSeparation 0 is MaxBallRadius / 16
-            var a = new CertifiedRemesher { MaxBallRadius = rmax };
-            a.Compute(input);
-            var b = new CertifiedRemesher { MaxBallRadius = rmax, MinSeparation = rmax / 16 };
-            b.Compute(input);
+            // FarClause sums the far balls and the far cells: MinSeparation above MaxBallRadius leaves both
+            DMesh3 big = R.Make("sphere");
+            double rf = big.CachedBounds.Diagonal.Length / 20;
+            var f = new CertifiedRemesher { MaxBallRadius = rf, MinSeparation = 3 * rf };
+            f.Compute(big);
+            var fd = new RestrictedDelaunayRefinement { RMax = rf, HMin = 3 * rf };
+            fd.Compute(big);
+            Assert.True(fd.FarBalls > 0 && fd.FarCells > 0);
+            Assert.Equal(fd.FarBalls + fd.FarCells, f.Violations.FarClause);
+            // MinSeparation 0 is MaxBallRadius / 16 (on the cheaper sphere)
+            DMesh3 sphere = R.Rotated(R.Sphere(6, p => p));
+            var a = new CertifiedRemesher { MaxBallRadius = 0.15 };
+            a.Compute(sphere);
+            var b = new CertifiedRemesher { MaxBallRadius = 0.15, MinSeparation = 0.15 / 16 };
+            b.Compute(sphere);
+            Assert.Equal(CertifiedRemesher.ResultStatus.Certified, a.Status);
             SameBits(a.Result, b.Result);
         }
 
@@ -106,7 +117,7 @@ namespace geometry3Sharp.Tests
                 bad.Compute(good);
                 Assert.Equal(CertifiedRemesher.ResultStatus.InvalidInput, bad.Status);
             }
-            Assert.Throws<ArgumentNullException>(() => r.Compute(null));
+
             // LimitReached
             DMesh3 sphere = R.Make("sphere");
             var lim = new CertifiedRemesher { MaxBallRadius = sphere.CachedBounds.Diagonal.Length / 20, MaxSamples = 40 };
@@ -122,6 +133,13 @@ namespace geometry3Sharp.Tests
             Assert.Equal(CertifiedRemesher.ResultStatus.InvalidInput, r.Status);
             Assert.Null(r.Result);
             Assert.Equal(0, r.Violations.Total);
+            // the state is reset before anything can throw: an exception leaves NotComputed, not the last result
+            var u = Run(R.Make("lens15"), 1.0 / 12);
+            Assert.True(u.Violations.Total > 0);
+            Assert.Throws<ArgumentNullException>(() => u.Compute(null));
+            Assert.Equal(CertifiedRemesher.ResultStatus.NotComputed, u.Status);
+            Assert.Null(u.Result);
+            Assert.Equal(0, u.Violations.Total);
         }
 
         [Fact]
@@ -203,6 +221,26 @@ namespace geometry3Sharp.Tests
                 }
             }
             Assert.True(invalid > 40, $"invalid {invalid}");
+            Assert.True(certified > 0, "no harmless edit was certified");
+            // random settings on a clean sphere, also at extreme power-of-two scales: a status, never an exception
+            double[] values = { double.NaN, double.PositiveInfinity, -1, 0, 1e-320, 1e-200, 1e-30, 1e-3, 0.15, 1, 1e30, 1e200, 1e308 };
+            int[] scales = { -1060, -1020, -600, 0, 600, 1019, 1021 };
+            for (int trial = 0; trial < 40; ++trial) {
+                double sc = Math.Pow(2, scales[rnd.Next(scales.Length)]);
+                DMesh3 m = R.Rotated(R.Sphere(4, p => p * sc));
+                var r = new CertifiedRemesher {
+                    MaxBallRadius = rnd.Next(3) == 0 ? values[rnd.Next(values.Length)] : 0.3 * sc,
+                    RadiusEdgeBound = rnd.Next(3) == 0 ? values[rnd.Next(values.Length)] : 1,
+                    MinSeparation = rnd.Next(3) == 0 ? values[rnd.Next(values.Length)] : 0,
+                    MaxSamples = rnd.Next(4) == 0 ? rnd.Next(-5, 40) : 2000
+                };
+                r.Compute(m);
+                Assert.NotEqual(CertifiedRemesher.ResultStatus.NotComputed, r.Status);
+                if (r.Status == CertifiedRemesher.ResultStatus.Certified) {
+                    Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Result));
+                    Assert.True(r.Result.VertexIndices().All(v => r.Result.GetVertex(v).IsFinite));
+                }
+            }
         }
     }
 }

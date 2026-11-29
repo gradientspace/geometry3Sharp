@@ -48,8 +48,9 @@ namespace g3
         internal int Inserted, Refused, CheckedInsertions, CheckMismatches;
         /// <summary> the violations left at the end </summary>
         internal int BadEdges, BadArcs, BadCells, CornerCells, FarBalls, FarCells, ExemptFacets, RestrictedFacets;
-        /// <summary> restricted facets the output mesh refused (non-manifold or duplicate): 0 unless the code is wrong; the
-        /// status is then Uncertified </summary>
+        /// <summary> restricted facets the output mesh refused (non-manifold or duplicate: 0 unless the code is wrong), and
+        /// output vertices that are not exactly the certified sites scaled back (a coordinate in the subnormal range, or an
+        /// overflow); the status is then Uncertified </summary>
         internal int OutputErrors;
         /// <summary> the power of two the input was scaled by (S = input * 2^-ScaleExponent, exactly): every computation runs on
         /// S, the output is scaled back; Diagram is in the frame of S </summary>
@@ -67,8 +68,8 @@ namespace g3
         int hint = -1;
 
         /// <summary>
-        /// refines the mesh. InvalidInput unless the parameters are finite (RMax &gt; 0, Rho &gt; 0, HMin &gt;= 0, 8 &lt;
-        /// MaxSamples), the coordinates finite and the mesh clean (MeshRobustRepair.NotCleanReason empty, self-intersections
+        /// refines the mesh. InvalidInput unless the parameters are finite (RMax &gt; 0, Rho &gt; 0 with rho^2 finite and
+        /// normal, HMin &gt;= 0, 8 &lt; MaxSamples), the coordinates finite and the mesh clean (MeshRobustRepair.NotCleanReason empty, self-intersections
         /// included: closed, no bowties, consistently oriented, not inside out, no triangle whose area is below 1e-12 of the
         /// squared diagonal, so none is exactly degenerate: the planes of Lemma Z exist), and unless the exact scaling by a power
         /// of two (largest coordinate in [1, 2)) keeps every coordinate, RMax and HMin (no subnormal loss; 16 r_max^2 and
@@ -199,6 +200,8 @@ namespace g3
             // that the float construction of the kind-3 points (btpi, of degree 5) sees underflows
             if (ExactPoint3.ScaleB(rmax, e) != RMax || ExactPoint3.ScaleB(hmin, e) != h || !(hmin >= 7.8886090522101181e-31)) return null;   // 2^-100
             if (!(16 * rmax * rmax <= double.MaxValue) || !(8 * hmin <= double.MaxValue)) return null;
+            // rho^2 (the R3 test reads it) finite and normal
+            if (!(Rho * Rho <= double.MaxValue) || !(Rho * Rho >= 2.2250738585072014e-308)) return null;
             ScaleExponent = e;
             return S;
         }
@@ -384,9 +387,11 @@ namespace g3
             used.Sort();
             int e = ScaleExponent;
             foreach (int v in used) {
-                Vector3d p = dt.GetVertex(v);   // exact unless it overflows (scaled_input); a subnormal scales up exactly
+                Vector3d p = dt.GetVertex(v);
                 var q = new Vector3d(ExactPoint3.ScaleB(p.x, e), ExactPoint3.ScaleB(p.y, e), ExactPoint3.ScaleB(p.z, e));
-                if (!(Math.Abs(q.x) <= double.MaxValue && Math.Abs(q.y) <= double.MaxValue && Math.Abs(q.z) <= double.MaxValue)) OutputErrors++;
+                // exact unless it overflows or (e &lt; 0) rounds in the subnormal range: then the output is not the certified
+                // sites, and the status is Uncertified
+                if (ExactPoint3.ScaleB(q.x, -e) != p.x || ExactPoint3.ScaleB(q.y, -e) != p.y || ExactPoint3.ScaleB(q.z, -e) != p.z) OutputErrors++;
                 map[v] = m.AppendVertex(q);
             }
             DMesh3 S = rvd.Surface;

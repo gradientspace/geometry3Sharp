@@ -15,11 +15,15 @@ namespace g3
     /// and has finite coordinates. RadiusEdgeBound (circumradius / shortest edge of each triangle) is a refinement goal,
     /// not part of the certificate: a triangle whose fix would need a sample closer than MinSeparation stays as it is.
     /// Uncertified: the refinement stopped with violations left (Violations counts them; typical for sharp creases below
-    /// about 45 degrees, which the method does not handle); the result is not guaranteed to be a valid surface.
-    /// InvalidInput: the input or a setting is refused (Result null). LimitReached: MaxSamples samples were used.
+    /// about 45 degrees, which the method does not handle), or, with Violations.Total 0, the result could not be written
+    /// exactly (an input so small that a result coordinate falls below the normal double range); Result is then not
+    /// guaranteed to be a valid surface. LimitReached: MaxSamples samples were used; Result is the partial mesh, with no
+    /// guarantee either. InvalidInput: the input or a setting is refused (Result null).
     ///
     /// Deterministic: the same input and settings give the same result bits, and scaling the input and the lengths by
-    /// a power of two scales the result exactly. Single-threaded.
+    /// a power of two scales the result exactly (as long as no result coordinate falls below the normal range).
+    /// Single-threaded. The input is scaled internally by the power of two 2^e of its largest absolute coordinate; the
+    /// limits of the settings below are relative to that.
     /// </summary>
     public sealed class CertifiedRemesher
     {
@@ -57,13 +61,14 @@ namespace g3
         }
 
         /// <summary> the largest radius of a surface Delaunay ball, which is also the distance bound of the result both
-        /// ways (required, &gt; 0, in the units of the input) </summary>
+        /// ways (required, &gt; 0, in the units of the input; at most about 2^509 times 2^e) </summary>
         public double MaxBallRadius;
         /// <summary> the goal for circumradius / shortest edge of the result's triangles (default 1: angles of at least 30
-        /// degrees); &gt; 0 </summary>
+        /// degrees); between about 1.5e-154 and 1.3e154 (its square finite and normal) </summary>
         public double RadiusEdgeBound = 1;
-        /// <summary> no sample is inserted closer than this to another one (0: MaxBallRadius / 16); at least 2^-100 of the
-        /// input's extent </summary>
+        /// <summary> no sample is inserted closer than this to another one (0: MaxBallRadius / 16); at least 2^-100 times
+        /// 2^e (the power of two of the largest absolute coordinate, not the extent: a mesh far from the origin needs a
+        /// larger value) </summary>
         public double MinSeparation;
         /// <summary> the largest number of samples, the 8 corners of the internal bounding box included (more than 8; at
         /// most 2^21 are used) </summary>
@@ -71,14 +76,16 @@ namespace g3
 
         /// <summary> the outcome of the last Compute </summary>
         public ResultStatus Status { get; private set; }
-        /// <summary> the result of the last Compute (null for NotComputed and InvalidInput) </summary>
+        /// <summary> the result of the last Compute (null for NotComputed and InvalidInput; guaranteed only for Certified) </summary>
         public DMesh3 Result { get; private set; }
         /// <summary> the violations left by the last Compute </summary>
         public ViolationCounts Violations { get; private set; }
 
-        /// <summary> remeshes input (which is not modified); sets Status, Result and Violations </summary>
+        /// <summary> remeshes input (which is not modified); sets Status, Result and Violations (reset first, so an
+        /// exception leaves NotComputed) </summary>
         public void Compute(DMesh3 input)
         {
+            Status = ResultStatus.NotComputed; Result = null; Violations = default;
             if (input == null) throw new ArgumentNullException(nameof(input));
             var rdr = new RestrictedDelaunayRefinement {
                 RMax = MaxBallRadius,
@@ -88,7 +95,7 @@ namespace g3
             };
             rdr.Compute(input);
             Status = map(rdr.Status);
-            Result = Status == ResultStatus.InvalidInput ? null : rdr.Output;
+            Result = rdr.Output;   // (null for InvalidInput)
             Violations = new ViolationCounts {
                 EdgeClause = rdr.BadEdges,
                 ArcClause = rdr.BadArcs,

@@ -88,7 +88,7 @@ RemeshQualityResult r = pass.Compute();   // r.MinAngleAfter >= r.MinAngleBefore
 
 - **Namespace & classes:** `g3.CertifiedRemesher` (`ResultStatus`, `ViolationCounts`)
 - **Input / mutability:** a clean closed mesh (`MeshRobustRepair.NotCleanReason` empty, self-intersections included); the input is not modified, `Result` is a new mesh of samples on the input surface (the input's vertices are not kept).
-- **Guarantees & limits:** `Certified` means every check of the certificate held, decided with exact predicates on the final samples: the result is homeomorphic to the input, within `MaxBallRadius` of it both ways, closed, manifold, oriented like the input. `RadiusEdgeBound` is a goal, not part of the certificate. Sharp creases below about 45 degrees end `Uncertified` (the method needs a smooth or mildly creased surface). Deterministic, single-threaded; a power-of-two scale of the input scales the result exactly.
+- **Guarantees & limits:** `Certified` means every check of the certificate held, decided with exact predicates on the final samples: the result is homeomorphic to the input, within `MaxBallRadius` of it both ways, closed, manifold, oriented like the input. `RadiusEdgeBound` is a goal, not part of the certificate. Sharp creases below about 45 degrees end `Uncertified` (the method needs a smooth or mildly creased surface). Only a `Certified` result is guaranteed; for `Uncertified` and `LimitReached` `Result` is the mesh as it stands. Deterministic, single-threaded; a power-of-two scale of the input scales the result exactly, unless a result coordinate falls below the normal double range (then `Uncertified`). The input is scaled internally by the power of two 2^e of its largest absolute coordinate, and the limits of the settings are relative to it.
 - **Example:** [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs)
 - **Further reading:** [CERTIFIED_REMESHING.md](../design/CERTIFIED_REMESHING.md) (sections 4, 14.8, 14.9)
 
@@ -104,11 +104,11 @@ DMesh3 result = remesher.Status == CertifiedRemesher.ResultStatus.Certified ? re
 
 | Member | Meaning |
 |---|---|
-| `MaxBallRadius` | Required, > 0: the largest surface Delaunay ball radius, which is also the distance bound of the result both ways. |
-| `RadiusEdgeBound` | Default 1 (angles of at least 30 degrees): the goal for circumradius / shortest edge; > 0. |
-| `MinSeparation` | Default 0, meaning `MaxBallRadius / 16`: no sample closer than this to another one; at least 2^-100 of the input's extent. |
+| `MaxBallRadius` | Required, > 0, at most about 2^509 times 2^e: the largest surface Delaunay ball radius, which is also the distance bound of the result both ways. |
+| `RadiusEdgeBound` | Default 1 (angles of at least 30 degrees): the goal for circumradius / shortest edge; its square finite and normal (about 1.5e-154 to 1.3e154). |
+| `MinSeparation` | Default 0, meaning `MaxBallRadius / 16`: no sample closer than this to another one; at least 2^-100 times 2^e (not the extent: a mesh far from the origin needs a larger value). |
 | `MaxSamples` | Default 2^20, more than 8, at most 2^21 used: the sample budget (8 internal box corners included). |
-| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left), `InvalidInput` (unclean input or a setting out of range; `Result` null), `LimitReached`. |
+| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left; or with `Violations.Total` 0 a result coordinate below the normal range), `InvalidInput` (unclean input or a setting out of range; `Result` null), `LimitReached`. Reset at the start of `Compute`. |
 | `Violations` | Counts left at the end: `EdgeClause`, `ArcClause`, `CellClause` (the topological ball property), `CornerClause` (too few samples), `FarClause` (beyond `MaxBallRadius`); `Total`. |
 
 Cost: about 160-210 us per output vertex on smooth inputs of about 10k output vertices, plus about 0.25 s per run (`benchmarks/RestrictedDelaunaySpike`, `exact` mode).

@@ -239,7 +239,8 @@ namespace g3
             Vector3d t0 = S.GetVertex(tv.a), t1 = S.GetVertex(tv.b), t2 = S.GetVertex(tv.c);
             Vector3d pa = dt.GetVertex(a), bp = dt.GetVertex(b) - pa, cp = dt.GetVertex(c) - pa;
             // N is of degree 5 in the lengths: in the driver S is scaled to [1, 2), its triangles have areas of at least 1e-12
-            // of the squared diagonal and the sites are at least h_min >= 2^-100 apart (RestrictedDelaunayRefinement.scaled_input),
+            // of the squared diagonal of the box of all its triangles (the gate) and the sites are at least h_min >= 2^-100
+            // apart (RestrictedDelaunayRefinement.scaled_input),
             // so no term under- or overflows. A heuristic point either way: the decisions are made by the exact predicates on the
             // symbolic point, and final_check re-decides everything (CERTIFIED_REMESHING.md 14.9).
             Vector3d n = (t1 - t0).Cross(t2 - t0);
