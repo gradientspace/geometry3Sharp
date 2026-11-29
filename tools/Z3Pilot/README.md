@@ -25,9 +25,20 @@ python3 -m venv /tmp/g3-z3
 dotnet test tests/geometry3Sharp.Tests -c Release -f net10.0 --filter 'FullyQualifiedName~SnapGridPixelFilterTests|FullyQualifiedName~Meshing2OracleZoneFilterTests'
 ```
 
+## CI time budgets
+
+The pull-request workflow runs the fast test modules with a 10-second limit
+per module and a 10-minute job limit. Use **Run workflow** in GitHub Actions
+to select one extended suite. The same suites can run locally with
+`python3 -m unittest discover -s tools/Z3Pilot -p 'test_<suite>.py' -v`.
+Extended runs keep the pinned dependency versions and allow a longer solver
+timeout. Selecting an extended suite runs all its tests, including source drift
+and mutant controls. New verification work should start in the fast gate and put longer
+searches in an on-demand suite.
+
 ## What is proved, and what is assumed
 
-The default gate checks six quantifier-free **binary64** counterexample queries,
+The on-demand Pixel suite checks six quantifier-free **binary64** counterexample queries,
 with roundNearestTiesToEven for each floating operation and roundTowardNegative
 for Math.Floor. Each must return UNSAT; SAT and UNKNOWN both fail. Every obligation also checks
 that its assumptions are SAT, so an impossible guard cannot produce vacuous success. A separate
@@ -145,6 +156,54 @@ Prior art / building-block check:
   status, FP constructors/operators and exact IEEE-bit extraction.
 - [Z3 source/license](https://github.com/Z3Prover/z3): MIT; only public API and
   package metadata are used. No external geometry implementation was read.
+
+## Local checks for numerical certificates
+
+* **Volume comparison.** Given an enclosure of the exact volume, rounding
+  monotonicity proves both strict comparisons in `VolumeCompareFilter`,
+  including ties and cancellation. Reversed margins admit a
+  false decision at equality. Overflow of `3*t` takes the undecided path;
+  an overflowing upper endpoint cannot make a below-threshold claim.
+* **Polyhedral envelope.** A rational certificate compares the rounded
+  `delta` factor to `1/sqrt(3)` without rounding that reference. Omitting the
+  contraction fails at a concrete binary64 epsilon. A separate one-axis
+  model checks that the expanded search box encloses the epsilon-expanded
+  triangle box. The full facet construction and inside test remain separate.
+* **Geodesic windows.** A one-norm bound checks `DiskOfBox`, including halves
+  that round in the subnormal range. The **successor bridge** uses the
+  current `Up` after #1646. For finite rounded `r` the exact result is
+  below its next larger representable value by monotonic RNE, including
+  ties. Up's tiny branch steps by one subnormal spacing, with explicit
+  negative zero at `-double.Epsilon`. In the middle branch multiplication
+  by 2^54 is exact. The successor in that normal frame rescales exactly
+  because the original value is above the minimum normal magnitude.
+  The large branch uses the corrected half-ulp factor and overflows
+  outward at the largest positive double. The geodesic model assumes
+  finite inputs to Up and uses this bridge for rounded differences and
+  sums. Without midpoint padding the model
+  replay excludes one end of an actual binary64 interval. The short-edge
+  guard rules out overlapping endpoint disks given a certified midpoint
+  length lower bound and valid endpoint disks. A subnormal length replay
+  shows why that lower-bound premise cannot be assumed unconditionally
+  for `len * (1 - 4e-16)`. The final `TransformDisk` radius is outside the
+  proof.
+* **Double-word division.** Independent checks cover the two rounded
+  denominator subtractions, the positive divisor bound and normal-case
+  error inflation. The subnormal floor is checked
+  as a separate condition. The pilot takes the residual enclosure and
+  normalized operand ranges as premises. Omitting inflation admits a
+  rounded-down residual quotient.
+* **Contouring bins.** For a monotone grid with a bracketed target, the two
+  source predicates move toward the chosen inclusive bin. The equality
+  mutants change which neighboring bin owns an exact grid boundary. The integer range proof assumes the estimate
+  and target fit the packed bin domain and the bin size is at most 1024.
+  The estimate's standalone cap allows an overflowing product in the
+  arithmetic model. Reachability through a complete contour build remains
+  open.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_numerical_certificate_pilots.py -v
+```
 
 ## Pilot 2: the error-bound rules of the predicate generator
 
@@ -787,6 +846,7 @@ workflow (its report is uploaded; the paths filter includes `DMeshAABBTree.cs` a
 ```sh
 python3 tools/Z3Pilot/split_termination.py --out /tmp/split-termination.json
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_split_termination.py' -v
+```
 
 ## Step loops (pilot 5, `step_loops.py`, QA 2.0 T14, 2026-11-12)
 
@@ -803,6 +863,38 @@ of drift is detected. Runs in under a second; part of the `Z3 pilot` workflow (i
 ```sh
 python3 tools/Z3Pilot/step_loops.py --out /tmp/step-loops.json
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_step_loops.py' -v
+```
+
+## Interval successors and finite segment slabs
+
+`interval_segment_pilots.py` covers two local checks.
+
+* For `ExactInterval.Up`, the bit-vector and floating-point check compares the small branch
+  with an independent next-up encoding for every signed binary64 value through the minimum
+  normal magnitude. Removing the explicit negative-zero case changes the result at
+  `-double.Epsilon`. Integer-significand inequalities prove the two correction midpoints
+  for the normal Rump formula. Between half and one spacing the correction rounds the
+  sum towards the next value; the negative exact-power case instead has a half-spacing
+  successor. The middle path scales by exact powers of two since both the input and
+  successor stay normal under the shifts. The replay checks both `Up` and `Down` in every
+  normal exponent bin and at the non-finite values. NaN classification is checked;
+  payload propagation and x87 extended rounding are outside the model.
+* For `TriangleBoxTree.QuerySegment`, the pilot follows up on the L1 lead in the
+  [error-bound audit](../../docs/research/ERROR_BOUND_AUDIT_2026-11.md). The branch
+  that treats a small direction as parallel rejects an actual intersection. With one box `[1e-310,1] × [0,1]²`, the endpoints
+  `(0,0.5,0.5)` and `(2e-310,0.5,0.5)`, and zero padding, a .NET 10 run returned zero
+  candidates even though the second endpoint is in the box (#1673). Scaling all coordinates
+  by 2^600 gives one candidate. The replacement, in the source since #1673,
+  rejects a near-parallel slab only if both endpoints lie strictly outside the same side;
+  Z3 proves that rejection sound (the start-only rule of before is the checked mutant). A separate proof covers the existing finite quotient
+  and slack calculation relative to the rounded box faces; since #1691 a padded face is rounded outward
+  (`ExactInterval.Down` / `Up` when pad > 0), so the rounded faces enclose the exact padded box and the proof covers it. Overflow cases (since #1673 an
+  overflowing q - p of finite ends takes the quotients from halves; tested against a BigInteger oracle, not modelled
+  here) and the effect on a complete polyhedral-envelope query remain outside these checks.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_interval_segment_pilots.py -v
+```
 
 ## Clipper2 frame (pilot 6, `clipper_frame.py`, QA 2.0 T10, 2026-11-12)
 
@@ -817,6 +909,73 @@ monotonicity of a rounded subtraction or product): that a coordinate within the 
 ```sh
 python3 tools/Z3Pilot/clipper_frame.py --out /tmp/clipper-frame.json
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_clipper_frame.py' -v
+```
+
+## Continuous collision: corner error and axis discard
+
+`continuous_collision.py` checks the B1 bound in [CCD §10.2](../../docs/design/CCD.md#102-bound-b1-as-derived-for-the-review)
+for one axis of `ContinuousCollision`. It propagates exact rational error bounds through the source evaluation order
+and uses Z3 linear real arithmetic to check that the bound covers the corner error and that a discard
+places every exact corner on the indicated side of the separation threshold. The two strict discard
+comparisons each have satisfiable assumptions. The model assumes binary64 round-to-nearest with separate
+multiplication and addition. Outward rounding and extension from the corners to the box are mathematical
+arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites.
+The enclosure uses `ExactInterval.Up` and the convex-combination bridge in the CCD design.
+
+Removing the absolute term gives a subnormal regression case. With edge-edge inputs and all parameters
+equal to 1/2, the float corner is zero and the exact corner is −3/2 subnormal spacings. The weakened bound
+would allow one spacing. The pilot replays the fixed witness in binary64 and exact rationals, and
+`ContinuousCollisionTests.Filter_SubnormalHalfwayProductsNeedAbsoluteErrorTerm` exercises the same case
+through the C# implementation.
+
+```sh
+python3 tools/Z3Pilot/continuous_collision.py --out /tmp/z3-continuous-collision-report.json
+python3 -m unittest discover -s tools/Z3Pilot -p test_continuous_collision.py -v
+```
+
+## Ray/AABB culling
+
+The pilot checks the two-rounding envelope for finite slab times and the final miss comparison. Infinity propagation in the final comparison has separate controls. The reference uses the same rounded expanded faces as the exact C# routine. The reported entry-time lower bound is outside this check.
+
+```sh
+python3 tools/Z3Pilot/ray_aabb_may.py --out /tmp/z3-ray-aabb-may-report.json
+```
+
+## Terrain domain box expansion
+
+The pilot checks the padding conditional on the supplied reach and finite arithmetic.
+The original replay advances the padded edge by 4 for reach 4.2, width 20000
+and edge 2^52. A .NET 10 straight-toe run also reaches this class of rounding
+with slope 1, endpoints (2^52-20000,0,0) and (2^52,0,0), HeightLimit 5/8,
+and Tolerance 500. Compute returned Success with one triangle, margin 1e-6
+and 16 facets. Reconstructing dMax from those choices gives about 5.05613,
+while the padded domain edge advances by 5. This is a reachable arithmetic
+case; it did not demonstrate a missing mesh face.
+
+Proper outward rounding of the final face encloses the reference in the
+model. Round-to-nearest also suffices when dMax is at least 11 times the
+local spacing used to bound the sum's error. The pilot checks both of
+these conditions and replays using one successor step for the upper face.
+The analogous lower-face result follows by reflecting the coordinate.
+
+```sh
+python3 tools/Z3Pilot/terrain_box_expansion.py --out /tmp/z3-terrain-box-expansion-report.json
+```
+
+## Saturating floor conversions
+
+The pilot compares the guarded and .NET 9 definitions for 32- and 64-bit results using the specified cast semantics. It also checks the grid neighbor guard and reproduces the old unchecked-wrap condition at int.MaxValue.
+
+```sh
+python3 tools/Z3Pilot/saturating_conversions.py --out /tmp/z3-saturating-conversions-report.json
+```
+
+## Intrinsic flip counts
+
+The pilot checks the long intermediate range for stored edge counts and the forward/reverse identity for the local formula under exact corner divisions and a representable new count. It checks a concrete input-edge round trip in integer arithmetic. Parity for arbitrary realizable neighborhoods, geometric flip eligibility and roundabout restoration remain outside the proof. The reverse formula uses the edge relocation documented in FlipEdge.
+
+```sh
+python3 tools/Z3Pilot/intrinsic_flip.py --out /tmp/z3-intrinsic-flip-report.json
 ```
 
 ## Exact-bound inventory lemmas (2026-11-25, `docs/qa/exact-bound-inventory.md`)
@@ -870,6 +1029,80 @@ python3 tools/Z3Pilot/slope_approx.py [--fp]
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_adaptive_range.py' -v
 ```
 
+## Follow-up on PRs #1656, #1657 and #1658
+
+`pilot_followups.py` checks additional obligations, with the original
+pilot assumptions kept explicit. Run the follow-up with the pinned solver.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_pilot_followups.py -v
+```
+
+| Pilot | Follow-up result and remaining obligation |
+| --- | --- |
+| Continuous collision | The axis-only root shortcut visits the vertex-triangle simplex or edge-edge square corners at both times. The convex-combination argument uses the original corner bound as a premise. Normal-direction culling needs its own interval proof. |
+| Ray/AABB | The entry lower bound follows from the two normal-rounded slab operations and the normal subtraction model. The final absolute subtraction and zero clamp preserve it. Entry bounds through subnormal intermediates remain open in the current code. The proposed conservative alternative uses zero below 2^-969 for the rounded entry, which ensures that the correction product is normal on the other path. |
+| Terrain box | A straight-toe build reaches the offset case from #1657. Outward rounding encloses the reference reach in the model. The straight-toe build succeeded, and no missing face was demonstrated. A full implication from the domain edge to output coverage remains open. |
+| Saturating conversions | The 32/64-bit floor and grid neighbor obligations in #1657 close the stated arithmetic checks. Runtime casts remain tied to the documented .NET semantics. |
+| Intrinsic flip | Conservation of crossing arcs on the shared edge makes the doubled flip count even. This supplies the parity step for realizable inputs satisfying that conservation law. The roundabout update and common subdivision extraction still need separate arguments. |
+| Limb negation | The two-word check covers the carry propagation step used repeatedly by the loop. The arena sizing proof still uses the reviewed width bounds for each arithmetic operation. |
+| Tetrahedron stitching | A strictly negative sum of the two affine fields at both ends is a premise for nonoverlap between them. The rounding and coincident-zero cases still need separate coverage. |
+| Coplanar propagation | The fold replay below disproves triangle-plane label completeness for the retained segment labels. Since `Partners` retains the noncoplanar incident triangle, a traversal can force a new winding seed where that partner contains the edge. The `Partners` guard and coplanar label preservation through splitting need verification in the propagation implementation. |
+| SecondPoint | The subnormal rounding case becomes a missed hit in `IntersectionUtil.Intersects`. A finite second point cannot represent a forward ray from `double.MaxValue` along +x. The candidate direction-based predicate below needs a separate exact-code review. |
+| Volume filters | The normal-rounding product induction for a general summation length is machine-checked. The normal-case final inflation also covers the evaluation once the accumulated component bounds satisfy the stated gamma premise. The per-determinant enclosure and the additive underflow budget still need to be linked end to end. |
+| Polyhedral envelope | The local delta and search box checks remain valid. The independent-rounding model is inconclusive for the current residual factor 5. The alternative factor 6 search exceeds the fast-gate budget. Actual facet displacement and direction-error constants remain open. |
+| Geodesic window | The midpoint disk proof now covers the differently rounded endpoint radii used by `TransformDisk`. The original subnormal length witness is rejected by the full guard. The final radius inflation covers its own normal rounding when the constituent bounds are valid. Certification of the rotation and center terms, and the global length-lower-bound, remain open. |
+| Double-word division | The divisor and error-inflation checks in #1658 use a certified residual as a premise. The operand-error propagation inequality is checked. The remaining bridge is the source-level error of the residual arithmetic across its supported ranges. |
+| Contouring bins | A checked bounded-search alternative halves the remaining integer interval and matches an inclusive scan on 315 plateau and boundary cases. It refuses an unbracketed flat grid and checks coarse-to-fine index products before querying the grid. The solver proves that every interior pair of fine indices fits Int32 once the two bracket endpoints fit. The existing adjustment loops still require an estimate and a target in range, and a bracketed monotone grid. There is no end-to-end proof of those premises through the contour builder. |
+
+### .NET 10 probes
+
+* Let `e = double.Epsilon`. `IntersectionUtil.Intersects` returns false for
+  origin `(e,0,0)`, direction `(e,4e,0)`, and triangle vertices
+  `(2e,8e,-2e)`, `(5e,8e,-2e)`, `(2e,8e,2e)`. The supplied ray crosses at
+  `(3e,8e,0)` (#1672), with barycentric coordinates `(1/6,1/3,1/2)`. The rounded
+  second-point ray has x coordinate `e`. The same replay with a normally
+  scaled unit direction returned true through both ray APIs. An exact hit
+  predicate can use three determinants with the supplied direction and the
+  triangle vertices relative to the origin. Polynomial expansion checks that their sum equals the signed direction dot normal. A closed-hit implementation
+  still needs exact dyadic fallback, compatible treatment of boundary hits,
+  and review of the separate symbolically perturbed winding path.
+* `ExactMeshArrangement` was run with a source triangle
+  `(0,0,0),(8,0,0),(0,8,0)` and a fin with vertices
+  `(3,1,0),(1,1,0),(1,1,2)` in another mesh. The source retained line
+  label 4 and partner 1. Adding coplanar triangle
+  `(1,1,0),(3,1,0),(1,3,0)` to the second mesh makes a fold. The retained
+  source line labels were 7, 5 and 6, all coplanar. Partner 2 was preserved.
+  Sorting coincident segment labels and keeping the first explains the loss. The label consumer is still a design.
+* `TransformDisk` returns false for point boxes at `(0,0)` and
+  `(2e,2e)`. The adjusted length is three subnormal steps, above the exact
+  length, and the endpoint error padding makes this particular guard fail.
+
+### Exact-direction hit predicate under review
+
+Keep the public ray signatures and the existing closed-hit semantics.
+For a finite origin and supplied nonzero direction, compute the three
+edge determinants of the direction and the triangle corners translated
+by the origin. Opposite nonzero signs reject the line. The determinant
+sum is the signed direction dot normal; a zero sum rejects the parallel
+or degenerate case. With an accepted line crossing, the signed
+origin-to-plane relation distinguishes a forward crossing from one
+behind the origin, with a separate exact zero check for an origin hit.
+
+Reuse the existing dyadic representation for the exact fallback. A fast
+path that continues using a constructed second point must certify that
+its displacement is a positive multiple of the supplied direction. Two exact cross-component equalities against a nonzero pivot and a positive pivot scale suffice, as the follow-up check establishes.
+If a hit parameter is needed on the exact route, round the dyadic
+plane-offset quotient once using the existing exact quotient conversion.
+The symbolic perturbation used by winding queries needs independent
+review before sharing the direction path.
+
+Acceptance should cover the strict-interior replay above, normalized and
+unnormalized directions, shared-edge hits, parallel and origin hits,
+power-of-two scale invariance, and agreement between the AABB-tree and
+linear query routes. Compare ordinary-case ray batches against the
+existing path before choosing a fast-path certification strategy. The exact determinant prototype agrees with an independent rational plane-hit and Gram-coordinate oracle on 4096 seeded cases and hits the subnormal replay triangle. Explicit edge, vertex, origin, coplanar and behind-origin cases also agree at three exact dyadic scales.
+
 ## The rounding oracle (`rounding_oracle.py`, #1465, 2026-11-25)
 
 A research spike, not a gate: can the degenerate triangles that `MeshRoundingRepair` leaves be removed by moving up to k
@@ -890,3 +1123,59 @@ moves whose per-box linear relaxations (rigorously padded floats, exact Dyadic o
 arithmetic with booleans. The test checks the encoding on a sliver in a square tube: one move repairs it (SAT, clean exactly
 and after the rounding to doubles), a narrow tube makes it impossible (UNSAT by the wall constraints, SAT without them), a
 small bound makes it impossible (UNSAT by the area); and the pair encoding on crossing, apart and touching triangles.
+
+## Local arithmetic and topology obligations
+
+* `limb_negation.py` checks the 64-bit complement-and-add step of `ExactLimbSigns.load`
+  against a 65-bit reference and proves composition for two limbs. Ignoring the
+  incoming carry or dropping its propagation to the upper limb admits a witness.
+  The scratch allocation formulas have separate reviewed width arguments in
+  the library comments.
+* `tetrahedra_shared_faces.py` reads the even and odd tetrahedron tables from
+  `TwoLevelMarchingTetrahedra.cs`. It checks sign patterns on adjacent cubes
+  and the three-node part of the face key. Reusing one parity on both sides
+  can produce a mismatch. The checks assume shared corner classifications.
+  The two-level clipping loop and label completeness are open geometric
+  premises.
+* `ray_second_point.py` checks the exponent range and encoding for `ExactRayTriangle.SecondPoint`.
+  It also replays the two scaling branches at binary64 boundaries against `ldexp`.
+  For origin `(eps,0,0)` and direction `(eps,4*eps,0)`, where `eps = 2^-1074`,
+  the chosen shift is −1. Separate rounding gives an x coordinate of `eps`;
+  retaining the product through the sum gives `2*eps`. This reproduces a local ray
+  direction difference in the rounding model. It is not an end-to-end hit or runtime test.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
+```
+
+## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
+
+Real-arithmetic lemmas (quantifier free, nonlinear) about the exact formulas of `tools/PredicateCompiler/bisector.spec`
+and the cascades of `math/ExactBisectorSoS.cs` ([design/BISECTOR_PREDICATES.md](../../docs/design/BISECTOR_PREDICATES.md)
+section 3). The error bounds of the generated filters are not modelled: the generator's rules and its Symbolic Taylor check
+own them. The source contracts pin the transcribed spans: the spec entries of `BisectorSide2`, `BisectorSide3`,
+`DistanceAbove2`, `DistanceAbove3` and `RadiusEdgeAbove`, and `Side1` to `Side3` of the perturbation. Each of the 21 UNSAT
+lemmas has a SAT mutant beside it (a broken rule or a dropped factor), and the test checks that they pair up.
+
+* **The perturbation** (P1 = `BisectorSide3`, P4 = `BisectorSide2`, P3 = `BisectorSide1`). The weights are free reals,
+  so the lemmas also hold for the infinitesimal weights of the cascade. Lemmas:
+  * Cramer's rule for the weighted point is an identity up to the residuals of its plane equations.
+  * The perturbed value equals the denominator times the weighted power difference at that point.
+  * The perturbed value is the plain value plus the linear form with the cascade's coefficients.
+  * The coefficients sum to 0.
+  * The coefficient of the tested site is the denominator, so the cascade decides wherever the point exists.
+  * A tie of P3 goes to the larger weight (the smaller id).
+* **Consistency.** At a point of the power bisectors of (a, b) and (a, c), the side against e is the same for every
+  anchor. Along a clipped edge the side value is affine: a crossing between ends of opposite signs lies strictly inside the
+  edge, and an edge parallel to the bisector never has ends on two sides (so a point with d = 0 or det = 0 is never
+  constructed).
+* **R2 and R3.**
+  * `|N|^2 - (r d)^2` times `sign(d^2)` has the sign of `|y|^2 - r^2` for `y = N / d`. With `2 r det` it is the same for
+    the BTPI point.
+  * The result is 0 where the point does not exist.
+  * The circumcentre identity, `4 |n|^2 R^2 = |b|^2 |c - b|^2 |c|^2`, makes `RadiusEdgeAbove` the sign of
+    `R^2 - rho^2 |pq|^2`.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_bisector_sos.py -v
+```
