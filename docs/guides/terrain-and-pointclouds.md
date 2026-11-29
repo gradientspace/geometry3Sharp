@@ -7,7 +7,7 @@ This guide covers height grids (DGM/DTM) and error-certified TIN generation (`He
 ## Height Grids (DGM / DTM) & Certified TINs
 
 - **Namespace & classes:** `g3.HeightGrid`, `g3.HeightGridReader`, `g3.HeightGridWriter`, `gs.TerrainGridTin`, `gs.TerrainBreakline`
-- **Example:** [TerrainToolsExample.cs](../examples/TerrainToolsExample.cs)
+- **Example:** [TerrainToolsExample.cs](../examples/TerrainToolsExample.cs); the chain DGM, TIN, volumes, crests, safety line: [TerrainPipelineExample.cs](../examples/TerrainPipelineExample.cs)
 - **Input / mutability:** Reads regular-lattice XYZ ASCII and ESRI ASCII Grid (`.asc`) rasters with no-data gaps (status codes instead of exceptions).
 - **Guarantees & limits:**
   - `HeightGrid.BuildMesh` builds the full 2-triangles-per-cell grid TIN.
