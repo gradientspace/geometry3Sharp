@@ -491,6 +491,8 @@ namespace g3cli
                 o["labels"] = new JsonObject(labels.Select(kv => new KeyValuePair<string, JsonNode>(kv.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), kv.Value)));
                 o["mesh"] = MeshReport.Metrics(mesh, false);
                 var warnings = notes.Concat(diagnostics).Concat(stlWarnings).ToList();
+                if (quality && m2.BadTriangles.Count > 0)
+                    warnings.Add($"{m2.BadTriangles.Count} triangles miss the quality bounds (min_angle {minAngle.ToString(System.Globalization.CultureInfo.InvariantCulture)}, smallest angle {MeshReport.Num(minAng)}; bad_triangle_ids)");
                 if (m2.SteinerLimitReached)
                     warnings.Add("the Steiner point limit was reached: some triangles may miss the quality bounds (bad_triangles)");
                 o["warnings"] = Warnings(warnings);

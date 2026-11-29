@@ -900,6 +900,14 @@ namespace g3cli
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output"), ["target"] = targets[0] };
                 o["input_mesh"] = MeshReport.Metrics(input, false);
                 o["mesh"] = MeshReport.Metrics(mesh, args.Bool("self_intersections"));
+                // (a result that is worse than the input, or that stops above its triangle target, is said so)
+                if (MeshRobustRepair.NotCleanReason(input, true) == "") {
+                    string notClean = MeshRobustRepair.NotCleanReason(mesh, true);
+                    if (notClean != "")
+                        warnings.Add("the simplified mesh is not clean (" + notClean + ") although the input was; the target may be too small for this shape");
+                }
+                if (targets[0] == "triangles" && mesh.TriangleCount > args.Integer("triangles"))
+                    warnings.Add($"the triangle target {args.Integer("triangles")} was not reached: {mesh.TriangleCount} triangles remain");
                 if (partitioned) o["used_partition"] = usedPartition;
                 if (args.Bool("deviation"))
                     o["hausdorff"] = Hausdorff(input, mesh);

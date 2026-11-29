@@ -128,6 +128,7 @@ g3cli simplify big.ply big_small.ply --max-error 1e-6 --partitioned --threads 4
 ```
 
 - `--partitioned` requires `--max-error` (squared distance) and reduces 8 fixed slabs in parallel deterministically across `--threads` (`used_partition: true`; falls back to serial with a warning below 20,000 triangles; does not preserve boundary shape).
+- **Warnings (#1836):** the result is checked after the reduction: if it is not clean (exact check) although the input was, or it stays above a `--triangles` target, `warnings` says so (exit code unchanged, 0).
 
 ---
 
@@ -196,7 +197,7 @@ g3cli tetmesh part.stl part.mesh --relative-alpha 80 --deviation
 
 - **Formats (writers only):** Medit `.mesh`, Gmsh `.msh`, legacy ASCII VTK `.vtk`.
 - **Options:** `--relative-alpha`, `--relative-offset`, `--min-dihedral` (default `10`), `--max-radius-edge` (default `2`), `--max-circumradius`, `--target-edge-length`, `--grading-factor`, `--max-steiner-points`, `--no-improve`, `--no-markers`, `--deviation`.
-- **Markers & targets:** Boundary triangle refs store `marker + 1` (nearest input group ID or triangle ID) and tet refs store `region + 1` (`0` = unmarked). `targets` reports `min_dihedral_met` and `radius_edge_met` as measured facts.
+- **Markers & targets:** Boundary triangle refs store `marker + 1` (nearest input group ID or triangle ID) and tet refs store `region + 1` (`0` = unmarked). `targets` reports `min_dihedral_met` and `radius_edge_met` as measured facts; if a target is missed (`targets.met` false) `warnings` says how many tets and how bad (exit code unchanged).
 
 ---
 

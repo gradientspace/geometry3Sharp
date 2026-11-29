@@ -74,7 +74,8 @@ namespace g3cli.Tests
             Assert.True(D(r["deviation"]["boundary_to_input_mean"]) <= maxDist);
             Assert.True(B(r["deviation"]["hausdorff"]["converged"]));
             Assert.True(D(r["deviation"]["hausdorff"]["distance"]) >= D(r["used_offset"]) * 0.99);
-            Assert.Equal(0, r["warnings"].AsArray().Count);
+            // (a target that is not met is the only warning, #1836)
+            Assert.Equal(B(t["met"]) ? 0 : 1, r["warnings"].AsArray().Count);
             // the steps of the run are reported
             Assert.True(I(r["steps"]["tet_splits"]) > 0);
         }
