@@ -80,10 +80,13 @@ namespace geometry3Sharp.Tests
             DMesh3Builder builder = new DMesh3Builder();
             Exception thrown = null;
             bool finished = Timed.Finishes(() => {
+                // (this may be the test thread: the culture is restored)
+                CultureInfo saved = System.Threading.Thread.CurrentThread.CurrentCulture;
                 try {
                     System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
                     result = new GLTFReader().Read(new MemoryStream(data, false), ReadOptions.Defaults, builder);
                 } catch (Exception e) { thrown = e; }
+                finally { System.Threading.Thread.CurrentThread.CurrentCulture = saved; }
             }, TimeSpan.FromSeconds(30));
             if (finished == false) return "no result";
             if (thrown != null && ParseErrorTypes.Contains(thrown.GetType()) == false)
@@ -229,6 +232,33 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Check(Container(name)));
         }
 
+        static IOReadResult ReadResult(byte[] data)
+        {
+            return new GLTFReader().Read(new MemoryStream(data, false), ReadOptions.Defaults, new DMesh3Builder());
+        }
+
+        [Fact]
+        public void KnownDamage_IsRefusedWithItsOwnMessage()
+        {
+            Split(SeedGlb(), out string json, out byte[] bin);
+            // a chunk that runs past the end of the file
+            IOReadResult r = ReadResult(Container("json chunk length beyond the data"));
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("chunk extends past end", r.message);
+            // an accessor index that does not exist
+            Assert.Contains("\"POSITION\":0", json);
+            r = ReadResult(Pack(json.Replace("\"POSITION\":0", "\"POSITION\":99"), bin));
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("invalid accessor index 99", r.message);
+            // a bufferView that is shorter than its accessor needs
+            var m = Regex.Match(json, "\"bufferViews\":\\[\\{[^}]*?\"byteLength\":(\\d+)");
+            Assert.True(m.Success);
+            string cut = json.Substring(0, m.Groups[1].Index) + "4" + json.Substring(m.Groups[1].Index + m.Groups[1].Length);
+            r = ReadResult(Pack(cut, bin));
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("extends past its bufferView or buffer", r.message);
+        }
+
         [Theory]
         [InlineData("de-DE")]
         [InlineData("ar-SA")]
@@ -249,7 +279,9 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(File.ReadAllText(path), File.ReadAllText(path2));         // the written text does not depend on the culture
                 // the reader itself, not StandardMeshReader, which would switch the culture itself
                 var b = new DMesh3Builder();
-                IOReadResult r = new GLTFReader().Read(File.OpenRead(path2), ReadOptions.Defaults, b);
+                IOReadResult r;
+                using (FileStream fs = File.OpenRead(path2))
+                    r = new GLTFReader().Read(fs, ReadOptions.Defaults, b);
                 Assert.Equal(IOCode.Ok, r.code);
                 DMesh3 read = b.Meshes.Single();
                 Assert.Equal(inv.VertexCount, read.VertexCount);
