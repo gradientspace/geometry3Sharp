@@ -373,3 +373,28 @@ grep -rlE "Similarity\.(All|All2D|Names|Names2D|NamesExceptExtremeFrame|Utm|Rota
 
 The matrix script (about 60 lines of Python over those greps and the class names) is not committed; rerun it from the rules in section 1 when the
 matrix is updated. The probes of #1827 and #1828 are small console programs against `geometry3Sharp_netstandard.csproj`; their code is in the issues.
+
+## 7. Status of the tests (step 2, 2026-11-29)
+
+The matrix in section 2 is the scan before these PRs; the classes below are covered by the PR named (a PR that is not merged yet is draft or in review).
+One PR per area, each from master; a test that failed because the library is wrong in some frame is not in its PR but has an issue.
+
+| Area | PR | Classes | Not in the PR (issue) |
+|---|---|---|---|
+| 1 repair and attribute helpers | #1838 | AutoHoleFill, MeshPostRepairCleanup, EdgeSpan.IsSameSpan, MeshAttributeTransfer corner UVs | none; MeshOps is empty, MeshIterators is topological |
+| 2 parameterization and orientation | #1845 | MeshDiscCut, MeshChartSegmentation, ConeFlattening, MeshRepairOrientation, MeshLoopClosure, MeshInsertUVPolyCurve | MeshLocalParam (#1841) |
+| 3 curves and 2D graphs | #1848 | PolySimplification2, CurveUtils2, CurveSampler2, BiArcFit2, GraphSplitter2d, DGraph2Util | GraphSplitter2d near-vertex line (#1847) |
+| 4 distance | #1849 | 8 3D and 5 2D distance classes (table-driven) | none (#1823 as is) |
+| 5 I/O | #1852 | OBJ, PLY, 3MF, g3mesh round trips (bit for bit), glTF / GLB (float32, within 1e-7 of the size) | STL (#1811), OFF and the other writers (#1826), GLTFReader (#1846 for #1827) |
+| 6 rows without evidence | #1856 | IntrTriangle2Triangle2, TriangulatedPolygonGenerator, RayIntersection, DSubmesh3, LaplacianMeshSmoother | ClothSimulationFilter (#1854); MeshValidation is topological |
+
+Defects found by this task (all with a small procedural repro in the issue): #1827 GLTFReader normals at a small node scale, #1828 TerrainOffset absolute bisection stop,
+#1841 MeshLocalParam weight, #1847 GraphSplitter2d OnVertexTol, #1854 ClothSimulationFilter gravity step and convergence threshold.
+
+Observations that are not defects, for the next reader: `PolySimplification2` documents its three thresholds in model units (default mm), so its result with the
+defaults depends on the scale by contract; `MeshChartSegmentation` changes its chart count by one under rounding-level changes (a farthest-point / Lloyd iteration);
+`LaplacianMeshSmoother` (conjugate gradient) differs by the solver tolerance (3e-4 of the size) when rotated; `MeshLoopClosure` takes a float `Frame3f`, so a plane
+origin at UTM with a decimal scale is rounded by up to 0.3 units.
+
+What is still open: the owner-local rows (`SolidBooleanPipeline` #1805, `ExactMeshBoolean` #1804, `MeshAlphaWrap`, `MeshRobustRepair`), the remaining dimensional constants of
+section 4 (rows 3-5: `BiArcFit2.Epsilon`, `GraphSplitter2d` is now #1847, `PlanarComplex` loop tolerances), and a refresh of the matrix by the section 6 procedure after these PRs merge.
