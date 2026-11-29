@@ -25,6 +25,7 @@
   <ItemGroup>
     <!-- the netstandard2.0 build, as a customer on .NET Framework / Unity / older runtimes would get it -->
     <ProjectReference Include="..\..\geometry3Sharp_netstandard.csproj" SetTargetFramework="TargetFramework=netstandard2.0" />
+    <ProjectReference Include="..\..\addons\geometry3Sharp.Clipper2\geometry3Sharp.Clipper2.csproj" SetTargetFramework="TargetFramework=netstandard2.0" />
   </ItemGroup>
 
   <ItemGroup>

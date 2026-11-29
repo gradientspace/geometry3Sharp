@@ -17,6 +17,13 @@ namespace g3
         /// </summary>
         internal bool RegionClipping;
 
+        /// <summary>
+        /// When true (opt-in from ExactMeshBoolean.PreserveTriangleGroups), edges between two coplanar triangles
+        /// of the same mesh that have different TriangleGroup ids are treated as region boundary edges instead of
+        /// flat edges, so RegionClipping never merges across group/material seams. Off by default (zero effect).
+        /// </summary>
+        internal bool PreserveTriangleGroups;
+
         // bit k of flatMask[t]: the edge from corner k to corner k+1 of triangle t is a flat edge (RegionClipping only)
         byte[] flatMask;
 
@@ -139,6 +146,13 @@ namespace g3
         // sets oj to the edge index of b->a in oi when flat
         bool flat_edge(int oi, int ti, int a, int b, int c, out int oj)
         {
+            oj = 0;
+            if (PreserveTriangleGroups) {
+                InputTriangle T = Triangles[ti], O = Triangles[oi];
+                DMesh3 gm = Meshes[T.Mesh];
+                if (gm.HasTriangleGroups && gm.GetTriangleGroup(T.Tid) != gm.GetTriangleGroup(O.Tid))
+                    return false;
+            }
             // oi holds edge {a, b}; it traverses b->a iff the corner after b is a (so the opposite corner d != a;
             // for a flipped neighbour traversing a->b, d == a so Orient(T, a, b, a) == 0 != -1 below)
             Index3i oc = triCorners[oi];
