@@ -1,6 +1,6 @@
 # Morton ordering in the repair volume check
 
-The benchmark can evaluate samples in Morton order within each round with `BENCH_IOU_PACKED_MORTON=1`. It uses the existing winding predicates and writes each vote at its original sample index. Each sort word contains the 30-bit Morton key and the original local index. A buffer is reused as long as its capacity covers the current round. The switch is internal and defaults to input order. [Existing batch benchmark](../BatchQueryBenchmark/README.md)
+The benchmark can evaluate samples in Morton order within each round with `BENCH_IOU_PACKED_MORTON=1`. It uses the existing winding predicates and writes each vote at its original sample index. Each sort word contains the 30-bit Morton key and the original local index. A buffer is reused as long as its capacity covers the current round. The switch is internal (`MeshRobustRepair.BenchmarkSortVolumeSamplesByMorton`, a `bool?`). It was off by default in the pilot; since #1774 item 1 the default is the guard `MeshRepairMetrics.MortonMinTriangles` (1000 triangles of the larger of input and result, README, "Morton order of the volume check samples"), `null`. [Existing batch benchmark](../BatchQueryBenchmark/README.md)
 
 ## Results
 
