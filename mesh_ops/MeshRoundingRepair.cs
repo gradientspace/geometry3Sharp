@@ -689,8 +689,7 @@ namespace g3
         // a fixed corner, 4: the free pairs with two levels)
         [ThreadStatic] internal static int SkipJointRoundsOnThisThread;
         bool check;
-        // the vertices at their exact position (ExactMeshBoolean: the input points of the result), or null (it is called from
-        // several threads at once, so it must only read): the full search
+        // the vertices at their exact position (ExactMeshBoolean: the input points of the result), or null: the full search
         // skips the pairs of two triangles that existed at the start with three such vertices and have not changed since
         // (the exact arrangement already resolved them, docs/design/ROUNDING_EXACT_PAIRS.md); used with
         // SharedPositionsTouch only, and by the next Apply only (it is cleared there). The caller's promise holds
@@ -730,22 +729,16 @@ namespace g3
         HashSet<Index2i> inputBoundaryEdges = new HashSet<Index2i>();
         Dictionary<int, int> slidTowards = new Dictionary<int, int>();
 
-        // one scan of the triangles' corners for two checks of Apply: notFinite, a corner with a coordinate that is not finite
-        // (NaN or infinite), and inRange, the supported range (class comment): the largest coordinate magnitude in
-        // [2^-200, 2^200] (about 6e-61 to 2e60), no subnormal coordinate (meaningful only where notFinite is false). Before,
-        // two scans: the finite one, then the range one (lever 1a, step 2: one read of the corners)
-        static void scan_coordinates(DMesh3 mesh, out bool notFinite, out bool inRange)
+        // the supported range (class comment): the largest coordinate magnitude in [2^-200, 2^200] (about 6e-61 to 2e60), no subnormal coordinate
+        static bool coordinates_in_range(DMesh3 mesh)
         {
-            // (per block of triangle ids: a corner that is not finite, a subnormal coordinate, and the largest magnitude of the
-            // finite ones; the largest of the blocks' is the largest of all, exact in any order, so the answers are those of
-            // serial scans)
+            // (per block of triangle ids: a subnormal coordinate, and the largest magnitude; the largest of the blocks'
+            // is the largest of all, exact in any order, so the answer is that of a serial scan)
             int blocks = triangle_blocks(mesh);
             var maxOf = new double[blocks];
             var subnormalIn = new bool[blocks];
-            var notFiniteIn = new bool[blocks];
             gParallel.ForRange(blocks, (b) => {
                 double max = 0;
-                bool subnormal = false, infinite = false;
                 int end = Math.Min(mesh.MaxTriangleID, (b + 1) * TriangleBlock);
                 for (int tid = b * TriangleBlock; tid < end; ++tid) {
                     if (mesh.IsTriangle(tid) == false)
@@ -753,31 +746,25 @@ namespace g3
                     Index3i tv = mesh.GetTriangle(tid);
                     for (int k = 0; k < 3; ++k) {
                         Vector3d p = mesh.GetVertex(tv[k]);
-                        if (p.IsFinite == false) {
-                            infinite = true;
-                            continue;
-                        }
                         for (int c = 0; c < 3; ++c) {
                             double a = Math.Abs(p[c]);
-                            if (a != 0 && a < 2.2250738585072014e-308)
-                                subnormal = true;
+                            if (a != 0 && a < 2.2250738585072014e-308) {
+                                subnormalIn[b] = true;
+                                return;
+                            }
                             if (a > max) max = a;
                         }
                     }
                 }
                 maxOf[b] = max;
-                subnormalIn[b] = subnormal;
-                notFiniteIn[b] = infinite;
             });
-            notFinite = Array.IndexOf(notFiniteIn, true) >= 0;
             double most = 0;
-            bool anySubnormal = false;
             for (int b = 0; b < blocks; ++b) {
-                anySubnormal |= subnormalIn[b];
+                if (subnormalIn[b])
+                    return false;
                 if (maxOf[b] > most) most = maxOf[b];
             }
-            // (all zero: degenerate, not a range matter)
-            inRange = anySubnormal == false && (most == 0 || (most >= 6.2230152778611417e-61 && most <= 1.6069380442589903e60));
+            return most == 0 || (most >= 6.2230152778611417e-61 && most <= 1.6069380442589903e60);       // (all zero: degenerate, not a range matter)
         }
 
         // the per-triangle scans run over blocks of this many triangle ids in parallel; each block writes only its own
@@ -896,7 +883,6 @@ namespace g3
             checkBefores = null;
             checkBeforeOfVertex = null;
             eagerSetup = EagerSetupOnThisThread;
-            ParallelTermComponents = 0;
             LockedContractions = RuleLockedContractions = 0;
             FollowStageRan = followRuleLocks = false;
             NeutralContractions = 0;
@@ -957,15 +943,20 @@ namespace g3
             // a vertex of a triangle that is not finite (NaN or infinite): nothing to repair or to certify; the exact
             // filters would throw an ArgumentException (or an AggregateException of it), so report ScaleNotFinite, as
             // for an extent that overflows (component_scales has set it and the size) (QA 2.0 T1 finding R27)
-            // (one scan with the range check below: scan_coordinates)
-            scan_coordinates(Mesh, out bool notFinite, out bool inRange);
-            if (notFinite) {
+            // (per block: one flag)
+            var notFiniteIn = new bool[triangle_blocks(Mesh)];
+            for_triangles(Mesh, (tid) => {
+                Index3i tv = Mesh.GetTriangle(tid);
+                if (Mesh.GetVertex(tv.a).IsFinite == false || Mesh.GetVertex(tv.b).IsFinite == false || Mesh.GetVertex(tv.c).IsFinite == false)
+                    notFiniteIn[tid / TriangleBlock] = true;
+            });
+            if (Array.IndexOf(notFiniteIn, true) >= 0) {
                 InitialIntersections = InitialDegenerate = RemainingIntersections = RemainingDegenerate = 0;
                 ScaleNotFinite = true;
                 return false;
             }
             // the supported range (class comment): outside it the tolerances (absolute parts, squares of tiny lengths) are meaningless
-            if (inRange == false) {
+            if (coordinates_in_range(Mesh) == false) {
                 InitialIntersections = InitialDegenerate = RemainingIntersections = RemainingDegenerate = 0;
                 OutsideRange = true;
                 return false;
@@ -980,12 +971,10 @@ namespace g3
             SkippedExactQueries = 0;
             if (exactF != null) {
                 exactAtStart = new Index3i[Mesh.MaxTriangleID];
-                // (in parallel, each id its own slot: exactF only reads, ExactVertexF)
-                Index3i[] exactAt = exactAtStart;
-                for_triangles(Mesh, (tid) => {
+                foreach (int tid in Mesh.TriangleIndices()) {
                     Index3i tv = Mesh.GetTriangle(tid);
-                    exactAt[tid] = (exactF(tv.a) && exactF(tv.b) && exactF(tv.c)) ? tv : new Index3i(-1, -1, -1);
-                });
+                    exactAtStart[tid] = (exactF(tv.a) && exactF(tv.b) && exactF(tv.c)) ? tv : new Index3i(-1, -1, -1);
+                }
             }
             rebuild_tree();
             lastPairs = null;
@@ -3937,9 +3926,8 @@ namespace g3
         // for tests: whether the last Apply's measurement was due (where an edit can follow); MeasuredBefore stays -1 where it
         // was due but never asked for (with CheckOnThisThread it is always taken, and compared with one taken at once)
         internal bool MeasurementDue;
-        // for tests: Apply on this thread takes the measurement at once where it is due (the reference of the lazy one), and
-        // sums the terms of the removal's components in one serial loop (the reference of the parallel terms): the results
-        // must be the same
+        // for tests: Apply on this thread takes the measurement at once where it is due (the reference of the lazy one): the
+        // results must be the same
         [ThreadStatic] internal static bool EagerSetupOnThisThread;
         bool eagerSetup;
         // (with CheckOnThisThread: the measurement taken at once, compared with the lazy one)
@@ -4146,47 +4134,6 @@ namespace g3
             return found >= 0 ? befores[found] : null;
         }
 
-        // (component_terms, reused from component to component) per position i in a component: the area of its triangle, its
-        // triple product about o over 6 and the product of its corners' distances to o
-        double[] termArea = new double[0], termVolume = new double[0], termNorms = new double[0];
-        // for tests: the components of the last Apply whose terms were computed in parallel blocks (component_terms)
-        internal int ParallelTermComponents;
-
-        // the three terms of each triangle of comp, in parallel over blocks of positions (each block writes its own slots), each
-        // computed as the serial loop of remove_tiny_components computes it (area, the volume term, the product of the lengths:
-        // the same expressions of the same doubles, so the same values in any thread); returns whether comp is closed (no
-        // triangle with a boundary edge: per block a flag, combined serially). The mesh does not change meanwhile (no edit is
-        // pending: pos is read only)
-        [MethodImpl(JitHints.Optimize)]
-        bool component_terms(List<int> comp, Vector3d o)
-        {
-            int n = comp.Count;
-            if (termArea.Length < n) {
-                termArea = new double[n];
-                termVolume = new double[n];
-                termNorms = new double[n];
-            }
-            int blocks = (n + TriangleBlock - 1) / TriangleBlock;
-            var open = new bool[blocks];
-            gParallel.ForRange(blocks, (b) => {
-                int end = Math.Min(n, (b + 1) * TriangleBlock);
-                bool openHere = false;
-                for (int i = b * TriangleBlock; i < end; ++i) {
-                    int t = comp[i];
-                    Index3i tv = Mesh.GetTriangle(t);
-                    termArea[i] = area(tv);
-                    Vector3d pa = pos(tv.a), pb = pos(tv.b), pc = pos(tv.c);
-                    double term = (pa - o).Dot((pb - o).Cross(pc - o)) / 6;
-                    termVolume[i] = term;
-                    termNorms[i] = (pa - o).Length * (pb - o).Length * (pc - o).Length;
-                    Index3i te = Mesh.GetTriEdges(t);
-                    openHere |= Mesh.IsBoundaryEdge(te.a) || Mesh.IsBoundaryEdge(te.b) || Mesh.IsBoundaryEdge(te.c);
-                }
-                open[b] = openHere;
-            });
-            return Array.IndexOf(open, true) < 0;
-        }
-
         // Closed components that the repair edited (or that keep a degenerate triangle) and that are tiny or thin by the bound
         // go if (#1216, owner 2026-11-22)
         // - they were thinner than ResolutionUlps units in the last place of their largest coordinate before the edits (their
@@ -4248,65 +4195,28 @@ namespace g3
                 AxisAlignedBox3d bounds = AxisAlignedBox3d.Empty;
                 // (the volume relative to a point of the component, against cancellation far from the origin)
                 Vector3d o = pos(Mesh.GetTriangle(comp[0]).a);
-                // (a large component: the three terms per triangle and whether it is closed in parallel, the sums serially in
-                // the order of comp below: the same doubles as the serial loop, which is the reference, EagerSetupOnThisThread)
-                bool terms = eagerSetup == false && comp.Count > TriangleBlock;
-                bool closed = true;
-                if (terms) {
-                    closed = component_terms(comp, o);
-                    ParallelTermComponents++;
-                }
-                for (int i = 0; i < comp.Count; ++i) {
-                    int t = comp[i];
+                foreach (int t in comp) {
                     Index3i tv = Mesh.GetTriangle(t);
                     hasBad |= isBad[t] || isTouched[tv.a] || isTouched[tv.b] || isTouched[tv.c];
                     defect |= isBad[t] || inPair[t] || (inContact != null && (inContact[tv.a] || inContact[tv.b] || inContact[tv.c]));
+                    sum += area(t);
                     Vector3d pa = pos(tv.a), pb = pos(tv.b), pc = pos(tv.c);
                     bounds.Contain(pa); bounds.Contain(pb); bounds.Contain(pc);
-                    largest = Math.Max(largest, Math.Max(pa.MaxAbs, Math.Max(pb.MaxAbs, pc.MaxAbs)));
-                    if (terms) {
-                        sum += termArea[i];
-                        volume += termVolume[i];
-                        tripleNorms += termNorms[i];
-                        continue;
-                    }
-                    sum += area(t);
                     double term = (pa - o).Dot((pb - o).Cross(pc - o)) / 6;
                     volume += term;
                     tripleNorms += (pa - o).Length * (pb - o).Length * (pc - o).Length;
-                }
-                if (terms && check) {
-                    // (CheckOnThisThread: the serial loop, the reference, must give the same doubles, term by term: a term one ulp
-                    // off is mostly rounded away in a long sum)
-                    double sum1 = 0, volume1 = 0, norms1 = 0;
-                    bool closed1 = true, same = true;
-                    for (int i = 0; i < comp.Count; ++i) {
-                        int t = comp[i];
-                        Index3i tv = Mesh.GetTriangle(t);
-                        double a1 = area(t);
-                        sum1 += a1;
-                        Vector3d pa = pos(tv.a), pb = pos(tv.b), pc = pos(tv.c);
-                        double term = (pa - o).Dot((pb - o).Cross(pc - o)) / 6;
-                        volume1 += term;
-                        double n1 = (pa - o).Length * (pb - o).Length * (pc - o).Length;
-                        norms1 += n1;
-                        Index3i te = Mesh.GetTriEdges(t);
-                        closed1 &= Mesh.IsBoundaryEdge(te.a) == false && Mesh.IsBoundaryEdge(te.b) == false && Mesh.IsBoundaryEdge(te.c) == false;
-                        same &= a1.Equals(termArea[i]) && term.Equals(termVolume[i]) && n1.Equals(termNorms[i]);
-                    }
-                    if (same == false || sum1.Equals(sum) == false || volume1.Equals(volume) == false || norms1.Equals(tripleNorms) == false || closed1 != closed)
-                        throw new InvalidOperationException("MeshRoundingRepair: the parallel terms of a component differ from the serial loop");
+                    largest = Math.Max(largest, Math.Max(pa.MaxAbs, Math.Max(pb.MaxAbs, pc.MaxAbs)));
                 }
                 // tiny, or (closed) thinner than maxLength: a slab of thickness h has about volume = h area / 2
                 int v0 = Mesh.GetTriangle(comp[0]).a;
                 bool tiny = sum < 1e4 * sizeArea_of(v0), thin = 2 * Math.Abs(volume) < maxLength_of(v0) * sum;
                 // numerically zero volume (#1067): see numerically_zero_volume
                 // (closed first: the exact test is for closed components only, and costs a pass over the component)
-                if (terms == false)
-                    foreach (int t in comp) {
-                        Index3i te = Mesh.GetTriEdges(t);
-                        closed &= Mesh.IsBoundaryEdge(te.a) == false && Mesh.IsBoundaryEdge(te.b) == false && Mesh.IsBoundaryEdge(te.c) == false;
-                    }
+                bool closed = true;
+                foreach (int t in comp) {
+                    Index3i te = Mesh.GetTriEdges(t);
+                    closed &= Mesh.IsBoundaryEdge(te.a) == false && Mesh.IsBoundaryEdge(te.b) == false && Mesh.IsBoundaryEdge(te.c) == false;
+                }
                 bool zeroVolume = closed && numerically_zero_volume(Mesh, comp, volume, sum, largest, tripleNorms);
                 if (tiny == false && thin == false && zeroVolume == false)
                     continue;

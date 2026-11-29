@@ -1,15 +1,12 @@
 // The rounding's setup scans (lever 1a, step 2 of docs/research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md): ExactMeshBoolean on the
 // procedural seam inputs of SeamLevers (two long tubes that cross near the origin), run alternately with the reference path of
-// MeshRoundingRepair (EagerSetupOnThisThread: the measurement before the edits taken at once, the removal's component sums in
-// one serial loop) and the default path (the measurement lazy, from a copy taken at the first edit; the removal's terms in
-// parallel, summed serially), in one process, so that both see the same machine state. Per case and operation one JSON line:
+// MeshRoundingRepair (EagerSetupOnThisThread: the measurement before the edits taken at once) and the default path (the
+// measurement lazy, from a flat record of the mesh taken at its first change), in one process, so that both see the same machine state. Per case and operation one JSON line:
 // the fastest and the median boolean and rounding time of each path, and whether the results are the same (hash of ids and
 // coordinates, RemovedComponents, RemovedTriangles, ScaleDisparity, the removed components' reasons).
 //   rounding-setup [--k <n>] [--half <l1,l2,...>] [--ops union,...] [--rounds <r>]
 //     defaults: k 96, half 12,48, all three operations, 5 rounds (each round runs both paths, the order alternating)
-// Run it under `taskset -c 0` with DOTNET_PROCESSOR_COUNT=1 for one thread. The other changes of the step (one scan for the
-// finite and range checks, ComponentBoxes without a dictionary, exactAtStart in parallel) are in both paths: their share is
-// measured against the library before the change (README, "Rounding setup scans").
+// Run it under `taskset -c 0` with DOTNET_PROCESSOR_COUNT=1 for one thread (README, "Rounding setup scans").
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

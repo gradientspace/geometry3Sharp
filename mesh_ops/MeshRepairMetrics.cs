@@ -898,14 +898,12 @@ namespace gs
                 parent[ra] = r; parent[rb] = r; parent[rc] = r;
             }
             componentOf = new int[nv];
-            // (per root vertex its component's index, -1 none yet: an array instead of a dictionary, the same indices)
-            var index = new int[nv];
-            for (int v = 0; v < nv; ++v) index[v] = -1;
+            var index = new Dictionary<int, int>();
             var boxes = new List<AxisAlignedBox3d>();
             foreach (int t in mesh.TriangleIndices()) {
                 Index3i tv = mesh.GetTriangle(t);
-                int r = find(tv.a), c = index[r];
-                if (c < 0) {
+                int r = find(tv.a), c;
+                if (index.TryGetValue(r, out c) == false) {
                     index[r] = c = boxes.Count;
                     boxes.Add(AxisAlignedBox3d.Empty);
                 }
@@ -914,8 +912,8 @@ namespace gs
                 boxes[c] = b;
             }
             for (int v = 0; v < nv; ++v) {
-                int c = index[find(v)];
-                componentOf[v] = c >= 0 ? c : 0;
+                int c;
+                componentOf[v] = index.TryGetValue(find(v), out c) ? c : 0;
             }
             return boxes;
         }

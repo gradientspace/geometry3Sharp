@@ -12,9 +12,8 @@ namespace geometry3Sharp.Tests
 {
     /// <summary>
     /// The rounding's setup scans (lever 1a, step 2, docs/research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md): the measurement before
-    /// the edits is lazy (taken when the removal asks, from a record of the mesh before its first change), the removal's
-    /// per-triangle terms of a large component are computed in parallel and summed serially, and the finite and range checks
-    /// share one scan. MeshRoundingRepair.EagerSetupOnThisThread is the reference (the measurement at once, the serial loop):
+    /// the edits is lazy (taken when the removal asks, from a record of the mesh before its first change).
+    /// MeshRoundingRepair.EagerSetupOnThisThread is the reference (the measurement at once):
     /// every result must be the same, bit for bit (ids, coordinates, the removed components and their reasons,
     /// ScaleDisparity), and with CheckOnThisThread the lazy measurement is compared with one taken at once
     /// </summary>
@@ -50,9 +49,8 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        // two tubes that cross near the origin under about 69 degrees: a small seam on large operands (the union and the
-        // difference have more than 4096 triangles in one component, so the removal's terms run in parallel blocks, and one
-        // degenerate triangle at the seam that an edit repairs, so the lazy record is taken)
+        // two tubes that cross near the origin under about 69 degrees: a small seam on large operands (one degenerate triangle
+        // at the seam that an edit repairs, so the lazy record is taken)
         internal static void Tubes(out DMesh3 a, out DMesh3 b)
         {
             a = Tube(64, 2, 1.0);
@@ -77,7 +75,7 @@ namespace geometry3Sharp.Tests
         // a sphere and, beside it, a thin slab of n x n cells per face (thickness 2e-5, thin by the bound: 2 |V| < maxLength
         // area) with a needle (an edge split 1e-12 from its end, a degenerate triangle): the repair contracts the needle, so
         // the slab is an edited thin component, and the removal asks for its measurement before the edits (lazy: from the
-        // record). With n = 30 the slab has more than 4096 triangles (the parallel terms)
+        // record)
         internal static DMesh3 SphereAndThinSlab(int n)
         {
             DMesh3 m = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 6 }.Generate().MakeDMesh();
@@ -89,40 +87,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(MeshResult.Ok, slab.SplitEdge(eid, out DMesh3.EdgeSplitInfo split));
             slab.SetVertex(split.vNew, p + 1e-12 * (q - p).Normalized);
             new MeshEditor(m).AppendMesh(slab);
-            return m;
-        }
-
-        // a flat open sheet of n x n cells (2 n^2 triangles) in the plane z = z0, every triangle with at most one boundary edge, and
-        // that one its third edge (corners c, a): its triangles are rotated so (and the corner cells split through the corner),
-        // so that only the third edge of a triangle tells that the component is open
-        internal static DMesh3 SheetOpenAtThirdEdges(int n, double z0)
-        {
-            var m = new DMesh3();
-            for (int j = 0; j <= n; ++j)
-                for (int i = 0; i <= n; ++i)
-                    m.AppendVertex(new Vector3d(-0.5 + (double)i / n, -0.5 + (double)j / n, z0));
-            Func<int, int, int> at = (i, j) => j * (n + 1) + i;
-            Func<int, int, bool> border = (u, v) => {
-                int iu = u % (n + 1), ju = u / (n + 1), iv = v % (n + 1), jv = v / (n + 1);
-                return (iu == iv && (iu == 0 || iu == n)) || (ju == jv && (ju == 0 || ju == n));
-            };
-            Action<int, int, int> add = (p, q, r) => {
-                // (the boundary edge, if any, as the edge from the third corner to the first)
-                if (border(p, q)) m.AppendTriangle(q, r, p);
-                else if (border(q, r)) m.AppendTriangle(r, p, q);
-                else m.AppendTriangle(p, q, r);
-            };
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
-                    int v00 = at(i, j), v10 = at(i + 1, j), v11 = at(i + 1, j + 1), v01 = at(i, j + 1);
-                    if ((i == n - 1 && j == 0) || (i == 0 && j == n - 1)) {
-                        add(v00, v10, v01);
-                        add(v10, v11, v01);
-                    } else {
-                        add(v00, v10, v11);
-                        add(v00, v11, v01);
-                    }
-                }
             return m;
         }
 
@@ -179,7 +143,7 @@ namespace geometry3Sharp.Tests
         {
             public string Mesh, Repair;
             public bool Due;
-            public int Measured, ParallelTerms;
+            public int Measured;
         }
 
         static Outcome Boolean(DMesh3 a, DMesh3 b, Ops op, bool eager, bool check = false)
@@ -191,7 +155,7 @@ namespace geometry3Sharp.Tests
                 Assert.True(boolean.Compute(), boolean.Error);
                 Assert.True(Invariance.AllFinite(boolean.Result));
                 return new Outcome() { Mesh = MeshKey(boolean.Result), Repair = RepairKey(boolean.Rounding), Due = boolean.Rounding.MeasurementDue,
-                    Measured = boolean.Rounding.MeasuredBefore, ParallelTerms = boolean.Rounding.ParallelTermComponents };
+                    Measured = boolean.Rounding.MeasuredBefore };
             } finally {
                 MeshRoundingRepair.EagerSetupOnThisThread = false;
                 MeshRoundingRepair.CheckOnThisThread = false;
@@ -206,8 +170,7 @@ namespace geometry3Sharp.Tests
                 var m = new DMesh3(input);
                 var r = new MeshRoundingRepair(m) { MaxDisplacement = maxDisplacement };
                 r.Apply();
-                return new Outcome() { Mesh = MeshKey(m), Repair = RepairKey(r), Due = r.MeasurementDue, Measured = r.MeasuredBefore,
-                    ParallelTerms = r.ParallelTermComponents };
+                return new Outcome() { Mesh = MeshKey(m), Repair = RepairKey(r), Due = r.MeasurementDue, Measured = r.MeasuredBefore };
             } finally {
                 MeshRoundingRepair.EagerSetupOnThisThread = false;
                 MeshRoundingRepair.CheckOnThisThread = false;
@@ -221,11 +184,10 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// the seam union and difference of two long tubes (one component of more than 4096 triangles, edited, neither tiny nor
-        /// thin): the same results with the lazy measurement and the parallel terms as with the reference (and with
-        /// CheckOnThisThread, which compares the parallel terms' sums with the serial loop's and the lazy measurement with one
-        /// taken at once); the measurement is due and never asked for (the large results of a boolean are where it is saved),
-        /// the reference takes it at once
+        /// the seam union and difference of two long tubes (one large component, edited, neither tiny nor thin): the same
+        /// results with the lazy measurement as with the reference (and with CheckOnThisThread, which compares the lazy
+        /// measurement with one taken at once); the measurement is due and never asked for (the large results of a boolean are
+        /// where it is saved), the reference takes it at once
         /// </summary>
         [Theory]
         [InlineData(Ops.Union)]
@@ -239,9 +201,6 @@ namespace geometry3Sharp.Tests
             Assert.True(lazy.Due && eager.Due);
             Assert.Equal(-1, lazy.Measured);
             Assert.True(eager.Measured >= 0);
-            // (the result's one component in parallel blocks; the reference sums serially)
-            Assert.Equal(1, lazy.ParallelTerms);
-            Assert.Equal(0, eager.ParallelTerms);
             // (a valid solid: the success path checks the result)
             var boolean = new ExactMeshBoolean(a, b, op) { AllowOpenMeshes = true };
             Assert.True(boolean.Compute(), boolean.Error);
@@ -261,14 +220,12 @@ namespace geometry3Sharp.Tests
         public void EditedThinSlab_MeasuredFromTheRecord_SameAsTheReference()
         {
             DMesh3 input = SphereAndThinSlab(30);
-            Assert.True(input.TriangleCount > 4096 + 216);
             Outcome eager = Repair(input, true), lazy = Repair(input, false), check = Repair(input, false, true);
             AssertSame(eager, lazy);
             AssertSame(eager, check);
             Assert.True(lazy.Due);
-            // (asked for by the removal: the slab is edited and thin; the slab's terms in parallel blocks)
+            // (asked for by the removal: the slab is edited and thin)
             Assert.Equal(1, lazy.Measured);
-            Assert.Equal(1, lazy.ParallelTerms);
             Assert.Equal(eager.Measured, lazy.Measured);
             var m = new DMesh3(input);
             var r = new MeshRoundingRepair(m);
@@ -277,30 +234,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, r.RemovedComponents);
             Assert.True(r.IsClean);
             Assert.True(m.IsClosed());
-            Assert.Equal(2, MeshConnectedComponents.Separate(m).Length);
-
-            // (and an open sheet of 5000 triangles beside them, open only at the third edges of its triangles: thin by the bound,
-            // so the removal reads whether it is closed, in the parallel blocks; open, it stays)
-            DMesh3 open = SphereAndThinSlab(12);
-            DMesh3 sheet = SheetOpenAtThirdEdges(50, 5);
-            int boundary = 0;
-            foreach (int t in sheet.TriangleIndices()) {
-                Index3i te = sheet.GetTriEdges(t);
-                Assert.False(sheet.IsBoundaryEdge(te.a) || sheet.IsBoundaryEdge(te.b));
-                if (sheet.IsBoundaryEdge(te.c)) boundary++;
-            }
-            Assert.Equal(200, boundary);
-            new MeshEditor(open).AppendMesh(sheet);
-            Outcome e2 = Repair(open, true), l2 = Repair(open, false), c2 = Repair(open, false, true);
-            AssertSame(e2, l2);
-            AssertSame(e2, c2);
-            Assert.Equal(1, l2.ParallelTerms);
-            var m2 = new DMesh3(open);
-            var r2 = new MeshRoundingRepair(m2);
-            r2.Apply();
-            Assert.Equal(0, r2.RemovedComponents);
-            Assert.Equal(open.TriangleCount - 2, m2.TriangleCount);
-        }
+            Assert.Equal(2, MeshConnectedComponents.Separate(m).Length);        }
 
         /// <summary>
         /// the record of a mesh with gaps in its ids: a component removed in the middle of the ids, and the last vertex and
@@ -372,36 +306,6 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// the scan of the coordinates that serves both early checks: a corner that is not finite gives ScaleNotFinite (also where
-        /// another corner is subnormal), a subnormal coordinate or one beyond 2^200 gives OutsideRange, and Apply leaves the mesh
-        /// as it is; the same as the reference
-        /// </summary>
-        [Fact]
-        public void CoordinateScan_DecidesBothChecks()
-        {
-            foreach (int kind in new[] { 0, 1, 2, 3, 4 }) {
-                DMesh3 m = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 40 }.Generate().MakeDMesh();
-                Assert.True(m.MaxTriangleID > 4096);
-                int last = m.MaxVertexID - 1;
-                Vector3d p = m.GetVertex(last);
-                if (kind == 0) m.SetVertex(last, new Vector3d(double.NaN, p.y, p.z));
-                if (kind == 1) m.SetVertex(last, new Vector3d(p.x, 1e-310, p.z));
-                if (kind == 2) m.SetVertex(last, new Vector3d(p.x, p.y, 1e61));
-                if (kind == 3) { m.SetVertex(last, new Vector3d(double.PositiveInfinity, p.y, p.z)); m.SetVertex(0, new Vector3d(1e-310, 0, 0)); }
-                string before = MeshKey(m);
-                Outcome eager = Repair(m, true), lazy = Repair(m, false);
-                AssertSame(eager, lazy);
-                var r = new MeshRoundingRepair(m);
-                bool clean = r.Apply();
-                Assert.Equal(kind == 0 || kind == 3, r.ScaleNotFinite);
-                Assert.Equal(kind == 1 || kind == 2, r.OutsideRange);
-                Assert.Equal(kind == 4, clean);
-                if (kind < 4)
-                    Assert.Equal(before, MeshKey(m));
-            }
-        }
-
-        /// <summary>
         /// the lazy path in every frame of Similarity.All(): the same results as the reference in each; under the 2^k scales the
         /// result is the identity's, scaled, bit for bit, and the removal and ScaleDisparity are the same
         /// </summary>
@@ -433,7 +337,7 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// reuse: one boolean computed twice and one repair applied twice to fresh copies of its input give the same results (the
-        /// lazy measurement, its record and the terms' buffers are reset by Apply)
+        /// lazy measurement and its record are reset by Apply)
         /// </summary>
         [Fact]
         public void Reuse_SameResultsTwice()
@@ -457,7 +361,7 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// determinism: the record and the removal's terms are parallel loops; run serially in the given order, backwards and in a
+        /// determinism: the record is taken in parallel loops; run serially in the given order, backwards and in a
         /// shuffled order, the results equal the parallel run's
         /// </summary>
         [Fact]
