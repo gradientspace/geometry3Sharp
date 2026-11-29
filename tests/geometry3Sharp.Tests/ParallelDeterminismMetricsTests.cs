@@ -20,11 +20,26 @@ namespace geometry3Sharp.Tests
         static T WithOrder<T>(int order, Func<T> f)
         {
             bool serial = gParallel.SerialOnThisThread;
+            int savedOrder = gParallel.SerialOrderOnThisThread;
             gParallel.SerialOnThisThread = true;
             gParallel.SerialOrderOnThisThread = order;
             try { return f(); }
-            finally { gParallel.SerialOrderOnThisThread = 0; gParallel.SerialOnThisThread = serial; }
+            finally { gParallel.SerialOrderOnThisThread = savedOrder; gParallel.SerialOnThisThread = serial; }
         }
+
+        // the parallel path needs a second core; without one these tests prove nothing, so they are skipped with a reason
+        sealed class NeedsCoresFact : FactAttribute
+        {
+            public NeedsCoresFact() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+        sealed class NeedsCoresTheory : TheoryAttribute
+        {
+            public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+
+        // proof that the parallel path ran: the pool executed work items during the parallel runs (other tests add to the counter too,
+        // so this proves little in a busy run, but a serial-only path fails it in a run of this class alone)
+        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
 
         static string Bits(IEnumerable<double> d)
         {
@@ -44,7 +59,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        [Theory]
+        [NeedsCoresTheory]
         [InlineData(MeshWallThickness.Methods.Ray)]
         [InlineData(MeshWallThickness.Methods.ShapeDiameter)]
         [InlineData(MeshWallThickness.Methods.InscribedSphere)]
@@ -60,11 +75,13 @@ namespace geometry3Sharp.Tests
             string reference = WithOrder(0, run);
             foreach (int order in Orders)
                 Assert.True(reference == WithOrder(order, run), "loop order " + order);
+            long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.True(reference == run(), "parallel run " + k);
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void RemoveOccludedTriangles_BitIdentical()
         {
             Func<DMesh3> make = () => {
@@ -82,13 +99,15 @@ namespace geometry3Sharp.Tests
             DMesh3 reference = WithOrder(0, make);
             foreach (int order in Orders)
                 Assert.Equal("", Invariance.Difference(reference, WithOrder(order, make)));
+            long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.Equal("", Invariance.Difference(reference, make()));
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         // TerrainGridTin uses Parallel.For directly, which gParallel.SerialOnThisThread does not reach: a Parallel.For started on an
         // exclusive scheduler runs its items one after the other, which gives the serial reference
-        [Fact]
+        [NeedsCoresFact]
         public void TerrainGridTin_ExclusiveSchedulerEqualsParallel_BitIdentical()
         {
             int n = 49;
@@ -104,8 +123,10 @@ namespace geometry3Sharp.Tests
             var pair = new ConcurrentExclusiveSchedulerPair();
             DMesh3 serial = Task.Factory.StartNew(run, System.Threading.CancellationToken.None, TaskCreationOptions.None, pair.ExclusiveScheduler).Result;
             Assert.True(serial.TriangleCount > 100 && Invariance.AllFinite(serial));
+            long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.Equal("", Invariance.Difference(serial, run()));
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
     }
 }
