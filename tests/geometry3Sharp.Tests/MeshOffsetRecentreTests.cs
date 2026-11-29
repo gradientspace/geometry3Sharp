@@ -13,11 +13,13 @@ namespace geometry3Sharp.Tests
     /// collinear at the origin were not, and DualContouring kept a needle triangle (NotCleanReason "degenerate triangles" from
     /// about 1e3 part sizes on; TpmsLattice then refused the inset as its domain, scenario S1 of #1786 at UTM). Now a part
     /// whose box centre is beyond 16 extents from the origin is offset on a recentred copy and translated back.
+    /// Public API only, so these tests also run against the library before the change (the comparisons with the old path, which
+    /// use an internal switch, are in MeshOffsetRecentrePathTests).
     /// </summary>
     public class MeshOffsetRecentreTests
     {
         // the closed cylinder of the #1802 repro: r 6, z in [0, 17], 24 slices, built in doubles
-        static DMesh3 Cylinder()
+        internal static DMesh3 Cylinder()
         {
             const int slices = 24;
             const double r = 6, z1 = 17;
@@ -40,7 +42,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static DMesh3 Translated(DMesh3 m, Vector3d t)
+        internal static DMesh3 Translated(DMesh3 m, Vector3d t)
         {
             var o = new DMesh3(m);
             MeshTransforms.Translate(o, t);
@@ -54,7 +56,7 @@ namespace geometry3Sharp.Tests
             Assert.True(MeshRobustRepair.NotCleanReason(m) == "", label + ": " + MeshRobustRepair.NotCleanReason(m));
         }
 
-        static MeshOffset Offset(DMesh3 m, double d, bool parallel = true)
+        internal static MeshOffset Offset(DMesh3 m, double d, bool parallel = true)
         {
             var o = new MeshOffset(m, d) { UseParallel = parallel };
             Assert.True(o.Compute(), o.ResultStatus.ToString());
@@ -142,41 +144,6 @@ namespace geometry3Sharp.Tests
             o.Mesh = Cylinder();
             Assert.True(o.Compute());
             Assert.Equal("", Invariance.Difference(Offset(Cylinder(), -1.5).Result, o.Result));
-        }
-
-        // inputs within 16 extents of the origin are not recentred: the result is the one of the path before #1802, bit for bit.
-        // Compared in this process with that path forced (RecentreExtentsForTests = +infinity), not with recorded hashes: the
-        // input's coordinates (cos, sin) and so the result's bits are not the same on every platform (Windows differed). "edge" is
-        // just inside the limit (centre 270 against 16 x 17 = 272); beyond it (274) the two paths differ, which shows that the
-        // comparison sees the recentring
-        static MeshOffset OffsetWithoutRecentring(DMesh3 m, double d)
-        {
-            try {
-                MeshOffset.RecentreExtentsForTests = double.PositiveInfinity;
-                return Offset(m, d);
-            } finally {
-                MeshOffset.RecentreExtentsForTests = 0;
-            }
-        }
-
-        [Theory]
-        [InlineData(0, 0, 0, -1.5)]
-        [InlineData(0, 0, 0, 1.5)]
-        [InlineData(150, -200, 100, -1.5)]
-        [InlineData(150, -200, 100, 1.5)]
-        [InlineData(270, 270, -270, -1.5)]
-        [InlineData(270, 270, -270, 1.5)]
-        public void NearTheOrigin_BitIdenticalToThePathBefore(double x, double y, double z, double d)
-        {
-            DMesh3 m = Translated(Cylinder(), new Vector3d(x, y, z));
-            Assert.Equal("", Invariance.Difference(OffsetWithoutRecentring(m, d).Result, Offset(m, d).Result));
-        }
-
-        [Fact]
-        public void BeyondTheLimit_ThePathsDiffer()
-        {
-            DMesh3 m = Translated(Cylinder(), new Vector3d(1000, 9030, 0));
-            Assert.NotEqual("", Invariance.Difference(OffsetWithoutRecentring(m, -1.5).Result, Offset(m, -1.5).Result));
         }
 
         // the inset of #1802 as the domain of TpmsLattice at UTM, the S1 step that failed (InvalidDomain)
