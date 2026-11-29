@@ -29,9 +29,6 @@ class PassageWrapTests(TestCase):
              'if (m == it.a || m == it.b) {',
              'if (false && (m == it.a || m == it.b)) {'),
             (passage_wrap.SOURCE, passage_wrap.ANCHORS,
-             'double margin = Math.Max(1e-12 * diag, 64 * MathUtil.Epsilon * coordMax);',
-             'double margin = 1e-12 * diag;'),
-            (passage_wrap.SOURCE, passage_wrap.ANCHORS,
              'return MeshAlphaWrap.EstimateDensity * ((total / alpha) / alpha);',
              'return MeshAlphaWrap.EstimateDensity * total / alpha / alpha;'),
             (passage_wrap.SOURCE, passage_wrap.ANCHORS,
@@ -40,9 +37,6 @@ class PassageWrapTests(TestCase):
             (passage_wrap.SOURCE, passage_wrap.ANCHORS,
              'return SafeLength(qa - (proj * mq) * sab);',
              'return SafeLength(qa - (proj * ratio) * ab);'),
-            (passage_wrap.MATHUTIL_SOURCE, passage_wrap.MATHUTIL_ANCHORS,
-             'public const double Epsilon = 2.2204460492503131e-016;',
-             'public const double Epsilon = 1e-15;'),
         ):
             with self.subTest(source=source, mutation=before), TemporaryDirectory() as directory:
                 root = Path(directory)

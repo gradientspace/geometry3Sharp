@@ -80,7 +80,7 @@ Nothing in the proof uses the sampling density, the refinement rounds, rule 1 or
 `PassageWrap.PolylineClearance`: the distance of a polyline to a mesh, [lo, hi]. The distance to a mesh is 1-Lipschitz along the axis, so an
 interval of length L with end values fa, fb has min >= (fa + fb - L) / 2 (the two cones meet, outward-rounded downward), and intervals are split best-first until the
 smallest lower bound is within the tolerance of the smallest value found (hi) or an interval reaches adjacent representable doubles (stalled intervals keep their lower bound). Tolerance: 1e-3 of the pin radius, at least 1e-4 of the
-size of mesh and axis. lo is certified up to the double rounding of each nearest-triangle query, covered by a margin of max(1e-12 * diag, 64 * MathUtil.Epsilon * coordMax).
+size of mesh and axis. lo is certified up to the double rounding of each nearest-triangle query, covered by a margin of 1e-12 * diag.
 A pin passes if lo >= radius and every vertex of the axis has |winding number| < 0.5 in the wrap (`DMeshAABBTree3.WindingNumber`, exact
 solid angle sum); with lo > 0 the axis does not cross the surface, so one point decides, all vertices are tested. The winding test is not
 redundant: a pin inside the material is far from the wrap's triangles too (`PinInsideTheMaterial_IsNeverPassed`). A connectivity

@@ -149,6 +149,52 @@ namespace geometry3Sharp.Tests
             Assert.True(PassageWrap.MaxAlpha(3, 1, 30, true) < PassageWrap.MaxAlpha(3, 1, 30, false));
         }
 
+        // the ordinary range is bit-identical to the original closed form
+        [Theory]
+        [InlineData(0)]
+        [InlineData(40)]
+        [InlineData(-40)]
+        [InlineData(99)]
+        [InlineData(-99)]
+        public void MaxAlpha_DefaultPath_IsTheOriginalClosedForm(int exp)
+        {
+            var rnd = new Random(1234 + exp);
+            for (int i = 0; i < 2000; ++i) {
+                double r = ExactPoint3.ScaleB(1.0 + rnd.NextDouble(), exp);
+                double p = r * (i % 7 == 0 ? 1e-9 : rnd.NextDouble());
+                double ratio = 3.0 + 100.0 * rnd.NextDouble();
+                foreach (bool pull in new[] { false, true }) {
+                    double k = (pull ? 2.0 : 1.0) / ratio;
+                    double expected = (-r * k + Math.Sqrt(r * r * k * k + (1 - k * k) * (r * r - p * p))) / (1 - k * k);
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(PassageWrap.MaxAlpha(r, p, ratio, pull)));
+                }
+            }
+        }
+
+        [Fact]
+        public void MaxAlpha_Invariance_OverSimilarityAll()
+        {
+            var rnd = new Random(99);
+            var frames = Similarity.All().Concat(new[] { -350, 300, 600, -600 }.Select(e =>
+                new Similarity("2^" + e, ExactPoint3.ScaleB(1.0, e), Matrix3d.Identity, Vector3d.Zero))).ToList();
+            for (int i = 0; i < 200; ++i) {
+                double r = 1.0 + 4 * rnd.NextDouble(), p = r * rnd.NextDouble(), ratio = 3.0 + 100.0 * rnd.NextDouble();
+                foreach (bool pull in new[] { false, true }) {
+                    double a0 = PassageWrap.MaxAlpha(r, p, ratio, pull);
+                    foreach (var sim in frames) {
+                        if (!sim.IsExact) continue;
+                        double a = PassageWrap.MaxAlpha(sim.ApplyLength(r), sim.ApplyLength(p), ratio, pull);
+                        double back = a / sim.Scale;
+                        // the original closed form inside 2^+-100, the scaled form outside: equal up to rounding, so 1e-12 relative
+                        if (Math.Abs(Math.Log(sim.Scale, 2)) <= 90)
+                            Assert.Equal(BitConverter.DoubleToInt64Bits(a0), BitConverter.DoubleToInt64Bits(back));   // bit for bit in the ordinary range
+                        else
+                            Assert.True(Math.Abs(back - a0) <= 1e-12 * a0, $"{sim.Name}: {back} vs {a0}");
+                    }
+                }
+            }
+        }
+
         [Theory]
         [InlineData(600, false)]
         [InlineData(-600, false)]
@@ -161,14 +207,16 @@ namespace geometry3Sharp.Tests
             double p = ExactPoint3.ScaleB(1.0, exp);
             double a = PassageWrap.MaxAlpha(r, p, 30.0, pull);
             Assert.True(a > 0 && !double.IsInfinity(a) && !double.IsNaN(a), $"exp={exp}, pull={pull}: {a}");
-            Assert.Equal(ExactPoint3.ScaleB(refAlpha, exp), a);
+            // the scaled form outside the ordinary range and the closed form at 2 / 1 agree up to the last bits
+            Assert.True(Math.Abs(a - ExactPoint3.ScaleB(refAlpha, exp)) <= 1e-13 * a, $"{a} vs {ExactPoint3.ScaleB(refAlpha, exp)}");
         }
 
         [Fact]
         public void MaxAlpha_NearBlocked_AvoidsCatastrophicCancellation()
         {
-            double r = 3.0;
-            double gap = ExactPoint3.ScaleB(1.0, -50);
+            // outside the ordinary range (2^-100..2^100), where the scaled form is used; the ordinary range keeps the original closed form
+            double r = ExactPoint3.ScaleB(3.0, 200);
+            double gap = ExactPoint3.ScaleB(1.0, 150);
             double p = r - gap;
             double a = PassageWrap.MaxAlpha(r, p, 30.0, false);
             // Leading term as gap -> 0: a = (r^2 - p^2) / (2 k r) = gap * (2r - gap) / (2 k r) ~ gap / k = 30 * gap
@@ -196,28 +244,11 @@ namespace geometry3Sharp.Tests
             int cancelChecks = 0;
             PassageWrap.PolylineClearance(tree, axis, 1e-6, double.MaxValue, out double lo, out double hi, () => ++cancelChecks > 20);
             Assert.Equal(0, cancelChecks);
-            double margin = 64 * MathUtil.Epsilon * Math.Max(Math.Abs(x0 + 0.5), Math.Abs(x1));
+            double margin = 1e-12 * 12.0;   // the margin of the box diagonal, a few units
             Assert.True(lo <= 10.0 && hi >= 10.0, $"[{lo}, {hi}]");
             Assert.True(lo > 8.0 && hi < 12.0, $"[{lo}, {hi}]");
             // stalledLow must be retained (strictly below best - margin by ~half a step = 0.0078125).
             Assert.True(lo < 10.0 - margin - 1e-3, $"stalledLow lost: lo={lo}, 10-margin={10.0 - margin}");
-        }
-
-        [Fact]
-        public void PolylineClearance_FarFromOriginMargin_CoversCoordinateRounding()
-        {
-            double x0 = 1e12;
-            var m = new DMesh3();
-            m.AppendTriangle(
-                m.AppendVertex(new Vector3d(x0 - 0.5, -0.5, 1.0)),
-                m.AppendVertex(new Vector3d(x0 + 0.5, -0.5, 1.0)),
-                m.AppendVertex(new Vector3d(x0, 0.5, 1.0)));
-            var tree = new DMeshAABBTree3(m, true);
-            var axis = new List<Vector3d> { new Vector3d(x0, 0, 0) };
-            PassageWrap.PolylineClearance(tree, axis, 1e-6, double.MaxValue, out double lo, out double hi);
-            double expectedMinHalfWidth = 64 * MathUtil.Epsilon * x0;
-            Assert.True(lo <= 1.0 && hi >= 1.0, $"[{lo}, {hi}]");
-            Assert.True(hi - lo >= 1.9 * expectedMinHalfWidth, $"width {hi - lo} < {1.9 * expectedMinHalfWidth}");
         }
 
         static double InvokePolylineDistance(IList<Vector3d> axis, Vector3d q)

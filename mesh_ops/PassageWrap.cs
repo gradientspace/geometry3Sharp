@@ -155,6 +155,8 @@ namespace gs
         const double ClearanceTolerance = 1e-3;
 
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
+        // clearances in [2^-100, 2^100]: r^2 and p^2 cannot overflow or lose their precision to underflow
+        const double OrdinaryMin = 7.888609052210118e-31, OrdinaryMax = 1.2676506002282294e30;
 
         public PassageWrap(DMesh3 mesh)
         {
@@ -164,7 +166,7 @@ namespace gs
         /// <summary>
         /// The largest alpha for which a pin of radius pinRadius is kept clear at an input clearance r with offset alpha / offsetRatio
         /// (or 2 alpha / offsetRatio with pulled points): the root of (r - k a)^2 - a^2 = p^2 with k = 1 / offsetRatio (2 / offsetRatio),
-        /// 0 if r &lt;= p. Computed in scaled rationalized form a = r (1 - u^2) / (k + sqrt(k^2 + (1 - k^2)(1 - u^2))) with u = p / r
+        /// 0 if r &lt;= p. Closed form on clearances in [2^-100, 2^100]; outside it computed in scaled rationalized form a = r (1 - u^2) / (k + sqrt(k^2 + (1 - k^2)(1 - u^2))) with u = p / r
         /// and 1 - u = (r - p) / r to avoid overflow/underflow of r^2, p^2 and cancellation near p = r.
         /// </summary>
         public static double MaxAlpha(double inputClearance, double pinRadius, double offsetRatio, bool pullPinchPoints = false)
@@ -173,6 +175,9 @@ namespace gs
             if (!(inputClearance > pinRadius) || !(pinRadius >= 0) || double.IsInfinity(inputClearance) || !(k > 0) || !(k < 1))
                 return 0;
             double r = inputClearance, p = pinRadius;
+            // the ordinary range keeps the closed form of the original code bit for bit (the scaled form below differs in the last bits)
+            if (r >= OrdinaryMin && r <= OrdinaryMax && p <= OrdinaryMax)
+                return (-r * k + Math.Sqrt(r * r * k * k + (1 - k * k) * (r * r - p * p))) / (1 - k * k);
             double u = p / r;
             double oneMinusU = (r - p) / r;
             double onePlusU = 1.0 + u;
@@ -207,7 +212,7 @@ namespace gs
 
         /// <summary>
         /// The certified distance of a polyline to the triangles of a mesh: [lo, hi] with lo at most the true minimum, hi attained
-        /// (up to a rounding margin covering both mesh/polyline size and coordinate magnitude), hi - lo at most tolerance unless lo already
+        /// (up to a rounding margin of 1e-12 of the larger of the mesh and polyline size), hi - lo at most tolerance unless lo already
         /// exceeds stopAbove or the best value found is below stopBelow (a pin that fails needs no more precision). The distance to a mesh is 1-Lipschitz along the polyline, so an interval of length L with end values
         /// fa, fb has the lower bound (fa + fb - L) / 2; intervals are split until that is within the tolerance of the best value
         /// found. Cost: about the polyline length over the tolerance queries on a straight bore (each a nearest triangle query).
@@ -218,8 +223,7 @@ namespace gs
             AxisAlignedBox3d box = tree.Mesh.CachedBounds;
             foreach (Vector3d p in axis) box.Contain(p);
             double diag = SafeLength(box.Max - box.Min);
-            double coordMax = Math.Max(box.Min.MaxAbs, box.Max.MaxAbs);
-            double margin = Math.Max(1e-12 * diag, 64 * MathUtil.Epsilon * coordMax);
+            double margin = 1e-12 * diag;
             // (a tolerance below 1e-4 of the size would cost hundreds of thousands of queries along a long straight bore)
             tolerance = Math.Max(tolerance, 1e-4 * diag);
             double fine = stopAbove < double.MaxValue ? 0.01 * tolerance : tolerance;

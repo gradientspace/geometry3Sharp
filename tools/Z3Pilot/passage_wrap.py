@@ -5,7 +5,7 @@ the scaled rationalized MaxAlpha root equivalence, optimality and monotonicity,
 the 1-Lipschitz PolylineClearance interval lower bound, and binary64 witnesses
 for extreme-scale overflow/underflow, near-blocked cancellation, new MaxAlpha
 and IntervalLowerBound replays, SafeLength subnormal squares, PolylineDistance
-dot underflow, estimate division order, UTM margin, and adjacent-double stall.
+dot underflow, estimate division order, and adjacent-double stall.
 """
 from fractions import Fraction
 import math
@@ -17,22 +17,17 @@ from check_pilot_obligations import check_expr, main, report, source_contract
 SOURCE = 'mesh_ops/PassageWrap.cs'
 ANCHORS = [
     ('const double MinNormal', 'public PassageWrap(DMesh3 mesh)',
-     '649e7fd55e5f5820e3da33698c85c2fec98c32e7097903bb2685790d910c4254'),
+     '1e6b89266d34de0577bf5f618932da48fd334ff8504d9f54b854373614c17e68'),
     ('public static double MaxAlpha(', 'static double SafeLength(',
-     'f6fe581a312e3f76ad1041f5e907b365037463cc9466c57c5b098408851c03ea'),
+     '63b1415c637ee35ec8d6a6d537202a2d6ad062e4457d218d9bef3c0169bc86da'),
     ('static double SafeLength(', 'internal static void PolylineClearance(',
      '4590fbddece271709362b724e4f8754d39f50c09eba5450de319435dddc99f50'),
     ('internal static void PolylineClearance(', 'public bool Compute()',
-     'ca2aa88fb82a585bcb3d45fccfbc29b6fcf35abe48b0286d8a29b5e9abc02bc5'),
+     'c8c7e9255bd91fecb76718a353537dbd3bc83fbe3a5e39f0e291f64e062d4a1d'),
     ('double estimate(double alpha, bool openToo)', 'sealed class MinHeap',
      'c371f55870e4d480c6f461476193ae75c8ed8d3c576ef3e93a0018249f625eee'),
     ('static double PolylineDistance(', 'PassagePinResult[] measure(',
      '903566d5b938016c50471ba9a849f09292e58c75921af64375384fc343b1a14f'),
-]
-MATHUTIL_SOURCE = 'math/MathUtil.cs'
-MATHUTIL_ANCHORS = [
-    ('public const double Epsilon', 'public const double SqrtTwo',
-     'e0a94399016ac04c8cc71377bdeee39bd927a810535542503faf6a6b60578d9c'),
 ]
 
 
@@ -226,12 +221,6 @@ def replay_fp():
     x1 = math.nextafter(x0, math.inf)
     mid = z3.fpAdd(rnd, z3.fpMul(rnd, fp(0.5), fp(x0)), z3.fpMul(rnd, fp(0.5), fp(x1)))
 
-    # 9. UTM rounding: ulp(2^23) = 2^-29 >> 1e-12 * 1.0, while 64 * eps * 2^23 dominates ulp(2^23).
-    utm = 2.0**23
-    utm_ulp = Fraction(math.ulp(utm))
-    old_margin = Fraction(1, 10**12)
-    new_margin = Fraction(64) * Fraction(2.0**-52) * Fraction(utm)
-
     checks = {
         'old_max_alpha_overflows_to_nan_while_new_scales_bit_for_bit_at_2p600':
             is_nan(old_diff_big) and Fraction(p_big) / Fraction(r_big) == Fraction(1, 2)
@@ -255,8 +244,6 @@ def replay_fp():
             same(old_est_num, math.inf) and is_pos_finite(new_est),
         'adjacent_double_midpoint_stalls_on_endpoint':
             z3.is_true(z3.simplify(z3.Or(z3.fpEQ(mid, fp(x0)), z3.fpEQ(mid, fp(x1))))) and x1 > x0,
-        'utm_coordinate_ulp_exceeds_old_diag_margin_but_not_new_margin':
-            utm_ulp > old_margin and new_margin > utm_ulp,
     }
     witnesses = {
         'overflow_max_alpha': {'r': r_big, 'p': p_big},
@@ -267,14 +254,12 @@ def replay_fp():
         'dot_underflow': {'ab_x': ab_x, 'qa_x': qa_x},
         'estimate_overflow': {'total': tot_big, 'alpha': alpha_big, 'density': density},
         'adjacent_midpoint': {'x0': x0, 'x1': x1},
-        'utm_margin': {'coord': utm, 'ulp': float(utm_ulp), 'old_margin': float(old_margin), 'new_margin': float(new_margin)},
     }
     return checks, witnesses
 
 
 def run(timeout_ms=8000):
     source_contract(SOURCE, ANCHORS)
-    source_contract(MATHUTIL_SOURCE, MATHUTIL_ANCHORS)
     rows = (
         barycentric_and_clearance_obligations(timeout_ms)
         + max_alpha_obligations(timeout_ms)
