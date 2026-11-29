@@ -25,16 +25,15 @@ namespace geometry3Sharp.Tests
 
         static DMesh3 Plate() => ScenarioParts.Box(Vector3d.Zero, new Vector3d(100, 60, 8));
 
-        // reduced: the hole grid of 3 x 2 instead of 6 x 4 (47 steps instead of 65), for the rotated frames (see RotatedFrames)
-        public static List<(string Name, ExactMeshBoolean.Operations Op, DMesh3 Tool)> Chain(bool reduced = false)
+        public static List<(string Name, ExactMeshBoolean.Operations Op, DMesh3 Tool)> Chain()
         {
             var rnd = new Random(7);
             var ops = new List<(string, ExactMeshBoolean.Operations, DMesh3)>();
             for (int i = 0; i < 4; ++i)
                 ops.Add(($"rib{i}", U, ScenarioParts.Box(new Vector3d(5 + 25 * i, 2, 8), new Vector3d(9 + 25 * i, 58, 16))));     // on the top face
             ops.Add(("ribX", U, ScenarioParts.Box(new Vector3d(2, 28, 8), new Vector3d(98, 32, 14))));
-            for (int i = 0; i < (reduced ? 3 : 6); ++i)
-                for (int j = 0; j < (reduced ? 2 : 4); ++j)
+            for (int i = 0; i < 6; ++i)
+                for (int j = 0; j < 4; ++j)
                     ops.Add(($"hole{i}{j}", D, ScenarioParts.Cylinder(15 + 14 * i, 9 + 14 * j, -1, 9, 2.5, 20)));
             for (int i = 0; i < 4; ++i)
                 ops.Add(($"boss{i}", U, ScenarioParts.Cylinder(7 + 25 * i, 30, 8, 20, 3.5, 20)));
@@ -65,19 +64,19 @@ namespace geometry3Sharp.Tests
 
         // the volume of the exact result at the end of the chain (measured 2026-11-29, the same in all frames within 1e-6)
         const double FinalVolume = 52335.6539;
-        // the volume of the reduced chain (the 18 holes of the 6 x 4 grid beyond the 3 x 2 are missing; measured 2026-11-29 in the identity frame)
-        const double ReducedFinalVolume = 55055.2299;
 
         enum Mode { Exact, Pipeline, Grid }
 
         static double GridFor(Similarity s) => Math.Pow(2, Math.Round(Math.Log(1.2e-4 * s.Scale, 2)));    // 2^-13 at scale 1
 
-        // the chain in frame s with one step per operation; every step is asserted. Returns the result of every step
-        static List<DMesh3> Run(Similarity s, Mode mode, int steps = int.MaxValue, bool reduced = false)
+        // the chain in frame s with one step per operation; every step is asserted. Returns the result of every step (with keep:
+        // null at the steps (k, count) it rejects, except the last, to hold less memory; the list has one entry per step)
+        static List<DMesh3> Run(Similarity s, Mode mode, int steps = int.MaxValue, Func<int, int, bool> keep = null)
         {
             var results = new List<DMesh3>();
             DMesh3 cur = Invariance.Transformed(Plate(), s);
-            foreach (var (name, op, tool0) in Chain(reduced).Take(steps)) {
+            var chain = Chain().Take(steps).ToList();
+            foreach (var (name, op, tool0) in chain) {
                 DMesh3 tool = Invariance.Transformed(tool0, s);
                 DMesh3 res;
                 if (mode == Mode.Exact) {
@@ -94,29 +93,36 @@ namespace geometry3Sharp.Tests
                     res = p.Result;
                 }
                 ScenarioParts.AssertStep($"{s.Name} {name}", res);
-                results.Add(res);
+                results.Add(keep == null || results.Count == chain.Count - 1 || keep(results.Count, chain.Count) ? res : null);
                 cur = res;
             }
             return results;
         }
 
-        static void AssertFinalVolume(Similarity s, DMesh3 last, double tolerance, bool reduced = false)
+        static void AssertFinalVolume(Similarity s, DMesh3 last, double tolerance)
         {
-            double expected = reduced ? ReducedFinalVolume : FinalVolume;
             double v = Invariance.Volume(last) / (s.Scale * s.Scale * s.Scale);
-            Assert.True(Math.Abs(v - expected) <= tolerance * expected, $"{s.Name}: final volume {v:R} vs {expected}");
+            Assert.True(Math.Abs(v - FinalVolume) <= tolerance * FinalVolume, $"{s.Name}: final volume {v:R} vs {FinalVolume}");
         }
 
         // the rotated frames keep about 3x the triangles (no face is coplanar with an axis plane any more, so fewer flat regions
-        // merge): 5 s for the exact chain with its checks and 6 s for the pipeline, so they run the reduced chain (the hole grid of
-        // 3 x 2, 47 steps: every other kind of step stays) and are Slow theories of their own
-        // one run of the chain per (frame, mode), shared by the tests of the class (the contract test of a frame, the 2^k bit-for-bit
-        // test, the repeated-run test): the results are never changed, the Lazy is thread safe, and a failed assertion in the run is
-        // rethrown to every test that needs it. Not used inside ScenarioParts.Serial (that run must be computed serial)
+        // merge): 4.3 s for the exact chain with its checks and 5.9 s for the pipeline, so they are Slow theories of their own
+        // One run of the chain per (frame, mode), shared by the tests of the class (the contract test of a frame, the 2^k bit-for-bit
+        // tests, the repeated-run tests), so the identity run and the 2^k runs are not repeated. The first test that needs a run pays
+        // for it, so the time of a test depends on the order the tests run in. The meshes are never changed. Not used inside
+        // ScenarioParts.Serial (that run must be computed serial). Memory: a run keeps only the steps its consumers read: every step
+        // of the Exact runs of the 2^k frames (the bit-for-bit comparison), steps 1-30 of the Pipeline and Grid runs of those frames
+        // (the 2^k comparison and the repeated-run tests), and the last result of all runs (the contract tests)
         static readonly ConcurrentDictionary<string, Lazy<List<DMesh3>>> SharedRuns = new ConcurrentDictionary<string, Lazy<List<DMesh3>>>();
 
-        static List<DMesh3> Shared(Similarity s, Mode mode, bool reduced = false) =>
-            SharedRuns.GetOrAdd(s.Name + "|" + mode + "|" + reduced, _ => new Lazy<List<DMesh3>>(() => Run(s, mode, int.MaxValue, reduced))).Value;
+        const int HeadSteps = 30;
+
+        static List<DMesh3> Shared(Similarity s, Mode mode)
+        {
+            bool exactFrame = s.IsExact;
+            Func<int, int, bool> keep = (k, n) => exactFrame && (mode == Mode.Exact || k < HeadSteps);
+            return SharedRuns.GetOrAdd(s.Name + "|" + mode, _ => new Lazy<List<DMesh3>>(() => Run(s, mode, int.MaxValue, keep))).Value;
+        }
 
         static readonly string[] RotatedFrames = { Similarity.Rotated.Name, Similarity.RotatedUtmMillimetre.Name };
         public static IEnumerable<object[]> AxisFrames() => ScenarioParts.NamesExcept(RotatedFrames);
@@ -128,16 +134,15 @@ namespace geometry3Sharp.Tests
 
         [Theory]
         [MemberData(nameof(Rotated))]
-        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 2 s on the reduced chain, more on a loaded runner (see RotatedFrames)
+        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 5 s with the full chain (see RotatedFrames)
         public void ExactChain_MeetsTheContract_RotatedFrames(string name) => ExactChain(name);
 
         static void ExactChain(string name)
         {
             Similarity s = Similarity.ByName(name);
-            bool reduced = RotatedFrames.Contains(name);
-            List<DMesh3> r = Shared(s, Mode.Exact, reduced);
-            Assert.Equal(Chain(reduced).Count, r.Count);
-            AssertFinalVolume(s, r.Last(), 1e-6, reduced);
+            List<DMesh3> r = Shared(s, Mode.Exact);
+            Assert.Equal(Chain().Count, r.Count);
+            AssertFinalVolume(s, r.Last(), 1e-6);
             // the repair step of #1786 S2 on the chain's result: a clean solid stays the same solid
             var repair = new MeshRobustRepair(new DMesh3(r.Last()));
             Assert.True(repair.Apply(), repair.ResultReason);
@@ -151,14 +156,14 @@ namespace geometry3Sharp.Tests
 
         [Theory]
         [MemberData(nameof(Rotated))]
-        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 3 s on the reduced chain, more on a loaded runner (see RotatedFrames)
+        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 6 s with the full chain (see RotatedFrames)
         public void PipelineChain_MeetsTheContract_RotatedFrames(string name) => PipelineChain(name);
 
         static void PipelineChain(string name)
         {
             Similarity s = Similarity.ByName(name);
-            bool reduced = RotatedFrames.Contains(name);
-            AssertFinalVolume(s, Shared(s, Mode.Pipeline, reduced).Last(), 1e-6, reduced);
+            List<DMesh3> r = Shared(s, Mode.Pipeline);
+            AssertFinalVolume(s, r.Last(), 1e-6);
         }
 
         public static IEnumerable<object[]> Pow2Frames() => Similarity.All().Where(f => f.IsExact && f != Similarity.Identity).Select(f => new object[] { f.Name });
@@ -198,6 +203,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // (these compare steps 1-30 of the shared full runs of the Pipeline and Grid chains, which the contract tests also use: the
+        // steps after 30 of the identity and 2^k frames are run for the contract tests, not for this one)
         [Theory]
         [MemberData(nameof(Pow2Frames))]
         public void PipelineAndGridChains_Pow2Frames_BitForBit_EveryStep(string name)
@@ -205,7 +212,7 @@ namespace geometry3Sharp.Tests
             Similarity s = Similarity.ByName(name);
             foreach (Mode mode in new[] { Mode.Pipeline, Mode.Grid }) {
                 List<DMesh3> id = Shared(Similarity.Identity, mode), r = Shared(s, mode);
-                for (int k = 0; k < 30; ++k)
+                for (int k = 0; k < HeadSteps; ++k)
                     Assert.True(Invariance.GeometricDifference(id[k], Invariance.MappedBack(r[k], s)) == "", $"{s.Name} {mode}: step {k + 1} not bit for bit");
             }
         }
