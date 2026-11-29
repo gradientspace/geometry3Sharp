@@ -730,6 +730,33 @@ Local full run of `solid-pipeline` (19 November 2026, Windows, net10.0, 12 CPUs,
 The survivors are mostly message texts (`StopDetail`, `Error`), the validation of the settings, the stage times and the
 contact count of the report: tasks for the area's next PR.
 
+Local full runs of `mitered-offset-1` .. `-5` (29 November 2026, container, net10.0, 4 CPUs, concurrency 2, two shards at a
+time; the test filter of the table above, about 15 s plain), the thresholds set by the same rule (break = score rounded down
+less 2, low = break + 2, high 80):
+
+| Shard | Span (methods) | Tested | Score | Killed / timeouts / survived / no coverage | Break (low) | Stryker time |
+|---|---|---|---|---|---|---|
+| `mitered-offset-1` | the settings, `Compute` (validation, normalization, the world-coordinate check and repair) | 212 | 66.03 % | 164 / 9 / 39 / 50 | 64 (66) | 34 min |
+| `mitered-offset-2` | `compute_in_work_frame` to `safe_diag` (the polyhedra, the boolean, `verify_result_distances`) | 465 | 65.68 % | 283 / 73 / 109 / 77 | 63 (65) | 77 min |
+| `mitered-offset-3` | `extract_welded_work_mesh` to `canonicalize_coplanar_normals` (welding, the split into closed and open parts, `SegmentBvh`, orientation) | 486 | 69.94 % | 327 / 22 / 137 / 13 | 67 (69) | 51 min |
+| `mitered-offset-4` | `link_umbrella_tris` to `emit_edge_wedge` (umbrellas, non-manifold sectors by exact radial order, prisms and edge wedges) | 426 | 63.43 % | 254 / 27 / 145 / 17 | 61 (63) | 41 min |
+| `mitered-offset-5` | `collect_violated_endpoint_planes` to the end (the clipped corner polyhedra, `ConvexPolyhedron`, scaling) | 732 | 60.59 % | 488 / 4 / 240 / 80 | 58 (60) | 126 min |
+
+Shards 1 and 3 were run again after the tests of this PR (`ValidationMessages_...`, `VerifyResultDistances_RimExemption_...`,
+`SplitClosedAndOpenComponents_...`); before them they scored 64.89 % and 58.32 %. The timeouts depend on the load of the machine
+(shard 1: 38 in the first run with the other shard beside it, 9 in the second), so a score with many timeouts (shard 2) can
+come out lower on a runner of its own; the first full run on master sets the thresholds of record. Open survivors, by kind:
+- equivalent: in `SegmentBvh` the box distance (a lower bound used only to prune: a mutant that makes it smaller only prunes
+  less), the order of the child queries and the tie-breaks of the sort (balance only); in `edges_are_winding_balanced` the
+  choice of `min` / `max` for the reference direction (the balance only changes sign); in
+  `SplitClosedAndOpenComponents` the two degenerate-triangle tests (each covers the other); in `ConvexPolyhedron.Clip` the
+  snap onto axis-aligned planes (lines `Math.Abs(n.x) == 1.0`: the exact boolean gives the same result faces without it);
+- not reachable from a valid input: the overflow refusals of `unscale_mesh` and of the world-coordinate check shift (the extent is
+  limited to [2^-900, 2^900]), `mesh center is not finite`;
+- open (no cheap input): the world-coordinate rounding repair of `Compute` (a new false contact after unscaling; the cancellation
+  between its steps), the radial order of non-manifold sectors (shard 4), the corner clipping and apex tests of shard 5, the
+  `extreme_world_shift` threshold (clean results pass the check with and without the shift).
+
 "Tested" counts killed, timeouts and survivors; "no coverage" mutants are not tested. The survivors are mostly equality,
 string (exception and message texts), arithmetic and statement mutants. They are open: tasks for the area's next PR,
 not merge blockers, with no new killing tests in this PR (a second round of runs would be needed to measure them).
