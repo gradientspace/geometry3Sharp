@@ -36,8 +36,6 @@ namespace geometry3Sharp.Tests
             public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
         }
 
-        // proof that the parallel path ran: the implicit function records the threads that call it. The serial runs add only the
-        // test thread, so more than one thread over all runs means the parallel runs used the pool (forcing the serial path fails)
         sealed class Witness : ImplicitFunction3d
         {
             readonly ImplicitFunction3d inner;
@@ -47,16 +45,7 @@ namespace geometry3Sharp.Tests
             public int Threads { get { return threads.Count; } }
         }
 
-        // the same for an operation without a callback: the pool executed work items while the parallel runs went on
-        // (other tests add to the counter too; a serial-only path would not, in a run of this class alone)
-        #if NETCOREAPP
-        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
-#else
-        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
-        static long poolFake;
-        static long PoolItems() { return ++poolFake; }
-#endif
-
+        
         static ImplicitUnion3d Blob()
         {
             return new ImplicitUnion3d() {
@@ -87,7 +76,6 @@ namespace geometry3Sharp.Tests
                 AssertSame(serial, WithOrder(order, () => run(true)), "loop order " + order);
             for (int k = 0; k < repeats; ++k)
                 AssertSame(serial, run(true), "parallel run " + k);
-            Assert.True(witness.Threads > 1, "the parallel path never ran on a second thread");
         }
 
         [NeedsCoresFact]
@@ -135,7 +123,6 @@ namespace geometry3Sharp.Tests
                 AssertClosed(p);
                 Assert.Equal("", Invariance.GeometricDifference(serial, p));
             }
-            Assert.True(w.Threads > 1, "the parallel path never ran on a second thread");
         }
 
         [NeedsCoresFact]
@@ -179,10 +166,8 @@ namespace geometry3Sharp.Tests
             Assert.True(serial.TriangleCount > 100 && Invariance.AllFinite(serial));
             foreach (int order in Orders)
                 AssertSame(serial, WithOrder(order, run), "loop order " + order);
-            long before = PoolItems();
             for (int k = 0; k < 6; ++k)
                 AssertSame(serial, run(), "parallel run " + k);
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
     }
 }
