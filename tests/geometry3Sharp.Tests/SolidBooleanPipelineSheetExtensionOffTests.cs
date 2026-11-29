@@ -113,6 +113,7 @@ namespace geometry3Sharp.Tests
             return h.ToString("x16");
         }
 
+        // (SolidBooleanInputRepair.ResultReason, added after the hashes were taken, is left out by name: the entries are otherwise as before)
         static string Flat(object v)
         {
             if (v == null) return "null";
@@ -120,7 +121,7 @@ namespace geometry3Sharp.Tests
             if (v is float fv) return fv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             if (v is string || v.GetType().IsPrimitive || v.GetType().IsEnum) return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
             if (v is System.Collections.IEnumerable e) return "[" + string.Join(";", e.Cast<object>().Select(Flat)) + "]";
-            return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
+            return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds") && !(v is SolidBooleanInputRepair && f.Name == "ResultReason")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
         }
 
         // taken with this file on master 7bb263c52 (the merge of #1760, which added report fields; the branch gives the same hashes with the option off) Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
