@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using g3;
+using gs;
 
 namespace G3Demos.Demos
 {
-    /// <summary> isotropic remeshing (Remesher) of a procedural input, set up as the remeshing guide recommends </summary>
+    /// <summary> isotropic remeshing (Remesher + optional RemeshQualityPass) or certified simplification (Reducer + MaxDeviation) </summary>
     public sealed class RemeshParams
     {
-        public string Shape = "box";          // box | sphere | twisted | torus
+        public string Mode = "remesh";        // remesh | simplify
+        public string Shape = "box";          // box | sphere | twisted | torus | flange | gear | l-bracket | genus2 | uploaded
         public double RelativeEdge = 0.04;    // target edge length / bounding-box diagonal
         public int Passes = 20;
         public bool PreventNormalFlips = true;
@@ -14,13 +16,16 @@ namespace G3Demos.Demos
         public bool PreserveFeatures = true;  // MeshConstraintUtil.PreserveBoundaryAndFeatures + PinSharpVertices
         public double CreaseAngle = 40;
         public bool Project = true;           // MeshProjectionTarget.Auto(input)
+        public bool QualityPass = false;      // optional worst-first RemeshQualityPass after remeshing
+        public double ReduceFraction = 0.25;  // simplify mode: target fraction of input triangles
+        public double MaxDeviationRel = 0.005;// simplify mode: MaxDeviation / diagonal (0 = off)
         public int ScaleExp = 0;
         public bool CheckScaleInvariance = false;
     }
 
     public static class RemeshDemo
     {
-        public static DMesh3 MakeInput(RemeshParams p, int scaleExp)
+        public static DMesh3 MakeInput(RemeshParams p, int scaleExp, UploadedMesh uploaded = null)
         {
             DMesh3 m;
             switch (p.Shape) {
@@ -31,15 +36,28 @@ namespace G3Demos.Demos
                     m = Shapes.Torus(0.6, 0.2, 24, 8);
                     break;
                 case "twisted":
-                    // a long bar twisted by 90 degrees: curved faces, sharp twisted edges, long thin input triangles
                     m = Shapes.Box(Vector3d.Zero, new Vector3d(0.15, 0.15, 0.7), 5);
                     Shapes.Transform(m, v => {
-                        Vector2d c = Shapes.Circle((v.z + 0.7) / 1.4 / 4);   // up to a quarter turn (exact arithmetic, Shapes.Circle)
+                        Vector2d c = Shapes.Circle((v.z + 0.7) / 1.4 / 4);
                         return new Vector3d(v.x * c.x - v.y * c.y, v.x * c.y + v.y * c.x, v.z);
                     });
                     break;
+                case "flange":
+                    m = ComplexShapes.Flange(20);
+                    break;
+                case "gear":
+                    m = ComplexShapes.SpurGear(12);
+                    break;
+                case "l-bracket":
+                    m = ComplexShapes.LBracket(16);
+                    break;
+                case "genus2":
+                    m = ComplexShapes.Genus2(24, 10);
+                    break;
+                case "uploaded" when uploaded != null && uploaded.IsValid && !uploaded.IsPointCloud:
+                    m = uploaded.CloneMesh();
+                    break;
                 default:
-                    // two triangles per face: the coarse CAD case (sharp edges, corners, long input edges)
                     m = Shapes.Box(Vector3d.Zero, new Vector3d(0.5, 0.35, 0.25), 2);
                     break;
             }
@@ -54,31 +72,52 @@ namespace G3Demos.Demos
         {
             public DMesh3 Mesh;
             public Remesher Remesher;
+            public RemeshQualityResult QualityResult;
             public long Ms;
             public int Pinned;
             public string Exception;
         }
 
-        static Run Remesh(RemeshParams p, DMesh3 input)
+        static Run Execute(RemeshParams p, DMesh3 input)
         {
             var mesh = new DMesh3(input);
             var r = new Run { Mesh = mesh };
+            double diag = input.GetBounds().DiagonalLength;
             var sw = Stopwatch.StartNew();
             try {
-                var remesher = new Remesher(mesh);
-                r.Remesher = remesher;
-                remesher.SetTargetEdgeLength(p.RelativeEdge * input.GetBounds().DiagonalLength);
-                if (p.Project)
-                    remesher.SetProjectionTarget(MeshProjectionTarget.Auto(input));
-                if (p.PreserveFeatures) {
-                    MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, p.CreaseAngle);
-                    r.Pinned = MeshConstraintUtil.PinSharpVertices(remesher, 75);
+                if (p.Mode == "simplify") {
+                    var reducer = new Reducer(mesh) {
+                        PreventSelfIntersections = p.SafePreset
+                    };
+                    if (p.MaxDeviationRel > 0) {
+                        reducer.MaxDeviation = p.MaxDeviationRel * diag;
+                        reducer.MaxDeviationTwoSided = true;
+                    }
+                    int target = Math.Max(4, (int)Math.Round(input.TriangleCount * p.ReduceFraction));
+                    reducer.ReduceToTriangleCount(target);
+                } else {
+                    var remesher = new Remesher(mesh);
+                    r.Remesher = remesher;
+                    remesher.SetTargetEdgeLength(p.RelativeEdge * diag);
+                    if (p.Project)
+                        remesher.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+                    if (p.PreserveFeatures) {
+                        MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, p.CreaseAngle);
+                        r.Pinned = MeshConstraintUtil.PinSharpVertices(remesher, 75);
+                    }
+                    remesher.PreventNormalFlips = p.PreventNormalFlips;
+                    if (p.SafePreset)
+                        remesher.ApplySafePreset();
+                    for (int i = 0; i < p.Passes; ++i)
+                        remesher.BasicRemeshPass();
+                    if (p.QualityPass) {
+                        var qp = new RemeshQualityPass(mesh, input) {
+                            MaxDeviation = 0.005 * diag,
+                            CreaseAngleDegrees = p.CreaseAngle
+                        };
+                        r.QualityResult = qp.Compute();
+                    }
                 }
-                remesher.PreventNormalFlips = p.PreventNormalFlips;
-                if (p.SafePreset)
-                    remesher.ApplySafePreset();
-                for (int i = 0; i < p.Passes; ++i)
-                    remesher.BasicRemeshPass();
             } catch (Exception e) {
                 r.Exception = e.GetType().Name + ": " + e.Message;
             }
@@ -86,11 +125,6 @@ namespace G3Demos.Demos
             return r;
         }
 
-        /// <summary>
-        /// triangles whose normal points against the input surface's normal at the nearest input triangle (the owner's count
-        /// of inverted triangles for remeshing studies), the smallest triangle quality (aspect: 4 sqrt 3 area / sum of squared edges,
-        /// 1 = equilateral) and the largest vertex distance to the input
-        /// </summary>
         public static void Measure(DMesh3 input, DMesh3 m, out int inverted, out double minQuality, out double maxDistance, out int slivers)
         {
             var tree = new DMeshAABBTree3(input, true);
@@ -119,35 +153,44 @@ namespace G3Demos.Demos
             maxDistance = Math.Sqrt(maxDistance);
         }
 
-        public static DemoResult Compute(RemeshParams p)
+        public static DemoResult Compute(RemeshParams p, UploadedMesh uploaded = null)
         {
-            var res = new DemoResult { FitKey = "remesh:" + p.Shape };
-            DMesh3 input = MakeInput(p, p.ScaleExp);
+            var res = new DemoResult { FitKey = $"remesh:{p.Mode}:{p.Shape}" };
+            DMesh3 input = MakeInput(p, p.ScaleExp, uploaded);
             double frame = Math.Pow(2, p.ScaleExp), diag = input.GetBounds().DiagonalLength;
             res.InputHash = Shapes.Hash(input);
             MeshCheck ic = MeshCheck.Of(input);
             var ig = new StatusGroup("Input");
-            ig.Add("triangles", ic.Triangles.ToString());
+            ig.Add("shape / triangles", $"{p.Shape} / {ic.Triangles}");
             ig.Check("clean", ic.Clean, "yes", ic.NotCleanReasons);
-            ig.Add("target edge length", MeshCheck.F(p.RelativeEdge * diag));
+            if (p.Mode == "simplify")
+                ig.Add("target / MaxDeviation", $"{Math.Max(4, (int)Math.Round(ic.Triangles * p.ReduceFraction))} tris / {(p.MaxDeviationRel > 0 ? MeshCheck.F(p.MaxDeviationRel * diag) : "off")}");
+            else
+                ig.Add("target edge length", MeshCheck.F(p.RelativeEdge * diag));
             res.Groups.Add(ig);
 
-            Run run = Remesh(p, input);
-            var g = new StatusGroup("Remesher");
+            Run run = Execute(p, input);
+            var g = new StatusGroup(p.Mode == "simplify" ? "Reducer (certified simplification)" : "Remesher");
             if (run.Exception != null)
                 g.Add("exception", run.Exception, RowState.Bad);
-            Remesher rm = run.Remesher;
-            if (rm != null) {
+            if (run.Remesher != null) {
+                Remesher rm = run.Remesher;
                 g.Add("settings", $"PreventNormalFlips={rm.PreventNormalFlips}, MinTriangleQuality={rm.MinTriangleQuality}, PreventSelfIntersections={rm.PreventSelfIntersections}");
                 g.Add("pinned sharp vertices", run.Pinned.ToString());
                 g.Add("InvertingPassesRejected", rm.InvertingPassesRejected.ToString(), rm.InvertingPassesRejected > 0 ? RowState.Warn : RowState.Info);
                 g.Add("SelfIntersectionsRejected", rm.SelfIntersectionsRejected.ToString());
                 g.Add("NonFiniteVertices", rm.NonFiniteVertices.ToString(), rm.NonFiniteVertices > 0 ? RowState.Bad : RowState.Info);
             }
-            g.Add("time", $"{run.Ms} ms ({p.Passes} passes, {(p.Passes > 0 ? run.Ms / (double)p.Passes : 0):F1} ms / pass)");
+            if (run.QualityResult != null) {
+                var qr = run.QualityResult;
+                g.Add("RemeshQualityPass min angle", $"{qr.MinAngleBefore:F2} deg -> {qr.MinAngleAfter:F2} deg", qr.MinAngleAfter >= qr.MinAngleBefore ? RowState.Good : RowState.Bad);
+                g.Check("ResultWithinBand", qr.ResultWithinBand);
+            }
+            g.Add("time", p.Mode == "simplify" ? $"{run.Ms} ms" : $"{run.Ms} ms ({p.Passes} passes, {(p.Passes > 0 ? run.Ms / (double)p.Passes : 0):F1} ms / pass)");
             res.Groups.Add(g);
 
             res.OutputHash = Shapes.Hash(run.Mesh);
+            res.ExportMesh = run.Mesh;
             MeshCheck rc = MeshCheck.Of(run.Mesh);
             res.Groups.Add(rc.ToGroup("Result checks", ic.Volume, 1e-3));
             Measure(input, run.Mesh, out int inverted, out double minQ, out double maxDist, out int slivers);
@@ -155,12 +198,13 @@ namespace G3Demos.Demos
             q.Check("inverted triangles", inverted == 0, "0", inverted.ToString());
             q.Add("min triangle quality", MeshCheck.F(minQ), minQ >= 0.2 ? RowState.Good : minQ >= 0.05 ? RowState.Warn : RowState.Bad);
             q.Add("slivers (quality < 0.1)", slivers.ToString(), slivers == 0 ? RowState.Good : RowState.Warn);
-            q.Add("max vertex distance / diagonal", MeshCheck.F(maxDist / diag), maxDist / diag < 1e-3 ? RowState.Good : RowState.Warn);
+            double distWarn = p.Mode == "simplify" ? 1e-2 : 1e-3;
+            q.Add("max vertex distance / diagonal", MeshCheck.F(maxDist / diag), maxDist / diag < distWarn ? RowState.Good : RowState.Warn);
             res.Groups.Add(q);
 
             if (p.CheckScaleInvariance && p.ScaleExp != 0) {
-                DMesh3 in0 = MakeInput(p, 0);
-                Run r0 = Remesh(p, in0);
+                DMesh3 in0 = MakeInput(p, 0, uploaded);
+                Run r0 = Execute(p, in0);
                 bool same = r0.Mesh.TriangleCount == run.Mesh.TriangleCount && r0.Mesh.VertexCount == run.Mesh.VertexCount;
                 int diff = 0;
                 if (same) {
