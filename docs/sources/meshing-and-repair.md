@@ -113,6 +113,17 @@ Implemented from the papers, no code taken over. Hu et al.'s implementation buil
 | The remesher the guard runs in (splits, collapses, flips, tangential smoothing, projection) | M. Botsch, L. Kobbelt, *A Remeshing Approach to Multiresolution Modeling*, SGP 2004 (the upstream `Remesher`) |
 | The band test of new triangles, the certified Hausdorff distance, the exact self-intersection count, the topology and nesting reading | this library (`TriangleDeviationBounds.IsWithin` as in `Reducer.MaxDeviation`, `MeshHausdorffDistance.CertifiedUpper` #742, `MeshRepairMetrics.SelfIntersections`, `MeshTopologySummary`, `MeshPostRepairCleanup`); the plan: [design/CERTIFIED_REMESHING.md](../design/CERTIFIED_REMESHING.md) section 10 |
 
+## Curvature-adaptive remesh sizing (`RemeshSizing.FromCurvature`)
+
+Papers only.
+
+| Part | Source |
+|---|---|
+| The target edge length from the largest absolute principal curvature, L = sqrt(6 eps / k - 3 eps^2) (an equilateral triangle of edge L on a sphere of radius 1 / k is within eps of it), clamped and used as the remesher's local target | M. Dunyach, D. Vanderhaeghe, L. Barthe, M. Botsch, *Adaptive Remeshing for Real-Time Mesh Deformation*, Eurographics 2013 (short papers) |
+| The principal curvatures per vertex | S. Rusinkiewicz, *Estimating Curvatures and Their Derivatives on Triangle Meshes*, 3DPVT 2004 (`MeshPrincipalCurvature`, above) |
+| The grading (a length at most its neighbour's plus 0.3 times the distance, along the edges) | P.-O. Persson, *Mesh size functions for implicit geometries and PDE-based gradient limiting*, Engineering with Computers 22 (2006) |
+| The crease split into smooth patches (dihedral above 30 degrees, as `MeshConstraintUtil.PreserveBoundaryAndFeatures`), the interpolation over the nearest input triangle (as `FromWallThickness`) | this library; [design/REMESH_SIZING.md](../design/REMESH_SIZING.md) |
+
 ## Tetrahedral meshing (`MeshTetrahedralization`, `Delaunay3.RefinementSupport`, `docs/design/TET_MESHING.md`)
 
 Papers only: TetGen (AGPL), fTetWild / TetWild (MPL), the CDT of Diazzi et al. (GPL / LGPL), CGAL (GPL) are not to be read or ported.
