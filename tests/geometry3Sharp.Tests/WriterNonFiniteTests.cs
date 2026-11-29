@@ -161,7 +161,6 @@ namespace geometry3Sharp.Tests
 
         // a finite mesh is written byte for byte as before (SHA-256 of the bytes, taken on master on Linux; text formats with their line ends as LF, 3MF: of the text of its parts, the zip has time stamps)
         public static readonly Dictionary<string, string> Pinned = new Dictionary<string, string> {
-            { "3mf", "3CB38347875C5667706A9E47AA9916796D190FEE739F2D7355A476B36B1F9CAA" },
             { "g3mesh", "1274BB4A953D2D24C8A6F91E995E0BB81D3364735CBC9C8319C1BC1EB23CBC91" },
             { "glb", "A8CFADC82076320DD2B75F5E52849177D0AC80925C874591905974428B23020B" },
             { "gltf", "AE53DA69680135BE0D6C382193E467241A4CDF8A868388ADDE5E84EE77CC29FF" },
@@ -176,17 +175,40 @@ namespace geometry3Sharp.Tests
         // the text writers end their lines with Environment.NewLine (CRLF on Windows, also inside the XML of 3MF): the hash is of the text with "\n" lines, as on Linux
         static byte[] LinesAsLf(byte[] bytes) => Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n"));
 
+        // 3MF: the parts of the zip as canonical text: the elements with their attributes in document order, the text nodes, no declaration and no
+        // indentation (the XmlWriter of .NET Framework lays the XML out differently from .NET: the zip bytes and the raw text are no pin), the names of the parts in order
+        static string CanonicalThreeMF(byte[] zipBytes)
+        {
+            var sb = new StringBuilder();
+            using (var zip = new System.IO.Compression.ZipArchive(new MemoryStream(zipBytes))) {
+                foreach (var e in zip.Entries.OrderBy(x => x.FullName)) {
+                    sb.Append("== ").Append(e.FullName).Append('\n');
+                    using (var rd = new StreamReader(e.Open()))
+                        Canonical(System.Xml.Linq.XDocument.Parse(rd.ReadToEnd()).Root, sb);
+                }
+            }
+            return sb.ToString();
+        }
+
+        static void Canonical(System.Xml.Linq.XElement el, StringBuilder sb)
+        {
+            sb.Append('<').Append(el.Name.ToString());
+            foreach (var at in el.Attributes()) sb.Append(' ').Append(at.Name.ToString()).Append("=\"").Append(at.Value).Append('"');
+            sb.Append(">\n");
+            foreach (var node in el.Nodes()) {
+                if (node is System.Xml.Linq.XElement child) Canonical(child, sb);
+                else if (node is System.Xml.Linq.XText t && t.Value.Trim().Length > 0) sb.Append(t.Value.Trim()).Append('\n');
+            }
+        }
+
+        // the text of the pinned 3MF output (taken on master on Linux); a difference shows the first lines of both
+        const string Pinned3mf = "== _rels/.rels\n<{http://schemas.openxmlformats.org/package/2006/relationships}Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n<{http://schemas.openxmlformats.org/package/2006/relationships}Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\">\n== [Content_Types].xml\n<{http://schemas.openxmlformats.org/package/2006/content-types}Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n<{http://schemas.openxmlformats.org/package/2006/content-types}Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\">\n<{http://schemas.openxmlformats.org/package/2006/content-types}Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\">\n== 3D/3dmodel.model\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}model unit=\"millimeter\" {http://www.w3.org/XML/1998/namespace}lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}metadata name=\"Application\">\ngeometry3Sharp\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}resources>\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}object id=\"1\" type=\"model\">\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}mesh>\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}vertices>\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}vertex x=\"0.1\" y=\"0.2\" z=\"0.3\">\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}vertex x=\"1.5\" y=\"-2.25\" z=\"3.125\">\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}vertex x=\"0\" y=\"1\" z=\"-0.001\">\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}triangles>\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}triangle v1=\"0\" v2=\"1\" v3=\"2\">\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}build>\n<{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}item objectid=\"1\">\n";
+
         static string Hash(string format, byte[] bytes)
         {
-            if (format == "3mf") {
-                using (var zip = new System.IO.Compression.ZipArchive(new MemoryStream(bytes))) {
-                    var sb = new StringBuilder();
-                    foreach (var e in zip.Entries.OrderBy(x => x.FullName)) {
-                        using (var rd = new StreamReader(e.Open())) sb.Append(e.FullName).Append('\n').Append(rd.ReadToEnd().Replace("\r\n", "\n")).Append('\n');
-                    }
-                    bytes = Encoding.UTF8.GetBytes(sb.ToString());
-                }
-            } else if (format == "obj" || format == "off" || format == "stl-text" || format == "ply-text" || format == "gltf")
+            if (format == "3mf")
+                return null;       // compared as text, see FiniteMesh_IsWrittenByteForByteAsOnMaster
+            if (format == "obj" || format == "off" || format == "stl-text" || format == "ply-text" || format == "gltf")
                 bytes = LinesAsLf(bytes);
             using (var sha = SHA256.Create())
                 return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
@@ -198,6 +220,11 @@ namespace geometry3Sharp.Tests
         {
             byte[] bytes;
             Assert.Equal(IOCode.Ok, WriteTo(format, Finite(), out bytes).code);
+            if (format == "3mf") {
+                string text = CanonicalThreeMF(bytes);
+                Assert.True(text == Pinned3mf, "3MF parts differ from the pinned text. Got (first 700 chars):\n" + text.Substring(0, Math.Min(700, text.Length)) + "\nPinned (first 700 chars):\n" + Pinned3mf.Substring(0, Math.Min(700, Pinned3mf.Length)));
+                return;
+            }
             string h = Hash(format, bytes);
             Assert.Equal(Pinned[format], h);
         }
