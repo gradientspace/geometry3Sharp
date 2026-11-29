@@ -1148,15 +1148,16 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-* `alpha_wrap_passes.py` checks local algebraic, integer-clamping and scale-invariance
-  obligations for `AlphaWrapFeaturePass` and `AlphaWrapQualityPass`: dimensionless
-  miter-shift normalization and capping (`build_miters`), plane incidence and
-  nearest-point orthogonality of `crease_point`, overlap preservation of monotone
-  clamping to `[-1, 66]` in `AlphaWrapQualityPass.cells`, `Int32` non-wrap bounds
-  under `SegmentGrid.CellLimit = 2^28`, and positive scale invariance of `angle` and
-  `unit_normal`, together with negative controls (SAT) and `binary64` replays at
-  `2^600`, `2^-600`, `2^-540`, and `2^-537`. End-to-end mesh topology, exact sweep tests, and
-  `DistSegment3Triangle3` internal rounding remain outside this pilot.
+* `alpha_wrap_passes.py` for `AlphaWrapFeaturePass` and `AlphaWrapQualityPass`. Tied to the C#: `SegmentGrid.ClampCell` (its
+  `CellLimit` and clamp returns are read from the source; no clamped index + 1 reaches `Int32.MaxValue`; a rerun on a source with
+  `CellLimit = 2^31` is sat). Lemmas in real arithmetic (rows `lemma_*`, not tied to constants or rounding of the C#; each has a
+  one-term-change control that is sat): the uncapped miter shift lies on both offset planes, capping in dimensionless offset units gives
+  `|s| = M * offset` (that the binary64 `k * dl` is `M` is not shown), `crease_point` satisfies both plane equations, monotone clamping to
+  `[-1, 66]` preserves overlap, and the `unit_normal` threshold is scale invariant. The binary64 replays are Python mirrors of the
+  old formulas at `2^600`, `2^-600`, `2^-540` and `2^-537`; they do not execute the C#. The anchors (`build_miters`, `crease_point`,
+  `unit_normal`, `SegmentGrid` up to `SegmentWithin`, `build_protected`, `angle`) only detect drift of the source and are not modelled.
+  `SegmentTriangleWithin`, `SegmentWithin`, `SafePointSegmentDistance` and `AnyWithin` are neither modelled nor pinned: the C# tests
+  (for example `SegmentTriangleWithin_NearButDisjoint_DecidedByTheLinearDistance`) check them.
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_passes.py -v

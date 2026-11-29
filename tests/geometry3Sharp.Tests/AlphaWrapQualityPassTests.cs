@@ -1005,6 +1005,21 @@ namespace geometry3Sharp.Tests
             Assert.True(within > 300 && apart > 300, $"{within} within, {apart} apart");
         }
 
+        // a segment parallel to a unit triangle at distance 2^-560: the squared distance 2^-1120 is below 4 * 2^-1022, so the rescaled path
+        // decides by the linear distance (the exact intersection test is false, the segment does not touch the triangle)
+        [Theory]
+        [InlineData(-550, true)]    // r above the distance: within
+        [InlineData(-570, false)]   // r below the distance: apart
+        public void SegmentTriangleWithin_NearButDisjoint_DecidedByTheLinearDistance(int rExp, bool expected)
+        {
+            MethodInfo mi = typeof(AlphaWrapQualityPass).GetMethod("SegmentTriangleWithin", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(mi);
+            double z = ExactPoint3.ScaleB(1.0, -560);
+            var t = new Triangle3d(new Vector3d(0, 0, 0), new Vector3d(1, 0, 0), new Vector3d(0, 1, 0));
+            var sg = new Segment3d(new Vector3d(0.25, 0.25, z), new Vector3d(0.5, 0.25, z));
+            Assert.Equal(expected, (bool)mi.Invoke(null, new object[] { sg, t, ExactPoint3.ScaleB(1.0, rExp) }));
+        }
+
         [Fact]
         public void ProtectedEdges_ExtremeScales_DoesNotFalseLockOrFalseUnlock()
         {

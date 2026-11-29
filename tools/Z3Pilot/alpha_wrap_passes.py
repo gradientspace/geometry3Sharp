@@ -1,32 +1,27 @@
 """Local Z3 obligations and binary64 replays for AlphaWrapFeaturePass and AlphaWrapQualityPass.
 
-Checks:
-1. Dimensionless miter-shift normalization and capping (AlphaWrapFeaturePass.build_miters):
-   - In the orthonormal plane spanned by two unit normals n1 = (1, 0), n2 = (c, s) with c^2 + s^2 = 1:
-     |n1 + n2|^2 = 2 (1 + c).
-   - Uncapped shift s_vec = offset * (n1 + n2) / (1 + c) lies on both offset planes n_i . s_vec = offset.
-   - Capping dir in dimensionless offset units before scaling by offset gives |s_c| = M * offset for
-     all offset > 0 (eliminating 2^600 s * 0 = 0 wipeout and 2^-600 underflow skipping the cap).
-   - Negative control (SAT): uncapped |s_vec| > M * offset when 1 + c < 2 / M^2.
-2. Crease intersection projection (AlphaWrapFeaturePass.crease_point):
-   - x = p + c1*n1 + c2*n2 satisfies n1 . x = D1 and n2 . x = D2.
-   - Orthogonality (x - p) . v = 0 for any v along the intersection line (n1 . v = 0, n2 . v = 0),
-     proving x is the unique nearest point on the line to p.
-   - Negative control (SAT): dropping -c * r2 breaks plane incidence when c != 0.
-3. Protected-edge grid monotone clamping (AlphaWrapQualityPass.cells) and SegmentGrid cell bounds:
-   - Clamping both endpoints monotonically to [-1, 66] preserves overlap of any two overlapping
-     integer cell intervals; one-sided clamping admits a disjointness counterexample (SAT).
-   - CellLimit = 2^28 keeps x1 + 1 strictly below Int32.MaxValue and bounds the 1D span;
-     unclamped x1 = Int32.MaxValue overflows x1 + 1 (SAT).
-4. Positive scale invariance of angle cosine and unit_normal degeneracy threshold.
-5. Concrete binary64 replays pinning the old extreme-scale failures (2^600, 2^-600, 2^-540,
-   2^-537, and SegmentGrid Int32 wrap-around) against the hardened paths.
+What is shown (rows named lemma_* are real-arithmetic facts that hold for any code of that shape; they are not tied to constants or
+rounding of the C#, and their *_control rows are one-term changes of the formula that go sat):
+1. Miter shift (AlphaWrapFeaturePass.build_miters): the uncapped shift lies on both offset planes, and capping in dimensionless offset
+   units gives |s_c| = M * offset (lemmas; that the binary64 product k * dl is M is not shown).
+2. Crease point (crease_point): the point satisfies both plane equations (lemma).
+3. Protected-edge grid: monotone two-sided clamping preserves interval overlap (lemma). SegmentGrid.ClampCell is tied to the code: its
+   CellLimit and clamp returns are read from the C# source and no clamped index + 1 reaches Int32.MaxValue; the rerun on a source
+   with CellLimit = 2^31 is sat.
+4. unit_normal degeneracy threshold is invariant under a positive scale (lemma).
+5. Concrete binary64 replays: Python mirrors of the OLD formulas at 2^600, 2^-600, 2^-540, 2^-537 and the SegmentGrid Int32 wrap show
+   why each hardening is needed; they do not execute the C#.
+
+What is pinned only for drift detection and not modelled: build_miters, crease_point, unit_normal, build_protected, angle and
+SegmentGrid up to SegmentWithin (the spans of the anchors). SegmentTriangleWithin, SegmentWithin, SafePointSegmentDistance and AnyWithin
+are not pinned: the C# tests (e.g. SegmentTriangleWithin_NearButDisjoint_DecidedByTheLinearDistance) are their check.
 """
 import math
 import sys
 import z3
 
-from check_pilot_obligations import check_expr, main, report, source_contract
+import re
+from check_pilot_obligations import ROOT, check_expr, main, report, source_contract
 
 FEATURE_SOURCE = 'mesh_ops/AlphaWrapFeaturePass.cs'
 QUALITY_SOURCE = 'mesh_ops/AlphaWrapQualityPass.cs'
@@ -36,16 +31,13 @@ FEATURE_ANCHORS = [
     ('static bool crease_point(Label a, Label b, Vector3d p, out Vector3d x)', 'bool crossing(', '2ed7c48e23b0519a600cdbad60c08cea5c52402f608f7367693d5b8f611b7929'),
     ('static bool unit_normal(Triangle3d t, out Vector3d n)', 'static void tri_edges(', '64c7f7d2acccf4040c5499c7a596e7535c98d305b5409a7f499fcc30cd58ca77'),
     ('sealed class SegmentGrid', 'static bool SegmentWithin(', 'f7a9ecb7f6c64eb9c0da9baee6c228898a0441819acb374950b91bd651324853'),
-    ('static bool SegmentWithin(Segment3d seg, Vector3d p, double r)', 'if (!cells.TryGetValue(new Vector3i(x, y, z), out l))', 'aa50038eca510999bbf4fea4de509d024bc573afc4ca4a189b70c38bb39aaa4d'),
 ]
 
 QUALITY_ANCHORS = [
     ('void build_protected()', 'static bool SegmentTriangleWithin(', 'dbc1d8465a367c5ad6bd19e7e5e499259b35682b419299077b53aec5b85193bc'),
-    ('static bool SegmentTriangleWithin(Segment3d sg, Triangle3d t, double r)', 'TriangleHashGrid build_grid()', '20467b0aeee57ed7558fdc545498b1cf1a1677d070b71a9b1ca3c0e891daf42f'),
     ('static double angle(Vector3d u, Vector3d v)', 'double normal_deviation(', 'ff2730e74594c050bb64b9a2c2a78c8d56fbbf6d4efa2e197d0d8f73240c3982'),
 ]
 
-CELL_LIMIT = 1 << 28
 INT32_MAX = (1 << 31) - 1
 
 
@@ -59,38 +51,40 @@ def miter_and_crease_obligations():
     dir_prem = unit_prem + [(1 + c) * dy == s, offset > 0, M > 0]
 
     rows.append(('miter_assumptions_sat', dir_prem, M == 4, 'sat', 'QF_NRA'))
-    rows.append((
-        'miter_sum_norm_identity',
-        unit_prem,
-        (1 + c) * (1 + c) + s * s != 2 * (1 + c),
-        'unsat',
-        'QF_NRA',
-    ))
     # dir = (1, dy), shift = (offset, dy * offset); n1 . shift = offset, n2 . shift = (c + s * dy) * offset
     rows.append((
-        'miter_uncapped_on_both_planes',
+        'lemma_miter_uncapped_on_both_planes',
         dir_prem,
         (c + s * dy) * offset != offset,
         'unsat',
         'QF_NRA',
     ))
+    # control: the shift with a doubled second component (a one-term change of the shift) leaves the planes
+    rows.append((
+        'lemma_miter_uncapped_on_both_planes_control',
+        dir_prem,
+        (c + s * (2 * dy)) * offset != offset,
+        'sat',
+        'QF_NRA',
+    ))
 
-    # Dimensionless cap: |dir|^2 = dl^2, k = M / dl (k * dl == M), s_c = (k * offset) * dir -> |s_c|^2 = (M * offset)^2
+    # Dimensionless cap: |dir|^2 = dl^2, k = M / dl, the capped shift s_c = (k * offset) * dir has |s_c| = M * offset.
+    # A lemma in real arithmetic: k * dl == M is the premise; that the binary64 product k * dl is M is NOT shown here.
     dl, k = z3.Reals('dl k')
     cap_prem = [dl > 0, M > 0, offset > 0, dl > M, k * dl == M]
     rows.append(('miter_cap_assumptions_sat', cap_prem, M == 4, 'sat', 'QF_NRA'))
     rows.append((
-        'miter_capped_norm_exact',
+        'lemma_miter_capped_norm',
         cap_prem,
-        (k * offset) * (k * offset) * (dl * dl) != (M * offset) * (M * offset),
+        (k * offset) * (k * offset) * (dl * dl) > (M * offset) * (M * offset),
         'unsat',
         'QF_NRA',
     ))
-    # Negative control: uncapped shift exceeds M * offset when 1 + c < 2 / M^2 (M = 4 => 1 + c < 1/8)
+    # control, the same obligation with the cap removed (k = 1): the shift exceeds M * offset, the cap is what holds the bound
     rows.append((
-        'miter_uncapped_exceeds_cap_negative_control',
-        dir_prem + [M == 4, 1 + c < z3.Q(1, 16)],
-        (1 + dy * dy) * offset * offset > (M * offset) * (M * offset),
+        'lemma_miter_capped_norm_control',
+        [dl > 0, M > 0, offset > 0, dl > M, k == 1],
+        (k * offset) * (k * offset) * (dl * dl) > (M * offset) * (M * offset),
         'sat',
         'QF_NRA',
     ))
@@ -106,27 +100,15 @@ def miter_and_crease_obligations():
     rows.append(('crease_assumptions_sat', crease_prem, c != 0, 'sat', 'QF_NRA'))
     # n1 . (x - p) = c1 + c * c2 == r1, n2 . (x - p) = c * c1 + c2 == r2
     rows.append((
-        'crease_point_on_both_planes',
+        'lemma_crease_point_on_both_planes',
         crease_prem,
         z3.Or(c1 + c * c2 != r1, c * c1 + c2 != r2),
         'unsat',
         'QF_NRA',
     ))
-    # Orthogonality: for any displacement v with n1 . v = v1 = 0 and n2 . v = v2 = 0,
-    # (x - p) . v = c1 * v1 + c2 * v2 = 0
-    v1, v2 = z3.Reals('v1 v2')
-    ortho_prem = [v1 == 0, v2 == 0]
-    rows.append(('ortho_assumptions_sat', ortho_prem, c1 + c2 != 0, 'sat', 'QF_NRA'))
-    rows.append((
-        'crease_point_nearest_orthogonality',
-        ortho_prem,
-        c1 * v1 + c2 * v2 != 0,
-        'unsat',
-        'QF_NRA',
-    ))
     # Negative control: dropping -c * r2 breaks plane incidence when c != 0 and r2 != 0
     rows.append((
-        'crease_point_drop_cross_term_negative_control',
+        'lemma_crease_point_on_both_planes_control',
         [det > 0, det * c1 == r1, det * c2 == r2, c != 0, r2 != 0],
         c1 + c * c2 != r1,
         'sat',
@@ -145,7 +127,7 @@ def grid_clamping_obligations():
     overlap = [a0 <= a1, b0 <= b1, a0 <= b1, b0 <= a1]
     rows.append(('protected_clamp_assumptions_sat', overlap, a0 < -1, 'sat', 'QF_LIA'))
     rows.append((
-        'protected_clamp_preserves_overlap',
+        'lemma_protected_clamp_preserves_overlap',
         overlap,
         z3.Or(clamp_prot(a1) < clamp_prot(b0), clamp_prot(b1) < clamp_prot(a0)),
         'unsat',
@@ -153,61 +135,46 @@ def grid_clamping_obligations():
     ))
     # Negative control: clamping only a while leaving b unclamped drops overlaps outside [-1, 66]
     rows.append((
-        'protected_clamp_one_sided_negative_control',
+        'lemma_protected_clamp_preserves_overlap_control',
         overlap,
         z3.Or(clamp_prot(a1) < b0, b1 < clamp_prot(a0)),
         'sat',
         'QF_LIA',
     ))
 
-    # SegmentGrid Int32 non-wrap guarantee with CellLimit = 2^28
-    x0, x1 = z3.Ints('x0 x1')
-    sg_prem = [-CELL_LIMIT <= x0, x0 <= x1, x1 <= CELL_LIMIT]
-    rows.append(('segment_grid_bounds_assumptions_sat', sg_prem, x0 < x1, 'sat', 'QF_LIA'))
-    rows.append((
-        'segment_grid_loop_no_int32_wrap',
-        sg_prem,
-        z3.Or(x1 + 1 > INT32_MAX, x1 - x0 + 1 <= 0, x1 - x0 + 1 > 2 * CELL_LIMIT + 1),
-        'unsat',
-        'QF_LIA',
-    ))
-    rows.append((
-        'segment_grid_unclamped_wrap_negative_control',
-        [x0 <= x1, x1 <= INT32_MAX],
-        x1 + 1 > INT32_MAX,
-        'sat',
-        'QF_LIA',
-    ))
+    # SegmentGrid: ClampCell (read from the C# source) keeps a clamped cell index within +-CellLimit, so ++x never wraps int.MaxValue.
+    # CellLimit and the two clamp returns are taken from the source text; the mutated rerun reads a one-change copy of the source.
+    def clamp_model(text):
+        limit = 1 << int(re.search(r'const int CellLimit = 1 << (\d+);', text).group(1))
+        body = text[text.index('static int ClampCell(double f)'):]
+        body = body[:body.index('}') + 1] if body.index('}') > 0 else body
+        assert 'if (f <= -CellLimit) return -CellLimit;' in body and 'if (f >= CellLimit) return CellLimit;' in body, 'ClampCell form changed'
+        return limit
+    src_text = (ROOT / FEATURE_SOURCE).read_text(encoding='utf-8-sig')
+    x = z3.Int('x')
+
+    def clamp_row(name, limit, expected):
+        y = z3.If(x <= -limit, -limit, z3.If(x >= limit, limit, x))
+        return (name, [], z3.Or(y + 1 > INT32_MAX, y < -limit), expected, 'QF_LIA')
+
+    rows.append(clamp_row('segment_grid_clamp_cell_never_wraps_int32', clamp_model(src_text), 'unsat'))
+    mutated = src_text.replace('const int CellLimit = 1 << 28;', 'const int CellLimit = 1 << 31;', 1)
+    assert mutated != src_text
+    rows.append(clamp_row('segment_grid_clamp_cell_never_wraps_int32_control', clamp_model(mutated), 'sat'))
     return rows
 
 
 def scale_invariance_obligations():
     rows = []
-    # 1. Angle cosine is invariant under independent positive rescalings u = su * u', v = sv * v'
-    #    => (u.v) / (|u| |v|) == (u'.v') / (|u'| |v'|)
-    su, sv, dot_p, lu_p, lv_p = z3.Reals('su sv dot_p lu_p lv_p')
-    dot = su * sv * dot_p
-    lu = su * lu_p
-    lv = sv * lv_p
-    ang_prem = [su > 0, sv > 0, lu_p > 0, lv_p > 0]
-    rows.append(('angle_scale_assumptions_sat', ang_prem, su != sv, 'sat', 'QF_NRA'))
-    rows.append((
-        'angle_independent_scale_invariance',
-        ang_prem,
-        dot * (lu_p * lv_p) != dot_p * (lu * lv),
-        'unsat',
-        'QF_NRA',
-    ))
-
-    # 2. unit_normal degeneracy test |u x v| > 1e-12 * L is invariant under positive scale s > 0
+    # unit_normal degeneracy test |u x v| > 1e-12 * L is invariant under positive scale s > 0
     s, area2_p, L_p = z3.Reals('s area2_p L_p')
     thr = z3.Q(1, 10**12)
     area2 = s * s * area2_p
     L = s * s * L_p
     un_prem = [s > 0]
-    rows.append(('unit_normal_scale_assumptions_sat', un_prem, area2_p > thr * L_p, 'sat', 'QF_NRA'))
+    rows.append(('lemma_unit_normal_scale_assumptions_sat', un_prem, area2_p > thr * L_p, 'sat', 'QF_NRA'))
     rows.append((
-        'unit_normal_threshold_scale_invariance',
+        'lemma_unit_normal_threshold_scale_invariance',
         un_prem,
         z3.Xor(area2_p > thr * L_p, area2 > thr * L),
         'unsat',
@@ -215,7 +182,7 @@ def scale_invariance_obligations():
     ))
     # Negative control: forgetting to scale L with s^2 breaks threshold invariance
     rows.append((
-        'unit_normal_unscaled_threshold_negative_control',
+        'lemma_unit_normal_threshold_scale_invariance_control',
         [s > 0, area2_p > 0, L_p > 0],
         z3.Xor(area2_p > thr * L_p, area2 > thr * L_p),
         'sat',
