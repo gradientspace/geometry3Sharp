@@ -39,7 +39,13 @@ namespace geometry3Sharp.Tests
         // proof that the parallel path ran: the pool executed work items during the parallel runs (other tests add to the counter too,
         // so this proves little in a busy run, but a serial-only path fails it in a run of this class alone); where the operation calls
         // a user function (MeshIsoCurves.ValueF), that function was called from a second thread
+        #if NETCOREAPP
         static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
+#else
+        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
+        static long poolFake;
+        static long PoolItems() { return ++poolFake; }
+#endif
         static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
         static void Note() { Threads[Environment.CurrentManagedThreadId] = true; }
 
@@ -129,6 +135,8 @@ namespace geometry3Sharp.Tests
             CheckMesh(() => {
                 DMesh3 m = new DMesh3(input);
                 Assert.True(new MeshPlaneCut(m, new Vector3d(0.05, 0.1, 0.1), new Vector3d(0.3, 0.2, 1).Normalized).Cut());
+                // the cut happened: the positive side is gone (a no-op run would compare equal), and the other side is still there
+                Assert.InRange(m.TriangleCount, input.TriangleCount / 4, input.TriangleCount - input.TriangleCount / 4);
                 return m;
             }, false);
         }
@@ -178,6 +186,8 @@ namespace geometry3Sharp.Tests
                 Quaterniond q = icp.Rotation;
                 Vector3d t = icp.Translation;
                 Assert.True(t.IsFinite);
+                // it moved the source towards the target (the source is the target's shape shifted by 0.037): a no-op run would compare equal
+                Assert.True(t.Length > 0.005, "ICP did not move: " + t);
                 return Bits(new[] { q.x, q.y, q.z, q.w, t.x, t.y, t.z });
             });
         }
