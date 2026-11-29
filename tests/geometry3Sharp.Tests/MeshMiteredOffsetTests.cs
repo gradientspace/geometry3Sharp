@@ -1485,8 +1485,8 @@ namespace geometry3Sharp.Tests
                     if (v.z > apex.z)
                         maxProj = Math.Max(maxProj, u.Dot(v - apex));
                 }
-                Assert.True(maxProj <= ml * d * (1.0 + 1e-4),
-                    $"oblique spike along ({u.x:F3},{u.y:F3},{u.z:F3}) exceeded MiterLimit: proj/d = {maxProj / d:F6} > {ml}");
+                Assert.True(maxProj >= ml * d * (1.0 - 1e-4) && maxProj <= ml * d * (1.0 + 1e-4),
+                    $"oblique spike along ({u.x:F3},{u.y:F3},{u.z:F3}) expected bevel cap at {ml}, got proj/d = {maxProj / d:F6}");
             }
 
             // Permutation invariance on the multi-spike corner.
@@ -1511,8 +1511,8 @@ namespace geometry3Sharp.Tests
             // (a) Large MiterLimit = 1e4 with s = 5e-4 in (1e-6, 1e-7 * MiterLimit = 1e-3):
             //     must emit a two-point flat bevel strip (non-zero area on x = -MiterLimit * d across z in [0, 1]),
             //     not collapse to a single-vertex ridge; and SafeRounding = true must stay clean and reach -MiterLimit * d.
-            // (b) Tiny distance d = 1e-11 with MiterLimit = 1e4 and s = 5e-6:
-            //     d * s = 5e-17 < ulp(0.5) collapses pa + b1 == pa + b2 in double; emit_edge_wedge must fall back
+            // (b) Tiny distance d = 1e-11 with MiterLimit = 1e4 and s ~= 2e-6:
+            //     d * s = 2e-17 < 0.5 * ulp(0.495) collapses pa + b1 == pa + b2 in double; emit_edge_wedge must fall back
             //     to the single-vertex bevel apex (d * MiterLimit) * u instead of silently dropping the edge wedge.
             static DMesh3 MakeSharpPrism(double halfTan)
             {
@@ -1603,8 +1603,8 @@ namespace geometry3Sharp.Tests
             Assert.True(opB.Compute(), "tiny-d bevel collapse fallback: " + opB.Error);
             AssertClean(opB.Result, "tiny-d bevel collapse fallback");
             // Check specifically at the mid-edge slice z = 0.5 (away from the z = 0 / z = 1 corner polyhedra):
-            // if emit_edge_wedge dropped the edge wedge on pa + b1 == pa + b2 collapse, min.x at z = 0.5 stops at ~-dB = -1e-12
-            // instead of reaching -ml * dB = -1e-8.
+            // if emit_edge_wedge dropped the edge wedge on pa + b1 == pa + b2 collapse, min.x at z = 0.5 stops at ~-dB = -1e-11
+            // instead of reaching -ml * dB = -1e-7.
             double minMidX = double.PositiveInfinity;
             foreach (int eid in opB.Result.EdgeIndices()) {
                 Index2i ev = opB.Result.GetEdgeV(eid);
@@ -1662,10 +1662,18 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void ExtremeWorldShift_NonOriginShiftedSolid_MatchesOriginBitForBitAfterShift()
+        public void ExtremeWorldShift_NonOriginShiftedSolid_PreservesCleanSurfaceAndTinyOrthogonalCoordinate()
         {
-            // Exercise origin != Vector3d.Zero combined with extreme_world_shift != 0 (both +500 and -500)
-            // so the non-mutating checkMesh copy path is verified on shifted world coordinates.
+            // 1. Exercise origin != Vector3d.Zero combined with extreme_world_shift != 0 (both +500 and -500)
+            //    and verify surface, exact bounds, and volume match the unit-scale origin reference after mapping back.
+            var originOp = new MeshMiteredOffset {
+                Mesh = Box(Vector3d.Zero, Vector3d.One),
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = 0.25
+            };
+            Assert.True(originOp.Compute(), originOp.Error);
+            AssertClean(originOp.Result, "origin reference box");
+
             foreach (int shiftExp in new[] { 500, -500 }) {
                 double shift = ExactPoint3.ScaleB(1.0, shiftExp);
                 double size = ExactPoint3.ScaleB(1.0, shiftExp - 20);
@@ -1685,7 +1693,6 @@ namespace geometry3Sharp.Tests
                     Vector3d p = op.Result.GetVertex(vid);
                     Assert.True(MathUtil.IsFinite(p.x) && MathUtil.IsFinite(p.y) && MathUtil.IsFinite(p.z));
                 }
-                // Check exact scaled bounds and cleanliness on a normalized copy.
                 var b = op.Result.CachedBounds;
                 double expectedMin = shift - d;
                 double expectedMax = shift + size + d;
@@ -1703,8 +1710,53 @@ namespace geometry3Sharp.Tests
                         ExactPoint3.ScaleB(p.y, -(shiftExp - 20)), ExactPoint3.ScaleB(p.z, -(shiftExp - 20))));
                 }
                 AssertClean(norm, $"normalized shiftExp={shiftExp}");
-                Assert.Equal(Math.Pow(1.5, 3), Volume(norm), 6);
+                Assert.Equal(Volume(originOp.Result), Volume(norm), 6);
+                Assert.True(MaxSurfaceDistance(originOp.Result, norm) < 1e-8,
+                    $"shiftExp={shiftExp}: surface drift {MaxSurfaceDistance(originOp.Result, norm):E3}");
             }
+
+            // 2. Non-mutating checkMesh regression (fails when res is scaled in-place by -checkShift):
+            //    Octahedron centered at (2^600, 0, 0) with radius r = 2^559, d = 2^558 (scale = 2^560, checkShift = 600),
+            //    and equatorial y = (1 + 2^-30) * 2^-460. In work space y/scale = (1 + 2^-30) * 2^-1020 is strictly normal
+            //    and unscales back to exact tinyY, whereas scaling res in-place by -600 shifts tinyY to 2^-1060 (subnormal
+            //    with only 14 mantissa bits), permanently losing the 2^-30 bit.
+            double shiftX = ExactPoint3.ScaleB(1.0, 600);
+            double tinyY = ExactPoint3.ScaleB(1.0 + ExactPoint3.ScaleB(1.0, -30), -460);
+            double r = ExactPoint3.ScaleB(1.0, 559);
+            double dOct = ExactPoint3.ScaleB(1.0, 558);
+
+            var oct = new DMesh3();
+            int px = oct.AppendVertex(new Vector3d(shiftX + r, tinyY, 0.0));
+            int nx = oct.AppendVertex(new Vector3d(shiftX - r, tinyY, 0.0));
+            int py = oct.AppendVertex(new Vector3d(shiftX, r, 0.0));
+            int ny = oct.AppendVertex(new Vector3d(shiftX, -r, 0.0));
+            int pz = oct.AppendVertex(new Vector3d(shiftX, tinyY, r));
+            int nz = oct.AppendVertex(new Vector3d(shiftX, tinyY, -r));
+            oct.AppendTriangle(px, py, pz);
+            oct.AppendTriangle(py, nx, pz);
+            oct.AppendTriangle(nx, ny, pz);
+            oct.AppendTriangle(ny, px, pz);
+            oct.AppendTriangle(py, px, nz);
+            oct.AppendTriangle(nx, py, nz);
+            oct.AppendTriangle(ny, nx, nz);
+            oct.AppendTriangle(px, ny, nz);
+
+            var octOp = new MeshMiteredOffset {
+                Mesh = oct,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = dOct
+            };
+            Assert.True(octOp.Compute(), "shifted octahedron: " + octOp.Error);
+            Assert.True(octOp.RoundingClean);
+            int exactTinyYCount = 0;
+            foreach (int vid in octOp.Result.VertexIndices()) {
+                Vector3d p = octOp.Result.GetVertex(vid);
+                Assert.True(MathUtil.IsFinite(p.x) && MathUtil.IsFinite(p.y) && MathUtil.IsFinite(p.z));
+                if (p.y == tinyY)
+                    exactTinyYCount++;
+            }
+            Assert.True(exactTinyYCount >= 4,
+                $"in-place checkShift mutated clean output mesh: expected >= 4 vertices with exact y={tinyY:R}, got {exactTinyYCount}");
         }
     }
 }

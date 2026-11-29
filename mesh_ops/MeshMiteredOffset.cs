@@ -1329,16 +1329,18 @@ namespace gs
                         w /= wLen;
                         Vector3d b1 = d * (miterLimit * u + s * w);
                         Vector3d b2 = d * (miterLimit * u - s * w);
-                        // Guard against double-precision rounding collapse of (pa + b1) == (pa + b2) or
-                        // (pb + b1) == (pb + b2) when d is near MinRelativeDistance: fall back to the
-                        // single-vertex bevel apex (d * miterLimit) * u instead of dropping the wedge.
+                        // Guard against double-precision rounding collapse at either endpoint (pa or pb) when d is near
+                        // MinRelativeDistance: check all three fan triangles at both pa and pb symmetrically, falling back
+                        // to the single-vertex bevel apex (d * miterLimit) * u instead of dropping the edge wedge.
                         Vector3d a0Chk = pa + profile[0], b0Chk = pb + profile[0];
                         int s0 = ExactPredicates.Orient3d(a0Chk, pa + profile[1], pa + b1, b0Chk);
                         int s1 = ExactPredicates.Orient3d(a0Chk, pa + b1, pa + b2, b0Chk);
                         int s2 = ExactPredicates.Orient3d(a0Chk, pa + b2, pa + d * n2, b0Chk);
+                        int s0b = ExactPredicates.Orient3d(b0Chk, pb + b1, pb + profile[1], a0Chk);
                         int s1b = ExactPredicates.Orient3d(b0Chk, pb + b2, pb + b1, a0Chk);
+                        int s2b = ExactPredicates.Orient3d(b0Chk, pb + d * n2, pb + b2, a0Chk);
                         bevelPlane = (u, miterLimit * d);
-                        if (s0 != 0 && s1 == s0 && s2 == s0 && s1b == s0) {
+                        if (s0 != 0 && s1 == s0 && s2 == s0 && s0b == s0 && s1b == s0 && s2b == s0) {
                             profile.Add(b1);
                             profile.Add(b2);
                         } else {
@@ -1369,15 +1371,15 @@ namespace gs
 
             profile.Add(d * n2);
 
-            // Verify consistent strictly non-zero orientation across every fan triangle of the cross-section.
+            // Verify consistent strictly non-zero orientation across every fan triangle of the cross-section at both pa and pb.
             int k = profile.Count;
             Vector3d a0 = pa + profile[0], b0 = pb + profile[0];
             int firstSign = ExactPredicates.Orient3d(a0, pa + profile[1], pa + profile[2], b0);
-            if (firstSign == 0)
+            if (firstSign == 0 || ExactPredicates.Orient3d(b0, pb + profile[2], pb + profile[1], a0) != firstSign)
                 return false;
             for (int i = 2; i < k - 1; ++i) {
-                int s = ExactPredicates.Orient3d(a0, pa + profile[i], pa + profile[i + 1], b0);
-                if (s != firstSign)
+                if (ExactPredicates.Orient3d(a0, pa + profile[i], pa + profile[i + 1], b0) != firstSign
+                    || ExactPredicates.Orient3d(b0, pb + profile[i + 1], pb + profile[i], a0) != firstSign)
                     return false;
             }
             if (firstSign < 0) {
