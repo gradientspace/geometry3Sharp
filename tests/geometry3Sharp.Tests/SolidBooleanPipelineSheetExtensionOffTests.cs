@@ -13,7 +13,7 @@ namespace geometry3Sharp.Tests
     /// <summary>
     /// SolidBooleanPipeline.SheetExtension = Off (the default) is the run without the option, bit for bit: the status, the error text, the route, the report's numbers
     /// and the result mesh of several fixtures (a cut, a flush rim cured by the grid retry, short sheets that are refused, stated and routed, with and without the
-    /// repair fallback, two short sheets, a sheet that cuts) are hashed, and the hashes are those of the library before the option existed (taken with this file on
+    /// repair fallback, two short sheets, a sheet that cuts) are hashed, and the hashes are those of the library with the option off (taken with this file on
     /// the base library: the file does not use the option, so it compiles there). A mode that is ignored (always on) changes the fixtures with a short sheet.
     /// </summary>
     public class SolidBooleanPipelineSheetExtensionOffTests
@@ -123,18 +123,18 @@ namespace geometry3Sharp.Tests
             return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
         }
 
-        // taken with this file on the library of master before the option (the pipeline file of origin/master at the merge of 6f2cd687c; the meshes and statuses are also those of 677e2ce32) Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
+        // taken with this file on master 7bb263c52 (the merge of #1760, which added report fields; the branch gives the same hashes with the option off) Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
         // refusal BooleanFailed / SheetRefused (stated short sheet, two of them, stated deep sheet: the hash of the first and the last is the same, a refusal without
         // a result), OpenInput after the fallback (routed short sheet, with and without the repair)
         static readonly Dictionary<string, string> Expected = new Dictionary<string, string> {
-            { "closed tool", "087ab10ae13381b1" },
-            { "flush rim", "4e2a49f84a07e73b" },
-            { "stated short sheet", "5d4b524a8195193d" },
-            { "routed short sheet", "ae485ceec915b15c" },
-            { "routed short sheet with repair", "367abaf8dacf9f54" },
-            { "two stated short sheets", "833259cf3c93992a" },
-            { "sheet that cuts", "5f65aa9cbfa9cc07" },
-            { "stated deep sheet", "e53f55babf652610" },
+            { "closed tool", "e957e04333ade947" },
+            { "flush rim", "7cda64828b72e221" },
+            { "stated short sheet", "a068af7e08159211" },
+            { "routed short sheet", "fd1137064d138ece" },
+            { "routed short sheet with repair", "a86482e813c39202" },
+            { "two stated short sheets", "704e632acdaca692" },
+            { "sheet that cuts", "642bece9ab7a9853" },
+            { "stated deep sheet", "b49e1f61c966bc3a" },
         };
 
         [Theory]
