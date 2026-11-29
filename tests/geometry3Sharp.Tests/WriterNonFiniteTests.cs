@@ -159,7 +159,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // a finite mesh is written byte for byte as before (SHA-256 of the bytes, taken on master; 3MF: of the model part, the zip has time stamps)
+        // a finite mesh is written byte for byte as before (SHA-256 of the bytes, taken on master on Linux; text formats with their line ends as LF, 3MF: of the text of its parts, the zip has time stamps)
         public static readonly Dictionary<string, string> Pinned = new Dictionary<string, string> {
             { "3mf", "3CB38347875C5667706A9E47AA9916796D190FEE739F2D7355A476B36B1F9CAA" },
             { "g3mesh", "1274BB4A953D2D24C8A6F91E995E0BB81D3364735CBC9C8319C1BC1EB23CBC91" },
@@ -173,17 +173,21 @@ namespace geometry3Sharp.Tests
             { "stl-text", "EC0C66C52F097278D034F28345E1D4A424ABF398CA2B71A7AB89D5BF7F6E179B" },
         };
 
+        // the text writers end their lines with Environment.NewLine (CRLF on Windows, also inside the XML of 3MF): the hash is of the text with "\n" lines, as on Linux
+        static byte[] LinesAsLf(byte[] bytes) => Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n"));
+
         static string Hash(string format, byte[] bytes)
         {
             if (format == "3mf") {
                 using (var zip = new System.IO.Compression.ZipArchive(new MemoryStream(bytes))) {
                     var sb = new StringBuilder();
                     foreach (var e in zip.Entries.OrderBy(x => x.FullName)) {
-                        using (var rd = new StreamReader(e.Open())) sb.Append(e.FullName).Append('\n').Append(rd.ReadToEnd()).Append('\n');
+                        using (var rd = new StreamReader(e.Open())) sb.Append(e.FullName).Append('\n').Append(rd.ReadToEnd().Replace("\r\n", "\n")).Append('\n');
                     }
                     bytes = Encoding.UTF8.GetBytes(sb.ToString());
                 }
-            }
+            } else if (format == "obj" || format == "off" || format == "stl-text" || format == "ply-text" || format == "gltf")
+                bytes = LinesAsLf(bytes);
             using (var sha = SHA256.Create())
                 return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
         }
@@ -196,6 +200,21 @@ namespace geometry3Sharp.Tests
             Assert.Equal(IOCode.Ok, WriteTo(format, Finite(), out bytes).code);
             string h = Hash(format, bytes);
             Assert.Equal(Pinned[format], h);
+        }
+
+        // what Windows gives: the same text with CRLF line ends hashes as the pinned one
+        [Theory]
+        [InlineData("obj")]
+        [InlineData("off")]
+        [InlineData("stl-text")]
+        [InlineData("ply-text")]
+        [InlineData("gltf")]
+        public void FiniteMesh_TextWithCrLfLineEnds_HasThePinnedHash(string format)
+        {
+            byte[] bytes;
+            Assert.Equal(IOCode.Ok, WriteTo(format, Finite(), out bytes).code);
+            string crlf = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n").Replace("\n", "\r\n");
+            Assert.Equal(Pinned[format], Hash(format, Encoding.UTF8.GetBytes(crlf)));
         }
 
         public static IEnumerable<object[]> FormatNames() => Formats.Select(f => new object[] { f });
