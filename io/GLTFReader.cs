@@ -533,8 +533,17 @@ namespace g3
             Matrix3d normalXform = Matrix3d.Identity;
             Matrix3d linear = xform.Linear;
             bool bFlip = linear.Determinant < 0;
-            if (Math.Abs(linear.Determinant) > MathUtil.ZeroTolerance)
-                normalXform = linear.Inverse().Transpose();
+            // inverse transpose of the linear part without an absolute determinant limit (scale^3 fell below it for a
+            // node scale of about 2e-3, #1827): the cofactor matrix is the inverse transpose times the determinant
+            double lmax = Math.Max(Math.Max(Math.Abs(linear.Row0.MaxAbs), Math.Abs(linear.Row1.MaxAbs)), Math.Abs(linear.Row2.MaxAbs));
+            if (lmax > 0 && !double.IsInfinity(lmax) && !double.IsNaN(lmax)) {
+                Vector3d r0 = linear.Row0 / lmax, r1 = linear.Row1 / lmax, r2 = linear.Row2 / lmax;
+                double det = r0.Dot(r1.Cross(r2));      // dimensionless: the limit is relative to the size of the matrix
+                if (Math.Abs(det) > MathUtil.ZeroTolerance) {
+                    double sign = det < 0 ? -1 : 1;
+                    normalXform = new Matrix3d(sign * r1.Cross(r2), sign * r2.Cross(r0), sign * r0.Cross(r1), true);
+                }
+            }
 
             int nInvalid = 0;
             for (int pi = 0; pi < prims.Count; ++pi) {
