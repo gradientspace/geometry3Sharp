@@ -11,6 +11,8 @@
 // si_from=<k>: only from pass k on (0-based; an alternative that skips the check in the first passes);
 // pin=<deg>: MeshConstraintUtil.PinSharpVertices with this angle deficit in the "on" runs;
 // sizing=<f>: Remesher.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, f) in the "on" runs
+// curv=<f>: RemeshSizing.FromCurvature(input, f x diagonal) against uniform remeshes (see Curv), with a "curved" group of
+//   rounded boxes, ellipsoids and a torus
 // spheres=<seeds>: instead of the cases, the jittered spheres of issue #1441 (triangles facing inward; see Spheres)
 // sweep=1: every buffered move pass (smoothing, projection) is also checked with MeshSweepCollision over its motion
 //   (outside the reported time; Sweep* fields of the JSON, a stderr line per pass that starts and ends without a pair)
@@ -170,6 +172,14 @@ static class Program
                 DMesh3 m = Tube(s, 4, 1, w, 3);
                 foreach (double t in new[] { 0.5, 0.8, 1.2, 1.6 }) cases.Add(("tubes", $"tube{s}_w{w}_t{t}", m, t));
             }
+        curvF = 0;
+        if (A.ContainsKey("curv") && (!double.TryParse(A["curv"], NumberStyles.Float, CultureInfo.InvariantCulture, out curvF) || !(curvF > 0) || double.IsInfinity(curvF))) {
+            Console.Error.WriteLine("curv=<f>: a finite fraction of the diagonal > 0");
+            return 2;
+        }
+        if (curvF > 0)
+            foreach (var (name, m) in CurvedCases())
+                cases.Add(("curved", name, m, 0.05 * m.CachedBounds.DiagonalLength));
         if (A.ContainsKey("thingi"))
             foreach (string f in System.IO.Directory.GetFiles(A["thingi"]).OrderBy(f => f, StringComparer.Ordinal)) {
                 DMesh3 m = StandardMeshReader.ReadMesh(f);
@@ -178,6 +188,13 @@ static class Program
             }
 
         Remesh(cases[0].input, cases[0].target, qualities[0], preventOn, pinAngle, sizing, out _, out _);      // warm-up (JIT)
+        if (curvF > 0) {
+            curvOn = true;      // (the field's code too)
+            Remesh(cases[0].input, cases[0].target, qualities[0], preventOn, pinAngle, sizing, out _, out _);
+            curvOn = false;
+        }
+        if (curvF > 0)
+            return Curv(cases.Where(c => only == null || only.IsMatch(c.name)).ToList(), qualities[0], runs);
         if (postBand > 0)
             return Post(cases.Where(c => only == null || only.IsMatch(c.name)).ToList(), qualities[0], runs);
         var json = new JsonSerializerOptions() { IncludeFields = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
@@ -382,6 +399,88 @@ static class Program
     static double sizing = 0;
     static int preventFrom = 0;
 
+    // curv=<f>: per case four remeshes at quality (the "on" settings), all measured by RemeshCertificate against the input
+    // (the certified Hausdorff distance, the larger direction, over eps = f x diagonal): "uniform" at the case's target;
+    // "adaptive" at the same global target with RemeshSizing.FromCurvature(input, eps) (the field only shortens edges);
+    // "same count" uniform at the length that gives the adaptive triangle count (target x sqrt(N_uniform / N_adaptive), then
+    // one correction step); "fine" uniform at the 1 % rank of the field's vertex lengths (but at least target / 8: the
+    // uniform mesh with about the adaptive one's worst error). The gain: adaptive / fine triangles; the fidelity: adaptive
+    // against same count. Cases where a baseline fails its certificate (not clean, a topology change) are counted per column
+    static double curvF = 0;
+    static bool curvOn;
+    static int Curv(List<(string group, string name, DMesh3 input, double target)> cases, double quality, int runs)
+    {
+        var rows = new List<(string group, string name, int nU, int nA, int nS, int nF, double hU, double hA, double hS, double hF, double tU, double tA, bool cU, bool cA, bool cS, bool cF)>();
+        foreach (var c in cases) {
+            double diag = c.input.CachedBounds.DiagonalLength, eps = curvF * diag;
+            (int n, double h, double t, bool clean) run(double target, bool adaptive)
+            {
+                curvOn = adaptive;
+                var times = new List<double>();
+                DMesh3 m = null;
+                for (int k = 0; k < runs; ++k) {
+                    var sw = Stopwatch.StartNew();
+                    m = Remesh(c.input, target, quality, false, 0, 0, out _, out _);
+                    times.Add(sw.Elapsed.TotalSeconds);
+                }
+                curvOn = false;
+                times.Sort();
+                var cert = RemeshCertificate.Compute(c.input, m);
+                return (m.TriangleCount, Math.Max(cert.HausdorffResultToInput, cert.HausdorffInputToResult) / eps, times[times.Count / 2], cert.Passed);
+            }
+            var u = run(c.target, false);
+            var a = run(c.target, true);
+            double ls = c.target * Math.Sqrt((double)u.n / a.n);
+            var s = run(ls, false);
+            ls *= Math.Sqrt((double)s.n / a.n);
+            s = run(ls, false);
+            double[] L = RemeshSizing.CurvatureLengths(new DMesh3(c.input), eps, 1e-3 * diag, RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
+            var lv = c.input.VertexIndices().Select(v => L[v]).Where(x => !double.IsNaN(x)).OrderBy(x => x).ToList();
+            double lf = lv.Count > 0 ? Math.Min(c.target, Math.Max(c.target / 8, lv[(int)(0.01 * (lv.Count - 1))])) : c.target;
+            var f = run(lf, false);
+            rows.Add((c.group, c.name, u.n, a.n, s.n, f.n, u.h, a.h, s.h, f.h, u.t, a.t, u.clean, a.clean, s.clean, f.clean));
+            Console.WriteLine($"{{\"group\":\"{c.group}\",\"case\":\"{c.name}\",\"uniform\":[{u.n},{F(u.h)},{F(u.t)}],\"adaptive\":[{a.n},{F(a.h)},{F(a.t)},{(a.clean ? 1 : 0)}],\"same_count\":[{s.n},{F(s.h)},{(s.clean ? 1 : 0)}],\"fine\":[{f.n},{F(f.h)},{(f.clean ? 1 : 0)}],\"uniform_clean\":{(u.clean ? 1 : 0)}}}");
+        }
+        Console.WriteLine();
+        Console.WriteLine($"## RemeshSizing.FromCurvature, eps = {curvF.ToString(CultureInfo.InvariantCulture)} x diagonal, MinTriangleQuality = {quality.ToString(CultureInfo.InvariantCulture)} (Hausdorff: certified, the larger direction, over eps; means over the cases)");
+        Console.WriteLine("| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |");
+        Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|");
+        foreach (var g in rows.GroupBy(r => r.group)) {
+            var l = g.ToList();
+            var ratios = l.Select(r => (double)r.nA / r.nF).OrderBy(x => x).ToList();
+            Console.WriteLine($"| {g.Key} | {l.Count} | {l.Average(r => r.nU):F0} / {l.Average(r => r.nA):F0} / {l.Average(r => r.nF):F0} | {ratios[ratios.Count / 2]:F3} | " +
+                $"{l.Average(r => r.hU):F2} / {l.Average(r => r.hA):F2} / {l.Average(r => r.hS):F2} / {l.Average(r => r.hF):F2} | {l.Count(r => r.hA < r.hS)} | {l.Count(r => r.cU)} / {l.Count(r => r.cA)} / {l.Count(r => r.cS)} / {l.Count(r => r.cF)} | {l.Sum(r => r.tU):F1} / {l.Sum(r => r.tA):F1} |");
+        }
+        return 0;
+    }
+    static string F(double x) => x.ToString("G6", CultureInfo.InvariantCulture);
+
+    // the curved group of curv=: mixed curvature (rounded boxes, ellipsoids) and a torus (the same largest curvature everywhere)
+    static IEnumerable<(string, DMesh3)> CurvedCases()
+    {
+        DMesh3 sphere(int n) => new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = n }.Generate().MakeDMesh();
+        DMesh3 map(DMesh3 m, Func<Vector3d, Vector3d> f) { var c = new DMesh3(m); foreach (int v in c.VertexIndices()) c.SetVertex(v, f(c.GetVertex(v))); return c; }
+        DMesh3 rbox(int n, Vector3d a, double r) {
+            DMesh3 g = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, a + new Vector3d(r, r, r)), EdgeVertices = n, NoSharedVertices = false }.Generate().MakeDMesh();
+            return map(g, p => { var c = new Vector3d(Math.Max(-a.x, Math.Min(a.x, p.x)), Math.Max(-a.y, Math.Min(a.y, p.y)), Math.Max(-a.z, Math.Min(a.z, p.z))); Vector3d d = p - c; return d.Length > 0 ? c + r * d.Normalized : p; });
+        }
+        foreach (double r in new[] { 0.3, 0.2, 0.1 })
+            yield return ($"rbox_r{r.ToString(CultureInfo.InvariantCulture)}", rbox(r >= 0.2 ? 25 : 41, new Vector3d(0.8, 0.5, 0.25), r));
+        foreach (var (b, c) in new[] { (0.5, 0.25), (0.3, 0.1) })
+            yield return ($"ellipsoid_1_{b.ToString(CultureInfo.InvariantCulture)}_{c.ToString(CultureInfo.InvariantCulture)}", map(sphere(32), p => new Vector3d(p.x, b * p.y, c * p.z)));
+        var t = new DMesh3();
+        int nu = 64, nv = 24;
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) {
+                double uu = 2 * Math.PI * i / nu, vv = 2 * Math.PI * j / nv;
+                t.AppendVertex(new Vector3d((1 + 0.3 * Math.Cos(vv)) * Math.Cos(uu), (1 + 0.3 * Math.Cos(vv)) * Math.Sin(uu), 0.3 * Math.Sin(vv)));
+            }
+        int id(int i, int j) => ((i % nu) * nv) + (j % nv);
+        for (int i = 0; i < nu; ++i)
+            for (int j = 0; j < nv; ++j) { t.AppendTriangle(id(i, j), id(i + 1, j), id(i + 1, j + 1)); t.AppendTriangle(id(i, j), id(i + 1, j + 1), id(i, j + 1)); }
+        yield return ("torus_1_0.3", t);
+    }
+
     static readonly double[] Targets = { 0.1, 0.15, 0.2, 0.3, 0.45, 0.6 };
 
     static Result Measure(DMesh3 input, double target, double quality, bool prevent, double pinAngle, double sizingFraction, int runs)
@@ -445,6 +544,8 @@ static class Program
             MeshConstraintUtil.PinSharpVertices(r, pinAngle);
         if (sizingFraction > 0)
             r.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, sizingFraction);     // (included in the time)
+        if (curvOn)
+            r.TargetEdgeLengthF = RemeshSizing.FromCurvature(input, curvF * input.CachedBounds.DiagonalLength);     // (included in the time)
         if (remeshBand > 0 && bandOn)
             r.MaxDeviation = remeshBand * input.CachedBounds.DiagonalLength;
         r.SetTargetEdgeLength(target);
