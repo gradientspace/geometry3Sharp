@@ -3,7 +3,7 @@
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Areas 2B & 4A-1)
 - **Kind:** Phase 3 — Spike `2B-0` **done (2026-11-28)**: the `2B` bar is met on the resolvable cases (`51/51`; `51/54 = 94.4 %` overall) and `4A-1` agreed on all pieces, with 2 locked design requirements; next: owner decisions and the formal `docs/design/EXACT_MESH_PARTITION.md` spec (not yet written)
 - **Tier:** **L** for the unified `4A-1` + `2B` implementation (touches `mesh_ops/ExactMesh*`, requires formal `docs/design/` spec, bounds/combinatorial review, and full mutation gate).
-- **Plan status:** spike done, awaiting the owner's decisions below, 2026-11-28 (Berlin); updated 2026-11-29. See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+- **Plan status:** spike done, awaiting the owner's sign-off of the design spec, 2026-11-28 (Berlin); updated 2026-11-29 (speed stop lifted by the owner). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
 
 ## Current state (Post-Spike `2B-0`)
 
@@ -20,15 +20,13 @@
   - **Policy R2 (coupled seam-vertex moves across all incident sheets):** **`48 / 48` (`100.0%`)** clean across all 8 non-1-ulp fixtures and **`51 / 51` (`100.0%`)** clean across all resolvable cases (3 of 6 `3mat_1ulp_coplanar` frames also resolved cleanly; overall `51 / 54 = 94.4%`) — including `0.1°` acute dihedral seams, `4mat_quad_spheres` (960 tris, 5 quad corners: `33d/69x → 0d/0x` in 41 ms), `3mat_nested_cut`, `8mat_dense_boxes` (33 sheets, 329 triple edges, 48 quad corners), and **rotated UTM `5.5e6`**!
   - **Critical Design Fix #2:** Diagnostic dumps of the **ONLY 3 leftovers** (`3mat_1ulp_coplanar@s2e-20`, `@s2e+20`, `@UTM_rot`) proved ALL 3 contain **`shared = 3` collapsed double-faces** (two distinct sheets sharing the exact same 3 vertex IDs from a 1-ulp slab collapsing to 0 thickness under double rounding). Combinatorially unresolvable by *any* vertex displacement in $\mathbb{R}^9$ (proved in Z3); `ExactMeshPartition` must either collapse sub-ulp thin cells (`BelowResolution`, mirroring `MeshRoundingRepair`) or refuse honestly with `RoundingNotClean` + `shared=3` witness.
 
-## Verdict: spike passed, with 2 locked design requirements and open owner decisions
+## Verdict: spike passed, with 2 locked design requirements and one open owner decision
 
 - **The `2B` bar and what was measured:** the bar was $\ge 98\%$ clean conformal. Policy R2 measured **`51 / 54 = 94.4 %` overall** (below the bar), and **`51 / 51` of the resolvable cases** (including `48 / 48` across all 8 non-1-ulp fixtures); the 3 leftovers are `shared = 3` collapsed double faces, which no vertex move resolves (see Design Fix #2). All figures are on 9 synthetic fixtures × 6 frames, scratch probes. `4A-1` agreed on `861,508` pieces (`mis = 0, unv = 0`) on the synthetic `dense104` family.
-- **Phase 3 needs two owner decisions before any code:**
-  1. **`4A-1` is a classification speed lever inside `ExactMeshBoolean`**, so it needs the owner to lift the speed stop (OPEN_TOPICS: "Boolean: all speed work", stopped by the owner 2026-11-16).
-  2. **Sign-off of `docs/design/EXACT_MESH_PARTITION.md`**, which is **not yet written**.
+- **Phase 3 needs one owner decision before any code:** the sign-off of `docs/design/EXACT_MESH_PARTITION.md`, which is **not yet written**. (`4A-1` is a classification speed lever inside `ExactMeshBoolean`; the boolean speed stop of 2026-11-16 was lifted completely by the owner on 2026-11-29, so it no longer blocks it.)
 - **Z3 scope of the degree-4 fast path:** the proofs (`tools/Z3Pilot/boolean_next_phase_spikes.py`) are on **2D `cross2` projections** of the half-plane order around an edge; the step from there to the 3D `Orient3d` tests of the fast path is **not formalised** (an argument in the design spec, to be reviewed, not a proof).
 
-The spike's two requirements, once the decisions above are made:
+The spike's two requirements, once the decision above is made:
 1. **Filtered degree-4 `Orient3d` fast path** inside `4A-1` radial sorting (keeping full `radial_order` for reflex creases $\ge \pi$, degree $\ge 5$, or filtered ties).
 2. **Policy R2 coupled seam-vertex moves + `shared=3` thin-cell collapse / `RoundingNotClean` refusal** inside `2B` Sheet-Decomposed Coupled Rounding (dropping R1-only).
 
@@ -64,4 +62,4 @@ Zhou et al. (2016) paper; internal `ExactMeshCells` / `MeshRoundingRepair`; no e
 
 ## Budget and stop rule
 
-Spike `2B-0` complete (2026-11-28). Next step before code: the owner's decisions (lift of the speed stop for `4A-1`; sign-off of the not yet written `docs/design/EXACT_MESH_PARTITION.md`), after review of [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+Spike `2B-0` complete (2026-11-28). Next step before code: the owner's sign-off of the not yet written `docs/design/EXACT_MESH_PARTITION.md` (the speed stop is lifted since 2026-11-29), after review of [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).

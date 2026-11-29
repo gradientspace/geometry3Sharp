@@ -1,7 +1,7 @@
 # Plan: EMBER lever 2 — skip self-pairs of certified operands in chained booleans
 
 - **Board row:** OPEN_TOPICS.md §4 "Parked or on hold by owner decision", row "Boolean: EMBER lever 2 (skip self-pairs in chains)"
-- **Kind:** parked (owner 2026-11-16; trigger: a concrete caller that chains booleans and needs ~10-15 % more speed)
+- **Kind:** parked (owner 2026-11-16; trigger: a concrete caller that chains booleans and needs ~10-15 % more speed; the boolean speed stop of 2026-11-16 was lifted completely by the owner on 2026-11-29)
 - **Tier:** L (touches `mesh_ops/ExactMeshArrangement.cs` / `ExactMeshBoolean.cs`: exact-code review + mutation gate)
 - **Plan status:** draft, 2026-11-20 (Berlin); updated 2026-11-22 (Berlin): step 1 (the upper bound before any API code) is measured for T6-like steps and seam inputs, not on ABC chains at 12 threads ([EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md](../research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md) sections 5 and 8a; measurement only). Still parked under the boolean speed stop (owner 2026-11-16).
 
@@ -29,7 +29,7 @@ The `4C-1` verdict of [boolean-scaling-hygiene-and-batch-union.md](boolean-scali
 ## Trigger / decision needed
 
 A real workflow or caller chaining many sequential `ExactMeshBoolean` operations (where `g3.ExactMesh` single-pass is
-not applicable, e.g., interactive step-by-step CAD editing) plus owner lifting the boolean speed stop.
+not applicable, e.g., interactive step-by-step CAD editing). The boolean speed stop, which was a second condition, is no longer one: it was lifted completely by the owner on 2026-11-29.
 
 ## Goal
 

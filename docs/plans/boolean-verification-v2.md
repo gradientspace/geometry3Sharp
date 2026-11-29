@@ -16,7 +16,7 @@
 ## Goal
 
 1. **Stage 1A (internal QA hygiene):** Keep `BooleanCertificate` / `CertificateFile` current with `#1744` (`RegionClipping` flag) and tighten `CheckSameChain` multiset cancellation.
-2. **Stage 1B (production value):** Extend `SolidBooleanPipeline.Verification` with three fast, honest, conceptually airtight runtime checks (`ExactQuantities`, `TopologyPreservation`, `InputIntentGuard`) that guard real CAD and MCP workflows at ~0.1–0.6× boolean cost without making unprovable isotopy claims.
+2. **Stage 1B (production value):** Extend `SolidBooleanPipeline.Verification` with three fast, honest runtime checks (each limited to what it can show; see the study) (`ExactQuantities`, `TopologyPreservation`, `InputIntentGuard`) that guard real CAD and MCP workflows at ~0.1–0.6× boolean cost without making unprovable isotopy claims.
 
 ## Scope
 
