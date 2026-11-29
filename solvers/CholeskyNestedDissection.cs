@@ -1,25 +1,54 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace g3
 {
     /// <summary>
     /// Fill-reducing ordering strategy used by <see cref="SparseCholesky"/> and <see cref="SparseHermitianCholesky"/>.
+    /// The default of a new solver is <see cref="NestedDissection"/> for at least 5000 blocks (n / BlockSize: a system of 2 unknowns
+    /// per vertex built with BlockSize 1 counts each unknown) and
+    /// <see cref="MinimumDegree"/> below, where minimum degree is as fast or faster; an ordering set explicitly is always used.
     /// </summary>
     public enum CholeskyOrdering
     {
         /// <summary>
-        /// Approximate minimum degree ordering on the quotient graph (default; preserves historical bit-identical factors).
+        /// Approximate minimum degree ordering on the quotient graph (the default below 5000 blocks). Faster than nested
+        /// dissection on small systems and on band-like (1D) systems of any size, and the ordering whose factor keeps
+        /// <see cref="SparseCholesky.SolveLog"/> as accurate as Solve() on solutions that decay below the double range.
         /// </summary>
         MinimumDegree = 0,
 
         /// <summary>
         /// Deterministic patch-guided nested dissection with multilevel spectral/FM vertex-separator refinement and
-        /// halo-aware local minimum degree on leaves. Typically faster to compute with lower fill-in and a more
+        /// halo-aware local minimum degree on leaves (the default from 5000 blocks). Lower fill-in, fewer flops and a more
         /// balanced elimination tree on medium-to-large 2D/3D mesh systems.
         /// </summary>
         NestedDissection = 1
+    }
+
+    /// <summary> the default ordering of a new <see cref="SparseCholesky"/> or <see cref="SparseHermitianCholesky"/> </summary>
+    internal static class CholeskyDefaultOrdering
+    {
+        /// <summary>
+        /// blocks from which nested dissection is the default: below it minimum degree factorizes as fast or faster
+        /// (benchmarks/SparseCholeskyBenchmark, compare=small: 2D grids break even at about 5000 unknowns)
+        /// </summary>
+        internal const int NestedDissectionMinBlocks = 5000;
+
+        /// <summary>
+        /// test switch: when set, the default of the solvers constructed in this asynchronous flow (and in the parallel
+        /// loops it starts), eg inside a caller such as CrossField, to compare the results of both orderings
+        /// </summary>
+        internal static readonly AsyncLocal<CholeskyOrdering?> Override = new AsyncLocal<CholeskyOrdering?>();
+
+        internal static CholeskyOrdering For(int blocks)
+        {
+            CholeskyOrdering? o = Override.Value;
+            if (o.HasValue) return o.Value;
+            return blocks >= NestedDissectionMinBlocks ? CholeskyOrdering.NestedDissection : CholeskyOrdering.MinimumDegree;
+        }
     }
 
     /// <summary>

@@ -143,6 +143,22 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void PackedPointOrder_ReusesBufferAndOrdersOnlyTheRequestedSlice()
+        {
+            var points = new[] {
+                new Vector3d(-100, -100, -100), new Vector3d(4, 2, 3), Vector3d.Zero, Vector3d.One,
+                Vector3d.Zero, new Vector3d(double.NaN, 0, 0), new Vector3d(100, 100, 100),
+            };
+            ulong[] keys = null;
+            MeshBatchQueries.SortPackedPointOrder(points, 0, points.Length, ref keys);
+            ulong[] buffer = keys;
+            MeshBatchQueries.SortPackedPointOrder(points, 1, 5, ref keys);
+
+            Assert.Same(buffer, keys);
+            Assert.Equal(new uint[] { 1, 3, 4, 2, 0 }, keys.Take(5).Select(key => (uint)key).ToArray());
+        }
+
+        [Fact]
         public void IntersectBatch_ReportsParameterOfTheHit()
         {
             var mesh = Sphere(); var tree = new DMeshAABBTree3(mesh, true);
@@ -633,6 +649,26 @@ namespace geometry3Sharp.Tests
                 for (int i = 0; i < big.Length; ++i)
                     if (bh[i].T != 0 || bh[i].Triangle != 0) { done++; AssertSame(SingleHit(tree, big[i], double.MaxValue), bh[i], i); }
                 Assert.InRange(done, 1, big.Length - 1);
+            }
+        }
+
+        // the block boundary of the cancellation: a token cancelled by the first callback is seen at the entry of the next block only
+        // (Z3Pilot topology_winding_batch_followups.py, ok_status_means_every_block_wrote_its_slots)
+        [Theory]
+        [InlineData(1024, BatchStatus.Ok, 0)]
+        [InlineData(1025, BatchStatus.Cancelled, 1)]
+        public void Cancellation_FromTheFirstCallback_IsSeenAtTheNextBlockEntry(int n, BatchStatus expected, int unwritten)
+        {
+            var mesh = Sphere(); var rays = Rays(mesh, n, 28).Take(n).ToArray();
+            using (var cts = new CancellationTokenSource()) {
+                var tree = new DMeshAABBTree3(mesh, true) { TriangleFilterF = t => { cts.Cancel(); return true; } };
+                var hits = new RayHit[n];
+                for (int i = 0; i < n; ++i) hits[i] = new RayHit { Triangle = -12345, T = -1 };
+                Assert.Equal(expected, MeshBatchQueries.IntersectBatch(tree, rays, hits, null, new BatchOptions() { Cancel = cts.Token, Parallel = false, SortForCoherence = false }));
+                int left = 0;
+                for (int i = 0; i < n; ++i)
+                    if (hits[i].Triangle == -12345) { left++; Assert.True(i >= 1024, "slot " + i); }
+                Assert.Equal(unwritten, left);
             }
         }
 

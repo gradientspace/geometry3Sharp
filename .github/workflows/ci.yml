@@ -231,7 +231,11 @@ jobs:
       - name: A changed golden row of the 2D mesher states a reason
         if: github.event_name == 'pull_request'
         run: |
-          git fetch --depth=1 origin "${{ github.base_ref }}"
+          # the base is the first parent of the merge commit under test, not the moving tip of the base branch: a re-run of
+          # the same merge ref (or master moving during the run) would otherwise count the golden rows master gained as removed
+          base=$(git cat-file -p HEAD | awk '/^parent /{print $2; exit}')
+          [ -n "$base" ] || { echo "HEAD has no parent: no base to compare the golden rows against"; exit 1; }
+          git fetch --depth=1 origin "$base"
           # the files of both sides: a deleted file counts as one with all rows removed
           files=$( (ls benchmarks/Meshing2Benchmark/golden/*.json; git ls-tree --name-only FETCH_HEAD benchmarks/Meshing2Benchmark/golden/) | sort -u)
           for f in $files; do

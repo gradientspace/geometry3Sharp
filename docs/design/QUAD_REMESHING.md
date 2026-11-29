@@ -308,7 +308,7 @@ Serial baseline after the vector kernels (`CrossFieldBenchmark h=0.017`, one thr
 
 With parallel solves (`#1136`) and parallel numeric factorization (`#1141`) on 4 cores, `noisy-torus smoothest` (60,712 V, 34 solves) drops to **1.96 s** (**1.61 s per 50k vertices**, `noisy-torus aligned`: 1.48 s, `sphere smoothest`: ~0.75-0.85 s), meeting the 2 s per 50k vertices gate on every shape. The index histograms and bits are unchanged.
 
-What remains in the solver (not scheduled, gate met): the serial approximate minimum degree ordering (0.20-0.25 s; a parallel version would have to keep the exact permutation) and the 25 serial top supernodes of the solves; a nested dissection ordering would give 1.8x fewer flops and a shorter critical path, but changes the factor and the results (owner decision).
+What remains in the solver (not scheduled, gate met): the serial approximate minimum degree ordering (0.20-0.25 s; a parallel version would have to keep the exact permutation) and the 25 serial top supernodes of the solves; a nested dissection ordering would give 1.8x fewer flops and a shorter critical path, but changes the factor and the results (owner decision). Since issue 1774 (owner 2026-11-29) nested dissection is the default ordering of `SparseCholesky` and `SparseHermitianCholesky` from 5000 blocks (the `CrossField` systems of this section included; numbers in benchmarks/SparseCholeskyBenchmark/README.md).
 Numbers and the method: [benchmarks/SparseCholeskyBenchmark/README.md](../../benchmarks/SparseCholeskyBenchmark/README.md).
 
 ### 4.2 Stage 2 status (2026-11-17): built, the irregular-vertex gate is the no-go

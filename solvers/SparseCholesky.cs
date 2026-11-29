@@ -14,9 +14,9 @@ namespace g3
     /// with new values, Clear() and Add() again; if the nonzero pattern is the same, the ordering and the
     /// structure of L are reused and only the numeric factorization runs.
     ///
-    /// The unknowns are ordered by approximate minimum degree by default (on the graph of blocks of BlockSize unknowns,
-    /// eg 2 for interleaved u,v coordinates) to limit fill; set <see cref="Ordering"/> to
-    /// <see cref="CholeskyOrdering.NestedDissection"/> for opt-in patch-guided nested dissection. The structure of L
+    /// The unknowns are ordered on the graph of blocks of BlockSize unknowns (eg 2 for interleaved u,v coordinates) to limit
+    /// fill: by patch-guided nested dissection by default from 5000 blocks, by approximate minimum degree below (see
+    /// <see cref="CholeskyOrdering"/>; set <see cref="Ordering"/> to choose). The structure of L
     /// comes from the postordered elimination tree, the values from a left-looking supernodal Cholesky with dense blocks.
     /// Written from the papers and textbooks named in the code and in docs/SOURCES.md, no code taken over.
     /// </summary>
@@ -30,8 +30,11 @@ namespace g3
         public string Error;
         /// <summary> nonzeros of L (after Factorize) </summary>
         public int FactorNonZeros { get { return Lp == null ? 0 : Lp[N]; } }
-        /// <summary> fill-reducing ordering strategy applied on the next symbolic analysis in Factorize() (default: MinimumDegree) </summary>
-        public CholeskyOrdering Ordering { get; set; } = CholeskyOrdering.MinimumDegree;
+        /// <summary>
+        /// fill-reducing ordering strategy applied on the next symbolic analysis in Factorize() (default: NestedDissection
+        /// from 5000 blocks of BlockSize unknowns, MinimumDegree below)
+        /// </summary>
+        public CholeskyOrdering Ordering { get; set; }
 
         // accumulated entries, lower triangle (r >= c)
         List<int> tRow = new List<int>(), tCol = new List<int>();
@@ -70,6 +73,7 @@ namespace g3
                 throw new ArgumentException("SparseCholesky: n must be a multiple of blockSize");
             N = n;
             BlockSize = blockSize;
+            Ordering = CholeskyDefaultOrdering.For(n / blockSize);
         }
 
         /// <summary>
@@ -312,7 +316,12 @@ namespace g3
         /// of an M-matrix has no positive off-diagonal entries, so both substitutions only add non-negative
         /// terms: every entry of x is as accurate as with Solve(), relative to itself, and none underflows
         /// (eg heat 1000 edge lengths from its source, below 1e-308). Returns false (logX undefined) if the
-        /// factor has a positive off-diagonal entry, ie A is not an M-matrix.
+        /// factor has a positive off-diagonal entry, ie A is not an M-matrix. The factor itself is stored in doubles:
+        /// a fill entry that couples unknowns far apart along the decay underflows, and the entries behind it lose their
+        /// accuracy. Minimum degree keeps the fill local (a path or a strip has none); nested dissection couples the
+        /// separators with whole subdomains (on a path of heat decaying to 1e-1250: entries down to 1e-288 and below), so
+        /// for such solves construct with SparseCholesky(n, blockSize), set <see cref="Ordering"/> to
+        /// <see cref="CholeskyOrdering.MinimumDegree"/>, Add() and Factorize() (the constructors that take the entries factorize at once).
         /// </summary>
         public bool SolveLog(double[] logB, double[] logX)
         {
