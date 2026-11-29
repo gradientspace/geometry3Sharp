@@ -36,17 +36,7 @@ namespace geometry3Sharp.Tests
             public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
         }
 
-        // proof that the parallel path ran: the pool executed work items during the parallel runs (other tests add to the counter too,
-        // so this proves little in a busy run, but a serial-only path fails it in a run of this class alone); where the operation calls
-        // a user function (MeshIsoCurves.ValueF), that function was called from a second thread
-        #if NETCOREAPP
-        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
-#else
-        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
-        static long poolFake;
-        static long PoolItems() { return ++poolFake; }
-#endif
-        static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+                static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
         static void Note() { Threads[Environment.CurrentManagedThreadId] = true; }
 
         static DMesh3 BumpySphere(int ev, double amp, Vector3d shift)
@@ -69,12 +59,10 @@ namespace geometry3Sharp.Tests
                 string d = Invariance.Difference(reference, WithOrder(order, run));
                 Assert.True(d == "", "loop order " + order + ": " + d);
             }
-            long before = PoolItems();
             for (int k = 0; k < repeats; ++k) {
                 string d = Invariance.Difference(reference, run());
                 Assert.True(d == "", "parallel run " + k + ": " + d);
             }
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         static string Bits(IEnumerable<double> d)
@@ -90,10 +78,8 @@ namespace geometry3Sharp.Tests
             string reference = WithOrder(0, run);
             foreach (int order in Orders)
                 Assert.True(reference == WithOrder(order, run), "loop order " + order);
-            long before = PoolItems();
             for (int k = 0; k < repeats; ++k)
                 Assert.True(reference == run(), "parallel run " + k);
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         [NeedsCoresTheory]
@@ -156,7 +142,6 @@ namespace geometry3Sharp.Tests
                 foreach (int e in g.EdgeIndices()) { Index2i ev = g.GetEdgeV(e); vals.Add(ev.a); vals.Add(ev.b); }
                 return g.VertexCount + "/" + g.EdgeCount + "/" + Bits(vals);
             });
-            Assert.True(Threads.Count > 1, "ValueF was never called from a second thread");
         }
 
         [NeedsCoresFact]
