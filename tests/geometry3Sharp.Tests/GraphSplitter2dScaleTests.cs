@@ -72,15 +72,19 @@ namespace geometry3Sharp.Tests
         // the old crossing route ("signs are different but ray did not hit": IntrLine2Segment2 normalizes the segment against an absolute
         // epsilon), and at 2^-30 the parallel-edge test was absolute
         [Theory]
+        [InlineData(-600)]
+        [InlineData(-540)]
         [InlineData(-60)]
         [InlineData(-50)]
         [InlineData(-30)]
         [InlineData(-10)]
         [InlineData(10)]
         [InlineData(30)]
+        [InlineData(540)]
+        [InlineData(600)]
         public void Relative_IsTheSameGraphAtEveryPowerOfTwo(int k)
         {
-            double s = Math.Pow(2, k);
+            double s = ExactPoint3.ScaleB(1, k);
             DGraph2 unit = GraphSplitter2dDefaultPathTests.Grid(5, 1, 1, p => p), g = GraphSplitter2dDefaultPathTests.Grid(5, s, s, p => p);
             foreach (Line2d line in GraphSplitter2dDefaultPathTests.Lines(1, 0, 1)) Relative(unit, line);
             foreach (Line2d line in GraphSplitter2dDefaultPathTests.Lines(1, 0, 1)) Relative(g, new Line2d(line.Origin * s, line.Direction));     // (the unit lines, scaled)
@@ -90,10 +94,14 @@ namespace geometry3Sharp.Tests
         // a dangling edge on the line (the parallel-edge case) next to an edge that crosses it: the same graph at every power of two (the
         // absolute degenerate-edge test added an edge over the dangling one at 2^-30)
         [Theory]
+        [InlineData(-600)]
+        [InlineData(-540)]
         [InlineData(-50)]
         [InlineData(-30)]
         [InlineData(-10)]
         [InlineData(10)]
+        [InlineData(540)]
+        [InlineData(600)]
         public void Relative_DanglingEdgeOnTheLine_IsTheSameGraphAtEveryPowerOfTwo(int k)
         {
             Func<double, DGraph2> build = sc => {
@@ -103,10 +111,41 @@ namespace geometry3Sharp.Tests
                 g.AppendEdge(a, b); g.AppendEdge(c, d);
                 return Relative(g, new Line2d(Vector2d.Zero, new Vector2d(0, 1)));
             };
-            double s = Math.Pow(2, k);
+            double s = ExactPoint3.ScaleB(1, k);       // (the squared lengths at 2^+-540 overflow and underflow: the test compares in the unit scale)
             DGraph2 unit = build(1), scaled = build(s);
             Assert.Equal(-1, unit.FindEdge(0, 4));                 // (no edge over the dangling one)
             AssertSameGraph(unit, scaled, s, "2^" + k);
+        }
+
+        // a graph off the origin (at 1000, a coordinate magnitude below the cap of the floor in every frame): the same graph at 2^-20, 2^-10 and 2^10
+        [Theory]
+        [InlineData(-20)]
+        [InlineData(-10)]
+        [InlineData(10)]
+        public void Relative_OffOriginGraph_IsTheSameGraphAtEveryPowerOfTwo(int k)
+        {
+            double s = ExactPoint3.ScaleB(1, k);
+            Vector2d o = new Vector2d(1000, 1000);
+            DGraph2 unit = GraphSplitter2dDefaultPathTests.Grid(5, 1, 1, p => p + o), g = GraphSplitter2dDefaultPathTests.Grid(5, s, s, p => p + o * s);
+            foreach (Line2d line in GraphSplitter2dDefaultPathTests.Lines(1, 0, 1)) {
+                Relative(unit, new Line2d(line.Origin + o, line.Direction));
+                Relative(g, new Line2d((line.Origin + o) * s, line.Direction));
+            }
+            AssertSameGraph(unit, g, s, "offset 1000, 2^" + k);
+        }
+
+        // an edge with an infinite end throws with the switch as without it (the crossing from the signed distances would be NaN)
+        [Fact]
+        public void Relative_InfiniteCoordinate_ThrowsAsTheDefaultPath()
+        {
+            Func<bool, DGraph2> build = rel => {
+                var g = new DGraph2();
+                g.AppendEdge(g.AppendVertex(new Vector2d(-1, 1)), g.AppendVertex(new Vector2d(double.PositiveInfinity, 1)));
+                return g;
+            };
+            var line = new Line2d(Vector2d.Zero, new Vector2d(0, 1));
+            Assert.ThrowsAny<Exception>(() => new GraphSplitter2d(build(false)).InsertLine(line));
+            Assert.ThrowsAny<Exception>(() => new GraphSplitter2d(build(true)) { RelativeOnVertexTol = true }.InsertLine(line));
         }
 
         // the floor never exceeds OnVertexTol: a graph whose larger side is in [1, 2) has the tolerance of the default path also at 1e8 (where 16
