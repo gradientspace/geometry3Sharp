@@ -25,7 +25,8 @@ namespace g3
     /// foot vertex is the projection foot rounded to a double (<c>h0 + t * (h1 - h0)</c>): it lies on its host
     /// within rounding (a few ulp of the coordinates), not exactly, because a rotated host has no representable
     /// points in general. A Case I move that would create an intersection with another constraint that the
-    /// original geometry did not have is refused, and a host that Case II rerouted (or that an earlier collapse
+    /// original geometry did not have is refused, as is a Case II reroute whose two new edges meet a constraint that the
+    /// edge did not meet, and a host that Case II rerouted (or that an earlier collapse
     /// already used as host) is no host any more. Uses a static
     /// centroid-split BVH built in strict <c>O(E log E)</c> worst-case time via dual pre-sorted axes and a
     /// deterministic vertex-bounded worklist, preserving exact <c>2^k</c> scale invariance.
@@ -398,6 +399,10 @@ namespace g3
                 } else {
                     // Case II: keep q at its original coordinate; reroute e = (bestP, bestQ) as (bestP, foot) + (foot, bestQ)
                     Vector2d fNorm = new Vector2d(bestFoot.x == 0 ? 0.0 : bestFoot.x, bestFoot.y == 0 ? 0.0 : bestFoot.y);
+                    // The reroute replaces e by (p, foot) and (foot, q): refuse it (leave e as is) if one of them meets a constraint
+                    // that e did not meet (the perpendicular connector can cross a segment that runs between q and the host)
+                    if (RerouteCreatesIntersection(e, pts[bestP], pts[bestQ], fNorm, bestHost, edges, pts, bvh, bvhLeafIds, bvhStack, candidates, wedgeTolerance, ref bvhVisits))
+                        continue;
                     int fIdx;
                     if (footByCoord.TryGetValue(fNorm, out fIdx) && pts[fIdx] == fNorm) {
                         // Reuse existing vertex at exact foot coordinate
@@ -512,6 +517,31 @@ namespace g3
                     if (SegmentsMeet(newC, pr, a, b) && !SegmentsMeet(oldC, pr, a, b))
                         return true;
                 }
+            }
+            return false;
+        }
+
+        // True if replacing edge e = (p, q) by (p, foot) and (foot, q) makes it meet an edge that e did not meet (the host and the
+        // edges at p or q are not counted; same candidates and widening as MoveCreatesIntersection).
+        static bool RerouteCreatesIntersection(
+            EdgeRec e, Vector2d p, Vector2d q, Vector2d foot, int hostEdge,
+            List<EdgeRec> edges, List<Vector2d> pts,
+            List<BvhNode> bvh, int[] leafIds, Stack<int> stack, List<int> scratch, double tol, ref long visits)
+        {
+            scratch.Clear();
+            double w = 2 * tol;
+            visits += QueryBvh(bvh, leafIds, stack,
+                Math.Min(Math.Min(p.x, q.x), foot.x) - w, Math.Min(Math.Min(p.y, q.y), foot.y) - w,
+                Math.Max(Math.Max(p.x, q.x), foot.x) + w, Math.Max(Math.Max(p.y, q.y), foot.y) + w, scratch);
+            scratch.Sort();
+            for (int ci = 0; ci < scratch.Count; ++ci) {
+                int j = scratch[ci];
+                if (j == e.HostId || j == hostEdge) continue;
+                var ej = edges[j];
+                if (!ej.Alive || ej.A == e.A || ej.A == e.B || ej.B == e.A || ej.B == e.B) continue;
+                Vector2d a = pts[ej.A], b = pts[ej.B];
+                if ((SegmentsMeet(p, foot, a, b) || SegmentsMeet(foot, q, a, b)) && !SegmentsMeet(p, q, a, b))
+                    return true;
             }
             return false;
         }

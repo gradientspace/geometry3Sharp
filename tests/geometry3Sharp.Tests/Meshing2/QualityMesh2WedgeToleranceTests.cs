@@ -701,5 +701,31 @@ namespace geometry3Sharp.Tests
             WedgeCollapse2.Apply(input, 0.03, CancellationToken.None, out int merged, out _);
             Assert.True(merged >= 1, "the polyline collapses onto the host without S");
         }
+
+        [Fact]
+        public void CaseIIReroute_ThatWouldCrossAnotherConstraint_IsRefused()
+        {
+            // h = (0,0)-(10,0.2) with a wall at its far end is rerouted along H = (0,0)-(20,0) and up (10,0)-(10,0.2). S = (9.9,0.1)-(10.1,0.1)
+            // runs between h's end and H: the connector would cross it, h does not. The reroute is refused, so the input stays as it is.
+            double[] xy = { 0, 0, 20, 0, 10, 0.2, 10, 3, 9.9, 0.1, 10.1, 0.1, -1, -1, 21, -1, 21, 4, -1, 4 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 0, 2 }, new[] { 2, 3 }, new[] { 4, 5 });
+            input.Rings.Add(new Mesh2Ring(new[] { 6, 7, 8, 9 }, false, 0));
+            WedgeCollapse2.Apply(input, 0.3, CancellationToken.None, out int merged, out int rerouted);
+            Assert.Equal(0, rerouted);
+            Assert.Equal(0, merged);
+            var res = new ConstrainedDelaunayMesh2 { WedgeTolerance = 0.3, ResolveCrossings = false }.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+        }
+
+        [Fact]
+        public void CaseIIReroute_WithoutANewCrossing_StillHappens()
+        {
+            // the same input without S: the reroute is made (the refusal is not a blanket veto)
+            double[] xy = { 0, 0, 20, 0, 10, 0.2, 10, 3, -1, -1, 21, -1, 21, 4, -1, 4 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 0, 2 }, new[] { 2, 3 });
+            input.Rings.Add(new Mesh2Ring(new[] { 4, 5, 6, 7 }, false, 0));
+            WedgeCollapse2.Apply(input, 0.3, CancellationToken.None, out _, out int rerouted);
+            Assert.Equal(1, rerouted);
+        }
     }
 }
