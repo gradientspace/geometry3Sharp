@@ -1,58 +1,23 @@
-"""Local Z3 obligations and complexity witnesses for MeshAlphaWrap fix_star (#1607).
+"""Local Z3 obligations and Python replays for MeshAlphaWrap fix_star (#1607).
 
-Formally verifies the equivalence, inductive invariants, termination, and worst-case
-super-linear complexity of the one-pass manifold step (fix_star, before, heap_push/heap_pop,
-uf_find, join_candidate, join_inside_components, join_flip, build_outside_tree,
-outside_pieces_cut_off, outside_stays_connected, preferred_flip, star_components) in
-mesh_ops/MeshAlphaWrap.cs against the reference per-move full-star recomputation
-(ReferenceFixStar):
+Bounded models (N = 4 to 5 cells; no int32 or star-size bound is proved, the replays enforce the 3-star-facet bound of a
+3D Delaunay vertex star) of the one-pass manifold step in mesh_ops/MeshAlphaWrap.cs against the reference per-move full-star
+recomputation (ReferenceFixStar). Claims by kind:
 
-1. Candidate ordering (before vs preferred_flip):
-   - Models finite non-NaN cell volumes (Delaunay3.CellVolume on MeshAlphaWrap's <= 2^128
-     coordinate range) as z3.Int.
-   - before(a, b) is a strict total order on distinct local indices K and is equivalent to
-     the reference scan order: preferred_flip(a, b) || (!preferred_flip(b, a) && a.K < b.K).
-   - Negative controls (SAT): preferred_flip alone ties on equal-volume cells; reversing the
-     tie-break to a.K > b.K breaks scan-order equivalence.
-2. Lazy heap monotonicity (join_inside_components):
-   - Cut-off dead cells are completely isolated from surviving outside cells (UNSAT to share
-     an edge), so flipping deadCells never adds a new inside neighbour to any surviving outside cell.
-   - For any surviving outside cell not adjacent to best, Joins can never improve (False -> True
-     is UNSAT); it can only stay equal or worsen (True -> False, SAT witness motivating the lazy
-     re-check on heap_pop).
-   - Negative control (SAT): an outside neighbour of best CAN transition False -> True, proving
-     why join_inside_components must refresh nbrs[0..nn) after flipping best.
-3. Spanning-forest cut-off exactness and inductive preservation (build_outside_tree + outside_pieces_cut_off):
-   - On bounded star dual graphs (N = 5 outside cells), the detached-minus-reattached set equals
-     the exact set of outside cells disconnected from the box boundary after removing xk (UNSAT
-     mismatch).
-   - Inductive step: the updated treeParent' pointers produced by BFS reattachment preserve the
-     boundary-rooted acyclic spanning-forest invariant on all surviving outside cells (UNSAT to
-     create a cycle, point to xk/dead, or break boundary rooting).
-   - Negative controls (SAT): 1-hop reattachment drops live cells; non-root boundary cells break
-     cut-off exactness; reversing treeParent[mk] = u to treeParent[u] = mk breaks the forest invariant.
-4. Non-exterior connectivity criterion (outside_stays_connected):
-   - Verifies the graph-theoretic criterion (abstract connectivity on bounded graphs; the lockstep
-     multi-source BFS with group-exhaustion early exit is mirrored in Python replays):
-     - Removing a degree-1 cell (nn == 1) from a connected outside component of >= 2 cells never
-       disconnects it (UNSAT, validating `if (nn == 1) return true;`).
-     - Mutual reachability among xk's outside neighbours in Outside \\ {xk} is equivalent to global
-       connectivity of Outside \\ {xk} (UNSAT mismatch); nn == 2 admits a cut-vertex split (SAT).
-5. Bounded-graph join_flip component counting, termination, and super-linear complexity (#1607):
-   - On a bounded 4-cell graph with arbitrary initial inside/outside labels and any two-cell flip
-     order (including sorted deadCells where an isolated cell flips with distinct == 0 before its
-     connector), incremental nIn' = nIn + 1 - distinct equals the exact connected-component count
-     of the resulting inside subgraph (UNSAT mismatch; dropping `+ 1` is SAT).
-   - Progress matches MeshAlphaWrap.cs:2634,2645: on the non-fallback path dead_cnt < out_before - 1,
-     so out_after >= 1 and strictly decreases; dead_cnt == out_before - 1 triggers return -1.
-   - Super-linear comb-star complexity: for any linear constant c >= 1, choosing k = L >= c + 1
-     in W = k * L + k * (k + 1) / 2 proves W > c * k (UNSAT for W <= c * k), showing no linear
-     bound O(k) holds across star sizes.
-6. Concrete Python replays (all enforcing the 3-star-facet bound len(adj[u]) + int(boundary[u]) <= 3
-   of a 3D Delaunay vertex star) mirroring fix_star / join_inside_components / outside_stays_connected:
-   (a) stale-key demotion + 2-cell out-of-order deadCells (distinct == 0 then distinct == 3),
-   (b) degree-3-facet comb star (K = 20, L = 20, exact reattachment work W = 570), and
-   (c) non-exterior cycle (M = 40, 39 cells visited) + unbalanced split early-exit check.
+Tied to the C# (transcribed expressions): `before` is a strict total order on distinct K equal to the reference scan order;
+`join_flip`'s `nIn = nIn + 1 - distinct` equals the exact inside-component count; the spanning-forest cut-off with BFS
+reattachment equals the exact outside disconnection; the connectivity criterion behind `outside_stays_connected`.
+
+Lemmas (`lemma_*`; they follow from the model, not from the code): dead-cell isolation, non-neighbour Joins never improve,
+the reattached forest invariant GIVEN a strictly lower BFS layer for the new parent (an assumption about the C# BFS order).
+
+Controls (`*_control_*`): mutated reruns of the matching obligation, all sat: reversed K, preferred_flip alone, one-hop
+reattachment, non-root boundary, dropped `+ 1`, unfinished reachability, no layer decrease.
+
+Pinned for drift detection only (no obligation): fix_star, heap_push, heap_pop, uf_find, join_candidate, build_outside_tree,
+star_components. Dropped as premise arithmetic: the non-fallback progress step and the comb-star work bound W > c * k (the
+exact comb work W = 570 remains a replay). Python replays (3-star-facet bound): (a) stale-key demotion + out-of-order deadCells,
+(b) degree-3 comb star (K = 20, L = 20, W = 570), (c) non-exterior cycle + unbalanced split early-exit.
 """
 import heapq
 import sys
@@ -65,8 +30,10 @@ WRAP_SOURCE = 'mesh_ops/MeshAlphaWrap.cs'
 FIX_STAR_ANCHORS = [
     ('int fix_star(int v, int w)', 'readonly List<int> ufParent',
      'e11d51799070e76d89bf0d359a4bf5c4528266fb1a0d5b37c1fb3450f16f0919'),
-    ('internal static bool before(in JoinCandidate a, in JoinCandidate b)', 'int join_inside_components(',
-     '7307339d0ef7ca42a3e7098b7a53f4928b8c1af929308978f6a5b9548a61bf8c'),
+    ('internal static bool before(in JoinCandidate a, in JoinCandidate b)', 'void heap_push(',
+     'b201d67b85acfde1b071aec26e561e155e63d58d9e7bb76553394179d6a39e33'),
+    ('void heap_push(', 'int join_inside_components(',
+     'c8c6e292c54c51e6d8d9f6f952b6d91546089c98771115d9db70b59b876f38b8'),
     ('int join_inside_components(int v, int w, int nIn, bool allExterior, ref int flipped)', 'readonly List<int> deadCells',
      '469399dd6505fca4c353c6033c18b55239fc3bc4da7e90204788a50c345abcc9'),
     ('int join_flip(int k, int v, int w, ref int nIn, int[] nbrs, ref int flipped)', 'int[] treeParent',
@@ -142,16 +109,17 @@ def candidate_order_obligations():
         'QF_LIA',
     ))
     rows.append((
-        'before_reversed_k_breaks_scan_order_negative_control',
+        'before_equals_reference_scan_order_control_reversed_k',
         [ka != kb],
         z3.Xor(ab_rev_k, scan_ab),
         'sat',
         'QF_LIA',
     ))
+    # Mutated rerun of before_is_trichotomous_on_distinct_k with the C# `preferred_flip` alone (no a.K tie-break): sat on equal volumes
     rows.append((
-        'preferred_flip_ties_without_k_negative_control',
-        [ka != kb, ca == cb, ja == jb, va == vb],
-        z3.And(z3.Not(pref_ab), z3.Not(pref_ba)),
+        'before_is_trichotomous_on_distinct_k_control_preferred_flip_alone',
+        [ka != kb],
+        z3.Not(z3.Or(pref_ab, pref_ba)),
         'sat',
         'QF_LIA',
     ))
@@ -175,27 +143,43 @@ def lazy_heap_monotonicity_obligations():
     n = 5
     e = _undirected_edges('iso_e', n)
     bnd = [z3.Bool(f'iso_bnd_{i}') for i in range(n)]
-    reach = [bnd[i] for i in range(n)]
-    for _ in range(n - 2):
-        nxt = [z3.BoolVal(False)] * n
-        for i in range(1, n):
-            nxt[i] = z3.Or(reach[i], *[z3.And(e[(i, j)], reach[j]) for j in range(1, n) if j != i])
-        reach = nxt
-    dead = [z3.Not(reach[i]) for i in range(n)]
-    surv = [reach[i] for i in range(n)]
+    def isolation_reach(steps):
+        reach = [bnd[i] for i in range(n)]
+        for _ in range(steps):
+            nxt = [z3.BoolVal(False)] * n
+            for i in range(1, n):
+                nxt[i] = z3.Or(reach[i], *[z3.And(e[(i, j)], reach[j]) for j in range(1, n) if j != i])
+            reach = nxt
+        return reach
+
+    def isolation_goal(reach):
+        dead = [z3.Not(reach[i]) for i in range(n)]
+        surv = [reach[i] for i in range(n)]
+        return dead, surv
+
+    dead, surv = isolation_goal(isolation_reach(n - 2))
 
     rows.append((
-        'dead_isolation_assumptions_sat',
+        'lemma_dead_isolation_assumptions_sat',
         [],
         z3.And(dead[1], surv[2], e[(0, 1)], e[(0, 2)]),
         'sat',
         'QF_LIA',
     ))
     rows.append((
-        'dead_cells_isolated_from_surviving_outside',
+        'lemma_dead_cells_isolated_from_surviving_outside',
         [],
         z3.Or(*[z3.And(dead[i], surv[j], e[(i, j)]) for i in range(1, n) for j in range(1, n) if i != j]),
         'unsat',
+        'QF_LIA',
+    ))
+    # Mutated rerun: reachability computed with too few steps (not a fixpoint) lets a dead cell touch a survivor
+    dead_m, surv_m = isolation_goal(isolation_reach(1))
+    rows.append((
+        'lemma_dead_cells_isolated_from_surviving_outside_control_unfinished_reach',
+        [],
+        z3.Or(*[z3.And(dead_m[i], surv_m[j], e[(i, j)]) for i in range(1, n) for j in range(1, n) if i != j]),
+        'sat',
         'QF_LIA',
     ))
 
@@ -228,7 +212,7 @@ def lazy_heap_monotonicity_obligations():
         'QF_LIA',
     ))
     rows.append((
-        'non_neighbour_joins_never_improves',
+        'lemma_non_neighbour_joins_never_improves',
         prem + [z3.Not(joins_before)],
         joins_after,
         'unsat',
@@ -240,8 +224,8 @@ def lazy_heap_monotonicity_obligations():
         z3.And(z3.Not(is_in[0]), is_in[2], rp[2] != 3),
     )
     rows.append((
-        'neighbour_of_best_joins_can_improve_negative_control',
-        prem + [z3.Not(is_in[0]), z3.Not(joins_before)],
+        'non_neighbour_joins_never_improves_control_neighbour_of_best',
+        prem + [z3.Not(joins_before)],
         joins_after_nbr,
         'sat',
         'QF_LIA',
@@ -324,16 +308,18 @@ def spanning_forest_cutoff_obligations():
         'unsat',
         'QF_LIA',
     ))
+    # Mutated rerun of outside_cutoff_matches_exact_disconnection with one-hop reattachment (att0 instead of the BFS fixpoint att)
+    dead_one_hop = [z3.And(det[i], z3.Not(att0[i])) for i in range(n)]
     rows.append((
-        'one_hop_reattach_drops_live_cell_negative_control',
+        'outside_cutoff_matches_exact_disconnection_control_one_hop_reattach',
         prem_valid,
-        z3.Or(*[z3.And(det[i], z3.Not(att0[i]), reach[i]) for i in range(1, n)]),
+        z3.Or(*[z3.Xor(dead_one_hop[i], dead_exact[i]) for i in range(1, n)]),
         'sat',
         'QF_LIA',
     ))
     prem_relaxed = forest_premises(enforce_bnd_root=False)
     rows.append((
-        'non_root_boundary_breaks_cutoff_negative_control',
+        'outside_cutoff_matches_exact_disconnection_control_non_root_boundary',
         prem_relaxed,
         z3.Or(*[z3.Xor(dead_algo[i], dead_exact[i]) for i in range(1, n)]),
         'sat',
@@ -342,7 +328,6 @@ def spanning_forest_cutoff_obligations():
 
     # Inductive preservation of the boundary-rooted acyclic spanning forest on surviving outside cells:
     # Model treeParent' (par2) and a witness depth (dep2) after outside_pieces_cut_off's BFS reattachment.
-    par2 = [z3.Int(f'sf_par2_{i}') for i in range(n)]
     # Exact BFS discovery layer layer[i] in {0..n} (0 for non-det surviving, 1 for att0, s+1 for newly reached at step s)
     layer = [z3.IntVal(0)] * n
     for i in range(1, n):
@@ -351,70 +336,55 @@ def spanning_forest_cutoff_obligations():
             expr = z3.If(wave[s][i], z3.IntVal(s + 1), expr)
         layer[i] = z3.If(z3.Not(det[i]), z3.IntVal(0), expr)
 
-    reattach_prem = list(prem_valid)
-    for i in range(1, n):
-        # Non-detached surviving cells keep their parent; reattached cells pick a neighbour with strictly smaller layer
-        reattach_prem.append(z3.Implies(z3.Not(det[i]), par2[i] == par[i]))
-        reattach_prem.append(z3.Implies(
-            att[i],
-            z3.And(
-                1 <= par2[i], par2[i] < n, par2[i] != i,
-                *[z3.Implies(par2[i] == j, z3.And(surv[j], e[(i, j)], layer[j] < layer[i])) for j in range(1, n) if j != i],
-            ),
-        ))
-
-    # Rank witness: non-det keeps depth[i]; reattached gets n + layer[i] -> strictly decreases along every parent edge!
+    # Rank witness: non-det keeps depth[i]; reattached gets n + layer[i] -> strictly decreases along every parent edge
     rank2 = [z3.IntVal(0)] + [z3.If(z3.Not(det[i]), depth[i], n + layer[i]) for i in range(1, n)]
-    # Check all surviving forest invariants:
-    # (1) bnd[i] => par2[i] == -1; (2) !bnd[i] => par2[i] in 1..n-1, surv[par2[i]], e[i, par2[i]], rank2[i] > rank2[par2[i]]
-    bad_forest = []
-    for i in range(1, n):
-        bad_bnd = z3.And(surv[i], bnd[i], par2[i] != -1)
-        parent_ok = z3.Or(*[
-            z3.And(par2[i] == j, surv[j], e[(i, j)], rank2[i] > rank2[j])
-            for j in range(1, n) if j != i
-        ])
-        bad_non_bnd = z3.And(surv[i], z3.Not(bnd[i]), z3.Not(parent_ok))
-        bad_forest.extend([bad_bnd, bad_non_bnd])
 
+    def reattach_case(tag, layered):
+        """Premises of the reattachment (treeParent[mk] = u, u discovered earlier, i.e. in a strictly lower BFS layer, when
+        `layered`) and the goal 'some surviving forest invariant fails'. The layer decrease is an ASSUMPTION about the C# BFS
+        order (not derived from the code); `layered=False` drops it (the mutated rerun)."""
+        par2 = [z3.Int(f'sf_par2_{tag}_{i}') for i in range(n)]
+        prem = list(prem_valid)
+        bad = []
+        for i in range(1, n):
+            prem.append(z3.Implies(z3.Not(det[i]), par2[i] == par[i]))
+            prem.append(z3.Implies(
+                att[i],
+                z3.And(
+                    1 <= par2[i], par2[i] < n, par2[i] != i,
+                    *[z3.Implies(par2[i] == j, z3.And(surv[j], e[(i, j)], *([layer[j] < layer[i]] if layered else [])))
+                      for j in range(1, n) if j != i],
+                ),
+            ))
+            parent_ok = z3.Or(*[
+                z3.And(par2[i] == j, surv[j], e[(i, j)], rank2[i] > rank2[j])
+                for j in range(1, n) if j != i
+            ])
+            bad.append(z3.And(surv[i], bnd[i], par2[i] != -1))
+            bad.append(z3.And(surv[i], z3.Not(bnd[i]), z3.Not(parent_ok)))
+        return prem, z3.Or(*bad)
+
+    prem_l, bad_l = reattach_case('layered', True)
     rows.append((
         'inductive_forest_assumptions_sat',
-        reattach_prem,
+        prem_l,
         z3.And(det[1], att[1], det[2], att[2], z3.Not(att0[2])),
         'sat',
         'QF_LIA',
     ))
     rows.append((
-        'reattached_forest_preserves_invariants',
-        reattach_prem,
-        z3.Or(*bad_forest),
+        'lemma_reattached_forest_given_layered_parent',
+        prem_l,
+        bad_l,
         'unsat',
         'QF_LIA',
     ))
-    # Negative control: reversing treeParent[mk] = u to treeParent[u] = mk (pointing to a higher BFS layer
-    # instead of a strictly lower one) violates the surviving forest rank/acyclicity invariant (bad_forest is SAT)
-    par2_rev = [z3.Int(f'sf_par2_rev_{i}') for i in range(n)]
-    rev_prem = list(prem_valid)
-    bad_forest_rev = []
-    for i in range(1, n):
-        rev_prem.append(z3.Implies(z3.Not(det[i]), par2_rev[i] == par[i]))
-        rev_prem.append(z3.Implies(
-            att[i],
-            z3.And(
-                1 <= par2_rev[i], par2_rev[i] < n, par2_rev[i] != i,
-                *[z3.Implies(par2_rev[i] == j, z3.And(surv[j], e[(i, j)])) for j in range(1, n) if j != i],
-            ),
-        ))
-        # At least one reattached vertex points to a higher-layer neighbour (reversing treeParent[mk] = u)
-        parent_ok_rev = z3.Or(*[
-            z3.And(par2_rev[i] == j, surv[j], e[(i, j)], rank2[i] > rank2[j])
-            for j in range(1, n) if j != i
-        ])
-        bad_forest_rev.append(z3.And(surv[i], z3.Not(bnd[i]), z3.Not(parent_ok_rev)))
+    # Mutated rerun: without the layer-decrease premise (as in treeParent[u] = mk, a parent in a higher layer) the forest breaks
+    prem_u, bad_u = reattach_case('unlayered', False)
     rows.append((
-        'reversed_reattach_parent_breaks_forest_negative_control',
-        rev_prem,
-        z3.Or(*bad_forest_rev),
+        'lemma_reattached_forest_given_layered_parent_control_no_layer_decrease',
+        prem_u,
+        bad_u,
         'sat',
         'QF_LIA',
     ))
@@ -560,50 +530,18 @@ def component_count_and_complexity_obligations():
         'unsat',
         'QF_LIA',
     ))
-    # Negative control: dropping `+ 1` in `nIn = nIn + 1 - distinct` disagrees with exact component count
+    # Mutated rerun of join_flip_matches_exact_inside_components with `nIn = nIn - distinct` (the `+ 1` dropped)
+    n_in_1_mut = n_in_0 - d1
+    n_in_2_mut = n_in_1_mut - d2
     rows.append((
-        'join_flip_missing_plus_one_negative_control',
+        'join_flip_matches_exact_inside_components_control_missing_plus_one',
         [],
-        (n_in_0 - d1) != n_in_1_exact,
+        z3.Or(n_in_1_mut != n_in_1_exact, n_in_2_mut != n_in_2_exact),
         'sat',
         'QF_LIA',
     ))
-
-    # 2. Termination / progress matching MeshAlphaWrap.cs:2634,2645:
-    #    after best flips (outsideCount-- -> rem = out_before - 1), non-fallback path has dead_cnt < rem
-    out_before, dead_cnt = z3.Ints('out_before dead_cnt')
-    rem = out_before - 1
-    out_after = rem - dead_cnt
-    prog_prem = [out_before >= 2, 0 <= dead_cnt, dead_cnt < rem]
-    rows.append(('join_progress_assumptions_sat', prog_prem, dead_cnt == 1, 'sat', 'QF_LIA'))
-    rows.append((
-        'join_non_fallback_strictly_decreases_positive_outside',
-        prog_prem,
-        z3.Or(out_after < 1, out_after >= out_before),
-        'unsat',
-        'QF_LIA',
-    ))
-
-    # 3. Super-linear worst-case complexity (#1607): for ANY linear constant c >= 1, the comb star
-    #    with k = L >= c + 1 has exact reattachment work W = k * L + k * (k + 1) / 2 > c * k
-    c, k, L, W = z3.Ints('c k L W')
-    comb_prem = [c >= 1, k >= c + 1, L >= c + 1, 2 * W == 2 * k * L + k * (k + 1)]
-    rows.append(('comb_reattach_assumptions_sat', comb_prem, z3.And(c == 15, k == 19, L == 20), 'sat', 'QF_NIA'))
-    rows.append((
-        'comb_reattach_beats_any_linear_bound',
-        comb_prem,
-        W <= c * k,
-        'unsat',
-        'QF_NIA',
-    ))
-    # Negative control: a constant-work star (W == 3 * k) does NOT beat c = 5
-    rows.append((
-        'linear_work_does_not_beat_bound_negative_control',
-        [c == 5, k >= 10, W == 3 * k],
-        W <= c * k,
-        'sat',
-        'QF_LIA',
-    ))
+    # (The progress step `dead_cnt < out_before - 1` at the C# fallback test and the comb-star work bound W > c * k were premise
+    # arithmetic, not tied to the code; they are dropped here. The comb star remains as the exact-work replay below.)
     return rows
 
 

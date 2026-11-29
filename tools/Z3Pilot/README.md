@@ -1148,19 +1148,24 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-* `alpha_wrap_fix_star.py` checks equivalence, inductive invariants, termination, and worst-case
-  super-linear complexity of the one-pass manifold step (`fix_star`, `before`, `join_candidate`,
-  `join_inside_components`, `join_flip`, `build_outside_tree`, `outside_pieces_cut_off`,
-  `outside_stays_connected`, `preferred_flip`, `star_components`) in `mesh_ops/MeshAlphaWrap.cs`
-  (issue `#1607`): exact scan-order equivalence of `before` (modeling finite non-NaN volumes as
-  `z3.Int`, with reversed-`K` negative control), dead-cell isolation and non-neighbour `Joins`
-  monotonicity, bounded-graph spanning-forest cut-off exactness plus inductive preservation of
-  the boundary-rooted acyclic forest across reattachment, the graph-theoretic connectivity
-  criterion behind `outside_stays_connected`, bounded-graph exactness of `join_flip`'s
-  `nIn = nIn + 1 - distinct` across out-of-order `deadCells`, and the quadratic
-  `W = k * L + k * (k + 1) / 2` comb-star complexity proof plus three Python replays enforcing the
-  3-star-facet bound (`len(adj) + boundary <= 3`) and lockstep BFS early exit. Full 3D Delaunay
-  star geometry, floating-point `NaN` volumes, and benchmark timings remain outside this pilot.
+* `alpha_wrap_fix_star.py` (issue `#1607`) checks small bounded models (N = 4 to 5 cells, so no int32 or star-size
+  bound is proved; the replays enforce the 3-star-facet bound of a 3D Delaunay vertex star) of the one-pass manifold
+  step in `mesh_ops/MeshAlphaWrap.cs`:
+  * **Tied to the code (constants and expressions read from or transcribed from the C#):** `before` is a strict total order
+    on distinct `K` and equals the reference scan order (`preferred_flip`, then `a.K < b.K`); bounded-graph exactness of
+    `join_flip`'s `nIn = nIn + 1 - distinct` across out-of-order `deadCells`; the spanning-forest cut-off (BFS
+    reattachment to a fixpoint) equals the exact set of outside cells disconnected from the boundary; the graph criterion
+    behind `outside_stays_connected` (degree-1 removal, neighbour reachability).
+  * **Lemmas (follow from the model alone, not from the code):** `lemma_dead_cells_isolated_from_surviving_outside`,
+    `lemma_non_neighbour_joins_never_improves`, `lemma_reattached_forest_given_layered_parent` (the strictly lower BFS layer
+    of the new parent is an assumption about the C# BFS order, not derived from it).
+  * **Controls** (`*_control_*`) are mutated reruns of the matching obligation and must be sat: reversed `K`, `preferred_flip`
+    alone, one-hop reattachment, non-root boundary, dropped `+ 1`, an unfinished reachability, no layer decrease.
+  * **Pinned for drift detection only (not modelled):** `fix_star` itself, `heap_push`, `heap_pop`, `uf_find`,
+    `join_candidate`, `build_outside_tree` and `star_components`. Dropped as premise arithmetic: the non-fallback progress
+    step and the comb-star work bound (the exact comb work W = 570 stays as a Python replay).
+  Three Python replays mirror `fix_star` (stale-key demotion, a degree-3 comb star, a non-exterior cycle with early exit).
+  Full 3D Delaunay star geometry, floating-point `NaN` volumes and benchmark timings are outside this pilot.
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_fix_star.py -v

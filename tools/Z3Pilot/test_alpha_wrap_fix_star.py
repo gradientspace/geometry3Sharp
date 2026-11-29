@@ -11,6 +11,17 @@ class AlphaWrapFixStarZ3Tests(unittest.TestCase):
     def test_obligations_and_replays(self):
         run_test(self, pilot.run, 'Z3_ALPHA_WRAP_FIX_STAR_REPORT')
 
+    def test_controls_are_sat_and_lemmas_are_labelled(self):
+        rows = (pilot.candidate_order_obligations() + pilot.lazy_heap_monotonicity_obligations()
+                + pilot.spanning_forest_cutoff_obligations() + pilot.component_count_and_complexity_obligations())
+        controls = [r for r in rows if '_control_' in r[0]]
+        self.assertGreaterEqual(len(controls), 7)
+        for name, _, _, expected, _ in controls:
+            self.assertEqual('sat', expected, name)
+        names = [r[0] for r in rows]
+        for dropped in ('join_non_fallback_strictly_decreases_positive_outside', 'comb_reattach_beats_any_linear_bound'):
+            self.assertNotIn(dropped, names)
+
     def test_source_drift_is_rejected(self):
         cases = [
             ('if (nIn > 1 && !ReferenceFixStar && (outsideComps == 1 || allExterior)) {',
@@ -22,6 +33,8 @@ class AlphaWrapFixStarZ3Tests(unittest.TestCase):
             ('treeParent[k] = -1;', 'treeParent[k] = k;'),
             ('treeParent[mk] = u; treeMark[mk] = attMark; q.Add(mk);',
              'treeParent[u] = mk; treeMark[mk] = attMark; q.Add(mk);'),
+            ('void heap_push(JoinCandidate c)', 'void heap_push(JoinCandidate c) { return; }'),
+            ('int uf_find(int a)', 'int uf_find(int a) { return a; }'),
             ('if (nn == 1) return true;', 'if (nn == 1) return false;'),
             ('return volumeA < volumeB;', 'return volumeA <= volumeB;'),
             ('if (m < 0) { compExterior[id] = true; continue; }',
