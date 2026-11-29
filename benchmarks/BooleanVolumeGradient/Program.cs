@@ -6,9 +6,10 @@ using g3;
 using Ops = g3.ExactMeshBoolean.Operations;
 
 // Benchmark of BooleanVolumeGradient (README.md): the default ExactMeshBoolean path (before / after the change: the same
-// inputs, the median of repeated runs), the boolean with RetainClassification, and the gradient's own time.
+// inputs, the median of repeated runs), the boolean with RetainClassification, the gradient's own time, and SkipMeshOutput.
 //   dotnet run -c Release -- default [reps]      (also builds with -p:G3Before=true on the tree before the change)
 //   dotnet run -c Release -- gradient [reps]
+//   dotnet run -c Release -- skip-mesh [reps]
 static class Program
 {
     static DMesh3 Sphere(int n, Vector3d scale, Vector3d shift)
@@ -44,19 +45,24 @@ static class Program
             foreach (Ops op in new[] { Ops.Union, Ops.Intersection, Ops.Difference }) {
                 var plain = new List<double>();
                 var kept = new List<double>();
+                var fullSteps = new List<double>();
+                var skipped = new List<double>();
                 var grad = new List<double>();
                 var bytes = new List<long>();
                 int pieces = 0, contacts = 0;
                 for (int r = 0; r < reps + 1; ++r) {
-                    long m0 = GC.GetTotalAllocatedBytes(true);
-                    var sw = Stopwatch.StartNew();
-                    var bo = new ExactMeshBoolean(a, b, op);
-                    if (!bo.Compute()) { Console.WriteLine("failed: " + bo.Error); return 1; }
-                    double t0 = sw.Elapsed.TotalMilliseconds;
-                    long m1 = GC.GetTotalAllocatedBytes(true);
-                    if (r > 0) { plain.Add(t0); bytes.Add(m1 - m0); }       // (the first run warms up the JIT)
+                    var sw = new Stopwatch();
+                    if (mode != "skip-mesh") {
+                        long m0 = GC.GetTotalAllocatedBytes(true);
+                        sw.Restart();
+                        var bo = new ExactMeshBoolean(a, b, op);
+                        if (!bo.Compute()) { Console.WriteLine("failed: " + bo.Error); return 1; }
+                        double t0 = sw.Elapsed.TotalMilliseconds;
+                        long m1 = GC.GetTotalAllocatedBytes(true);
+                        if (r > 0) { plain.Add(t0); bytes.Add(m1 - m0); }       // (the first run warms up the JIT)
+                    }
 #if !G3_BEFORE
-                    if (mode == "gradient") {
+                    if (mode == "gradient" || mode == "skip-mesh") {
                         sw.Restart();
                         var bk = new ExactMeshBoolean(a, b, op) { RetainClassification = true };
                         if (!bk.Compute()) { Console.WriteLine("failed: " + bk.Error); return 1; }
@@ -65,13 +71,33 @@ static class Program
                         var g = new BooleanVolumeGradient(bk);
                         if (!g.Compute()) { Console.WriteLine("failed: " + g.Error); return 1; }
                         double t2 = sw.Elapsed.TotalMilliseconds;
-                        if (r > 0) { kept.Add(t1); grad.Add(t2); }
+                        if (r > 0) { kept.Add(t1); grad.Add(t2); fullSteps.Add(t1 + t2); }
                         pieces = bk.Counts.TryGetValue("pieces", out long p) ? (int)p : 0;
                         contacts = g.Contacts.Count;
+
+                        if (mode == "skip-mesh") {
+                            sw.Restart();
+                            var bs = new ExactMeshBoolean(a, b, op) { RetainClassification = true, SkipMeshOutput = true };
+                            if (!bs.Compute()) { Console.WriteLine("failed: " + bs.Error); return 1; }
+                            var gs = new BooleanVolumeGradient(bs);
+                            if (!gs.Compute()) { Console.WriteLine("failed: " + gs.Error); return 1; }
+                            double t3 = sw.Elapsed.TotalMilliseconds;
+                            if (bs.Result != null
+                                || BitConverter.DoubleToInt64Bits(gs.Volume) != BitConverter.DoubleToInt64Bits(g.Volume)
+                                || gs.Contacts.Count != g.Contacts.Count) {
+                                Console.WriteLine($"skip-mesh mismatch on {name} {op}");
+                                return 1;
+                            }
+                            if (r > 0) skipped.Add(t3);
+                        }
                     }
 #endif
                 }
-                if (mode == "gradient")
+                if (mode == "skip-mesh") {
+                    double fullStep = Median(fullSteps);
+                    double skipStep = Median(skipped);
+                    Console.WriteLine($"{name,-34} {op,-12} pieces {pieces,6}  full(bool+grad) {fullStep,7:F1} ms  skip-mesh(bool+grad) {skipStep,7:F1} ms  speedup {fullStep / skipStep,4:F2}x");
+                } else if (mode == "gradient")
                     Console.WriteLine($"{name,-34} {op,-12} pieces {pieces,6}  boolean {Median(plain),8:F1} ms  retained {Median(kept),8:F1} ms ({100 * (Median(kept) / Median(plain) - 1),5:F1} %)  gradient {Median(grad),8:F1} ms ({100 * Median(grad) / Median(plain),5:F1} % of the boolean)  contacts {contacts}");
                 else
                     Console.WriteLine($"{name,-34} {op,-12} boolean (default) median {Median(plain),8:F2} ms of {reps}, allocated min {bytes.Min()} max {bytes.Max()} bytes");

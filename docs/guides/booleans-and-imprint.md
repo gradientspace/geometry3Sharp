@@ -281,10 +281,17 @@ every input vertex position, for shape and topology optimization.
 
 First run the boolean with `RetainClassification = true`. The option is off by default. It keeps, for each piece of the
 arrangement, whether the piece was kept or flipped, its coplanar stack, and the winding numbers in front of the pieces
-that are stacked. The memory is linear in the number of pieces, and the result does not change. Then:
+that are stacked. The memory is linear in the number of pieces, and the result does not change. In an optimization loop
+that does not need a rounded output mesh on every iteration, also set `SkipMeshOutput = true` (default `false`; requires
+`RetainClassification = true`, otherwise `Compute()` fails with `InvalidInput`): `Compute()` stops after exact
+classification with `Status == Success` and `Result == null`, skipping planar simplification, mesh assembly, and
+`SafeRounding` while keeping bit-identical classification and `BooleanVolumeGradient` outputs. Then:
 
 ```csharp
-var boolean = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union) { RetainClassification = true };
+var boolean = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union) {
+    RetainClassification = true,
+    SkipMeshOutput = true,                       // optional: skip mesh assembly & rounding in optimization loops
+};
 boolean.Compute();
 var g = new BooleanVolumeGradient(boolean);
 if (g.Compute()) {

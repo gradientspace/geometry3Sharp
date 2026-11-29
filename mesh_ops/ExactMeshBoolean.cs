@@ -369,7 +369,7 @@ namespace g3
         /// <summary> seed of the random ray directions (the result does not depend on it) </summary>
         public int Seed = 31337;
 
-        /// <summary> the result of Compute(): a new mesh (closed and manifold for closed inputs), or null if Compute() failed </summary>
+        /// <summary> the result of Compute(): a new mesh (closed and manifold for closed inputs), or null if Compute() failed or SkipMeshOutput is true </summary>
         public DMesh3 Result;
         /// <summary> why Compute() failed, otherwise null </summary>
         public string Error;
@@ -503,6 +503,16 @@ namespace g3
         /// pieces and is read after Compute() until the next one
         /// </summary>
         public bool RetainClassification = false;
+        /// <summary>
+        /// false (default): Compute() assembles and rounds Result as usual (bit-identical to runs without SkipMeshOutput).
+        /// true: stops after exact classification (and CountInsideOutCells, if enabled), skipping planar simplification,
+        /// mesh assembly, SafeRounding, provenance/group re-derivation, and contact counting. Result stays null (and
+        /// Rounding, ResultExactVertices, ResultProvenance, RoundingProvenance, and CertificateAssembled stay null),
+        /// while Status is Success and the retained exact arrangement and classification are ready for
+        /// <see cref="BooleanVolumeGradient"/>. Requires <see cref="RetainClassification"/> = true (otherwise Compute()
+        /// fails immediately with Status InvalidInput).
+        /// </summary>
+        public bool SkipMeshOutput = false;
 
         /// <summary> for tests (issue 789): ExactMeshArrangement.HashSalt and SingleShard of the arrangement </summary>
         internal int ArrangementHashSalt;
@@ -923,11 +933,13 @@ namespace g3
 
         /// <summary>
         /// Compute the boolean into Result. Returns false (and sets Error and Status) if there is no input, an
-        /// input is null, has non-finite coordinates, or is open while AllowOpenMeshes is false, or if the result is not
+        /// input is null, has non-finite coordinates, or is open while AllowOpenMeshes is false, if SkipMeshOutput is
+        /// true without RetainClassification (Status InvalidInput), if the result is not
         /// clean with StrictRounding (Status RoundingNotClean), if the arrangement would have more than MaxPieces pieces
         /// (Status BudgetExceeded), or if Cancellation was cancelled (Status Cancelled); otherwise true
         /// (Status Success). An empty result (for example the intersection of disjoint meshes) is a success with
-        /// an empty Result mesh.
+        /// an empty Result mesh. When SkipMeshOutput is true (with RetainClassification = true), Compute() stops after
+        /// classification with Status Success and Result null.
         /// </summary>
         [MethodImpl(JitHints.Optimize)]
         public bool Compute()
@@ -970,6 +982,7 @@ namespace g3
             segmentProjections.Clear();
             segmentL1.Clear();
             OpenWindingPerPiece = null;
+            StacksPerPiece = null;
             CertificateFront = null;
             CertificateKeep = CertificateFlip = null;
             CertificateAssembled = null;
@@ -994,6 +1007,8 @@ namespace g3
             foreach (DMesh3 m in inputs)
                 if (m == null)
                     return fail(BooleanStatus.InvalidInput, "input mesh is null");
+            if (SkipMeshOutput && RetainClassification == false)
+                return fail(BooleanStatus.InvalidInput, "SkipMeshOutput requires RetainClassification = true");
             // the roles (a sheet is used as given: it is not reoriented or repaired, and its winding is a cell label)
             bool[] sheet = null;
             if (Roles != null) {
@@ -1181,6 +1196,11 @@ namespace g3
             // (lever 1: the evaluations decided by the hierarchical sum, and those it handed to the full sum)
             Counts["antipodal_hierarchical"] = hierUsed;
             Counts["antipodal_hierarchical_fallbacks"] = hierFallbacks;
+            if (SkipMeshOutput) {
+                openWithoutEffect = classifiedWithoutEffect;
+                Status = BooleanStatus.Success;
+                return true;
+            }
             currentPrepared = prepared;
             Result = assemble(keep, flip);
             if (RecordCertificate)
