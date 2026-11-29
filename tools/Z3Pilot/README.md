@@ -911,6 +911,16 @@ python3 tools/Z3Pilot/clipper_frame.py --out /tmp/clipper-frame.json
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_clipper_frame.py' -v
 ```
 
+## Alpha Wrap oracle pruning and range
+
+Run `python3 tools/Z3Pilot/alpha_wrap_oracle.py` (or `python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_oracle.py -v`) for the local obligations, the source-drift checks (3 anchors: `face_separates`, `gap_exceeds`, `clip`) and the binary64 witnesses for `mesh_ops/AlphaWrapOracle.cs`. Each UNSAT obligation has a mutated rerun (the C# selection swapped or the old path rule) that goes SAT:
+
+- **Face-plane box projection (`face_separates`):** proves that `bmin` (sum of the per-axis minimum of `axis_k * mn_k`, `axis_k * mx_k`) and `bmax` bound `axis · p` for every point `p` in `[mn, mx]` (real arithmetic; the rounding argument, that both sums add in the same order, is in the C# comment). Mutated reruns: `bmin` selecting the maximum, `bmax` selecting the minimum, no sign selection.
+- **Interval clip (`clip`):** proves the sign-selected products enclose `x * inv` for `dir > 0` and `dir < 0` (real arithmetic; the `Down`/`Up` widening is not modelled; the non-finite-reciprocal branch of `clip` is inside the pinned span for drift detection only, not modelled; the outward-rounding layers (box `Down`/`Up`, reciprocal bracket, product `Down`/`Up`) are defence in depth: each alone covers the rounding error of the step it brackets, so removing one layer is not observable and only removing all of them is, as `FirstEntry_OppositeRoundingInClip_MatchesBruteForce` shows). Mutated reruns: the reciprocal bounds swapped, for each direction.
+- **`gap_exceeds` control flow:** a small binary format (5 exponent, 7 significand bits; a binary64 multiplier is too slow for the solver) model of the path rule: the squared comparison iff `gap2 = margin^2 * l2` is normal and finite, whatever `gap` is. Proves the answer is monotone in `gap`. The mutated rerun (the old rule: also requires `gap * gap` normal) is SAT, with its counterexample in the (5,7) format; in binary64 the non-monotone cases lie near `margin * len = 2^-511` (the C# test `GapExceeds_IsMonotoneInGap_NearTheSquaredRangeEdge` runs the real code).
+- **Not modelled, not pinned:** the slab slack (derivation in the C# comment at `tet_rec`), `Tet`, `Seg`, `box_box_apart`, `sphere_entry`. Their behaviour is tested in C#.
+- **Binary64 witnesses:** arithmetic facts about the inputs of the C# regression tests (`margin^2` underflow or subnormal, `margin^2 * l2` overflow, `1 / dir` overflow, UTM inward rounding, 3-rounding clip). They do not run the C# code; the C# tests with the same inputs do (`TetrahedronTouches_TinyMarginAtLargeScale_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_BoxCheckDoesNotFalsePrune`, `..._HugeMarginAtSmallScale_PreservesSeparation`, `FirstEntry_SubnormalDirection_...`, `FirstEntry_UtmSmallRadius_...`, `FirstEntry_OppositeRoundingInClip_...`).
+
 ## Continuous collision: corner error and axis discard
 
 `continuous_collision.py` checks the B1 bound in [CCD §10.2](../../docs/design/CCD.md#102-bound-b1-as-derived-for-the-review)
@@ -1157,16 +1167,6 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
-
-## Alpha Wrap oracle pruning and range
-
-Run `python3 tools/Z3Pilot/alpha_wrap_oracle.py` (or `python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_oracle.py -v`) for the local obligations, the source-drift checks (3 anchors: `face_separates`, `gap_exceeds`, `clip`) and the binary64 witnesses for `mesh_ops/AlphaWrapOracle.cs`. Each UNSAT obligation has a mutated rerun (the C# selection swapped or the old path rule) that goes SAT:
-
-- **Face-plane box projection (`face_separates`):** proves that `bmin` (sum of the per-axis minimum of `axis_k * mn_k`, `axis_k * mx_k`) and `bmax` bound `axis · p` for every point `p` in `[mn, mx]` (real arithmetic; the rounding argument, that both sums add in the same order, is in the C# comment). Mutated reruns: `bmin` selecting the maximum, `bmax` selecting the minimum, no sign selection.
-- **Interval clip (`clip`):** proves the sign-selected products enclose `x * inv` for `dir > 0` and `dir < 0` (real arithmetic; the `Down`/`Up` widening is not modelled; the non-finite-reciprocal branch of `clip` is inside the pinned span for drift detection only, not modelled; the outward-rounding layers (box `Down`/`Up`, reciprocal bracket, product `Down`/`Up`) are defence in depth: each alone covers the rounding error of the step it brackets, so removing one layer is not observable and only removing all of them is, as `FirstEntry_OppositeRoundingInClip_MatchesBruteForce` shows). Mutated reruns: the reciprocal bounds swapped, for each direction.
-- **`gap_exceeds` control flow:** a small binary format (5 exponent, 7 significand bits; a binary64 multiplier is too slow for the solver) model of the path rule: the squared comparison iff `gap2 = margin^2 * l2` is normal and finite, whatever `gap` is. Proves the answer is monotone in `gap`. The mutated rerun (the old rule: also requires `gap * gap` normal) is SAT, with its counterexample in the (5,7) format; in binary64 the non-monotone cases lie near `margin * len = 2^-511` (the C# test `GapExceeds_IsMonotoneInGap_NearTheSquaredRangeEdge` runs the real code).
-- **Not modelled, not pinned:** the slab slack (derivation in the C# comment at `tet_rec`), `Tet`, `Seg`, `box_box_apart`, `sphere_entry`. Their behaviour is tested in C#.
-- **Binary64 witnesses:** arithmetic facts about the inputs of the C# regression tests (`margin^2` underflow or subnormal, `margin^2 * l2` overflow, `1 / dir` overflow, UTM inward rounding, 3-rounding clip). They do not run the C# code; the C# tests with the same inputs do (`TetrahedronTouches_TinyMarginAtLargeScale_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_BoxCheckDoesNotFalsePrune`, `..._HugeMarginAtSmallScale_PreservesSeparation`, `FirstEntry_SubnormalDirection_...`, `FirstEntry_UtmSmallRadius_...`, `FirstEntry_OppositeRoundingInClip_...`).
 
 * `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
   `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
