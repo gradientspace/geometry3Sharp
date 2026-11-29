@@ -141,6 +141,8 @@ namespace geometry3Sharp.Tests
             Assert.True(MinAngleDeg(D) >= 30 - 1e-9, $"min angle {MinAngleDeg(D)}");
             Assert.True(rdr.Diagram.Side2Calls > 0 && rdr.Diagram.Side3Calls > 0);
             Assert.Equal(rdr.RestrictedFacets, D.TriangleCount);
+            Assert.Equal(rdr.Diagram.SiteCount - 8, rdr.Inserted);
+            AssertCountsMatch(rdr);
         }
 
         // ---- the success paths ----
@@ -578,6 +580,82 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // ---- the exact output, pinned (every decision is exact and every float operation is specified: the same bits on
+        //      every runtime; a change of the insertion order changes them) ----
+
+        static string Fingerprint(RestrictedDelaunayRefinement r)
+        {
+            ulong h = 14695981039346656037UL;
+            void mix(long x) { for (int k = 0; k < 8; ++k) { h ^= (ulong)((x >> (8 * k)) & 0xff); h *= 1099511628211UL; } }
+            foreach (int v in r.Output.VertexIndices()) { var p = r.Output.GetVertex(v); mix(BitConverter.DoubleToInt64Bits(p.x)); mix(BitConverter.DoubleToInt64Bits(p.y)); mix(BitConverter.DoubleToInt64Bits(p.z)); }
+            foreach (int t in r.Output.TriangleIndices()) { var tv = r.Output.GetTriangle(t); mix(tv.a); mix(tv.b); mix(tv.c); }
+            return $"{r.Status} V{r.Output.VertexCount} T{r.Output.TriangleCount} I{r.Inserted} R{r.Refused} {h:x16}";
+        }
+
+        [Theory]
+        [InlineData("bumpy", 12, 0.0, "Certified V93 T182 I93 R0 0ce3017cd6302f80")]
+        [InlineData("torus", 10, 0.0, "Certified V43 T86 I43 R0 d9c07e87331943eb")]
+        [InlineData("ellipsoid", 10, 1.5, "Uncertified V24 T44 I24 R64 e2b8cbdaa2c9476a")]
+        public void Output_IsPinned(string name, int rmaxDivisor, double hminOverRmax, string expected)
+        {
+            DMesh3 input = Make(name);
+            double rmax = input.CachedBounds.Diagonal.Length / rmaxDivisor;
+            var rdr = new RestrictedDelaunayRefinement { RMax = rmax, HMin = hminOverRmax * rmax };
+            rdr.Compute(input);
+            Assert.Equal(expected, Fingerprint(rdr));
+        }
+
+        [Fact]
+        public void RefusedInsertions_LeaveTheViolationsCounted()
+        {
+            // h_min above r_max: almost every insertion is refused, so R2 and R3 stay violated; the status follows the counts
+            DMesh3 input = Make("sphere");
+            double rmax = input.CachedBounds.Diagonal.Length / 20;
+            var rdr = new RestrictedDelaunayRefinement { RMax = rmax, HMin = 3 * rmax };
+            rdr.Compute(input);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Uncertified, rdr.Status);
+            Assert.True(rdr.Refused > 0);
+            Assert.True(rdr.FarCells > 0 && rdr.FarBalls > 0, $"far cells {rdr.FarCells}, far balls {rdr.FarBalls}");
+            Assert.Equal(rdr.Diagram.SiteCount - 8, rdr.Inserted);
+            AssertCountsMatch(rdr);
+        }
+
+        // the counts of the certificate against the diagram, recounted here; the status is Certified iff all are 0
+        static void AssertCountsMatch(RestrictedDelaunayRefinement rdr)
+        {
+            var rvd = rdr.Diagram;
+            var triples = new HashSet<(int, int, int)>();
+            int farBalls = 0, badEdges = 0, badArcs = 0, badCells = 0, farCells = 0, corner = 0;
+            for (int i = 0; i < rvd.SiteCount; ++i) {
+                var cell = rvd.Cell(i);
+                if (cell.Count == 0) continue;
+                if (i < 8) { corner++; continue; }
+                var s = rvd.Summary(i);
+                if (!s.Disk) badCells++;
+                if (s.AnyFar) farCells++;
+                var labels = cell.SelectMany(pc => pc.V).Where(q => q.Label > i).Select(q => q.Label).Distinct();
+                badArcs += labels.Count(q => !rvd.IsArc(i, q));
+                foreach (var pc in cell)
+                    foreach (var q in pc.V)
+                        if (q.Kind == 3 && q.A > i && triples.Add((i, q.A, q.B))) {
+                            if (rvd.FacetPointCount(i, q.A, q.B) > 1) badEdges++;
+                            if (q.Far) farBalls++;
+                        }
+            }
+            Assert.Equal(triples.Count, rdr.RestrictedFacets);
+            Assert.Equal((badEdges, badArcs, badCells, farCells, farBalls, corner), (rdr.BadEdges, rdr.BadArcs, rdr.BadCells, rdr.FarCells, rdr.FarBalls, rdr.CornerCells));
+            bool clean = badEdges + badArcs + badCells + farCells + farBalls + corner == 0;
+            Assert.Equal(clean, rdr.Status == RestrictedDelaunayRefinement.ResultStatus.Certified);
+        }
+
+        [Fact]
+        public void Counts_MatchTheDiagram_OnTheSharpLens()
+        {
+            var rdr = Run(Make("lens15"), 1.0 / 12);
+            AssertCountsMatch(rdr);
+            Assert.True(rdr.ExemptFacets >= 0);
+        }
+
         // ---- input checks ----
 
         [Fact]
@@ -589,6 +667,14 @@ namespace geometry3Sharp.Tests
             DMesh3 good = Rotated(Sphere(6, p => p));
             Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, new RestrictedDelaunayRefinement { RMax = 0 }.Let(r => { r.Compute(good); return r.Status; }));
             Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, new RestrictedDelaunayRefinement { RMax = 0.1, Rho = -1 }.Let(r => { r.Compute(good); return r.Status; }));
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, new RestrictedDelaunayRefinement { RMax = 0.1, Rho = 0 }.Let(r => { r.Compute(good); return r.Status; }));
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, new RestrictedDelaunayRefinement { RMax = 0.1 }.Let(r => { r.Compute(new DMesh3()); return r.Status; }));
+            // two closed tetrahedra sharing a vertex: closed, but the shared vertex is a bowtie
+            var bow = new DMesh3();
+            var P = new[] { Vector3d.Zero, new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, 0, 1), new Vector3d(-1, 0, 0), new Vector3d(0, -1, 0), new Vector3d(0, 0, -1) };
+            foreach (var q in P) bow.AppendVertex(q);
+            foreach (var (a, b, c) in new[] { (0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3), (0, 5, 4), (0, 4, 6), (0, 6, 5), (4, 5, 6) }) bow.AppendTriangle(a, b, c);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, new RestrictedDelaunayRefinement { RMax = 0.1 }.Let(r => { r.Compute(bow); return r.Status; }));
             Assert.Throws<ArgumentException>(() => new ExactRestrictedVoronoi(good, new Delaunay3(good.CachedBounds), 1));
         }
 
