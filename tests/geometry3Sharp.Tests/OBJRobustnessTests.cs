@@ -28,13 +28,29 @@ namespace geometry3Sharp.Tests
 
         static DMesh3 Read(string text) => Read(Encoding.ASCII.GetBytes(text));
 
+        static readonly Vector3d[] P = { new Vector3d(0, 0, 0), new Vector3d(1.5, 0, 0), new Vector3d(0, 2.25, 0), new Vector3d(0, 0, 3.125) };
+        static readonly int[][] Tris = { new[] { 0, 2, 1 }, new[] { 0, 1, 3 }, new[] { 1, 2, 3 }, new[] { 0, 3, 2 } };
+
+        static DMesh3 Reference(Vector3d[] points, int[][] triangles)
+        {
+            var m = new DMesh3();
+            foreach (Vector3d p in points) m.AppendVertex(p);
+            foreach (int[] t in triangles) m.AppendTriangle(t[0], t[1], t[2]);
+            return m;
+        }
+
+        // the same oriented triangles with the same coordinates as the faces of Faces (any vertex and triangle order)
         static void AssertTetrahedron(DMesh3 m)
         {
             Assert.Equal(4, m.VertexCount);
             Assert.Equal(4, m.TriangleCount);
             Assert.True(m.IsClosed());
-            Assert.Equal(new Vector3d(1.5, 2.25, 3.125), m.GetBounds().Max);
-            Assert.Equal(Vector3d.Zero, m.GetBounds().Min);
+            Assert.Equal("", Invariance.GeometricDifference(Reference(P, Tris), m));
+        }
+
+        static int VertexAt(DMesh3 m, Vector3d p)
+        {
+            return m.VertexIndices().Single(v => m.GetVertex(v) == p);
         }
 
         public static IEnumerable<object[]> Variants()
@@ -73,7 +89,48 @@ namespace geometry3Sharp.Tests
         {
             byte[] b = Bytes(variant);
             if (variant == "upper-case exponent") b = b.Concat(Encoding.ASCII.GetBytes(Faces)).ToArray();
-            AssertTetrahedron(Read(b));
+            DMesh3 m = Read(b);
+            AssertTetrahedron(m);
+            switch (variant) {
+                case "vertex colors":
+                    Assert.True(m.HasVertexColors);
+                    foreach (int v in m.VertexIndices()) Assert.Equal(new Vector3f(0.5f, 0.25f, 1f), m.GetVertexColor(v));
+                    break;
+                case "groups and objects": {
+                    Assert.True(m.HasTriangleGroups);
+                    // "f 1 3 2", "f 1 2 4" are group a, "f 2 3 4", "f 1 4 3" group b
+                    var groups = m.TriangleIndices().GroupBy(t => m.GetTriangleGroup(t)).Select(g => g.Count()).OrderBy(c => c).ToArray();
+                    Assert.Equal(new[] { 2, 2 }, groups);
+                    int ga = m.GetTriangleGroup(m.TriangleIndices().First(t => TriangleHas(m, t, 0, 2, 1))), gb = m.GetTriangleGroup(m.TriangleIndices().First(t => TriangleHas(m, t, 1, 2, 3)));
+                    Assert.NotEqual(ga, gb);
+                    Assert.Equal(ga, m.GetTriangleGroup(m.TriangleIndices().First(t => TriangleHas(m, t, 0, 1, 3))));
+                    Assert.Equal(gb, m.GetTriangleGroup(m.TriangleIndices().First(t => TriangleHas(m, t, 0, 3, 2))));
+                    break;
+                }
+                case "v//vn":
+                    Assert.True(m.HasVertexNormals);
+                    foreach (int v in m.VertexIndices()) Assert.Equal(Vector3f.AxisZ, m.GetVertexNormal(v));
+                    break;
+                case "v/vt":
+                    Assert.True(m.HasVertexUVs);
+                    var uv = new[] { new Vector2f(0, 0), new Vector2f(1, 0), new Vector2f(0, 1), new Vector2f(1, 1) };
+                    for (int k = 0; k < 4; ++k) Assert.Equal(uv[k], m.GetVertexUV(VertexAt(m, P[k])));
+                    break;
+                case "v/vt/vn":
+                    Assert.True(m.HasVertexUVs && m.HasVertexNormals);
+                    foreach (int v in m.VertexIndices()) { Assert.Equal(Vector2f.Zero, m.GetVertexUV(v)); Assert.Equal(Vector3f.AxisZ, m.GetVertexNormal(v)); }
+                    break;
+            }
+        }
+
+        // does triangle t have the vertices at P[a], P[b], P[c], in this cyclic order
+        static bool TriangleHas(DMesh3 m, int t, int a, int b, int c)
+        {
+            Index3i tv = m.GetTriangle(t);
+            Vector3d[] q = { m.GetVertex(tv.a), m.GetVertex(tv.b), m.GetVertex(tv.c) };
+            for (int r = 0; r < 3; ++r)
+                if (q[r] == P[a] && q[(r + 1) % 3] == P[b] && q[(r + 2) % 3] == P[c]) return true;
+            return false;
         }
 
         [Fact]
@@ -83,6 +140,9 @@ namespace geometry3Sharp.Tests
             DMesh3 m = Read("v 0 0 0\nv 1 0 0\nv 2 1 0\nv 1 2 0\nv 0 1 0\nv 3 0 0\nv 3 1 0\nf 1 2 3 4 5\nf 2 6 7 3\n");
             Assert.Equal(7, m.VertexCount);
             Assert.Equal(5, m.TriangleCount);
+            // the fan (v0, vi, vi+1) of each polygon
+            var pts = new[] { new Vector3d(0, 0, 0), new Vector3d(1, 0, 0), new Vector3d(2, 1, 0), new Vector3d(1, 2, 0), new Vector3d(0, 1, 0), new Vector3d(3, 0, 0), new Vector3d(3, 1, 0) };
+            Assert.Equal("", Invariance.GeometricDifference(Reference(pts, new[] { new[] { 0, 1, 2 }, new[] { 0, 2, 3 }, new[] { 0, 3, 4 }, new[] { 1, 5, 6 }, new[] { 1, 6, 2 } }), m));
         }
 
         [Fact]
@@ -92,6 +152,9 @@ namespace geometry3Sharp.Tests
             DMesh3 m = Read("v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\nv 5 5 5\nv 6 5 5\nv 5 6 5\nf -3 -2 -1\nf 1 2 4\n");
             Assert.Equal(3, m.TriangleCount);
             Assert.Equal(6, m.VertexCount);
+            // first face: the three vertices before it; second: the three after; third: absolute 1 2 4
+            var pts = new[] { new Vector3d(0, 0, 0), new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(5, 5, 5), new Vector3d(6, 5, 5), new Vector3d(5, 6, 5) };
+            Assert.Equal("", Invariance.GeometricDifference(Reference(pts, new[] { new[] { 0, 1, 2 }, new[] { 3, 4, 5 }, new[] { 0, 1, 3 } }), m));
         }
 
         [Fact]

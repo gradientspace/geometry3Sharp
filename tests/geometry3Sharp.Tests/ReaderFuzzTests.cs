@@ -500,40 +500,87 @@ namespace geometry3Sharp.Tests
             "d 0.75\nNs 96.078431\nNi 1.45\nsharpness 60\nillum 2\nmap_Kd tex/red.png\n\n" +
             "newmtl blue\nKd 0.05 0.1 0.8\nTr 0.25\nillum 1\nmap_Ka a.png\nmap_Ks s.png\n";
 
-        static string CheckMaterialFile(byte[] data)
+        const string MtlObj = "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl red\nf 1 2 3\nusemtl blue\nf 2 4 3\n";
+
+        /// <summary>
+        /// The .mtl bytes read through an OBJ that uses the materials "red" and "blue", once with ReadMaterials directly (its
+        /// code) and once through the OBJ reader (the materials the builder gets). "" = fine, else the failure. The valid file's
+        /// values are asserted by the caller.
+        /// </summary>
+        static string CheckMaterialFile(byte[] data, List<GenericMaterial> materials, out IOReadResult code)
         {
+            code = default(IOReadResult);
             string dir = Path.Combine(Path.GetTempPath(), "g3mtl_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
+            string failure = "";
             try {
                 string path = Path.Combine(dir, "m.mtl");
                 File.WriteAllBytes(path, data);
                 Exception thrown = null;
+                IOReadResult direct = default(IOReadResult), viaObj = default(IOReadResult);
+                var builder = new DMesh3Builder();
                 bool finished = Timed.Finishes(() => {
                     var saved = System.Threading.Thread.CurrentThread.CurrentCulture;
                     try {
                         System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
-                        new OBJReader().ReadMaterials(path);
+                        direct = new OBJReader().ReadMaterials(path);
+                        var reader = new OBJReader();
+                        reader.MTLFileSearchPaths.Add(dir);
+                        ReadOptions options = ReadOptions.Defaults;
+                        options.ReadMaterials = true;
+                        viaObj = reader.Read(new StringReader(MtlObj), options, builder);
                     } catch (Exception e) { thrown = e; }
                     finally { System.Threading.Thread.CurrentThread.CurrentCulture = saved; }
                 }, TimeBudget);
-                if (finished == false) return "no result";
-                // (a bad value skips its line, ReadMaterials returns a code: nothing may be thrown)
-                return thrown == null ? "" : "threw " + thrown.GetType().Name + ": " + thrown.Message;
+                if (finished == false) { failure = "no result"; }
+                else if (thrown != null) failure = "threw " + thrown.GetType().Name + ": " + thrown.Message;
+                else if (viaObj.code != IOCode.Ok) failure = "the OBJ read gave " + viaObj.code + ": " + viaObj.message;
+                // (every line that does not parse is skipped, so the file reads Ok; an empty file cannot be opened)
+                else if (direct.code != IOCode.Ok && !(direct.code == IOCode.FileAccessError && data.Length == 0)) failure = "ReadMaterials gave " + direct.code;
+                else if (builder.Materials.Count > Math.Max(2, data.Length)) failure = builder.Materials.Count + " materials from " + data.Length + " bytes";
+                else {
+                    foreach (OBJMaterial m in builder.Materials)
+                        foreach (Vector3f c in new[] { m.Ka, m.Kd, m.Ks, m.Ke, m.Tf })
+                            if (float.IsInfinity(c.x) || float.IsInfinity(c.y) || float.IsInfinity(c.z))
+                                failure = "an infinite color in material " + m.name;
+                    materials.AddRange(builder.Materials);
+                }
+                code = direct;
             } finally {
-                Directory.Delete(dir, true);
+                // (a worker that timed out may still hold the file open on Windows: that must not hide the failure)
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
+            return failure;
+        }
+
+        [Fact]
+        public void ValidMaterialFile_ReadsItsValues()
+        {
+            var materials = new List<GenericMaterial>();
+            Assert.Equal("", CheckMaterialFile(Encoding.ASCII.GetBytes(ValidMtl), materials, out IOReadResult code));
+            Assert.Equal(IOCode.Ok, code.code);
+            Assert.Equal(2, materials.Count);
+            OBJMaterial red = materials.OfType<OBJMaterial>().Single(m => m.name == "red"), blue = materials.OfType<OBJMaterial>().Single(m => m.name == "blue");
+            Assert.Equal(new Vector3f(0.8f, 0.1f, 0.05f), red.Kd);
+            Assert.Equal(new Vector3f(0.1f, 0.1f, 0.1f), red.Ka);
+            Assert.Equal(0.75f, red.d);
+            Assert.Equal(96.078431f, red.Ns);
+            Assert.Equal(2, red.illum);
+            Assert.Equal("tex/red.png", red.map_Kd);
+            Assert.Equal(new Vector3f(0.05f, 0.1f, 0.8f), blue.Kd);
+            Assert.Equal(0.75f, blue.Alpha);        // Tr 0.25
+            Assert.Equal("a.png", blue.map_Ka);
         }
 
         [Fact]
         public void MutatedMaterialFiles_ReadSafely()
         {
             byte[] valid = Encoding.ASCII.GetBytes(ValidMtl);
-            Assert.Equal("", CheckMaterialFile(valid));
             var failures = new List<string>();
             for (int seed = 0; seed < CasesPerFormat; ++seed) {
                 var rand = new Random(seed * 7919 + 31337);
                 byte[] data = Mutate(valid, true, rand, out string what);
-                string failure = CheckMaterialFile(data);
+                string failure = CheckMaterialFile(data, new List<GenericMaterial>(), out IOReadResult code);
                 if (failure != "") failures.Add($"mtl seed {seed} ({what}): {failure}");
                 if (failure.StartsWith("no result")) break;
             }
