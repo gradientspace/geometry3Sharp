@@ -64,6 +64,12 @@ for (int i = 0; i < 50; ++i) {
 
   See [RemeshCertificateExample.cs](../examples/RemeshCertificateExample.cs).
 - **Spatially varying edge length (`TargetEdgeLengthF`):** Provide a custom sizing function, or use `RemeshSizing.FromWallThickness` to refine thin walls so opposite faces do not fold through each other.
+- **`RemeshSizing.FromCurvature(input, maxDeviation, minEdgeLength)`:** Edges shorter where the surface curves, after Dunyach et al. 2013: L = sqrt(6 eps / k - 3 eps^2), k the largest absolute principal curvature, eps = `maxDeviation`.
+  - Creases (above 30 degrees) and boundaries split the input into smooth patches, so a crease is not read as curvature; flat patches get no length of their own (the global target).
+  - The lengths are graded (at most 0.3 longer per unit of distance) and at least `minEdgeLength` (default 1e-3 of the diagonal). The global target is the longest edge.
+  - **Gain only on mixed curvature:** flat or gently curved parts next to tight curvature (fillets, rounded edges). A surface whose largest curvature is the same everywhere (sphere, cylinder, torus, capsule) gets one length, the uniform target's.
+  - **`maxDeviation` is the formula's target, not a bound:** the measured Hausdorff distance of a remesh is about 1.6 to 3 times it on smooth inputs and up to about 5 times on coarse ones (the remesher splits only above 4/3 of the target, (4/3)^2 = 1.8 alone, and the curvature of a faceted input is estimated). Check the result with `RemeshCertificate`.
+  - Measured on procedural shapes: rounded boxes and ellipsoids need 0.12 - 0.54 of the triangles of a fine uniform remesh (whose error is slightly smaller), and are better than a uniform remesh with the same count; cylinders, cones, gears and the torus gain nothing ([design/REMESH_SIZING.md](../design/REMESH_SIZING.md)). Combine with `FromWallThickness` as the smaller of the two: [CurvatureSizingExample.cs](../examples/CurvatureSizingExample.cs).
 - **`RemesherPro`:** Extends `Remesher` with active-set `FastestRemesh()`, `SharpEdgeReprojectionRemesh()`, and `FastSplitIteration()`. Queued passes are deterministic across thread counts.
 
 ### Quality Post-Pass (`RemeshQualityPass`, opt-in)

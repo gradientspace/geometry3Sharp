@@ -726,6 +726,30 @@ comparison of ends, and the lemma both ways. SAT: the assumptions, both decision
 four mutants. `test_tritri_prefilter.py` runs it and checks a source contract on `apart_on_the_line` (the lines
 that the model describes). All 14 queries take well under a second.
 
+* `alpha_wrap_fix_star.py` (issue `#1607`) checks small bounded models (N = 4 to 5 cells, so no int32 or star-size
+  bound is proved; the replays enforce the 3-star-facet bound of a 3D Delaunay vertex star) of the one-pass manifold
+  step in `mesh_ops/MeshAlphaWrap.cs`:
+  * **Tied to the code (constants and expressions read from or transcribed from the C#):** `before` is a strict total order
+    on distinct `K` and equals the reference scan order (`preferred_flip`, then `a.K < b.K`); bounded-graph exactness of
+    `join_flip`'s `nIn = nIn + 1 - distinct` across out-of-order `deadCells`; the spanning-forest cut-off (BFS
+    reattachment to a fixpoint) equals the exact set of outside cells disconnected from the boundary; the graph criterion
+    behind `outside_stays_connected` (degree-1 removal, neighbour reachability).
+  * **Lemmas (follow from the model alone, not from the code):** `lemma_dead_cells_isolated_from_surviving_outside`,
+    `lemma_non_neighbour_joins_never_improves`, `lemma_degree_one_removal_keeps_connectivity`,
+    `lemma_neighbour_reachability_equals_global_connectivity`, `lemma_reattached_forest_given_layered_parent` (the strictly lower BFS layer
+    of the new parent is an assumption about the C# BFS order, not derived from it).
+  * **Controls** (`*_control_*`) are mutated reruns of the matching obligation and must be sat: reversed `K`, `preferred_flip`
+    alone, one-hop reattachment, non-root boundary, dropped `+ 1`, an unfinished reachability, no layer decrease, `<=` on K (irreflexivity), a volume tolerance (transitivity).
+  * **Pinned for drift detection only (not modelled):** `fix_star` itself, `heap_push`, `heap_pop`, `uf_find`,
+    `join_candidate`, `build_outside_tree` and `star_components`. Dropped as premise arithmetic: the non-fallback progress
+    step and the comb-star work bound (the exact comb work W = 570 stays as a Python replay).
+  Three Python replays mirror `fix_star` (stale-key demotion, a degree-3 comb star, a non-exterior cycle with early exit).
+  Full 3D Delaunay star geometry, floating-point `NaN` volumes and benchmark timings are outside this pilot.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_fix_star.py -v
+```
+
 ## Pilot 7: the separating-axis prefilter (a candidate rule, not library code)
 
 `separating_axis.py` checks the lemma of docs/design/SNAP_ROUNDING_3D.md section 5.3: two triangles whose projections
@@ -914,6 +938,33 @@ python3 tools/Z3Pilot/split_termination.py --out /tmp/split-termination.json
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_split_termination.py' -v
 ```
 
+* `delaunay3_cospherical.py` (`comp_geom/Delaunay3.cs`). Three kinds of rows; the claims below are what they show.
+  * **Code-tied obligations** (constants and operators are read from the C# text; each has a `_control_` row that reruns it on a
+    one-change copy of the source and must be sat): `fast_scale_degree4_no_overflow` (the largest `Circumcenter` term, at most
+    `18 M^4` with `M = FastScaleMax`, stays below `DBL_MAX`; the control uses `FastScaleMax = 2^260`) and
+    `cavity_membership_is_strictly_inside` (the cavity test of `Insert` is `InCircumsphere(...) > 0`: a cospherical cell is not
+    taken; the control uses `>= 0`). Overflow only: **underflow of the plain path is not excluded** (the bound is on the largest
+    component of each edge, not on single components or cancellation, and `Circumcenter` has no column guard); replay 7 exhibits
+    it (`a = 0, b = (t,0,1), c = (0,t,.5), d = (-t,-t,.25)`, `t = 2^-540`, also on upstream).
+  * **`lemma_*` rows** are generic facts that do not read the C#: exact Delaunay strict cavity is star-shaped and cospherical
+    adjacent tetrahedra share their membership (`QF_NRA`, with a non-Delaunay control); the 3-ball cavity Euler identity
+    `F = 2T + 2 - 2 E_i` and, under the *assumption* that every pair of boundary vertices is an interior edge (the cospherical
+    scenario, not derived from the code), `2T = V_b^2 - 5 V_b + 6` and `T > c F` for `V_b >= 4c + 5`; the Portaneri et al.
+    ball-centre separation / open-offset clearance facts (`QF_LRA`; no `MeshAlphaWrap` code is pinned for them);
+    per-edge `Circumcenter` scaling and row + column `CellVolume` scaling (`det(R M C) = prod(r) prod(c) det(M)`). Their
+    controls drop one premise or one scale factor.
+  * **binary64 replays** run Python mirrors of the C# helpers (not the C#), with `FastScaleMin/Max` read from the source:
+    `2^±270`/`2^±600`, mixed-exponent anisotropic axes, `pre == 1`, `|cc - a| > DBL_MAX` rescaled frame, anisotropic/rotated
+    sliver `CellVolume`, `WithinSeparation` underflow/overflow, and the column-underflow hole (7).
+
+  The spans pinned in `DT_ANCHORS` but not modelled (the weighted in-sphere test of `SymbolicPerturbation`, the star-shape growth
+  loop, `AssignInsertIds`, `ApplyInsert`, the `Locate` walk) are pinned for drift detection only. Full 3D Delaunay walk
+  performance is outside this pilot.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_delaunay3_cospherical.py -v
+```
+
 ## Step loops (pilot 5, `step_loops.py`, QA 2.0 T14, 2026-11-12)
 
 The step loops of `MeshRoundingRepair` (`for (double s = s0; s <= bound; s *= 4)` in `fix_degenerate` twice and in `try_separate`, `s *= 16`
@@ -988,6 +1039,16 @@ monotonicity of a rounded subtraction or product): that a coordinate within the 
 python3 tools/Z3Pilot/clipper_frame.py --out /tmp/clipper-frame.json
 python3 -m unittest discover -s tools/Z3Pilot -p 'test_clipper_frame.py' -v
 ```
+
+## Alpha Wrap oracle pruning and range
+
+Run `python3 tools/Z3Pilot/alpha_wrap_oracle.py` (or `python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_oracle.py -v`) for the local obligations, the source-drift checks (3 anchors: `face_separates`, `gap_exceeds`, `clip`) and the binary64 witnesses for `mesh_ops/AlphaWrapOracle.cs`. Each UNSAT obligation has a mutated rerun (the C# selection swapped or the old path rule) that goes SAT:
+
+- **Face-plane box projection (`face_separates`):** proves that `bmin` (sum of the per-axis minimum of `axis_k * mn_k`, `axis_k * mx_k`) and `bmax` bound `axis · p` for every point `p` in `[mn, mx]` (real arithmetic; the rounding argument, that both sums add in the same order, is in the C# comment). Mutated reruns: `bmin` selecting the maximum, `bmax` selecting the minimum, no sign selection.
+- **Interval clip (`clip`):** proves the sign-selected products enclose `x * inv` for `dir > 0` and `dir < 0` (real arithmetic; the `Down`/`Up` widening is not modelled; the non-finite-reciprocal branch of `clip` is inside the pinned span for drift detection only, not modelled; the outward-rounding layers (box `Down`/`Up`, reciprocal bracket, product `Down`/`Up`) are defence in depth: each alone covers the rounding error of the step it brackets, so removing one layer is not observable and only removing all of them is, as `FirstEntry_OppositeRoundingInClip_MatchesBruteForce` shows). Mutated reruns: the reciprocal bounds swapped, for each direction.
+- **`gap_exceeds` control flow:** a small binary format (5 exponent, 7 significand bits; a binary64 multiplier is too slow for the solver) model of the path rule: the squared comparison iff `gap2 = margin^2 * l2` is normal and finite, whatever `gap` is. Proves the answer is monotone in `gap`. The mutated rerun (the old rule: also requires `gap * gap` normal) is SAT, with its counterexample in the (5,7) format; in binary64 the non-monotone cases lie near `margin * len = 2^-511` (the C# test `GapExceeds_IsMonotoneInGap_NearTheSquaredRangeEdge` runs the real code).
+- **Not modelled, not pinned:** the slab slack (derivation in the C# comment at `tet_rec`), `Tet`, `Seg`, `box_box_apart`, `sphere_entry`. Their behaviour is tested in C#.
+- **Binary64 witnesses:** arithmetic facts about the inputs of the C# regression tests (`margin^2` underflow or subnormal, `margin^2 * l2` overflow, `1 / dir` overflow, UTM inward rounding, 3-rounding clip). They do not run the C# code; the C# tests with the same inputs do (`TetrahedronTouches_TinyMarginAtLargeScale_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_BoxCheckDoesNotFalsePrune`, `..._HugeMarginAtSmallScale_PreservesSeparation`, `FirstEntry_SubnormalDirection_...`, `FirstEntry_UtmSmallRadius_...`, `FirstEntry_OppositeRoundingInClip_...`).
 
 ## Continuous collision: corner error and axis discard
 
