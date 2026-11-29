@@ -760,6 +760,28 @@ factor 16 (S1), without its `1e-15` (S3), the condition `0.8 hypot` and the angl
 30 queries in about 0.6 s in all, the slowest (D1) about 0.5 s (0.45 to 0.53 s measured; one query of the whole norm took up to the 120 s timeout,
 review of #1624, hence the split); the report records each query's time; result of 2026-11-25: `results/antipodal_segment_2026-11-25.json`.
 
+* `alpha_wrap_pinch_bisection.py` checks `RefineNonManifold` / `PullPinchPoints` (`#1045`,
+  `docs/design/ALPHA_WRAP_MANIFOLD_QUALITY.md`) in `mesh_ops/MeshAlphaWrap.cs` and
+  `mesh_ops/AlphaWrapOracle.cs`. Rows read from the C# text (each has a `_control_` row that reruns it on a
+  one-change copy of the source and must be sat): the accept test of `pulled_pinch_point`
+  (`dx >= offset && dx <= PullMaxOffsets * offset`: an accepted pulled point is at most 2 offsets
+  from the input, and the test rejects the ray where `cc` lies inside the offset), the
+  `steiner >= MaxSteinerPoints` guard before the insertions of `refine_non_manifold` and of the
+  `refine_and_carve` loop (steiner stays within the limit), the `inserted == 0` break (a continuing round
+  adds Steiner points), and the `disc < 0` rejection of `sphere_entry` (a `disc <= 0` copy is sat).
+  Rows named `lemma_*` are premise-level geometry or design analysis with no C# text behind them: the pulled
+  point's parameter, separation and clearance from the offset ball, the law-of-sines angle bound, and the
+  1-Lipschitz bisection analysis (the C# does not prune; its exit bisection runs 60 fixed steps). Three
+  `binary64` replays are Python mirrors, not the C# code (Soup 42/28, the grazing tangent, the
+  `rule_intersection` 60-step stalls). The obligations are over the reals: there is no floating-point
+  link (the report lists the assumptions). `project_to_offset` and `pinch_point` are pinned for drift detection only;
+  `FirstEntry`, `rule_intersection`, `cells_moved_by_manifold_step` (the `LocalPinchTrials` confirmation) and the
+  option fields are neither pinned nor proved. The parallel-round limit guard and the quality loop are not modelled.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_pinch_bisection.py -v
+```
+
 ## Pilot 8: the plateau variant of the position search (a design, not library code)
 
 `plateau_search.py` checks the argument of docs/design/SNAP_ROUNDING_3D.md section 10 for a position search that also
