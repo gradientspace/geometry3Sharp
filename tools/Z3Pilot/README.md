@@ -760,6 +760,28 @@ factor 16 (S1), without its `1e-15` (S3), the condition `0.8 hypot` and the angl
 30 queries in about 0.6 s in all, the slowest (D1) about 0.5 s (0.45 to 0.53 s measured; one query of the whole norm took up to the 120 s timeout,
 review of #1624, hence the split); the report records each query's time; result of 2026-11-25: `results/antipodal_segment_2026-11-25.json`.
 
+* `alpha_wrap_pinch_bisection.py` checks `RefineNonManifold` / `PullPinchPoints` (`#1045`,
+  `docs/design/ALPHA_WRAP_MANIFOLD_QUALITY.md`) in `mesh_ops/MeshAlphaWrap.cs` and
+  `mesh_ops/AlphaWrapOracle.cs`. Rows read from the C# text (each has a `_control_` row that reruns it on a
+  one-change copy of the source and must be sat): the accept test of `pulled_pinch_point`
+  (`dx >= offset && dx <= PullMaxOffsets * offset`: an accepted pulled point is at most 2 offsets
+  from the input, and the test rejects the ray where `cc` lies inside the offset), the
+  `steiner >= MaxSteinerPoints` guard before the insertions of `refine_non_manifold` and of the
+  `refine_and_carve` loop (steiner stays within the limit), the `inserted == 0` break (a continuing round
+  adds Steiner points), and the `disc < 0` rejection of `sphere_entry` (a `disc <= 0` copy is sat).
+  Rows named `lemma_*` are premise-level geometry or design analysis with no C# text behind them: the pulled
+  point's parameter, separation and clearance from the offset ball, the law-of-sines angle bound, and the
+  1-Lipschitz bisection analysis (the C# does not prune; its exit bisection runs 60 fixed steps). Three
+  `binary64` replays are Python mirrors, not the C# code (Soup 42/28, the grazing tangent, the
+  `rule_intersection` 60-step stalls). The obligations are over the reals: there is no floating-point
+  link (the report lists the assumptions). `project_to_offset` and `pinch_point` are pinned for drift detection only;
+  `FirstEntry`, `rule_intersection`, `cells_moved_by_manifold_step` (the `LocalPinchTrials` confirmation) and the
+  option fields are neither pinned nor proved. The parallel-round limit guard and the quality loop are not modelled.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_pinch_bisection.py -v
+```
+
 ## Pilot 8: the plateau variant of the position search (a design, not library code)
 
 `plateau_search.py` checks the argument of docs/design/SNAP_ROUNDING_3D.md section 10 for a position search that also
@@ -785,6 +807,21 @@ check. Not modelled: the candidates and their seeded order (any sequence termina
 (the candidates are those of the built search), and the state besides the positions that a build must restore (the
 note, 10.5). 28 queries and P2, under a second; result of 2026-11-15: `results/plateau_search_2026-11-15.json`.
 `test_plateau_search.py` also checks that no state but the end is stuck, and holds a source contract on the probe.
+
+* `alpha_wrap_passes.py` for `AlphaWrapFeaturePass` and `AlphaWrapQualityPass`. Tied to the C#: `SegmentGrid.ClampCell` (its
+  `CellLimit` and clamp returns are read from the source; no clamped index + 1 reaches `Int32.MaxValue`; a rerun on a source with
+  `CellLimit = 2^31` is sat). Lemmas in real arithmetic (rows `lemma_*`, not tied to constants or rounding of the C#; each has a
+  one-term-change control that is sat): the uncapped miter shift lies on both offset planes, capping in dimensionless offset units gives
+  `|s| = M * offset` (that the binary64 `k * dl` is `M` is not shown), `crease_point` satisfies both plane equations, monotone clamping to
+  `[-1, 66]` preserves overlap, and the `unit_normal` threshold is scale invariant. The binary64 replays are Python mirrors of the
+  old formulas at `2^600`, `2^-600`, `2^-540` and `2^-537`; they do not execute the C#. The anchors (`build_miters`, `crease_point`,
+  `unit_normal`, `SegmentGrid` up to `SegmentWithin`, `build_protected`, `angle`) only detect drift of the source and are not modelled.
+  `SegmentTriangleWithin`, `SegmentWithin`, `SafePointSegmentDistance` and `AnyWithin` are neither modelled nor pinned: the C# tests
+  (for example `SegmentTriangleWithin_NearButDisjoint_DecidedByTheLinearDistance`) check them.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_passes.py -v
+```
 
 ## Mesher checks (pilot 3, `mesher_checks.py`, 2026-11-08)
 
@@ -837,6 +874,26 @@ absolute error of at most `2^-1075`. Additions and subtractions of doubles are e
 - (b3): the geometric step that an encroaching vertex projects into the piece.
 - Not encoded at all: Shewchuk's termination theorems, the 25.65 degree value as a number (`arcsin(sqrt 3 / 4) = 25.659 degrees` is a numeric
   fact, not checked by Z3), and every termination argument of #394 and rule C beyond the inequalities above (they are measured, not proved).
+
+* `alpha_wrap_rounds_conflicts.py` checks parallel round reservation properties, livelock-freedom,
+  worst-case hub deferral amplification, and candidate conflict-set relaxations (A, B, C, and A+C)
+  for `MeshAlphaWrap.carve_rounds_loop` and `Delaunay3` round insertion (`#774`,
+  `docs/design/ALPHA_WRAP_ROUNDS.md`). The reservation sets of the four gate classes are a
+  hand-written model; the nine source anchors (`carve_rounds_loop`, `PlanInsert` read set,
+  `AssignInsertIds`, `ApplyInsert`) only detect drift of the transcribed spans and do not prove the
+  model equals the code. Write-write disjointness, read-after-write absence and the cavity-closure
+  argument are obligations of `alpha_wrap_carving.py` and are not repeated here. Rows named `lemma_*`
+  (first gate never deferred, accounting identity of a round) hold by construction of the model. Every
+  other unsat row has a sat control that mutates one policy flag of the model, enforced by the unit
+  test: same-cell carves without pop dedup, facet-slot disjointness on shared outer neighbours under
+  Relaxation A, the Insert + Carve duplicate push, adjacent cavities (Relaxation B) and Relaxation C
+  alone versus A+C. The 4-gate progress rows show `kept + consumed >= 1` and `deferred <= live - 1`.
+  Three 4-facet-per-tetrahedron Python replays are mirrors, not executions of the C#. Full 3D Delaunay
+  geometry, `WorkerTeam` thread scheduling, and corpus wall times remain outside this pilot.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_rounds_conflicts.py -v
+```
 
 ## Split termination (pilot 4, `split_termination.py`, QA 2.0 T14, 2026-11-12)
 
@@ -904,6 +961,18 @@ python3 -m unittest discover -s tools/Z3Pilot -p 'test_step_loops.py' -v
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_interval_segment_pilots.py -v
 ```
+
+## Alpha size field range and pruning
+
+Run `python3 tools/Z3Pilot/alpha_size_field.py` (or `python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_size_field.py -v`) for the local obligations, source-drift checks (6 anchors) and binary64 replays on `mesh_ops/AlphaSizeField.cs`. Each real-arithmetic obligation reads the C# expression it is about from the source (the reach guard and radius, the thinning cube size, `ThinIndexLimit`, the margin factor of `BoxDistanceLower`, the rounding direction of its gaps, the operators of the pruning bound) and runs again on a mutated copy of that text; the rerun must be satisfiable (the `__control_` row beside each unsat row, checked by the test).
+
+- **Reach cutoff (`lemma_`, exact reals):** no sample with `alpha_m >= alpha_min` beyond `radius` can improve `alpha0`, under the code's `hasReach` guard. Assumption: the callers keep `alphaJ >= alphaMin` (`MeshTetrahedralization` clamps).
+- **Box lower bound:** with the standard model fl = exact (1 +- u), `u = 2^-53`, plus the absolute error of subnormal squares, `BoxDistanceLower^2 <= (1 - 21u) |p - x|^2` for every sample in the box and `<=` the computed distance of the sample, for each pair of plain / scaled `SafeDistance` on the box and sample side. Without the `(1 - 8 eps)` factor the rerun is satisfiable. The rounded-down gaps give `S <= T` (own obligation, rerun with `Up`; `c_i <= fl(g_i) <= |fl(p_i - x_i)|` by monotone rounding, and the sample side also charges the rounding of the difference). The scaled `SafeDistance` model is relative only: subnormal outputs are not modelled (the trailing `Down` covers them). Assumption: `ExactInterval.Down(v) <= v`. `AlphaSizeFieldBoundsTests` checks the function against exact `BigInteger` distances.
+- **Pruning step:** `lower >= best` and `bd <= dist` leave no sample of the cell with a computed value below `lower`, a monotonicity lemma of the code's `+` and `*` in RNE. Z3 cannot decide binary64 multiplication; the 4-bit exponent, 4-bit significand run only illustrates the lemma (and its rerun, `+` replaced by `-`). The binary64 proof rests on the IEEE round-to-nearest monotonicity of `+` and `*`.
+- **Thinning:** points in one cube of side `h` (from the source) perturb `At` by less than `sqrt(3) slope alpha_min / 2`; `|floor(p / h)| > ThinIndexLimit` implies the binary64 neighbour spacing exceeds `h`, so the exact-bits key of the wide axes loses no merge (rerun with a limit below `2^53`).
+- **Binary64 replays** (`SafeDistance` is mirrored in Z3 floating point): wide thinning index `2^63 > ThinIndexLimit`; subnormal `r^2` (the old `d2 <= r2` test skips an inside sample, the code takes `SafeDistance <= radius`); `r = 2^600` (`r^2`, `d^2` overflow, `SafeDistance` is finite); tiny sample distance with a normal `r^2` (the plain sqrt of the subnormal `d2` is 17 % off, `SafeDistance` is not).
+
+Not modelled and not pinned: the query window (`TryQueryKey`, the clamp, the `> 16` cell full scan), the NaN guards and `BuildBounds`; `TetMeshLocalAlphaTests` and `AlphaSizeFieldBoundsTests` cover them.
 
 ## Clipper2 frame (pilot 6, `clipper_frame.py`, QA 2.0 T10, 2026-11-12)
 
