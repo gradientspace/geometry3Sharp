@@ -13,7 +13,8 @@
 // sizing=<f>: Remesher.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, f) in the "on" runs
 // curv=<f>: RemeshSizing.FromCurvature(input, f x diagonal) against uniform remeshes (see Curv), with a "curved" group of
 //   rounded boxes, ellipsoids and a torus; curv_pre=<k>: k uniform passes before the field in the adaptive run (R1 of
-//   docs/design/REMESH_SLIVER_OVERSHOOT.md); curv_nosplit=<k>: its first k passes without splits (R2)
+//   docs/design/REMESH_SLIVER_OVERSHOOT.md); curv_nosplit=<k>: its first k passes without splits (R2);
+//   curv_order=longest: its passes visit the edges longest first (S2)
 // slivers=<n1,n2,..>: instead of the cases, cylinders of n slices whose caps are zigzag strips (long thin triangles across
 //   the disks, as CAD STL exports; two crease loops of n segments), uniform at the input's mean edge and adaptive
 //   (FromCurvature, curv=<f>, default 0.001): the time, the final and the peak triangle count of the 20 passes (the peak's
@@ -192,6 +193,13 @@ static class Program
                 return 2;
             }
             set(v);
+        }
+        if (A.ContainsKey("curv_order")) {
+            if (!(A["curv_order"] == "longest" || A["curv_order"] == "id") || !(curvF > 0)) {
+                Console.Error.WriteLine("curv_order=<longest|id>: with curv=");
+                return 2;
+            }
+            curvLongestFirst = A["curv_order"] == "longest";
         }
         if (curvF > 0)
             foreach (var (name, m) in CurvedCases())
@@ -433,6 +441,32 @@ static class Program
     // curv_pre=<k>, curv_nosplit=<k> (0 - 20, default 0): the two overshoot remedies R1 and R2 of
     // docs/design/REMESH_SLIVER_OVERSHOOT.md, applied to the adaptive run only (the uniform baselines are unchanged)
     static int curvPre, curvNoSplit;
+    // curv_order=longest (#1796, S2 of docs/design/REMESH_SLIVER_OVERSHOOT.md): the adaptive run's passes visit their edges
+    // longest first (LongestFirstRemesher); default (id): the remesher's own order
+    static bool curvLongestFirst;
+
+    // each pass visits the edges that exist at its start longest first (ties by id) instead of Remesher's modulo order, so
+    // the long edges of sliver triangles are split after the short edges around them were collapsed or flipped (the
+    // spike S2; it sorts the edges each pass, O(E log E))
+    sealed class LongestFirstRemesher : Remesher
+    {
+        List<int> order = new List<int>();
+        int idx;
+        public LongestFirstRemesher(DMesh3 m) : base(m) { }
+        protected override int start_edges()
+        {
+            order = mesh.EdgeIndices().Select(e => { var ev = mesh.GetEdgeV(e); return (e, l: mesh.GetVertex(ev.a).DistanceSquared(mesh.GetVertex(ev.b))); })
+                .OrderByDescending(x => x.l).ThenBy(x => x.e).Select(x => x.e).ToList();
+            idx = 0;
+            return order.Count > 0 ? order[0] : 0;
+        }
+        protected override int next_edge(int cur_eid, out bool bDone)
+        {
+            idx++;
+            bDone = idx >= order.Count;
+            return bDone ? 0 : order[idx];
+        }
+    }
     static double profBuild; static long profQueries, profQueryTicks;
     static List<(double s, int tris, int modified)> profPasses = new List<(double, int, int)>();
     static int Curv(List<(string group, string name, DMesh3 input, double target)> cases, double quality, int runs)
@@ -480,7 +514,7 @@ static class Program
             Console.WriteLine($"{{\"group\":\"{c.group}\",\"case\":\"{c.name}\",\"uniform\":[{u.n},{F(u.h)},{F(u.t)}],\"adaptive\":[{a.n},{F(a.h)},{F(a.t)},{(a.clean ? 1 : 0)}],\"same_count\":[{s.n},{F(s.h)},{(s.clean ? 1 : 0)}],\"fine\":[{f.n},{F(f.h)},{(f.clean ? 1 : 0)}],\"uniform_clean\":{(u.clean ? 1 : 0)}}}");
         }
         Console.WriteLine();
-        Console.WriteLine($"## RemeshSizing.FromCurvature, eps = {curvF.ToString(CultureInfo.InvariantCulture)} x diagonal, MinTriangleQuality = {quality.ToString(CultureInfo.InvariantCulture)}{(curvPre > 0 ? $", curv_pre {curvPre}" : "")}{(curvNoSplit > 0 ? $", curv_nosplit {curvNoSplit}" : "")} (Hausdorff: certified, the larger direction, over eps; means over the cases)");
+        Console.WriteLine($"## RemeshSizing.FromCurvature, eps = {curvF.ToString(CultureInfo.InvariantCulture)} x diagonal, MinTriangleQuality = {quality.ToString(CultureInfo.InvariantCulture)}{(curvPre > 0 ? $", curv_pre {curvPre}" : "")}{(curvNoSplit > 0 ? $", curv_nosplit {curvNoSplit}" : "")}{(curvLongestFirst ? ", curv_order longest" : "")} (Hausdorff: certified, the larger direction, over eps; means over the cases)");
         Console.WriteLine("| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |");
         Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|");
         foreach (var g in rows.GroupBy(r => r.group)) {
@@ -574,7 +608,7 @@ static class Program
     static DMesh3 Remesh(DMesh3 input, double target, double quality, bool prevent, double pinAngle, double sizingFraction, out int rejectedPasses, out int siRejected)
     {
         DMesh3 mesh = new DMesh3(input);
-        Remesher r = sweep ? new SweepRemesher(mesh) : new Remesher(mesh);
+        Remesher r = sweep ? new SweepRemesher(mesh) : (curvOn && curvLongestFirst ? new LongestFirstRemesher(mesh) : new Remesher(mesh));
         r.SmoothSpeedT = 0.5; r.MinTriangleQuality = quality;
         r.SetProjectionTarget(MeshProjectionTarget.Auto(input));
         MeshConstraintUtil.PreserveBoundaryAndFeatures(r, 30);

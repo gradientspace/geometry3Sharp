@@ -584,7 +584,7 @@ Thingi10K runs only on GitHub-hosted runners, never in a session container. The 
 (`workflow_dispatch` only) builds this benchmark at a given `ref`, fetches the selection of `benchmarks/RemeshBenchmark/fetch_data.py`
 at run time (nothing is committed) and runs `thingi=<selection> only=^[0-9]+$` with the given `args` (space-separated `key=value` of
 this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv curv_pre
-curv_nosplit runs fidelity`). The summary tables go to the step summary and to the job log, the 20 slowest cases with their seconds (summed over
+curv_nosplit curv_order runs fidelity`). The summary tables go to the step summary and to the job log, the 20 slowest cases with their seconds (summed over
 the case's timed remeshes) to the job log, the raw output (JSON per case) to the artifact
 `remesh-quality-<run id>`. **Dispatch one run at a time:** the workflow's concurrency group keeps one run going and one pending,
 and a newer dispatch replaces the pending one (it is cancelled before it starts).
@@ -593,7 +593,8 @@ Examples:
 - the quality post-pass: `post=0.005 runs=3 fidelity=0`;
 - the curvature sizing: `quality=0.2 curv=0.001 runs=1`;
 - the overshoot remedies of [REMESH_SLIVER_OVERSHOOT.md](../../docs/design/REMESH_SLIVER_OVERSHOOT.md):
-  `quality=0.2 curv=0.001 runs=1 curv_nosplit=3` (R2) or `... curv_pre=3` (R1). Both change only the adaptive run.
+  `quality=0.2 curv=0.001 runs=1 curv_nosplit=3` (R2), `... curv_pre=3` (R1) or `... curv_order=longest` (S2, longest
+  edges first). Each changes only the adaptive run.
 
 ## Decision
 - `g3cli remesh` turns the option on: `min_quality` defaults to 0.2 (`--min-quality 0` for the old behaviour). On the
