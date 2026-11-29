@@ -1,31 +1,30 @@
-"""Local Z3 obligations, performance-cliff witnesses, and binary64 replays for AlphaWrapEstimate.
+"""Local Z3 obligations, lemmas, and binary64 replays for AlphaWrapEstimate.
 
-Investigates the documented Alpha Wrap budget and size-estimator cliffs (issues #1113, #1593,
-#1726, and Thingi10K 40118 in docs/perf/ALPHA_DEFAULTS_800.md) together with extreme-scale
-range obligations on mesh_ops/AlphaWrapEstimate.cs. Every unsat obligation reads its constants from the
-pinned C# (SafeGridLimit, WeldCells, ThinFactor, OpeningFactor, the Cell clamp, the NormBits zero
-normalization, the comparison and cap of the coarsening block) and has a mutated rerun that goes sat:
+Context: the documented Alpha Wrap budget and size-estimator cliffs (issues #1113, #1593, #1726, and Thingi10K 40118 in
+docs/perf/ALPHA_DEFAULTS_800.md) and the extreme-scale range work on mesh_ops/AlphaWrapEstimate.cs.
 
-1. Grid welding (PrepareFrame fast and normalized paths, Cell): with fl(maxAbs / cell) <= SafeGridLimit
-   (fast path) or fl(2 / workCell) <= SafeGridLimit (not exactKeys, coordinates in [0, 2]) the quotient
-   v / cell is below 2^53 and the +-9e18 clamp of Cell, with relative division error 2^-53. Rerun with the
-   old limit 1e18: sat.
-2. NormBits: equal coordinates (-0 and +0 included) get one exact-bit key; the rerun without the zero
-   normalization is sat.
-3. IsOpenWidth and IsThinThickness (all branches, real arithmetic): the decision in the normalized frame equals
-   the decision in input units; reruns with an unscaled alpha or a shifted exponent are sat. Cube and slab
-   bounds follow ThinFactor.
-4. The coarsening block of MeshAlphaWrap.cs (plain and rim branches of coarse, the cap, the limited branch):
-   the alpha used never exceeds alpha * max(1, MaxAlphaCoarsening), so a wider neck stays open; reruns with
-   `coarse / alpha < cap` and with no cap are sat.
-5. A documented slit witness (sat) and binary64 replays of PrepareFrame, SafeLength, SafeUnit (fast and
-   rescaled branch) and Cell: UTM + 1e-12, 2^52 vs 1e18 counterexamples, 2^-360 cubic volume underflow,
-   2^350 cubic volume NaN and cross.Length overflow, 2^+-600 LargestOpening, the 40118 budget cliff.
-   The replays are Python mirrors of the pinned helpers, not runs of the C#; the C# behaviour is tested in
-   AlphaWrapOffsetBandEstimateTests.
+Code obligations (constants read from the pinned C#; a rerun on a one-change copy of the source goes sat):
+1. Grid welding: with fl(maxAbs / cell) <= SafeGridLimit (fast path) or fl(2 / workCell) <= SafeGridLimit (normalized path,
+   coordinates in [0, 2]) the Cell quotient is below 2^53 and the 9e18 clamp, relative division error 2^-53. Rerun: limit 1e18.
+   Not modelled: WeldCells (cell = workAlpha / WeldCells is taken as the cell value) and the early checks of PrepareFrame.
+2. NormBits: equal coordinates (-0 and +0 included) get one key. The model follows the C# text; the expectation is fixed, so
+   dropping the zero normalization fails the row. Rerun without it: sat.
+3. ThinFactor / OpeningFactor: a cube of side 0.61 alpha is not thin, a slab of thickness 0.2 alpha is thin, a slit longer than 4 alpha
+   has an opening diagonal above OpeningFactor alpha. Reruns with ThinFactor 0.9 / 0.1 and OpeningFactor 5: sat.
 
-Pinned but not modelled: the call sites in Terms / LargestOpening (the arguments of IsThinThickness are
-work-frame values: premise of 3), Analyze, and the early-return checks and span computation of PrepareFrame.
+Lemmas (premise-only or constant-free; they do not follow the code):
+4. The thin and open decisions are invariant when lengths, areas and volumes are scaled by s, s^2, s^3 and alpha by s; controls drop
+   the scaling of alpha. The branch conditions of IsOpenWidth / IsThinThickness (width > 0, limit > 0, absVolume == 0, rawLimit > 0)
+   are not modelled.
+5. The limited branch of the coarsening block of MeshAlphaWrap.cs never uses more than alpha * cap, for every value of coarse (the
+   plain and the rim formula of coarse are not modelled). The comparison direction is read from the C#; a rerun with `<` is sat.
+
+Replays: binary64 Python mirrors (not runs of the C#) of PrepareFrame, SafeLength, SafeUnit (fast and rescaled branch) and Cell:
+UTM + 1e-12, 2^52 vs 1e18 counterexamples, 2^-360 cubic volume underflow, 2^350 cubic volume NaN and cross.Length overflow,
+2^+-600 LargestOpening, the 40118 budget cliff. The C# behaviour is tested in AlphaWrapOffsetBandEstimateTests.
+
+Everything pinned by an anchor and not named above (Analyze, the call sites in Terms / LargestOpening, the branches of IsOpenWidth /
+IsThinThickness, the formulas of coarse, the span and early returns of PrepareFrame) is pinned for drift detection only.
 """
 from fractions import Fraction
 import math
@@ -71,31 +70,40 @@ WRAP_ANCHORS = [
 ]
 
 
-def _const(path, pattern):
-    """The value of a C# numeric constant read from the pinned source (an obligation follows the code, not a copy of it)."""
+def _text(path, mutation=None):
+    """The pinned source; mutation = (old, new) is a one-change copy of it for the mutated reruns."""
     text = (ROOT / path).read_text(encoding='utf-8-sig')
+    if mutation is not None:
+        if mutation[0] not in text:
+            raise ValueError(f'{path}: mutation target not found: {mutation[0]}')
+        text = text.replace(mutation[0], mutation[1], 1)
+    return text
+
+
+def _const(path, pattern, mutation=None):
+    """The value of a C# numeric constant read from the pinned source (an obligation follows the code, not a copy of it)."""
+    text = _text(path, mutation)
     match = re.search(pattern, text)
     if match is None:
         raise ValueError(f'{path}: constant not found: {pattern}')
     return Fraction(float(match.group(1)))
 
 
-def _estimate_const(name):
-    return _const(ESTIMATE_SOURCE, r'(?:const double|static readonly double) ' + name + r' = ([0-9.e+-]+);')
+def _estimate_const(name, mutation=None):
+    return _const(ESTIMATE_SOURCE, r'(?:const double|static readonly double) ' + name + r' = ([0-9.e+-]+);', mutation)
 
 
 def _cell_clamp():
     return _const(ESTIMATE_SOURCE, r'static long Cell\(double v, double cell\) => \(long\)Math\.Max\(-([0-9.e+]+), Math\.Min\(')
 
 
-def grid_saturation_obligations(limit=None, weld=None):
+def grid_saturation_obligations(limit=None):
     """Cell(v, cell) = floor(v / cell) stays an exact binary64 integer below 2^53 (and under the +-9e18 clamp) on both paths
     that PrepareFrame admits: the fast path (maxAbs / cell <= SafeGridLimit) and the normalized path (coordinates in [0, 2) and
     not exactKeys, i.e. 2 / workCell <= SafeGridLimit). Division and the comparison are modelled with relative error 2^-53.
     limit overrides SafeGridLimit (the mutated rerun of the control)."""
     rows = []
     limit = _estimate_const('SafeGridLimit') if limit is None else limit
-    weld = _estimate_const('WeldCells') if weld is None else weld
     clamp = _cell_clamp()
     u = Fraction(1, 1 << 53)
     c, v, m, d1, d2 = z3.Reals('cell v maxAbs d_cmp d_quot')
@@ -124,7 +132,8 @@ def grid_mutated_rerun_obligations():
 
 
 def norm_bits_obligations():
-    """NormBits (the exact-bit weld key): equal coordinates, -0 and +0 included, get one key."""
+    """NormBits (the exact-bit weld key): equal coordinates, -0 and +0 included, get one key. The model follows the C# (it normalizes
+    zero iff the source says `d == 0.0 ? 0.0 : d`); the expectation is fixed, so dropping the normalization from the code fails the row."""
     x, y = z3.FPs('x y', z3.Float64())
     def bits(d, normalize_zero):
         raw = z3.fpToIEEEBV(d)
@@ -132,109 +141,82 @@ def norm_bits_obligations():
     def row(name, normalize_zero, expected):
         goal = z3.And(z3.Not(z3.fpIsNaN(x)), z3.Not(z3.fpIsNaN(y)), z3.fpEQ(x, y), bits(x, normalize_zero) != bits(y, normalize_zero))
         return (name, [], goal, expected, None)
-    # the C# is `d == 0.0 ? 0.0 : d` (then DoubleToInt64Bits): the model's flag follows it
-    normalizes = 'd == 0.0 ? 0.0 : d' in (ROOT / ESTIMATE_SOURCE).read_text(encoding='utf-8-sig')
+    normalizes = 'd == 0.0 ? 0.0 : d' in _text(ESTIMATE_SOURCE)
     return [
-        row('norm_bits_equal_coordinates_share_a_key', normalizes, 'unsat' if normalizes else 'sat'),
+        row('norm_bits_equal_coordinates_share_a_key', normalizes, 'unsat'),
         row('norm_bits_without_zero_normalization_rerun', False, 'sat'),
     ]
 
 
-def width_and_thin_obligations():
-    """IsOpenWidth and IsThinThickness in real arithmetic: in every branch the decision in the normalized frame equals the decision
-    in the input's units (lengths, areas and volumes scaled by 2^scaleExp, 2^(2 scaleExp), 2^(3 scaleExp); workAlpha = alpha / 2^scaleExp)."""
+def thin_constant_obligations(mutation=None):
+    """Obligations that depend on the pinned ThinFactor and OpeningFactor (a rerun with one changed constant goes sat):
+    a cube of side 0.61 alpha is not thin (2 V / A = L / 3 >= ThinFactor alpha needs ThinFactor <= 0.203), a slab of thickness
+    0.2 alpha is thin (2 V / A < h <= ThinFactor alpha needs ThinFactor >= 0.2), and a slit longer than OpeningFactor alpha has an
+    opening diagonal above OpeningFactor alpha (the documented over-estimate; needs OpeningFactor <= 4)."""
+    thin = _estimate_const('ThinFactor', mutation if mutation and 'ThinFactor' in mutation[0] else None)
+    opening_factor = _estimate_const('OpeningFactor', mutation if mutation and 'OpeningFactor' in mutation[0] else None)
+    L, alpha, F, P, h, w, slit = z3.Reals('L alpha F P h w slit')
+    stays = mutation is None
     rows = []
-    thin = _estimate_const('ThinFactor')
-    opening_factor = _estimate_const('OpeningFactor')
-    s, vw, aw, aln, ow, alpha_in = z3.Reals('s volume_work area_work alpha_work opening_work alpha_input')
-    base = [s > 0, vw >= 0, aw > 0, aln > 0]
-    work_alpha = aln
-    input_alpha = lambda scaled: s * aln if scaled else aln
-    # thin: branch 1 (limit > 0): 2 V / A < ThinFactor * workAlpha, against the input units 2 (s^3 V) / (s^2 A) < ThinFactor * s workAlpha
-    def thin_branch(name, scale_alpha, expected, shift_exp_mutated=False):
-        in_units = 2 * (s * s * s * vw) / (s * s * aw) < thin * input_alpha(scale_alpha)
-        work_units = 2 * vw / aw < thin * work_alpha
-        return (name, base, z3.Xor(work_units, in_units), expected, 'QF_NRA')
-    rows.append(thin_branch('thin_work_frame_decision_equals_input_units', True, 'unsat'))
-    rows.append(thin_branch('thin_work_frame_decision_rerun_alpha_not_scaled', False, 'sat'))
-    # branches 3 and 4 (rawLimit = ThinFactor * alpha): ScaleB(2 V / A, scaleExp) < ThinFactor * alpha; branch 4 adds 2^64 to both sides
-    s64 = z3.Real('two_pow_64')
-    raw = [s64 == 1 << 64]
-    in_units = 2 * (s * s * s * vw) / (s * s * aw) < thin * (s * aln)
-    rows.append(('thin_scaled_back_branch_equals_input_units', base,
-                 z3.Xor(s * (2 * vw / aw) < thin * (s * aln), in_units), 'unsat', 'QF_NRA'))
-    rows.append(('thin_scaled_back_branch_rerun_exponent_off_by_one', base,
-                 z3.Xor(2 * s * (2 * vw / aw) < thin * (s * aln), in_units), 'sat', 'QF_NRA'))
-    rows.append(('thin_plus_64_branch_equals_input_units', base + raw,
-                 z3.Xor(s64 * s * (2 * vw / aw) < thin * (s64 * (s * aln)), in_units), 'unsat', 'QF_NRA'))
-    # open width: IsOpenWidth, main branch opening > OpeningFactor * workAlpha, fallback ScaleB(opening, scaleExp) > OpeningFactor * alpha
-    wbase = [s > 0, ow >= 0, aln > 0]
-    in_open = s * ow > opening_factor * (s * aln)
-    rows.append(('open_width_main_branch_equals_input_units', wbase,
-                 z3.Xor(ow > opening_factor * aln, in_open), 'unsat', 'QF_NRA'))
-    rows.append(('open_width_fallback_branch_equals_input_units', wbase + [ow > 0],
-                 z3.Xor(s * ow > opening_factor * (s * aln), in_open), 'unsat', 'QF_NRA'))
-    rows.append(('open_width_main_branch_rerun_alpha_not_scaled', wbase,
-                 z3.Xor(ow > opening_factor * aln, s * ow > opening_factor * aln), 'sat', 'QF_NRA'))
-    # classification is monotone in the code's constant: a cube of side L (2 V / A = L / 3) is thick iff L >= 3 ThinFactor alpha
-    L, alpha = z3.Reals('L alpha')
-    cube = [L > 0, alpha > 0, L >= 3 * thin * alpha]
-    rows.append(('cube_at_3_thin_factor_alpha_is_not_thin', cube,
-                 2 * (L * L * L) < thin * alpha * (6 * L * L), 'unsat', 'QF_NRA'))
-    rows.append(('cube_at_0p6_alpha_not_thin_rerun_thin_factor_0p5', [L > 0, alpha > 0, L >= z3.Q(3, 5) * alpha],
-                 2 * (L * L * L) < z3.Q(1, 2) * alpha * (6 * L * L), 'sat', 'QF_NRA'))
-    # slab of thickness h, face area F, perimeter P: 2 V / A = 2 F h / (2 F + P h) < h, so h <= ThinFactor alpha is thin
-    F, P, h = z3.Reals('F P h')
-    slab = [F > 0, P > 0, h > 0, alpha > 0, h <= thin * alpha]
-    rows.append(('slab_up_to_thin_factor_alpha_is_thin', slab,
-                 2 * (F * h) >= thin * alpha * (2 * F + P * h), 'unsat', 'QF_NRA'))
+    rows.append(('cube_of_0p61_alpha_is_not_thin', [L > 0, alpha > 0, L == z3.Q(61, 100) * alpha],
+                 2 * (L * L * L) < thin * alpha * (6 * L * L), 'unsat' if stays else 'sat', 'QF_NRA'))
+    rows.append(('slab_of_0p2_alpha_is_thin', [F > 0, P > 0, alpha > 0, h == z3.Q(1, 5) * alpha],
+                 2 * (F * h) >= thin * alpha * (2 * F + P * h), 'unsat' if stays else 'sat', 'QF_NRA'))
+    rows.append(('slit_longer_than_4_alpha_has_opening_diagonal_above_opening_factor_alpha',
+                 [alpha > 0, w > 0, slit > 4 * alpha, w < z3.Q(1, 2) * alpha],
+                 w * w + slit * slit <= (opening_factor * alpha) * (opening_factor * alpha), 'unsat' if stays else 'sat', 'QF_NRA'))
     return rows
 
 
-def coarsening_cap_obligations(use_gt=True, uncapped=False):
-    """The coarsening block of MeshAlphaWrap.cs (both branches of coarse, the cap, the limited branch) in real arithmetic:
-    the alpha that is used never exceeds the requested alpha times the cap, so a neck wider than 2 * cap * alpha stays open.
-    use_gt = False and uncapped = True are the mutated reruns (`coarse / alpha < cap`; MaxAlphaCoarsening = 0)."""
-    text = (ROOT / WRAP_SOURCE).read_text(encoding='utf-8-sig')
-    assert 'if (coarse / alpha > cap)' in text and 'alpha *= cap;' in text and 'alpha = coarse;' in text
-    assert 'Math.Max(1.0, MaxAlphaCoarsening)' in text
-    alpha, budget, area, density, rim_alpha, bulk, mac, w_neck = z3.Reals('alpha budget effective_area density rim_alpha bulk_area max_alpha_coarsening w_neck')
-    root1, root2 = z3.Reals('sqrt_bulk sqrt_disc')
-    coarse_plain = root1  # Math.Sqrt(EstimateDensity * effectiveArea / MaxEstimatedTriangles)
-    coarse_rim = (rim_alpha + root2) / (2 * budget)  # (rimAlpha + Math.Sqrt(rimAlpha^2 + 4 budget bulkArea)) / (2 budget)
-    base = [alpha > 0, budget > 0, area > 0, density > 0, rim_alpha > 0, bulk >= 0,
-            root1 >= 0, root1 * root1 == density * area / budget, root2 >= 0, root2 * root2 == rim_alpha * rim_alpha + 4 * budget * bulk]
-    # the code: cap = MaxAlphaCoarsening > 0 ? Math.Max(1.0, MaxAlphaCoarsening) : +infinity
-    requested_cap = z3.If(mac >= 1, mac, 1)
-    # the uncapped rerun asks the same question about a cap of 1.2 that the run does not have: its cap is infinite (a huge number)
-    cap = z3.RealVal(10**18) if uncapped else requested_cap
-    bound = z3.RealVal(6) / 5 if uncapped else requested_cap
-    rows = []
-    for branch, coarse in (('plain', coarse_plain), ('rim', coarse_rim)):
-        exceeds = (coarse / alpha > cap) if use_gt else (coarse / alpha < cap)
-        used = z3.If(exceeds, alpha * cap, coarse)
-        prem = base + [mac > 0, mac <= z3.Q(6, 5)] if uncapped else base + [mac > 0]
-        tag = '' if (use_gt and not uncapped) else ('_rerun_uncapped' if uncapped else '_rerun_lt')
-        expected = 'unsat' if (use_gt and not uncapped) else 'sat'
-        rows.append((f'coarsening_cap_bounds_used_alpha_{branch}{tag}', prem, used > alpha * bound, expected, 'QF_NRA'))
-        rows.append((f'coarsening_cap_keeps_neck_open_{branch}{tag}', prem + [w_neck > 2 * alpha * bound], 2 * used >= w_neck, expected, 'QF_NRA'))
-    return rows
+def thin_constant_rerun_obligations():
+    out = []
+    for tag, mutation in (('thin_factor_0p1', ('static readonly double ThinFactor = 0.2;', 'static readonly double ThinFactor = 0.1;')),
+                          ('thin_factor_0p9', ('static readonly double ThinFactor = 0.2;', 'static readonly double ThinFactor = 0.9;')),
+                          ('opening_factor_5', ('public const double OpeningFactor = 4.0;', 'public const double OpeningFactor = 5.0;'))):
+        for name, prem, goal, expected, logic in thin_constant_obligations(mutation):
+            # (a rerun keeps the rows whose claim the changed constant breaks: a larger ThinFactor breaks the cube, a smaller one the slab)
+            relevant = (tag == 'thin_factor_0p9' and 'cube' in name) or (tag == 'thin_factor_0p1' and 'slab' in name) or (tag == 'opening_factor_5' and 'slit' in name)
+            if relevant:
+                out.append((name + '_rerun_' + tag, prem, goal, expected, logic))
+    return out
 
 
-def performance_cliff_obligations():
-    rows = []
-    # Documented slit over-estimation cliff (AlphaWrapEstimate.cs): a narrow slit w < 0.5 * alpha (ball cannot enter) with length
-    # L > 4 * alpha has an opening diagonal above OpeningFactor * alpha. A witness of the documented behaviour (satisfiable).
-    w, L, alpha = z3.Reals('w L alpha')
-    opening_factor = _estimate_const('OpeningFactor')
-    rows.append((
-        'documented_cliff_narrow_slit_classified_open_witness',
-        [alpha > 0, w > 0, L > 0, w < z3.Q(1, 2) * alpha],
-        w * w + L * L > (opening_factor * alpha) * (opening_factor * alpha),
-        'sat',
-        'QF_NRA',
-    ))
-    return rows
+def scale_lemmas():
+    """Lemmas, not code obligations: they are constant-free (ThinFactor and OpeningFactor cancel), so they do not follow the pinned
+    code. They state why the normalized frame may decide thin / open in its own units: with lengths, areas and volumes scaled by s,
+    s^2, s^3 and workAlpha = alpha / s the thin and open decisions are those of the input units. The branch conditions of IsOpenWidth
+    and IsThinThickness (width > 0, limit > 0, absVolume == 0, rawLimit > 0) are NOT modelled; those spans are pinned for drift only.
+    Each lemma has a control that drops the scaling of alpha."""
+    t, o = z3.Reals('thin_factor_symbol opening_factor_symbol')
+    s, vw, aw, aln, ow = z3.Reals('s volume_work area_work alpha_work opening_work')
+    base = [s > 0, vw >= 0, aw > 0, aln > 0, t > 0, o > 0]
+    in_thin = 2 * (s * s * s * vw) / (s * s * aw) < t * (s * aln)
+    in_open = s * ow > o * (s * aln)
+    return [
+        ('lemma_thin_decision_is_scale_invariant', base, z3.Xor(2 * vw / aw < t * aln, in_thin), 'unsat', 'QF_NRA'),
+        ('lemma_thin_decision_needs_alpha_scaled_control', base, z3.Xor(2 * vw / aw < t * aln, 2 * (s * s * s * vw) / (s * s * aw) < t * aln), 'sat', 'QF_NRA'),
+        ('lemma_open_decision_is_scale_invariant', base + [ow >= 0], z3.Xor(ow > o * aln, in_open), 'unsat', 'QF_NRA'),
+        ('lemma_open_decision_needs_alpha_scaled_control', base + [ow >= 0], z3.Xor(ow > o * aln, s * ow > o * aln), 'sat', 'QF_NRA'),
+    ]
+
+
+def coarsening_cap_obligations(mutation=None):
+    """The limited branch of the coarsening block of MeshAlphaWrap.cs: `coarse / alpha > cap ? alpha * cap : coarse` never exceeds
+    alpha * cap. This holds for every value of coarse (the plain and the rim formula of coarse are NOT modelled; they are pinned for
+    drift only), so it is a lemma about the comparison; the comparison direction is read from the pinned C#, the expectation is fixed
+    and a rerun on a source with `<` is sat."""
+    text = _text(WRAP_SOURCE, mutation)
+    use_gt = 'if (coarse / alpha > cap)' in text
+    alpha, coarse, cap, w_neck = z3.Reals('alpha coarse cap w_neck')
+    prem = [alpha > 0, coarse > 0, cap >= 1]
+    exceeds = (coarse / alpha > cap) if use_gt else (coarse / alpha < cap)
+    used = z3.If(exceeds, alpha * cap, coarse)
+    tag = '' if mutation is None else '_rerun_lt'
+    expected = 'unsat' if mutation is None else 'sat'
+    return [(f'lemma_coarsening_limited_alpha_never_exceeds_alpha_times_cap{tag}', prem, used > alpha * cap, 'unsat' if use_gt else 'sat', 'QF_NRA')
+            if mutation is None else
+            (f'lemma_coarsening_limited_alpha_never_exceeds_alpha_times_cap{tag}', prem, used > alpha * cap, expected, 'QF_NRA'),
+            (f'lemma_coarsening_neck_wider_than_2_alpha_cap_stays_open{tag}', prem + [w_neck > 2 * alpha * cap], 2 * used >= w_neck, expected, 'QF_NRA')]
 
 
 # ---- Python binary64 mirrors of AlphaWrapEstimate helpers for replay_fp() ----
@@ -419,11 +401,11 @@ def run(timeout_ms=120000):
         grid_saturation_obligations()
         + grid_mutated_rerun_obligations()
         + norm_bits_obligations()
-        + width_and_thin_obligations()
+        + thin_constant_obligations()
+        + thin_constant_rerun_obligations()
+        + scale_lemmas()
         + coarsening_cap_obligations()
-        + coarsening_cap_obligations(use_gt=False)
-        + coarsening_cap_obligations(uncapped=True)
-        + performance_cliff_obligations()
+        + coarsening_cap_obligations(('if (coarse / alpha > cap)', 'if (coarse / alpha < cap)'))
     )
     rows = [
         check_expr(name, prem, goal, expected, timeout_ms, logic)

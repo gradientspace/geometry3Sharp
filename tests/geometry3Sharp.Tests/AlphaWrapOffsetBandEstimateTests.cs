@@ -294,7 +294,7 @@ namespace geometry3Sharp.Tests
                     AlphaWrapEstimate.OpenArea(tris, alpha * s.Scale), AlphaWrapEstimate.LargestOpening(tris, alpha * s.Scale) };
                 for (int i = 0; i < want.Length; ++i) {
                     // (the widest opening is an axis-aligned box diagonal: compared in the frames of scale and translation, not under rotation)
-                    bool rotated = !s.Rotation.EpsilonEqual(Matrix3d.Identity, 0);
+                    bool rotated = s.IsRotated;
                     bool isArea = i == 0 || i == 2 || i == 5;
                     double floor = isArea ? 1e-3 * len * len : 1e-3 * len;
                     if (s.IsExact) Assert.Equal(BitConverter.DoubleToInt64Bits(want[i]), BitConverter.DoubleToInt64Bits(got[i]));

@@ -1148,17 +1148,17 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-* `alpha_wrap_estimate.py` checks range obligations of `AlphaWrapEstimate` and the budget coarsening block of
-  `MeshAlphaWrap` (`MaxAlphaCoarsening`). Each unsat obligation reads its constants from the pinned C#
-  (`SafeGridLimit`, `WeldCells`, `ThinFactor`, `OpeningFactor`, the `Cell` clamp) and has a mutated rerun that goes sat:
-  `Cell` quotients stay below `2^53` and the clamp on the fast and the normalized path (rerun: limit `1e18`);
-  `NormBits` gives equal coordinates one key (rerun: no zero normalization); `IsOpenWidth` and `IsThinThickness`
-  decide in the normalized frame as in input units, in every branch (reruns: unscaled alpha, exponent off by one);
-  cube and slab bounds follow `ThinFactor`; the coarsening block (plain and rim branch, cap, limited branch) never
-  uses more than `alpha * max(1, MaxAlphaCoarsening)` (reruns: `<` instead of `>`, no cap). A documented slit
-  witness and `binary64` replays (Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` with its fast
-  branch, `Cell`: UTM + `1e-12`, `2^52` vs `1e18`, `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff) complete it. The call
-  sites in `Terms` / `LargestOpening` and the early checks of `PrepareFrame` are pinned, not modelled.
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (rerun: limit `1e18`); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` is open (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
