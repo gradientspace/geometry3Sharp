@@ -113,7 +113,7 @@ namespace geometry3Sharp.Tests
         }
 
         // MarchingCubes of a torus through grid nodes (R = 1, r = 0.4, CubeSize 0.1): vertex 0 lies on a grid-corner sliver fan (#1599);
-        // master: 218 windows per vertex, WindowLimit at the default budget; the fix: 29.6 (41.7 before each end opened by its own error,
+        // master: 218 windows per vertex, WindowLimit at the default budget; the fix: 25.3 (29.6 before the review of 2026-11-29, 41.7 before each end opened by its own error,
         // #1850, when vertex 4 lay 2.9e-10 of the extent below its straight distance; now every vertex is within 2e-17 of the extent)
         [Fact]
         public void MarchingCubesTorus_SourceOnAGridCornerSliver_IsOkWithinTheDefaultBudget()
@@ -172,6 +172,42 @@ namespace geometry3Sharp.Tests
                 Assert.True(gm.Distance[w] >= orc.Lower[v] - tol && gm.Distance[w] <= orc.Upper[v] + tol, $"torus vertex {w}: {gm.Distance[w]:R} outside [{orc.Lower[v]:R}, {orc.Upper[v]:R}]");
             }
             Assert.True(orc.Upper[sub.MapVertexToSubmesh(4)] > 2.4e-7);     // the case of #1850 is in the cluster
+        }
+
+        // thin flat strips (2 x 2h, aspect 1e5 to 1e9; the documented limit (2)): master answered Ok with wrong distances on 97 of these 180 runs
+        // and PartiallyReached with wrong ones on 15 (the collapse of #1792 also lost the strip's rays). Now every Ok is exact (a flat
+        // rectangle: the straight distance) and the rest end in WindowLimit (the near-parallel windows neither merge nor prune); none is
+        // PartiallyReached, so the old status is not kept: master reached it only through the lost rays
+        [Fact]
+        public void ThinStrips_AreExactOrWindowLimit_NeverAWrongAnswer()
+        {
+            int ok = 0, runs = 0;
+            foreach (double h in new[] { 1e-5, 1e-6, 1e-7, 1e-8, 1e-9 })
+                foreach (int nx in new[] { 5, 7, 9 })
+                    foreach (int ny in new[] { 3, 5, 9 })
+                        foreach (bool alt in new[] { true, false }) {
+                            var m = new DMesh3();
+                            for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) m.AppendVertex(new Vector3d(-1 + 2.0 * i / (nx - 1), -h + 2 * h * j / (ny - 1), 0));
+                            for (int j = 0; j < ny - 1; ++j)
+                                for (int i = 0; i < nx - 1; ++i) {
+                                    int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                                    if (!alt || ((i + j) & 1) == 0) { m.AppendTriangle(a, b, d); m.AppendTriangle(a, d, c); } else { m.AppendTriangle(a, b, c); m.AppendTriangle(b, d, c); }
+                                }
+                            foreach (int src in new[] { 0, (ny / 2) * nx + nx / 2 }) {
+                                var g = new PolyhedralGeodesicDistance(m);
+                                var st = g.Compute(new[] { src });
+                                string what = $"h={h} {nx}x{ny} alt={alt} src={src}: {st}";
+                                Assert.True(st == PolyhedralGeodesicStatus.Ok || st == PolyhedralGeodesicStatus.WindowLimit, what);
+                                ++runs;
+                                if (st != PolyhedralGeodesicStatus.Ok) continue;
+                                ++ok;
+                                Vector3d ps = m.GetVertex(src);
+                                foreach (int v in m.VertexIndices())
+                                    Assert.True(Math.Abs(g.Distance[v] - m.GetVertex(v).Distance(ps)) <= 1e-12 * 2, $"{what}: vertex {v} {g.Distance[v]:R} vs {m.GetVertex(v).Distance(ps):R}");
+                            }
+                        }
+            Assert.Equal(180, runs);
+            Assert.True(ok >= 130, $"{ok} of {runs} runs Ok");      // measured 140
         }
 
         sealed class Torus : BoundedImplicitFunction3d
