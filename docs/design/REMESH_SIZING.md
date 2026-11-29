@@ -74,12 +74,12 @@ Per case four remeshes with the "on" settings (`MinTriangleQuality = 0.2`, 20 pa
 The Hausdorff distance is certified (`RemeshCertificate`), the larger direction, over eps. Procedural cases only, in a session
 container, 2026-11-29; raw output [curvature_sizing_2026-11-29.txt](../../benchmarks/RemeshQualityBenchmark/perf/curvature_sizing_2026-11-29.txt):
 
-| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | adaptive clean | time s uniform / adaptive |
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| curved (rounded boxes, ellipsoids, a torus) | 6 | 1059 / 3896 / 12280 | 0.464 | 50.94 / 2.14 / 9.27 / 1.93 | 5 | 6 | 0.4 / 1.6 |
-| primitives (cylinders, cones, boxes) | 150 | 1265 / 1530 / 1642 | 1.000 | 34.58 / 17.22 / 17.00 / 16.59 | 38 | 150 | 6.5 / 11.7 |
-| tubes (thin walls) | 24 | 193 / 3841 / 3602 | 0.984 | 82.88 / 4.07 / 4.42 / 4.22 | 15 | 24 | 0.2 / 4.0 |
-| gears (flat faces) | 18 | 585 / 585 / 585 | 1.000 | 0.10 / 0.10 / 0.10 / 0.10 | 0 | 18 | 0.4 / 0.9 |
+| curved (rounded boxes, ellipsoids, a torus) | 6 | 1059 / 3896 / 12280 | 0.464 | 50.94 / 2.14 / 9.27 / 1.93 | 5 | 6 / 6 / 6 / 6 | 0.5 / 1.6 |
+| primitives (cylinders, cones, boxes) | 150 | 1265 / 1530 / 1642 | 1.000 | 34.58 / 17.22 / 17.00 / 16.59 | 38 | 148 / 150 / 150 / 150 | 5.6 / 10.3 |
+| tubes (thin walls) | 24 | 193 / 3841 / 3602 | 0.984 | 82.88 / 4.07 / 4.42 / 4.22 | 15 | 1 / 24 / 21 / 24 | 0.2 / 4.2 |
+| gears (flat faces) | 18 | 585 / 585 / 585 | 1.000 | 0.10 / 0.10 / 0.10 / 0.10 | 0 | 18 / 18 / 18 / 18 | 0.4 / 0.9 |
 
 Per case, curved (triangles; Hausdorff / eps):
 
@@ -98,7 +98,10 @@ Reading:
    section 2 predicts.
 2. **Primitives and gears:** no gain (median 1.000). Their curvature is constant on each smooth patch, or zero.
 3. **Tubes:** the field refines the thin tubes by their curvature (193 -> 3841 triangles); that is the fine uniform's count too
-   (0.98). The thin walls are `FromWallThickness`'s job.
+   (0.98). The thin walls are `FromWallThickness`'s job. The coarse uniform remesh of the tubes is clean in 1 of 24 cases and the
+   same-count one in 21 (the walls fold through each other); the adaptive and the fine ones in all 24, so their Hausdorff means
+   include unclean baselines there. After the review fixes (radius cutoff, crease test, patch copy) the adaptive results equal the
+   first run's in all 198 cases.
 4. **Time:** the field costs one nearest-triangle query per processed edge, the same as `FromWallThickness`; the adaptive remesh
    time is mostly the larger triangle count.
 5. **`maxDeviation` is the formula's target, not a bound** (coordinator 2026-11-29: kept faithful to the paper, L is not divided by

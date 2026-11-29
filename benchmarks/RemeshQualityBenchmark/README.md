@@ -512,12 +512,12 @@ dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- quality=0.2
 4 cores, net10.0, 2026-11-29, procedural cases only, run in a session container; raw output
 [perf/curvature_sizing_2026-11-29.txt](perf/curvature_sizing_2026-11-29.txt):
 
-| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | adaptive clean | time s uniform / adaptive |
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| curved | 6 | 1059 / 3896 / 12280 | 0.464 | 50.94 / 2.14 / 9.27 / 1.93 | 5 | 6 | 0.4 / 1.6 |
-| primitives | 150 | 1265 / 1530 / 1642 | 1.000 | 34.58 / 17.22 / 17.00 / 16.59 | 38 | 150 | 6.5 / 11.7 |
-| tubes | 24 | 193 / 3841 / 3602 | 0.984 | 82.88 / 4.07 / 4.42 / 4.22 | 15 | 24 | 0.2 / 4.0 |
-| gears | 18 | 585 / 585 / 585 | 1.000 | 0.10 / 0.10 / 0.10 / 0.10 | 0 | 18 | 0.4 / 0.9 |
+| curved | 6 | 1059 / 3896 / 12280 | 0.464 | 50.94 / 2.14 / 9.27 / 1.93 | 5 | 6 / 6 / 6 / 6 | 0.5 / 1.6 |
+| primitives | 150 | 1265 / 1530 / 1642 | 1.000 | 34.58 / 17.22 / 17.00 / 16.59 | 38 | 148 / 150 / 150 / 150 | 5.6 / 10.3 |
+| tubes | 24 | 193 / 3841 / 3602 | 0.984 | 82.88 / 4.07 / 4.42 / 4.22 | 15 | 1 / 24 / 21 / 24 | 0.2 / 4.2 |
+| gears | 18 | 585 / 585 / 585 | 1.000 | 0.10 / 0.10 / 0.10 / 0.10 | 0 | 18 / 18 / 18 / 18 | 0.4 / 0.9 |
 
 The gain is on mixed curvature only (the curved group without the torus: 0.12 - 0.54 of the fine uniform's triangles, whose Hausdorff
 distance is slightly smaller: 1.3 - 2.5 eps against 1.6 - 2.9). Shapes whose largest curvature is constant per smooth patch (the primitives, the torus) or zero (gears)
