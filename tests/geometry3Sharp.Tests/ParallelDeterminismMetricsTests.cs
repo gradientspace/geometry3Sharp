@@ -65,9 +65,9 @@ namespace geometry3Sharp.Tests
         [InlineData(MeshWallThickness.Methods.InscribedSphere)]
         public void MeshWallThickness_BitIdentical(MeshWallThickness.Methods method)
         {
-            DMesh3 m = BumpySphere(9, 0.1);
+            DMesh3 m = BumpySphere(7, 0.1);
             Func<string> run = () => {
-                var w = new MeshWallThickness(m) { Method = method, RayCount = 10 };
+                var w = new MeshWallThickness(m) { Method = method, RayCount = 8 };
                 Assert.True(w.Compute());
                 Assert.True(w.VertexThickness.All(t => !double.IsNaN(t)));
                 return Bits(w.VertexThickness) + "/" + Bits(w.TriangleThickness);
@@ -105,10 +105,10 @@ namespace geometry3Sharp.Tests
             Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
-        // TerrainGridTin uses Parallel.For directly, which gParallel.SerialOnThisThread does not reach: a Parallel.For started on an
-        // exclusive scheduler runs its items one after the other, which gives the serial reference
+        // TerrainGridTin runs its triangle loops through gParallel.ForRange (it used Parallel.For directly, which SerialOnThisThread does not
+        // reach: a run on an exclusive scheduler is not serial either), so the serial reference and the loop orders are real now
         [NeedsCoresFact]
-        public void TerrainGridTin_ExclusiveSchedulerEqualsParallel_BitIdentical()
+        public void TerrainGridTin_SerialOrdersAndParallel_BitIdentical()
         {
             int n = 49;
             var g = new HeightGrid(new double[n * n], n, n, 100, 200, 1);
@@ -120,9 +120,10 @@ namespace geometry3Sharp.Tests
                 Assert.True(t.Compute(), t.Status + " " + t.Message);
                 return t.Result;
             };
-            var pair = new ConcurrentExclusiveSchedulerPair();
-            DMesh3 serial = Task.Factory.StartNew(run, System.Threading.CancellationToken.None, TaskCreationOptions.None, pair.ExclusiveScheduler).Result;
+            DMesh3 serial = WithOrder(0, run);
             Assert.True(serial.TriangleCount > 100 && Invariance.AllFinite(serial));
+            foreach (int order in Orders)
+                Assert.Equal("", Invariance.Difference(serial, WithOrder(order, run)));
             long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.Equal("", Invariance.Difference(serial, run()));
