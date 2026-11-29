@@ -652,6 +652,26 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the block boundary of the cancellation: a token cancelled by the first callback is seen at the entry of the next block only
+        // (Z3Pilot topology_winding_batch_followups.py, ok_status_means_every_block_wrote_its_slots)
+        [Theory]
+        [InlineData(1024, BatchStatus.Ok, 0)]
+        [InlineData(1025, BatchStatus.Cancelled, 1)]
+        public void Cancellation_FromTheFirstCallback_IsSeenAtTheNextBlockEntry(int n, BatchStatus expected, int unwritten)
+        {
+            var mesh = Sphere(); var rays = Rays(mesh, n, 28).Take(n).ToArray();
+            using (var cts = new CancellationTokenSource()) {
+                var tree = new DMeshAABBTree3(mesh, true) { TriangleFilterF = t => { cts.Cancel(); return true; } };
+                var hits = new RayHit[n];
+                for (int i = 0; i < n; ++i) hits[i] = new RayHit { Triangle = -12345, T = -1 };
+                Assert.Equal(expected, MeshBatchQueries.IntersectBatch(tree, rays, hits, null, new BatchOptions() { Cancel = cts.Token, Parallel = false, SortForCoherence = false }));
+                int left = 0;
+                for (int i = 0; i < n; ++i)
+                    if (hits[i].Triangle == -12345) { left++; Assert.True(i >= 1024, "slot " + i); }
+                Assert.Equal(unwritten, left);
+            }
+        }
+
         [Fact]
         public void EmptyInput_AndEmptyMesh()
         {

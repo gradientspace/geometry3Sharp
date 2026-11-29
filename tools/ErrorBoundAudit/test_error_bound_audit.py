@@ -172,7 +172,7 @@ class BoundaryTreeModels(unittest.TestCase):
 
     def test_the_six_clauses_are_modelled_and_proved_with_their_margins(self):
         es = self.entries()
-        self.assertEqual(sorted(es), ['BT-1', 'BT-2', 'BT-3', 'BT-4', 'BT-5', 'BT-6'])
+        self.assertEqual(sorted(es), ['BT-1', 'BT-2', 'BT-3', 'BT-4', 'BT-5', 'BT-6', 'BT-7'])
         by = {}
         for k, e in es.items():
             for label, v in audit.derive(e):
