@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using g3;
 using gs;
 using Xunit;
@@ -67,63 +68,168 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // (the fast path: volume low, high, area low, high; then the same of the exact fallback)
-        static readonly Dictionary<string, string[]> Pinned = new Dictionary<string, string[]> {
-            ["unionBoxes"] = new[] { "22.791999999999742", "22.792000000000247", "55.399999999999594", "55.400000000000404", "22.791999999999828", "22.79200000000016", "55.39999999999965", "55.40000000000032" },
-            ["diffBoxes"] = new[] { "8.49199999999991", "8.492000000000091", "28.039999999999793", "28.0400000000002", "8.491999999999932", "8.492000000000068", "28.039999999999832", "28.04000000000016" },
-            ["interBoxes"] = new[] { "1.5399999999999885", "1.5400000000000098", "8.079999999999957", "8.080000000000037", "1.5399999999999916", "1.5400000000000067", "8.079999999999965", "8.080000000000032" },
-            ["farUnion"] = new[] { "22.792000002994882", "22.792000002995387", "55.400000004469916", "55.40000000447078", "22.792000002995014", "22.792000002995255", "55.400000004470066", "55.400000004470634" },
-            ["tiltUnion"] = new[] { "14.977193750264338", "14.977193750264714", "41.34678100017348", "41.34678100017415", "14.977193750264437", "14.977193750264613", "41.34678100017359", "41.34678100017403" },
-            ["tiltDiff"] = new[] { "6.977193750264436", "6.977193750264609", "23.58635898581847", "23.586358985818844", "6.977193750264478", "6.977193750264566", "23.58635898581853", "23.586358985818784" },
-            ["tiltFar"] = new[] { "14.97719374810333", "14.977193748103716", "41.34678099559607", "41.34678099559676", "14.977193748103428", "14.977193748103604", "41.34678099559618", "41.34678099559665" },
-            ["thin"] = new[] { "0.0009102997499999944", "0.0009102997500000057", "1820599.5000051863", "1820599.500005211", "0.0009102997499999944", "0.0009102997500000057", "1820599.5000051863", "1820599.500005211" },
-            ["tiny"] = new[] { "-1E-323", "1E-323", "0", "1E-323", "-1E-323", "1E-323", "0", "1E-323" },
-            ["huge"] = new[] { "1.7976931348623155E+308", "Infinity", "4.1999999999999837E+301", "4.200000000000015E+301", "1.7976931348623155E+308", "Infinity", "4.1999999999999837E+301", "4.200000000000015E+301" },
-            ["slab"] = new[] { "4.180371604434164E-12", "4.180371604434204E-12", "8.360000000008156", "8.360000000008245", "4.180371604434164E-12", "4.180371604434204E-12", "8.360000000008156", "8.360000000008245" },
-            ["slabFar"] = new[] { "4.180371604788099E-12", "4.180371604788139E-12", "8.360000000715962", "8.36000000071605", "4.180371604788099E-12", "4.180371604788139E-12", "8.360000000715962", "8.36000000071605" },
-            ["twoFar"] = new[] { "7.364000000078329", "7.364000000078367", "27.880000000196656", "27.88000000019682", "7.364000000078329", "7.364000000078367", "27.880000000196656", "27.88000000019682" },
-            ["twoFarDiff"] = new[] { "1.5119999999999967", "1.5120000000000036", "8.03999999999998", "8.04000000000002", "1.5119999999999967", "1.5120000000000036", "8.03999999999998", "8.04000000000002" },
-        };
+        // ---- the exact reference: boxes with double coordinates, in integers (a double is an integer multiple of 2^-1074; scaled by 2^Sh) ----
 
-        // (the pinned numbers are read back as doubles: the round-trip text of a double has 15 to 17 digits on .NET Framework, the shortest on .NET Core)
-        static double[] Parse(string[] s, int from) => s.Skip(from).Take(4).Select(x => double.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+        const int Sh = 1100;
+
+        static BigInteger Scaled(double d)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(d);
+            int e = (int)((bits >> 52) & 0x7FF);
+            long m = bits & 0xFFFFFFFFFFFFFL;
+            if (e == 0) e = 1; else m |= 1L << 52;
+            int sh = e - 1075 + Sh;
+            Assert.True(sh >= 0 && e < 0x7FF);
+            BigInteger r = new BigInteger(m) << sh;
+            return bits < 0 ? -r : r;
+        }
+
+        sealed class IBox
+        {
+            public BigInteger[] Lo = new BigInteger[3], Hi = new BigInteger[3];
+            public IBox(DMesh3 m)
+            {
+                AxisAlignedBox3d b = m.GetBounds();
+                for (int k = 0; k < 3; ++k) { Lo[k] = Scaled(b.Min[k]); Hi[k] = Scaled(b.Max[k]); }
+            }
+            public BigInteger Len(int k) => Hi[k] - Lo[k];
+            public BigInteger Volume => Len(0) * Len(1) * Len(2);
+            public BigInteger Surface => 2 * (Len(0) * Len(1) + Len(0) * Len(2) + Len(1) * Len(2));
+        }
+
+        static BigInteger Ov(IBox a, IBox b, int k)
+        {
+            BigInteger lo = BigInteger.Max(a.Lo[k], b.Lo[k]), hi = BigInteger.Min(a.Hi[k], b.Hi[k]);
+            return hi > lo ? hi - lo : BigInteger.Zero;
+        }
+
+        // the area of the faces of a that lie strictly inside the slab of b on their axis, within b
+        static BigInteger FacesIn(IBox a, IBox b)
+        {
+            BigInteger sum = BigInteger.Zero;
+            for (int k = 0; k < 3; ++k)
+                foreach (BigInteger c in new[] { a.Lo[k], a.Hi[k] })
+                    if (b.Lo[k] < c && c < b.Hi[k])
+                        sum += Ov(a, b, (k + 1) % 3) * Ov(a, b, (k + 2) % 3);
+            return sum;
+        }
+
+        // the exact volume (scaled by 2^(3 Sh)) and area (2^(2 Sh)) of the boolean of two boxes that have no coplanar faces
+        static void ExactOf(IBox a, IBox b, ExactMeshBoolean.Operations op, out BigInteger volume, out BigInteger area)
+        {
+            BigInteger vi = Ov(a, b, 0) * Ov(a, b, 1) * Ov(a, b, 2), x = FacesIn(a, b), y = FacesIn(b, a);
+            if (op == U) { volume = a.Volume + b.Volume - vi; area = a.Surface + b.Surface - x - y; }
+            else if (op == D) { volume = a.Volume - vi; area = a.Surface - x + y; }
+            else { volume = vi; area = x + y; }
+        }
+
+        // lo <= exact <= hi, with exact scaled by 2^(power Sh)
+        static bool Holds(double lo, double hi, BigInteger exact, int power)
+        {
+            if (!double.IsInfinity(lo) && (Scaled(lo) << (Sh * (power - 1))) > exact) return false;
+            if (!double.IsInfinity(hi) && (Scaled(hi) << (Sh * (power - 1))) < exact) return false;
+            return true;
+        }
+
+        static readonly string[] BoxCases = { "unionBoxes", "diffBoxes", "interBoxes", "farUnion", "thin", "tiny", "huge", "slab", "slabFar", "twoFar", "twoFarDiff" };
+        static readonly string[] AllCases = BoxCases.Concat(new[] { "tiltUnion", "tiltDiff", "tiltFar" }).ToArray();
+
+        static double[] Quantities(ExactMeshBoolean eb, bool exactFallback)
+        {
+            double v0, v1, a0, a1;
+            Assert.True(SolidBooleanPipeline.ComputeExactQuantities(eb, out v0, out v1, out a0, out a1, exactFallback));
+            return new[] { v0, v1, a0, a1 };
+        }
+
+        static ExactMeshBoolean Run(string name, out DMesh3 a, out DMesh3 b, out ExactMeshBoolean.Operations op)
+        {
+            Case(name, out a, out b, out op);
+            var eb = new ExactMeshBoolean(a, b, op) { RecordCertificate = true };
+            Assert.True(eb.Compute(), name + ": " + eb.Error);
+            return eb;
+        }
 
         [Fact]
-        public void ComputeExactQuantities_FastPathAndExactFallback_GiveTheEnclosuresBitForBit()
+        public void ComputeExactQuantities_BothPathsEncloseTheExactValue_WithNoSlack_OfBoxesWithDoubleCoordinates()
         {
-            foreach (KeyValuePair<string, string[]> kv in Pinned) {
+            foreach (string name in BoxCases) {
                 DMesh3 a, b;
                 ExactMeshBoolean.Operations op;
-                Case(kv.Key, out a, out b, out op);
-                var eb = new ExactMeshBoolean(a, b, op) { RecordCertificate = true };
-                Assert.True(eb.Compute(), kv.Key + ": " + eb.Error);
-                double v0, v1, a0, a1;
-                Assert.True(SolidBooleanPipeline.ComputeExactQuantities(eb, out v0, out v1, out a0, out a1, false));
-                Assert.Equal(Parse(kv.Value, 0), new[] { v0, v1, a0, a1 });
-                Assert.True(SolidBooleanPipeline.ComputeExactQuantities(eb, out v0, out v1, out a0, out a1, true));
-                Assert.Equal(Parse(kv.Value, 4), new[] { v0, v1, a0, a1 });
+                ExactMeshBoolean eb = Run(name, out a, out b, out op);
+                BigInteger v, area;
+                ExactOf(new IBox(a), new IBox(b), op, out v, out area);
+                foreach (bool fallback in new[] { false, true }) {
+                    double[] q = Quantities(eb, fallback);
+                    string at = name + (fallback ? " exact fallback" : " fast path") + " V [" + R(q[0]) + ", " + R(q[1]) + "] A [" + R(q[2]) + ", " + R(q[3]) + "]";
+                    Assert.True(Holds(q[0], q[1], v, 3), at + ": the volume is not enclosed");
+                    Assert.True(Holds(q[2], q[3], area, 2), at + ": the area is not enclosed");
+                }
             }
         }
 
         [Fact]
-        public void ComputeExactQuantities_TheEnclosuresHoldTheAnalyticValues_OfTheBoxes()
+        public void ComputeExactQuantities_TheEnclosuresAreTight_TheFastPathWithinItsAcceptedWidth_TheFallbackWithinOneHundredthOfThat()
         {
-            // [0.1, 2.3] x [0.2, 2.1] x [0.3, 2.7] and [1.2, 3.7] x [1.1, 3.3] x [1.3, 3.9] meet in [1.2, 2.3] x [1.1, 2.1] x [1.3, 2.7]
-            double va = 2.2 * 1.9 * 2.4, vb = 2.5 * 2.2 * 2.6, vi = 1.1 * 1.0 * 1.4;
-            double ai = 2 * (1.1 * 1.0 + 1.1 * 1.4 + 1.0 * 1.4);
-            double[][] expected = { new[] { va + vb - vi, 55.4 }, new[] { va - vi, 28.04 }, new[] { vi, ai } };
-            string[] names = { "unionBoxes", "diffBoxes", "interBoxes" };
-            for (int k = 0; k < 3; ++k) {
+            // the fast path is accepted only up to a relative width of 1e-11 (the bound of the code itself); the exact fallback encloses every vertex to a
+            // relative 2^-53 and sums the triangles, so a relative width of 1e-13 (about 900 ulps) is far above what it needs (the cases here: 1.5e-14 at most)
+            foreach (string name in AllCases.Where(n => n != "tiny")) {
                 DMesh3 a, b;
                 ExactMeshBoolean.Operations op;
-                Case(names[k], out a, out b, out op);
-                var eb = new ExactMeshBoolean(a, b, op) { RecordCertificate = true };
-                Assert.True(eb.Compute());
-                double v0, v1, a0, a1;
-                Assert.True(SolidBooleanPipeline.ComputeExactQuantities(eb, out v0, out v1, out a0, out a1));
-                Assert.True(v0 <= expected[k][0] + 1e-12 && expected[k][0] - 1e-12 <= v1, names[k] + " volume [" + R(v0) + ", " + R(v1) + "] against " + R(expected[k][0]));
-                Assert.True(a0 <= expected[k][1] + 1e-12 && expected[k][1] - 1e-12 <= a1, names[k] + " area [" + R(a0) + ", " + R(a1) + "] against " + R(expected[k][1]));
-                Assert.True(v1 - v0 < 1e-11 * Math.Abs(v1) && a1 - a0 < 1e-11 * Math.Abs(a1));
+                ExactMeshBoolean eb = Run(name, out a, out b, out op);
+                double[] fast = Quantities(eb, false), exact = Quantities(eb, true);
+                for (int k = 0; k < 4; k += 2) {
+                    if (double.IsInfinity(fast[k + 1]) || double.IsInfinity(exact[k + 1])) continue;
+                    double mag = Math.Max(Math.Abs(fast[k]), Math.Abs(fast[k + 1]));
+                    Assert.True(fast[k + 1] - fast[k] <= 1e-11 * mag, name + " fast " + k);
+                    Assert.True(exact[k + 1] - exact[k] <= 1e-13 * mag, name + " fallback " + k + ": " + R(exact[k + 1] - exact[k]) + " of " + R(mag));
+                }
+            }
+        }
+
+        [Fact]
+        public void ComputeExactQuantities_TheFallbackIsNoWiderThanTheFastPath_AndTheTwoOverlap()
+        {
+            foreach (string name in AllCases) {
+                DMesh3 a, b;
+                ExactMeshBoolean.Operations op;
+                ExactMeshBoolean eb = Run(name, out a, out b, out op);
+                double[] f = Quantities(eb, false), e = Quantities(eb, true);
+                for (int k = 0; k < 4; k += 2) {
+                    Assert.True(f[k] <= e[k + 1] && e[k] <= f[k + 1], name + " " + k + ": the enclosures are disjoint");
+                    if (double.IsInfinity(f[k + 1]) || double.IsInfinity(e[k + 1])) continue;
+                    Assert.True(e[k + 1] - e[k] <= f[k + 1] - f[k], name + " " + k + ": the fallback is wider");
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData("unionBoxes")]
+        [InlineData("farUnion")]
+        [InlineData("tiltFar")]
+        public void ComputeExactQuantities_ATightFastPath_IsTheResultOfTheCall_NotTheFallback(string name)
+        {
+            // (which path answers: where the fast enclosure is tight it is returned, and it is wider than the fallback's; the far cases need the shift to be tight)
+            DMesh3 a, b;
+            ExactMeshBoolean.Operations op;
+            ExactMeshBoolean eb = Run(name, out a, out b, out op);
+            double[] f = Quantities(eb, false), e = Quantities(eb, true);
+            Assert.True(f[1] - f[0] > e[1] - e[0], name + " volume");
+            Assert.True(f[3] - f[2] > e[3] - e[2], name + " area");
+        }
+
+        [Fact]
+        public void ComputeExactQuantities_TheValuesThatTheCodeDefines_AreExact()
+        {
+            // a box of 1e-200: the volume (1e-600) and area (1e-400) lie below the smallest double: the enclosures are the neighbours of 0 and the smallest positive
+            DMesh3 a, b;
+            ExactMeshBoolean.Operations op;
+            foreach (bool fallback in new[] { false, true }) {
+                double[] t = Quantities(Run("tiny", out a, out b, out op), fallback);
+                Assert.Equal(new[] { -double.Epsilon * 2, double.Epsilon * 2, 0.0, double.Epsilon * 2 }, t);
+                // a box of 1e150: the volume (1e450) overflows: the upper end is infinite, the lower is the largest finite double or just below
+                double[] h = Quantities(Run("huge", out a, out b, out op), fallback);
+                Assert.True(double.IsPositiveInfinity(h[1]));
+                Assert.True(h[0] >= double.MaxValue * (1 - 1e-15) && h[0] <= double.MaxValue);
             }
         }
 
