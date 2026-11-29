@@ -21,18 +21,23 @@ namespace g3
     /// domes, ridges, a valley, an L-shape, two sources) the result lies inside the enclosure, which is up to 2e-8 relative wide on
     /// the terrain, saddle and plane families, so the agreement claimed there is that of the enclosure; the largest deviation from a
     /// closed form or from the straight line was 2.4e-15 relative. The sliver test (a height of 1e-7 to 1e-12 against a length of 1) enforces 1e-8 against the
-    /// straight distance. For a certified enclosure use the oracle (up to about 10^4 vertices, serial), for a smooth
+    /// straight distance. Merged windows (within 1e-12 of the extent, GEODESICS.md A.7) can move a distance by up to twice that: measured 1.8e-13
+    /// of the extent below the straight distance on planes translated to 1.5e4 times their size (#1792). For a certified enclosure use the oracle (up to about 10^4 vertices, serial), for a smooth
     /// approximation on any mesh <see cref="gs.MeshGeodesicDistance"/> (the heat method).</para>
     /// <para><b>Limits.</b> (1) Windows per vertex grow with the grid width on meshes with many saddle vertices: on the saddle 0.3 (x^2 - y^2) the final windows are
         /// essentially all needed (each is the minimum of its edge somewhere; GEODESICS.md A.7 note 11), about 0.8 to 0.9 per vertex and grid width (64 at about 78 x 78 vertices, about 120 at 141 x 141,
         /// about 270 at 317 x 317). Such a mesh needs an explicit <see cref="MaxWindows"/> beyond about 78 x 78 vertices; at the default budget of 64 per vertex the run ends with
-        /// <see cref="PolyhedralGeodesicStatus.WindowLimit"/> (after about 13 s at 317 x 317). (2) On meshes whose triangles have an aspect ratio beyond about 10^5 (a strip of height 1e-6 against a length of 1 with several rows)
-    /// a vertex can stay unreached; the status is then <see cref="PolyhedralGeodesicStatus.PartiallyReached"/> (owner decision 2026-11-19), the reached
-    /// values are kept and <see cref="UnreachedVertices"/> counts the others. Ok guarantees a distance for every vertex of the sources' components
-    /// when MaxDistance is infinite.</para>
+        /// <see cref="PolyhedralGeodesicStatus.WindowLimit"/> (after about 13 s at 317 x 317). Fine convex meshes grow too: a MarchingCubes sphere of 17 000
+        /// vertices (CubeSize 1/30 of the radius) needs about 69 per vertex. (2) On meshes whose triangles have an aspect ratio beyond about 10^5 (a strip of
+        /// height 1e-6 against a length of 1 with several rows) the run ends with <see cref="PolyhedralGeodesicStatus.WindowLimit"/> or, where a vertex stays
+        /// unreached, <see cref="PolyhedralGeodesicStatus.PartiallyReached"/> (owner decision 2026-11-19; since #1792 mostly WindowLimit: the windows nearly
+        /// parallel to the strip neither merge nor prune); with PartiallyReached the reached values are kept and <see cref="UnreachedVertices"/> counts the
+        /// others. (3) Next to slivers (vertices closer than about 1e-5 of the extent, eg the grid-corner slivers of MarchingCubes, #1599) the windows can
+        /// grow quickly where the pinned vertices are flat (a flat source ring of 1e-7: over 20 s at 32 x 32, #1825), and the run ends with WindowLimit at
+        /// the default budget. Ok guarantees a distance for every vertex of the sources' components when MaxDistance is infinite.</para>
     /// <para><b>Paths.</b> <see cref="TracePath(int)"/> returns the shortest path from the nearest source to a vertex (or, with a barycentric point, to a point in a triangle) as a polyline on the
     /// surface, by backtracing through the unfolded origin images (GEODESICS.md A.8); its length equals the distance of the run to 1e-14 relative on the tested families (measured at most 6.0e-15, growing with the number of triangles crossed).</para>
-    /// <para>Memory: a window is a 64-byte struct; a run holds at most about 120 bytes x (MaxWindows + 2 x the largest vertex
+    /// <para>Memory: a window is a 72-byte struct; a run holds at most about 128 bytes x (MaxWindows + 2 x the largest vertex
     /// valence) plus about 89 bytes per vertex (see the design note; 32 of them are the record of how a vertex's distance arose, for <see cref="TracePath(int)"/>)
     /// plus 80 transient bytes per edge for precomputed side frames that are released before <see cref="Compute"/> returns. Serial (one Compute at a time per instance) and deterministic: every operation is IEEE
     /// double without FMA, and 2^k scalings of the input give the same bits (away from overflow and the subnormal range).</para>
@@ -68,7 +73,7 @@ namespace g3
 
         // ------------------------------------------------------------------ data
 
-        // 64 bytes: the sign bit of Side is the "propagated" flag (Side = ~side), a window with B1 <= B0 is dead
+        // 72 bytes: the sign bit of Side is the "propagated" flag (Side = ~side), a window with B1 <= B0 is dead
         struct Window
         {
             public int Side, Origin;
@@ -77,6 +82,7 @@ namespace g3
             public double Sigma;        // distance of the origin
             public double Xi;           // accumulated distance error
             public double E;            // angular error radius (radians) of the rays of the window; the error of an end on the edge is E x R^2 / h (EP)
+            public double P;            // position error bound of (Sx, Sy): the true unfolded origin is within P of it (#1792; Xi is a distance error, which also holds the openings)
         }
 
         // work lists of Add (it is not re-entrant): no allocation per call
@@ -344,7 +350,7 @@ namespace g3
                 if (f2 < 0) continue;
                 int sIn = SideOf(e, t);
                 double L = elen[e];
-                var w = new Window { Side = sIn ^ 1, Origin = v, B0 = 0, B1 = L, Sx = sideCx[sIn], Sy = -sideCy[sIn], Sigma = sl, Xi = xiV[v] + cEps, E = 8 * Eps };
+                var w = new Window { Side = sIn ^ 1, Origin = v, B0 = 0, B1 = L, Sx = sideCx[sIn], Sy = -sideCy[sIn], Sigma = sl, Xi = xiV[v] + cEps + PinSlack * cEps, E = 8 * Eps, P = cEps };
                 Add(ref w);
             }
         }
@@ -440,7 +446,7 @@ namespace g3
                             else keep.Add(sg);
                         }
                         if (merged) {
-                            ++Merges; b.Xi = nxi; b.E = Math.Max(b.E, win.E) + dp / Math.Max(Math.Abs(b.Sy), cEps);
+                            ++Merges; b.Xi = nxi; b.E = Math.Max(b.E, win.E) + dp / Math.Max(Math.Abs(b.Sy), cEps); b.P = Math.Max(b.P, win.P + dp);
                             Push(cur, LowerKey(b));
                             RecordEnds(ref b, e, side);
                         }
@@ -612,9 +618,24 @@ namespace g3
             double ux = (Bx - Ax) / len, uy = (By - Ay) / len;
             double rx = sx - Ax, ry = sy - Ay;
             double csx = ux * rx + uy * ry, csy = -Math.Abs(ux * ry - uy * rx);
-            double tolS = w.Xi + 8 * cEps;
+            // the position error of the origin in the child's frame: the parent's, the clamp of Sy to 0 and the rounding of the hop (4 cEps).
+            // Rule 4 (GEODESICS.md A.7) asks whether the origin can be on the line of the child's edge: that is a question of position, so it is
+            // P, not Xi (Xi also holds the openings 2 errU of every hop and grew to the size of the mesh next to slivers, #1792)
+            double Pc = w.P + Math.Max(w.Sy, 0) + 4 * cEps;
+            double tolS = Pc + 4 * cEps, h = Math.Abs(csy);
+            // rule 4': within the distance error Xi (but beyond the position error) the window may still be collapsed to the ray along
+            // the edge when the fan it drops is covered by another window within the slack (GEODESICS.md A.7 rule 4'): the origin
+            // projects outside the edge, onto the side of its end vertex q, and q is a pseudo-source (saddle, boundary or source).
+            // Every dropped ray crosses the edge at some X_u; the path q -> X_u (along the edge) -> on along the ray is at most
+            // g(u) = |Sq| + u - |S X_u| <= h longer (g grows with u towards |Sq| - d <= h, d = the projection's distance from q), so q's
+            // windows cover the dropped fan within h + 2 Pc (the positions), which the slack PinSlack cEps of every emission covers.
+            bool collapse = h <= tolS;
+            if (!collapse && h <= w.Xi + 8 * cEps && h + 2 * Pc <= PinSlack * cEps) {
+                int q = csx <= 0 ? edgeA[e2] : (csx >= len ? edgeB[e2] : -1);
+                collapse = q >= 0 && kind[q] == 1;
+            }
             double u0, u1, errU;
-            if (Math.Abs(csy) <= tolS) {
+            if (collapse) {
                 // the origin is on the line of the child's edge: only the ray along the edge, from the nearer end vertex q0
                 double pr = (dx * ex + dy * ey) / len;
                 bool atP = pr <= 0.5 * len;
@@ -623,8 +644,8 @@ namespace g3
                 if (!(xq >= t0 - Eq && xq <= t1 + Eq)) return;
                 double qxp = atP ? Px : Qx, qyp = atP ? Py : Qy;
                 bool qIsA = atP == aIsP;
-                var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = w.Sigma + Hyp(sx - qxp, sy - qyp), Xi = w.Xi + 8 * cEps, E = w.E + 16 * Eps };
-                double ww = Math.Min(len, Math.Max(8 * cEps, Math.Min(tolS, 1e-9 * extent)));
+                var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = w.Sigma + Hyp(sx - qxp, sy - qyp), Xi = w.Xi + 8 * cEps, E = w.E + 16 * Eps, P = cEps };
+                double ww = Math.Min(len, Math.Max(8 * cEps, Math.Min(Math.Max(tolS, h), 1e-9 * extent)));
                 if (qIsA) { cw.B0 = len - ww; cw.B1 = len; } else { cw.B0 = 0; cw.B1 = ww; }
                 Finish(ref cw, e2, s2);
                 return;
@@ -660,6 +681,7 @@ namespace g3
                 double R0 = Hyp(Math.Min(Math.Max(us0, 0), len) - csx, csy), R1 = Hyp(Math.Min(Math.Max(us1, 0), len) - csx, csy);
                 errU = Math.Min(len, Ec * Math.Max(R0 * R0, R1 * R1) / hc + 4 * cEps);
                 double a0 = snap0 ? us0 : us0 - errU, a1 = snap0 ? us0 : us0 + errU, b0 = snap1 ? us1 : us1 - errU, b1 = snap1 ? us1 : us1 + errU;
+
                 lo = Math.Min(Math.Min(a0, a1), Math.Min(b0, b1)); hi = Math.Max(Math.Max(a0, a1), Math.Max(b0, b1));
             }
             if (hi < 0 || lo > len) return;
@@ -667,9 +689,12 @@ namespace g3
             if (!(u1 > u0)) return;
             double o0, o1;
             if (aIsP) { o0 = u0; o1 = u1; } else { o0 = len - u1; o1 = len - u0; }
-            var cw2 = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, B0 = o0, B1 = o1, Sx = csx, Sy = csy, Sigma = w.Sigma, Xi = w.Xi + 2 * errU + cEps, E = Ec };
+            var cw2 = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, B0 = o0, B1 = o1, Sx = csx, Sy = csy, Sigma = w.Sigma, Xi = w.Xi + 2 * errU + 5 * cEps + Math.Max(w.Sy, 0), E = Ec, P = Pc };
             Finish(ref cw2, e2, s2);
         }
+
+        // the slack (in cEps) every pseudo-source window carries in its Xi: it covers the fan that rule 4' drops (see MakeChild)
+        internal const double PinSlack = 64;
 
         void Finish(ref Window cw, int e2, int s2)
         {
