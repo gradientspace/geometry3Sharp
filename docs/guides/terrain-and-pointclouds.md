@@ -75,7 +75,7 @@ if (design.Status != TerrainSlopeDesign.Statuses.Success
 |---|---|---|
 | Cut/fill volumes per regular XY lattice cell | `gs.TerrainCellVolumes`, `gs.TerrainVolumeDifference` | Exact up to rounding; cell sums match whole-footprint `TerrainVolumeDifference`; reports outside-lattice remainder; deterministic |
 | 3D blocks: cut/fill per cell and elevation band | `gs.TerrainCellVolumes.BandBoundaries`, `BlockCutVolume`, `BlockFillVolume` | See [3D blocks](#3d-blocks-elevation-bands); exact up to rounding; bands add up to the 2D cell volumes; CLI `cell_volumes --bands` |
-| Terrain dual contouring & safety lines | `gs.TerrainDualContouring`, `gs.TerrainSafetyLines` | Deterministic overlap removal; bounded safety-line certification (`MaxCertifySteps`, `MaxSourcePoints`, `MaxRefinedTriangles`) |
+| Terrain dual contouring & safety lines | `gs.TerrainDualContouring`, `gs.TerrainSafetyLines` | Deterministic overlap removal; bounded safety-line certification (`MaxCertifySteps`, `MaxSourcePoints`, `MaxRefinedTriangles`); what `Success` means per mode: see [Safety lines: what Success means](#safety-lines-what-success-means) |
 | LiDAR ground classification | `gs.ClothSimulationFilter` | Separates ground vs. non-ground points from 3D point clouds (Zhang et al. 2016) |
 
 - **Example:** [TerrainToolsExample.cs](../examples/TerrainToolsExample.cs) (`CellCutFillVolumes`, `CellBlockVolumes`)
@@ -90,6 +90,14 @@ Set `BandBoundaries` on a `TerrainCellVolumes` before `Compute()` to split every
 - **Limits:** a thickness below 1e-10 times the largest bounds extent counts as zero (as in 2D); volumes only (no per-block areas); the cost grows with the bands that a polygon touches, not with the number of bands.
 - **CLI:** `g3cli cell_volumes before after --cell-size 10 --bands -inf,100,110,inf --blocks_output blocks.csv` ([2D & Terrain](../../tools/g3cli/docs/2d-and-terrain.md#cell_volumes--tpms)).
 - **Example:** `TerrainToolsExample.CellBlockVolumes()`.
+
+### Safety lines: what Success means
+
+`TerrainSafetyLines.Status == Success` means that the lines were drawn; what they guarantee depends on the mode (#1833):
+
+- **Horizontal:** the lines lie within `Tolerance` of `SafetyDistance` (chords of arcs inside it).
+- **Guaranteed:** the lines lie on the safe side (`MinLineDistance >= SafetyDistance`, the straight 3D distance, exact). That they lie at most `ExcessTolerance` beyond it holds only if `Certified` is true: with `RequireCertified` false (the default) an uncertified result is still `Success`, with `MaxExcess` possibly infinite. Check `Certified`, or set `RequireCertified` to get `NotCertified` instead.
+- **AlongSurface:** no distance guarantee. The heat method overestimates the distance, so the line can lie inside `SafetyDistance` (on a rough 1 m grid at 12 m: up to 0.6 m at 50 of 220 points). `MeasureAlongSurface = true` measures it: `MinLineGeodesic` (the smallest distance of a line point, by `PolyhedralGeodesicDistance` on the refined terrain with the source points inserted) and `LinePointsBelowSafetyDistance`. A measurement, not a certificate (about 10 % more time); for a certified safe side use Guaranteed.
 
 ---
 
