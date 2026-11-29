@@ -1,5 +1,0 @@
-case,scale,requested_alpha,requested_offset,budget,estimate_at_request,coarsening,used_alpha,used_offset,triangles,status,clean,error
-zero_cell_origin,1,5E-324,5E-324,50000,Infinity,Infinity,0.026845005997786553,0.026845005997786553,19684,Success,True,
-zero_cell_utm,1,5E-324,5E-324,50000,Infinity,Infinity,0.02683281572999748,0.02683281572999748,19750,Success,True,
-subnormal_cell_origin,1,3.2379E-319,3.2379E-319,50000,Infinity,Infinity,0.026845005997786553,0.026845005997786553,19684,Success,True,
-subnormal_cell_utm,1,3.2379E-319,3.2379E-319,50000,Infinity,Infinity,0.02683281572999748,0.02683281572999748,19750,Success,True,

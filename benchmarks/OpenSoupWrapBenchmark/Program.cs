@@ -125,18 +125,9 @@ static class Program
         }
     }
 
-    static void WeldRange()
-    {
-        Console.WriteLine("case,scale,requested_alpha,requested_offset,budget,estimate_at_request,coarsening,used_alpha,used_offset,triangles,status,clean,error");
-        foreach (var (name, alpha) in new[] { ("zero_cell", double.Epsilon), ("subnormal_cell", Math.Pow(2, -1058)) }) {
-            RunRangeCase(name + "_origin", 1, alpha, alpha, 50000);
-            RunRangeCase(name + "_utm", 1, alpha, alpha, 50000, UtmShift);
-        }
-    }
-
     static void FrameAudit()
     {
-        // The explicit parameters match --weld-range and bypass budget coarsening.
+        // The explicit parameters bypass budget coarsening.
         const double alpha = 0.026868839879520764;
         AxisAlignedBox3d bounds = GapInput(1).CachedBounds;
         // MeshAlphaWrap.setup uses 4 * alpha + the diagonal term when offset == alpha.
@@ -276,10 +267,6 @@ static class Program
         }
         if (args.Length == 1 && args[0] == "--budget-range") {
             BudgetRange();
-            return;
-        }
-        if (args.Length == 1 && args[0] == "--weld-range") {
-            WeldRange();
             return;
         }
         if (args.Length == 1 && args[0] == "--frame-audit") {

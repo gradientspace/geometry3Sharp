@@ -113,15 +113,9 @@ The uncapped budget bridged the gap. With the `1.5` cap the components stayed se
 
 With both explicit parameters set to the smallest positive binary64 number, the scale factor overflows. Before the offset fix, the adjusted offset also overflowed and the API returned `InvalidParameters`. The fallback recovered the finite offset and produced a clean 19,684-triangle wrap, the same count as the explicit replay with equal finite alpha and offset. `AlphaCoarsening` reports positive infinity. The other five CSV rows were identical in this first comparison. The CLI enforces a separate lower bound on the request.
 
-[Before](results/w04-budget-range.csv) · [After the offset fix](results/w04-budget-range-after.csv) · [After the weld-cell fix](results/w04-budget-range-after-weld.csv) · [Z3 boundary replays](../../tools/Z3Pilot/results/alpha_wrap_budget_2026-11-27.json)
+[Before](results/w04-budget-range.csv) · [After the offset fix](results/w04-budget-range-after.csv) · [Z3 boundary replays](../../tools/Z3Pilot/results/alpha_wrap_budget_2026-11-27.json)
 
-### Weld-cell range
-
-`dotnet run --project benchmarks/OpenSoupWrapBenchmark -c Release -- --weld-range` runs the two-box case at the origin and after an exactly representable UTM-like translation. The requests exercise a zero weld-cell width and a positive subnormal width. Previously the estimator merged unrelated corners when their cell indices saturated. With the weld-cell fix all four runs choose the same alpha and offset (about 0.026869) under the 50,000 estimate budget. All four meshes are clean. The carving yields 19,684 triangles at the origin and 19,630 in the translated frame.
-
-In `--budget-range`, the unit and squared-alpha-underflow cases now use identical effective parameters and both produce 19,136 triangles. The extreme factor-overflow case still matches its explicit replay at 19,684 triangles. The three ordinary input-scale controls have identical CSV rows before and after the weld-cell change.
-
-[Before the weld-cell fix](results/w04-weld-range-before.csv) · [After the weld-cell fix](results/w04-weld-range-after.csv)
+In `--budget-range`, the unit and squared-alpha-underflow cases use identical effective parameters and both produce 19,136 triangles. The extreme factor-overflow case matches its explicit replay at 19,684 triangles. The rows were measured on the head of this PR, which includes the frame normalization and exact weld keys of #1745.
 
 ### Carving under translation
 
