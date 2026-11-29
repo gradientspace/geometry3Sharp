@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Text;
+using System.Threading.Tasks;
 using g3;
 using Ops = g3.ExactMeshBoolean.Operations;
 
@@ -41,7 +42,9 @@ namespace geometry3Sharp.Tests
     ///   (every directed edge once, with its reverse once), and R and E_s lie within delta of each other (Delta: the
     ///   rounding's bound MaxLength plus a few ulps of the coordinates): a triangle is within delta of a convex triangle
     ///   iff its corners are (the distance to a convex set is convex), checked with exact squared distances, the
-    ///   triangle split into four up to SplitDepth times where no single triangle covers it. A corner farther than delta
+    ///   triangle first tried against the union of the triangles near it (the union cover, BooleanCertificate.Coverage.cs: exact regions
+    ///   of the chart where a triangle is within delta along an axis, #1631), then split into four up to SplitDepth times where neither a single
+    ///   triangle nor the union covers it. A corner farther than delta
     ///   from all of the other mesh is a violation; a triangle not covered after the splits is only counted (Uncovered).
     ///
     /// Class (the note's section 3.3): closed inputs (exact winding numbers) only; open inputs are NotApplicable. The
@@ -54,8 +57,11 @@ namespace geometry3Sharp.Tests
     /// that meets a non-coplanar triangle at the centroid reports it.
     ///
     /// Cost: linear in the pieces for C1, C3 and C4 (hash maps of edges and points, a sort per edge), plus one ray per
-    /// anchor (linear in the input triangles each), the coplanar stacks quadratic per plane (fine for the procedural test
-    /// meshes; a large flat region of many triangles would want a 2D grid), the culled triangles against the culling
+    /// anchor (linear in the input triangles each), the coplanar stacks and C2's in-plane tests (per piece against the coplanar
+    /// input triangles whose box meets it: in a fan all boxes overlap near the centre, so that is still quadratic per plane, #1632;
+    /// the tests are cheap, though: an edge form per edge, 5 products instead of 21, the coplanar copies of one region share one
+    /// table, and the pieces, the pairs and the straddle tests run in parallel with the verdict picked in order afterwards: the
+    /// capped cylinder and its 2-ulp shift at 240 slices, 118128 pieces, C2 in 17 s instead of 210 s), the culled triangles against the culling
     /// mesh's (with a box test; quadratic in the worst case), and C5 near-linear by a uniform grid. All signs are decided
     /// with BigInteger arithmetic on the exact points (the culled triangles by the library's exact ExactTriangleIntersection
     /// on the input doubles), so it costs several times the boolean: a test oracle, not a mode for users.
@@ -293,6 +299,7 @@ namespace geometry3Sharp.Tests
             int nt = TriMesh.Length;
             triCorners = new ExactPoint3[nt][];
             triNormal = new BigInteger[nt][];
+            triForms = new EdgeForm[nt][];
             triPlane = new string[nt];
             planeGroups = new Dictionary<string, List<int>>();
             for (int t = 0; t < nt; ++t) {
@@ -306,6 +313,94 @@ namespace geometry3Sharp.Tests
                 if (planeGroups.TryGetValue(triPlane[t], out List<int> g) == false) planeGroups[triPlane[t]] = g = new List<int>();
                 g.Add(t);
             }
+            if (RegionClipping) PrepareRegions();
+        }
+
+        /// <summary>
+        /// the input was boolean-ed with RegionClipping (#1630): the library cut the coplanar triangles of the other meshes only at the boundary edges of the regions of
+        /// a mesh, and took a piece from the region of the lowest rank. The checker then reads the stacks and the straddle test of C2 per region, from its own
+        /// regions: sets of the triangles of one mesh that are in one exact plane (the key of the plane, the same for both sides) and joined through edges whose
+        /// two triangles have their third corners on opposite sides in the plane. No code of the arrangement is used.
+        /// </summary>
+        public bool RegionClipping;
+        bool[][] flatEdge;        // [t][k]: the edge from corner k to k+1 of input triangle t is shared with a triangle of its region
+        int[] regionOf;           // the lowest input triangle of the region of t
+
+        void PrepareRegions()
+        {
+            int nt = TriMesh.Length;
+            flatEdge = new bool[nt][];
+            regionOf = new int[nt];
+            for (int t = 0; t < nt; ++t) { regionOf[t] = t; flatEdge[t] = new bool[3]; }
+            var index = new Dictionary<long, int>();
+            for (int t = 0; t < nt; ++t) index[((long)TriMesh[t] << 32) | (uint)TriTid[t]] = t;
+            int Find(int x) { while (regionOf[x] != x) x = regionOf[x] = regionOf[regionOf[x]]; return x; }
+            for (int t = 0; t < nt; ++t) {
+                if (IsZero(triNormal[t])) continue;
+                DMesh3 m = Meshes[TriMesh[t]];
+                Index3i tri = m.GetTriangle(TriTid[t]), te = m.GetTriEdges(TriTid[t]);
+                for (int k = 0; k < 3; ++k) {
+                    Index2i et = m.GetEdgeT(te[k]);
+                    if (et.b == DMesh3.InvalidID) continue;
+                    int otid = et.a == TriTid[t] ? et.b : et.a;
+                    if (index.TryGetValue(((long)TriMesh[t] << 32) | (uint)otid, out int o) == false || IsZero(triNormal[o]) || triPlane[o] != triPlane[t]) continue;
+                    Index3i ot = m.GetTriangle(otid);
+                    int va = tri[k], vb = tri[(k + 1) % 3];
+                    int third = (ot.a != va && ot.a != vb) ? 0 : (ot.b != va && ot.b != vb) ? 1 : 2;
+                    if (TriForms(t)[k].Side(triCorners[o][third]) >= 0) continue;
+                    flatEdge[t][k] = true;
+                    int ra = Find(t), rb = Find(o);
+                    if (ra < rb) regionOf[rb] = ra; else if (rb < ra) regionOf[ra] = rb;
+                }
+            }
+            for (int t = 0; t < nt; ++t) regionOf[t] = Find(t);
+            // a region that is not embedded (two triangles of its mesh in its plane overlap, whatever region the other is in) is counted per triangle, as the library does:
+            // its triangles are regions of their own and none of its edges is flat
+            var notEmbedded = new HashSet<int>();
+            foreach (var group in planeGroups.Values)
+                for (int a = 0; a < group.Count; ++a) {
+                    int u = group[a];
+                    foreach (int v in BoxHits(triPlane[u], triCorners[u])) {
+                        if (v <= u || TriMesh[v] != TriMesh[u] || IsZero(triNormal[v])) continue;
+                        if (InteriorsDisjointInPlane(triCorners[u], triCorners[v]) == false) { notEmbedded.Add(regionOf[u]); notEmbedded.Add(regionOf[v]); }
+                    }
+                }
+            if (notEmbedded.Count > 0) {
+                var single = new List<int>();
+                for (int t = 0; t < nt; ++t) if (notEmbedded.Contains(regionOf[t])) single.Add(t);
+                foreach (int t in single) { regionOf[t] = t; flatEdge[t] = new bool[3]; }
+            }
+        }
+
+        /// <summary> coplanar triangles p and u (both non-degenerate): the interiors are disjoint (a line of an edge of either has the other on its closed outer side; not for triangles that share an edge in their region: the edge is on the closed side) </summary>
+        static bool InteriorsDisjointInPlane(ExactPoint3[] p, ExactPoint3[] u)
+        {
+            BigInteger[] n = Normal(p[0], p[1], p[2]);
+            int O2(ExactPoint3 a, ExactPoint3 b, ExactPoint3 c) => Dot(Cross(Sub(b, a), Sub(c, a)), n).Sign;
+            if (O2(u[0], u[1], u[2]) < 0) u = new[] { u[0], u[2], u[1] };
+            for (int e = 0; e < 3; ++e) {
+                bool pOut = true, uOut = true;
+                for (int k = 0; k < 3; ++k) {
+                    if (O2(u[e], u[(e + 1) % 3], p[k]) > 0) pOut = false;
+                    if (O2(p[e], p[(e + 1) % 3], u[k]) > 0) uOut = false;
+                }
+                if (pOut || uOut) return true;
+            }
+            return false;
+        }
+
+        // RegionClipping: where the point p is against the closed triangle t: -1 outside, 1 inside or on edges that are all flat (a point of the region's interior), 0 on an edge of the
+        // region's boundary (the piece's centroid must not be there)
+        int InsideInRegionPlane(int t, ExactPoint3 p)
+        {
+            EdgeForm[] f = TriForms(t);
+            bool boundary = false, any = false;
+            for (int k = 0; k < 3; ++k) {
+                int side = f[k].Side(p);
+                if (side < 0) return -1;
+                if (side == 0) { any = true; if (flatEdge[t][k] == false) boundary = true; }
+            }
+            return boundary ? 0 : 1;
         }
 
         // A conservative box of exact corners, from their approximations (each within 2 ulp), widened by a relative 2^-49 and the
@@ -366,7 +461,16 @@ namespace geometry3Sharp.Tests
         /// </summary>
         List<int> CoplanarNear(int src, ExactPoint3[] piece)
         {
-            PlaneBoxes pb = BoxesOfPlane(triPlane[src]);
+            List<int> r = BoxHits(triPlane[src], piece);
+            if (r.Contains(src) == false) r.Add(src);
+            r.Sort();
+            return r;
+        }
+
+        // the input triangles of the plane whose box meets the box of the piece (ascending, src not added)
+        List<int> BoxHits(string plane, ExactPoint3[] piece)
+        {
+            PlaneBoxes pb = BoxesOfPlane(plane);
             double[] qlo = new double[3], qhi = new double[3];
             ApproxBox(piece, qlo, qhi);
             var hit = new List<int>();
@@ -379,13 +483,70 @@ namespace geometry3Sharp.Tests
                 }
             var r = new List<int>(hit.Count + 1);
             foreach (int i in hit) r.Add(pb.Members[i]);
-            if (r.Contains(src) == false) r.Add(src);
             r.Sort();
             return r;
         }
 
+        /// <summary>
+        /// The side of a point against the line of the directed edge a -> b in a plane of normal n, as an affine form that is
+        /// precomputed per edge: Dot(Cross(b - a, p - a), n) = Dot(m, p - a) with m = n x (b - a) (the scalar triple product), and
+        /// with the homogeneous points (Sub's scaling by the W of both, as before) Dot(m, p - a) = a.W Dot(m, P) - Dot(m, A) p.W for
+        /// P and A the numerators. The value is the one of the direct computation (the same integer, not only the sign), in 5 products
+        /// instead of 21 and without allocations: the exact tests of C2 and its stacks run it against many points per edge (#1632).
+        /// </summary>
+        internal sealed class EdgeForm
+        {
+            readonly BigInteger mx, my, mz, aw, d;
+            public EdgeForm(ExactPoint3 a, ExactPoint3 b, BigInteger[] n)
+            {
+                BigInteger[] m = Cross(n, Sub(b, a));
+                mx = m[0]; my = m[1]; mz = m[2]; aw = a.W;
+                d = m[0] * a.X + m[1] * a.Y + m[2] * a.Z;
+            }
+            public int Side(ExactPoint3 p) => (aw * (mx * p.X + my * p.Y + mz * p.Z) - d * p.W).Sign;
+            public BigInteger Value(ExactPoint3 p) => aw * (mx * p.X + my * p.Y + mz * p.Z) - d * p.W;
+        }
+
+        /// <summary> for tests: the side of p against the directed edge a -> b under the normal n, by the direct computation (the one an EdgeForm replaces) </summary>
+        internal static int DirectSide(ExactPoint3 a, ExactPoint3 b, ExactPoint3 p, BigInteger[] n) => Dot(Cross(Sub(b, a), Sub(p, a)), n).Sign;
+        /// <summary> for tests: the normal of a triangle (positively scaled) </summary>
+        internal static BigInteger[] NormalOf(ExactPoint3 a, ExactPoint3 b, ExactPoint3 c) => Normal(a, b, c);
+
+        // the edge forms of an input triangle (its own normal: positive inside) and of a piece (its own normal), built where first needed
+        EdgeForm[][] triForms, pieceForms;
+
+        EdgeForm[] TriForms(int t)
+        {
+            EdgeForm[] f = triForms[t];
+            if (f != null) return f;
+            ExactPoint3[] c = triCorners[t];
+            return triForms[t] = new[] { new EdgeForm(c[0], c[1], triNormal[t]), new EdgeForm(c[1], c[2], triNormal[t]), new EdgeForm(c[2], c[0], triNormal[t]) };
+        }
+
+        EdgeForm[] PieceForms(int i)
+        {
+            EdgeForm[] f = pieceForms[i];
+            if (f != null) return f;
+            ExactPoint3[] c = PieceCorners[i];
+            BigInteger[] n = Normal(c[0], c[1], c[2]);
+            return pieceForms[i] = new[] { new EdgeForm(c[0], c[1], n), new EdgeForm(c[1], c[2], n), new EdgeForm(c[2], c[0], n) };
+        }
+
         // sign of point p against the triangle t's edges in its plane: +1 strictly inside, 0 on the boundary, -1 outside
         int InsideInPlane(int t, ExactPoint3 p)
+        {
+            EdgeForm[] f = TriForms(t);
+            bool zero = false;
+            for (int k = 0; k < 3; ++k) {
+                int s = f[k].Side(p);
+                if (s < 0) return -1;
+                if (s == 0) zero = true;
+            }
+            return zero ? 0 : 1;
+        }
+
+        // the same by the direct computation (the reference of the tests of the forms)
+        internal int InsideInPlaneDirect(int t, ExactPoint3 p)
         {
             ExactPoint3[] c = triCorners[t];
             bool zero = false;
@@ -578,6 +739,7 @@ namespace geometry3Sharp.Tests
         void PreparePieces()
         {
             if (pieceV != null) return;
+            pieceForms = new EdgeForm[PieceCorners.Length][]; pieceKeys = new string[PieceCorners.Length];
             pointIds = new Dictionary<ExactPoint3, int>();
             pieceV = new int[PieceCorners.Length][];
             for (int i = 0; i < PieceCorners.Length; ++i)
@@ -731,24 +893,95 @@ namespace geometry3Sharp.Tests
             var pairs = new List<(int, int)>();
             new EmbeddingBoxTree(lo, hi, n).SelfJoin(part.Select(i => PieceSource[i]).ToArray(), pairs);
             pairs.Sort();
-            var test = new EmbeddingPairTest(x);
             EmbeddingPairs = pairs.Count;
-            foreach ((int k, int l) in pairs) {
-                int i = part[k], j = part[l];
-                if (test.MeetBeyondShared(pieceV[i], pieceV[j])) {
-                    EmbeddingCoplanarPairs = (int)test.Coplanar;
+            // (the keys and forms of the pieces, then the pairs in parallel, each test object to a thread; the verdict is the lowest pair's that
+            // meets, and the count of coplanar pairs is up to it, as the sequential loop left them)
+            ParFor(0, n, k => { int i = part[k]; PieceKey(i); PieceForms(i); });
+            var meets = new bool[pairs.Count];
+            var coplanarPair = new bool[pairs.Count];
+            Unwrapped(() => Parallel.For(0, pairs.Count, () => new EmbeddingPairTest(x), (idx, state, test) => {
+                int i = part[pairs[idx].Item1], j = part[pairs[idx].Item2];
+                long before = test.Coplanar;
+                if (InSamePlane(i, j)) meets[idx] = test.MeetBeyondSharedInPlane(pieceV[i], pieceV[j], PieceForms(i), PieceForms(j));
+                else meets[idx] = test.MeetBeyondShared(pieceV[i], pieceV[j]);
+                coplanarPair[idx] = test.Coplanar != before;
+                return test;
+            }, test => { }));
+            int coplanarCount = 0;
+            for (int idx = 0; idx < pairs.Count; ++idx) {
+                if (coplanarPair[idx]) coplanarCount++;
+                if (meets[idx]) {
+                    int i = part[pairs[idx].Item1], j = part[pairs[idx].Item2];
+                    EmbeddingCoplanarPairs = coplanarCount;
                     return $"pieces {i} (source {PieceSource[i]}) and {j} (source {PieceSource[j]}) meet beyond the corners and edges they share";
                 }
             }
-            EmbeddingCoplanarPairs = (int)test.Coplanar;
+            EmbeddingCoplanarPairs = coplanarCount;
             // the stacks of C3 take a coplanar input triangle u for a piece by the piece's centroid, which assumes that no
             // classified piece straddles u's boundary: it lies in u, or its interior is disjoint from u's
-            foreach (int i in part) {
-                int src = PieceSource[i];
+            var straddle = new string[n];
+            ParFor(0, n, k => {
+                int i = part[k], src = PieceSource[i];
                 foreach (int u in CoplanarNear(src, PieceCorners[i]))
-                    if (u != src && TriCulled[u] == false && IsZero(triNormal[u]) == false && StraddlesInPlane(PieceCorners[i], triCorners[u]))
-                        return $"piece {i} (source {src}) straddles the boundary of the coplanar input triangle {u}";
+                    if (u != src && TriCulled[u] == false && IsZero(triNormal[u]) == false && (RegionClipping ? CutsPieceAtRegionBoundary(i, u) : StraddlesInPlaneOfSource(i, u))) {
+                        straddle[k] = $"piece {i} (source {src}) straddles the boundary of the coplanar input triangle {u}";
+                        return;
+                    }
+            });
+            foreach (string r in straddle)
+                if (r != null) return r;
+            return "";
+        }
+
+        /// <summary>
+        /// for tests (#1632): the edge forms, the groups of equal pieces and the parallel loops against the direct computations they
+        /// replace. For every piece: the stack (the centroid against each input triangle of the plane by the direct test, in order),
+        /// the "inside" and the straddle test for every coplanar input triangle; for the pairs of classified pieces in one plane that
+        /// are within the first maxPairs: the pair test by the forms against the one by the exact orientation of ids.
+        /// "" or the first difference.
+        /// </summary>
+        public string AuditInPlaneForms(int maxPairs, out int stackTests, out int straddleTests, out int pairTests)
+        {
+            stackTests = straddleTests = pairTests = 0;
+            PrepareStacks();
+            for (int i = 0; i < PieceCorners.Length; ++i) {
+                int src = PieceSource[i];
+                ExactPoint3 cen = Centroid(PieceCorners[i]);
+                var direct = new List<int>();
+                foreach (int u in CoplanarNear(src, PieceCorners[i])) {
+                    if (u == src) { direct.Add(u); continue; }
+                    if (TriCulled[u]) continue;
+                    int inside = InsideInPlaneDirect(u, cen);
+                    stackTests++;
+                    if (inside != InsideInPlane(u, cen)) return $"piece {i}, triangle {u}: the form's side of the centroid differs from the direct one";
+                    if (inside == 0) return $"piece {i}: its centroid is on the edge of coplanar triangle {u}";
+                    if (inside > 0) direct.Add(u);
+                    if (IsZero(triNormal[u]) == false) {
+                        straddleTests++;
+                        if (StraddlesInPlaneOfSource(i, u) != StraddlesInPlane(PieceCorners[i], triCorners[u])) return $"piece {i}, triangle {u}: the straddle test by the forms differs from the direct one";
+                    }
+                }
+                if (direct.SequenceEqual(stacks[i]) == false) return $"piece {i}: the stack {string.Join(",", stacks[i])} differs from the direct one {string.Join(",", direct)}";
             }
+            ExactPoint3[] x = new ExactPoint3[pointIds.Count];
+            foreach (var kv in pointIds) x[kv.Value] = kv.Key;
+            var test = new EmbeddingPairTest(x);
+            // (all pieces, the coplanar copies of opposite orientation among them)
+            var byPlane = new Dictionary<string, List<int>>();
+            for (int i = 0; i < PieceCorners.Length; ++i)
+                if (PieceKey(i).Length > 0) {
+                    if (byPlane.TryGetValue(pieceKeys[i], out List<int> l) == false) byPlane[pieceKeys[i]] = l = new List<int>();
+                    l.Add(i);
+                }
+            foreach (List<int> group in byPlane.Values)
+                for (int a = 0; a < group.Count; ++a)
+                    for (int b = a + 1; b < group.Count && b < a + 40; ++b) {
+                        int i = group[a], j = group[b];
+                        if (pairTests++ >= maxPairs) return "";
+                        bool forms = test.MeetBeyondSharedInPlane(pieceV[i], pieceV[j], PieceForms(i), PieceForms(j));
+                        bool direct = test.MeetBeyondShared(pieceV[i], pieceV[j]);
+                        if (forms != direct) return $"pieces {i} and {j}: the pair test by the forms ({forms}) differs from the direct one ({direct})";
+                    }
             return "";
         }
 
@@ -774,6 +1007,89 @@ namespace geometry3Sharp.Tests
                 }
             }
             return "";
+        }
+
+        string[] pieceKeys;
+
+        // pieces i and j (not degenerate) in one exact plane: the keys of their own planes are equal
+        bool InSamePlane(int i, int j)
+        {
+            PieceKey(i); PieceKey(j);
+            return pieceKeys[i].Length > 0 && pieceKeys[i] == pieceKeys[j];
+        }
+
+        string PieceKey(int i)
+        {
+            if (pieceKeys[i] == null) {
+                ExactPoint3[] c = PieceCorners[i];
+                pieceKeys[i] = IsZero(Normal(c[0], c[1], c[2])) ? "" : PlaneKeyOf(c[0], c[1], c[2]);
+            }
+            return pieceKeys[i];
+        }
+
+        // whether piece i lies in the plane of its source (exact: the key of its own plane is the source's); false for a degenerate piece
+        bool InSourcePlane(int i)
+        {
+            return PieceKey(i) == triPlane[PieceSource[i]];
+        }
+
+        /// <summary>
+        /// StraddlesInPlane(PieceCorners[i], triCorners[u]) for an input triangle u of the plane of the piece's source, through the
+        /// edge forms (the same signs; the equal planes make the normals parallel, so u's own forms give the signs of the
+        /// reordered u). A piece that is not in its source's plane takes the direct test.
+        /// </summary>
+        // RegionClipping: a boundary edge of the region of input triangle u (an edge of u that is not flat) meets the open piece i. A piece that no such edge enters has its
+        // interior in the region or disjoint from it (the interior is connected); the flat edges of a region cut nothing. The closed segment a-b against the open triangle:
+        // the piece's edge lines each leave a part of the segment on the inner side, an interval from one end or to the other; the intervals meet iff for every one
+        // that starts after a (strictly inner at b only) and every one that ends before b (inner at a only) the first one's crossing is before the other's, by the sign of
+        // f_k(b) f_j(a) - f_k(a) f_j(b) (the values of the forms of the two lines at the ends, over the product of the ends' W: both positive)
+        bool CutsPieceAtRegionBoundary(int i, int u)
+        {
+            EdgeForm[] h = PieceForms(i);
+            for (int e = 0; e < 3; ++e) {
+                if (flatEdge[u][e]) continue;
+                ExactPoint3 a = triCorners[u][e], b = triCorners[u][(e + 1) % 3];
+                var late = new List<int>();     // inner side at b only: (t_k, 1]
+                var early = new List<int>();    // inner side at a only: [0, s_j)
+                bool empty = false;
+                for (int k = 0; k < 3 && empty == false; ++k) {
+                    int sa = h[k].Side(a), sb = h[k].Side(b);
+                    if (sa <= 0 && sb <= 0) empty = true;
+                    else if (sa <= 0) late.Add(k);
+                    else if (sb <= 0) early.Add(k);
+                }
+                if (empty) continue;
+                bool meets = true;
+                foreach (int k in late)
+                    foreach (int j in early)
+                        if ((h[k].Value(b) * h[j].Value(a) - h[k].Value(a) * h[j].Value(b)).Sign <= 0) meets = false;
+                if (meets) return true;
+            }
+            return false;
+        }
+
+        bool StraddlesInPlaneOfSource(int i, int u)
+        {
+            if (InSourcePlane(i) == false) return StraddlesInPlane(PieceCorners[i], triCorners[u]);
+            ExactPoint3[] p = PieceCorners[i], uc = triCorners[u];
+            EdgeForm[] g = TriForms(u), h = PieceForms(i);
+            // the side of the corner k of the piece against the edge e of u, found where first needed (2: not yet)
+            int[] side = { 2, 2, 2, 2, 2, 2, 2, 2, 2 };
+            int Side(int e, int k) => side[3 * e + k] != 2 ? side[3 * e + k] : (side[3 * e + k] = g[e].Side(p[k]));
+            bool inside = true;
+            for (int e = 0; e < 3 && inside; ++e)
+                for (int k = 0; k < 3; ++k)
+                    if (Side(e, k) < 0) { inside = false; break; }
+            if (inside) return false;
+            for (int e = 0; e < 3; ++e) {
+                bool pOut = true, uOut = true;
+                for (int k = 0; k < 3 && pOut; ++k)
+                    if (Side(e, k) > 0) pOut = false;
+                for (int k = 0; k < 3 && uOut; ++k)
+                    if (h[e].Side(uc[k]) > 0) uOut = false;
+                if (pOut || uOut) return false;
+            }
+            return true;
         }
 
         /// <summary>
@@ -853,6 +1169,61 @@ namespace geometry3Sharp.Tests
                     return Math.Sign(bx * (cy * dz - cz * dy) - by * (cx * dz - cz * dx) + bz * (cx * dy - cy * dx));
                 }
                 return Dot(Diff(b, a), Cross(Diff(c, a), Diff(d, a))).Sign;
+            }
+
+            /// <summary>
+            /// the same for two triangles in one exact plane, from the edge forms of both (each with its own normal) and the sign
+            /// of the normals ignored (not needed): no sign is computed for the corners against the plane (they are on it), and the
+            /// in-plane signs are the forms' (the same as CoplanarMeet's, which the test of the forms compares)
+            /// </summary>
+            public bool MeetBeyondSharedInPlane(int[] p, int[] q, EdgeForm[] fp, EdgeForm[] fq)
+            {
+                Coplanar++;
+                return CoplanarMeetForms(p, q, fp, fq);
+            }
+
+            bool CoplanarMeetForms(int[] p, int[] q, EdgeForm[] fp, EdgeForm[] fq)
+            {
+                // the side of the corner k of one triangle against the edge e of the other (the forms of q are by q's normal, of p's by p's: the
+                // signs of q's are those by p's normal or all reversed, and every use of them is invariant under that: a test that all three
+                // are not of both signs, a product of two), each found where first needed and none for a corner that is an end of the edge (0 by the ids)
+                int[] sideOfQ = new int[9], sideOfP = new int[9];      // [3 e + k]: q's corner k against p's edge e, p's corner k against q's edge e
+                for (int k = 0; k < 9; ++k) sideOfQ[k] = sideOfP[k] = 2;
+                int Sp(int e, int k)    // the corner k of q against the edge e of p
+                {
+                    if (sideOfQ[3 * e + k] == 2) sideOfQ[3 * e + k] = q[k] == p[e] || q[k] == p[(e + 1) % 3] ? 0 : fp[e].Side(X[q[k]]);
+                    return sideOfQ[3 * e + k];
+                }
+                int Sq(int e, int k)    // the corner k of p against the edge e of q
+                {
+                    if (sideOfP[3 * e + k] == 2) sideOfP[3 * e + k] = p[k] == q[e] || p[k] == q[(e + 1) % 3] ? 0 : fq[e].Side(X[p[k]]);
+                    return sideOfP[3 * e + k];
+                }
+                int Index(int[] t, int id) => t[0] == id ? 0 : t[1] == id ? 1 : 2;
+                for (int i = 0; i < 3; ++i) {
+                    int a = p[i], b = p[(i + 1) % 3];
+                    if (Has(q, a) && Has(q, b)) {
+                        // a shared edge: the third corners on the same side fold onto each other
+                        int qc = q[0] != a && q[0] != b ? q[0] : q[1] != a && q[1] != b ? q[1] : q[2];
+                        if (fp[i].Side(X[p[(i + 2) % 3]]) * Sp(i, Index(q, qc)) > 0) return true;
+                    }
+                }
+                return EdgesMeetInPlaneForms(p, q, Sp, Sq) || EdgesMeetInPlaneForms(q, p, Sq, Sp);
+            }
+
+            // EdgesMeetInPlane with the side of the corner k of the other triangle against the edge e of a (sa(e, k)), and of a's corner k against the edges of b (sb(e, k))
+            static bool EdgesMeetInPlaneForms(int[] a, int[] b, Func<int, int, int> sa, Func<int, int, int> sb)
+            {
+                for (int i = 0; i < 3; ++i) {
+                    int ea = (i + 1) % 3;
+                    // (the corner ea of a, which is not a corner of b, in the closed triangle b)
+                    if (Has(b, a[ea]) == false && Mixed(sb(0, ea), sb(1, ea), sb(2, ea)) == false) return true;
+                    int o0 = sa(i, 0), o1 = sa(i, 1), o2 = sa(i, 2);
+                    int[] o = { o0, o1, o2 };
+                    for (int j = 0; j < 3; ++j)
+                        if (o[j] * o[(j + 1) % 3] < 0 && sb(j, i) * sb(j, ea) < 0) return true;
+                }
+                return false;
             }
 
             public bool MeetBeyondShared(int[] p, int[] q)
@@ -1033,6 +1404,16 @@ namespace geometry3Sharp.Tests
         List<int>[] stacks;
         bool[] classified;
 
+        // Parallel.For with the exception of the body as it is (the loops throw CertificateException and DivideByZeroException, which the callers
+        // catch by type): an AggregateException is unwrapped to its first inner exception
+        static void ParFor(int from, int to, Action<int> body) => Unwrapped(() => Parallel.For(from, to, body));
+
+        static void Unwrapped(Action loop)
+        {
+            try { loop(); }
+            catch (AggregateException e) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.Flatten().InnerExceptions[0]).Throw(); }
+        }
+
         void PrepareStacks()
         {
             PrepareInputs();
@@ -1040,20 +1421,61 @@ namespace geometry3Sharp.Tests
             int n = PieceCorners.Length;
             stacks = new List<int>[n];
             classified = new bool[n];
+            // (what the pieces share, built before the loop: the plane boxes and the edge forms of the input triangles)
+            foreach (string plane in planeGroups.Keys) BoxesOfPlane(plane);
+            ParFor(0, triNormal.Length, t => { if (IsZero(triNormal[t]) == false) TriForms(t); });
+            // Pieces with the same three corners (the coplanar copies of one region, one per source) have the same centroid, so the same
+            // coplanar triangles contain it: one group per (plane of the source, corners), its table of "inside" computed once, and
+            // each piece's stack from the table with its own source (which is in it without a test, as before). A piece of its own is a group of one.
+            var groupOf = new int[n];
+            var groups = new Dictionary<string, int>();
+            var firstOf = new List<int>();
             for (int i = 0; i < n; ++i) {
-                int src = PieceSource[i];
+                int[] ids = (int[])pieceV[i].Clone();
+                Array.Sort(ids);
+                string key = triPlane[PieceSource[i]] + "|" + ids[0] + "," + ids[1] + "," + ids[2];
+                if (groups.TryGetValue(key, out int g) == false) { groups[key] = g = firstOf.Count; firstOf.Add(i); }
+                groupOf[i] = g;
+            }
+            var hits = new int[firstOf.Count][];
+            var inside = new sbyte[firstOf.Count][];
+            ParFor(0, firstOf.Count, g => {
+                int i = firstOf[g], src = PieceSource[i];
                 ExactPoint3 cen = Centroid(PieceCorners[i]);
-                var s = new List<int>();
-                foreach (int u in CoplanarNear(src, PieceCorners[i])) {
-                    if (u == src) { s.Add(u); continue; }
+                List<int> near = BoxHits(triPlane[src], PieceCorners[i]);
+                var h = new List<int>(near.Count);
+                var side = new List<sbyte>(near.Count);
+                foreach (int u in near) {
                     if (TriCulled[u]) continue;
-                    int inside = InsideInPlane(u, cen);
-                    if (inside == 0) throw new CertificateException($"piece {i}: its centroid is on the edge of coplanar triangle {u}");
-                    if (inside > 0) s.Add(u);
+                    h.Add(u); side.Add((sbyte)(RegionClipping ? InsideInRegionPlane(u, cen) : InsideInPlane(u, cen)));
                 }
+                hits[g] = h.ToArray(); inside[g] = side.ToArray();
+            });
+            // the pieces are independent: a failure is reported for the lowest piece, as the sequential loop did
+            var failure = new string[n];
+            ParFor(0, n, i => {
+                int src = PieceSource[i], g = groupOf[i];
+                var s = new List<int>();
+                bool srcAdded = false;
+                for (int k = 0; k < hits[g].Length; ++k) {
+                    int u = hits[g][k];
+                    if (u > src && srcAdded == false) { s.Add(src); srcAdded = true; }
+                    if (u == src) { s.Add(u); srcAdded = true; continue; }
+                    if (inside[g][k] == 0) { failure[i] = $"piece {i}: its centroid is on the edge of coplanar triangle {u}"; return; }
+                    if (inside[g][k] > 0) {
+                        // (one member per region: a centroid on a flat edge is in two triangles of it)
+                        bool listed = false;
+                        if (RegionClipping)
+                            foreach (int x in s) if (regionOf[x] == regionOf[u]) listed = true;
+                        if (listed == false) s.Add(u);
+                    }
+                }
+                if (srcAdded == false) { s.Add(src); s.Sort(); }
                 stacks[i] = s;
                 classified[i] = s.Min() == src;
-            }
+            });
+            for (int i = 0; i < n; ++i)
+                if (failure[i] != null) throw new CertificateException(failure[i]);
         }
 
         /// <summary> the winding numbers behind classified piece i, from its front and its stack </summary>
@@ -1247,6 +1669,9 @@ namespace geometry3Sharp.Tests
                 bool degenerate = false;
                 for (int t = 0; t < TriMesh.Length && degenerate == false; ++t) {
                     if (IsZero(triNormal[t]) || (onlyMesh >= 0 && TriMesh[t] != onlyMesh)) continue;
+                    // (a triangle in the plane of the origin is no crossing of a ray that leaves the plane; with RegionClipping the origin can be on its flat edge, which Crossing
+                    // reports as a degenerate ray)
+                    if (RegionClipping && triPlane[t] == plane) continue;
                     int hit = Crossing(o, dir, t, out degenerate);
                     if (degenerate) break;
                     if (hit == 2) {
@@ -1323,10 +1748,13 @@ namespace geometry3Sharp.Tests
         // per plane, the boundary of (kept pieces) - (result before rounding) is zero
         string CheckSameChain()
         {
+            AreaPlanesExact = AreaPlanesSkipped = 0;
             // (plane, line) -> events (position along the line, weight)
             var lines = new Dictionary<string, List<(ExactPoint3 p, BigInteger[] dir, int w, bool start)>>();
             // per plane: the unsigned projected area of each side (num, den), on the axis of the normal's largest component
-            var areas = new Dictionary<string, (BigInteger en, BigInteger ed, BigInteger sn, BigInteger sd)>();
+            // (the terms are summed at the end by a balanced tree: a running sum of fractions with unreduced denominators grows with
+            // every term, which made C5 quadratic per plane, 97 % of its time on the sliced-cylinder repro of #1683)
+            var areas = new Dictionary<string, PlaneAreas>();
             bool AddTriangle(ExactPoint3 a, ExactPoint3 b, ExactPoint3 c, int w)
             {
                 BigInteger[] n = Normal(a, b, c);
@@ -1335,10 +1763,12 @@ namespace geometry3Sharp.Tests
                 int axis = BigInteger.Abs(n[0]) >= BigInteger.Abs(n[1]) && BigInteger.Abs(n[0]) >= BigInteger.Abs(n[2]) ? 0 : BigInteger.Abs(n[1]) >= BigInteger.Abs(n[2]) ? 1 : 2;
                 // (the normal numerator is scaled by (a.W b.W)(a.W c.W) > 0)
                 BigInteger an = BigInteger.Abs(n[axis]), ad = a.W * b.W * a.W * c.W;
-                var ar = areas.TryGetValue(plane, out var v) ? v : (BigInteger.Zero, BigInteger.One, BigInteger.Zero, BigInteger.One);
-                if (w > 0) ar = (ar.Item1 * ad + an * ar.Item2, ar.Item2 * ad, ar.Item3, ar.Item4);
-                else ar = (ar.Item1, ar.Item2, ar.Item3 * ad + an * ar.Item4, ar.Item4 * ad);
-                areas[plane] = ar;
+                if (areas.TryGetValue(plane, out var ar) == false) areas[plane] = ar = new PlaneAreas { RefNormal = n };
+                // (w > 0: the kept pieces, w < 0: the result before rounding)
+                (w > 0 ? ar.E : ar.S).Add((an, ad));
+                // (the orientation against the first triangle of the plane: all normals of a plane are parallel, so the exact dot product
+                // is never 0 for a triangle that is not degenerate; a 0 would send the plane to the exact sums)
+                if (ar.Mixed == false && Dot(n, ar.RefNormal).Sign <= 0) ar.Mixed = true;
                 var t = new[] { a, b, c };
                 for (int k = 0; k < 3; ++k) {
                     ExactPoint3 p = t[k], q = t[(k + 1) % 3];
@@ -1388,10 +1818,48 @@ namespace geometry3Sharp.Tests
             }
             // (equal chains, and E of density at most 1 (copies are never kept): an unsigned area of E_s above E's is a
             // pair of opposite coincident triangles, which the chain cancels)
-            foreach (var kv in areas)
-                if (kv.Value.Item1 * kv.Value.Item4 != kv.Value.Item3 * kv.Value.Item2)
+            // (The exact sums are needed only in a plane with triangles of both orientations. The boundary check above compared the two sets
+            // as oriented chains in each plane, from the same triangles (the same exact corners and plane keys: AddTriangle fills the lines
+            // and these areas in one pass, nothing rounded in between): where every line of the plane has weight 0 the signed density
+            // sum_S o_t 1_t - sum_E o_t 1_t of the plane is a function with zero boundary and compact support, so it is 0. With one
+            // orientation o_t = o for all triangles of the plane, that is sum_S 1_t = sum_E 1_t: the unsigned areas are equal, which the
+            // exact comparison would find too. A mixed plane (coincident opposite triangles may hide there: the unsigned areas differ
+            // although the chains are equal) keeps the exact comparison.)
+            // (the counts are taken for all planes before the first exact sum, so that they do not depend on the visit order when one fails)
+            foreach (var kv in areas) {
+                if (kv.Value.Mixed == false && ForceExactAreas == false) AreaPlanesSkipped++; else AreaPlanesExact++;
+            }
+            foreach (var kv in areas) {
+                if (kv.Value.Mixed == false && ForceExactAreas == false) continue;
+                var (en, ed) = SumFractions(kv.Value.E, 0, kv.Value.E.Count);
+                var (sn, sd) = SumFractions(kv.Value.S, 0, kv.Value.S.Count);
+                if (en * sd != sn * ed)
                     return "the result before rounding has another area than the kept pieces in a plane (coincident opposite triangles)";
+            }
             return "";
+        }
+
+        sealed class PlaneAreas
+        {
+            public readonly List<(BigInteger n, BigInteger d)> E = new List<(BigInteger, BigInteger)>(), S = new List<(BigInteger, BigInteger)>();
+            public BigInteger[] RefNormal; public bool Mixed;
+        }
+
+        /// <summary> for tests: take the exact sums of the plane areas in every plane (the path before the skip of single-orientation planes, #1683 follow-up) </summary>
+        public bool ForceExactAreas;
+        /// <summary> the planes of the last C5 whose areas needed the exact sums (both orientations, or forced) and those that did not (0 and 0 where an earlier check of C5 failed: counted once the boundary check passed) </summary>
+        public int AreaPlanesExact, AreaPlanesSkipped;
+
+        // the exact sum of the fractions t[from..to) (positive denominators) by halving: the operands of the top sums are as large as the
+        // result, the rest small, so it costs O(M(N) log k) for k terms of N bits in all (0 for none)
+        public static (BigInteger n, BigInteger d) SumFractions(List<(BigInteger n, BigInteger d)> t, int from, int to)
+        {
+            if (to - from == 0) return (BigInteger.Zero, BigInteger.One);
+            if (to - from == 1) return t[from];
+            int mid = from + (to - from) / 2;
+            var (an, ad) = SumFractions(t, from, mid);
+            var (bn, bd) = SumFractions(t, mid, to);
+            return (an * bd + bn * ad, ad * bd);
         }
 
         // ------------------------------------------------------------------ C5: coverage within Delta
@@ -1489,9 +1957,13 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        /// <summary> for tests: C5's coverage test alone (CheckResult first checks that the result before rounding is the kept pieces) </summary>
+        public string CheckCoverageOnly() => CheckCoverage();
+
         string CheckCoverage()
         {
-            CoverageTests = Uncovered = 0;
+            CoverageTests = Uncovered = UnionCovered = UnionLeftoverCovered = 0;
+            UnionCandidatesClipped = UnionCandidatesFiltered = 0;
             var rTris = Result.TriangleIndices().Select(t => {
                 Index3i i = Result.GetTriangle(t);
                 return new[] { Vec(FromDouble(Result.GetVertex(i.a))), Vec(FromDouble(Result.GetVertex(i.b))), Vec(FromDouble(Result.GetVertex(i.c))) };
@@ -1648,6 +2120,7 @@ namespace geometry3Sharp.Tests
         static double FilterEps(double maxAbs, double extent) => Math.Max((maxAbs + extent) / (double)(1L << 40), Math.Pow(2, -480));
 
         double covDelta, covEps;       // Delta, and the absolute slack of the double filters (set by Cover)
+        Q covDeltaQ;                   // Delta as a rational (set by Cover)
         /// <summary> for tests: the slack of the double filters of C5 in the last coverage test (0 before one ran) </summary>
         public double CoverageSlack => covEps;
 
@@ -1687,6 +2160,7 @@ namespace geometry3Sharp.Tests
                 Math.Max(Math.Abs(all.Max.x), Math.Max(Math.Abs(all.Max.y), Math.Abs(all.Max.z)))))), all.MaxDim);
             var toApprox = new TriApprox[to.Count];
             for (int j = 0; j < to.Count; ++j) toApprox[j] = ApproxTri(to[j]);
+            covDeltaQ = DeltaQ();
             for (int i = 0; i < from.Count; ++i) {
                 var box = fromBoxes[i]; box.Expand(pad);
                 List<int> cand = grid.Query(box).OrderBy(x => x == i ? -1 : x).ToList();
@@ -1778,11 +2252,25 @@ namespace geometry3Sharp.Tests
                 }
                 if (all) return true;
             }
+            // (a corner that no triangle is within Delta of: t is not covered and the union cannot change that, so it is not tried)
+            bool cornersNear = UnionCover;
+            for (int k = 0; k < 3 && cornersNear; ++k) {
+                cornersNear = false;
+                foreach (int j in cand)
+                    if (NearFiltered(t[k], cOk[k], pv[k], to[j], toApprox[j], delta2, covDelta, covEps)) { cornersNear = true; break; }
+            }
+            if (cornersNear && CoveredByUnion(t, cand, to, covDeltaQ, delta2)) return true;
             if (depth == 0) return false;
             Q[] Mid(Q[] a, Q[] b) => new[] { ((a[0] + b[0]) * new Q(1, 2)).Reduce(), ((a[1] + b[1]) * new Q(1, 2)).Reduce(), ((a[2] + b[2]) * new Q(1, 2)).Reduce() };
             Q[] ab = Mid(t[0], t[1]), bc = Mid(t[1], t[2]), ca = Mid(t[2], t[0]);
             return Covered(new[] { t[0], ab, ca }, cand, to, toApprox, delta2, depth - 1) && Covered(new[] { ab, t[1], bc }, cand, to, toApprox, delta2, depth - 1)
                 && Covered(new[] { ca, bc, t[2] }, cand, to, toApprox, delta2, depth - 1) && Covered(new[] { ab, bc, ca }, cand, to, toApprox, delta2, depth - 1);
+        }
+
+        Q DeltaQ()
+        {
+            ExactPoint3 d = FromDouble(new Vector3d(Delta, 0, 0));
+            return new Q(d.X, d.W);
         }
 
         Q DeltaSquared()

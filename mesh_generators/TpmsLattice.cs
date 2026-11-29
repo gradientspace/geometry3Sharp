@@ -4,18 +4,10 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using gs;
+using g3.CoreMathPort;
 
 namespace g3
 {
-    /// <summary> The triply periodic minimal surface (nodal approximation) that makes the lattice. </summary>
-    public enum TpmsType { Gyroid, SchwarzP, SchwarzD, Neovius, IWP, Lidinoid }
-
-    /// <summary>
-    /// Sheet: the solid is {|f| &lt;= t} (a wall around the surface). SkeletalLow: {f &lt;= c}. SkeletalHigh: {f &gt;= -c}
-    /// (the other network of the same surface; for a volume fraction of 0.5 both fill half of the space).
-    /// </summary>
-    public enum TpmsStyle { Sheet, SkeletalLow, SkeletalHigh }
-
     /// <summary>
     /// Outcome of <see cref="TpmsLattice.Compute"/>. Mesh is set only for Ok. NotResolved (appended last; #1596): the grid is too coarse for the lattice
     /// asked for and the mesh was dropped: an Enclosure that is the solid box (its volume at least <see cref="TpmsLattice.EnclosureRefusalFraction"/> of the box grown by the margin),
@@ -23,47 +15,6 @@ namespace g3
     /// MeanWallThickness of the dropped result stay set, and Message says what to change.
     /// </summary>
     public enum TpmsStatus { Ok, InvalidOptions, InvalidDomain, TooLarge, ContouringFailed, NotClean, SelfIntersecting, Cancelled, NotResolved }
-
-    /// <summary>
-    /// A graded cell size with a library-derived bound of the Jacobian of its phase map (periods per length), from
-    /// <see cref="TpmsLattice.LinearGrade"/>. The bound holds for transverse coordinates within TransverseHalfExtent of the frame origin.
-    /// </summary>
-    public sealed class TpmsPhaseGrade
-    {
-        /// <summary> Local position to phase in periods. </summary>
-        public Func<Vector3d, Vector3d> Map { get; }
-        /// <summary> A bound of the operator norm of the Jacobian of Map within the transverse extent, periods per unit length. </summary>
-        public double JacobianBound { get; }
-        /// <summary> The grading axis. </summary>
-        public int Axis { get; }
-        /// <summary> The bound holds while the two other coordinates stay within +- this. </summary>
-        public double TransverseHalfExtent { get; }
-        internal TpmsPhaseGrade(Func<Vector3d, Vector3d> map, double bound, int axis, double extent)
-        { Map = map; JacobianBound = bound; Axis = axis; TransverseHalfExtent = extent; }
-    }
-
-    /// <summary>
-    /// The weight of a two-type hybrid lattice (<see cref="TpmsLattice.SecondType"/>): w(p) in [0, 1] in the lattice frame, 1 selecting
-    /// <see cref="TpmsLattice.Type"/> and 0 the second type, with a bound of its gradient (per unit length). Made by
-    /// <see cref="TpmsLattice.SigmoidBlend"/> (the library derives the bound) or from a delegate with a caller supplied bound.
-    /// A delegate must be pure and thread safe (it is called from the parallel field evaluation) and its bound is trusted, not checked; the
-    /// error term of <see cref="TpmsLattice.Enclosure"/> assumes a rounding error of the weight of at most 8 u + 2 u s |grad w| (u = 2^-53, s the power of two above the
-    /// largest coordinate), which holds for <see cref="TpmsLattice.SigmoidBlend"/> and is the caller's responsibility for a delegate. A weight that returns NaN fails
-    /// the computation with <see cref="TpmsStatus.ContouringFailed"/>.
-    /// </summary>
-    public sealed class TpmsBlendWeight
-    {
-        /// <summary> Local position to weight; values outside [0, 1] are clamped (which keeps the bound). </summary>
-        public Func<Vector3d, double> Weight { get; }
-        /// <summary> A bound of |grad w| per unit length; NaN when unknown (then <see cref="TpmsLattice.Enclosure"/> is refused). </summary>
-        public double GradientBound { get; }
-        /// <summary> A weight from a delegate. gradientBound must be an upper bound of |grad w| (NaN: unknown, no Enclosure). </summary>
-        public TpmsBlendWeight(Func<Vector3d, double> weight, double gradientBound = double.NaN)
-        {
-            if (weight == null) throw new ArgumentNullException(nameof(weight));
-            Weight = weight; GradientBound = gradientBound;
-        }
-    }
 
     /// <summary>
     /// Triply periodic minimal surface lattices (gyroid, Schwarz P and D, Neovius, I-WP) for additive manufacturing,
@@ -84,7 +35,7 @@ namespace g3
     /// operation is equivariant under similarities (bit for bit under power-of-two scales): a generator, not a field that is
     /// invariant under rotating its input.
     /// </summary>
-    public class TpmsLattice
+    public partial class TpmsLattice
     {
         /// <summary> The surface (nodal approximation; see docs/design/TPMS_LATTICE.md for the formulas and sources). </summary>
         public TpmsType Type = TpmsType.Gyroid;
@@ -198,149 +149,29 @@ namespace g3
         /// <summary> NotCleanReason of a rejected result. </summary>
         public string NotCleanReason = "";
 
-        const int TableSamples = 64;
-        const int TableKnots = 1024;
-        const double MinFraction = 0.001, MaxFraction = 0.999;
         // fractions of a cube the grid is moved down on a retry; defined in the lattice frame, so similarity-invariant
         static readonly double[] GridShifts = { 0.5, 0.2360679774997897, 0.7639320225002103, 0.3819660112501051 };
         // with Enclosure the shifted grid must stay exactly representable (dyadic fractions of a cube)
         static readonly double[] DyadicGridShifts = { 0.5, 0.25, 0.75, 0.125 };
 
-        // ================= the nodal approximations =================
-
-        /// <summary> f(p) for the phase p = 2 pi x / L (radians). </summary>
-        public static double Evaluate(TpmsType type, double px, double py, double pz)
-        {
-            double sx = Math.Sin(px), cx = Math.Cos(px), sy = Math.Sin(py), cy = Math.Cos(py), sz = Math.Sin(pz), cz = Math.Cos(pz);
-            switch (type) {
-                case TpmsType.Gyroid: return sx * cy + sy * cz + sz * cx;
-                case TpmsType.SchwarzP: return cx + cy + cz;
-                case TpmsType.SchwarzD: return sx * sy * sz + sx * cy * cz + cx * sy * cz + cx * cy * sz;
-                case TpmsType.Neovius: return 3 * (cx + cy + cz) + 4 * cx * cy * cz;
-                case TpmsType.IWP:
-                    return 2 * (cx * cy + cy * cz + cz * cx) - (Math.Cos(2 * px) + Math.Cos(2 * py) + Math.Cos(2 * pz));
-                case TpmsType.Lidinoid:
-                    return 0.5 * (Math.Sin(2 * px) * cy * sz + Math.Sin(2 * py) * cz * sx + Math.Sin(2 * pz) * cx * sy)
-                         - 0.5 * (Math.Cos(2 * px) * Math.Cos(2 * py) + Math.Cos(2 * py) * Math.Cos(2 * pz) + Math.Cos(2 * pz) * Math.Cos(2 * px))
-                         + 0.15;
-                default: throw new ArgumentOutOfRangeException(nameof(type));
-            }
-        }
-
-        /// <summary> A proven bound of |grad f| in phase coordinates (triangle inequality on the closed forms; see the design note). </summary>
-        internal static double GradientBound(TpmsType type)
-        {
-            double r3 = Math.Sqrt(3.0);
-            switch (type) {
-                case TpmsType.Gyroid: return 2 * r3;     // |cos x cos y - sin z sin x| <= 2 per component
-                case TpmsType.SchwarzP: return r3;
-                case TpmsType.SchwarzD: return 4 * r3;   // four products of three factors per component
-                case TpmsType.Neovius: return 7 * r3;    // 3|sin x| + 4|sin x cos y cos z|
-                case TpmsType.IWP: return 6 * r3;        // 2|sin x|(|cos y| + |cos z|) + 2|sin 2x|
-                // d/dx = cos 2x cos y sin z + 0.5 sin 2y cos z cos x - 0.5 sin 2z sin x sin y + sin 2x (cos 2y + cos 2z): <= 1 + 0.5 + 0.5 + 2 = 4
-                case TpmsType.Lidinoid: return 4 * r3;
-                default: throw new ArgumentOutOfRangeException(nameof(type));
-            }
-        }
-
-        static readonly ConcurrentDictionary<TpmsType, double> gradientRatios = new ConcurrentDictionary<TpmsType, double>();
-
-        // sampled maximum of |grad f| over one period (central differences, 24^3 points) divided by the proven bound: in (0, 1]
-        internal static double GradientRatio(TpmsType type)
-        {
-            return gradientRatios.GetOrAdd(type, t => {
-                const int n = 24;
-                double e = 1e-5, max = 0, step = 2 * Math.PI / n;
-                for (int i = 0; i < n; ++i)
-                    for (int j = 0; j < n; ++j)
-                        for (int l = 0; l < n; ++l) {
-                            double x = (i + 0.37) * step, y = (j + 0.61) * step, z = (l + 0.23) * step;
-                            double gx = (Evaluate(t, x + e, y, z) - Evaluate(t, x - e, y, z)) / (2 * e);
-                            double gy = (Evaluate(t, x, y + e, z) - Evaluate(t, x, y - e, z)) / (2 * e);
-                            double gz = (Evaluate(t, x, y, z + e) - Evaluate(t, x, y, z - e)) / (2 * e);
-                            max = Math.Max(max, Math.Sqrt(gx * gx + gy * gy + gz * gz));
-                        }
-                return Math.Min(1, 1.05 * max / GradientBound(t));
-            });
-        }
-
-        // bound of the sum of the absolute values of the terms, for the rounding error of an evaluation
-        internal static double TermSum(TpmsType type)
-        {
-            switch (type) {
-                case TpmsType.Gyroid: return 3;
-                case TpmsType.SchwarzP: return 3;
-                case TpmsType.SchwarzD: return 4;
-                case TpmsType.Neovius: return 13;
-                case TpmsType.Lidinoid: return 3.15;
-                default: return 9;
-            }
-        }
-
-        // g = style value: the solid is {g <= c}
-        static double StyleValue(TpmsStyle style, double f)
-        {
-            return style == TpmsStyle.Sheet ? Math.Abs(f) : (style == TpmsStyle.SkeletalLow ? f : -f);
-        }
-
-        // ================= volume fraction <-> level =================
-
-        static readonly ConcurrentDictionary<(TpmsType, TpmsStyle), double[]> tables = new ConcurrentDictionary<(TpmsType, TpmsStyle), double[]>();
         static readonly ConcurrentDictionary<TpmsType, double> areaRatios = new ConcurrentDictionary<TpmsType, double>();
-
-        /// <summary>
-        /// The quantile table of g over one period: q[k] is the level for the fraction k / 1024 (midpoint rule on a cell-centred
-        /// 64^3 grid of one period, sorted, linear interpolation). Cached per type and style. Internal, for tests.
-        /// </summary>
-        internal static double[] QuantileTable(TpmsType type, TpmsStyle style)
-        {
-            return tables.GetOrAdd((type, style), key => BuildTable(key.Item1, key.Item2, TableSamples));
-        }
-
-        /// <summary> The table for a given sampling resolution (not cached). Internal, for tests (an independent finer table). </summary>
-        internal static double[] BuildTable(TpmsType type, TpmsStyle style, int n)
-        {
-            int total = checked(n * n * n);
-            var values = new double[total];
-            double step = 2 * Math.PI / n;
-            int idx = 0;
-            for (int i = 0; i < n; ++i)
-                for (int j = 0; j < n; ++j)
-                    for (int k = 0; k < n; ++k)
-                        values[idx++] = StyleValue(style, Evaluate(type, (i + 0.5) * step, (j + 0.5) * step, (k + 0.5) * step));
-            Array.Sort(values);
-            var table = new double[TableKnots + 1];
-            for (int m = 0; m <= TableKnots; ++m) {
-                double pos = (double)m / TableKnots * total - 0.5;
-                if (pos <= 0) { table[m] = values[0]; continue; }
-                if (pos >= total - 1) { table[m] = values[total - 1]; continue; }
-                int lo = MathUtil.ToIntSaturating(pos);
-                double t = pos - lo;
-                table[m] = values[lo] * (1 - t) + values[lo + 1] * t;
-            }
-            return table;
-        }
-
-        /// <summary> The level for a volume fraction, from a quantile table (monotone, linear between the knots). </summary>
-        internal static double LevelForFraction(double[] table, double fraction)
-        {
-            double fr = Math.Min(Math.Max(fraction, MinFraction), MaxFraction);
-            double pos = fr * TableKnots;
-            int lo = Math.Min(MathUtil.ToIntSaturating(pos), TableKnots - 1);
-            double t = pos - lo;
-            return table[lo] * (1 - t) + table[lo + 1] * t;
-        }
-
         /// <summary>
         /// Area of the surface f = 0 per period, in units of L^2 (marching cubes of one period with 48 cubes per period,
         /// triangles with the centroid in the half-open period). Cached per type.
         /// </summary>
         internal static double AreaRatio(TpmsType type)
         {
-            return areaRatios.GetOrAdd(type, t => {
+            return areaRatios.GetOrAdd(type, t => ComputeAreaRatio(t));
+        }
+
+        // not cached: internal for the test that compares it with and without the node tables
+        internal static double ComputeAreaRatio(TpmsType t)
+        {
+            {
                 const int n = 48;
                 double h = 1.0 / n;
                 var field = new FieldFunction { Type = t, Style = TpmsStyle.SkeletalLow, K = 2 * Math.PI, Level = 0, InvLipschitz = 1, UseBox = false };
+                if (!DisableAxisTables) field.Grid = new GridTrig(new Vector3d(-2 * h, -2 * h, -2 * h), h, n + 8, n + 8, n + 8, field.K, NeedsDoubleAngle(t), true, false);
                 var mc = new MarchingCubes { Implicit = field, Bounds = new AxisAlignedBox3d(new Vector3d(-2 * h, -2 * h, -2 * h), new Vector3d(1 + 2.5 * h, 1 + 2.5 * h, 1 + 2.5 * h)),
                     CubeSize = h, IsoValue = 1e-9, ParallelCompute = false };
                 mc.Generate();
@@ -353,120 +184,24 @@ namespace g3
                         area += 0.5 * (b - a).Cross(c - a).Length;
                 }
                 return area;
-            });
+            }
         }
 
-        // The sliver guard of the field (see FieldFunction.Value): a value within snap of the level iso counts as inside. Only ever down:
-        // the solid becomes a superset, so the enclosure survives. Internal for the tests that pin the direction and the range.
-        internal static double SliverGuard(double value, double iso, double snap)
+        // signed distance to the closed domain mesh (negative inside), for FieldFunction.DomainDistance
+        static Func<Vector3d, double> MeshDomainDistance(DMeshAABBTree3 tree, AxisAlignedBox3d bounds)
         {
-            if (snap > 0 && Math.Abs(value - iso) < snap) return iso - snap;
-            return value;
-        }
-
-        // ================= the field =================
-
-        sealed class FieldFunction : ImplicitFunction3d
-        {
-            public TpmsType Type; public TpmsStyle Style;
-            public double K;                  // 2 pi / L
-            public Func<Vector3d, Vector3d> PhaseMap;   // graded cell size: local position -> phase in periods
-            public double Level;              // c (constant fraction)
-            public double InvLipschitz;       // 1 / Lw
-            public double Iso, Snap;          // the contouring level and the sliver guard: a value within Snap of Iso is moved to Iso - Snap
-            public bool UseBox; public Vector3d Center, Half;
-            public Func<Vector3d, double> LevelAt;    // grading: local position -> level
-            public volatile bool WeightNaN;
-            public volatile bool LevelNaN;     // VolumeFractionAt returned NaN somewhere (a NaN node counts as outside and would go unseen)
-            public bool Hybrid; public TpmsType Type2; public double Level2; public Func<Vector3d, double> Weight;   // two-type hybrid (section 9)
-            public DMeshAABBTree3 DomainTree; public AxisAlignedBox3d DomainBounds;
-
-            public double Value(ref Vector3d p)
-            {
-                double v = Raw(ref p);
-                // Sliver guard: a node whose value is within rounding of the level makes a crossing at a cube corner and so degenerate
-                // triangles (found: large lattices with a position dependent level or a graded cell size). Values within Snap of the
-                // level count as inside, with Snap = ratio * 2^-8 cube (ratio: see Compute): where F is 1-Lipschitz in length every crossing is
-                // then at least ratio / 256 of an edge from a node. That is a heuristic size, not a proof (the clip distance d changes by h per
-                // edge, and a position dependent level makes F not 1-Lipschitz); the result is certified separately. The surface moves by less than 2 Snap, and only down, which keeps the
-                // solid a superset (the enclosure survives).
-                return SliverGuard(v, Iso, Snap);
-            }
-
-            // The parts of the sheet field for TwoLevelSheet: F = max((|f| - c) / Lw, d) as g = f / Lw, w = c / Lw and d.
-            public double SheetValue(ref Vector3d p)
-            {
-                double px, py, pz;
-                if (PhaseMap != null) {
-                    Vector3d ph = PhaseMap(p);
-                    px = 2 * Math.PI * ph.x; py = 2 * Math.PI * ph.y; pz = 2 * Math.PI * ph.z;
-                } else {
-                    px = K * p.x; py = K * p.y; pz = K * p.z;
-                }
-                return Evaluate(Type, px, py, pz) * InvLipschitz;
-            }
-
-            public double SheetHalfWidth(Vector3d p) { return (LevelAt != null ? LevelAt(p) : Level) * InvLipschitz; }
-
-            public double DomainValue(ref Vector3d p)
-            {
-                if (UseBox) {
-                    double dx = Math.Abs(p.x - Center.x) - Half.x, dy = Math.Abs(p.y - Center.y) - Half.y, dz = Math.Abs(p.z - Center.z) - Half.z;
-                    return Math.Max(dx, Math.Max(dy, dz));
-                }
-                return DomainDistance(p);
-            }
-
-            double Raw(ref Vector3d p)
-            {
-                double px, py, pz;
-                if (PhaseMap != null) {
-                    Vector3d ph = PhaseMap(p);
-                    px = 2 * Math.PI * ph.x; py = 2 * Math.PI * ph.y; pz = 2 * Math.PI * ph.z;
-                } else {
-                    px = K * p.x; py = K * p.y; pz = K * p.z;
-                }
-                double g;
-                if (Hybrid) {
-                    // h = w (g_A - c_A) + (1 - w) (g_B - c_B), w clamped to [0, 1] (a clamp keeps the Lipschitz bound; NaN stays NaN)
-                    double w0 = Weight(p);
-                    if (double.IsNaN(w0)) WeightNaN = true;
-                    double w = Math.Min(1.0, Math.Max(0.0, w0));
-                    double ga = StyleValue(Style, Evaluate(Type, px, py, pz)) - Level;
-                    double gb = StyleValue(Style, Evaluate(Type2, px, py, pz)) - Level2;
-                    g = (w * ga + (1 - w) * gb) * InvLipschitz;
-                } else {
-                    double f = Evaluate(Type, px, py, pz);
-                    double c = LevelAt != null ? LevelAt(p) : Level;
-                    if (double.IsNaN(c)) LevelNaN = true;
-                    g = (StyleValue(Style, f) - c) * InvLipschitz;
-                }
-                if (UseBox) {
-                    double dx = Math.Abs(p.x - Center.x) - Half.x, dy = Math.Abs(p.y - Center.y) - Half.y, dz = Math.Abs(p.z - Center.z) - Half.z;
-                    double d = Math.Max(dx, Math.Max(dy, dz));
-                    return Math.Max(g, d);
-                }
-                if (DomainTree != null) {
-                    double d = DomainDistance(p);
-                    return Math.Max(g, d);
-                }
-                return g;
-            }
-
-            // signed distance to the closed domain mesh (negative inside)
-            double DomainDistance(Vector3d p)
-            {
+            return p => {
                 // outside the bounds the winding number is 0 (a closed mesh): the distance is the one to the nearest triangle
-                if (!DomainBounds.Contains(p)) {
-                    int tid0 = DomainTree.FindNearestTriangle(p, out double d20);
+                if (!bounds.Contains(p)) {
+                    int tid0 = tree.FindNearestTriangle(p, out double d20);
                     return tid0 >= 0 ? Math.Sqrt(d20) : double.MaxValue;
                 }
                 double dist = double.MaxValue;
-                int tid = DomainTree.FindNearestTriangle(p, out double d2);
+                int tid = tree.FindNearestTriangle(p, out double d2);
                 if (tid >= 0) dist = Math.Sqrt(d2);
-                bool inside = DomainTree.FastWindingNumber(p) > 0.5;
+                bool inside = tree.FastWindingNumber(p) > 0.5;
                 return inside ? -dist : dist;
-            }
+            };
         }
 
         sealed class PartFunction : ImplicitFunction3d
@@ -646,11 +381,11 @@ namespace g3
                 for (int d = 0; d < 3; ++d)
                     maxCoord = Math.Max(maxCoord, Math.Max(Math.Abs(h * (kmin[d] - 1)), Math.Abs(h * (kmin[d] + cells[d] + 2))));
                 if (maxCoord <= 0) maxCoord = h;
-                double s = Math.Pow(2, Math.Ceiling(Math.Log(maxCoord, 2)));
+                double s = MathUtil.IsFinite(maxCoord) ? g3.CoreMathPort.CoreMath.Ldexp(1.0, MathUtil.CeilLog2(maxCoord)) : maxCoord;   // #1612: the exact ceiling
                 while (s < maxCoord) s *= 2;
-                double unit = s * Math.Pow(2, -40);
+                double unit = s * 9.094947017729282e-13 /* 2^-40 */;
                 enclosureUnit = unit;
-                if (s / CellSize > Math.Pow(2, 20)) {
+                if (s / CellSize > 1048576.0 /* 2^20 */) {
                     Fail(TpmsStatus.InvalidOptions, "Enclosure: the domain extends over too many periods for the proven phase error bound (coordinate / CellSize > 2^20)");
                     return;
                 }
@@ -658,19 +393,19 @@ namespace g3
                     Fail(TpmsStatus.InvalidOptions, "Enclosure needs an exact dyadic grid: the cube size and the grid origin must be multiples of 2^-40 of the power of two above the largest coordinate (eg a dyadic CellSize / Divisions)");
                     return;
                 }
-                double u = Math.Pow(2, -53);
+                const double u = 1.1102230246251565e-16;     // 2^-53
                 // evaluation error of g in normalised units: terms (64 u per unit of term sum) / (Lw s); the phase error is 4 u
                 // (with a Grade the phase term is 4 u |phase| / (J s) and assumes the map is evaluated to a relative error of 4 u)
                 double eNorm = hybrid
                     ? EnclosureErrorBlend(Type, SecondType.Value, lw, s, map != null, phaseMax, jac, h, blendTermSum, wmax)
                     : EnclosureError(Type, lw, s, map != null, phaseMax, jac, h);
-                if (!(eNorm <= Math.Pow(2, -30))) {
+                if (!(eNorm <= 9.313225746154785e-10 /* 2^-30 */)) {
                     Fail(TpmsStatus.InvalidOptions, "Enclosure: the domain is too small against the period for the proven error bound");
                     return;
                 }
                 // + 2 Snap: the sliver guard moves node values by less than 2 Snap (one-sided, down), a sample error e in the sense of the
                 // audit's rule "level above half diagonal + e + S E"; the pad pays for it although a one-sided error would need less
-                isoValue = Math.Sqrt(3.0) * h / 2 + 2 * snap + s * (Math.Pow(2, -26) + 4 * eNorm);
+                isoValue = Math.Sqrt(3.0) * h / 2 + 2 * snap + s * (1.4901161193847656e-08 /* 2^-26 */ + 4 * eNorm);
                 // the samples of the outermost nodes are at least 1.2 cubes above the box; they must stay above the level
                 if (!(isoValue < 1.2 * h)) {
                     Fail(TpmsStatus.InvalidOptions, "Enclosure: the cube is too small against the coordinates for the proven level pad (reduce the number of cubes)");
@@ -683,7 +418,7 @@ namespace g3
                 Type = Type, Style = Style, K = k, PhaseMap = map, Level = level, InvLipschitz = 1.0 / lw, LevelAt = levelAt, Iso = isoValue, Snap = snap,
                 Hybrid = hybrid, Type2 = hybrid ? SecondType.Value : Type, Level2 = level2, Weight = hybrid ? Blend.Weight : null,
                 UseBox = tree == null, Center = box.Center, Half = new Vector3d(box.Width / 2, box.Height / 2, box.Depth / 2),
-                DomainTree = tree, DomainBounds = box
+                DomainDistance = tree == null ? null : MeshDomainDistance(tree, box)
             };
             if (tree == null) {
                 // the planes of the box as written: Center +- Half must reproduce Min and Max
@@ -709,6 +444,10 @@ namespace g3
                 // (int)((Max - Min) / h) + 1 = cells, independent of rounding: Max is half a cube above the last full cube
                 if (RejectAttempt != null && RejectAttempt(attempt)) { last = "attempt rejected"; result = null; continue; }
                 LastGridMin = min;
+                // the sines and cosines at the nodes of this grid (cells + 1 nodes per axis, a few more for the rounding of the count)
+                field.Grid = DisableAxisTables ? null
+                    : new GridTrig(min, h, cells[0] + 4, cells[1] + 4, cells[2] + 4, field.K, NeedsDoubleAngle(Type) || (hybrid && NeedsDoubleAngle(SecondType.Value)),
+                                   map == null, map != null && !DisableNodeValues && (cells[0] + 4.0) * (cells[1] + 4.0) * (cells[2] + 4.0) <= NodeValueCacheMaxNodes);
                 var max = new Vector3d(min.x + h * (cells[0] - 0.5), min.y + h * (cells[1] - 0.5), min.z + h * (cells[2] - 0.5));
                 try {
                     if (TwoLevelSheet) {
@@ -884,96 +623,6 @@ namespace g3
                         }
                     }
             return true;
-        }
-
-        /// <summary>
-        /// A graded cell size whose period varies linearly along one axis: the period is period0 at z0 and period1 at z1 (constant
-        /// outside), the phase along the axis is the exact integral of 1 / period, the transverse phase is the transverse coordinate over
-        /// the local period (so the cells are stretched with the period, distorted by the slope times the transverse distance from the
-        /// frame origin: centre the box on the axis for the smallest distortion). The Jacobian bound is derived here (the Frobenius, hence
-        /// operator, norm bound over the transverse half extent: the largest |coordinate| of the domain in the two other axes) and
-        /// checked by the library against the domain. Set CellSize to the smaller period.
-        /// </summary>
-        public static TpmsPhaseGrade LinearGrade(int axis, double z0, double period0, double z1, double period1, double transverseHalfExtent)
-        {
-            if (axis < 0 || axis > 2) throw new ArgumentOutOfRangeException(nameof(axis));
-            if (!(period0 > 0) || !(period1 > 0) || double.IsInfinity(period0) || double.IsInfinity(period1)) throw new ArgumentException("the periods must be finite and positive");
-            if (!(z1 > z0) || double.IsInfinity(z1) || double.IsInfinity(z0)) throw new ArgumentException("z1 must be above z0");
-            if (!(transverseHalfExtent >= 0) || double.IsInfinity(transverseHalfExtent)) throw new ArgumentException("the transverse extent must be finite and not negative");
-            double slope = (period1 - period0) / (z1 - z0);
-            double minPeriod = Math.Min(period0, period1);
-            double bound = Math.Sqrt(3 / (minPeriod * minPeriod) + 2 * Math.Pow(transverseHalfExtent * Math.Abs(slope) / (minPeriod * minPeriod), 2));
-            Func<double, double> period = z => period0 + (Math.Min(Math.Max(z, z0), z1) - z0) * slope;
-            Func<double, double> phase = z => {
-                if (z <= z0) return (z - z0) / period0;
-                double top = Math.Min(z, z1);
-                // the integral of 1 / period: (top - z0) / period0 * log(1 + x) / x with x = slope (top - z0) / period0, accurate to a
-                // few ulps for every x (log1p by the u = 1 + x trick), so the phase has a relative error of a few u, also for gentle grades
-                double len = top - z0, x = slope * len / period0;
-                double inside = len / period0 * Log1pOverX(x);
-                return inside + (z > z1 ? (z - z1) / period1 : 0);
-            };
-            Func<Vector3d, Vector3d> map = p => {
-                double z = p[axis], l = period(z);
-                var v = new Vector3d();
-                v[axis] = phase(z);
-                v[(axis + 1) % 3] = p[(axis + 1) % 3] / l;
-                v[(axis + 2) % 3] = p[(axis + 2) % 3] / l;
-                return v;
-            };
-            return new TpmsPhaseGrade(map, bound, axis, transverseHalfExtent);
-        }
-
-        // The evaluation error of the normalised field in the Enclosure proof, in units of s: the terms of f (64 u per unit of term sum, over
-        // Lw s) plus the phase rounding: 4 u for the constant lattice (phase = x / L), and for a graded map 8 u |phase| / (J s) with the phase
-        // magnitude taken as twice the sampled maximum plus J times the grid pad (the grid reaches 3.5 cubes beyond the box). The 8 u is the
-        // assumption on the map (LinearGrade evaluates to a few ulps, see Log1pOverX); a PhaseMap is not allowed with Enclosure.
-        internal static double EnclosureError(TpmsType type, double lw, double s, bool graded, double phaseMax, double jac, double h)
-        {
-            double u = Math.Pow(2, -53);
-            double phase = graded ? 8 * u * (2 * phaseMax + 4 * jac * h) / (jac * s) : 4 * u;
-            return 64 * u * TermSum(type) / (lw * s) + phase;
-        }
-
-        // The evaluation error of the hybrid h = w (g_A - c_A) + (1 - w) (g_B - c_B) in normalised units (divided by Lw s), with msum >= |g_A - c_A| + |g_B - c_B|
-        // and u = 2^-53:
-        //  - the type terms: the weights sum to 1, so the evaluation errors of f_A and f_B enter with at most the larger of 64 u TermSum (as for one type);
-        //  - the rounding steps of the combination, each at most u times a value of at most msum: g_A - c_A, g_B - c_B, w * (.), 1 - w (an error of at most u in
-        //    the weight, times |g_B - c_B|), (1 - w) * (.), and the sum: 6 u msum;
-        //  - the error of the weight dw times |g_A - c_A - g_B + c_B| <= msum: dw <= 8 u + 2 u s Wmax. For SigmoidBlend, w = 0.5 (1 + tanh z) with z = 2 eta / width: eta = p - offset has a
-        //    relative error u, the division another, so z has a relative error of at most 2 u (also for |offset| > s); with sech^2(z) |z| <= 0.45 the error of tanh
-        //    propagated from z is at most 0.9 u, a tanh within 2 ulp adds 2 u, the sum 1 + tanh and the product by 0.5 (exact) add u: dw <= 0.5 (0.9 u + 2 u + 2 u) = 2.5 u < 8 u. A
-        //    delegate weight is covered if its coordinate rounding is at most 2 u s (the second term) and its own evaluation error at most 8 u;
-        //  - the phase as in EnclosureError.
-        internal static double EnclosureErrorBlend(TpmsType a, TpmsType b, double lw, double s, bool graded, double phaseMax, double jac, double h, double msum, double wmax)
-        {
-            double u = Math.Pow(2, -53);
-            double phase = graded ? 8 * u * (2 * phaseMax + 4 * jac * h) / (jac * s) : 4 * u;
-            double epsW = 8 * u + 2 * u * s * wmax;
-            return (64 * u * Math.Max(TermSum(a), TermSum(b)) + (6 * u + epsW) * msum) / (lw * s) + phase;
-        }
-
-        /// <summary>
-        /// The sigmoid weight of the in-plane hybrid design of Fang et al. (Sci. Rep. 16, 17947, 2026, eq. 6), for a single plane: w = 1 / (1 + exp(-k eta)) with eta the signed
-        /// distance to the plane {p[axis] = offset} in lattice-frame length units (positive on the side that selects <see cref="TpmsLattice.Type"/>) and
-        /// k = 4 / width, so that the slope at the plane is 1 / width and the 10 % to 90 % zone is about 1.1 width wide. The library derives the gradient bound 1 / width.
-        /// Evaluated as 0.5 (1 + tanh(k eta / 2)), which does not overflow. A power-of-two scale of offset and width gives the same weights bit for bit.
-        /// </summary>
-        public static TpmsBlendWeight SigmoidBlend(int axis, double offset, double width)
-        {
-            if (axis < 0 || axis > 2) throw new ArgumentOutOfRangeException(nameof(axis));
-            if (double.IsNaN(offset) || double.IsInfinity(offset)) throw new ArgumentException("the offset must be finite");
-            if (!(width > 0) || double.IsInfinity(width)) throw new ArgumentException("the width must be finite and positive");
-            return new TpmsBlendWeight(p => 0.5 * (1 + Math.Tanh(2 * (p[axis] - offset) / width)), 1 / width);
-        }
-
-        // log(1 + x) / x to a few ulps for all x > -1 (x == 0 gives 1): log1p by the trick log(u) x / (u - 1) with u = 1 + x
-        internal static double Log1pOverX(double x)
-        {
-            if (x == 0) return 1;
-            double u = 1 + x;
-            if (u == 1) return 1 - x / 2;          // |x| below 2^-53: the series is exact to rounding
-            return Math.Log(u) / (u - 1);
         }
 
         static bool IsFinite(Vector3d v)

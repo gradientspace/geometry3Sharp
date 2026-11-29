@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using System.Threading;
 using g3;
 
@@ -37,6 +38,42 @@ namespace gs
         Exhausted = 8
     }
 
+    /// <summary>
+    /// What a SolidBooleanPipeline run returned, as a fact next to its Status (SolidBooleanReport.ResultKind): it tells the results a caller
+    /// treats differently apart, which Status (Success) and Clean do not: a clean solid, a solid with contacts, a solid with another defect, an
+    /// empty result that is exact, and an empty result that the pipeline made empty. It judges nothing: Clean, NotCleanReason and OnlyContacts
+    /// keep their meaning.
+    /// </summary>
+    public enum SolidBooleanResultKind
+    {
+        /// <summary> no result: Compute() failed (Status says why), was cancelled, was refused by Verification, or has not run </summary>
+        None = 0,
+        /// <summary> a non-empty result that is clean (Report.Clean). A result from which the rounding removed some parts, and that is clean, is a Solid too: Report.RoundingRemoved lists them </summary>
+        Solid = 1,
+        /// <summary>
+        /// a non-empty result whose only defects are contacts of the exact solid (Report.OnlyContacts: the solids touch at points or along
+        /// edges; NotCleanReason says "self-intersections" there). It is the exact result, valid, with duplicated vertices at the contacts
+        /// </summary>
+        SolidWithContacts = 2,
+        /// <summary> a non-empty result with another defect: Report.NotCleanReason says which (and with "self-intersections", Report.OnlyContacts is false: a real crossing) </summary>
+        SolidNotClean = 3,
+        /// <summary>
+        /// an empty result and the exact result is empty (eg the intersection of two boxes that touch in a plane, or of disjoint solids): the
+        /// answer is right. Report.NotCleanReason is "empty" then, as for any empty mesh. "Exact" means exact for the inputs as fed to the exact
+        /// stage: after an InputGrid snap (or the Grid step) a thin overlap may have been closed by the snap and the snapped solids only touch;
+        /// Report.InputSnappedVertices above 0 is the hint
+        /// </summary>
+        EmptyExact = 4,
+        /// <summary>
+        /// an empty result that the pipeline made empty, although the exact result had volume (rounding, MinThickness) or possibly had volume
+        /// (ThinInputs = TreatAsEmpty): the rounding removed all of it as a component thinner than its bound can resolve (Report.RoundingRemoved
+        /// lists them: a real slab of 1e-12 at coordinates of 0.5), or MinThickness removed the solids (Report.RemovedThinSolids), or an input
+        /// that MinThickness found thin was treated as empty (Report.ThinInputs; the exact stage never saw it, so the exact result may have been
+        /// empty too). Not an answer that "the solids do not overlap"
+        /// </summary>
+        EmptyAfterRounding = 5
+    }
+
     /// <summary> one input that was not closed in the winding number sense and was repaired before the boolean </summary>
     public sealed class SolidBooleanInputRepair
     {
@@ -56,7 +93,9 @@ namespace gs
     /// input's volume that the Difference removed), "Fallback" (the sheet role refused: the inputs are used as
     /// solids), "InputRepair" (an open input was closed on a copy), "Refused" (an open input is left and the run fails with OpenInput) and
     /// "Grid" (with AutomaticSteps: the run failed and is done once more with the inputs snapped to the cell in Grid; the steps after it are
-    /// those of that run, or, where it failed too, those of the run that goes on without the grid).
+    /// those of that run, or, where it failed too, those of the run that goes on without the grid). "SheetExtension" (with SheetExtension on: the sheet role
+    /// refused a sheet with RimInsideWorkpiece and the rim of that sheet was continued up to the workpiece's surface by MeshSheetExtension, or the extension
+    /// was tried and refused; Reason says which sheet and why it refused, Change what the extension did, or the helper's refusal and that the run goes on without it).
     /// </summary>
     public sealed class SolidBooleanRouteStep
     {
@@ -74,6 +113,36 @@ namespace gs
         public double Grid;
     }
 
+    /// <summary>
+    /// One try of the sheet extension (SolidBooleanPipeline.SheetExtension) for a sheet that the sheet role refused with RimInsideWorkpiece: what
+    /// MeshSheetExtension did with it (Report.SheetExtensions, in the order of the tries; each sheet at most once per Compute). The strip is not an input
+    /// the caller passed: what it adds is reported here, and NoInventedSurface counts the extended sheet as a reference surface of the result.
+    /// </summary>
+    public sealed class SolidBooleanSheetExtension
+    {
+        /// <summary> the index of the sheet in Inputs </summary>
+        public int Input;
+        /// <summary> true: the caller stated the sheet in InputRoles; false: the pipeline routed the open tool to the sheet role by itself </summary>
+        public bool Stated;
+        /// <summary> the helper's status: Success (the strip was built, or nothing was to add: see Applied) or its refusal </summary>
+        public MeshSheetExtension.ExtensionStatus Status;
+        /// <summary> the helper's witness where it refused, else empty </summary>
+        public string Reason = "";
+        /// <summary> true: the strip was added and the extended sheet was handed to a run of the pipeline </summary>
+        public bool Applied;
+        /// <summary> true: the extended sheet is in the run that is the result (false if the cut with it failed and the run went on without the extension) </summary>
+        public bool InResult;
+        /// <summary>
+        /// Diagonal: the diagonal of the bounding box of the sheet as given, in the input's own frame (not rotation invariant: a rotated copy has another box). Depth: the largest depth of the
+        /// sheet's rim inside the workpiece as the helper measured it (sampled: a lower bound), absolute. DepthRelative: Depth / Diagonal, the number that the helper's limit of 5 % is
+        /// compared with, so a rim near the limit can be extended in one frame and refused in another. Also set for a refusal
+        /// </summary>
+        public double Diagonal, Depth, DepthRelative;
+        /// <summary> the triangles of the strip, and the area of the strip inside the workpiece (the surface the extension adds to the cut; 0 if not applied) </summary>
+        public int AddedTriangles;
+        public double AddedArea;
+    }
+
     /// <summary> one solid of the boolean result that MinThickness removed (an outer shell with the cavities inside it) </summary>
     public sealed class SolidBooleanThinSolid
     {
@@ -88,7 +157,7 @@ namespace gs
     }
 
     /// <summary>
-    /// one closed component of a closed input that was inside-out and thinner than the rounding bound, and that the pipeline
+    /// one closed component of a closed input that was inside-out and thinner than its bound (1e-5 of its own extent), and that the pipeline
     /// dropped (from a copy) before the boolean instead of refusing the run (SolidBooleanReport.DroppedInsideOutComponents, #1555)
     /// </summary>
     public sealed class SolidBooleanDroppedComponent
@@ -101,8 +170,10 @@ namespace gs
         public double Volume, Area;
         /// <summary> 2 |Volume| / Area, below Bound </summary>
         public double Thickness;
-        /// <summary> the rounding bound it was compared with: 1e-5 (the default ExactMeshBoolean.RoundingMaxDisplacement) times the box diagonal of the largest component of the closed inputs </summary>
+        /// <summary> the bound it was compared with: 1e-5 (the default ExactMeshBoolean.RoundingMaxDisplacement) times Extent (#1567; until then the box diagonal of the largest component of all closed inputs) </summary>
         public double Bound;
+        /// <summary> the extent of the component itself, the size that Bound is relative to (#1567): the largest distance from its first vertex to its other vertices, between half its diameter and its diameter, the same in every orientation up to rounding </summary>
+        public double Extent;
         /// <summary> the centre of its bounding box </summary>
         public Vector3d Center;
     }
@@ -125,6 +196,24 @@ namespace gs
     /// </summary>
     public sealed class SolidBooleanReport
     {
+        /// <summary>
+        /// what the run returned, as a fact next to Status (see SolidBooleanResultKind): None without a result; Solid, SolidWithContacts or
+        /// SolidNotClean for a non-empty result by Clean, OnlyContacts and NotCleanReason; EmptyExact or EmptyAfterRounding for an empty one.
+        /// Set by Compute() for the result it returns (also after the Grid step, the sheet route's fallback or an input repair: the final
+        /// result decides, and the removals it lists), None for a failed run
+        /// </summary>
+        public SolidBooleanResultKind ResultKind = SolidBooleanResultKind.None;
+        /// <summary>
+        /// the indices (as passed to the pipeline, ascending) of the closed inputs whose winding number is outside {0, 1} somewhere: 2 or more
+        /// where the input overlaps itself (eg two overlapping copies of a box in one input, a cavity wall given outward), -1 where it is inside out.
+        /// Read from the exact stage's winding numbers on both sides of the pieces of the arrangement, at no extra cost; empty if none, if the
+        /// exact stage did not run, for an open input and a sheet, and for the pieces that the early-out of an Intersection or a Difference
+        /// culled outside the first input (or of all inputs for an Intersection). The inputs of the run that is the result (after a Grid
+        /// step or a fallback). It is a signal about the inputs, not a judgement of the result: the result is exact for the inputs as given, in
+        /// winding number semantics, so a flagged input is one whose meaning may differ from what the caller meant. Status, Clean, NotCleanReason and
+        /// OnlyContacts keep their meaning. Also set for a run that fails after the classification: InsideOutInput, a Verification refusal, a Cancelled after the boolean (ResultKind is None). Empty for a failure of the boolean itself: RoundingNotClean, OpenInput, BudgetExceeded, Cancelled during the boolean. It is computed on the pieces the exact stage classified, with the early-out cull on
+        /// </summary>
+        public List<int> InputsWithWindingOutsideZeroOne = new List<int>();
         /// <summary> triangles per input as given (before any repair) </summary>
         public int[] InputTriangles = new int[0];
         /// <summary> per input: ExactMeshBoolean.IsWindingClosed of the input as given (with InputGrid: of its snapped copy) </summary>
@@ -139,6 +228,13 @@ namespace gs
         /// and no Grid step ran
         /// </summary>
         public List<SolidBooleanRouteStep> Route = new List<SolidBooleanRouteStep>();
+        /// <summary>
+        /// with SheetExtension: one entry per sheet that the extension was tried for (also one that the helper refused), in the order of the tries; empty
+        /// without the option and where no sheet was refused with RimInsideWorkpiece. Of the whole Compute, not only of the run that is the result
+        /// </summary>
+        public List<SolidBooleanSheetExtension> SheetExtensions = new List<SolidBooleanSheetExtension>();
+        /// <summary> the time of the helper runs of SheetExtension (the diagnosis, the strip, its checks and its own cut), in milliseconds; 0 without them. The runs of the pipeline after it are in BooleanMilliseconds </summary>
+        public long SheetExtensionMilliseconds;
         /// <summary> triangles of the exact boolean result (before the reduction) </summary>
         public int BooleanTriangles;
         /// <summary> the boolean's InsideOutCells: the components of the closed inputs that are inside-out (see ExactMeshBoolean.InsideOutCells) </summary>
@@ -185,7 +281,7 @@ namespace gs
         /// <summary> the solids of the boolean result that MinThickness removed (empty without it) </summary>
         public List<SolidBooleanThinSolid> RemovedThinSolids = new List<SolidBooleanThinSolid>();
         /// <summary>
-        /// the inside-out components of the closed inputs that were thinner than the rounding bound and were dropped before the
+        /// the inside-out components of the closed inputs that were thinner than 1e-5 of their own extent and were dropped before the
         /// boolean (see SolidBooleanPipeline.AllowInsideOutInputs); empty otherwise
         /// </summary>
         public List<SolidBooleanDroppedComponent> DroppedInsideOutComponents = new List<SolidBooleanDroppedComponent>();
@@ -242,6 +338,28 @@ namespace gs
         /// <summary> with PairContacts: the collapses of an edge together with its twin edge (two edges each); 0 otherwise </summary>
         public int PairedCollapses;
         /// <summary>
+        /// with SeparateSelfContacts: the positions of the result where one solid touches itself (two or more vertices of one
+        /// solid at one position; a solid is an outer shell with its cavities), before and after the separation; 0 without the option
+        /// </summary>
+        public int SelfContactsFound, SelfContactsLeft;
+        /// <summary> with SeparateSelfContacts: the vertices moved </summary>
+        public int SelfContactVerticesMoved;
+        /// <summary>
+        /// with SeparateSelfContacts: the contact vertices not moved because the move would have been at or below 16 units in the
+        /// last place of their coordinates (Skipped), and the moves put back because a triangle then crossed another one or was
+        /// degenerate (UndoneCrossing) or turned over (UndoneFlipped)
+        /// </summary>
+        public int SelfContactVerticesSkipped, SelfContactMovesUndoneCrossing, SelfContactMovesUndoneFlipped;
+        /// <summary>
+        /// with SeparateSelfContacts: true if the moves were all put back because the final check made again after them found the result
+        /// worse (Solid > SolidWithContacts > SolidNotClean, eg a triangle that a move shrank below the tolerance of NotCleanReason without
+        /// making it exactly degenerate); the result is then the one without the option, SelfContactsLeft is SelfContactsFound and
+        /// SelfContactVerticesMoved is 0
+        /// </summary>
+        public bool SelfContactMovesRevertedAsWorse;
+        /// <summary> with SeparateSelfContacts: the largest move of a vertex (up to the distance, plus the rounding of the coordinates) </summary>
+        public double SelfContactMaxMove;
+        /// <summary>
         /// PairContactsMode Auto: the second reduction (pairing on) ran because the first result was not clean with contacts left; it
         /// is kept (PairPassKept) if its NotCleanReason is the same or empty and it has fewer triangles (or as many and fewer contacts). False if it did not run
         /// </summary>
@@ -250,7 +368,7 @@ namespace gs
         public int PairPassFirstTriangles;
         /// <summary> time of the second reduction (PairPassRan) with its final check, in milliseconds; part of TotalMilliseconds, not of ReductionMilliseconds </summary>
         public long PairPassMilliseconds;
-        /// <summary> time per stage in milliseconds: the input checks, the input repairs, the boolean, the reduction, the final check, and the sum </summary>
+        /// <summary> time per stage in milliseconds: the input checks, the input repairs, the boolean, the reduction, the final check (with SeparateSelfContacts including the separation), and the sum </summary>
         public long InputCheckMilliseconds, RepairMilliseconds, BooleanMilliseconds, ReductionMilliseconds, FinalCheckMilliseconds, TotalMilliseconds;
 
         // the fields a reduction sets (to put back those of the first reduction if the second one is not kept)
@@ -339,7 +457,10 @@ namespace gs
             AutoRepair = 1,
             /// <summary>
             /// MeshAutoRepair, and if the copy is still not closed, MeshRobustRepair of the input (it may solidify or wrap: the geometry
-            /// can change). A MeshAutoRepair copy that self-intersects where the input does not is refused as with AutoRepair
+            /// can change). A MeshRobustRepair result is used only if its Apply() is true: a refused one (false, eg ThinShellWrap, a lost part,
+            /// NestingAmbiguous, ScaleDisparity (a clean mesh flagged only by the degenerate-area diagnostic, components far apart compared with their size); the mesh may be closed but is not a repair of the input) is not used and the run fails with Status OpenInput,
+            /// Error naming the ResultReason.
+            /// MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections), and the pipeline still uses such a winding-closed result: a known gap, a candidate follow-up. A MeshAutoRepair copy that self-intersects where the input does not is refused as with AutoRepair
             /// (Status OpenInput), without falling back to MeshRobustRepair
             /// </summary>
             AutoRepairThenRobust = 2
@@ -424,13 +545,15 @@ namespace gs
         /// the input repair produced (Report.RepairedInputs).
         /// One exception (owner 2026-11-25, #1555): with AllowInsideOutInputs false and Orientation not ByNesting, a closed component
         /// of a closed input (closed and consistently oriented by its edges) whose exact volume is negative, whose thickness 2 |Volume| / Area is below the
-        /// rounding bound (1e-5, the default ExactMeshBoolean.RoundingMaxDisplacement, times the box diagonal of the largest
-        /// component of the closed inputs; fixed, ConfigureBoolean does not change it) and that lies outside the rest of its input
+        /// bound (1e-5, the default ExactMeshBoolean.RoundingMaxDisplacement, times the extent of the component itself (SolidBooleanDroppedComponent.Extent):
+        /// two nearly coincident sheets, thin by their own extent; fixed, ConfigureBoolean does not change it; #1567) and that lies outside the rest of its input
         /// at a vertex (exact winding number; a cavity, every vertex inside, stays, a thin one too) is
         /// dropped from a copy of the input before the boolean and listed in Report.DroppedInsideOutComponents: two nearly
         /// coincident sheets of the wrong orientation, a residue that the rounding cannot resolve; the run is not refused for it.
-        /// Never all of an input: an input that is nothing but such components is used as it is. The bound is relative to the largest
-        /// component of all closed inputs, so a small flipped part next to a much larger input can be thin by it: check
+        /// Never all of an input: an input that is nothing but such components is used as it is. The bound does not depend on the
+        /// other inputs or on the other components of the input (until #1567 it was relative to the largest component of all closed
+        /// inputs, so a real 10 x 10 x 0.01 plate of one input could be dropped next to a large other input): a flipped part that is
+        /// not a sheet-like residue by its own size is refused (InsideOutInput) whatever the inputs around it. Check
         /// Report.DroppedInsideOutComponents (Status and Report.Clean do not show a drop)
         /// </summary>
         public bool AllowInsideOutInputs = false;
@@ -561,6 +684,44 @@ namespace gs
         /// other bits than those of AutomaticStepModes: InvalidInput
         /// </summary>
         public AutomaticStepModes AutomaticSteps = AutomaticStepModes.GridBeforeFallback | AutomaticStepModes.GridAfterRoundingNotClean;
+
+        /// <summary> which sheets SheetExtension continues up to the workpiece's surface when the sheet role refuses them with RimInsideWorkpiece </summary>
+        public enum SheetExtensionModes
+        {
+            /// <summary> no extension: the run is the run without this option, bit for bit (the default) </summary>
+            Off = 0,
+            /// <summary> only a sheet the caller stated in InputRoles (the caller's word that the tool is a cutting surface) </summary>
+            StatedSheets = 1,
+            /// <summary>
+            /// also an open tool that the pipeline routed to the sheet role by itself (no entry in InputRoles). Such a tool may be a closed body that lost a face near
+            /// the surface, which shape cannot tell from a sheet, and it is then continued and cut as an open surface, with Success, instead of being repaired by InputRepair
+            /// (eg a box tool [3,7]^2 x [2,9.95] without its lid in the cube [0,10]^3: AutoRepair without the option gives a closed cavity of volume 872.8; with this mode the
+            /// walls are continued to the surface and the cut is an open pocket of volume 872.0, a clean Solid, and nothing in Status or ResultKind says so). The only signals are
+            /// Report.SheetExtensions: Stated == false and AddedArea. Use StatedSheets where a tool may be such a body
+            /// </summary>
+            AlsoAutoRoutedTools = 2
+        }
+
+        /// <summary>
+        /// Default Off (nothing changes, nothing extra is computed: bit for bit the run without this option). A sheet meant as a through cut can end a
+        /// little short of the workpiece's surface (by about 0.1 % to 1 % of its size): the sheet role then refuses it with RimInsideWorkpiece. With
+        /// StatedSheets (or AlsoAutoRoutedTools) the pipeline continues the rim of the refused sheet straight up to the first input's surface with
+        /// <see cref="MeshSheetExtension"/> (limit: 5 % of the sheet's bounding box diagonal, the helper's default; its refusals are respected, among them a strip
+        /// that meets another tool, CutNotClean and GapBelowResolution) and cuts again. The order of a run: the direct sheet cut, the grid retry
+        /// (AutomaticSteps; it answers a rim that is meant to lie in a face, exactly and without a convention), then the extension, then the fallback
+        /// to solids. The extension works on the inputs as given (not the snapped copies of the grid retry; with InputGrid the extended sheet is snapped like
+        /// the other inputs, which can spoil the strip, and the cut is then refused as before). The sheet role names one refused sheet at a time: that sheet is
+        /// continued and the cut tried again, each sheet at most once per Compute (n sheets: at most n + 1 cuts). MinThickness and ThinInputs measure the inputs as given,
+        /// before the strip is added; UncutSide is passed through. If the helper refuses, or the run with the extended sheet fails, the run goes on exactly as without
+        /// the option (the fallback to solids runs); the helper's reason is in the route step "SheetExtension" and in Report.SheetExtensions. A result with an
+        /// extended sheet is a cut along a surface that the caller did not give: Report.SheetExtensions says where, how deep and how much area the strip adds inside the
+        /// workpiece, and NoInventedSurface counts the extended sheet as a reference surface (the strip is not invented surface of a repair). The outcome near the depth limit
+        /// can depend on the frame (the limit is a share of the sheet's bounding box diagonal, which a rotation changes by up to a factor of sqrt(3)): a rim between
+        /// about 3 % and 9 % of the diagonal can be continued in one orientation of the inputs and refused in another; scalings by powers of two give the same result bit for bit.
+        /// A run with an extended sheet that fails (the boolean refuses it, RoundingNotClean: no grid retry on extended inputs) is dropped and the run goes on as without the option; a
+        /// result that the Verification then refuses stays that refusal (no fallback). Only Difference. Not a defined value: InvalidInput
+        /// </summary>
+        public SheetExtensionModes SheetExtension = SheetExtensionModes.Off;
         /// <summary>
         /// Default 0 (off). Otherwise a length: every solid of the boolean result (an outer shell with the cavities inside it)
         /// whose thickness 2 Volume / Area is below it is removed before the reduction and listed in Report.RemovedThinSolids.
@@ -686,6 +847,31 @@ namespace gs
         /// MaxDeviationTwoSided Auto does nothing (pairing does not support it), On is InvalidInput as PairContacts
         /// </summary>
         public PairContactsModes PairContactsMode = PairContactsModes.Off;
+        /// <summary>
+        /// Default 0 (off: the result is the one without this option, bit for bit). Otherwise a length: where a solid of the
+        /// result touches itself at a vertex (two or more vertices of one solid at one position; a solid is an outer shell with
+        /// the cavities inside it, so a cavity that touches its outer shell or another of its cavities counts; eg a difference
+        /// whose tools touch each other at an edge or a corner inside the body), every vertex there moves into its own part of
+        /// the solid by up to this distance (back into its own fan of triangles, along the area-weighted direction to their
+        /// centroids; at most a quarter of its shortest edge; plus the rounding of the new coordinates, a few units in their last
+        /// place; a move at or below 16 units in the last place of the largest coordinate of the vertex is skipped), so the solid no longer touches
+        /// itself there. Such a result is a valid closed, manifold mesh, but a boundary representation that merges coincident
+        /// vertices (a mesh-to-solid conversion of a CAD system) sees a non-manifold vertex there and refuses it. Only contacts at
+        /// coincident vertices are found: a vertex that lies on an edge or a face of the same solid without a vertex there is not
+        /// (NotCleanReason still reports it). A move is put back if a triangle of the vertex then crosses another triangle beyond
+        /// what they share (an exact test; vertices at one position count as one), is degenerate (exact), or turns over (its
+        /// normal against the one before, in floating point); putting back repeats until a check finds nothing, so the result
+        /// is the state that was checked. A vertex put back stays put back, so a contact can be left although another choice of
+        /// moves would separate it (Report.SelfContactsLeft). A contact of another solid at the same position is separated as well (the vertices of this solid move away from it); contacts elsewhere between different solids are not touched. The
+        /// volume changes by about the moved distance times the area of the triangles around the moved vertices. The step runs
+        /// after the reduction and the pair pass; if a vertex moved, the final check is made again (Report.Clean, NotCleanReason,
+        /// ContactsResult, OnlyContacts, ResultKind): a result whose self-contacts are all separated and that is otherwise clean
+        /// is a Solid, one with contacts left stays SolidWithContacts (also one whose moves are all put back because the check made again after them was worse than before, eg a triangle shrunk below its tolerance: Report.SelfContactMovesRevertedAsWorse; the result is then the one without the option). Verification does not see the moves (NoInventedSurface measures the boolean result before the reduction, RoundingVolume is that of the rounding); they are bounded by the distance. FinalCheckMilliseconds includes the time of this step.
+        /// Report.SelfContactsFound / SelfContactsLeft / SelfContactVerticesMoved / SelfContactMaxMove /
+        /// SelfContactVerticesSkipped / SelfContactMovesUndoneCrossing / SelfContactMovesUndoneFlipped say what was done.
+        /// Negative or not finite: InvalidInput
+        /// </summary>
+        public double SeparateSelfContacts = 0;
 
         /// <summary> the returned solid, or null if Status is not Success </summary>
         public DMesh3 Result;
@@ -725,6 +911,14 @@ namespace gs
         string autoRefusalText;
         // the refused sheet is one that this run routed (the boolean's witness mesh is an auto-routed tool), not one the caller stated
         bool autoRefusalRouted;
+        // the sheet that the boolean named when it refused (the pipeline's index of the boolean's SheetWitnessMesh), -1 if it did not refuse a sheet
+        int refusedInput;
+        // SheetExtension: the extended sheets that the current run uses in place of the inputs (by the input's index; null: none), the tries of this Compute and their time
+        SortedDictionary<int, DMesh3> extended;
+        List<SolidBooleanSheetExtension> sheetExt = new List<SolidBooleanSheetExtension>();
+        long sheetExtMs;
+        // the sheets whose own rim is inside the workpiece, by input (the probe of ExtendSheet), for this Compute
+        Dictionary<int, bool> pendingProbe = new Dictionary<int, bool>();
         // the steps of the run so far (they outlive the report of a refused sheet route)
         List<SolidBooleanRouteStep> route;
         // the first step of the current run in route (the steps before it belong to an earlier run of this Compute)
@@ -750,6 +944,8 @@ namespace gs
         /// a strict rounding refusal) is the result. With MinThickness a tool without a stated role is measured as before, and one that is
         /// left out as thin is not routed. ConfigureBoolean runs once more for the run after a refused sheet. With AutomaticSteps = Grid a run
         /// that fails with RoundingNotClean or a stated sheet's refusal RimInsideWorkpiece is done once more on a grid taken from the data too (see there).
+        /// With SheetExtension (default Off) a sheet that the sheet role still refuses with RimInsideWorkpiece after the grid step is continued up to the first input's
+        /// surface (MeshSheetExtension) and the run is done again, before the fallback; Report.SheetExtensions and the route step SheetExtension say what was added.
         /// </summary>
         public bool Compute()
         {
@@ -757,19 +953,65 @@ namespace gs
             bool done = computeRoute(total);
             if (done && Verification != VerificationModes.None)
                 done = verify(total);
+            Report.ResultKind = KindOf(Status, Result, Report, ThinInputs, Operation);
             return done;
+        }
+
+        // the kind of the result that a run returned (None without one)
+        internal static SolidBooleanResultKind KindOf(PipelineStatus status, DMesh3 result, SolidBooleanReport report, ThinInputModes thinInputs,
+            ExactMeshBoolean.Operations operation = ExactMeshBoolean.Operations.Union)
+        {
+            if (status != PipelineStatus.Success || result == null)
+                return SolidBooleanResultKind.None;
+            if (result.TriangleCount == 0)
+                return RemovedSomething(report, thinInputs, operation) ? SolidBooleanResultKind.EmptyAfterRounding : SolidBooleanResultKind.EmptyExact;
+            if (report.Clean)
+                return SolidBooleanResultKind.Solid;
+            return report.OnlyContacts ? SolidBooleanResultKind.SolidWithContacts : SolidBooleanResultKind.SolidNotClean;
+        }
+
+        // the empty result of this run is not the exact result: the pipeline removed what the exact stage had (a component that the rounding repair
+        // removed and that is not a residue, a solid that MinThickness removed, an input treated as empty)
+        internal static bool RemovedSomething(SolidBooleanReport report, ThinInputModes thinInputs, ExactMeshBoolean.Operations operation)
+        {
+            foreach (MeshRoundingRepair.RemovedComponentInfo c in report.RoundingRemoved)
+                if (c.Reason != MeshRoundingRepair.RemovalReasons.InsideOutResidue)
+                    return true;
+            if (report.RemovedThinSolids.Count > 0)
+                return true;
+            // (an input left out as thin removes volume from the result only if the result can shrink without it: a tool of a Difference cannot, so
+            // the exact result is a subset of the empty one; any Union operand, the first operand of a Difference and any input of an Intersection can)
+            if (thinInputs == ThinInputModes.TreatAsEmpty)
+                foreach (SolidBooleanThinInput t in report.ThinInputs)
+                    if (operation != ExactMeshBoolean.Operations.Difference || t.Index == 0)
+                        return true;
+            return false;
         }
 
         // the run with its steps (sheet route, Grid step, fallback); the result is checked by Compute (Verification)
         bool computeRoute(Stopwatch total)
         {
+            bool result = computeRoute0(total);
+            // (the helper ran in the run that is not the result too, eg before the fallback)
+            Report.SheetExtensionMilliseconds = sheetExtMs;
+            return result;
+        }
+
+        bool computeRoute0(Stopwatch total)
+        {
             route = new List<SolidBooleanRouteStep>();
             grid = InputGrid;
+            extended = null;
+            sheetExt = new List<SolidBooleanSheetExtension>();
+            sheetExtMs = 0;
+            pendingProbe = new Dictionary<int, bool>();
             bool gridTried = false;
             bool done = compute(total, true);
             if (autoRefusal != ExactMeshBoolean.SheetRefusal.None) {
                 ExactMeshBoolean.SheetRefusal refusal = autoRefusal;
                 string text = autoRefusalText;
+                int refused = refusedInput;
+                bool routed = autoRefusalRouted;
                 // the Grid step answers a refused sheet before the tool is given up as a sheet (one try: not again after the fallback)
                 if (refusal == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece) {
                     int stepsBefore = route.Count;
@@ -777,6 +1019,13 @@ namespace gs
                     // (one try: a step that was made, also a failed one, is the try; an option that does not answer a sheet leaves it for the failure after the fallback)
                     gridTried = route.Count > stepsBefore || retried;
                     if (retried)
+                        return true;
+                    if (Status == PipelineStatus.Cancelled)
+                        return false;
+                }
+                // the sheet extension answers the sheet that is still refused, after the grid and before the tool is given up as a sheet
+                if (refusal == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece && ExtensionWanted(refused, routed)) {
+                    if (extensionRetry(total, refused, routed))
                         return true;
                     if (Status == PipelineStatus.Cancelled)
                         return false;
@@ -791,9 +1040,225 @@ namespace gs
                     Error += " (the open tool was tried as a sheet first, which refused: " + refusal + ": " + text + ")";
                 if (!gridTried && gridFailure())
                     done = gridRetry(total, false, Error, SheetReason);
-            } else if (gridFailure())
+            } else if (gridFailure()) {
+                // (a stated sheet: the run has no sheet that the pipeline routed, so the refusal is the stated sheet's)
+                bool rim = BooleanStatus == ExactMeshBoolean.BooleanStatus.SheetRefused && SheetReason == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece;
+                int refused = refusedInput;
                 done = gridRetry(total, true, Error, SheetReason);
+                if (!done && rim && Status != PipelineStatus.Cancelled && ExtensionWanted(refused, false))
+                    done = extensionRetry(total, refused, false);
+            }
             return done;
+        }
+
+        // ---- the sheet extension (SheetExtension) ----
+
+        // Whether SheetExtension answers a refusal RimInsideWorkpiece of the sheet that is input `input` (routed: the pipeline routed it, the caller did not state it)
+        bool ExtensionWanted(int input, bool routed)
+        {
+            if (SheetExtension == SheetExtensionModes.Off || Operation != ExactMeshBoolean.Operations.Difference || input <= 0 || input >= Inputs.Count)
+                return false;
+            return !routed || SheetExtension == SheetExtensionModes.AlsoAutoRoutedTools;
+        }
+
+        // the refusal RimInsideWorkpiece that the run has now, as the sheet it names (the pipeline's index) and whether the pipeline routed that sheet
+        bool RimRefusal(out int input, out bool routed)
+        {
+            input = refusedInput;
+            routed = false;
+            if (autoRefusal == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece) {
+                routed = autoRefusalRouted;
+                return input >= 0;
+            }
+            return autoRefusal == ExactMeshBoolean.SheetRefusal.None && Status == PipelineStatus.BooleanFailed
+                && BooleanStatus == ExactMeshBoolean.BooleanStatus.SheetRefused && SheetReason == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece && input >= 0;
+        }
+
+        // The SheetExtension step: the run has failed with the refusal RimInsideWorkpiece of the sheet `input`. The rim of that sheet is continued up to the first
+        // input's surface (MeshSheetExtension, on the inputs as given) and the run is done again with the extended sheet; if that run names another sheet with the same
+        // refusal that was not tried, the same for it (each sheet once). True: the run is the result. False: the helper refused, or the run with the extended sheets
+        // failed too; then the first failure is the result again (with the steps of the extension, but not those of its runs), except for a cancelled run
+        // (Status Cancelled). The stage times of the runs that are not the result are added to those of the one that is
+        bool extensionRetry(Stopwatch total, int input, bool routed)
+        {
+            SolidBooleanReport firstReport = Report;
+            PipelineStatus firstStatus = Status;
+            string firstError = Error;
+            ExactMeshBoolean.BooleanStatus firstBoolean = BooleanStatus;
+            ExactMeshBoolean.SheetRefusal firstSheet = SheetReason;
+            int mine = route.Count;
+            var kept = new List<SolidBooleanRouteStep>();
+            var failedRuns = new SolidBooleanReport();
+            var tried = new HashSet<int>();
+            var used = new SortedDictionary<int, DMesh3>();
+            var attempts = new List<SolidBooleanSheetExtension>();
+            bool again = true;
+            while (again && ExtensionWanted(input, routed) && tried.Add(input)) {
+                if (Cancellation.IsCancellationRequested) {
+                    fail(PipelineStatus.Cancelled, "cancelled", total);
+                    return false;
+                }
+                SolidBooleanSheetExtension entry = ExtendSheet(input, routed, used);
+                attempts.Add(entry);
+                kept.Add(route[route.Count - 1]);
+                if (!entry.Applied)
+                    break;
+                extended = used;
+                bool done = compute(total, true);
+                string meets = null;
+                if (done && used.Count >= 2 && StripsMeetOthers(used, out meets)) {
+                    // (a strip is checked by the helper against the tools as they were then: another short sheet was left out, or not yet extended; the whole is checked here)
+                    var s = new SolidBooleanRouteStep { Name = "SheetExtension", Reason = "the extended sheets of the run are checked against each other and the other tools", Change = "refused: " + meets + "; the run goes on without the extension", SheetReason = ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece };
+                    route.Add(s);
+                    kept.Add(s);
+                    addStageTimes(failedRuns, Report);
+                    break;
+                }
+                if (done || Status == PipelineStatus.Cancelled) {
+                    // (the retry is the result, also where it was cancelled: the time of the failed runs is time of this run)
+                    addStageTimes(Report, failedRuns);
+                    addStageTimes(Report, firstReport);
+                    if (done)
+                        foreach (SolidBooleanSheetExtension e in attempts)
+                            e.InResult = e.Applied;
+                    Report.SheetExtensionMilliseconds = sheetExtMs;
+                    return done;
+                }
+                addStageTimes(failedRuns, Report);
+                again = RimRefusal(out input, out routed);
+            }
+            // the first failure is the result: the runs with an extended sheet are dropped, their steps too (the steps of the extension stay)
+            extended = null;
+            Result = null;
+            for (int k = route.Count - 1; k >= mine; --k)
+                if (!kept.Contains(route[k]))
+                    route.RemoveAt(k);
+            addStageTimes(firstReport, failedRuns);
+            firstReport.TotalMilliseconds = total.ElapsedMilliseconds;
+            firstReport.SheetExtensionMilliseconds = sheetExtMs;
+            Report = firstReport;
+            Status = firstStatus;
+            Error = firstError;
+            BooleanStatus = firstBoolean;
+            SheetReason = firstSheet;
+            return false;
+        }
+
+        // The new triangles of each extended sheet against every other tool as the run had it (an extended sheet in full, with its strip, or the input), exact, as the helper's
+        // MeetsOtherTool does. The helper checked each strip against the tools it was given then; a short sheet that was left out of them, or extended later, is covered here
+        bool StripsMeetOthers(SortedDictionary<int, DMesh3> used, out string text)
+        {
+            var trees = new Dictionary<int, DMeshAABBTree3>();
+            foreach (KeyValuePair<int, DMesh3> kv in used) {
+                DMesh3 ext = kv.Value;
+                DMesh3 original = Inputs[kv.Key];     // (a strip triangle is one that the input does not have at that id: AppendTriangle reuses freed ids, so ids above MaxTriangleID are not the test)
+                for (int j = 1; j < Inputs.Count; ++j) {
+                    if (j == kv.Key || Inputs[j].TriangleCount == 0 || (ThinInputs == ThinInputModes.TreatAsEmpty && Report.ThinInputs.Exists(x => x.Index == j)))
+                        continue;
+                    DMesh3 other;
+                    if (!used.TryGetValue(j, out other))
+                        other = Inputs[j];
+                    DMeshAABBTree3 tree;
+                    if (!trees.TryGetValue(j, out tree))
+                        trees[j] = tree = new DMeshAABBTree3(other, true);
+                    foreach (int t in ext.TriangleIndices()) {
+                        if (original.IsTriangle(t))
+                            continue;
+                        var a = new Triangle3d();
+                        ext.GetTriVertices(t, ref a.V0, ref a.V1, ref a.V2);
+                        var box = new AxisAlignedBox3d(a.V0);
+                        box.Contain(a.V1); box.Contain(a.V2);
+                        bool hit = false;
+                        tree.DoTraversal(new DMeshAABBTree3.TreeTraversal {
+                            NextBoxDF = (bx, depth) => !hit && bx.Intersects(box),
+                            NextTriangleF = tid => {
+                                if (hit)
+                                    return;
+                                var b = new Triangle3d();
+                                other.GetTriVertices(tid, ref b.V0, ref b.V1, ref b.V2);
+                                if (ExactTriangleIntersection.Intersects(ref a, ref b))
+                                    hit = true;
+                            }
+                        });
+                        if (hit) {
+                            text = "the strip of input " + kv.Key + " meets input " + j + " (the other tools were not all there when the helper checked it)";
+                            return true;
+                        }
+                    }
+                }
+            }
+            text = null;
+            return false;
+        }
+
+        // The helper for the sheet `input` against the first input, both as given; the tools of the Difference that the strip must not meet are the other inputs
+        // (as the boolean gets them: an extended sheet of an earlier try instead of the input, an open tool without a stated role as a sheet; a tool that was left
+        // out as thin is not one). On success the extended sheet is put into used. The entry is in sheetExt and the step "SheetExtension" is the last of the route
+        SolidBooleanSheetExtension ExtendSheet(int input, bool routed, SortedDictionary<int, DMesh3> used)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var tools = new List<DMesh3>();
+            var roles = new List<ExactMeshBoolean.InputRole>();
+            for (int i = 1; i < Inputs.Count; ++i) {
+                if (i == input || Inputs[i].TriangleCount == 0)
+                    continue;
+                if (ThinInputs == ThinInputModes.TreatAsEmpty && Report.ThinInputs.Exists(t => t.Index == i))
+                    continue;
+                DMesh3 tool;
+                bool extendedAlready = used.TryGetValue(i, out tool);
+                bool open = Report.InputClosed != null && i < Report.InputClosed.Length && !Report.InputClosed[i];
+                bool stated = InputRoles != null && i < InputRoles.Count;
+                ExactMeshBoolean.InputRole role = stated ? InputRoles[i] : (open ? ExactMeshBoolean.InputRole.Sheet : ExactMeshBoolean.InputRole.Solid);
+                // A sheet of the Difference whose own rim is inside the workpiece (so the sheet role refuses it too) is left out of the helper's tools: the helper's last
+                // check is the sheet role's cut of the extended sheet with the tools, which would refuse that other sheet's rim and so refuse this extension. It is
+                // extended in its turn (the sheet role names one refused sheet at a time), and by then this sheet's extension is one of its tools, so the strips are checked
+                // against each other; and the run with all extended sheets is the check of the whole
+                if (!extendedAlready && role == ExactMeshBoolean.InputRole.Sheet) {
+                    // (the probe is of the input as given: once per input in a Compute)
+                    bool pending;
+                    if (!pendingProbe.TryGetValue(i, out pending)) {
+                        var probe = new MeshSheetExtension { Sheet = Inputs[i], Workpiece = Inputs[0] };
+                        var probeClock = Stopwatch.StartNew();
+                        bool diagnosed = probe.Diagnose();
+                        sheetExtMs += probeClock.ElapsedMilliseconds;
+                        pendingProbe[i] = pending = diagnosed && probe.Report.ChosenEdges > 0;
+                    }
+                    if (pending)
+                        continue;
+                }
+                tools.Add(extendedAlready ? tool : Inputs[i]);
+                roles.Add(role);
+            }
+            var op = new MeshSheetExtension { Sheet = Inputs[input], Workpiece = Inputs[0], OtherTools = tools, OtherRoles = roles, UncutSide = UncutSide };
+            var clock = Stopwatch.StartNew();
+            op.Compute();
+            sheetExtMs += clock.ElapsedMilliseconds;
+            SheetExtensionReport hr = op.Report;
+            var e = new SolidBooleanSheetExtension {
+                Input = input, Stated = !routed, Status = op.Status, Reason = op.Status == MeshSheetExtension.ExtensionStatus.Success ? "" : (op.Error ?? op.Status.ToString()),
+                Diagonal = hr.Diagonal, Depth = hr.MaxDepth, DepthRelative = hr.MaxDepthRelative
+            };
+            string which = "input " + input + (routed ? ", an open tool that the pipeline routed to the sheet role," : ", a sheet stated in InputRoles,");
+            string reason = which + " is refused by the sheet role with RimInsideWorkpiece (a free edge of the sheet lies inside the workpiece)";
+            string change;
+            if (op.Status != MeshSheetExtension.ExtensionStatus.Success)
+                change = "the extension is refused: " + op.Status + ": " + e.Reason + "; the run goes on without it";
+            else if (!hr.Extended)
+                change = "the extension found no rim edge inside the workpiece to continue (the sheet is unchanged); the run goes on without it";
+            else {
+                e.Applied = true;
+                e.AddedTriangles = hr.NewTriangles;
+                foreach (SheetExtensionRun r in hr.Runs)
+                    if (!double.IsNaN(r.StripAreaInside))
+                        e.AddedArea += r.StripAreaInside;
+                used[input] = op.Result;
+                change = "the rim is continued up to the workpiece's surface by a strip of " + hr.NewTriangles + " triangles (the rim is at most " + e.Depth.ToString("R", inv)
+                    + " inside, " + (100 * e.DepthRelative).ToString("0.###", inv) + " % of the sheet's diagonal; the strip adds " + e.AddedArea.ToString("R", inv)
+                    + " of area inside the workpiece), and the run is done again with the extended sheet";
+            }
+            sheetExt.Add(e);
+            route.Add(new SolidBooleanRouteStep { Name = "SheetExtension", Input = input, Reason = reason, Change = change, SheetReason = ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece });
+            return e;
         }
 
         // the failures of a run that the Grid step answers: the boolean's RoundingNotClean, and a stated sheet refused with its rim inside the workpiece
@@ -1028,7 +1493,9 @@ namespace gs
             SheetReason = ExactMeshBoolean.SheetRefusal.None;
             Report = new SolidBooleanReport();
             Report.Route = route;
+            Report.SheetExtensions = sheetExt;
             runStart = route.Count;
+            refusedInput = -1;
             autoSheet = null;
             autoRefusal = ExactMeshBoolean.SheetRefusal.None;
             autoRefusalRouted = false;
@@ -1057,10 +1524,14 @@ namespace gs
                 return fail(PipelineStatus.InvalidInput, "AutomaticSteps is not a defined value", total);
             if ((Verification & ~(VerificationModes.NoInventedSurface | VerificationModes.RoundingVolume)) != 0)
                 return fail(PipelineStatus.InvalidInput, "Verification is not a defined value", total);
+            if (SheetExtension < SheetExtensionModes.Off || SheetExtension > SheetExtensionModes.AlsoAutoRoutedTools)
+                return fail(PipelineStatus.InvalidInput, "SheetExtension is not a defined value", total);
             if (!(MaxInventedSurfaceShare >= 0) || !(MaxRoundingVolumeChange >= 0))
                 return fail(PipelineStatus.InvalidInput, "MaxInventedSurfaceShare and MaxRoundingVolumeChange must not be negative or NaN", total);
             if (!(MinThickness >= 0) || double.IsInfinity(MinThickness))
                 return fail(PipelineStatus.InvalidInput, "MinThickness must be finite and not negative", total);
+            if (!(SeparateSelfContacts >= 0) || double.IsInfinity(SeparateSelfContacts))
+                return fail(PipelineStatus.InvalidInput, "SeparateSelfContacts must be finite and not negative", total);
             if (ThinInputs < ThinInputModes.Keep || ThinInputs > ThinInputModes.Refuse)
                 return fail(PipelineStatus.InvalidInput, "ThinInputs is not a defined value", total);
             if (Inputs == null || Inputs.Count == 0)
@@ -1142,11 +1613,20 @@ namespace gs
 
             // 2. the boolean; an input that fails the check is tried as it is first (with Orientation = AreaMajority the boolean reorients flipped triangles, which the
             // check counts as open), and repaired only if the boolean refuses it
-            List<DMesh3> used = given;
+            // (SheetExtension: the extended sheets stand in for the sheets, after the measures above, which are those of the inputs as given; on the grid of InputGrid like the others)
+            List<DMesh3> src = given;
+            if (extended != null && extended.Count > 0) {
+                src = new List<DMesh3>(given);
+                foreach (KeyValuePair<int, DMesh3> e in extended) {
+                    int moved;
+                    src[e.Key] = grid > 0 ? Snapped(e.Value, grid, out moved) : e.Value;
+                }
+            }
+            List<DMesh3> used = src;
             if (active.Count < n) {
                 used = new List<DMesh3>(active.Count);
                 foreach (int i in active)
-                    used.Add(given[i]);
+                    used.Add(src[i]);
                 anyOpen = false;
                 foreach (int i in active)
                     anyOpen |= !Report.InputClosed[i] && !isSheet(i);
@@ -1174,6 +1654,7 @@ namespace gs
                 autoRefusalText = op.Error;
                 // (the witness is the refused sheet's index among the inputs the boolean got: active maps it to the pipeline's index)
                 autoRefusalRouted = op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count && autoSheet[active[op.SheetWitnessMesh]];
+                refusedInput = op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count ? active[op.SheetWitnessMesh] : -1;
                 return fail(PipelineStatus.BooleanFailed, op.Status + ": " + op.Error, total);
             }
             if (anyOpen && op.Status == ExactMeshBoolean.BooleanStatus.OpenInput) {
@@ -1202,9 +1683,11 @@ namespace gs
                         continue;
                     DMesh3 repaired;
                     SolidBooleanInputRepair r = repair(i, given[i], out repaired);
+                    if (r == null && Cancellation.IsCancellationRequested)
+                        return fail(PipelineStatus.Cancelled, "cancelled", total);
                     if (r == null) {
-                        step("Refused", i, "input " + i + " is not closed and no allowed repair closed it (InputRepair = " + InputRepair + ")", "no result (Status OpenInput)");
-                        return fail(PipelineStatus.OpenInput, "input " + i + " is not closed and no allowed repair closed it", total);
+                        step("Refused", i, "input " + i + " is not closed and no allowed repair closed it (InputRepair = " + InputRepair + ")" + refusalSuffix(), "no result (Status OpenInput)");
+                        return fail(PipelineStatus.OpenInput, "input " + i + " is not closed and no allowed repair closed it" + refusalSuffix(), total);
                     }
                     Report.RepairedInputs.Add(r);
                     step("InputRepair", i, "input " + i + " is not closed and the boolean refuses it as open (InputRepair = " + InputRepair + ")",
@@ -1252,10 +1735,16 @@ namespace gs
             if (op.Status != ExactMeshBoolean.BooleanStatus.Success && !thinOnly) {
                 BooleanStatus = op.Status;
                 SheetReason = op.SheetReason;
+                if (op.Status == ExactMeshBoolean.BooleanStatus.SheetRefused && op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count)
+                    refusedInput = active[op.SheetWitnessMesh];
                 return fail(op.Status == ExactMeshBoolean.BooleanStatus.OpenInput ? PipelineStatus.OpenInput : PipelineStatus.BooleanFailed, op.Status + ": " + op.Error, total);
             }
             Report.InsideOutCells = op.InsideOutCells;
             Report.InsideOutUndecided = op.InsideOutUndecided;
+            if (op.WindingOutsideZeroOneOfInput != null)
+                for (int k = 0; k < op.WindingOutsideZeroOneOfInput.Length && k < active.Count; ++k)
+                    if (op.WindingOutsideZeroOneOfInput[k])
+                        Report.InputsWithWindingOutsideZeroOne.Add(active[k]);
             if (op.InsideOutUndecided > 0 && !AllowInsideOutInputs)
                 return fail(PipelineStatus.InsideOutInput, op.InsideOutUndecided + " component(s) of the closed inputs could not be tested for being inside-out (no ray found); set AllowInsideOutInputs to use them as they are", total);
             if (op.InsideOutCells > 0 && !AllowInsideOutInputs)
@@ -1354,11 +1843,237 @@ namespace gs
                 Report.PairPassMilliseconds = clock.ElapsedMilliseconds;
             }
 
+            // 6. the self-contacts of the result, separated (the final check is made again if a vertex moved)
+            if (SeparateSelfContacts > 0 && result.TriangleCount > 0) {
+                clock.Restart();
+                SeparateSelfContactsChecked(result, SeparateSelfContacts, Report, Cancellation);
+                if (Cancellation.IsCancellationRequested)
+                    return fail(PipelineStatus.Cancelled, "cancelled", total);
+                Report.FinalCheckMilliseconds += clock.ElapsedMilliseconds;
+            }
+
             Result = result;
             Status = PipelineStatus.Success;
             Report.TotalMilliseconds = total.ElapsedMilliseconds;
             return true;
         }
+
+        /// <summary>
+        /// The step of SeparateSelfContacts with its guard: report holds the final check of the mesh as it is. The moves are made
+        /// (SeparateSelfContactsOf), the final check is made again if a vertex moved, and if the result is worse than before
+        /// (WorseThan) all moves are put back and the final check of before is restored (SelfContactMovesRevertedAsWorse)
+        /// </summary>
+        internal static void SeparateSelfContactsChecked(DMesh3 result, double delta, SolidBooleanReport report, CancellationToken cancel)
+        {
+            var checkedBefore = new SolidBooleanReport();
+            checkedBefore.SetFinalCheck(report);
+            var movedFrom = new Dictionary<int, Vector3d>();
+            SeparateSelfContactsOf(result, delta, report, cancel, movedFrom);
+            if (cancel.IsCancellationRequested || report.SelfContactVerticesMoved == 0)
+                return;
+            FinalCheck(result, report);
+            if (WorseThan(report, checkedBefore)) {
+                // (the moves made the result worse: the tolerance test of NotCleanReason finds what the exact tests of the step do not)
+                foreach (var kv in movedFrom)
+                    result.SetVertex(kv.Key, kv.Value);
+                report.SetFinalCheck(checkedBefore);
+                report.SelfContactMovesRevertedAsWorse = true;
+                report.SelfContactVerticesMoved = 0;
+                report.SelfContactMaxMove = 0;
+                report.SelfContactsLeft = report.SelfContactsFound;
+            }
+        }
+
+        // the positions where two or more vertices of one solid lie (a solid: an outer shell with the cavities inside it,
+        // ComponentSolids; so a cavity that touches its outer shell or another cavity of it counts): per position the vertices
+        // of the solids that occur there more than once
+        internal static List<List<int>> SelfContacts(DMesh3 mesh)
+        {
+            var byPos = new Dictionary<Vector3d, List<int>>();
+            foreach (int v in mesh.VertexIndices()) {
+                if (mesh.GetVtxEdgeCount(v) == 0)
+                    continue;
+                Vector3d p = mesh.GetVertex(v);
+                var key = new Vector3d(p.x + 0.0, p.y + 0.0, p.z + 0.0);      // (+0.0: -0 and 0 are one position)
+                List<int> list;
+                if (!byPos.TryGetValue(key, out list))
+                    byPos[key] = list = new List<int>();
+                list.Add(v);
+            }
+            var result = new List<List<int>>();
+            ComponentSolids cs = null;
+            foreach (List<int> vs in byPos.Values) {
+                if (vs.Count < 2)
+                    continue;
+                if (cs == null)
+                    cs = ComponentSolids.Of(mesh);       // (only a mesh with a position of two vertices needs the solids)
+                var self = new List<int>();
+                foreach (int v in vs) {
+                    int n = 0;
+                    foreach (int w in vs)
+                        if (cs.SolidOfVertex(w) == cs.SolidOfVertex(v))
+                            n++;
+                    if (n > 1)
+                        self.Add(v);
+                }
+                if (self.Count > 0)
+                    result.Add(self);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Moves every vertex of a self-contact (SelfContacts) into its own part of the solid: back into its own fan (the
+        /// area-weighted direction to the centroids of its triangles), by delta, at most a quarter of its shortest edge; a vertex
+        /// whose move would be at or below 16 units in the last place of its largest coordinate stays. A move is put back if a
+        /// triangle of the vertex then crosses another triangle beyond what they share (vertices at one position count as one,
+        /// so a touch at another contact is allowed; CrossingTriangles, exact), is degenerate, or turned over. Putting back
+        /// repeats until a check finds nothing left to put back: every round puts back at least one move, so this ends, and
+        /// the state left is the one the last round checked. The counts go to the report (SelfContacts*)
+        /// </summary>
+        internal static void SeparateSelfContactsOf(DMesh3 mesh, double delta, SolidBooleanReport report, CancellationToken cancel = default(CancellationToken), Dictionary<int, Vector3d> movedFrom = null)
+        {
+            List<List<int>> contacts = SelfContacts(mesh);
+            report.SelfContactsFound = report.SelfContactsLeft = contacts.Count;
+            report.SelfContactVerticesMoved = report.SelfContactVerticesSkipped = 0;
+            report.SelfContactMovesUndoneCrossing = report.SelfContactMovesUndoneFlipped = 0;
+            report.SelfContactMaxMove = 0;
+            if (contacts.Count == 0)
+                return;
+            var old = new Dictionary<int, Vector3d>();          // moved vertex -> its position before
+            var oldNormal = new Dictionary<int, BigInteger[]>();    // triangle at a moved vertex -> its normal before (exact, scaled)
+            var target = new List<KeyValuePair<int, Vector3d>>();       // (every move is taken from the mesh before any of them, so the order of the vertices does not matter)
+            double largestStep = 0;
+            foreach (List<int> vs in contacts)
+                foreach (int v in vs) {
+                    // the direction: back into the own fan of the vertex, along the area-weighted direction to the centroids of
+                    // its triangles (along its own surface, away from the other sheet; a normal would be unreliable where thin
+                    // layers fold back on themselves)
+                    Vector3d p = mesh.GetVertex(v);
+                    double shortest = double.MaxValue;
+                    foreach (int w in mesh.VtxVerticesItr(v))
+                        shortest = Math.Min(shortest, p.Distance(mesh.GetVertex(w)));
+                    // (in units of the shortest edge, so that the sum neither under- nor overflows at tiny or huge coordinates, and is
+                    // the same bit for bit under scaling by 2^k)
+                    Vector3d n = Vector3d.Zero;
+                    if (shortest > 0 && shortest < double.MaxValue)
+                        foreach (int t in mesh.VtxTrianglesItr(v)) {
+                            Index3i tv = mesh.GetTriangle(t);
+                            Vector3d a = mesh.GetVertex(tv.a), b = mesh.GetVertex(tv.b), c = mesh.GetVertex(tv.c);
+                            n += (((a + b + c) / 3 - p) / shortest) * (0.5 * ((b - a) / shortest).Cross((c - a) / shortest).Length);
+                        }
+                    double largest = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                    double len = n.Length;
+                    double step = Math.Min(delta, 0.25 * shortest);
+                    if (!(len > 0) || !(step > 16 * largest * 2.220446049250313e-16)) {
+                        report.SelfContactVerticesSkipped++;
+                        continue;
+                    }
+                    foreach (int t in mesh.VtxTrianglesItr(v))
+                        if (!oldNormal.ContainsKey(t))
+                            oldNormal[t] = ExactNormal(mesh, t);
+                    old[v] = p;
+                    target.Add(new KeyValuePair<int, Vector3d>(v, p + n * (step / len)));
+                    largestStep = Math.Max(largestStep, step);
+                }
+            foreach (var kv in target)
+                mesh.SetVertex(kv.Key, kv.Value);
+            if (old.Count > 0) {
+                // one tree over a copy of the moved mesh (same ids; a tree over the mesh itself refuses queries once a move is
+                // put back): a triangle stays within largestStep of its box there whatever is put back, so the queries grow
+                // their boxes by twice that and read the current coordinates from the mesh
+                var tree = new DMeshAABBTree3(new DMesh3(mesh, false, MeshComponents.None), true);
+                double pad = TreePad(largestStep);
+                // (every round puts back at least one move and checks all that remain: quadratic in the moved vertices in the worst case,
+                // linear in practice, where one round puts back what there is. Kept so: a state that is not checked is never returned)
+                while (old.Count > 0) {
+                    if (cancel.IsCancellationRequested) {
+                        // (a state that was not checked is not kept: every move still standing is put back)
+                        foreach (var kv in old)
+                            mesh.SetVertex(kv.Key, kv.Value);
+                        old.Clear();
+                        break;
+                    }
+                    var undoX = new HashSet<int>();
+                    var undoF = new HashSet<int>();
+                    foreach (int t in CrossingTriangles(mesh, old.Keys, tree, pad)) {
+                        Index3i tv = mesh.GetTriangle(t);
+                        for (int j = 0; j < 3; ++j)
+                            if (old.ContainsKey(tv[j]))
+                                undoX.Add(tv[j]);
+                    }
+                    foreach (var kv in oldNormal)
+                        if (DotSign(ExactNormal(mesh, kv.Key), kv.Value) <= 0) {
+                            Index3i tv = mesh.GetTriangle(kv.Key);
+                            for (int j = 0; j < 3; ++j)
+                                if (old.ContainsKey(tv[j]) && !undoX.Contains(tv[j]))
+                                    undoF.Add(tv[j]);
+                        }
+                    if (undoX.Count == 0 && undoF.Count == 0)
+                        break;
+                    report.SelfContactMovesUndoneCrossing += undoX.Count;
+                    report.SelfContactMovesUndoneFlipped += undoF.Count;
+                    undoX.UnionWith(undoF);
+                    foreach (int v in undoX) {
+                        mesh.SetVertex(v, old[v]);
+                        old.Remove(v);
+                    }
+                }
+            }
+            report.SelfContactVerticesMoved = old.Count;
+            if (movedFrom != null)
+                foreach (var kv in old)
+                    movedFrom[kv.Key] = kv.Value;
+            foreach (var kv in old)
+                report.SelfContactMaxMove = Math.Max(report.SelfContactMaxMove, mesh.GetVertex(kv.Key).Distance(kv.Value));
+            report.SelfContactsLeft = SelfContacts(mesh).Count;
+        }
+
+        // the coordinate as an integer, times 2^1074 (exact: a double is an integer times 2^-1074)
+        static BigInteger Scaled(double x)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(x);
+            int e = (int)((bits >> 52) & 0x7FF);
+            long m = bits & 0xFFFFFFFFFFFFFL;
+            if (e > 0)
+                m |= 1L << 52;
+            BigInteger r = new BigInteger(m) << (e > 0 ? e - 1 : 0);
+            return bits < 0 ? -r : r;
+        }
+
+        // the exact normal (the cross product of two edges, times 2^2148) of a triangle: no rounding, no tolerance, no under- or overflow
+        internal static BigInteger[] ExactNormal(DMesh3 mesh, int t)
+        {
+            Index3i tv = mesh.GetTriangle(t);
+            Vector3d a = mesh.GetVertex(tv.a), b = mesh.GetVertex(tv.b), c = mesh.GetVertex(tv.c);
+            BigInteger e1x = Scaled(b.x) - Scaled(a.x), e1y = Scaled(b.y) - Scaled(a.y), e1z = Scaled(b.z) - Scaled(a.z);
+            BigInteger e2x = Scaled(c.x) - Scaled(a.x), e2y = Scaled(c.y) - Scaled(a.y), e2z = Scaled(c.z) - Scaled(a.z);
+            return new[] { e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x };
+        }
+
+        internal static int DotSign(BigInteger[] u, BigInteger[] v)
+        {
+            return (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).Sign;
+        }
+
+        // is the check of a result worse than that of before: a lower kind (clean before contacts only before another defect), or in the
+        // same kind another reason (a new class of defect), more positions with contacts, or more triangles that cross another
+        // (-1: not counted, more than the cap)
+        internal static bool WorseThan(SolidBooleanReport after, SolidBooleanReport before)
+        {
+            int ra = after.Clean ? 2 : after.OnlyContacts ? 1 : 0, rb = before.Clean ? 2 : before.OnlyContacts ? 1 : 0;
+            if (ra != rb)
+                return ra < rb;
+            if (after.NotCleanReason != before.NotCleanReason || after.ContactsResult > before.ContactsResult)
+                return true;
+            int ca = after.SelfIntersectingTriangles < 0 ? int.MaxValue : after.SelfIntersectingTriangles;
+            int cb = before.SelfIntersectingTriangles < 0 ? int.MaxValue : before.SelfIntersectingTriangles;
+            return ca > cb;
+        }
+
+        // how far the boxes of the stale tree of SeparateSelfContactsOf are grown: a triangle is within largestStep of its box there
+        // whatever is put back, and so is the one that is checked
+        internal static double TreePad(double largestStep) { return 2 * largestStep; }
 
         /// <summary>
         /// The triangles at the given vertices that cross another triangle of the mesh beyond what they share, where vertices
@@ -1507,18 +2222,39 @@ namespace gs
         }
 
         /// <summary>
-        /// the rounding bound of DropThinInsideOut, relative to the diagonal: the default ExactMeshBoolean.RoundingMaxDisplacement
+        /// the bound of DropThinInsideOut, relative to the extent of the component: the default ExactMeshBoolean.RoundingMaxDisplacement
         /// (fixed: a RoundingMaxDisplacement set in ConfigureBoolean does not change it)
         /// </summary>
         internal const double InsideOutThinBound = 1e-5;
 
         /// <summary>
+        /// the extent of a component (#1567): the largest distance from its first vertex (the lowest vertex index among its
+        /// triangles) to its other vertices, between half its diameter and its diameter. Unlike the box diagonal it does not depend on
+        /// the orientation: it scales exactly with 2^k and moves only by rounding under a rotation or a translation
+        /// </summary>
+        static double ComponentExtent(DMesh3 mesh, int[] ct)
+        {
+            int first = int.MaxValue;
+            foreach (int t in ct) {
+                Index3i tv = mesh.GetTriangle(t);
+                first = Math.Min(first, Math.Min(tv.a, Math.Min(tv.b, tv.c)));
+            }
+            Vector3d o = mesh.GetVertex(first);
+            double d2 = 0;
+            foreach (int t in ct) {
+                Index3i tv = mesh.GetTriangle(t);
+                d2 = Math.Max(d2, Math.Max((mesh.GetVertex(tv.a) - o).LengthSquared, Math.Max((mesh.GetVertex(tv.b) - o).LengthSquared, (mesh.GetVertex(tv.c) - o).LengthSquared)));
+            }
+            return Math.Sqrt(d2);
+        }
+
+        /// <summary>
         /// The inputs (given) with the thin inside-out components of the solid ones dropped (#1555), each listed in dropped. A
         /// candidate is a component (by edges) of a solid input that has no boundary edge, is consistently oriented (the two
         /// triangles of every edge run along it in opposite directions), has an exactly negative volume (ExactPredicates.VolumeSign)
-        /// and 2 |Volume| / Area below InsideOutThinBound times the largest box diagonal of the components of the solid inputs (the
-        /// magnitude in doubles, first; the sign exact). The solid inputs are the closed ones that are not sheets: sheets and open
-        /// inputs do not count for the diagonal. It is dropped where the rest of its input (every triangle that is no candidate: the input is winding-closed,
+        /// and 2 |Volume| / Area below InsideOutThinBound times the extent of the component itself (the magnitude in doubles,
+        /// first; the sign exact; #1567). The rule is the shape of a residue (two nearly coincident sheets, thin by their own
+        /// extent) and depends on no other component or input: a plate 10 x 10 x 0.01 (1e-3 of its extent) is not one wherever it lies. It is dropped where the rest of its input (every triangle that is no candidate: the input is winding-closed,
         /// so this is also exact for shells closed only by position, or split into several components) has a winding number of
         /// 0 or less at one of its vertices (exact, ShellIndex.ExactWinding; a vertex on or within the touch distance of the rest
         /// is skipped): it lies outside the solid there. A cavity (every vertex inside the rest) stays, and so does a candidate
@@ -1534,7 +2270,7 @@ namespace gs
             var vol = new double[n][];
             var area = new double[n][];
             var boxes = new AxisAlignedBox3d[n][];
-            double diagonal = 0;
+            var extents = new double[n][];
             for (int i = 0; i < n; ++i) {
                 if (!solid[i] || given[i].TriangleCount == 0)
                     continue;
@@ -1546,6 +2282,7 @@ namespace gs
                 vol[i] = new double[m];
                 area[i] = new double[m];
                 boxes[i] = new AxisAlignedBox3d[m];
+                extents[i] = new double[m];
                 for (int c = 0; c < m; ++c) {
                     int[] ct = cc.Components[c].Indices;
                     tris[i][c] = ct;
@@ -1562,10 +2299,9 @@ namespace gs
                     vol[i][c] = v6 / 6;
                     area[i][c] = a2 / 2;
                     boxes[i][c] = box;
-                    diagonal = Math.Max(diagonal, box.Diagonal.Length);
+                    extents[i][c] = ComponentExtent(mesh, ct);
                 }
             }
-            double bound = InsideOutThinBound * diagonal;
             List<DMesh3> result = given;
             for (int i = 0; i < n; ++i) {
                 if (tris[i] == null)
@@ -1577,7 +2313,7 @@ namespace gs
                 for (int c = 0; c < m; ++c) {
                     // (the cheap test first, thin by the doubles; then, for the few that pass, closed and consistent by the edges and the
                     // exact sign of the volume: the sign is decided exactly, the doubles only bound the magnitude)
-                    if (!(2 * Math.Abs(vol[i][c]) < bound * area[i][c]))
+                    if (!(2 * Math.Abs(vol[i][c]) < InsideOutThinBound * extents[i][c] * area[i][c]))
                         continue;
                     if (!closed_and_consistent(mesh, tris[i][c]) || MeshPostRepairCleanup.volume_sign(mesh, tris[i][c]) >= 0)
                         continue;
@@ -1612,7 +2348,7 @@ namespace gs
                         copy.RemoveTriangle(t, true, false);
                     dropped.Add(new SolidBooleanDroppedComponent {
                         Input = i, Triangles = tris[i][c].Length, Volume = vol[i][c], Area = area[i][c],
-                        Thickness = 2 * Math.Abs(vol[i][c]) / area[i][c], Bound = bound, Center = boxes[i][c].Center
+                        Thickness = 2 * Math.Abs(vol[i][c]) / area[i][c], Bound = InsideOutThinBound * extents[i][c], Extent = extents[i][c], Center = boxes[i][c].Center
                     });
                 }
                 if (result == given)
@@ -1662,54 +2398,13 @@ namespace gs
             var removed = new List<SolidBooleanThinSolid>();
             if (mesh.TriangleCount == 0)
                 return removed;
-            var cc = new MeshConnectedComponents(mesh);
-            cc.FindConnectedT();
-            int n = cc.Count;
-            var vol = new double[n];
-            var area = new double[n];
-            var open = new bool[n];
-            var boxes = new AxisAlignedBox3d[n];
-            var tris = new int[n][];
-            for (int c = 0; c < n; ++c) {
-                tris[c] = cc.Components[c].Indices;
-                // (the volume relative to a vertex of the component: far from the origin the terms of absolute coordinates
-                // cancel, and the sign of a thin shell could be noise)
-                Vector3d o = mesh.GetVertex(mesh.GetTriangle(tris[c][0]).a);
-                double v6 = 0, a2 = 0;
-                boxes[c] = AxisAlignedBox3d.Empty;
-                foreach (int t in tris[c]) {
-                    Index3i tv = mesh.GetTriangle(t);
-                    Vector3d p = mesh.GetVertex(tv.a), q = mesh.GetVertex(tv.b), r = mesh.GetVertex(tv.c);
-                    boxes[c].Contain(p); boxes[c].Contain(q); boxes[c].Contain(r);
-                    Vector3d pa = p - o, qa = q - o, ra = r - o;
-                    v6 += pa.Dot(qa.Cross(ra));
-                    a2 += (q - p).Cross(r - p).Length;
-                    for (int j = 0; j < 3 && !open[c]; ++j)
-                        open[c] = mesh.IsBoundaryEdge(mesh.GetTriEdge(t, j));
-                }
-                vol[c] = v6 / 6;
-                area[c] = a2 / 2;
-            }
-            // the solid of each component: an outer shell is its own; a cavity goes to the smallest outer shell that contains
-            // it, decided exactly (ShellIndex.Contains). A cavity and another shell share at most points where they touch, so the
-            // cavity is inside or outside the shell as a whole: one point of the cavity that is not on the shell decides (the
-            // probes are the cavity's vertices, exact points of the cavity)
-            var owner = new int[n];
-            var shellIndex = new Dictionary<int, ShellIndex>();
-            for (int c = 0; c < n; ++c) {
-                owner[c] = vol[c] > 0 ? c : -1;
-                if (vol[c] > 0)
-                    continue;
-                for (int o = 0; o < n; ++o) {
-                    if (!(vol[o] > 0) || (owner[c] >= 0 && vol[o] >= vol[owner[c]]) || !ShellIndex.BoxHolds(boxes[o], boxes[c]))
-                        continue;
-                    ShellIndex index;
-                    if (!shellIndex.TryGetValue(o, out index))
-                        shellIndex[o] = index = new ShellIndex(mesh, tris[o], boxes[o]);
-                    if (index.Contains(mesh, tris[c]))
-                        owner[c] = o;
-                }
-            }
+            ComponentSolids cs = ComponentSolids.Of(mesh);
+            int n = cs.Count;
+            double[] vol = cs.Volume, area = cs.Area;
+            bool[] open = cs.Open;
+            AxisAlignedBox3d[] boxes = cs.Box;
+            int[][] tris = cs.Triangles;
+            int[] owner = cs.Owner;
             var remove = new HashSet<int>();
             for (int o = 0; o < n; ++o) {
                 if (!(vol[o] > 0))
@@ -1738,6 +2433,87 @@ namespace gs
                 foreach (int t in tris[c])
                     mesh.RemoveTriangle(t, true, false);
             return removed;
+        }
+
+        /// <summary>
+        /// The connected components of a mesh (by edges) with their triangles, volume, area, box, whether they have a boundary
+        /// edge, and the solid they belong to: an outer shell (positive volume) is its own solid; a cavity belongs to the smallest
+        /// outer shell that contains it, decided exactly (ShellIndex.Contains; Owner -1: in no outer shell). Volumes are taken
+        /// relative to a vertex of each component (exact enough far from the origin).
+        /// </summary>
+        internal sealed class ComponentSolids
+        {
+            public int Count;
+            public int[][] Triangles;
+            public double[] Volume, Area;
+            public bool[] Open;
+            public AxisAlignedBox3d[] Box;
+            public int[] Owner;
+            /// <summary>
+            /// the component of each vertex (-1 for a vertex of no triangle); a vertex shared by two components that are not connected by
+            /// an edge (a bowtie) names the last one (such a result is flagged by the final check anyway)
+            /// </summary>
+            public int[] ComponentOfVertex;
+
+            public static ComponentSolids Of(DMesh3 mesh)
+            {
+                var cc = new MeshConnectedComponents(mesh);
+                cc.FindConnectedT();
+                int n = cc.Count;
+                var r = new ComponentSolids() {
+                    Count = n, Triangles = new int[n][], Volume = new double[n], Area = new double[n], Open = new bool[n],
+                    Box = new AxisAlignedBox3d[n], Owner = new int[n], ComponentOfVertex = new int[mesh.MaxVertexID] };
+                for (int v = 0; v < r.ComponentOfVertex.Length; ++v)
+                    r.ComponentOfVertex[v] = -1;
+                for (int c = 0; c < n; ++c) {
+                    int[] tris = r.Triangles[c] = cc.Components[c].Indices;
+                    // (the volume relative to a vertex of the component: far from the origin the terms of absolute coordinates
+                    // cancel, and the sign of a thin shell could be noise)
+                    Vector3d o = mesh.GetVertex(mesh.GetTriangle(tris[0]).a);
+                    double v6 = 0, a2 = 0;
+                    r.Box[c] = AxisAlignedBox3d.Empty;
+                    foreach (int t in tris) {
+                        Index3i tv = mesh.GetTriangle(t);
+                        r.ComponentOfVertex[tv.a] = r.ComponentOfVertex[tv.b] = r.ComponentOfVertex[tv.c] = c;
+                        Vector3d p = mesh.GetVertex(tv.a), q = mesh.GetVertex(tv.b), w = mesh.GetVertex(tv.c);
+                        r.Box[c].Contain(p); r.Box[c].Contain(q); r.Box[c].Contain(w);
+                        Vector3d pa = p - o, qa = q - o, wa = w - o;
+                        v6 += pa.Dot(qa.Cross(wa));
+                        a2 += (q - p).Cross(w - p).Length;
+                        for (int j = 0; j < 3 && !r.Open[c]; ++j)
+                            r.Open[c] = mesh.IsBoundaryEdge(mesh.GetTriEdge(t, j));
+                    }
+                    r.Volume[c] = v6 / 6;
+                    r.Area[c] = a2 / 2;
+                }
+                // the solid of each component: an outer shell is its own; a cavity goes to the smallest outer shell that contains
+                // it, decided exactly (ShellIndex.Contains). A cavity and another shell share at most points where they touch, so the
+                // cavity is inside or outside the shell as a whole: one point of the cavity that is not on the shell decides (the
+                // probes are the cavity's vertices, exact points of the cavity)
+                var shellIndex = new Dictionary<int, ShellIndex>();
+                for (int c = 0; c < n; ++c) {
+                    r.Owner[c] = r.Volume[c] > 0 ? c : -1;
+                    if (r.Volume[c] > 0)
+                        continue;
+                    for (int o = 0; o < n; ++o) {
+                        if (!(r.Volume[o] > 0) || (r.Owner[c] >= 0 && r.Volume[o] >= r.Volume[r.Owner[c]]) || !ShellIndex.BoxHolds(r.Box[o], r.Box[c]))
+                            continue;
+                        ShellIndex index;
+                        if (!shellIndex.TryGetValue(o, out index))
+                            shellIndex[o] = index = new ShellIndex(mesh, r.Triangles[o], r.Box[o]);
+                        if (index.Contains(mesh, r.Triangles[c]))
+                            r.Owner[c] = o;
+                    }
+                }
+                return r;
+            }
+
+            /// <summary> the solid of the component of vertex v: its owner, or the component itself if it has none (-1: no triangle) </summary>
+            public int SolidOfVertex(int v)
+            {
+                int c = ComponentOfVertex[v];
+                return c < 0 ? -1 : Owner[c] >= 0 ? Owner[c] : c;
+            }
         }
 
         bool isSheet(int i)
@@ -2134,9 +2910,17 @@ namespace gs
             if (mesh.TriangleCount == 0)
                 return true;
             double largest = Math.Max(LargestUsedCoordinate(new[] { mesh }), LargestUsedCoordinate(Inputs));
+            // (the references are the inputs as passed: Inputs is never changed by the run, the repair and the snap work on copies. With SheetExtension the
+            // extended sheets are references too: the strip is a surface that the caller's sheet was continued by, not one that a repair made up)
+            IList<DMesh3> references = Inputs;
+            if (extended != null && extended.Count > 0) {
+                var all = new List<DMesh3>(Inputs);
+                all.AddRange(extended.Values);
+                references = all;
+                largest = Math.Max(largest, LargestUsedCoordinate(extended.Values));
+            }
             Report.InventedSurfaceTolerance = InventedSurfaceToleranceOf(roundingBound, largest, grid);
-            // (the references are the inputs as passed: Inputs is never changed by the run, the repair and the snap work on copies)
-            InventedSurfaceMeasure m = InventedSurfaceOf(mesh, Inputs, Report.InventedSurfaceTolerance, Cancellation);
+            InventedSurfaceMeasure m = InventedSurfaceOf(mesh, references, Report.InventedSurfaceTolerance, Cancellation);
             if (m == null)
                 return false;
             Report.InventedSurfaceShare = m.Share;
@@ -2320,6 +3104,13 @@ namespace gs
                             + r(MaxRoundingVolumeChange) + " and the floor " + r(floor));
                 }
             }
+            if (Report.SheetExtensions.Exists(x => x.InResult) && (Verification & VerificationModes.NoInventedSurface) != 0) {
+                double added = 0;
+                foreach (SolidBooleanSheetExtension x in Report.SheetExtensions)
+                    if (x.InResult)
+                        added += x.AddedArea;
+                text.Add("SheetExtension: the strip of the extended sheet(s) is a reference surface of NoInventedSurface; it adds " + r(added) + " of area inside the workpiece (Report.SheetExtensions)");
+            }
             step("Verification", -1, "Verification = " + Verification, string.Join("; ", text) + (failures.Count > 0 ? "; refused" : "; passed"));
             Report.VerificationMilliseconds += clock.ElapsedMilliseconds;
             if (failures.Count == 0) {
@@ -2481,22 +3272,44 @@ namespace gs
         SolidBooleanInputRepair repair(int i, DMesh3 input, out DMesh3 repaired)
         {
             repaired = null;
+            robustRefusal = null;
             var clock = Stopwatch.StartNew();
             var auto = new MeshAutoRepair(new DMesh3(input));
-            auto.Apply();
-            if (ExactMeshBoolean.IsWindingClosed(auto.Mesh) && auto.Mesh.TriangleCount > 0) {
+            if (SkipAutoRepairForTests == false)
+                auto.Apply();
+            if (SkipAutoRepairForTests == false && ExactMeshBoolean.IsWindingClosed(auto.Mesh) && auto.Mesh.TriangleCount > 0) {
                 repaired = auto.Mesh;
                 return new SolidBooleanInputRepair { Index = i, Method = "MeshAutoRepair", TrianglesBefore = input.TriangleCount, TrianglesAfter = repaired.TriangleCount, Milliseconds = clock.ElapsedMilliseconds };
             }
             if (InputRepair != InputRepairModes.AutoRepairThenRobust)
                 return null;
             var robust = new MeshRobustRepair(new DMesh3(input));
-            robust.Apply();
+            robust.CancelF = () => Cancellation.IsCancellationRequested;
+            RobustRepairSetupForTests?.Invoke(robust);
+            // Apply() false: the mesh in robust.Mesh is not a repair of the input (a thin shell around a solid, a part lost, ambiguous nesting, a
+            // scale it does not handle, cancelled: see MeshRobustRepair.Apply), even where it is closed. It is not used; the run is refused and
+            // names the reason
+            if (robust.Apply() == false) {
+                robustRefusal = robust.ResultReason != "" ? robust.ResultReason : "Apply() returned false";
+                return null;
+            }
             if (ExactMeshBoolean.IsWindingClosed(robust.Mesh) && robust.Mesh.TriangleCount > 0) {
                 repaired = robust.Mesh;
                 return new SolidBooleanInputRepair { Index = i, Method = "MeshRobustRepair", TrianglesBefore = input.TriangleCount, TrianglesAfter = repaired.TriangleCount, Milliseconds = clock.ElapsedMilliseconds };
             }
             return null;
+        }
+
+        // why MeshRobustRepair was refused by the last repair() (its Apply() was false: the ResultReason), else null
+        string robustRefusal;
+        // tests: skip MeshAutoRepair so that an input reaches MeshRobustRepair (MeshAutoRepair closes nearly every open surface)
+        internal bool SkipAutoRepairForTests;
+        // tests: settings of the MeshRobustRepair of the repair (a cheaper grid and wrap than the defaults)
+        internal Action<MeshRobustRepair> RobustRepairSetupForTests;
+
+        string refusalSuffix()
+        {
+            return robustRefusal == null ? "" : ": MeshRobustRepair did not repair it (Apply() was false, ResultReason: " + robustRefusal + ")";
         }
 
         // Reducer that keeps the last refusal of each edge (ProcessResult is the Reducer's protected enum): the edges left at the
@@ -2620,15 +3433,15 @@ namespace gs
             return true;
         }
 
+        /// <summary> the most intersecting triangle pairs (raw ids, contacts included) for which the final check counts the crossing triangles; above it SelfIntersectingTriangles is -1 </summary>
+        internal const int FinalCheckPairCap = 20000;
+
         /// <summary>
         /// the final check of a result into the report: ContactsResult, NotCleanReason, and for "self-intersections" the exact
         /// SelfIntersectingTriangles (CrossingTriangles over all vertices) and OnlyContacts; the three others are reset.
         /// countCrossings false: the two are left at 0 / false without the (more expensive) count of the crossing pairs, which
         /// is the full enumeration of the intersecting pairs (no cap, no cancellation check: its cost grows with their number)
         /// </summary>
-        /// <summary> the most intersecting triangle pairs (raw ids, contacts included) for which the final check counts the crossing triangles; above it SelfIntersectingTriangles is -1 </summary>
-        internal const int FinalCheckPairCap = 20000;
-
         internal static void FinalCheck(DMesh3 mesh, SolidBooleanReport report, bool countCrossings = true, int pairCap = FinalCheckPairCap)
         {
             report.ContactsResult = countContacts(mesh, null);
