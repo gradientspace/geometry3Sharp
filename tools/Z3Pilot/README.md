@@ -1157,6 +1157,22 @@ Run `python3 tools/Z3Pilot/passage_wrap.py` (or `python3 -m unittest discover -s
 - **Replays:** the constants are `2^-100`, `2^100`, `2^-20`; the dispatch at `r = 3`, `p = 3 - 2^-50` picks the scaled form and is accurate; the closed form over-estimates at `r = 7`, `p = r - ulp(r)`, ratio 3 by 12.5 % ([#1777](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1777)); both forms agree to 1e-8 at the threshold; the error bound at the threshold is below `1 - BoundSafety`; the extreme-scale witnesses (`2^600`, `2^-600`, `IntervalLowerBound` overflow, `SafeLength` subnormal squares, `PolylineDistance` dot underflow, `estimate` division order, adjacent-double midpoint stall). The `MaxAlpha` replays at `2^+-600` evaluate a Python transcription of the scaled form, not the C# text.
 - **Pinned, not modelled (drift detection only):** `SafeLength`, the margin and the branch and bound loop of `PolylineClearance`, `estimate`, and `SegmentDistance` beyond the dot-underflow replay.
 
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
+```
+
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
 
 Real-arithmetic lemmas (quantifier free, nonlinear) about the exact formulas of `tools/PredicateCompiler/bisector.spec`
