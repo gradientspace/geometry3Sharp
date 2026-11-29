@@ -445,7 +445,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> Pins()
         {
-            yield return new object[] { "sliver 1e-6", 3084L, 291L };      // #1792: was 1661 / 57 (P includes the hop error of the strip's short edges: more windows; xi below xiCap: more merges)
+            yield return new object[] { "sliver 1e-6", 2934L, 305L };      // #1792: was 1661 / 57 (P includes the hop error of the strip's short edges: more windows; xi below xiCap: more merges); #1850: 3084 / 291 before each end opened by its own error
             yield return new object[] { "sliver 1e-4 rotated", 551L, 54L };   // #1792: was 1591 / 110 (xi no longer grows at the ring: more pruning)
             yield return new object[] { "pyramid rotated", 3340L, 265L };     // #1792: was 3387 (smaller xi: more pruning)
             yield return new object[] { "plane corner", 2927L, 637L };

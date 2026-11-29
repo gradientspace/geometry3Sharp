@@ -704,11 +704,15 @@ namespace g3
             else {
                 if (!ok0) { double rrx = t0 - sx, rry = -sy; double N = dx * rry - dy * rrx; us0 = (N * ds1 > 0) ? double.MaxValue : -double.MaxValue; }
                 if (!ok1) { double rrx = t1 - sx, rry = -sy; double N = dx * rry - dy * rrx; us1 = (N * ds0 > 0) ? double.MaxValue : -double.MaxValue; }
-                // the opening of an end: the angular error of the child x R^2 / h at that end (R: the origin's distance from it)
+                // the opening of an end: the angular error of the child x R^2 / h at that end (R: the origin's distance from it). Each end
+                // gets its own (#1850): with the larger of the two on both, a short end next to a long one opened by the long end's error
+                // and reached a vertex its rays do not reach (an 18.7 % too short distance on a MarchingCubes torus). errU, the larger, is
+                // the bound of the charge below.
                 double hc = Math.Max(Math.Abs(csy), cEps);
                 double R0 = Hyp(Math.Min(Math.Max(us0, 0), len) - csx, csy), R1 = Hyp(Math.Min(Math.Max(us1, 0), len) - csx, csy);
-                errU = Math.Min(len, Ec * Math.Max(R0 * R0, R1 * R1) / hc + 4 * cEps);
-                double a0 = snap0 ? us0 : us0 - errU, a1 = snap0 ? us0 : us0 + errU, b0 = snap1 ? us1 : us1 - errU, b1 = snap1 ? us1 : us1 + errU;
+                double eU0 = Math.Min(len, Ec * R0 * R0 / hc + 4 * cEps), eU1 = Math.Min(len, Ec * R1 * R1 / hc + 4 * cEps);
+                errU = Math.Max(eU0, eU1);
+                double a0 = snap0 ? us0 : us0 - eU0, a1 = snap0 ? us0 : us0 + eU0, b0 = snap1 ? us1 : us1 - eU1, b1 = snap1 ? us1 : us1 + eU1;
 
                 lo = Math.Min(Math.Min(a0, a1), Math.Min(b0, b1)); hi = Math.Max(Math.Max(a0, a1), Math.Max(b0, b1));
             }

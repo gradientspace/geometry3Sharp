@@ -113,9 +113,8 @@ namespace geometry3Sharp.Tests
         }
 
         // MarchingCubes of a torus through grid nodes (R = 1, r = 0.4, CubeSize 0.1): vertex 0 lies on a grid-corner sliver fan (#1599);
-        // master: 218 windows per vertex, WindowLimit at the default budget; the fix: 41.7. Next to the slivers a distance may lie below the
-        // straight one within the window's xi (class remarks, #1850): vertex 4, two 1e-7 edges from the source, 2.9e-10 of the extent below
-        // it; everywhere else within -5.5e-17
+        // master: 218 windows per vertex, WindowLimit at the default budget; the fix: 29.6 (41.7 before each end opened by its own error,
+        // #1850, when vertex 4 lay 2.9e-10 of the extent below its straight distance; now every vertex is within 2e-17 of the extent)
         [Fact]
         public void MarchingCubesTorus_SourceOnAGridCornerSliver_IsOkWithinTheDefaultBudget()
         {
@@ -125,10 +124,10 @@ namespace geometry3Sharp.Tests
             DMesh3 m = mc.Mesh;
             var g = new PolyhedralGeodesicDistance(m);
             Assert.Equal(PolyhedralGeodesicStatus.Ok, g.Compute(new[] { 0 }));
-            Assert.True(g.Windows <= 50L * m.VertexCount, $"{(double)g.Windows / m.VertexCount} windows per vertex");
+            Assert.True(g.Windows <= 36L * m.VertexCount, $"{(double)g.Windows / m.VertexCount} windows per vertex");
             Vector3d ps = m.GetVertex(0); double ext = m.CachedBounds.MaxDim;
             foreach (int v in m.VertexIndices())
-                Assert.True(g.Distance[v] >= m.GetVertex(v).Distance(ps) - 1e-9 * ext, $"vertex {v}: {g.Distance[v]} below the straight distance by more than the xi-level bound");
+                Assert.True(g.Distance[v] >= m.GetVertex(v).Distance(ps) - 1e-14 * ext, $"vertex {v}: {g.Distance[v]} below the straight distance");
             // and never too long (the failure of #1792): a FlipOut geodesic is a real surface path, so its length bounds the distance from above
             // (the certified oracle would take minutes on this sliver mesh); 20 targets spread over the torus
             int checkedPaths = 0;
@@ -139,6 +138,40 @@ namespace geometry3Sharp.Tests
                 ++checkedPaths;
             }
             Assert.True(checkedPaths >= 15, $"{checkedPaths} paths");
+        }
+
+        // #1850: the vertex two sliver edges from the source (vertex 4; 2e-7 straight, sqrt(6) 1e-7 along the surface) got 1.992e-7 with the
+        // larger end opening on both ends of a child: its short end opened by the long end's error and reached the vertex, whose distance
+        // then was the window's unrealised straight unfolding, 18.7 % short. The certified oracle on the source's 2-ring (31 vertices: a
+        // path that leaves it is at least 0.1 long) checks the sliver cluster exactly, on the 2-ring alone and inside the whole torus, and
+        // the rest of the 2-ring at the xi level: a window opened past its real rays (both end crossings at one vertex) still hands its
+        // descendants an origin that is not realised, within its xi (vertex 18: 1.9e-8 short, as on master; vertex 17 was 6.4e-8 short
+        // on master and is exact now; #1850).
+        [Fact]
+        public void MarchingCubesTorus_TheSliverClusterMatchesTheCertifiedOracle()
+        {
+            var torus = new Torus();
+            var mc = new MarchingCubes { Implicit = torus, Bounds = torus.Bounds(), CubeSize = 0.1 };
+            mc.Generate();
+            DMesh3 m = mc.Mesh;
+            var ring = new HashSet<int> { 0 };
+            for (int k = 0; k < 2; ++k) foreach (int v in ring.ToList()) foreach (int nb in m.VtxVerticesItr(v)) ring.Add(nb);
+            var tris = new HashSet<int>(); foreach (int v in ring) foreach (int t in m.VtxTrianglesItr(v)) tris.Add(t);
+            var sub = new DSubmesh3(m, tris); DMesh3 sm = sub.SubMesh; int s0 = sub.MapVertexToSubmesh(0);
+            var orc = new ExactMeshGeodesicDistance(sm);
+            Assert.Equal(ExactMeshGeodesicDistance.Result.Ok, orc.Compute(new[] { s0 }));
+            var gs = new PolyhedralGeodesicDistance(sm); var gm = new PolyhedralGeodesicDistance(m);
+            Assert.Equal(PolyhedralGeodesicStatus.Ok, gs.Compute(new[] { s0 }));
+            Assert.Equal(PolyhedralGeodesicStatus.Ok, gm.Compute(new[] { 0 }));
+            double ext = sm.CachedBounds.MaxDim, tol = 1e-12 * ext, tolXi = 1e-7 * ext;
+            foreach (int v in sm.VertexIndices()) {
+                Assert.True(gs.Distance[v] >= orc.Lower[v] - tolXi && gs.Distance[v] <= orc.Upper[v] + tol, $"2-ring vertex {v}: {gs.Distance[v]:R} outside [{orc.Lower[v]:R} - xi, {orc.Upper[v]:R}]");
+                if (orc.Upper[v] >= 0.05) continue;         // the cluster: its distances do not depend on the rest of the torus
+                Assert.True(gs.Distance[v] >= orc.Lower[v] - tol, $"2-ring vertex {v}: {gs.Distance[v]:R} below {orc.Lower[v]:R}");
+                int w = sub.MapVertexToBaseMesh(v);
+                Assert.True(gm.Distance[w] >= orc.Lower[v] - tol && gm.Distance[w] <= orc.Upper[v] + tol, $"torus vertex {w}: {gm.Distance[w]:R} outside [{orc.Lower[v]:R}, {orc.Upper[v]:R}]");
+            }
+            Assert.True(orc.Upper[sub.MapVertexToSubmesh(4)] > 2.4e-7);     // the case of #1850 is in the cluster
         }
 
         sealed class Torus : BoundedImplicitFunction3d
