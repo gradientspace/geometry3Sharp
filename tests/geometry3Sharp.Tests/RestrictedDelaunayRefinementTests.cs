@@ -19,14 +19,14 @@ namespace geometry3Sharp.Tests
 
         // ---- inputs ----
 
-        static DMesh3 Sphere(int n, Func<Vector3d, Vector3d> f)
+        internal static DMesh3 Sphere(int n, Func<Vector3d, Vector3d> f)
         {
             var m = new Sphere3Generator_NormalizedCube() { EdgeVertices = n, Radius = 1 }.Generate().MakeDMesh();
             foreach (int v in m.VertexIndices()) m.SetVertex(v, f(m.GetVertex(v).Normalized));
             return m;
         }
 
-        static DMesh3 Torus(double R, double r, int nu, int nv)
+        internal static DMesh3 Torus(double R, double r, int nu, int nv)
         {
             var m = new DMesh3();
             for (int i = 0; i < nu; ++i)
@@ -43,7 +43,7 @@ namespace geometry3Sharp.Tests
         }
 
         // two spherical caps glued at their rim: the interior crease angle is psi
-        static DMesh3 Lens(double psiDeg, int nu, int nphi)
+        internal static DMesh3 Lens(double psiDeg, int nu, int nphi)
         {
             double theta = psiDeg * Math.PI / 360;
             var m = new DMesh3();
@@ -75,21 +75,21 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static DMesh3 Cube(int n)
+        internal static DMesh3 Cube(int n)
         {
             var m = new GridBox3Generator() { EdgeVertices = n, Box = new Box3d(Vector3d.Zero, Vector3d.One) }.Generate().MakeDMesh();
             MeshEditor.RemoveFinTriangles(m);
             return m;
         }
 
-        static DMesh3 Rotated(DMesh3 m)
+        internal static DMesh3 Rotated(DMesh3 m)
         {
             var q = new Quaterniond(new Vector3d(0.3, 0.7, 0.2).Normalized, 23.7);
             foreach (int v in m.VertexIndices()) m.SetVertex(v, q * m.GetVertex(v));
             return m;
         }
 
-        static DMesh3 Make(string name)
+        internal static DMesh3 Make(string name)
         {
             switch (name) {
                 case "sphere": return Rotated(Sphere(12, p => p));
@@ -111,10 +111,10 @@ namespace geometry3Sharp.Tests
             return rdr;
         }
 
-        static int Genus(DMesh3 m) => (2 - (m.VertexCount - m.EdgeCount + m.TriangleCount)) / 2;
+        internal static int Genus(DMesh3 m) => (2 - (m.VertexCount - m.EdgeCount + m.TriangleCount)) / 2;
         static int Components(DMesh3 m) { var c = new MeshConnectedComponents(m); c.FindConnectedT(); return c.Count; }
 
-        static double MinAngleDeg(DMesh3 m)
+        internal static double MinAngleDeg(DMesh3 m)
         {
             double best = 180;
             foreach (int t in m.TriangleIndices()) {
@@ -533,7 +533,7 @@ namespace geometry3Sharp.Tests
 
         // ---- invariance, reuse, determinism ----
 
-        static (Vector3d[] v, Index3i[] t) Bits(DMesh3 m) =>
+        internal static (Vector3d[] v, Index3i[] t) Bits(DMesh3 m) =>
             (m.VertexIndices().Select(m.GetVertex).ToArray(), m.TriangleIndices().Select(m.GetTriangle).ToArray());
 
         public static IEnumerable<object[]> SimilarityNames() => Similarity.Names();

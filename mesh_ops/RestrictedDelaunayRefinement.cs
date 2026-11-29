@@ -196,7 +196,7 @@ namespace g3
             double h = HMin > 0 ? HMin : RMax / 16;
             hmin = ExactPoint3.ScaleB(h, -e);
             // h_min >= 2^-100 (of the largest coordinate's power of two): with the triangle areas of the clean gate no length
-            // that the float constructions (btpi, of degree 5) or Delaunay3's in-sphere filter see underflows
+            // that the float construction of the kind-3 points (btpi, of degree 5) sees underflows
             if (ExactPoint3.ScaleB(rmax, e) != RMax || ExactPoint3.ScaleB(hmin, e) != h || !(hmin >= 7.8886090522101181e-31)) return null;   // 2^-100
             if (!(16 * rmax * rmax <= double.MaxValue) || !(8 * hmin <= double.MaxValue)) return null;
             ScaleExponent = e;

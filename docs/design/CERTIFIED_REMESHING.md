@@ -1036,8 +1036,8 @@ end is an end of the curve. So S ∩ F_pq is one arc iff these edges form one co
   homogeneous sign, so scaling by a power of two changes no decision. The float constructions (the kind-2 and kind-3
   points, the queue keys) then see the same bits at every scale 2^k: the output is the same bits times 2^k
   (`ExtremePowerOfTwoScales_GiveTheSameBits` at 2^-900 to 2^1000). A floor h_min ≥ 2^-100 (in the frame of S) and the
-  area bound of the gate keep every length the degree-5 kind-3 construction and `Delaunay3`'s in-sphere filter see far
-  from under- and overflow.
+  area bound of the gate keep the terms of the degree-5 kind-3 construction far from under- and overflow (it is a
+  heuristic point either way; `Delaunay3` itself inserts correctly at any scale, its predicates being exact).
 - **What the constructions guarantee.** The inserted points (kind-2 points on their mesh edge, kind-3 points from the
   float formula) carry no computed error bound. The certificate does not depend on them: `final_check` decides every
   clause exactly on the final state. Termination holds by the h_min separation (Theorem C (i)) and `MaxSamples` (at most

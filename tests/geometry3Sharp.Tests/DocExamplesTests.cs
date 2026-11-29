@@ -1102,6 +1102,23 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void CertifiedRemeshExample_IsCertified_AndTheResultChecksHold()
+        {
+            CertifiedRemesher r = CertifiedRemeshExample.RemeshSphere();
+            Assert.Equal(CertifiedRemesher.ResultStatus.Certified, r.Status);
+            Assert.Equal(0, r.Violations.Total);
+            DMesh3 D = r.Result;
+            Assert.True(D.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(D));
+            Assert.Equal(2, D.VertexCount - D.EdgeCount + D.TriangleCount);   // a sphere
+            foreach (int v in D.VertexIndices()) {
+                Vector3d p = D.GetVertex(v);
+                Assert.True(p.IsFinite);
+                Assert.InRange(p.Length, 1 - 1e-9 - 0.1, 1 + 1e-9);   // on the input (within the band of its chords)
+            }
+        }
+
+        [Fact]
         public void DeformationExample_MeetsHandlesWithArapAndBiharmonic()
         {
             ArapMeshDeformer.ResultInfo arap;
