@@ -33,6 +33,8 @@
 //                                        of ExactMeshBoolean (Profile.cs)
 //   seam-levers [options]                upper-bound probes on procedural operands with a small intersection seam
 //                                        (SeamLevers.cs; docs/research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md)
+//   rounding-setup [options]             the rounding's setup scans, lazy against the reference path, on the seam inputs
+//                                        (RoundingSetup.cs; lever 1a step 2)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -102,6 +104,7 @@ static class Program
 #endif
             case "profile": return Profile.Run(args.Skip(1).ToArray());
             case "seam-levers": return SeamLevers.Run(args.Skip(1).ToArray());
+            case "rounding-setup": return RoundingSetup.Run(args.Skip(1).ToArray());
             case "indirect": return IndirectBench.Run(args.Skip(1).ToArray());
             case "envelope": return EnvelopeBench.Run(args.Skip(1).ToArray());
             case "prestudy-fwn": return PrestudyFwn.Run(args.Skip(1).ToArray());

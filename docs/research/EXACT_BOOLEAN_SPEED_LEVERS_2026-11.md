@@ -515,5 +515,13 @@ rounding's far work.
 | – | 4 (wide tree, packets) | ≤ 4 % | – | L | dropped |
 | – | 5 (weaker-guarantee kernel) | 3-4x, by giving up the guarantees | none | a second product | not proposed; owner decision |
 
+**Rank 3, as built (2026-11-29).** Bit-identical results allow less than the bound: the removal of tiny components judges
+each component by floating-point sums in its depth-first order, and the large result component is edited, so its sums need
+all its triangles; the position dictionary must hold every vertex for the edits' lookups. What was built: the measurement
+before the edits taken lazily from a flat record of the mesh (asked for only where an edited component is tiny or thin), the
+removal's per-triangle terms in parallel and summed serially, one coordinate scan for the finite and range checks. Measured on
+the longest seam union: −3.3 % at 1 thread, −12 % at 4 (rounding −5 % / −22 %), against the bound of −21 % / −30 %
+([benchmark README](../../benchmarks/BooleanComparison/README.md#rounding-setup-scans-rounding-setup-lever-1a-step-2-2026-11-29)).
+
 Ranks 1-3 together bound the rounding on both strata and need no exact file and no API. Of the levers that gain on raw
 single booleans (1-4 and 6), they are the ones outside the exact files.

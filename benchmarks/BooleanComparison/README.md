@@ -1325,6 +1325,51 @@ Raw rows of the study (no meshes, case names only): [perf/seam_levers_2026-11-22
 of two tubes of 634k triangles in all, with 806 of them split, takes 2.47 s at 1 thread and 1.37 s at 4 on the 4-vCPU
 container; the same seam between tubes of 40k triangles 0.25 s and 0.09 s.
 
+## Rounding setup scans (`rounding-setup`, lever 1a step 2, 2026-11-29)
+
+Step 2 of lever 1a of [EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md](../../docs/research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md) (section 10,
+rank 3). What changed in `MeshRoundingRepair`; every result stays bit-identical (ids, coordinates, `RemovedComponents`,
+`RemovedTriangles`, `ScaleDisparity`, the removed components' reasons and measurements):
+
+- the measurement before the edits (#1216: connected components and four sums per triangle, serial) is lazy: where it is due,
+  the first change of the mesh records its triangles' corners and its vertices' positions (two flat arrays, in parallel), and the
+  removal measures the mesh rebuilt from them with the same ids only when it asks (an edited component that is tiny or thin). A
+  copy of the DMesh3 instead cost as much in collections as the measurement (thousands of blocks promoted): measured, the lazy
+  measurement with a mesh copy gained nothing at 1 thread;
+- the removal's per-triangle terms (area, volume term, product of the corner distances, closed) of a component of more than
+  4096 triangles are computed in parallel blocks and summed serially in the component's order (the same doubles);
+- one scan of the coordinates for the finite and the range checks; `exactAtStart` in parallel; `MeshRepairMetrics.ComponentBoxes`
+  maps roots to components with an array instead of a dictionary.
+
+Not changed, and why: the removal's connected components and sums over every component (a component is judged by sums in its
+depth-first order; the large result component is edited, so its sums need all its triangles to stay bit-identical), the
+dictionary of all vertex positions (`atPosition`: an edit can move a vertex onto any position, and its lookups need every
+vertex there), the anchors, and the degenerate scan (it must see the unchanged triangles, section 8b of the study). The tree of
+all triangles is step 1 (#1322, not merged).
+
+`rounding-setup` ([RoundingSetup.cs](RoundingSetup.cs)) runs the boolean on the seam tubes alternately with the reference path
+(`MeshRoundingRepair.EagerSetupOnThisThread`: the measurement at once, the serial loop) and the new one, in one process. The
+4-vCPU container is noisy (5-10 % between runs of one binary), so read the rounding column.
+
+Against the library before the change (`seam-levers --half 12,48 --ops union,difference --parts boolean --repeat 3`, base and
+candidate alternating, three rounds each: the fastest of 9 runs; `k` 96; same hash, removed components and edits on every row):
+
+| case | threads | boolean ms before → after | rounding ms before → after |
+|---|---:|---:|---:|
+| tubes, half 48, union (628k triangles) | 1 | 2848 → 2755 (−3.3 %) | 1143 → 1088 (−5 %) |
+| tubes, half 48, union | 4 | 1603 → 1411 (−12.0 %) | 800 → 626 (−22 %) |
+| tubes, half 48, difference | 1 | 1552 → 1466 (−5.6 %) | 498 → 456 (−8 %) |
+| tubes, half 48, difference | 4 | 867 → 818 (−5.6 %) | 345 → 304 (−12 %) |
+| tubes, half 12, union | 1 | 1041 → 1131 (noise: the rounding is the same) | 363 → 359 |
+| tubes, half 12, union | 4 | 382 → 349 (−8.7 %) | 175 → 153 (−13 %) |
+| tubes, half 12, difference | 1 | 489 → 524 (noise, as above) | 163 → 165 |
+| tubes, half 12, difference | 4 | 221 → 209 (−5.8 %) | 79 → 64 (−19 %) |
+
+In one process, lazy against the reference path (`rounding-setup --half 12,48 --rounds 5`, medians of 5): half 48 union rounding
+1189 → 1108 ms at 1 thread, 843 → 690 ms at 4; the intersections (small results) unchanged. The study's bound for the step
+(−21 % of the seam union at 1 thread, about −30 % at 4) assumed scans that skip the unchanged triangles; bit-identical, the
+measured gain is −3 % / −12 % of the longest union. T6 not measured (its cases are not in the container).
+
 ## Indirect predicates (`indirect`)
 
 `BooleanComparison indirect [rounds]` times the generated indirect predicates (`math/Generated/IndirectPredicates.cs`,
