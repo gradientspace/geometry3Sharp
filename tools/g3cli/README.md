@@ -116,6 +116,7 @@ Commands that inspect or modify a mesh return the same `mesh` object (`input_mes
 - `clean`, `not_clean_reason` (first failed check), and `not_clean_reasons` (all failed checks) mirror `MeshRobustRepair.NotCleanReason`.
 - `winding_closed` is `true` when every edge is balanced in both directions (enabling exact winding numbers in `boolean`).
 - `self_intersections` is exact and skipped (`null`) when `--no-self-intersections` is passed.
+- **Binary STL is float32.** The default output of a mesh-writing command (`--binary`, on) writes STL as 32-bit floats, so a mesh far from the origin or a very small one changes in the file (a cube of edge 0.1 at 2e5 loses 18 % of its volume; at 1e8 every triangle collapses). After the write g3cli checks the float32 rounding of the vertices: a loss (triangles with two equal corners, which a reader drops; a change of the area or volume above 1e-4) is a `warnings` entry, and a result that does not survive (no triangle left, a coordinate beyond float32) fails with `operation_failed`, exit 1, the file stays on disk. The reported `mesh` metrics describe the mesh in memory. To keep it exactly, write `--binary=false` (ASCII STL, full double digits) or `obj`, `ply`, `off`, `g3mesh`.
 
 ---
 
