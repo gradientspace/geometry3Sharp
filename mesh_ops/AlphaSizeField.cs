@@ -137,7 +137,11 @@ namespace gs
             return false;
         }
 
-        static double SafeDistance(Vector3d d)
+        // |d| without overflow/underflow of the squares: the plain norm when d2 is normal, else the norm of d / max|d_i| times max|d_i|.
+        // Relative error (u = 2^-53): plain, three squares and two sums on the first term, sqrt: d2 within (1 + 5u) plus 3 * 2^-1075 of subnormal
+        // square error (<= 6u of d2 >= 2^-1023); scaled, division, square, product, two sums, sqrt, product: within (1 + 9u). The two-sided bound
+        // used below is |SafeDistance(d)|^2 in [(1 - 11u), (1 + 11u)] * |d|^2.
+        internal static double SafeDistance(Vector3d d)
         {
             double d2 = d.LengthSquared;
             if (d2 >= MinNormal && !double.IsInfinity(d2))
@@ -153,7 +157,13 @@ namespace gs
             return m * Math.Sqrt(sx * sx + sy * sy + sz * sz);
         }
 
-        static double BoxDistanceLower(Vector3d x, Vector3d bmin, Vector3d bmax)
+        // A lower bound of the distance of x to the box [bmin, bmax] (and so of the distance to every point in it).
+        // The per-axis gaps are rounded down (ExactInterval.Down(fl(g)) <= g), so the vector d of gaps satisfies |d| <= the true box distance D, and
+        // SafeDistance(d)^2 <= (1 + 11u) |d|^2 (u = 2^-53). The factor (1 - 8 eps)^2 = (1 - 16u)^2 < (1 - 32u) takes that to
+        // BoxDistanceLower^2 <= (1 + 11u)(1 - 32u) D^2 < (1 - 21u) D^2, below the computed distance of any sample in the box, whose square is
+        // at least (1 - 11u) times the true square (same SafeDistance bound, or the plain sqrt of d2 >= MinNormal); without the factor the bound
+        // can exceed that computed distance by 22u in the square and prune a cell holding an improving sample (tools/Z3Pilot/alpha_size_field.py).
+        internal static double BoxDistanceLower(Vector3d x, Vector3d bmin, Vector3d bmax)
         {
             double dx = Math.Max(0, ExactInterval.Down(Math.Max(bmin.x - x.x, x.x - bmax.x)));
             double dy = Math.Max(0, ExactInterval.Down(Math.Max(bmin.y - x.y, x.y - bmax.y)));
