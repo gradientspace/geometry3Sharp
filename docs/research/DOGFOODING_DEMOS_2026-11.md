@@ -141,6 +141,12 @@ like finding 4's correct empty result. Ask: a report field that says "the exact 
   vector kernel on .NET 8+), which the determinism proof lists as an assumption of layer L1 (x64 CLR and CoreCLR); the
   browser runtime is outside L1. Ask: name WebAssembly in the determinism scope (outside, or a `CoreMath` atan2 in the
   winding number).
+- **Re-measured 2026-11-29 (master 517987d9a, after #1677 and #1710; #1577):** the 2 cases that differed (`repair/sphere/soup-jitter1e-3`,
+  `repair/box/welded-flip3`) and the 29 `contour/tpms/*` cases, native `net10.0` host (the demo sources and the `netstandard2.0` library in a console
+  project) against headless Chromium on the Blazor build, interpreted and AOT (`wasm-tools` workload 10.0.15, 4 cores): all 31 give the same status, input hash
+  and output hash in all three (`repair/sphere/soup-jitter1e-3` output `6b9ca94429c2fda4`, `repair/box/welded-flip3` `168c7183786a43d5`, `contour/tpms/Gyroid/Sheet`
+  `812b18e9c61c9b15`); natively the soup case ends `Clean (Solidify)`, the welded-flip3 case `Clean (Repair)`, the same in the browser. The other 90 cases of the table
+  were not re-run. Time for these 31 cases, sum: native 11.6 s, interpreted 152 s (13x), AOT 37.7 s (3.2x). WebAssembly stays outside the determinism claim L1 by decision ([DETERMINISM_PROOF.md](../design/DETERMINISM_PROOF.md)).
 - **Speed:** a customer who ships the default Blazor build gets the 9.5x; the exact code is hit hardest (repair 20x,
   up to 44x on small repairs). In the UI: the default remesh of a 12-triangle box (safe
   preset, 20 passes, 3118 triangles) takes 9 s interpreted. AOT costs a 39 MB instead of 17 MB `wwwroot` and a 4 min
@@ -207,7 +213,7 @@ have the same input bits in the browser.
 | Result | Native (master fa6f0c7) | Browser (interpreted) |
 |---|---|---|
 | `MeshAlphaWrap` and `PassageWrap`, 45 cases natively, 43 in the browser (without the two `RelativeAlpha = 200` cases, which take 2-13 s natively) | every guarantee held: clean, every sampled input point inside, minimum distance to the input = offset (`PassageWrap` after its simplification: 0.91-0.97 offset, still outside the input), pins certified, `PinBlockedByInput` with a usable reason, 2^k bit for bit at 2^-20 and 2^20 | the same bits as native in all 43; 8.0x the time at the median (1.2-15.7x) |
-| all 164 cases | | 162 bit-identical; the 2 others are the `Solidify` path (#1577, now also on the torus) |
+| all 164 cases | | 162 bit-identical; the 2 others are the `Solidify` path (#1577, now also on the torus). Re-run after #1677 and #1710: not re-measured for the 164; the 2 `Solidify` and the TPMS cases are identical, see section 6 and 7 |
 
 Findings:
 
@@ -253,8 +259,8 @@ Findings:
   0.08 cells inside (two corners at x = -0.496 instead of -0.5): 12 clean triangles, volume -0.2 %.
 - **C4 (medium, #1599):** `MarchingCubes` of a plain sphere has near-zero-area triangles in every root mode (36 of 896 at
   cube 0.1), so it fails `NotCleanReasons` ("degenerate triangles").
-- **C5 (low, comment on #1577; the same libm dependence as #1590, the TPMS pinned hash on Windows):** `TpmsLattice` meshes differ in the browser in 15 of 30 cases (same counts and volumes
-  to 10 digits; `Math.Sin` / `Math.Cos` in the field; not in the determinism scope). `MeshOffset`, `DualContouring` and
+- **C5 (low, comment on #1577; the same libm dependence as #1590, the TPMS pinned hash on Windows):** `TpmsLattice` meshes differed in the browser in 15 of 30 cases (same counts and volumes
+  to 10 digits; `Math.Sin` / `Math.Cos` in the field). Fixed in #1677 and #1710 (correctly rounded `CoreMath`, the field is in the determinism scope); re-run on 2026-11-29: the 29 `contour/tpms/*` cases of `cases.json` are bit-identical to native, interpreted and AOT. `MeshOffset`, `DualContouring` and
   `MarchingCubes` gave the same bits.
 - **C6 (low, research note only):** `MeshOffset` by a small distance (0.001 on the unit box) returns `GridTooLarge` with no
   message: the default cell (0.25 d) needs 6e10 nodes; a customer has to find `CellSize` or `RelativeCellSize` alone.

@@ -945,7 +945,9 @@ namespace geometry3Sharp.Tests
         }
         /// <summary>
         /// the measurement before the edits runs only where an edit can follow: not on a mesh with nothing to repair (the pass over
-        /// its components is saved), and also where the only defects are contacts the rounding made
+        /// its components is saved), and also where the only defects are contacts the rounding made. Where it is due it is lazy
+        /// (lever 1a, step 2): taken when the removal asks for it, from the mesh before the edits (MeasuredBefore -1 where it was
+        /// due and never asked for)
         /// </summary>
         [Fact]
         public void Measurement_RunsOnlyWhereAnEditCanFollow()
@@ -956,6 +958,7 @@ namespace geometry3Sharp.Tests
             r.Apply();
             Assert.Equal(0, r.InitialIntersections + r.InitialDegenerate + r.InitialFalseContacts);
             Assert.Equal(-1, r.MeasuredBefore);
+            Assert.False(r.MeasurementDue);
 
             // (and the removal does not run either: an inside-out residue beside a mesh with nothing to repair stays, as before)
             DMesh3 residue = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 6 }.Generate().MakeDMesh();
@@ -972,16 +975,20 @@ namespace geometry3Sharp.Tests
             new MeshEditor(m).AppendMesh(CubeWithNeedle(new Vector3d(3, 0, 0), new Vector3d(0.5, 0.5, 1e-5)));
             r = new MeshRoundingRepair(m);
             r.Apply();
+            Assert.True(r.MeasurementDue);
             Assert.Equal(1, r.MeasuredBefore);
             r.Apply();
             Assert.Equal(-1, r.MeasuredBefore);
+            Assert.False(r.MeasurementDue);
 
             // (contacts made by the rounding as the only defect: measured)
             var b = new ExactMeshBoolean(ExactBooleanRoundingContactsTests.A(), ExactBooleanRoundingContactsTests.SkewB(), Ops.Difference);
             Assert.True(b.Compute(), b.Error);
             Assert.True(b.Rounding.InitialFalseContacts > 0);
             Assert.Equal(0, b.Rounding.InitialIntersections + b.Rounding.InitialDegenerate);
-            Assert.True(b.Rounding.MeasuredBefore >= 0);
+            Assert.True(b.Rounding.MeasurementDue);
+            // (due, and not asked for: no edited component is tiny or thin)
+            Assert.Equal(-1, b.Rounding.MeasuredBefore);
         }
         /// <summary>
         /// two thin slabs that share one vertex are two components, each measured before the edits and each judged against its

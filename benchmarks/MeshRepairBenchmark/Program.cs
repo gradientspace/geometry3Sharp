@@ -14,8 +14,53 @@ using MeshRepairBenchmark;
 
 class Program
 {
+    // dotnet run -c Release -- --morton-sweep [samples]: the volume check with the samples in input order and in Morton order (MeshRepairMetrics.MortonMinTriangles), by mesh size
+    // (procedural bumpy spheres and box grids; the result is the input shifted by 0.3 % of its size). "first round": minIoU 0.9, decided after samples / 32 points;
+    // "full": minIoU just below the IoU, so that every round runs. Median of interleaved runs, ms
+    static int MortonSweep(string[] args)
+    {
+        int samples = args.Length > 0 ? int.Parse(args[0], System.Globalization.CultureInfo.InvariantCulture) : 100000;
+        Console.WriteLine("| shape | triangles | check | samples used | ms input order | ms Morton | saving |");
+        Console.WriteLine("|---|---:|---|---:|---:|---:|---:|");
+        foreach (string shape in new[] { "bumpy sphere", "box grid" })
+            foreach (int ev in new[] { 3, 10, 20, 40, 80 }) {
+                DMesh3 input;
+                if (shape == "box grid")
+                    input = new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 0.7, 0.5)), EdgeVertices = ev }.Generate().MakeDMesh();
+                else {
+                    input = new Sphere3Generator_NormalizedCube { Radius = 1, EdgeVertices = ev }.Generate().MakeDMesh();
+                    foreach (int v in input.VertexIndices()) { var q = input.GetVertex(v); input.SetVertex(v, q * (1 + 0.15 * Math.Sin(7 * q.x) * Math.Cos(5 * q.y))); }
+                }
+                var moved = new DMesh3(input);
+                foreach (int v in moved.VertexIndices()) moved.SetVertex(v, moved.GetVertex(v) + new Vector3d(0.003, 0.002, 0.001));
+                var inRef = new MeshRepairMetrics.SolidReference(input);
+                var resRef = MeshRepairMetrics.SolidReference.Unoriented(moved);
+                MeshRepairMetrics.VolumeIoUAtLeast(inRef, resRef, 0.0, out double iou0, samples: samples);
+                foreach (bool full in new[] { false, true }) {
+                    double minIoU = full ? iou0 - 1e-4 : 0.9;
+                    int used = 0;
+                    Func<bool, double> run = sort => {
+                        var st = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = sort };
+                        var t = Stopwatch.StartNew();
+                        MeshRepairMetrics.VolumeIoUAtLeast(inRef, resRef, minIoU, out double iou, samples: samples, stats: st);
+                        used = st.Samples;
+                        return t.Elapsed.TotalMilliseconds;
+                    };
+                    int reps = input.TriangleCount < 5000 ? 21 : 9;
+                    run(false); run(true);
+                    var off = new System.Collections.Generic.List<double>(); var on = new System.Collections.Generic.List<double>();
+                    for (int k = 0; k < reps; ++k) { off.Add(run(false)); on.Add(run(true)); }
+                    off.Sort(); on.Sort();
+                    Console.WriteLine($"| {shape} | {input.TriangleCount} | {(full ? "full" : "first round")} | {used} | {off[reps / 2]:F1} | {on[reps / 2]:F1} | {(1 - on[reps / 2] / off[reps / 2]) * 100:F0} % |");
+                }
+            }
+        return 0;
+    }
+
     static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--morton-sweep")
+            return MortonSweep(args.Skip(1).ToArray());
         var r = new System.Collections.Generic.Dictionary<string, object>();
         r["file"] = System.IO.Path.GetFileName(args[0]);
         string stage = "load";
@@ -252,8 +297,10 @@ class Program
                 robust.SampleCellsInVolumeCheck = Environment.GetEnvironmentVariable("BENCH_IOU_CELLS") != "0";
                 string cellBudget = Environment.GetEnvironmentVariable("BENCH_IOU_CELL_BUDGET");
                 if (cellBudget != null) robust.SampleCellsChildBudget = int.Parse(cellBudget);
-                robust.BenchmarkSortVolumeSamplesByMorton = Environment.GetEnvironmentVariable("BENCH_IOU_PACKED_MORTON") == "1";
-                r["packed_morton"] = robust.BenchmarkSortVolumeSamplesByMorton;
+                // BENCH_IOU_PACKED_MORTON: 1 always, 0 never; unset: by MeshRepairMetrics.MortonMinTriangles (the default)
+                string packedMorton = Environment.GetEnvironmentVariable("BENCH_IOU_PACKED_MORTON");
+                robust.BenchmarkSortVolumeSamplesByMorton = packedMorton == "1" ? true : packedMorton == "0" ? false : (bool?)null;
+                r["packed_morton"] = robust.BenchmarkSortVolumeSamplesByMorton;      // (true / false forced, null: by the guard)
 #if NETCOREAPP3_0_OR_GREATER
                 long allocatedBefore = volumeProbeOnly ? GC.GetTotalAllocatedBytes(true) : 0;
 #else

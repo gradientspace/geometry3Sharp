@@ -1,4 +1,4 @@
-oracle self-check: 496 checks passed
+oracle self-check: 509 checks passed
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
 | F-1/a | Three crossing segments | covered | f-1/a |  |
@@ -67,7 +67,7 @@ oracle self-check: 496 checks passed
 | F-31/a | Min angle and area with locked outer boundary | covered | f-31/a |  |
 | F-31/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
 | F-32 | Extreme edge lengths in refinement | covered | f-32 |  |
-| F-33 | Per-triangle area limits on a point-set mesh | pending | m3.refine-again | I8. The input to refine again is the mesh of this point set; session 2 adds the area map to the fixture when the API exists |
+| F-33 | Per-triangle area limits on a point-set mesh | covered | f-33 | I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh |
 | F-34 | Area-only refinement (performance row) | covered | f-34 | time target about 14 ms; the time is measured by the benchmark |
 | F-35 | Refining a point-set mesh keeps the hull | covered | f-35 |  |
 | F-36 | Crossing locked breaklines: no vertex outside | covered | f-36 |  |
@@ -128,5 +128,5 @@ oracle self-check: 496 checks passed
 | F-64/a | Smoothing a finished mesh | deferred |  | Q4: O16 is out of the first version |
 | F-64/b | Bounded Voronoi after smoothing | deferred |  | Q1: Voronoi output is out of the first version |
 | F-64/c | Steiner point smoothing stays valid at 2^20 | covered | f-64/c | O15: 5 smoothing passes at 2^20 offset |
-| F-65 | Grid: rounding flips nothing | pending | m4.grid | O12: beyond this brief |
+| F-65 | Grid: rounding flips nothing | covered | f-65 | O12: dyadic analog (grid 1/128) of the spec's 0.01 decimal grid; SnapRounding2TestsDecimalGrid checks the exact decimal 0.01 case |
 | F-66 | Public polygon fixtures (earcut, delaunator, poly2tri) | blocked |  | no mesh files in the repository; needs a fetch script pinned by URL and hash and a licence check per fixture. GOLDEN_FORMAT section 2 has the slot for them |

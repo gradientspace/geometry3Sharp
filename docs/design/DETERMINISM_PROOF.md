@@ -49,6 +49,8 @@ The executions may differ in what DETERMINISM.md calls the levels:
 | L1 | runtime and OS on x64 (net48 CLR, net10 CoreCLR; Windows, Linux) | JIT, BCL behaviour, libm, `#if NET` code |
 | L2 | architecture (arm64), text I/O | NaN bits, vector width, parsing and formatting |
 
+**WebAssembly (the browser) is outside L1, by decision (2026-11-29, #1577).** No claim of this proof covers a WebAssembly runtime and there is no browser leg in CI. The library's own transcendental calls (`TriSolidAngle`, the TPMS field) use the correctly rounded `CoreMath`, so the 31 cases of `demos/G3Demos/e2e` that differed in the browser before (the `Solidify` repair cases and the TPMS lattices) gave the same result bits as native when they were re-run on 2026-11-29 (interpreted and AOT; [DOGFOODING_DEMOS_2026-11.md](../research/DOGFOODING_DEMOS_2026-11.md), section 6 and 7); that is a measurement, not a guarantee, and a browser L1 leg would be a new CI leg and an owner decision.
+
 Three parts of the claim need a definition before anything can be proven; the measurement never needed them:
 
 - **The observable result.** Result mesh (vertex coordinates, triangle order and orientation, groups), status codes and
