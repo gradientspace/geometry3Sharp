@@ -12,7 +12,7 @@ namespace geometry3Sharp.Tests
     /// STL variants that real exporters write and that must read the same mesh (docs/qa/io-robustness-matrix.md): ASCII with CRLF,
     /// a BOM, upper case keywords, tabs, blank lines, exponent forms, garbage in the (ignored) normals; binary with a text
     /// "solid" header padded with spaces, attribute bytes, trailing bytes. Only inputs that read correctly today: the
-    /// damaged-file cases (truncated binary, short vertex lines) are #1870. Bytes are built in the test.
+    /// damaged-file cases (truncated binary, short vertex lines) are #1870, a binary file without any control character in its first 500 bytes is #1897. Bytes are built in the test.
     /// </summary>
     public class STLRobustnessTests
     {
@@ -78,6 +78,7 @@ namespace geometry3Sharp.Tests
             yield return new object[] { "BOM" };
             yield return new object[] { "upper case" };
             yield return new object[] { "tabs" };
+            yield return new object[] { "tab separated tokens" };
             yield return new object[] { "exponent forms" };
             yield return new object[] { "garbage normals" };
             yield return new object[] { "blank lines" };
@@ -96,6 +97,7 @@ namespace geometry3Sharp.Tests
                 case "tabs": return Encoding.ASCII.GetBytes(Ascii(num, "\n", "\t"));
                 case "exponent forms": return Encoding.ASCII.GetBytes(Ascii(d => d == 0 ? "-0.0e+00" : d.ToString("0.000000000E+000", System.Globalization.CultureInfo.InvariantCulture)));
                 case "garbage normals": return Encoding.ASCII.GetBytes(Ascii(num, normal: "nan x 1e999"));
+                case "tab separated tokens": return Encoding.ASCII.GetBytes(Ascii(num).Replace(" ", "\t"));
                 case "blank lines": return Encoding.ASCII.GetBytes(Ascii(num, "\n\n"));
                 case "no endsolid": {
                     string s = Ascii(num);
@@ -109,7 +111,9 @@ namespace geometry3Sharp.Tests
         [MemberData(nameof(AsciiVariants))]
         public void AsciiVariants_ReadTheSameTetrahedron(string variant)
         {
-            AssertTetrahedron(Read(AsciiBytes(variant)));
+            DMesh3 m = Read(AsciiBytes(variant));
+            AssertTetrahedron(m);
+            Assert.Equal("", Invariance.GeometricDifference(Read(AsciiBytes("plain")), m));
         }
 
         [Theory]
@@ -132,10 +136,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void BinaryAndAscii_GiveTheSameMesh()
         {
-            DMesh3 a = Read(AsciiBytes("plain")), b = Read(Binary("t", 0));
-            Assert.Equal(a.VertexCount, b.VertexCount);
-            Assert.Equal(a.TriangleCount, b.TriangleCount);
-            Assert.Equal(a.GetBounds().Max, b.GetBounds().Max);
+            // (the coordinates are exact floats: same oriented triangles with the same coordinates, any order)
+            Assert.Equal("", Invariance.GeometricDifference(Read(AsciiBytes("plain")), Read(Binary("t", 0))));
         }
     }
 }
