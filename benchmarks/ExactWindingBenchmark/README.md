@@ -144,4 +144,4 @@ Measured in a standalone paired harness invoking `MeshWindingNumberGrid.Compute(
 
 In the full `ExactWindingBenchmark -- 3` run (`DOTNET_TieredPGO=0`), exact `open sphere 20k FullGrid 64^3` (`850.5`–`870.0 ms`) and `open sphere 20k NarrowBand 64^3` (`536.6 ms`) are now faster than approximate `FastWindingNumber` (`1120.1`–`1228.4 ms` FullGrid, `792.9 ms` NarrowBand) while remaining exact and bit-identical between single-point, `EvaluateFullRowX`, and `EvaluateSparseRowX`.
 
-
+**Output change:** the full sum is batched (complex angles), so `Evaluate` of a boundary with batched edges is no longer bit-identical to master's: it differs in the last bits (the table above: `…467` against `…464`). The tree's decision margin includes the batching term (`sum_order_and_batching_err`, design note "The decision margin"); decisions farther from the iso value than the margin are the same as before, and a value within rounding of the iso value can decide differently.

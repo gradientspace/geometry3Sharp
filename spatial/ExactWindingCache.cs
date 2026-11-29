@@ -437,6 +437,26 @@ namespace g3
             return 1.01 * (bErr + 1e-9 + 4e-15 * (Math.Abs((double)chi) + Math.Abs(bSum)));
         }
 
+        /// <summary>
+        /// The part of the tree's error that the node and leaf terms do not cover, in radians (before the division by 2 pi): the
+        /// difference of the two sums that is not the evaluation error of single edges.
+        ///   (1) the order of the additions: each sum adds N terms of at most pi |w| (a batch of at most 12 unit factors has
+        ///       |theta| &lt;= 2.94 rad), so each rounds at most 2 N u pi sum|w| / (1 - N u) in total; two orders:
+        ///       7.5e-16 N sum|w| &gt;= 2 u pi / (1 - 0.0099) N sum|w| (BT-4 in tools/ErrorBoundAudit/bounds.py);
+        ///   (2) the batching: the tree evaluates every leaf edge by boundary_edge_angle_x, the full sum evaluates the edges
+        ///       with a small positive weight as batches of up to MaxAngleBatch complex factors (boundary_sum_x). A batch
+        ///       differs from the sum of its edges' angles by at most BatchAtan2Err = 3.5e-15 rad (31 u, see the constants
+        ///       at "Coupled Antipodal boundary term"; fewer factors give less). The weight sum of the batched edges is at most
+        ///       sum|w|, a batch closes after MaxAngleBatch weight units, and only the last one closes early, so there are at most
+        ///       sum|w| / MaxAngleBatch + 1 batches: BatchAtan2Err (sum|w| / MaxAngleBatch + 1) in total (BT-7).
+        /// The rows of the nodes' edges need no such term: their charge 1e-12 per replaced edge is against the exact angle, and
+        /// the batched error of the full sum is part of (2) for every edge of the sum, replaced or not.
+        /// </summary>
+        internal static double sum_order_and_batching_err(int boundaryCount, double totalWeight)
+        {
+            return 7.5e-16 * (double)boundaryCount * totalWeight + BatchAtan2Err * (totalWeight / MaxAngleBatch + 1.0);
+        }
+
         /// <summary> +1: w &gt; iso and farther than the margin; -1: w &lt; iso and farther than the margin; 0: not decided by the tree </summary>
         internal static int decide_above(double w, double iso, double margin)
         {
@@ -554,10 +574,10 @@ namespace g3
                 }
             }
 
-            // Summation-order error between tree order and boundary_sum_x order:
-            // each edge contributes <= pi * |Weight|, summed over N = boundary.Length edges -> 2 * N * u * pi * sum(|Weight|),
+            // Summation-order error between tree order and boundary_sum_x order, plus the difference between the leaf edges of the
+            // tree (each one boundary_edge_angle_x) and the complex-angle batches of boundary_sum_x (sum_order_and_batching_err),
             // scaled by 1.01 to cover rounding of err accumulation and division by TwoPI.
-            double sumOrderErr = 7.5e-16 * (double)boundary.Length * tree.TotalWeight;
+            double sumOrderErr = sum_order_and_batching_err(boundary.Length, tree.TotalWeight);
             bSum = sum / MathUtil.TwoPI;
             bErr = 1.01 * (err + sumOrderErr) / MathUtil.TwoPI;
             return is_finite(bSum) && is_finite(bErr);
@@ -1705,6 +1725,8 @@ namespace g3
         const double FastHighThresh = 1.2676506002282294e30;   // 2^100
         const int MaxAngleBatch = 12;
         const int MaxBatchWeight = 4;
+        // the error of one batch (31 u = 3.44e-15, rounded up); used by the decision margin (sum_order_and_batching_err)
+        const double BatchAtan2Err = 3.5e-15;
         const double BatchTanLimit = 0.25;
 
         sealed class BoundaryScratch
@@ -1822,17 +1844,7 @@ namespace g3
                         batched = try_extreme_edge_batch_t(p, eb.A, eb.B, out t);
                     }
                     if (batched) {
-                        for (int r = 0; r < w; ++r) {
-                            double nre = re - im * t;
-                            im = im + re * t;
-                            re = nre;
-                            if (++batch == MaxAngleBatch) {
-                                sum += g3.CoreMathPort.CoreMath.Atan2(im, re);
-                                re = 1.0;
-                                im = 0.0;
-                                batch = 0;
-                            }
-                        }
+                        add_batched_angle(t, w, ref sum, ref re, ref im, ref batch);
                         continue;
                     }
                 }
@@ -1842,6 +1854,24 @@ namespace g3
             if (batch > 0)
                 sum += g3.CoreMathPort.CoreMath.Atan2(im, re);
             return sum / MathUtil.TwoPI;
+        }
+
+        // Multiplies w factors (1 + i t) into the running complex angle (re, im) and closes the batch with Atan2 after
+        // MaxAngleBatch factors; shared by boundary_sum_x and boundary_sum_prepared_row_x, which must perform the same operations.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void add_batched_angle(double t, int w, ref double sum, ref double re, ref double im, ref int batch)
+        {
+            for (int r = 0; r < w; ++r) {
+                double nre = re - im * t;
+                im = im + re * t;
+                re = nre;
+                if (++batch == MaxAngleBatch) {
+                    sum += g3.CoreMathPort.CoreMath.Atan2(im, re);
+                    re = 1.0;
+                    im = 0.0;
+                    batch = 0;
+                }
+            }
         }
 
         // Rescaled extreme-scale batching helper: computes the exact same power-of-2-invariant tangent t = num / den
@@ -1969,17 +1999,7 @@ namespace g3
                         batched = try_extreme_edge_batch_t(new Vector3d(px, py, pz), eb.A, eb.B, out t);
                     }
                     if (batched) {
-                        for (int r = 0; r < w; ++r) {
-                            double nre = re - im * t;
-                            im = im + re * t;
-                            re = nre;
-                            if (++batch == MaxAngleBatch) {
-                                sum += g3.CoreMathPort.CoreMath.Atan2(im, re);
-                                re = 1.0;
-                                im = 0.0;
-                                batch = 0;
-                            }
-                        }
+                        add_batched_angle(t, w, ref sum, ref re, ref im, ref batch);
                         continue;
                     }
                 }

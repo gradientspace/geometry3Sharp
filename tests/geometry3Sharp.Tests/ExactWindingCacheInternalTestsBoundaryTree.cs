@@ -352,9 +352,34 @@ namespace geometry3Sharp.Tests
                     }
                 }
             }
-            double sumOrderErr = 7.5e-16 * (double)cache.BoundaryCount * cache.BoundaryTreeTotalWeight;
+            double sumOrderErr = ExactWindingCache.sum_order_and_batching_err(cache.BoundaryCount, cache.BoundaryTreeTotalWeight);
             bSum = sum / MathUtil.TwoPI;
             bErr = 1.01 * (err + sumOrderErr) / MathUtil.TwoPI;
+        }
+
+        // The margin's order-and-batching term against the two derived terms (design note, "The decision margin"; BT-4 and BT-7 of
+        // tools/ErrorBoundAudit/bounds.py): 2 N u pi sum|w| / (1 - N u) for the order of the additions, plus one batch error of 31 u
+        // for every batch of MaxAngleBatch = 12 weight units that the full sum closes. With only the order term (7.5e-16 N sum|w|,
+        // the margin before the batching term) a boundary of a few edges is not covered: the batches of the full sum differ from
+        // the leaf edges of the tree (boundary_edge_angle_x) by up to 31 u each.
+        [Theory]
+        [InlineData(1, 1.0)]
+        [InlineData(3, 3.0)]
+        [InlineData(3, 12.0)]
+        [InlineData(5, 40.0)]
+        [InlineData(8, 8.0)]
+        [InlineData(500, 500.0)]
+        [InlineData(40006, 40006.0)]
+        public void SumOrderAndBatchingErr_CoversTheOrderTermAndOneBatchErrorPerBatch(int n, double totalWeight)
+        {
+            double u = Math.Pow(2.0, -53);
+            double order = 2.0 * n * u * Math.PI * totalWeight / (1.0 - 0.0099);
+            double batches = Math.Ceiling(totalWeight / 12.0);
+            double needed = order + 31.0 * u * batches;
+            double err = ExactWindingCache.sum_order_and_batching_err(n, totalWeight);
+            Assert.True(err >= needed, $"N={n}, W={totalWeight}: {err:E4} < {needed:E4}");
+            // the value itself (a changed constant is not an equivalent mutant: it is the margin of every tree decision)
+            Assert.True(Math.Abs(err - (7.5e-16 * n * totalWeight + 3.5e-15 * (totalWeight / 12.0 + 1.0))) <= 1e-15 * err, $"{err:R}");
         }
 
         [Fact]

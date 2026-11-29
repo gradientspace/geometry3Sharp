@@ -1028,7 +1028,7 @@ def dipole_evaluation(c, r):
 
 
 @entry('BT-4 the sum order and the decision margin', WIND,
-       ['double sumOrderErr = 7.5e-16 * (double)boundary.Length * tree.TotalWeight;',
+       ['return 7.5e-16 * (double)boundaryCount * totalWeight + BatchAtan2Err * (totalWeight / MaxAngleBatch + 1.0);',
         'return 1.01 * (bErr + 1e-9 + 4e-15 * (Math.Abs((double)chi) + Math.Abs(bSum)));',
         'bErr = 1.01 * (err + sumOrderErr) / MathUtil.TwoPI;'],
        'the tree sum and the full sum differ by at most the summation order: 2 N u pi sum|w| (N edges, N u < 0.0099); the quotient by 2 pi and chi + bSum round at most u relative each',
@@ -1047,6 +1047,21 @@ def order_and_margin(c, r):
     nu = n * U                                                  # (1 + u)^n <= exp(n u) <= 1 + n u + (n u)^2 for n u < 1
     r.add('1.01 covers the accumulation of err', Verdict(1 + nu + nu * nu <= Fraction(101, 100), Fraction(101, 100) / (1 + nu + nu * nu),
           'for up to %.2e terms (2^26 edges at most here)' % float(n)))
+
+
+@entry('BT-7 the batching term of the decision margin', WIND,
+       ['double sumOrderErr = sum_order_and_batching_err(boundary.Length, tree.TotalWeight);',
+        'return 7.5e-16 * (double)boundaryCount * totalWeight + BatchAtan2Err * (totalWeight / MaxAngleBatch + 1.0);',
+        'const double BatchAtan2Err = 3.5e-15;'],
+       'a batch of at most 12 complex factors (1 + i t), |t| <= 0.25, closed by Atan2, differs from the sum of the angles of its edges by less than 31 u; the batches of the full sum are at most sum|w| / 12 + 1',
+       'MaxAngleBatch = 12, |t| <= BatchTanLimit = 0.25 (the design note, "The decision margin")',
+       'BatchAtan2Err (sum|w| / 12 + 1), BatchAtan2Err = 3.5e-15')
+def batching_term(c, r):
+    # 31 u against the constant, and the count of batches: a batch closes after 12 weight units, only the last closes early
+    r.add('3.5e-15 against 31 u', Verdict(Fraction(35, 10**16) >= 31 * U, Fraction(35, 10**16) / (31 * U), 'the constant is %.3f of 31 u = %.4e' % (float(Fraction(35, 10**16) / (31 * U)), float(31 * U))))
+    for w in (1, 11, 12, 13, 24, 25, 1000):
+        batches = -(-w // 12)
+        r.add('batches of weight %d: ceil(w / 12) <= w / 12 + 1' % w, Verdict(batches <= Fraction(w, 12) + 1, Fraction(w, 12) + 1 - batches + 1, '%d batches' % batches))
 
 
 @entry('BT-5 the edge angle under the certificate (A1)', WIND,
