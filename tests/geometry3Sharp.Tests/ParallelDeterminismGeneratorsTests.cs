@@ -49,7 +49,13 @@ namespace geometry3Sharp.Tests
 
         // the same for an operation without a callback: the pool executed work items while the parallel runs went on
         // (other tests add to the counter too; a serial-only path would not, in a run of this class alone)
+        #if NETCOREAPP
         static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
+#else
+        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
+        static long poolFake;
+        static long PoolItems() { return ++poolFake; }
+#endif
 
         static ImplicitUnion3d Blob()
         {
