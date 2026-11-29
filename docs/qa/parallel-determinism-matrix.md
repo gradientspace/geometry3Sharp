@@ -187,3 +187,23 @@ ClothSimulationFilter, TerrainDualContouring, AdaptiveDualContouring, MeshIterat
 3. **Solvers**: dense `CholeskyDecomposition.ComputeParallel` above 1x1, `DenseMatrix.Multiply`, `SparseMatrix.Multiply`, `SparseSymmetricCG`, `LaplacianCurveDeformer`.
 4. **Mesh edit operations**: `MeshIterativeSmooth`, `MeshLoopSmooth`, `MeshPlaneCut`, `MeshMeshCut`, `MeshIsoCurves`, `MeshInsertUVPolyCurve`, `MeshSpatialSort`, `MeshICP`, `ClothSimulationFilter`.
 5. **Metrics with repeats only**: `MeshDeviation`, `MeshWallThickness`, `RemoveOccludedTriangles`, `TerrainGridTin` (add a serial run and the loop-order adversary).
+
+## 6. How the step-2 tests prove that the parallel path ran
+
+A parallel == serial test is worth nothing if the "parallel" run was serial (one processor, a loop that stayed inline). The tests of
+[#1881](https://github.com/HarmenGrosseDeters/geometry3Sharp/pull/1881), #1883, #1885, #1887 and #1889 skip with a reason on one processor and
+prove the parallel path in one of two ways: a **thread witness** (a callback the operation calls from its loop, here `Implicit.Value`,
+`ScalarF`, `CancelF`, `RegionF`, `ValueF`, records the calling threads; more than one thread over the parallel runs proves it) or the
+**pool counter** (`ThreadPool.CompletedWorkItemCount` grew during the parallel runs; other tests add to it, so in a busy run it proves
+little). A mutation check (the loop replaced by its sequential form, the library restored afterwards) says which tests notice:
+
+| Proof | Operations (tests) | Mutation check |
+|---|---|---|
+| Thread witness | MarchingCubes, MarchingCubesPro, AdaptiveDualContouring (implicit function); MeshScalarSamplingGrid, ImplicitFieldSampler3d, MeshSignedDistanceGrid (2 modes), CachingMeshSDF, WindingNumberOctree, MeshIsoCurves | killed for MarchingCubes (forced serial path) and for the 7 grid tests and MeshIsoCurves; not run for MarchingCubesPro and AdaptiveDualContouring |
+| Pool counter, killed | `CholeskyDecomposition.ComputeParallel`, `SparseSymmetricCGMultipleRHS`, MeshPlaneCut, MeshLoopSmooth, MeshWallThickness (Ray) | killed in a run of the class alone |
+| Pool counter only, survived | `DenseMatrix.Multiply`, `SymmetricSparseMatrix.Multiply`, `SparseSymmetricCG` (2), MeshIterativeSmooth (3), MeshMeshCut, MeshICP, ClothSimulationFilter, MeshSignedDistanceGrid `UseParallel`, MeshWallThickness (ShapeDiameter, InscribedSphere), RemoveOccludedTriangles, TerrainGridTin | survived: a serial-only path would pass these; the bit-for-bit comparison still holds for the paths that ran |
+| Pool counter only, not mutated | TerrainDualContouring (2) | not run |
+
+A stronger proof would need a loop counter inside `gParallel`, which is pinned by the determinism proof scope (`DeterministicApis.txt`
+lines 416-451) and would need new body hashes, a ledger line and a gate-change label. Decision of the coordinator (2026-11-29): not worth
+it for about 13 tests; this table is the record.
