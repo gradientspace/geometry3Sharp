@@ -706,6 +706,15 @@ which simplices an edit removes; the induction over the edits; the rounding mode
 `results/drift_reference_2026-11-09.json` (19 obligation rows UNSAT with satisfiable assumptions, 8 of them the
 7038 scripts of the search; 16 mutants SAT; 137 s of solver time).
 
+## MeshAlphaWrap empty-ball range and parallel round-disjointness
+
+Run `python3 tools/Z3Pilot/alpha_wrap_carving.py` (or `python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_carving.py -v`) for the local obligations, source-drift checks (8 `MeshAlphaWrap` anchors (round loop, constants, `SafeHypot`, `FacetCircumcenter`, `EmptyBallRadius`) + `Delaunay3.PlanInsert` cavity-boundary closure and `ApplyInsert`), and 7 binary64 guard replays on `mesh_ops/MeshAlphaWrap.cs` and `comp_geom/Delaunay3.cs`:
+
+- **Empty-ball radius:** the branches of `EmptyBallRadius` (circumradius when the dual segment crosses the facet plane, else `hypot(R, min(|t0|, |t1|))`): the value never exceeds the radius of any segment point and is attained at a segment point. Mutated reruns (never return the circumradius; far instead of near endpoint) are sat.
+- **Rescaled `FacetCircumcenter`** (lemmas over the reals, no premises on the code; the pinned span ties them to it): lemma A, over 3-vectors: the exact numerators and denominator equal the scaled-form `n1`, `n2`, `denom` times `Eu^3 Ev^2 Ew`, `Eu^2 Ev^3 Ew`, `Eu^2 Ev^2 Ew^2`; lemma B: the three branches (separate shifts, `eu >= ev`, `eu < ev`) with `shift = e + preShift - wExp` give the exact value. Mutated reruns (a wrong `n1`/`n2`/`denom`, a dropped `preShift`, a reversed `ScaleVec(n, ev - eu)`) are sat.
+- **Parallel `carve_rounds_loop` conflict-selection soundness (`QF_UFLIA`):** separates `Plan.Reads` from evaluation reads `{g.C, g.N} U Plan.Reads` and proves write-write disjointness in Phase 4, forward read-after-write disjointness (serial replay lemma), reachability of shared-outside carvings, cavity-boundary closure preventing a later `GateInsert` from deleting an earlier `GateCarve`'s outside neighbor, and four negative-control mutants proving `round_marked(g.C)`, `round_marked(g.N)`, `round_mark(g.C)` on carvings, and the `Plan.Reads` check are each necessary (`AssignInsertIds` runs serially and supplies disjoint fresh cell IDs); the cavity-closure obligation also has a mutant without the closure. **Assumption, not pinned:** the evaluation of a gate (`evaluate`, `facet_empty_ball`, `dual_edge`) reads only `{g.C, g.N} U Plan.Reads` and `PlanInsert`'s walk adds every cell it reads to `Plan.Reads` (the report lists it under `assumptions`).
+- **Binary64 guard replays:** the constants are read from the C# source; each witness (degree-5 numerator overflow `2^210` / underflow `2^-220`, mixed exponents `u = 2^-55, v = 2^-455`, thin sliver `h = 2^-540`, `R^2 + t^2` overflow `2^600`, subnormal `R^2` below `4 * MinNormal`) fails unscaled and is rejected by the mirrored fast-path guard of `FacetCircumcenter` / `SafeHypot`; an ordinary pair is accepted. They do not execute the scaled arithmetic; spans that are pinned but not modelled (the round-loop spans, `ApplyInsert`, the rest of `FacetCircumcenter`) are pinned for drift detection only; `Pow2Exp`, `ScaleVec`, `SafeLength` and `SafePlaneSignedOffset` are not pinned (the C# tests cover them).
+
 ## Pilot 4: the Devillers-Guigue prefilter of the arrangement
 
 `tritri_prefilter.py` checks the lemma of docs/design/TRITRI_PREFILTER.md over the reals (the code's predicates,
@@ -919,8 +928,18 @@ and uses Z3 linear real arithmetic to check that the bound covers the corner err
 places every exact corner on the indicated side of the separation threshold. The two strict discard
 comparisons each have satisfiable assumptions. The model assumes binary64 round-to-nearest with separate
 multiplication and addition. Outward rounding and extension from the corners to the box are mathematical
-arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites.
+arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites (in `evaluate`,
+whose span also holds the threshold selection and the `UpdateTClip` call, and in the root test), and `UpdateTClip`.
+A pin starts at a marker that occurs once in the file, so it cannot match another occurrence of the same line.
 The enclosure uses `ExactInterval.Up` and the convex-combination bridge in the CCD design.
+
+The linear t-clipping (`UpdateTClip`) is checked as four real obligations (QF_NRA), one per discard: for the exact
+ratio the code computes, any `a` below `alphaLo` (above `alphaHi`) puts the exact corner coordinate
+`(1 - a) g0 + a g1` strictly beyond `ms`, given the filter enclosure `g >= lo - e` and the threshold `>= ms + e`.
+The outward rounding of the ratio (`.Lo` and `.Hi` of an `ExactInterval` quotient) only gives the direction of
+the inequality `alpha <= ratio` (`alpha >= ratio`) and is not modelled further. Three `mutant_tclip_*` rows keep
+the goal of the first obligation and mutate one term (the threshold dropped from the numerator, the closed end
+`a <= alpha`, `e` dropped from the threshold): each must be satisfiable.
 
 Removing the absolute term gives a subnormal regression case. With edge-edge inputs and all parameters
 equal to 1/2, the float corner is zero and the exact corner is −3/2 subnormal spacings. The weakened bound
@@ -1148,6 +1167,22 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
+```
+
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
 
 Real-arithmetic lemmas (quantifier free, nonlinear) about the exact formulas of `tools/PredicateCompiler/bisector.spec`
@@ -1178,4 +1213,41 @@ lemmas has a SAT mutant beside it (a broken rule or a dropped factor), and the t
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_bisector_sos.py -v
+```
+
+## Exact-boolean next-phase spike lemmas (`boolean_next_phase_spikes.py`)
+
+Pre-implementation real-arithmetic (`QF_NRA` / `QF_LRA`) lemmas supporting the four spikes recorded in
+[EXACT_BOOLEAN_SPIKES_2026-11.md](../../docs/research/EXACT_BOOLEAN_SPIKES_2026-11.md) (10 UNSAT + 23 SAT = 33
+obligations across four families; every constrained UNSAT obligation has a SAT non-vacuity check, and every UNSAT
+obligation has controlled SAT mutants). Executed automatically by `.github/workflows/z3-pilot.yml` via the fast-gate
+`test_*.py` loop (the workflow gate file itself is untouched; local JSON reports can be written via `--out` or
+`Z3_BOOLEAN_NEXT_PHASE_SPIKES_REPORT`).
+
+* **Degree-4 transverse radial-order fast path (`2 UNSAT + 10 SAT`).** Bridge: for a non-degenerate directed edge
+  `e = u -> v = (0, 0, +1)` and incident triangles not collinear with `e`, projecting perpendicular to `e` yields
+  nonzero 2D rays `r_i` whose `cross2(r_i, r_j)` has the exact sign of `ExactPredicates.Orient3d(u, v, p_i, p_j)`.
+  Proves (a) 1 strict test (`cross(a1, b1) > 0`) suffices for opposite-side flat cuts (`a2 = -a1, b2 = -b1`;
+  relaxing to `>= 0` admits a collinear tie), (b) 4 consecutive strict `Orient3d > 0` tests form an **irreducible
+  sufficient guard** for arbitrary non-flat degree-4 creases against an independent non-circular half-plane total
+  order (dropping any single test admits a SAT counterexample; a separate SAT witness shows reflex dihedral angles
+  `>= pi` fail the guard and must fall back to `radial_order`), and (c) `n = 5` admits a SAT pentagram double-wrap.
+* **Hadamard volumetric moment polynomials (`4 UNSAT + 4 SAT`).** Proves exact algebraic equality over all reals
+  of `TriSq`, `TriCube`, `TriInt2`, and `TriInt3` against `2! i! j! k! / (i + j + k + 2)!`, with 4 coefficient-typo
+  SAT mutants.
+* **3D `shared=3` collapsed double-face impossibility (`1 UNSAT + 3 SAT`).** Over 3D coordinates `a, b, c in R^3`
+  and any nonzero plane `(n, d)` (`|n|^2 > 0`), proves `T1 = (a, b, c)` and `T2 = (b, a, c)` admit no plane placing
+  `T1 >= 0` and `T2 <= 0` with any vertex strictly separated, whereas splitting one vertex ID (`T2 = (b, a2, c)`) or
+  a `shared=2` 3D hinge (`b != a`) is strictly separable (SAT).
+* **`Sphere ∧ OBB` conservative overlap filter (`3 UNSAT + 6 SAT`).** In exact real arithmetic, proves a shared
+  point inside both spheres forces `|cA - cB|^2 <= (rA + rB)^2` (WLOG in the plane of `cA, cB, p`) and proves the
+  per-axis bound and 6-term triangle inequality of the OBB SAT projection (composition bridge:
+  `p = oA + sum t_i u_i = oB + sum s_i v_i => (oB - oA).L = sum(t_i (u_i.L)) - sum(s_i (v_i.L))`).
+* **Not proved / open scope:** No binary64 rounding model, no `ContOrientedBox3` PCA non-orthonormality or near-zero
+  cross-product SAT axis guard (`UnionMany` uses `Sphere ∧ OBB` strictly as a performance routing heuristic), and no
+  C# source contracts yet (these are pre-implementation spike lemmas; source contracts will be added in the
+  corresponding implementation PRs).
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_boolean_next_phase_spikes.py -v
 ```
