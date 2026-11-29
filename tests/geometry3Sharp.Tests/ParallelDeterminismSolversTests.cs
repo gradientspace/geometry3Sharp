@@ -18,11 +18,27 @@ namespace geometry3Sharp.Tests
         static T WithOrder<T>(int order, Func<T> f)
         {
             bool serial = gParallel.SerialOnThisThread;
+            int savedOrder = gParallel.SerialOrderOnThisThread;
             gParallel.SerialOnThisThread = true;
             gParallel.SerialOrderOnThisThread = order;
             try { return f(); }
-            finally { gParallel.SerialOrderOnThisThread = 0; gParallel.SerialOnThisThread = serial; }
+            finally { gParallel.SerialOrderOnThisThread = savedOrder; gParallel.SerialOnThisThread = serial; }
         }
+
+        // the parallel path needs a second core; without one these tests prove nothing, so they are skipped with a reason
+        sealed class NeedsCoresFact : FactAttribute
+        {
+            public NeedsCoresFact() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+        sealed class NeedsCoresTheory : TheoryAttribute
+        {
+            public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+
+        // proof that the parallel path ran: the pool executed work items during the parallel runs. The solvers call no user function from
+        // inside their loops, so there is no thread witness; other tests add to the counter too, so this proves little in a busy run,
+        // but a serial-only path fails it in a run of this class alone
+        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
 
         static string Bits(IEnumerable<double> d)
         {
@@ -37,8 +53,10 @@ namespace geometry3Sharp.Tests
             string reference = WithOrder(0, run);
             foreach (int order in Orders)
                 Assert.True(reference == WithOrder(order, run), "loop order " + order);
+            long before = PoolItems();
             for (int k = 0; k < repeats; ++k)
                 Assert.True(reference == run(), "parallel run " + k);
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         // symmetric positive definite: B B^T + I
@@ -57,7 +75,7 @@ namespace geometry3Sharp.Tests
             return a;
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void CholeskyDecomposition_ComputeParallel_EqualsCompute_BitForBit()
         {
             DenseMatrix a = Spd(120, 3);
@@ -69,11 +87,13 @@ namespace geometry3Sharp.Tests
             Assert.Equal(reference, WithOrder(0, run));
             foreach (int order in Orders)
                 Assert.Equal(reference, WithOrder(order, run));
+            long before = PoolItems();
             for (int k = 0; k < 8; ++k)
                 Assert.Equal(reference, run());
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void DenseMatrix_Multiply_ParallelEqualsSerial_BitForBit()
         {
             DenseMatrix a = Spd(70, 5), b = Spd(70, 6);
@@ -100,7 +120,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void SymmetricSparseMatrix_Multiply_ParallelEqualsSerial_BitForBit()
         {
             SymmetricSparseMatrix a = Sparse(400);
@@ -115,11 +135,13 @@ namespace geometry3Sharp.Tests
             string serial = run(false);
             foreach (int order in Orders)
                 Assert.Equal(serial, WithOrder(order, () => run(true)));
+            long before = PoolItems();
             for (int k = 0; k < 5; ++k)
                 Assert.Equal(serial, run(true));
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
-        [Theory]
+        [NeedsCoresTheory]
         [InlineData(false)]
         [InlineData(true)]
         public void SparseSymmetricCG_Solve_BitIdentical(bool preconditioned)
@@ -143,7 +165,7 @@ namespace geometry3Sharp.Tests
             });
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void SparseSymmetricCGMultipleRHS_Solve_BitIdentical()
         {
             int n = 300, rhsCount = 3;
