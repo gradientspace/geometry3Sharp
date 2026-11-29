@@ -14,9 +14,9 @@ namespace geometry3Sharp.Tests
     /// SimpleQuadMesh) write the same text on every framework. .NET Framework's "F" keeps only 15 significant digits (and 7 for a
     /// float), so OFF positions at UTM coordinates lost their last digits there and did not read back; SimpleQuadMesh wrote its
     /// positions with the default format (15 digits on .NET Framework) in the current culture. The oracle is the exact path of
-    /// MeshIOUtil.FormatFixed (the exact decimal value rounded half away from zero, checked in STLReaderDoubleTests). On .NET 10 the
-    /// text is the one before except at exact ties, which its "F" rounds to even (0.125 with 2 decimals: "0.12"); the cases include
-    /// such ties, so these tests also fail on the old writers there, not only on .NET Framework.
+    /// MeshIOUtil.FormatFixed (the exact decimal value rounded to the nearest, an exact tie to even, checked against the platform in
+    /// STLReaderDoubleTests). On .NET 10 the text is byte for byte the one before (the platform's "F" there); the cases include exact
+    /// ties (0.125 with 2 decimals: "0.12").
     /// </summary>
     public class WriterFixedFormatTests
     {
@@ -47,8 +47,7 @@ namespace geometry3Sharp.Tests
                     info.c = new Vector3f(f / 7, 0.2f, 1 - f / 9);
                     info.uv = new Vector2f(f, 12345.678f + f);
                     if (i == 1) {
-                        // exact ties at 10 and 8 decimals (2^-11 = 0.00048828125, 2^-9 = 0.001953125): half away from zero, where
-                        // .NET 10's "F" rounds them to even
+                        // exact ties at 10 and 8 decimals (2^-11 = 0.00048828125, 2^-9 = 0.001953125), rounded to even
                         info.n = new Vector3f(TieAt10, -TieAt10, 1);
                         info.c = new Vector3f(TieAt8, -TieAt8, 0);
                         info.uv = new Vector2f(TieAt10, 3 * TieAt10);
@@ -148,9 +147,9 @@ namespace geometry3Sharp.Tests
                 Assert.EndsWith(Exact(() => " " + Fixed3(c, 8)), v[i]);
             }
             Assert.Equal("vt 0.1000000015 12345.7773437500", vt[0]);
-            Assert.Equal("vt 0.0004882813 0.0014648438", vt[1]);
-            Assert.Equal("vn 0.0004882813 -0.0004882813 1.0000000000", vn[1]);
-            Assert.EndsWith(" 0.00195313 -0.00195313 0.00000000", v[1]);
+            Assert.Equal("vt 0.0004882812 0.0014648438", vt[1]);
+            Assert.Equal("vn 0.0004882812 -0.0004882812 1.0000000000", vn[1]);
+            Assert.EndsWith(" 0.00195312 -0.00195312 0.00000000", v[1]);
         }
 
         // the separate UV set of a WriteMesh (DenseUVMesh) with 8 decimals
@@ -173,7 +172,7 @@ namespace geometry3Sharp.Tests
             string text = write();
             Assert.Equal(Exact(write), text);
             string[] vt = Lines(text).Where(l => l.StartsWith("vt ")).ToArray();
-            Assert.Equal(new[] { "vt 0.10000000 98765.42968750", "vt 1.29999995 -0.69999999", "vt 0.00000010 0.00195313" }, vt);
+            Assert.Equal(new[] { "vt 0.10000000 98765.42968750", "vt 1.29999995 -0.69999999", "vt 0.00000010 0.00195312" }, vt);
         }
 
         static SimpleQuadMesh Quads(bool attributes)
@@ -190,8 +189,7 @@ namespace geometry3Sharp.Tests
                     info.c = new Vector3f(f / 7, 0.2f, 1 - f / 9);
                     info.uv = new Vector2f(f, 12345.678f + f);
                     if (i == 1) {
-                        // exact ties at 10 and 8 decimals (2^-11 = 0.00048828125, 2^-9 = 0.001953125): half away from zero, where
-                        // .NET 10's "F" rounds them to even
+                        // exact ties at 10 and 8 decimals (2^-11 = 0.00048828125, 2^-9 = 0.001953125), rounded to even
                         info.n = new Vector3f(TieAt10, -TieAt10, 1);
                         info.c = new Vector3f(TieAt8, -TieAt8, 0);
                         info.uv = new Vector2f(TieAt10, 3 * TieAt10);
@@ -269,8 +267,8 @@ namespace geometry3Sharp.Tests
                     + MeshIOUtil.FormatDouble(Points()[i].z) + " " + Fixed3(c, 8)), v[i]);
             }
             Assert.Equal("vn 0.1000000015 -0.0333333351 1.2999999523", vn[0]);
-            Assert.Equal("vn 0.0004882813 -0.0004882813 1.0000000000", vn[1]);
-            Assert.EndsWith(" 0.00195313 -0.00195313 0.00000000", v[1]);
+            Assert.Equal("vn 0.0004882812 -0.0004882812 1.0000000000", vn[1]);
+            Assert.EndsWith(" 0.00195312 -0.00195312 0.00000000", v[1]);
         }
     }
 }

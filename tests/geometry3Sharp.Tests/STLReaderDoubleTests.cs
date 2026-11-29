@@ -314,12 +314,19 @@ namespace geometry3Sharp.Tests
                 Assert.Contains(p, expected);
         }
     
-        // MeshIOUtil.FormatFixed computed exactly (the .NET Framework path) equals .NET Core's "F" text, ties and signs included;
-        // on .NET Framework, where "F" keeps 15 significant digits, only the platform comparison is skipped
-        [Fact]
-        public void FormatFixed_ExactPath_EqualsTheCorrectlyRoundedText()
+        // ties of the binary value at some decimal count (k/2^j has exactly j decimals, the last a 5) and non-ties next to them
+        static readonly (double v, int d, string text)[] Ties = {
+            (0.125, 2, "0.12"), (-0.125, 2, "-0.12"), (0.375, 2, "0.38"), (-0.375, 2, "-0.38"), (2.5, 0, "2"), (3.5, 0, "4"),
+            (0.5, 0, "0"), (-0.5, 0, "-0"), (1.5, 0, "2"), (12.5, 0, "12"), (5712042.5, 0, "5712042"), (5712043.5, 0, "5712044"),
+            (1.0 / 2048, 10, "0.0004882812"), (3.0 / 2048, 10, "0.0014648438"), (1.0 / 512, 8, "0.00195312"),
+            (1 + 1.0 / 65536, 15, "1.000015258789062"), (632117.25 + 1.0 / 65536, 15, "632117.250015258789062"),
+            (632117.25 + 3.0 / 65536, 15, "632117.250045776367188"), (0.1, 1, "0.1"), (0.15, 1, "0.1"), (0.25, 1, "0.2"),
+            (0.35, 1, "0.3"), (0.45, 1, "0.5"), (1.0 / 3, 5, "0.33333"), (-0.001, 2, "-0.00"), (-0.0, 2, "-0.00"),
+            (0.1, 20, "0.10000000000000000555"), (632117.55, 15, "632117.550000000046566"), (1e20, 0, "100000000000000000000"),
+        };
+
+        static List<double> FixedFormatValues()
         {
-            var ic = System.Globalization.CultureInfo.InvariantCulture;
             var values = new List<double> { 0, -0.0, 0.5, -0.5, 1.5, 2.5, 0.125, -0.125, 0.1, 632117.55, 5712043.5, 1e-20, -1e-20,
                 double.Epsilon, -double.Epsilon, 1e20, 123456789012345678, double.MaxValue, 0.045, 9.995, 1.0 / 3 };
             var rnd = new Random(1803);
@@ -327,22 +334,49 @@ namespace geometry3Sharp.Tests
                 double v = (rnd.NextDouble() - 0.5) * Math.Pow(10, rnd.Next(-25, 25));
                 values.Add(v);
                 values.Add(BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(v) & ~0xFFFFFL));   // few mantissa bits: ties at some count
+                values.Add(Math.Round(v * 65536) / 65536);                                                 // on a 2^-16 grid: ties at 15 decimals
             }
-            bool platformExact = MeshIOUtil.PlatformFixedFormatIsExact;
+            return values;
+        }
+
+        static bool OnNetFramework => System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework");
+
+        // MeshIOUtil.FormatFixed computed exactly (the BigInteger path) gives the expected text of exact ties (to even) and of their
+        // neighbours on every framework, and with 17 or more significant digits it reads back
+        [Fact]
+        public void FormatFixed_ExactPath_TiesToEven_AndReadsBack()
+        {
             try {
                 MeshIOUtil.ForceExactFixedFormat = true;
-                foreach (double v in values)
+                foreach (var (v, d, text) in Ties)
+                    Assert.True(text == MeshIOUtil.FormatFixed(v, d), $"{v:R} F{d}: {MeshIOUtil.FormatFixed(v, d)}, expected {text}");
+                foreach (double v in FixedFormatValues())
                     foreach (int d in new[] { 0, 1, 2, 3, 7, 15, 17, 20 }) {
                         string exact = MeshIOUtil.FormatFixed(v, d);
-                        if (platformExact)
-                            Assert.Equal(v.ToString("F" + d, ic), exact);
-                        // with 17 or more significant digits the text reads back to v exactly (on every framework)
                         if (v != 0 && Math.Floor(Math.Log10(Math.Abs(v))) + 1 + d >= 17)
                             Assert.True(MeshIOUtil.ParseDouble(exact) == v, $"{v:R} F{d}: {exact}");
                     }
-                Assert.Equal("-0.00", MeshIOUtil.FormatFixed(-0.0, 2));
-                Assert.Equal("0.13", MeshIOUtil.FormatFixed(0.125, 2));
-                Assert.Equal("632117.550000000046566", MeshIOUtil.FormatFixed(632117.55, 15));
+            } finally {
+                MeshIOUtil.ForceExactFixedFormat = false;
+            }
+        }
+
+        // the two paths against each other: on .NET Core (the CI runtime) the probe passes, so FormatFixed is the platform's "F", and
+        // the exact path equals it over the ties and the random values; on .NET Framework the probe fails ("F" keeps 15 digits)
+        [Fact]
+        public void FormatFixed_ExactPath_EqualsThePlatform_OnDotNetCore()
+        {
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            Assert.Equal(!OnNetFramework, MeshIOUtil.PlatformFixedFormatIsExact);
+            if (OnNetFramework)
+                return;
+            foreach (var (v, d, text) in Ties)
+                Assert.Equal(text, v.ToString("F" + d, ic));
+            try {
+                MeshIOUtil.ForceExactFixedFormat = true;
+                foreach (double v in FixedFormatValues())
+                    foreach (int d in new[] { 0, 1, 2, 3, 7, 10, 15, 17, 20 })
+                        Assert.True(v.ToString("F" + d, ic) == MeshIOUtil.FormatFixed(v, d), $"{v:R} F{d}: platform {v.ToString("F" + d, ic)}, exact {MeshIOUtil.FormatFixed(v, d)}");
             } finally {
                 MeshIOUtil.ForceExactFixedFormat = false;
             }

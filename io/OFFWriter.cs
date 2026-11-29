@@ -12,7 +12,7 @@ namespace g3
 	/// <summary>
 	/// Write ascii OFF mesh format https://en.wikipedia.org/wiki/OFF_(file_format)
 	/// OFF only stores one mesh, so all input meshes are combined. Coordinates are written with
-	/// options.RealPrecisionDigits decimals (the exact decimal value rounded half away from zero, as "F" on .NET Core: the same text
+	/// options.RealPrecisionDigits decimals (the exact decimal value rounded to the nearest, ties to even, as "F" on .NET 10: the same text
 	/// on every framework; a coordinate reads back exactly where the decimals give 17 significant digits, eg |x| &gt;= 100 with the
 	/// default 15).
 	/// Only positions and triangles are written.

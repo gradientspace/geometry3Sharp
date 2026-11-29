@@ -43,7 +43,8 @@ namespace g3
                 return (0.1).ToString("F20", Inv) == "0.10000000000000000555"
                     && (632117.55).ToString("F15", Inv) == "632117.550000000046566"
                     && (-0.0).ToString("F2", Inv) == "-0.00"
-                    && (0.125).ToString("F2", Inv) == "0.13" && (-0.125).ToString("F2", Inv) == "-0.13";
+                    && (0.125).ToString("F2", Inv) == "0.12" && (-0.125).ToString("F2", Inv) == "-0.12"    // ties to even
+                    && (0.375).ToString("F2", Inv) == "0.38" && (2.5).ToString("F0", Inv) == "2";
             } catch (Exception) {
                 return false;
             }
@@ -53,8 +54,9 @@ namespace g3
         internal static volatile bool ForceExactFixedFormat;
 
         /// <summary>
-        /// v with the given number of decimals in invariant culture, as v.ToString("F" + decimals) on .NET Core 3.0 and later: the exact
-        /// decimal value of v rounded half away from zero, a negative value (also -0, and one that rounds to 0) with its "-". On .NET
+        /// v with the given number of decimals in invariant culture, as v.ToString("F" + decimals) on .NET 10: the exact decimal value
+        /// of v rounded to the nearest, an exact tie (of the binary value) to even, a negative value (also -0, and one that rounds to 0)
+        /// with its "-". Where the platform's "F" gives that text (probed) it is used; elsewhere, eg on .NET
         /// Framework, whose "F" keeps only 15 significant digits, the same text is computed exactly, so a writer's output is the same on
         /// every framework. Not finite, or a negative count: the platform's text (or its exception).
         /// </summary>
@@ -74,8 +76,9 @@ namespace g3
             } else {
                 System.Numerics.BigInteger den = System.Numerics.BigInteger.One << -e;
                 q = System.Numerics.BigInteger.DivRem(scaled, den, out System.Numerics.BigInteger r);
-                if (2 * r >= den)
-                    q += 1;                             // half away from zero
+                System.Numerics.BigInteger twice = 2 * r;
+                if (twice > den || (twice == den && !q.IsEven))
+                    q += 1;                             // nearest, an exact tie to even
             }
             string digits = q.ToString(Inv);
             if (digits.Length <= decimals)
