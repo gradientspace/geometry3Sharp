@@ -36,7 +36,7 @@ namespace Meshing2HardProblems
             var result = new ConstrainedMesh2Input();
             for (int i = 0; i < input.Count; ++i) result.Points.Add(new Vector2d(input.X[i], input.Y[i]));
             foreach (var s in input.Segments) result.Segments.Add(new Mesh2Segment(s.A, s.B, s.Marker, s.Locked));
-            foreach (var r in input.Rings) result.Rings.Add(new Mesh2Ring(r.Vertices, r.Hole, r.Marker));
+            foreach (var r in input.Rings) result.Rings.Add(new Mesh2Ring(r.Vertices, r.Hole, r.Marker, r.Locked));
             return result;
         }
 
