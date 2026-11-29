@@ -2,11 +2,28 @@
 
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 3)
 - **Prior prototype:** [EXACT_BOOLEAN_GRADIENTS_2026-11.md](../research/EXACT_BOOLEAN_GRADIENTS_2026-11.md), `mesh_ops/BooleanVolumeGradient.cs`, `benchmarks/BooleanVolumeGradient/README.md`
-- **Kind:** Phase 2 — Spike `3-0` **PASSED (STRONG GO, 2026-11-28)**; ready for Tier-M public API implementation
+- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); steps 2–5 wait for the owner's approval of the public names (#1774 item 7)
 - **Tier:** M (builds on `ExactMeshBoolean.RetainClassification` + exact Hadamard integral formulas; no new geometric predicates or error bounds; $\nabla A$ explicitly excluded)
-- **Plan status:** spike-verified (**STRONG GO**), ready for implementation, 2026-11-28 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+- **Plan status:** spike-verified; step 1 partly done (#1755); steps 2–5 blocked on name approval. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
 
-## Current state (Post-Spike `3-0`)
+## Current state after #1755 (step 1 partly done)
+
+- **What #1755 did (`mesh_ops/BooleanVolumeGradient.cs`, `benchmarks/BooleanVolumeGradient/README.md`):** a fast path for uncut kept pieces (a piece that is a cyclic permutation of its source triangle's corners uses Knuth `TwoDiff` on the input coordinates instead of `BigInteger` points; `BigInteger` fallback outside `2^1020` and at subnormals), a result-vertex volume origin (so far-from-origin offsets such as UTM cancel), and `TwoDiff`/`enclose`/`scale` fast paths for cut pieces. `ExactMeshBoolean` is untouched.
+- **Accepted deviations from this plan:**
+  - **Not bit-identical to master:** the volume gradients differ from the earlier values in the last bits (accepted by the owner). The plan's "bit-identical volume gradients preserved" non-goal and the acceptance line "existing tests remain bit-identical" are replaced by: the existing tests pass with the bounds they state, and the new tests (`BooleanVolumeGradientTests.cs`) pin the new values.
+  - **No parallel reduction:** the evaluation is serial. The "deterministic parallel block reduction" of step 1 and the acceptance line "serial == parallel bit-identical" are still open (only needed if a parallel path is added).
+- **Re-baselined cost** (`benchmarks/BooleanVolumeGradient`, `gradient 11`, paired with master `2959dfaa`, 2 vCPU Xeon 2.30 GHz; gradient time divided by boolean time):
+
+| input | op | before (#1755) | after (#1755) |
+|---|---|---:|---:|
+| spheres n=16 | Union / Intersection / Difference | 87.4 % / 80.7 % / 95.6 % | 18.3 % / 30.4 % / 19.9 % |
+| spheres n=32 | Union / Intersection / Difference | 157.3 % / 110.8 % / 154.4 % | 21.2 % / 19.1 % / 20.4 % |
+| boxes, flush faces | Union / Intersection / Difference | 22.7–25.5 % | 15.7–17.1 % |
+
+  The gradient now costs about **19–21 %** of the Boolean on `spheres n=32`, against the plan's target of **< 5 %** for $V$. The spike's scratch probe measured `1.9–2.4 %` (`fastV`); the shipped path does not reach that, so the target is **not met** (why the two differ is not yet analysed), and the earlier "before" figure of `137–171 %` (49k + 49k spheres, spike `3-0`) is superseded by the table.
+- **Naming:** the mode that skips the rounded mesh output is called **`SkipMeshOutput`** here and in the interface below; the spike note's older name `SkipRounding` is the same thing.
+
+## Spike `3-0` results (before #1755)
 
 - `BooleanVolumeGradient` (`mesh_ops/BooleanVolumeGradient.cs`) computes exact volume gradients $\partial V / \partial x_v$ from the exact unrounded arrangement $E_s$ (before `MeshRoundingRepair`) via the Hadamard shape derivative over kept pieces, exposed in `g3cli boolean --volume-gradient`.
 - **Spike `3-0` empirical results (2026-11-28, uncommitted local scratch probe on `master` `2959dfaa`, `net10.0` Release, 5 reps median):**
@@ -15,12 +32,12 @@
   - **Unrounded optimization mode (`SkipMeshOutput` + `fastV`):** **2.2×–3.9× faster per optimization step**.
   - **Z3 formal verification (`tools/Z3Pilot/boolean_next_phase_spikes.py`):** proved `TriSq`, `TriCube`, `TriInt2`, and `TriInt3` exact over all reals (`4 UNSAT + 4 SAT`).
 - **Conceptual audit result:**
-  - **Volumetric moments ($V$, Center of Mass $M_1$, Inertia Tensor $M_2$, weighted depth/buoyancy/cut-fill integrals $\int_\Omega f(x)\,dx$) are 100% airtight:** by the Reynolds transport / divergence theorem, the intersection-curve boundary terms cancel identically across all continuous integrands $f(x)$! Only kept-face integrals are needed; flush-contact kinks are already detected and reported cleanly.
+  - **Volumetric moments ($V$, Center of Mass $M_1$, Inertia Tensor $M_2$, weighted depth/buoyancy/cut-fill integrals $\int_\Omega f(x)\,dx$) have no intersection-curve term in exact arithmetic:** by the Reynolds transport / divergence theorem, the intersection-curve boundary terms cancel identically across all continuous integrands $f(x)$! Only kept-face integrals are needed; flush-contact kinks are already detected and reported cleanly.
   - **Surface Area gradient ($\nabla A$) is explicitly PARKED:** it does NOT cancel along intersection curves — it requires Tier-L seam provenance, exhibits a $1/\sin\theta$ dihedral singularity at grazing intersections, and has non-smooth edge-on-face kinks.
 
 ## Goal
 
-- Ship a fast, exact, public differentiable volumetric CSG engine (`BooleanVolumetricDifferentiator`) supporting `Volume`, `CenterOfMass` ($M_1$), `InertiaTensor` ($M_2$), linear/polynomial depth integrals (buoyancy, cut-fill), **$SE(3)$ rigid-body pose pullbacks** (`PullbackSE3`: $\partial L / \partial t$, $\partial L / \partial \omega$ via exact skew-symmetric cross product), generic **parametric pullback** (`PullbackParameters`), the spike-verified **untouched-triangle fast path** (`1.9%–2.4%` overhead for $V$, `13.5%–16.4%` for $V + M_1 + M_2$), deterministic parallel block reduction, and unrounded optimization loop mode (`SkipMeshOutput`).
+- Ship a fast, exact, public differentiable volumetric CSG engine (`BooleanVolumetricDifferentiator`) supporting `Volume`, `CenterOfMass` ($M_1$), `InertiaTensor` ($M_2$), linear/polynomial depth integrals (buoyancy, cut-fill), **$SE(3)$ rigid-body pose pullbacks** (`PullbackSE3`: $\partial L / \partial t$, $\partial L / \partial \omega$ via exact skew-symmetric cross product), generic **parametric pullback** (`PullbackParameters`), the spike-verified **untouched-triangle fast path** (spike figures `1.9%–2.4%` for $V$ and `13.5%–16.4%` for $V + M_1 + M_2$; the shipped path is at `19–21 %` for $V$, see Current state), deterministic parallel block reduction, and unrounded optimization loop mode (`SkipMeshOutput`).
 
 ## Scope
 
@@ -33,10 +50,12 @@
 ## Non-goals
 
 - **No Surface Area gradient ($\nabla A$)** (explicitly parked; see umbrella study §5).
-- No change to `ExactMeshBoolean` default behavior or existing `BooleanVolumeGradient` volume results (bit-identical volume gradients preserved).
+- No change to `ExactMeshBoolean` default behavior; `BooleanVolumeGradient` volume results changed in the last bits with #1755 (accepted), and no further change without a stated reason.
 - No smooth/SDF approximation — strictly exact double-precision mesh arrangement derivatives.
 
 ## Interface
+
+*(names wait for owner approval, #1774 item 7)*
 
 ```csharp
 public sealed class BooleanVolumetricDifferentiator
@@ -62,19 +81,19 @@ Outputs include exact `Value`, sound `ErrorBound`, `FlushContacts` (kink indicat
 
 ## Steps
 
-1. Implement the untouched-triangle fast path (triangles with 1 unsplit kept piece compute exact gradients directly from input vertex triples in local-origin frame without `BigInteger` point materialization) + deterministic parallel block reduction (bit-identical across thread counts).
+1. **Partly done (#1755):** the untouched-triangle fast path (uncut kept pieces compute exact gradients directly from input vertex triples with `TwoDiff` and a result-vertex origin, without `BigInteger` point materialization). **Open:** bring the cost from `19–21 %` to the target `< 5 %` of the Boolean for $V$ (first find why the shipped path is slower than the spike probe), and, only if a parallel path is added, a deterministic parallel block reduction (bit-identical across thread counts).
 2. Implement `ComputeFirstMoment`, `ComputeSecondMoment`, weighted linear depth integral, `SkipMeshOutput`, and `BooleanVolumetricDifferentiator` (`PullbackSE3` / `PullbackParameters`), adding C# source contracts to `tools/Z3Pilot/boolean_next_phase_spikes.py` for the moment formulas.
 3. Add committed `benchmarks/BooleanVolumeGradient/` modes to produce formal reproducible before/after timings.
 4. Add an end-to-end procedural inverse-design test (e.g., optimize $SE(3)$ pose of a ballast/cutout solid via L-BFGS / gradient descent to hit target volume + CoM + principal inertia alignment — proving zero-noise convergence across topology-changing cuts!).
-5. Add `Similarity.All()`, reuse, determinism, flush-contact kink reporting, and hand-mutant tests.
+5. Add `Similarity.All()` invariance (see Acceptance for the tolerance rule), reuse, determinism, flush-contact kink reporting, and hand-mutant tests.
 
 ## Acceptance
 
-- Existing `BooleanVolumeGradient` tests remain bit-identical.
-- $V, M_1, M_2$ and $SE(3)$ translation/rotation gradients match central finite differences to `< 1e-8` relative on unit, rotated, and `2^-10`/`2^10`-scaled smooth configurations and `< 1e-4` on rotated UTM `1e7` frames (binary64 central-FD cancellation limit), while exact-vs-exact `Similarity.All()` frame invariance matches to `< 1e-12` relative.
-- Committed `benchmarks/BooleanVolumeGradient` confirms untouched-triangle fast path brings $V$ overhead below `5%` and full $V + M_1 + M_2$ overhead below `20%` of boolean time.
+- Existing `BooleanVolumeGradient` tests pass (not bit-identical to the pre-#1755 values; accepted, see Current state).
+- $V, M_1, M_2$ and $SE(3)$ translation/rotation gradients match central finite differences to `< 1e-8` relative on unit, rotated, and `2^-10`/`2^10`-scaled smooth configurations and `< 1e-4` on rotated UTM `1e7` frames (binary64 central-FD cancellation limit), while the `Similarity.All()` invariance follows the CLAUDE.md rule: the `2^k` scales give bit-identical results, and the other similarities are checked within a stated tolerance.
+- Committed `benchmarks/BooleanVolumeGradient` confirms the untouched-triangle fast path brings $V$ overhead below `5%` (now `19–21 %` after #1755) and full $V + M_1 + M_2$ overhead below `20%` of boolean time.
 - End-to-end optimization test converges cleanly across a crossing/topology event using `SkipMeshOutput = true`.
-- Serial == parallel bit-identical; full local CI, `dotnet pack`, and independent review green.
+- Serial == parallel bit-identical (if a parallel path exists); full local CI, `dotnet pack`, and independent review green.
 
 ## Sources and licences
 
@@ -82,4 +101,4 @@ Mirtich (J. Graphics Tools 1996, polyhedral mass properties) and Hadamard shape 
 
 ## Budget and stop rule
 
-Spike `3-0` complete (2026-11-28, **STRONG GO**). Implementation budget: 1–2 M sessions.
+Spike `3-0` complete (2026-11-28). Step 1 partly done (#1755). Steps 2–5 start only after the owner approves the public names (#1774 item 7). Implementation budget: 1–2 M sessions.

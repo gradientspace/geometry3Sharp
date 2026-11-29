@@ -3,14 +3,21 @@
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 5)
 - **Kind:** Phase 1 — ready to start (no pre-implementation spike needed)
 - **Tier:** M (pure C# pipeline diagnostics/contracts + `tools/g3cli` CLI/MCP adapter; zero exact-kernel changes)
-- **Plan status:** draft, 2026-11-28 (Berlin).
+- **Plan status:** draft, 2026-11-28 (Berlin); updated 2026-11-29 (Berlin): MCP gap corrected, `SheetExtension` (#1753) added, owner-decision flags set.
 
 ## Current state
 
 - `SolidBooleanPipeline` (`mesh_ops/SolidBooleanPipeline.cs`) has rich refusal/reporting primitives (`PipelineStatus`, `SolidBooleanResultKind`, `Route`, `InputsWithWindingOutsideZeroOne`, `RoundingRemoved`, `Verification`) and `MeshSheetExtension` (`mesh_ops/MeshSheetExtension.cs`) already implements a non-mutating `Diagnose()` with 3D witnesses and first-order volume uncertainty `U`.
-- **Gap 1:** Neither `SolidBooleanPipeline` nor `MeshSheetExtension` is exposed in `tools/g3cli` or `g3cli mcp` (which currently only expose raw `boolean` and `repair`).
+- **Gap 1 (corrected 2026-11-29):** `g3cli mcp` already exposes about 30 commands as tools (checked with `tools/list`: `measure`, `repair`, `boolean`, `resolve`, `remesh`, `simplify`, `uv`, `convert`, `wrap`, `geodesic`, `tetmesh`, `quad`, …, 30 in all) and negotiates protocol `2025-06-18` (`McpServer.ProtocolVersions`). The real gap is narrower: **`SolidBooleanPipeline` and `MeshSheetExtension` are not exposed** (the `boolean` tool is the raw `ExactMeshBoolean` command), and the tools carry no `annotations`.
 - **Gap 2:** `SolidBooleanPipeline` has no fast pre-flight `Diagnose()`, no structured per-input openness/orientation metrics (`Audit F5`), `Report.Clean` defaults to `true` on failed runs (`Audit F7`), `ConfigureBoolean` can accidentally switch off `SafeRounding` / `CountInsideOutCells` (`Audit F6`), and refusals/warnings return human prose strings rather than typed, machine-actionable remediation descriptors.
-- **Gap 3:** `tools/g3cli/McpServer.cs` runs serially over stdio without a `timeout_ms` cancellation guard, emits no MCP `2025-06-18` tool `annotations` (`readOnlyHint`, `idempotentHint`), and lacks a hard fail-closed policy gate for MCP agents (which otherwise ignore soft advisory warnings inside `code: "ok"` responses).
+- **Gap 3:** `tools/g3cli/McpServer.cs` runs serially over stdio without a `timeout_ms` cancellation guard, emits no tool `annotations` (`readOnlyHint`, `idempotentHint`; the protocol version `2025-06-18` itself is already negotiated), and lacks a hard fail-closed policy gate for MCP agents (which otherwise ignore soft advisory warnings inside `code: "ok"` responses).
+
+## Since this plan was written
+
+- **`SheetExtension` (#1753, merged 2026-11-29):** `SolidBooleanPipeline.SheetExtension` (`SheetExtensionModes`, default `Off`; report: `SheetExtensions`, `SheetExtensionMilliseconds`) continues the rim of a refused sheet up to the workpiece with `MeshSheetExtension`. It is a pipeline option that the `solid_boolean` tool must expose (see the parameter list below).
+- **Draft #1763 `ThickenOpenSheet`:** a further option for open sheets, not merged; the tool surface follows what is merged when 5C starts.
+- **A `sheet_extend` tool exposes the parked #1704** (a frame-dependent outer-edge test in the sheet-extension path): exposing it publishes that behaviour to agents, so #1704 is decided first or the tool states the limit in its refusal text.
+- **Owner decision pending: changes `SolidBooleanPipeline` results / `Clean` semantics.** These Stage 5A items change what existing callers see and wait for the owner: **F7** (`Report.Clean` false on failed runs), the **F6 lock** (`SafeRounding = true` and `CountInsideOutCells` forced after `ConfigureBoolean`), and the **coordinate-magnitude refusal** (`InvalidInput` for coordinates outside `2^-200 ... 2^200`). Do not build them before the decision; the rest of 5A (`Diagnose()`, the typed contract) is additive.
 
 ## Goal
 
@@ -21,9 +28,9 @@
 
 - **Stage 5A (Pipeline hygiene + `Diagnose()`):**
   - `mesh_ops/SolidBooleanPipeline.cs`:
-    - Fix `Report.Clean` to be `false` whenever `Status != PipelineStatus.Success` (Audit F7).
-    - Lock `SafeRounding = true` and `CountInsideOutCells = !AllowInsideOutInputs` after `ConfigureBoolean` (Audit F6).
-    - Validate exact coordinate magnitudes upfront (`|x| == 0 || 2^-200 <= |x| <= 2^200`, no subnormals, matching `MeshRoundingRepair`) as `InvalidInput` with vertex witness (Audit F7).
+    - **Owner decision pending (changes `Clean` semantics):** fix `Report.Clean` to be `false` whenever `Status != PipelineStatus.Success` (Audit F7).
+    - **Owner decision pending (changes `SolidBooleanPipeline` results):** lock `SafeRounding = true` and `CountInsideOutCells = !AllowInsideOutInputs` after `ConfigureBoolean` (Audit F6).
+    - **Owner decision pending (changes `SolidBooleanPipeline` results):** validate exact coordinate magnitudes upfront (`|x| == 0 || 2^-200 <= |x| <= 2^200`, no subnormals, matching `MeshRoundingRepair`) as `InvalidInput` with vertex witness (coordinate-magnitude refusal).
     - Add `SolidBooleanInputDiagnosis` and non-mutating `SolidBooleanPipeline.Diagnose()` ($O(V+T)$ welded-edge scan: openness, boundary edge/loop count, boundary length ratio, orientation flips, signed volume, thickness, 3D `WitnessPoint`).
 - **Stage 5B (Typed `SolidBooleanRemediation` contract):**
   - `mesh_ops/SolidBooleanPipeline.cs`: add `RemediationRiskClass` (`GeometryPreserving`, `BoundedGeometryChange`, `IntentDependent`, `InspectOnly`) and `SolidBooleanRemediation` (`ActionId`, `Risk`, `RequiresIntentConfirmation`, `TargetInput`, `ParameterDelta`, `Assumption`, `Metrics`, `HasWitnessPoint`, `WitnessPoint`), populated deterministically on every refusal and every actionable warning (`InputsWithWindingOutsideZeroOne`, `EmptyAfterRounding`, `SolidWithContacts`, reduction `StopReason != TargetReached`).
@@ -49,7 +56,7 @@
   - `SolidBooleanReport.InputDiagnostics` (`List<SolidBooleanInputDiagnosis>`)
   - `SolidBooleanReport.Remediations` (`List<SolidBooleanRemediation>`)
 - `g3cli` / MCP tools:
-  - `solid_boolean`: `a`, `b`, `more`, `output`, `op` (`union|intersection|difference`), `input_roles`, `policy` (`default|strict_agent`), `verification` (`none|no_invented_surface|rounding_volume|standard`), `timeout_ms`, `max_pieces`, plus 1-to-1 `SolidBooleanPipeline` parameters matching `ParameterDelta` keys (`input_repair`, `orientation`, `allow_inside_out_inputs`, `input_grid`, `automatic_steps`, `min_thickness`, `thin_inputs`, `separate_self_contacts`, `target_triangle_count`, `target_fraction`, `max_deviation`, `pair_contacts_mode`).
+  - `solid_boolean`: `a`, `b`, `more`, `output`, `op` (`union|intersection|difference`), `input_roles`, `policy` (`default|strict_agent`), `verification` (`none|no_invented_surface|rounding_volume|standard`), `timeout_ms`, `max_pieces`, plus 1-to-1 `SolidBooleanPipeline` parameters matching `ParameterDelta` keys (`input_repair`, `orientation`, `allow_inside_out_inputs`, `input_grid`, `automatic_steps`, `min_thickness`, `thin_inputs`, `separate_self_contacts`, `target_triangle_count`, `target_fraction`, `max_deviation`, `pair_contacts_mode`, `sheet_extension` (`SheetExtension`, #1753)).
   - `solid_boolean_diagnose` (`readOnlyHint: true`): same input args without `output`; runs `Diagnose()` only.
   - `sheet_extend` & `sheet_extend_diagnose` (`readOnlyHint: true`): wraps `MeshSheetExtension.Compute()` / `Diagnose()`, returning `runs[]`, `u_relative_to_workpiece`, `max_depth_relative`, `witness_point`, `status`.
 - **`strict_agent` policy contract:** returns `code: "policy_refused"` and MCP `isError: true` (with structured `remediations[]`) whenever `ResultKind` is `EmptyAfterRounding` or `SolidNotClean`, `ThinComponentsKept > 0`, or `InputsWithWindingOutsideZeroOne` is non-empty.
@@ -61,7 +68,7 @@
 
 ## Steps (one PR, clean commits per stage 5A / 5B / 5C)
 
-1. **5A:** Fix Audit F5/F6/F7 warts and implement `SolidBooleanInputDiagnosis` + `Diagnose()`; verify existing `SolidBooleanPipelineTests` stay green (update any test that previously asserted `Clean == true` on a failed run, with explicit note).
+1. **5A:** Fix Audit F5 (and F6/F7 once the owner has decided, see "Since this plan was written") and implement `SolidBooleanInputDiagnosis` + `Diagnose()`; verify existing `SolidBooleanPipelineTests` stay green (update any test that previously asserted `Clean == true` on a failed run, with explicit note).
 2. **5B:** Implement `SolidBooleanRemediation` emission table across all statuses/warnings, with a reflection/schema parity test guaranteeing every `ParameterDelta` key is a valid pipeline/CLI option.
 3. **5C:** Implement `SolidBooleanCommand.cs` (`solid_boolean`, `solid_boolean_diagnose`, `sheet_extend`, `sheet_extend_diagnose`), MCP `2025-06-18` annotations, `timeout_ms` cancellation, and `strict_agent` policy.
 4. Add unit, invariance, determinism, reuse, and JSON-RPC end-to-end tests; update `tools/g3cli/docs/` and run `python3 tools/check_docs.py`.

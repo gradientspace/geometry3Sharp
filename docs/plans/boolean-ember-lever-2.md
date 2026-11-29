@@ -22,6 +22,10 @@
   clean pairs; a content stamp costs 0.8 % (64-bit mix) to 2.0 % (SHA-256) of the self-join, so the content-hash variant
   is affordable and no defensive copy of the mesh is needed. Not measured: ABC chains at 12 threads.
 
+## Relation to Spike `4C-0` (cross-reference)
+
+The `4C-1` verdict of [boolean-scaling-hygiene-and-batch-union.md](boolean-scaling-hygiene-and-batch-union.md) (NO-GO: `intersections.pairs` = 2.9 % of `abc-chained` Step 3) measured a different workload (chained steps on `abc-chained` at `threads=all`, cross + self-join pairs combined). It does not change this plan: the T6-like steps with two certified operands (−24 % at 1 thread, −15 % at 4) and the "concrete caller" trigger below stay as they are, as does item 10 of #1774.
+
 ## Trigger / decision needed
 
 A real workflow or caller chaining many sequential `ExactMeshBoolean` operations (where `g3.ExactMesh` single-pass is
