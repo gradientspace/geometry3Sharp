@@ -523,6 +523,18 @@ The gain is on mixed curvature only (the curved group without the torus: 0.12 - 
 distance is slightly smaller: 1.3 - 2.5 eps against 1.6 - 2.9). Shapes whose largest curvature is constant per smooth patch (the primitives, the torus) or zero (gears)
 gain nothing. The reading and the per-case table: [docs/design/REMESH_SIZING.md](../../docs/design/REMESH_SIZING.md) section 3.
 
+## On GitHub (`remesh-quality.yml`, Thingi10K)
+
+Thingi10K runs only on GitHub-hosted runners, never in a session container. The manual workflow `.github/workflows/remesh-quality.yml`
+(`workflow_dispatch` only) builds this benchmark at a given `ref`, fetches the selection of `benchmarks/RemeshBenchmark/fetch_data.py`
+at run time (nothing is committed) and runs `thingi=<selection> only=^[0-9]+$` with the given `args` (space-separated `key=value` of
+this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv runs
+fidelity`). The summary tables go to the step summary, the raw output (JSON per case) to the artifact `remesh-quality-<run id>`.
+Examples:
+- the band guard: `base=0.2 quality=0.2 band=0.005 runs=3`;
+- the quality post-pass: `post=0.005 runs=3 fidelity=0`;
+- the curvature sizing: `quality=0.2 curv=0.001 runs=1`.
+
 ## Decision
 - `g3cli remesh` turns the option on: `min_quality` defaults to 0.2 (`--min-quality 0` for the old behaviour). On the
   inputs the command sees (Thingi10K, CAD-like gears) every fidelity mean is equal or better with it (F-score,
