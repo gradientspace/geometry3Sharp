@@ -23,6 +23,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using g3;
 using gs;
 
@@ -408,6 +409,11 @@ static class Program
     // against same count. Cases where a baseline fails its certificate (not clean, a topology change) are counted per column
     static double curvF = 0;
     static bool curvOn;
+    // the profile of the timed adaptive run (#1796), one "# curv profile" line per case in the log: the field's build time,
+    // its queries (count, seconds), and per pass the seconds, triangle count and ModifiedEdgesLastPass
+    static bool curvProfile;
+    static double profBuild; static long profQueries, profQueryTicks;
+    static List<(double s, int tris, int modified)> profPasses = new List<(double, int, int)>();
     static int Curv(List<(string group, string name, DMesh3 input, double target)> cases, double quality, int runs)
     {
         var rows = new List<(string group, string name, int nU, int nA, int nS, int nF, double hU, double hA, double hS, double hF, double tU, double tA, bool cU, bool cA, bool cS, bool cF)>();
@@ -429,7 +435,9 @@ static class Program
                 return (m.TriangleCount, Math.Max(cert.HausdorffResultToInput, cert.HausdorffInputToResult) / eps, times[times.Count / 2], cert.Passed);
             }
             var u = run(c.target, false);
+            curvProfile = true;
             var a = run(c.target, true);
+            curvProfile = false;
             double ls = c.target * Math.Sqrt((double)u.n / a.n);
             var s = run(ls, false);
             ls *= Math.Sqrt((double)s.n / a.n);
@@ -438,6 +446,15 @@ static class Program
             var lv = c.input.VertexIndices().Select(v => L[v]).Where(x => !double.IsNaN(x)).OrderBy(x => x).ToList();
             double lf = lv.Count > 0 ? Math.Min(c.target, Math.Max(c.target / 8, lv[(int)(0.01 * (lv.Count - 1))])) : c.target;
             var f = run(lf, false);
+            {
+                double[] el = c.input.EdgeIndices().Select(e => { var ev = c.input.GetEdgeV(e); return c.input.GetVertex(ev.a).Distance(c.input.GetVertex(ev.b)); }).OrderBy(x => x).ToArray();
+                double lmin = lv.Count > 0 ? lv[0] : double.NaN, lmed = lv.Count > 0 ? lv[lv.Count / 2] : double.NaN;
+                double p01 = lv.Count > 0 ? lv[(int)(0.01 * (lv.Count - 1))] : double.NaN;
+                Console.WriteLine($"# curv profile {c.group}/{c.name}: input {c.input.TriangleCount} tris, edge median / max {F(el[el.Length / 2] / diag)} / {F(el[^1] / diag)} diag, " +
+                    $"target {F(c.target / diag)} diag; field vertex lengths min / 1 % / median {F(lmin / c.target)} / {F(p01 / c.target)} / {F(lmed / c.target)} target ({lv.Count} of {c.input.VertexCount} with a length); " +
+                    $"uniform {u.n} tris {F(u.t)} s; adaptive {a.n} tris {F(a.t)} s: field build {F(profBuild)} s, {profQueries} queries {F((double)profQueryTicks / Stopwatch.Frequency)} s; " +
+                    "passes s/tris/modified: " + string.Join(" ", profPasses.Select(x => $"{x.s:F2}/{x.tris}/{x.modified}")));
+            }
             rows.Add((c.group, c.name, u.n, a.n, s.n, f.n, u.h, a.h, s.h, f.h, u.t, a.t, u.clean, a.clean, s.clean, f.clean));
             Console.WriteLine($"{{\"group\":\"{c.group}\",\"case\":\"{c.name}\",\"uniform\":[{u.n},{F(u.h)},{F(u.t)}],\"adaptive\":[{a.n},{F(a.h)},{F(a.t)},{(a.clean ? 1 : 0)}],\"same_count\":[{s.n},{F(s.h)},{(s.clean ? 1 : 0)}],\"fine\":[{f.n},{F(f.h)},{(f.clean ? 1 : 0)}],\"uniform_clean\":{(u.clean ? 1 : 0)}}}");
         }
@@ -544,14 +561,30 @@ static class Program
             MeshConstraintUtil.PinSharpVertices(r, pinAngle);
         if (sizingFraction > 0)
             r.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, sizingFraction);     // (included in the time)
-        if (curvOn)
-            r.TargetEdgeLengthF = RemeshSizing.FromCurvature(input, curvF * input.CachedBounds.DiagonalLength);     // (included in the time)
+        if (curvOn) {
+            var swb = Stopwatch.StartNew();
+            var field = RemeshSizing.FromCurvature(input, curvF * input.CachedBounds.DiagonalLength);     // (included in the time)
+            r.TargetEdgeLengthF = field;
+            if (curvProfile) {
+                profBuild = swb.Elapsed.TotalSeconds; profQueries = 0; profQueryTicks = 0; profPasses.Clear();
+                r.TargetEdgeLengthF = p => {
+                    long t0 = Stopwatch.GetTimestamp();
+                    double x = field(p);
+                    Interlocked.Add(ref profQueryTicks, Stopwatch.GetTimestamp() - t0);
+                    Interlocked.Increment(ref profQueries);
+                    return x;
+                };
+            }
+        }
         if (remeshBand > 0 && bandOn)
             r.MaxDeviation = remeshBand * input.CachedBounds.DiagonalLength;
         r.SetTargetEdgeLength(target);
         for (int k = 0; k < 20; ++k) {
             r.PreventSelfIntersections = prevent && k >= preventFrom;
+            var swp = Stopwatch.StartNew();
             r.BasicRemeshPass();
+            if (curvOn && curvProfile)
+                profPasses.Add((swp.Elapsed.TotalSeconds, mesh.TriangleCount, r.ModifiedEdgesLastPass));
         }
         rejectedPasses = r.InvertingPassesRejected;      // RejectInvertingPasses (default on)
         lastDeviationRejected = r.DeviationRejected;
