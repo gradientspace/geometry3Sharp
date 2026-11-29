@@ -35,7 +35,9 @@ namespace gs
     ///     copy translated near the origin (exactly) and translated back, one rounding per coordinate, which BandDeviation includes
     ///     and after which SelfIntersectionFree is decided again on the returned coordinates. So far from the origin (eg UTM) the
     ///     result is the one near the origin translated, not one with the rounding of the position in every step (#1802: needle
-    ///     triangles on creases). Parts nearer the origin are computed as before, bit for bit.
+    ///     triangles on creases). Parts nearer the origin are computed as before, bit for bit. The way back can still move a
+    ///     near-collinear triple by half an ulp of the position, so far away a result without degenerate triangles is likely (all
+    ///     the tested cases), not guaranteed (degenerate triangles are not promised, see below).
     ///
     /// Only the vertices of triangles are used: isolated vertices (in bounds, finiteness and the grid) are ignored.
     ///
@@ -212,10 +214,12 @@ namespace gs
             Vector3d refPt = Vector3d.Zero;
             if (h >= Pow2(-1000)) {
                 double q = Pow2(Exponent(h)), limit = RecentreExtents * (s * extent);
-                Vector3d c = 0.5 * (s * box0.Min + s * box0.Max);
-                for (int i = 0; i < 3; ++i)
-                    if (Math.Abs(c[i]) > limit)
-                        refPt[i] = Math.Round(c[i] / q) * q;
+                Vector3d c = 0.5 * (s * box0.Min) + 0.5 * (s * box0.Max);     // (halves first: no overflow near the double range)
+                for (int i = 0; i < 3; ++i) {
+                    double r = Math.Round(c[i] / q) * q;
+                    if (Math.Abs(c[i]) > limit && MathUtil.IsFinite(r))
+                        refPt[i] = r;
+                }
             }
             bool recentred = refPt != Vector3d.Zero;
             if (recentred)
@@ -369,8 +373,12 @@ namespace gs
             phase("band");
 
             if (recentred) {
-                // back to the input's position: one rounding per coordinate, at most half an ulp of the largest coordinate of the
-                // box and the offset, which the band bound takes on (as an ulp)
+                // back to the input's position: one rounding per coordinate, at most half an ulp of the returned coordinate. A
+                // returned coordinate is within |refPt| + 3.25 e of the origin on a recentred axis (e = s * extent: the half box,
+                // the offset and the grid's margin of 3 cells, the rounding of refPt), m below can be smaller by up to 1.25 e, but
+                // |refPt| > 16 e, so its exponent is at most one less: a whole ulp of m covers the half ulp (and the roundings of
+                // Math.Sqrt(3) and of the sum). sqrt(3) of it bounds the move of a vertex, so of every point of a triangle, and sd
+                // is 1-Lipschitz: the band certificate of the copy holds for the returned mesh with this term
                 double m = Math.Max(Math.Abs(refPt.x), Math.Max(Math.Abs(refPt.y), Math.Abs(refPt.z))) + 2 * (s * extent) + ad;
                 dev += Math.Sqrt(3) * Pow2(Exponent(m) - 52);
                 foreach (int v in result.VertexIndices())
@@ -378,8 +386,10 @@ namespace gs
             }
             foreach (int v in result.VertexIndices())
                 result.SetVertex(v, sInv * result.GetVertex(v));
-            if (recentred && SelfIntersectionFree)
+            if (recentred && SelfIntersectionFree) {
                 SelfIntersectionFree = !MeshRepairMetrics.HasSelfIntersections(result);   // decided again on the returned coordinates
+                phase("selfcheck");
+            }
             Result = result;
             BandDeviation = dev * sInv;
             UncertifiedTriangles = unc;

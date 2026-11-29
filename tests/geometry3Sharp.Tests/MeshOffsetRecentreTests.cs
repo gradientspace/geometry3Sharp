@@ -191,5 +191,64 @@ namespace geometry3Sharp.Tests
             Assert.True(t.Status == TpmsStatus.Ok, t.Status + ": " + t.Message);
             AssertSolid("lattice", t.Mesh);
         }
+    
+        // the cylinder with coordinates on a grid of 2^-20, so that the shift by (2^22, 2^25, 0) is exact: the recentred copy is
+        // then the near-origin copy bit for bit, so the far band bound is the near one plus the rounding of the way back (the
+        // term exists: without it the two would be equal) and the result is the near one translated within that rounding
+        [Fact]
+        public void ExactShift_BandBoundHasTheWayBackTerm_ResultIsTheOriginTranslated()
+        {
+            DMesh3 grid = Cylinder();
+            foreach (int v in grid.VertexIndices().ToList()) {
+                Vector3d p = grid.GetVertex(v);
+                grid.SetVertex(v, new Vector3d(Math.Round(p.x * 1048576) / 1048576, Math.Round(p.y * 1048576) / 1048576, Math.Round(p.z * 1048576) / 1048576));
+            }
+            var shift = new Vector3d(1 << 22, 1 << 25, 0);
+            DMesh3 far = Translated(grid, shift);
+            foreach (int v in grid.VertexIndices())
+                Assert.Equal(grid.GetVertex(v) + shift, far.GetVertex(v));     // the shift is exact
+            foreach (double d in new[] { -1.5, 1.5 }) {
+                MeshOffset near = Offset(grid, d), o = Offset(far, d);
+                AssertClean("exact shift " + d, o);
+                Assert.True(o.BandDeviation > near.BandDeviation, $"{o.BandDeviation:R} vs {near.BandDeviation:R}");
+                double term = o.BandDeviation - near.BandDeviation;
+                Assert.True(term <= 8 * Ulp(shift.MaxAbs), $"way back term {term:R}");
+                AssertSameUpTo("exact shift " + d, o.Result, Translated(near.Result, shift), 2 * Ulp(shift.MaxAbs));
+            }
+        }
+
+        // where the recentring starts: x just beyond 16 x 17 = 272 (the other axes 0), and negative far coordinates
+        [Theory]
+        [InlineData(274, 0, 0)]
+        [InlineData(-274, 0, 0)]
+        [InlineData(-632117.25, -5712043.5, -113.75)]
+        [InlineData(5712043.5, -632117.25, 4000)]
+        public void BeyondTheLimit_AndNegative_Clean(double x, double y, double z)
+        {
+            DMesh3 m = Translated(Cylinder(), new Vector3d(x, y, z));
+            foreach (double d in new[] { -1.5, 1.5 })
+                AssertClean($"({x}, {y}, {z}) d={d}", Offset(m, d));
+        }
+
+        // a part smaller than the offset (the extent is |Distance|), an explicit CellSize, and an inset deeper than the part
+        // (Empty), all far from the origin
+        [Fact]
+        public void FarAway_SmallPart_ExplicitCell_AndEmpty()
+        {
+            var utm = new Vector3d(632117.25, 5712043.5, 113.75);
+            DMesh3 small = Translated(new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh(), utm);   // the unit cube (half extents 0.5)
+            MeshOffset big = Offset(small, 3);
+            AssertClean("small part, offset 3", big);
+            // the cube grown by 3: a^3 + 6 a^2 r + 3 pi a r^2 + 4/3 pi r^3 (Minkowski sum with the ball), within the contouring
+            double a = 1, r = 3, expected = a * a * a + 6 * a * a * r + 3 * Math.PI * a * r * r + 4.0 / 3 * Math.PI * r * r * r;
+            Assert.True(Math.Abs(Invariance.Volume(big.Result) - expected) < 0.02 * expected, $"{Invariance.Volume(big.Result)} vs {expected}");
+            var cell = new MeshOffset(Translated(Cylinder(), utm), -1.5) { CellSize = 0.5 };
+            Assert.True(cell.Compute());
+            AssertClean("explicit cell", cell);
+            Assert.Equal(0.5, cell.UsedCellSize);
+            var empty = new MeshOffset(Translated(Cylinder(), utm), -7);
+            Assert.False(empty.Compute());
+            Assert.Equal(MeshOffset.Status.Empty, empty.ResultStatus);
+        }
     }
 }
