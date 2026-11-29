@@ -1,6 +1,6 @@
 # Remeshing, Simplification, Smoothing, Deformation & Cutting
 
-This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), QEM simplification (`Reducer`, `PartitionedReducer`, `MeshEnvelope`), quad-dominant and pure-quad remeshing (`QuadRemesher`), smoothing, handle-based deformation (`ArapMeshDeformer`, `BiharmonicMeshDeformer`), and plane cutting (`MeshPlaneCut`).
+This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), certified remeshing (`CertifiedRemesher`), QEM simplification (`Reducer`, `PartitionedReducer`, `MeshEnvelope`), quad-dominant and pure-quad remeshing (`QuadRemesher`), smoothing, handle-based deformation (`ArapMeshDeformer`, `BiharmonicMeshDeformer`), and plane cutting (`MeshPlaneCut`).
 
 ---
 
@@ -9,6 +9,7 @@ This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), QEM 
 | Task | Classes | Mutability | Example |
 |---|---|---|---|
 | Isotropic triangle remeshing | `g3.Remesher`, `gs.RemesherPro`, `g3.RegionRemesher`, `g3.EdgeLoopRemesher` | In-place | [RemeshExample.cs](../examples/RemeshExample.cs) |
+| Certified remeshing (homeomorphic, two-sided distance bound) | `g3.CertifiedRemesher` | New mesh | [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs) |
 | QEM simplification & certified deviation | `g3.Reducer`, `gs.PartitionedReducer`, `gs.MeshEnvelope` | In-place (`PartitionedReducer`: new mesh) | [SimplificationExample.cs](../examples/SimplificationExample.cs) |
 | Quad-dominant & pure-quad remeshing | `gs.QuadRemesher`, `g3.DPolyMesh`, `g3.PolyMeshIO` | New `DPolyMesh` | [QuadRemeshExample.cs](../examples/QuadRemeshExample.cs) |
 | Surface smoothing | `g3.MeshIterativeSmooth`, `g3.LaplacianMeshSmoother` | In-place | [SmoothingExample.cs](../examples/SmoothingExample.cs) |
@@ -90,6 +91,37 @@ using gs;
 var pass = new RemeshQualityPass(remeshed, input) { MaxDeviation = 0.005 * input.CachedBounds.DiagonalLength };
 RemeshQualityResult r = pass.Compute();   // r.MinAngleAfter >= r.MinAngleBefore; r.ResultWithinBand
 ```
+
+---
+
+## Certified Remeshing (`CertifiedRemesher`)
+
+- **Namespace & classes:** `g3.CertifiedRemesher` (`ResultStatus`, `ViolationCounts`)
+- **Input / mutability:** a clean closed mesh (`MeshRobustRepair.NotCleanReason` empty, self-intersections included); the input is not modified, `Result` is a new mesh of samples on the input surface (the input's vertices are not kept).
+- **Guarantees & limits:** `Certified` means every check of the certificate held, decided with exact predicates on the final samples: the result is homeomorphic to the input, within `MaxBallRadius` of it both ways, closed, manifold, oriented like the input. `RadiusEdgeBound` is a goal, not part of the certificate: `Certified` does not guarantee it on every triangle when `MinSeparation` blocks a split. Sharp creases below about 45 degrees end `Uncertified` (the method needs a smooth or mildly creased surface). Only a `Certified` result is guaranteed; for `Uncertified` and `LimitReached` `Result` is the mesh as it stands. Deterministic, single-threaded; a power-of-two scale of the input scales the result exactly, unless a nonzero result coordinate falls below 2^-970 in magnitude (then `Uncertified`). The input is scaled internally by the power of two 2^e of its largest absolute coordinate, and the limits of the settings are relative to it.
+- **Example:** [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs)
+- **Further reading:** [CERTIFIED_REMESHING.md](../design/CERTIFIED_REMESHING.md) (sections 4, 14.8, 14.9)
+
+```csharp
+using g3;
+
+var remesher = new CertifiedRemesher { MaxBallRadius = 0.1 };
+remesher.Compute(mesh);
+DMesh3 result = remesher.Status == CertifiedRemesher.ResultStatus.Certified ? remesher.Result : null;
+```
+
+### Settings, Statuses and Violations
+
+| Member | Meaning |
+|---|---|
+| `MaxBallRadius` | Required, > 0, at most about 2^509 times 2^e: the largest surface Delaunay ball radius, which is also the distance bound of the result both ways. |
+| `RadiusEdgeBound` | Default 1 (angles of at least 30 degrees): the goal for circumradius / shortest edge; its square finite and normal (about 1.5e-154 to 1.3e154). |
+| `MinSeparation` | Default 0, meaning `MaxBallRadius / 16`: no sample closer than this to another one; at least 2^-100 times 2^e (not the extent: a mesh far from the origin needs a larger value). |
+| `MaxSamples` | Default 2^20, more than 8, at most 2^21 used: the sample budget (8 internal box corners included). |
+| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left; or with `Violations.Total` 0 a nonzero result coordinate below 2^-970), `InvalidInput` (unclean input or a setting out of range; `Result` null), `LimitReached`. Reset at the start of `Compute`. |
+| `Violations` | Counts left at the end: `EdgeClause`, `ArcClause`, `CellClause` (the topological ball property), `CornerClause` (too few samples), `FarClause` (beyond `MaxBallRadius`); `Total`. |
+
+Cost: about 160-210 us per output vertex on smooth inputs of about 10k output vertices, plus about 0.25 s per run (`benchmarks/RestrictedDelaunaySpike`, `exact` mode).
 
 ---
 
