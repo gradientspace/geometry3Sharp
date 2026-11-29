@@ -375,5 +375,110 @@ namespace geometry3Sharp.Tests
                 Assert.Equal("", Invariance.Difference(serial, parallel));
             }
         }
+    
+        // #1801: a coarse outer box (12 triangles: the pass splits it) around a dense cavity (a reversed grid box: the pass
+        // collapses it). The mesh reuses the ids that the collapses free for the vertices of the splits, so before the fix
+        // most vertices of the outer box voted with the cavity's sign and every pass was rolled back: the remesh did nothing
+        static DMesh3 CoarseBoxWithDenseCavity(int cavityEdgeVertices)
+        {
+            DMesh3 m = new TrivialBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(Vector3d.Zero, new Vector3d(10, 10, 10))) }.Generate().MakeDMesh();
+            DMesh3 cavity = new GridBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(new Vector3d(3, 3, 3), new Vector3d(7, 7, 7))), EdgeVertices = cavityEdgeVertices }.Generate().MakeDMesh();
+            cavity.ReverseOrientation();
+            new MeshEditor(m).AppendMesh(cavity);
+            return m;
+        }
+
+        static Remesher RemeshPlain(DMesh3 mesh, DMesh3 input, double edge, bool pro, bool guard = true, int passes = 3, bool parallel = true)
+        {
+            Remesher r = pro ? new RemesherPro(mesh) : new Remesher(mesh);
+            r.RejectInvertingPasses = guard;
+            r.MinTriangleQuality = 0.2;
+            r.PreventSelfIntersections = true;     // so that the result can be checked with NotCleanReason
+            r.EnableParallelSmooth = r.EnableParallelProjection = parallel;
+            r.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+            r.SetTargetEdgeLength(edge);
+            for (int k = 0; k < passes; ++k) {
+                if (pro)
+                    ((RemesherPro)r).RemeshIteration();
+                else
+                    r.BasicRemeshPass();
+            }
+            return r;
+        }
+
+        [Theory]
+        [InlineData(false, 20)]
+        [InlineData(false, 40)]
+        [InlineData(true, 20)]
+        public void DenseCavityInCoarseBox_PassesAreNotRolledBack(bool pro, int cavityEdgeVertices)
+        {
+            DMesh3 input = CoarseBoxWithDenseCavity(cavityEdgeVertices), mesh = new DMesh3(input);
+            Assert.Equal(new Index2i(1, 1), Remesher.ClosedComponentSigns(input));
+            Remesher r = RemeshPlain(mesh, input, 1.0, pro);
+            Assert.Equal(0, r.InvertingPassesRejected);
+            Assert.Equal(new Index2i(1, 1), Remesher.ClosedComponentSigns(mesh));
+            Assert.NotEqual("", Invariance.Difference(input, mesh));      // the remesh did something
+            Assert.True(mesh.TriangleCount < input.TriangleCount, $"{mesh.TriangleCount} vs {input.TriangleCount}");   // the cavity was coarsened
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(mesh));
+            // the same as without the guard: no pass inverted anything
+            DMesh3 without = new DMesh3(input);
+            RemeshPlain(without, input, 1.0, pro, guard: false);
+            Assert.Equal("", Invariance.Difference(without, mesh));
+        }
+
+        // the cavity of the same density as the box: no id of one component goes to the other, the guard never rolled back
+        // here, and the result is the one without the guard (unchanged by the fix)
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void EvenCavity_SameResultAsWithoutTheGuard(bool pro)
+        {
+            DMesh3 input = CoarseBoxWithDenseCavity(6);
+            DMesh3 with = new DMesh3(input), without = new DMesh3(input);
+            Remesher r = RemeshPlain(with, input, 1.0, pro);
+            RemeshPlain(without, input, 1.0, pro, guard: false);
+            Assert.Equal(0, r.InvertingPassesRejected);
+            Assert.Equal("", Invariance.Difference(without, with));
+        }
+
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void DenseCavityInCoarseBox_SameResultUnderSimilarity(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            DMesh3 input = CoarseBoxWithDenseCavity(20), m0 = new DMesh3(input);
+            RemeshPlain(m0, input, 1.0, false, parallel: false);
+            DMesh3 transformed = Invariance.Transformed(input, s), m1 = new DMesh3(transformed);
+            Remesher r1 = RemeshPlain(m1, transformed, s.ApplyLength(1.0), false, parallel: false);
+            Assert.Equal(0, r1.InvertingPassesRejected);
+            Assert.Equal(new Index2i(1, 1), Remesher.ClosedComponentSigns(m1));
+            Assert.True(Invariance.AllFinite(m1), s.Name);
+            Assert.True(m1.TriangleCount < transformed.TriangleCount, s.Name);
+            if (s.IsExact)
+                Assert.Equal("", Invariance.Difference(m0, Invariance.MappedBack(m1, s)));
+        }
+
+        [Fact]
+        public void DenseCavityInCoarseBox_ParallelEqualsSerial_RepeatedRuns_AndPassesOnOneInstance()
+        {
+            DMesh3 input = CoarseBoxWithDenseCavity(20), serial = new DMesh3(input);
+            RemeshPlain(serial, input, 1.0, false, parallel: false);
+            for (int k = 0; k < 2; ++k) {
+                DMesh3 parallel = new DMesh3(input);
+                RemeshPlain(parallel, input, 1.0, false);
+                Assert.Equal("", Invariance.Difference(serial, parallel));
+            }
+            // further passes on the same instance: the guard state of one pass does not leak into the next
+            DMesh3 mesh = new DMesh3(input);
+            Remesher r = RemeshPlain(mesh, input, 1.0, false, passes: 3);
+            DMesh3 afterThree = new DMesh3(mesh);
+            for (int k = 0; k < 3; ++k)
+                r.BasicRemeshPass();
+            Assert.Equal(0, r.InvertingPassesRejected);
+            DMesh3 six = new DMesh3(input);
+            RemeshPlain(six, input, 1.0, false, passes: 6);
+            Assert.Equal("", Invariance.Difference(six, mesh));
+            Assert.NotEqual("", Invariance.Difference(afterThree, mesh));
+        }
     }
 }

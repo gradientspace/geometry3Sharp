@@ -120,7 +120,8 @@ namespace g3 {
         /// Roll back a pass (BasicRemeshPass, RemesherPro.RemeshIteration) that turns a closed component of the mesh
         /// inside out (an outer surface or a cavity): after it, the number of closed components with a positive or
         /// with a negative signed volume differs from before, or a component has another sign than most of its
-        /// vertices had before (a volume within 1e-9 area^1.5 of zero counts as neither, so a component flattened to
+        /// vertices had before (by vertex id; the ids that a collapse of the pass removed do not count, since the mesh can
+        /// reuse them for new vertices of another component, #1801) (a volume within 1e-9 area^1.5 of zero counts as neither, so a component flattened to
         /// zero volume is rolled back too). This happens when the target edge length
         /// is far above the wall thickness (the walls are folded through each other), with or without
         /// MinTriangleQuality. The mesh and the constraints are restored to their state before the pass and
@@ -650,17 +651,24 @@ namespace g3 {
         ComponentSigns signsCached;
         int signsTimestamp = -1;
 
+        // during a guarded pass: the vertex ids that a collapse removed (by id, up to the MaxVertexID before the pass). The
+        // mesh reuses a removed id for a vertex that a later split makes, possibly on another component, so such an id no
+        // longer stands for the vertex it was before the pass and does not vote in end_inversion_guard (#1801). Null outside one
+        bool[] guardRemovedVertices;
+
         /// <summary> RejectInvertingPasses: snapshot of the mesh before a pass, or null (off, or no closed component with a volume) </summary>
         protected object begin_inversion_guard()
         {
+            guardRemovedVertices = null;
             if (RejectInvertingPasses == false)
                 return null;
             if (signsCached == null || mesh.Timestamp != signsTimestamp) {
-                signsCached = compute_component_signs(mesh, null, out _);
+                signsCached = compute_component_signs(mesh, null, null, out _);
                 signsTimestamp = mesh.Timestamp;
             }
             if (signsCached.Counts.a == 0 && signsCached.Counts.b == 0)
                 return null;
+            guardRemovedVertices = new bool[mesh.MaxVertexID];
             return new InversionSnapshot() {
                 Mesh = new DMesh3(mesh), Constraints = constraints?.Copy(), Signs = signsCached
             };
@@ -670,9 +678,11 @@ namespace g3 {
         protected bool end_inversion_guard(object guard)
         {
             var snapshot = guard as InversionSnapshot;
+            bool[] removed = guardRemovedVertices;
+            guardRemovedVertices = null;
             if (snapshot == null)
                 return false;
-            ComponentSigns signs = compute_component_signs(mesh, snapshot.Signs.VertexSign, out bool componentChanged);
+            ComponentSigns signs = compute_component_signs(mesh, snapshot.Signs.VertexSign, removed, out bool componentChanged);
             if (componentChanged == false && signs.Counts.a == snapshot.Signs.Counts.a && signs.Counts.b == snapshot.Signs.Counts.b) {
                 signsCached = signs;
                 signsTimestamp = mesh.Timestamp;
@@ -700,14 +710,15 @@ namespace g3 {
         /// </summary>
         internal static Index2i ClosedComponentSigns(DMesh3 mesh)
         {
-            return compute_component_signs(mesh, null, out _).Counts;
+            return compute_component_signs(mesh, null, null, out _).Counts;
         }
 
         // The signs of the closed components. With before (VertexSign of an earlier state), componentChanged is true
-        // if a closed component has another sign than most of its vertices had before (by id; ids reused within the
-        // pass are outvoted): catches two components that change sign in opposite directions in the same pass, which
-        // leaves the counts unchanged.
-        static ComponentSigns compute_component_signs(DMesh3 mesh, sbyte[] before, out bool componentChanged)
+        // if a closed component has another sign than most of its vertices had before (by id): catches two components that
+        // change sign in opposite directions in the same pass, which leaves the counts unchanged. The ids in removed (true:
+        // removed since that state, so possibly reused by a new vertex elsewhere) do not vote; without removed a reused id
+        // votes with its old sign, which outvoted a coarse component whose new vertices took the ids of a dense one (#1801)
+        static ComponentSigns compute_component_signs(DMesh3 mesh, sbyte[] before, bool[] removed, out bool componentChanged)
         {
             // the buffers directly: this runs twice per pass
             DVector<int> edges = mesh.EdgesBuffer, tris = mesh.TrianglesBuffer;
@@ -765,9 +776,9 @@ namespace g3 {
                 volume[r] += a.Dot(b.Cross(c));
                 area[r] += (b - a).Cross(c - a).Length;
                 if (votes != null) {
-                    if (va < before.Length) votes[r] += before[va];
-                    if (vb < before.Length) votes[r] += before[vb];
-                    if (vc < before.Length) votes[r] += before[vc];
+                    if (va < before.Length && (removed == null || va >= removed.Length || removed[va] == false)) votes[r] += before[va];
+                    if (vb < before.Length && (removed == null || vb >= removed.Length || removed[vb] == false)) votes[r] += before[vb];
+                    if (vc < before.Length && (removed == null || vc >= removed.Length || removed[vc] == false)) votes[r] += before[vc];
                 }
             }
             int nPositive = 0, nNegative = 0;
@@ -958,6 +969,8 @@ namespace g3 {
 				MeshResult result = mesh.CollapseEdge(iKeep, iCollapse, out collapseInfo);
 				if ( result == MeshResult.Ok ) {
 					mesh.SetVertex(iKeep, vNewPos);
+                    if (guardRemovedVertices != null && iCollapse < guardRemovedVertices.Length)
+                        guardRemovedVertices[iCollapse] = true;
                     if (PreventSelfIntersections)
                         update_triangle_grid_after_collapse(iKeep);
                     if (constraints != null) {
