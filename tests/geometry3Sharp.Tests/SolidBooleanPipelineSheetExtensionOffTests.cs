@@ -78,13 +78,22 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Every number in a text is replaced by the bits of the double it parses to: .NET Framework writes "R" with 17 digits where .NET Core writes the shortest 16, the doubles are the same
+        static string Canon(string s)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(s, @"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?", m => {
+                double d;
+                return double.TryParse(m.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) ? "#" + BitConverter.DoubleToInt64Bits(d).ToString("x16") : m.Value;
+            });
+        }
+
         // FNV-1a over what a run returns that does not depend on the clock: the status, the error text, the route steps (name, input, reason, change, sheet reason, grid), every public
         // field of the report except the times, the route and the extension's own list (by name, so that the file does not use the option and compiles on the library before it), and the mesh
         static string Hash(SolidBooleanPipeline p)
         {
             ulong h = 14695981039346656037UL;
             Action<byte[]> add = bytes => { foreach (byte b in bytes) { h ^= b; h *= 1099511628211UL; } };
-            Action<string> str = s => add(Encoding.UTF8.GetBytes(s ?? "<null>"));
+            Action<string> str = s => add(Encoding.UTF8.GetBytes(s == null ? "<null>" : Canon(s)));
             Action<double> dbl = d => add(BitConverter.GetBytes(d));
             Action<long> lng = l => add(BitConverter.GetBytes(l));
             str(p.Status.ToString()); str(p.BooleanStatus.ToString()); str(p.SheetReason.ToString()); str(p.Error);
@@ -107,6 +116,8 @@ namespace geometry3Sharp.Tests
         static string Flat(object v)
         {
             if (v == null) return "null";
+            if (v is double dv) return dv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            if (v is float fv) return fv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             if (v is string || v.GetType().IsPrimitive || v.GetType().IsEnum) return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
             if (v is System.Collections.IEnumerable e) return "[" + string.Join(";", e.Cast<object>().Select(Flat)) + "]";
             return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
@@ -116,14 +127,14 @@ namespace geometry3Sharp.Tests
         // refusal BooleanFailed / SheetRefused (stated short sheet, two of them, stated deep sheet: the hash of the first and the last is the same, a refusal without
         // a result), OpenInput after the fallback (routed short sheet, with and without the repair)
         static readonly Dictionary<string, string> Expected = new Dictionary<string, string> {
-            { "closed tool", "9ec615e2b8d1e550" },
-            { "flush rim", "4d42586ce874df81" },
-            { "stated short sheet", "b3f2759d898e9ee0" },
-            { "routed short sheet", "0e7c7b776d6de1cb" },
-            { "routed short sheet with repair", "aba07216ff953880" },
-            { "two stated short sheets", "19a88d32c765d559" },
-            { "sheet that cuts", "a1ac6c2c67e238cc" },
-            { "stated deep sheet", "9cfca9bc353f85e7" },
+            { "closed tool", "087ab10ae13381b1" },
+            { "flush rim", "4e2a49f84a07e73b" },
+            { "stated short sheet", "5d4b524a8195193d" },
+            { "routed short sheet", "ae485ceec915b15c" },
+            { "routed short sheet with repair", "367abaf8dacf9f54" },
+            { "two stated short sheets", "833259cf3c93992a" },
+            { "sheet that cuts", "5f65aa9cbfa9cc07" },
+            { "stated deep sheet", "e53f55babf652610" },
         };
 
         [Theory]
