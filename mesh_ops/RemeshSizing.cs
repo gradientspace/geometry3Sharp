@@ -1,5 +1,6 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
+using System.Collections.Generic;
 using g3;
 
 namespace gs
@@ -48,6 +49,13 @@ namespace gs
             if (minEdgeLength < 0)
                 minEdgeLength = 1e-3 * copy.CachedBounds.DiagonalLength;
             var tree = new DMeshAABBTree3(copy, true);
+            return interpolated(copy, tree, vt, fraction, minEdgeLength);
+        }
+
+        // the field over copy's vertex values vt (NaN: none): interpolated over the triangle nearest to p from its vertices,
+        // times fraction, at least minEdgeLength; NaN if no vertex of that triangle has a value
+        static Func<Vector3d, double> interpolated(DMesh3 copy, DMeshAABBTree3 tree, double[] vt, double fraction, double minEdgeLength)
+        {
             return (p) => {
                 int tid = tree.FindNearestTriangle(p);
                 if (tid == DMesh3.InvalidID)
@@ -72,6 +80,131 @@ namespace gs
                 }
                 return Math.Max(fraction * sum / wsum, minEdgeLength);
             };
+        }
+
+        /// <summary>
+        /// Target edge length from the curvature of input, after Dunyach, Vanderhaeghe, Barthe and Botsch, "Adaptive Remeshing for
+        /// Real-Time Mesh Deformation" (Eurographics 2013, short papers): L = sqrt(6 maxDeviation / k - 3 maxDeviation^2), with k the
+        /// largest absolute principal curvature (MeshPrincipalCurvature, Rusinkiewicz 2004). An equilateral triangle of edge L on a
+        /// sphere of radius 1 / k is then at most maxDeviation from it (the sagitta of its circumcircle); k is the largest curvature,
+        /// so the bound holds in the worst direction. maxDeviation: finite, &gt; 0, else ArgumentOutOfRangeException.
+        ///   - Creases (a dihedral angle above 30 degrees) and boundaries split the input into smooth patches; the curvature is
+        ///     computed on each patch on its own, so a crease does not count as curvature (it would refine every feature line to
+        ///     minEdgeLength) and a vertex on a crease gets the smallest length of its patches (a cylinder's rim: its side).
+        ///   - A flat patch (k = 0) gives no length; neither does a vertex whose curvature radius is below maxDeviation / 2 (any
+        ///     edge length is then within maxDeviation). These vertices get the graded length below, or none (NaN: the global
+        ///     target) if no vertex of their part has one.
+        ///   - The vertex lengths are graded (gradient limiting, Persson 2006: L(v) at most L(u) + 0.3 |uv| along the edges),
+        ///     at least minEdgeLength (default 1e-3 of the bounding box diagonal), and interpolated over the input triangle
+        ///     nearest to a point as in FromWallThickness: continuous.
+        /// Remesher caps the field by its global lengths, so the global target is the longest edge; edges get shorter where the
+        /// surface curves. A surface of the same largest curvature everywhere (sphere, cylinder, torus) gets one length: no
+        /// gain over a uniform target. Thread-safe (read-only queries); input is copied. Relative values only: scale invariant (2^k
+        /// scales give the scaled values bit for bit). Null if input is empty.
+        /// </summary>
+        public static Func<Vector3d, double> FromCurvature(DMesh3 input, double maxDeviation, double minEdgeLength = -1)
+        {
+            return FromCurvature(input, maxDeviation, minEdgeLength, DefaultGradation, DefaultCreaseAngleDegrees, DefaultSmoothingRounds);
+        }
+
+        internal const double DefaultGradation = 0.3, DefaultCreaseAngleDegrees = 30;
+        internal const int DefaultSmoothingRounds = 1;
+
+        internal static Func<Vector3d, double> FromCurvature(DMesh3 input, double maxDeviation, double minEdgeLength,
+            double gradation, double creaseAngleDegrees, int smoothingRounds)
+        {
+            if (input == null)
+                throw new ArgumentNullException(nameof(input));
+            if (!(maxDeviation > 0) || double.IsInfinity(maxDeviation))
+                throw new ArgumentOutOfRangeException(nameof(maxDeviation), "must be finite and > 0");
+            DMesh3 copy = new DMesh3(input);
+            if (copy.TriangleCount == 0)
+                return null;
+            if (minEdgeLength < 0)
+                minEdgeLength = 1e-3 * copy.CachedBounds.DiagonalLength;
+            double[] vt = CurvatureLengths(copy, maxDeviation, minEdgeLength, gradation, creaseAngleDegrees, smoothingRounds);
+            var tree = new DMeshAABBTree3(copy, true);
+            return interpolated(copy, tree, vt, 1.0, minEdgeLength);
+        }
+
+        /// <summary> the graded vertex lengths of FromCurvature, per vertex id (NaN: none) </summary>
+        internal static double[] CurvatureLengths(DMesh3 m, double maxDeviation, double minEdgeLength,
+            double gradation, double creaseAngleDegrees, int smoothingRounds)
+        {
+            double eps = maxDeviation;
+            double cosCrease = Math.Cos(creaseAngleDegrees * Math.PI / 180);
+            bool crease(int eid)
+            {
+                if (m.IsBoundaryEdge(eid))
+                    return true;
+                Index2i et = m.GetEdgeT(eid);
+                return !(m.GetTriNormal(et.a).Dot(m.GetTriNormal(et.b)) >= cosCrease);
+            }
+            // the smooth patches: triangles joined across edges that are no crease (in id order, breadth first)
+            int[] patchOf = new int[m.MaxTriangleID];
+            for (int i = 0; i < patchOf.Length; ++i) patchOf[i] = -1;
+            var patches = new List<int[]>();
+            var queue = new Queue<int>();
+            foreach (int t0 in m.TriangleIndices()) {
+                if (patchOf[t0] >= 0)
+                    continue;
+                var patch = new List<int>();
+                patchOf[t0] = patches.Count;
+                queue.Enqueue(t0);
+                while (queue.Count > 0) {
+                    int t = queue.Dequeue();
+                    patch.Add(t);
+                    Index3i te = m.GetTriEdges(t);
+                    for (int k = 0; k < 3; ++k) {
+                        if (crease(te[k]))
+                            continue;
+                        Index2i et = m.GetEdgeT(te[k]);
+                        int o = (et.a == t) ? et.b : et.a;
+                        if (o >= 0 && patchOf[o] < 0) {
+                            patchOf[o] = patches.Count;
+                            queue.Enqueue(o);
+                        }
+                    }
+                }
+                patches.Add(patch.ToArray());
+            }
+            double[] L = new double[m.MaxVertexID];
+            for (int i = 0; i < L.Length; ++i) L[i] = double.NaN;
+            foreach (int[] patch in patches) {
+                var sub = new DSubmesh3(m, patch);
+                var pc = MeshPrincipalCurvature.Compute(sub.SubMesh, smoothingRounds);
+                foreach (int sv in sub.SubMesh.VertexIndices()) {
+                    if (pc.Valid[sv] == false)
+                        continue;
+                    double k = Math.Max(Math.Abs(pc.K1[sv]), Math.Abs(pc.K2[sv]));
+                    if (!(k > 0) || double.IsInfinity(k))
+                        continue;
+                    double q = 6 * eps / k - 3 * eps * eps;
+                    if (!(q > 0) || double.IsInfinity(q))
+                        continue;
+                    double l = Math.Max(Math.Sqrt(q), minEdgeLength);
+                    int v = sub.MapVertexToBaseMesh(sv);
+                    if (!(L[v] <= l)) L[v] = l;
+                }
+            }
+            // gradient limiting along the edges (Dijkstra from every vertex with a length; ties by vertex id)
+            var heap = new SortedSet<(double, int)>();
+            foreach (int v in m.VertexIndices())
+                if (!double.IsNaN(L[v])) heap.Add((L[v], v));
+            while (heap.Count > 0) {
+                var (l, v) = heap.Min;
+                heap.Remove(heap.Min);
+                Vector3d pv = m.GetVertex(v);
+                foreach (int u in m.VtxVerticesItr(v)) {
+                    double cand = l + gradation * pv.Distance(m.GetVertex(u));
+                    if (L[u] <= cand)
+                        continue;
+                    if (!double.IsNaN(L[u])) heap.Remove((L[u], u));
+                    L[u] = cand;
+                    heap.Add((cand, u));
+                }
+            }
+            return L;
         }
     }
 }
