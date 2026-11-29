@@ -31,13 +31,22 @@ namespace gs
     ///     of the supported extent [2^-900, 2^900] the scaling can round coordinates that are tiny against the extent into the
     ///     subnormal range (by at most 2^-1075 of the extent, about 2^-175 absolute at the limit), the input on the way in and
     ///     the result on the way out; the band and the bit identity then hold for that perturbed mesh.
+    ///   - position: a part whose box centre is beyond RecentreExtents (16) extents from the origin in a coordinate is offset on a
+    ///     copy translated near the origin (exactly) and translated back, one rounding per coordinate, which BandDeviation includes
+    ///     and after which SelfIntersectionFree is decided again on the returned coordinates. So far from the origin (eg UTM) the
+    ///     result is the one near the origin translated, not one with the rounding of the position in every step (#1802: needle
+    ///     triangles on creases). Parts nearer the origin are computed as before, bit for bit. The way back can still move a
+    ///     near-collinear triple by half an ulp of the position, so far away a result without degenerate triangles is likely (all
+    ///     the tested cases), not guaranteed (degenerate triangles are not promised, see below).
     ///
     /// Only the vertices of triangles are used: isolated vertices (in bounds, finiteness and the grid) are ignored.
     ///
     /// Input: a closed, consistently outward oriented mesh without self-intersections (the sign of sd comes from the exact
     /// ray-crossing parity of DMeshAABBTree3.IsInside, which is only meaningful for such meshes; repair others first, eg with
     /// MeshRobustRepair, or wrap them with MeshAlphaWrap). Open meshes (NotClosed) and inside-out ones (negative volume,
-    /// InsideOut) are refused; self-intersections are not checked here.
+    /// InsideOut) are refused, and so is an input whose winding number is outside {0, 1} somewhere (Status InvalidInput, #1832: it
+    /// overlaps itself or nests a shell in one of the same orientation; the parity sign would make a cavity there). Self-intersections
+    /// that are only contacts (touching parts) are accepted.
     ///
     /// Not promised: triangle quality. Degenerate (zero-area) triangles were measured in 1 of 32 benchmark cases (the chamfer inset
     /// at a cell of |Distance| / 8: three dual contouring vertices on a crease line in one triangle) until DualContouring's quad
@@ -58,7 +67,13 @@ namespace gs
         {
             /// <summary> Result is set: closed and manifold; see SelfIntersectionFree and BandCertified </summary>
             Success,
-            /// <summary> null or empty mesh, non-finite coordinates, or an extent outside [2^-900, 2^900] </summary>
+            /// <summary>
+            /// null or empty mesh, non-finite coordinates, an extent outside [2^-900, 2^900], or (#1832) a closed mesh whose winding
+            /// number is outside {0, 1} somewhere: it overlaps itself (eg two overlapping solids appended into one mesh) or a shell
+            /// lies inside another of the same orientation, or a component is inside out next to a larger one (winding -1; the
+            /// total volume is still positive). Resolve it first (ExactMeshBoolean.Resolve, MeshRobustRepair); touching parts
+            /// (contacts, winding 0 and 1 only), cavities and separate parts are accepted
+            /// </summary>
             InvalidInput,
             /// <summary> the mesh has boundary edges </summary>
             NotClosed,
@@ -113,6 +128,17 @@ namespace gs
         /// <summary> with Status.NotResolved: the refinement stopped at MaxGridNodes or MaxRefinementNodes, not at MaxCellRefinements (SuggestedCellSize may then give GridTooLarge: raise the limit, or accept the coarser cell) </summary>
         public bool RefinementLimited;
         public bool UseParallel = true;
+        /// <summary>
+        /// #1802: a coordinate of the input's box centre beyond this many extents of the part from the origin is recentred: the
+        /// offset is computed on a copy translated near the origin and translated back (one rounding per coordinate), so the result
+        /// does not depend on the position. 16: inputs near their own size from the origin keep the computation of before, bit for bit
+        /// </summary>
+        internal const double RecentreExtents = 16;
+        /// <summary>
+        /// (tests) a limit used instead of RecentreExtents on this thread if positive (+infinity: never recentre, the computation
+        /// of before #1802), so that a test can compare both paths in one process. Thread-local: other threads are not affected
+        /// </summary>
+        [ThreadStatic] internal static double RecentreExtentsForTests;
         public Func<bool> CancelF = () => false;
 
         /// <summary> the offset surface (a new mesh), null unless Success or Failed </summary>
@@ -191,10 +217,38 @@ namespace gs
             d *= s;
             double ad = Math.Abs(d);
             double h = (CellSize > 0) ? CellSize * s : RelativeCellSize * ad;
+            // #1802: far from the origin the copy is also translated, by refPt, so that the grid, the Hermite points and the dual
+            // contouring vertices carry the rounding of the part's size, not of its position (at UTM coordinates that rounding made
+            // three collinear crease vertices non-collinear, and DualContouring kept a needle triangle). Per coordinate, only where the
+            // box centre is beyond RecentreExtents extents of the part (s * extent, in [1, 2)): nearer the origin refPt is 0 and the
+            // computation is the one before, bit for bit. refPt is the centre rounded to a multiple of the largest power of two at or
+            // below the cell h, so every coordinate and refPt have the same sign and are within a factor 2 of each other: the
+            // translation of the input is exact (Sterbenz), and the result is translated back with one rounding per coordinate
+            Vector3d refPt = Vector3d.Zero;
+            if (h >= Pow2(-1000)) {
+                double q = Pow2(Exponent(h)), limit = (RecentreExtentsForTests > 0 ? RecentreExtentsForTests : RecentreExtents) * (s * extent);
+                Vector3d c = 0.5 * (s * box0.Min) + 0.5 * (s * box0.Max);     // (halves first: no overflow near the double range)
+                for (int i = 0; i < 3; ++i) {
+                    double r = Math.Round(c[i] / q) * q;
+                    if (Math.Abs(c[i]) > limit && MathUtil.IsFinite(r))
+                        refPt[i] = r;
+                }
+            }
+            bool recentred = refPt != Vector3d.Zero;
+            if (recentred)
+                foreach (int v in mesh.VertexIndices())
+                    mesh.SetVertex(v, mesh.GetVertex(v) - refPt);
             double tol = (BandTolerance > 0) ? BandTolerance * s : 0.5 * h;
             UsedCellSize = h * sInv;
             if (MeshMeasurements.VolumeArea(mesh, mesh.TriangleIndices(), mesh.GetVertex).x < 0)
                 return fail(Status.InsideOut);
+            // #1832: the sign of the field is the ray parity of the input, which is the solid only where its winding number is 0 or 1
+            // (an input that overlaps itself, or one shell nested in another of the same orientation, gets a cavity there)
+            if (CancelF()) return fail(Status.Cancelled);
+            if (SkipOverlapCheckForTests == false && OverlapsItself(mesh))
+                return fail(Status.InvalidInput);
+            phase("inputcheck");
+            if (CancelF()) return fail(Status.Cancelled);
 
             var tree = new DMeshAABBTree3(mesh, true);
             phase("setup");
@@ -207,7 +261,7 @@ namespace gs
             do {
                 retry = false;
                 // the grid: the box of the input, the offset and two cells, shifted by an odd fraction of a cell
-                AxisAlignedBox3d box = new AxisAlignedBox3d(s * box0.Min, s * box0.Max);   // exact: a power of two
+                AxisAlignedBox3d box = new AxisAlignedBox3d(s * box0.Min - refPt, s * box0.Max - refPt);   // exact: a power of two, and Sterbenz (refPt)
                 double margin = Math.Max(d, 0) + 2 * h;
                 Vector3d origin = box.Min - margin * Vector3d.One - h * GridShift;
                 Vector3d far = box.Max + margin * Vector3d.One;
@@ -338,8 +392,24 @@ namespace gs
             double dev = band_deviation(mesh, tree, result, d, tol, MaxBandSplitDepth, UseParallel, out unc);
             phase("band");
 
+            if (recentred) {
+                // back to the input's position: one rounding per coordinate, at most half an ulp of the returned coordinate. A
+                // returned coordinate is within |refPt| + 3.25 e of the origin on a recentred axis (e = s * extent: the half box,
+                // the offset and the grid's margin of 3 cells, the rounding of refPt), m below can be smaller by up to 1.25 e, but
+                // |refPt| > 16 e, so its exponent is at most one less: a whole ulp of m covers the half ulp (and the roundings of
+                // Math.Sqrt(3) and of the sum). sqrt(3) of it bounds the move of a vertex, so of every point of a triangle, and sd
+                // is 1-Lipschitz: the band certificate of the copy holds for the returned mesh with this term
+                double m = Math.Max(Math.Abs(refPt.x), Math.Max(Math.Abs(refPt.y), Math.Abs(refPt.z))) + 2 * (s * extent) + ad;
+                dev += Math.Sqrt(3) * Pow2(Exponent(m) - 52);
+                foreach (int v in result.VertexIndices())
+                    result.SetVertex(v, result.GetVertex(v) + refPt);
+            }
             foreach (int v in result.VertexIndices())
                 result.SetVertex(v, sInv * result.GetVertex(v));
+            if (recentred && SelfIntersectionFree) {
+                SelfIntersectionFree = !MeshRepairMetrics.HasSelfIntersections(result);   // decided again on the returned coordinates
+                phase("selfcheck");
+            }
             Result = result;
             BandDeviation = dev * sInv;
             UncertifiedTriangles = unc;
@@ -768,6 +838,76 @@ namespace gs
         {
             long bits = BitConverter.DoubleToInt64Bits(x);
             return (int)((bits >> 52) & 0x7FF) - 1023;
+        }
+
+        // #1832: true if the winding number of the closed, positively oriented mesh may be outside {0, 1} somewhere (then the
+        // parity sign of the field is not the solid). Decided exactly, and only where it can be:
+        //  - one component without exact self-intersections is a simple closed surface: with a positive volume its winding is 0
+        //    and 1 (a component is edge-connected: parts joined at a bowtie vertex are two components);
+        //  - several components, none intersecting another or itself, each with a positive volume and none whose box contains
+        //    another's: no shell can lie in another, so the winding is 0 and 1 too (separate parts, eg a lattice's pieces);
+        //  - otherwise (self-intersections, which include contacts, or a component inside out or possibly nested) the one-mesh
+        //    arrangement of ExactMeshBoolean classifies the winding on both sides of every piece, with the orientation of each
+        //    component taken by area majority (as Resolve; a closed mesh with a flipped triangle is not refused before the
+        //    classification) and without rounding (only the classification is read).
+        // Refused: only a winding outside {0, 1} that the classification found, or a component that is not closed in the winding
+        // sense even after the orientation by area majority (OpenInput: a non-orientable closed surface, which cannot be embedded,
+        // so it is no solid's boundary). Undecided, the input is used as before: an exception of the arrangement (its internal
+        // invariants, eg "no non-degenerate ray found") proves nothing about the input. The other statuses that stop before the
+        // classification cannot occur here: InvalidInput (MeshOffset refused null, empty and non-finite input before), Refuse-mode
+        // InconsistentOrientation (AreaMajority), BudgetExceeded (MaxPieces 0), the sheet refusals (no roles), Cancelled (no token)
+        /// <summary> (tests) skip the #1832 check on this thread: the path before it, to compare both in one process </summary>
+        [ThreadStatic] internal static bool SkipOverlapCheckForTests;
+
+        internal static bool OverlapsItself(DMesh3 mesh)
+        {
+            if (MeshRepairMetrics.HasSelfIntersections(mesh) == false) {
+                var components = new MeshConnectedComponents(mesh);
+                components.FindConnectedT();
+                if (components.Count <= 1)
+                    return false;
+                var boxes = new List<AxisAlignedBox3d>(components.Count);
+                bool allPositive = true;
+                foreach (var c in components.Components) {
+                    var box = AxisAlignedBox3d.Empty;
+                    foreach (int t in c.Indices) {
+                        Index3i tv = mesh.GetTriangle(t);
+                        box.Contain(mesh.GetVertex(tv.a)); box.Contain(mesh.GetVertex(tv.b)); box.Contain(mesh.GetVertex(tv.c));
+                    }
+                    boxes.Add(box);
+                    if (!(MeshMeasurements.VolumeArea(mesh, c.Indices, mesh.GetVertex).x > 0))
+                        allPositive = false;
+                }
+                if (allPositive && no_box_contains_another(boxes))
+                    return false;
+            }
+            try {
+                var arrangement = new ExactMeshBoolean(new[] { mesh }, ExactMeshBoolean.Operations.Union) {
+                    Orientation = ExactMeshBoolean.OrientationModes.AreaMajority,
+                    SafeRounding = false
+                };
+                arrangement.Compute();
+                bool[] outside = arrangement.WindingOutsideZeroOneOfInput;
+                if (outside != null && outside.Length > 0)
+                    return outside[0];
+                return arrangement.Status == ExactMeshBoolean.BooleanStatus.OpenInput;
+            } catch (InvalidOperationException) {
+                return false;
+            }
+        }
+
+        // true if no box contains another (closed containment: equal boxes contain each other). Sorted by volume, a box can only
+        // contain one before it
+        static bool no_box_contains_another(List<AxisAlignedBox3d> boxes)
+        {
+            var order = Enumerable.Range(0, boxes.Count).OrderByDescending(k => boxes[k].Volume).ThenBy(k => k).ToArray();
+            for (int a = 0; a < order.Length; ++a) {
+                AxisAlignedBox3d inner = boxes[order[a]];
+                for (int b = 0; b < a; ++b)
+                    if (boxes[order[b]].Contains(inner))
+                        return false;
+            }
+            return true;
         }
 
         // 2^k for |k| <= 1022
