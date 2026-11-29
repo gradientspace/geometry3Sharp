@@ -2252,6 +2252,55 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void SplitClosedAndOpenComponents_WeldsSoups_AndRoutesDegenerateTrianglesToTheOpenPart()
+        {
+            // (mutation shard mitered-offset-3: the split was only reached through SolidBooleanPipeline)
+            static void appendSoup(DMesh3 dst, DMesh3 src, Vector3d shift)
+            {
+                foreach (int tid in src.TriangleIndices()) {
+                    Index3i f = src.GetTriangle(tid);
+                    dst.AppendTriangle(dst.AppendVertex(src.GetVertex(f.a) + shift), dst.AppendVertex(src.GetVertex(f.b) + shift),
+                        dst.AppendVertex(src.GetVertex(f.c) + shift));
+                }
+            }
+            var input = new DMesh3();
+            appendSoup(input, Box(Vector3d.Zero, Vector3d.One), Vector3d.Zero);                        // closed, unwelded
+            appendSoup(input, Box(Vector3d.Zero, Vector3d.One), new Vector3d(3, 0, 0));                // a second closed body
+            appendSoup(input, OpenFlatPlate(0, 1, 0, 1, 0), new Vector3d(0, 3, 0));                     // open sheet
+            input.AppendTriangle(input.AppendVertex(new Vector3d(5, 5, 5)), input.AppendVertex(new Vector3d(5, 5, 5)), input.AppendVertex(new Vector3d(6, 5, 5)));
+            input.AppendTriangle(input.AppendVertex(new Vector3d(7, 5, 5)), input.AppendVertex(new Vector3d(8, 5, 5)), input.AppendVertex(new Vector3d(8, 6, 5)));
+            input.AppendTriangle(input.AppendVertex(new Vector3d(9, 5, 5)), input.AppendVertex(new Vector3d(10, 5, 5)), input.AppendVertex(new Vector3d(10, 5, 5)));
+            int plateTris = OpenFlatPlate(0, 1, 0, 1, 0).TriangleCount;
+
+            MeshMiteredOffset.SplitClosedAndOpenComponents(input, out DMesh3 closedPart, out DMesh3 openPart);
+            Assert.Equal(24, closedPart.TriangleCount);
+            Assert.True(ExactMeshBoolean.IsWindingClosed(closedPart));
+            Assert.Equal(2.0, Volume(closedPart), 12);
+            // the open sheet, the free triangle and the two degenerate ones (kept as they are)
+            Assert.Equal(plateTris + 3, openPart.TriangleCount);
+            Assert.False(ExactMeshBoolean.IsWindingClosed(openPart));
+            AxisAlignedBox3d ob = openPart.CachedBounds;
+            Assert.Equal(0, ob.Min.x);
+            Assert.Equal(10, ob.Max.x);
+            Assert.Equal(3, ob.Min.y);
+
+            // a non-finite triangle goes to the open part as well, and does not touch the closed part
+            var bad = new DMesh3(input);
+            bad.AppendTriangle(bad.AppendVertex(new Vector3d(double.NaN, 0, 0)), bad.AppendVertex(new Vector3d(1, 0, 0)), bad.AppendVertex(new Vector3d(0, 1, 0)));
+            MeshMiteredOffset.SplitClosedAndOpenComponents(bad, out DMesh3 closed2, out DMesh3 open2);
+            Assert.Equal(24, closed2.TriangleCount);
+            Assert.Equal(plateTris + 4, open2.TriangleCount);
+
+            MeshMiteredOffset.SplitClosedAndOpenComponents(null, out DMesh3 cn, out DMesh3 on);
+            Assert.Equal(0, cn.TriangleCount + on.TriangleCount);
+
+            DMesh3 all = MeshMiteredOffset.CombinePreservingAll(closedPart, openPart);
+            Assert.Equal(closedPart.TriangleCount + openPart.TriangleCount, all.TriangleCount);
+            Assert.Equal(closedPart.TriangleCount, MeshMiteredOffset.CombinePreservingAll(closedPart, null).TriangleCount);
+            Assert.Equal(openPart.TriangleCount, MeshMiteredOffset.CombinePreservingAll(new DMesh3(), openPart).TriangleCount);
+        }
+
+        [Fact]
         public void VerifyResultDistancesOracle_ChecksUpperLowerRimAndNonFiniteBounds()
         {
             // Direct oracle boundary & mutant-kill tests for verify_result_distances_core + SegmentBvh (>8 edges splitting).
