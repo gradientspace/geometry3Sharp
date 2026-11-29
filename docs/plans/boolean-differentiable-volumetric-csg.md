@@ -20,7 +20,11 @@
 | spheres n=32 | Union / Intersection / Difference | 157.3 % / 110.8 % / 154.4 % | 21.2 % / 19.1 % / 20.4 % |
 | boxes, flush faces | Union / Intersection / Difference | 22.7–25.5 % | 15.7–17.1 % |
 
-  The gradient now costs about **19–21 %** of the Boolean on `spheres n=32`, against the plan's target of **< 5 %** for $V$. The spike's scratch probe measured `1.9–2.4 %` (`fastV`); the shipped path does not reach that, so the target is **not met** (why the two differ is not yet analysed), and the earlier "before" figure of `137–171 %` (49k + 49k spheres, spike `3-0`) is superseded by the table.
+  The gradient now costs about **19–21 %** of the Boolean on `spheres n=32`, against the plan's target of **< 5 %** for $V$. The spike's scratch probe measured `1.9–2.4 %` (`fastV`); the shipped path does not reach that, so the target is **not met** (the reason is below), and the earlier "before" figure of `137–171 %` (49k + 49k spheres, spike `3-0`) is superseded by the table.
+- **Why the shipped path is slower than the probe, and what that means for the target:**
+  - **Probe (Spike `3-0`):** it accumulated the uncut triangles in raw double, **with no error bounds**, on spheres of about 49k triangles each (`n = 64`, `95.8 %` uncut); the probe is an uncommitted scratch measurement, so this description of it comes from the planning session and cannot be re-checked in the repository.
+  - **#1755 (checked in `mesh_ops/BooleanVolumeGradient.cs`):** it computes **certified `ExactInterval` enclosures** (`TwoDiff` for the input differences, directed outward rounding per operation) and runs **serially**, measured on `spheres n=32` (`85–92 %` uncut in the benchmark README; `91.7 %` in the planning session's count).
+  - **Consequence:** the two figures measure different things (unbounded raw sums against sound bounds), so the gap to `1.9–2.4 %` is **not a defect of #1755**. Reaching `< 5 %` **with sound bounds** would need a running-error-bound accumulation (one bound for the whole sum instead of an interval per operation) or a deterministic parallel block reduction. Until one of them is built, the target `< 5 %` is not reachable by the current design and the acceptance line below stays open.
 - **Naming:** the mode that skips the rounded mesh output is called **`SkipMeshOutput`** here and in the interface below; the spike note's older name `SkipRounding` is the same thing.
 
 ## Spike `3-0` results (before #1755)
