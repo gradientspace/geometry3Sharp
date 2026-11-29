@@ -12,35 +12,26 @@ class AlphaWrapPinchBisectionZ3Tests(unittest.TestCase):
         run_test(self, pilot.run, 'Z3_ALPHA_WRAP_PINCH_BISECTION_REPORT')
 
     def test_source_drift_is_rejected(self):
-        # 10 unique-context drift mutations covering all 8 WRAP_ANCHORS and both ORACLE_ANCHORS via digest mismatch
+        # drift mutations covering every pinned anchor (6 wrap, 1 oracle) via digest mismatch
         cases = [
-            (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
-             'const int MaxNonManifoldRounds = 10;',
-             'const int MaxNonManifoldRounds = 20;'),
             (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
              'internal const double PullMaxOffsets = 2.0;',
              'internal const double PullMaxOffsets = 4.0;'),
             (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
-             'for (int k = 0; k < 60; ++k) {\n                double mid = 0.5 * (lo + hi);',
-             'for (int k = 0; k < 30; ++k) {\n                double mid = 0.5 * (lo + hi);'),
-            (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
              'dir = (cc - q) / dist;',
              'dir = (q - cc) / dist;'),
             (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
-             'else if (trial == WrapStatus.Success && pinch.Count == 0 && local) {\n                    confirmTrials++;',
-             'else if (trial == WrapStatus.Success && pinch.Count == 0 && !local) {\n                    confirmTrials++;'),
+             'if (insert) {\n                    if (steiner >= MaxSteinerPoints) {',
+             'if (insert) {\n                    if (steiner > MaxSteinerPoints) {'),
             (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
-             'if (LocalPinchTrials && changedSinceTrial != null && !full) {',
-             'if (LocalPinchTrials && changedSinceTrial != null) {'),
+             'if (inserted == 0)\n                    break;',
+             'if (inserted < 0)\n                    break;'),
             (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
              'if (PullPinchPoints && pulled_pinch_point(c, cc, depth, out p)) {',
              'if (pulled_pinch_point(c, cc, depth, out p)) {'),
             (pilot.WRAP_SOURCE, pilot.WRAP_ANCHORS,
              'if (!(dx >= offset && dx <= PullMaxOffsets * offset))',
              'if (!(dx >= offset))'),
-            (pilot.ORACLE_SOURCE, pilot.ORACLE_ANCHORS,
-             'if (box_entry(0, ref sg, r, 1) < 0)\n                return -1;',
-             'if (box_entry(0, ref sg, r, 1) <= 0)\n                return -1;'),
             (pilot.ORACLE_SOURCE, pilot.ORACLE_ANCHORS,
              'double disc = B * B - A * C;\n            if (disc < 0) return -1;\n            double t = (-B - Math.Sqrt(disc)) / A;\n            return (t >= 0 && t <= tmax) ? t : -1;',
              'double disc = B * B - A * C;\n            if (disc <= 0) return -1;\n            double t = (-B - Math.Sqrt(disc)) / A;\n            return (t >= 0 && t <= tmax) ? t : -1;'),
@@ -55,6 +46,18 @@ class AlphaWrapPinchBisectionZ3Tests(unittest.TestCase):
                     dst.write_text(text.replace(old, new, 1), encoding='utf-8')
                     with self.assertRaisesRegex(ValueError, 'review the solver transcription'):
                         source_contract(src, anchors, root=Path(tmp))
+
+    def test_every_code_obligation_has_a_mutated_control_and_lemmas_are_labelled(self):
+        # an unsat row without the lemma_ prefix reads the C# text and needs a *_control_* row that is sat
+        rows = (pilot.pull_pinch_geometry_obligations() + pilot.refine_non_manifold_loop_obligations()
+                + pilot.lipschitz_bisection_obligations())
+        controls = [r[0] for r in (pilot.band_mutation_rows() + pilot.loop_mutation_rows() + pilot.sphere_entry_mutation_rows())]
+        for name, _prem, _goal, expected, _logic in rows:
+            if expected == 'unsat' and not name.startswith('lemma_'):
+                with self.subTest(name=name):
+                    self.assertTrue(any(c.startswith(name + '_control_') for c in controls), name)
+        for c in controls:
+            self.assertFalse(c.startswith('lemma_'), c)
 
 
 if __name__ == '__main__':

@@ -1,110 +1,118 @@
-"""Local Z3 obligations, complexity witnesses, and binary64 replays for Alpha Wrap
-RefineNonManifold / PullPinchPoints (#1045) and R1 1-Lipschitz bisection worst cases.
+"""Local Z3 obligations, lemmas and binary64 replays for Alpha Wrap RefineNonManifold / PullPinchPoints (#1045).
 
-Formally verifies the geometric guarantees, parameter boundaries, and worst-case
-complexity of:
-  - mesh_ops/MeshAlphaWrap.cs: RefineNonManifold / MaxNonManifoldRounds (lines 192-193),
-    PullPinchPoints / PullMaxOffsets (213-215), rule_intersection (1369-1390),
-    project_to_offset (1459-1479), refine_non_manifold (1513-1589),
-    cells_moved_by_manifold_step (1742-1783), pinch_point (1789-1827),
-    pulled_pinch_point (1839-1862);
-  - mesh_ops/AlphaWrapOracle.cs: FirstEntry (433-443), sphere_entry (566-577);
-  - docs/design/ALPHA_WRAP_MANIFOLD_QUALITY.md (#1045) & ALPHA_WRAP_PAPER_NOTES.md.
-
-1. PullPinchPoints geometry, band cap, and angle bound (alpha > delta > 0; QF_NRA & QF_LRA):
-   - Given empty circumsphere B(c, r) (every vertex v at d_cv >= r), separation
-     s = min(delta, alpha - delta) with 0 < s < r, offset projection q with L = |q - c| > r - s,
-     and pulled point x = c + ((r - s) / L) * (q - c):
-     * parameter t = (r - s) / L lies strictly in (0, 1);
-     * x lies strictly inside B(c, r) (|x - c| = r - s < r);
-     * every existing vertex satisfies |x - v| >= s (triangle inequality; UNSAT to violate);
-     * negative control (SAT): variant C (half depth 0.5 * s, ALPHA_WRAP_MANIFOLD_QUALITY.md §2)
-       violates separation.
-   - Along the closest-point ray when cc is outside the offset (dc > delta, L = dc - delta > r - s,
-     dx = dc - (r - s)):
-     * geometric triangle-inequality clearance from any point y inside the open offset ball
-       (|y - q_I| < delta, dx <= d_xy + d_yq) proves d_xy > 0 (d_xy <= 0 is UNSAT);
-     * without the PullMaxOffsets = 2.0 cap, dx = 3.3 * delta is SAT (reproducing Soup 28 in
-       AlphaWrapPullPinchTests.cs:95).
-   - Along the closest-point ray when cc lies inside the offset (0 <= dc < delta):
-     * project_to_offset moves away from q_I to q at distance delta, so L = delta - dc > r - s
-       and dx = dc + (r - s) < delta ALWAYS (dx >= delta is UNSAT!), proving why
-       pulled_pinch_point explicitly checks dx >= offset (MeshAlphaWrap.cs:1858).
-   - Law-of-sines angle bound (e / (2*R) >= s / (2*alpha)):
-     * holds for every gate facet (R <= alpha, e >= s; UNSAT to violate);
-     * broken by make_manifold flips (R > alpha even with e >= s; SAT, matching Soup 42);
-     * broken by variant C half-separation (R <= alpha, e >= 0.5 * s; SAT).
-2. RefineNonManifold per-cell guard, round progress, and LocalPinchTrials confirmation (QF_LIA):
-   - Models the actual per-cell MaxSteinerPoints guard (MeshAlphaWrap.cs:1559-1565) and
-     round-continuation guard (1571-1577): proves guarded insertion never exceeds MaxSteinerPoints
-     and every continuing round strictly advances both round count and Steiner count (with SAT
-     negative controls removing the MaxSteinerPoints guard and the inserted == 0 break).
-   - Proves LocalPinchTrials completeness when no remote pocket flips (with assumptions_sat) and
-     constructs the SAT remote-pocket-flip miss witness motivating the confirming full trial.
-3. R1 1-Lipschitz bisection worst case vs analytic sphere_entry (QF_LRA & QF_NRA):
-   - Proves 1-Lipschitz interval pruning soundness (with non-negative distances d_s >= 0, d_mid >= 0):
-     d(mid) - delta > (s1 - s0) / 2 => d(s) > delta for all s in [s0, s1] (UNSAT for d(s) <= delta),
-     with SAT negative controls for an overly tight (s1 - s0) / 4 guard and for a 2-Lipschitz function.
-   - Proves grazing-tangent non-pruning worst case: a segment at clearance delta + eps (eps > 0)
-     never enters the offset volume (UNSAT), yet defeats 1-Lipschitz pruning across the entire
-     quadratic band u^2 <= 2*delta*(half_w - eps) (UNSAT to prune in QF_NRA; SAT outside the band),
-     yielding Omega(sqrt(delta / eps)) unpruned intervals at depth ~ log2(L / eps), whereas
-     AlphaWrapOracle.sphere_entry's quadratic discriminant (B^2 - A*C < 0 => A*t^2 + 2*B*t + C > 0)
-     soundly rejects every grazing tangent in O(1) (with SAT hit negative control).
-4. Three binary64 replays mirroring MeshAlphaWrap and AlphaWrapOracle:
-   - Replay 1: pulled_pinch_point on non-degenerate 3D inscribed tetrahedra (exact Fraction
-     Orient3d & InSphere, matching C# project_to_offset rounding order) for Soup 42 (strict fails,
-     pulled accepted at 1.5*offset with tight min_sep == depth) and Soup 28 (3.3*offset rejected
-     by PullMaxOffsets = 2.0).
-   - Replay 2: grazing tangent at eps = 2^-20: 1-Lipschitz bisection expands 627 distance queries
-     across 19 levels while sphere_entry rejects in 1 discriminant check.
-   - Replay 3: rule_intersection 60-step exit-bisection stalls near t = 1 (7 mid stalls) and at
-     UTM scale 5e6 (28 consecutive coordinate stalls / 30 redundant evaluations).
+What is checked against the C# text (rows without the `lemma_` prefix; each is read from the source and has a `_control_` row that
+reruns it on a one-change copy of the source and must be sat):
+  - pulled_pinch_point's accept test (`dx >= offset && dx <= PullMaxOffsets * offset`): an accepted pulled point is at most
+    2 offsets from the input (the cap), and the test rejects the ray where cc lies inside the offset (it is the lower guard that does);
+  - the Steiner limit guard `steiner >= MaxSteinerPoints` before the insertions of refine_non_manifold and of the refine_and_carve
+    loop (steiner stays <= MaxSteinerPoints) and the `inserted == 0` break (a continuing round adds Steiner points);
+  - sphere_entry's `disc < 0` rejection (no hit); a `disc <= 0` copy is sat (a tangent is a hit).
+Lemmas (`lemma_*`, premise-level geometry, no C# text behind them): the pulled point's parameter, separation and clearance from the
+offset ball, the law-of-sines angle bound, and the 1-Lipschitz bisection analysis (the C# does not prune; its exit bisection runs
+60 fixed steps, so that section is design analysis of the alternative, not a model of the code).
+Pinned for drift detection only, not modelled: project_to_offset and pinch_point. Not pinned: FirstEntry, rule_intersection,
+cells_moved_by_manifold_step (LocalPinchTrials confirmation) and the option fields; nothing here proves them.
+Real-arithmetic assumption: see ASSUMPTIONS in the report (binary64 is only replayed in Python mirrors).
+Replays: pulled_pinch_point on inscribed tetrahedra (Soup 42 accepted at 1.5 offsets, Soup 28 rejected by the cap), the grazing
+tangent (1-Lipschitz bisection 627 queries vs one discriminant test), rule_intersection's 60-step bisection stalls.
 """
 from fractions import Fraction
 import math
+import re
 import sys
 import z3
 
-from check_pilot_obligations import check_expr, main, report, source_contract
+from check_pilot_obligations import ROOT, check_expr, main, report, source_contract
 
 WRAP_SOURCE = 'mesh_ops/MeshAlphaWrap.cs'
 ORACLE_SOURCE = 'mesh_ops/AlphaWrapOracle.cs'
 
+# Modelled: PullMaxOffsets and the accept test of pulled_pinch_point, the insertion guard of refine_and_carve_loop, the limit guard and
+# the `inserted == 0` break of refine_non_manifold (obligations read from these spans; mutated source copies make them sat).
+# Pinned for drift detection only, NOT modelled: project_to_offset (the ray premises of the lemmas) and pinch_point. Not pinned
+# (nothing models them): FirstEntry, rule_intersection, cells_moved_by_manifold_step, the RefineNonManifold / PullPinchPoints options.
 WRAP_ANCHORS = [
-    ('public bool RefineNonManifold = true;', '/// <summary>',
-     '7eec70271f971bde0984ef7bfc08d6009db9c0aa32241c0fed70e9beb70d40ea'),
-    ('public bool PullPinchPoints = false;', 'public double RefineMinAngleDegrees',
-     '9b2f5d3119def5f81c1c2fb7736846e4281a3b67b76a327f9c9e22dfd922acd1'),
-    ('bool rule_intersection(Vector3d from, Vector3d to, out Vector3d p)', 'double vertex_distance(int v, RoundGate g = null)',
-     '1dcd54814b2888519a0844314e8d7e50c645a1c198e9fadf4ac09b6d2b0484dc'),
+    ('internal const double PullMaxOffsets', '/// <summary>',
+     '7fdcd5720faa08d121e1a8638ea1e075393fdd6799a5cba9e956e8f97924a711'),
     ('bool project_to_offset(int c, int i, Vector3d cc, out Vector3d p)', '// ---- post-processing ----',
      '419a5e5bdec44106c4e8c25db64cbdf941adb6d8b9f109e2320bc2005e0fb9b4'),
+    ('if (insert) {', 'if (which == 1) rule1++;',
+     '60bbc07c7bda0f50869c81990758e0698e0d94532c4f8904b417a4cea88d0a0e'),
     ('WrapStatus refine_non_manifold(bool confirm = true)', '// (totals: the pinch refinement runs again after the quality refinement)',
      '07baa4065b2552b23f453327ed4e30d0d972600bf8865695513a1d9fa847b734'),
-    ('WrapStatus cells_moved_by_manifold_step(List<int> moved, out bool local, bool full = false)', 'bool lastPinchPulled;',
-     '97a35675835b175c2d98f091b0c0ba00cb455ec6d866c0a469930364d35bf274'),
     ('bool pinch_point(int c, out Vector3d p)', 'bool pulled_pinch_point(int c, Vector3d cc, double depth, out Vector3d p)',
      '445cba7c7cd51c802296922b53ec35c86f6014d55543037d8b6e5a20ff73ed2d'),
     ('bool pulled_pinch_point(int c, Vector3d cc, double depth, out Vector3d p)', 'int[] pocketStamp = new int[0];',
      '96227d30a947e1678f3974c6ca53536f94eb88e65ac38a954006a44411540596'),
 ]
 
+# sphere_entry: the discriminant test is modelled (read from the text). FirstEntry is not pinned.
 ORACLE_ANCHORS = [
-    ('public double FirstEntry(Vector3d a, Vector3d b, double r)', 'internal double PrimitiveEntry(',
-     '902d30e6bb1d75acf3e936781c7b7be3eb1cb7ffdfdffe4354dd5877c2f2b9a2'),
     ('static double sphere_entry(Vector3d a, Vector3d d, Vector3d c, double r, double tmax)', 'static double capsule_entry(',
      '241e2501cb1ecdeeb7c749caf78b81498acc21116318d6ee2bd1a51e21e81d8a'),
 ]
 
 
-def pull_pinch_geometry_obligations():
-    """Verify PullPinchPoints separation, containment, offset-band clearance, cap necessity, and angle bound."""
+def _read(path):
+    return (ROOT / path).read_text(encoding='utf-8-sig')
+
+
+def _section(text, start, end):
+    left = text.index(start)
+    return text[left:text.index(end, left + len(start))]
+
+
+def _parse_band(wrap):
+    """The accept test of pulled_pinch_point read from the C# text: (lower guard, upper guard, PullMaxOffsets)."""
+    sec = _section(wrap, 'bool pulled_pinch_point(int c, Vector3d cc, double depth, out Vector3d p)', 'int[] pocketStamp = new int[0];')
+    m = re.search(r'if \(!\(([^\n]*)\)\)\s*return false;\s*p = x;', sec)
+    if not m:
+        raise ValueError('pulled_pinch_point: band guard not recognised')
+    parts = [t.strip() for t in m.group(1).split('&&')]
+    known = {'dx >= offset': 'lower', 'dx <= PullMaxOffsets * offset': 'upper'}
+    if not parts or any(t not in known for t in parts):
+        raise ValueError(f'pulled_pinch_point: band guard not recognised: {parts}')
+    cap = re.search(r'internal const double PullMaxOffsets = ([0-9.]+);', wrap)
+    if not cap:
+        raise ValueError('PullMaxOffsets not recognised')
+    return ('dx >= offset' in parts, 'dx <= PullMaxOffsets * offset' in parts, float(cap.group(1)))
+
+
+def _parse_limit_guard(text):
+    """True when `if (steiner >= MaxSteinerPoints) {` precedes the insertion in text (a `>` or other form returns False)."""
+    return 'if (steiner >= MaxSteinerPoints) {' in text
+
+
+def _insert_site_text(wrap):
+    return _section(wrap, 'if (insert) {', 'if (which == 1) rule1++;')
+
+
+def _pinch_round_text(wrap):
+    return _section(wrap, 'int inserted = 0;', 'rounds++;')
+
+
+# Spec of the band, ALPHA_WRAP_MANIFOLD_QUALITY.md (PullPinchPoints): a pulled point is at most 2 offsets from the input.
+SPEC_BAND_OFFSETS = 2
+
+
+def pull_pinch_geometry_obligations(wrap=None):
+    """Lemmas about the pulled point (premise-level geometry, no C# text behind: lemma_*) and two obligations
+    read from the C# accept test of pulled_pinch_point (the band guard and PullMaxOffsets)."""
+    wrap = _read(WRAP_SOURCE) if wrap is None else wrap
+    lower, upper, cap = _parse_band(wrap)
     rows = []
 
-    # 1. Pulled-point parameter, circumsphere containment, and vertex separation (QF_NRA, 6 vars)
+    def accept(dx, offset):
+        conds = []
+        if lower:
+            conds.append(dx >= offset)
+        if upper:
+            conds.append(dx <= cap * offset)
+        return z3.And(*conds) if conds else z3.BoolVal(True)
+
+    # 1. Lemmas: parameter, containment and separation of x = c + t (q - c), t L = r - s (QF_NRA)
     r, s, L, t, d_cv, d_xv = z3.Reals('r s L t d_cv d_xv')
-    d_cx = t * L
+    d_cx = t * L   # |x - c| = t |q - c| for x on the segment c..q (definition of x, a lemma)
     sep_prem = [
         r > 0, s > 0, s < r,
         L > r - s,
@@ -113,328 +121,192 @@ def pull_pinch_geometry_obligations():
         d_xv >= 0,
         d_cv <= d_cx + d_xv,  # triangle inequality |v - c| <= |x - c| + |x - v|
     ]
-    rows.append(('pull_sep_assumptions_sat', sep_prem, z3.And(r == 12, s == 1, L == 12), 'sat', 'QF_NRA'))
-    rows.append((
-        'pulled_point_parameter_strictly_inside_segment',
-        sep_prem,
-        z3.Or(t <= 0, t >= 1),
-        'unsat',
-        'QF_NRA',
-    ))
-    rows.append((
-        'pulled_point_strictly_inside_circumsphere',
-        sep_prem,
-        d_cx >= r,
-        'unsat',
-        'QF_NRA',
-    ))
-    rows.append((
-        'pulled_point_preserves_separation',
-        sep_prem,
-        d_xv < s,
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control: variant C (half depth 0.5 * s, ALPHA_WRAP_MANIFOLD_QUALITY.md §2) violates separation
+    rows.append(('lemma_pull_sep_assumptions_sat', sep_prem, z3.And(r == 12, s == 1, L == 12), 'sat', 'QF_NRA'))
+    rows.append(('lemma_pulled_point_parameter_strictly_inside_segment', sep_prem, z3.Or(t <= 0, t >= 1), 'unsat', 'QF_NRA'))
+    rows.append(('lemma_pulled_point_preserves_separation', sep_prem, d_xv < s, 'unsat', 'QF_NRA'))
     varc_prem = [
         r > 0, s > 0, s < r,
         L > r - s / 2,
         t * L == r - s / 2,
-        d_cv >= r,
-        d_xv >= 0,
+        d_cv >= r, d_xv >= 0,
         d_cv <= d_cx + d_xv,
     ]
-    rows.append((
-        'variant_c_half_depth_violates_separation_negative_control',
-        varc_prem,
-        d_xv < s,
-        'sat',
-        'QF_NRA',
-    ))
+    # control of the separation lemma: variant C (half depth, ALPHA_WRAP_MANIFOLD_QUALITY.md 2) is the lemma with depth s/2
+    rows.append(('lemma_pulled_point_preserves_separation_control_variant_c_half_depth', varc_prem, d_xv < s, 'sat', 'QF_NRA'))
 
-    # 2. Outside-offset clearance along closest-point ray & 2*delta band cap (QF_LRA)
+    # 2. Lemma: clearance from the open offset ball when cc is outside it (QF_LRA)
     alpha, delta, r2, s2, dc, dx, d_xy, d_yq = z3.Reals('alpha delta r2 s2 dc dx d_xy d_yq')
     sep_def = s2 == z3.If(delta <= alpha - delta, delta, alpha - delta)
     ray_outside = [
         alpha > delta, delta > 0, sep_def,
-        r2 > s2,
-        dc > delta,
-        dc - delta > r2 - s2,
+        r2 > s2, dc > delta, dc - delta > r2 - s2,
         dx == dc - (r2 - s2),
         d_yq >= 0, d_yq < delta, d_xy >= 0,
-        dx <= d_xy + d_yq,  # triangle inequality: dx = dist(x, I) <= dist(x, q_I) <= dist(x, y) + dist(y, q_I)
+        dx <= d_xy + d_yq,
     ]
-    rows.append(('pull_band_assumptions_sat', ray_outside, z3.And(alpha == 10, delta == 1, dx == z3.Q(3, 2)), 'sat', 'QF_LRA'))
-    rows.append((
-        'pulled_point_clears_open_offset_ball_when_cc_outside',
-        ray_outside,
-        d_xy <= 0,
-        'unsat',
-        'QF_LRA',
-    ))
-    # Uncapped witness: without dx <= 2*delta (PullMaxOffsets), dx = 3.3*delta is reachable (Soup 28)
-    rows.append((
-        'pulled_point_uncapped_can_exceed_2delta_witness',
-        ray_outside,
-        dx == z3.Q(33, 10) * delta,
-        'sat',
-        'QF_LRA',
-    ))
+    rows.append(('lemma_pull_band_assumptions_sat', ray_outside, z3.And(alpha == 10, delta == 1, dx == z3.Q(3, 2)), 'sat', 'QF_LRA'))
+    rows.append(('lemma_pulled_point_clears_open_offset_ball_when_cc_outside', ray_outside, d_xy <= 0, 'unsat', 'QF_LRA'))
+    rows.append(('lemma_pulled_point_clears_open_offset_ball_control_ball_radius_2delta', [p for p in ray_outside[:-4]] + [d_yq >= 0, d_yq < 2 * delta, d_xy >= 0, dx <= d_xy + d_yq], d_xy <= 0, 'sat', 'QF_LRA'))
 
-    # 3. Inside-offset ray (0 <= dc < delta): project_to_offset moves away from q_I to q at distance delta,
-    #    so L = delta - dc > r2 - s2 and |x - q_I| = dc + (r2 - s2) < delta ALWAYS (dx >= delta is UNSAT!),
-    #    proving why pulled_pinch_point explicitly checks dx >= offset (MeshAlphaWrap.cs:1858).
+    # 3. From the C# text: the band guard accepts at most SPEC_BAND_OFFSETS offsets (PullMaxOffsets). QF_LRA.
+    off, dxa = z3.Reals('off dx_accept')
+    band_prem = [off > 0, dxa >= 0, accept(dxa, off)]
+    rows.append(('pulled_point_accept_test_is_satisfiable', band_prem, dxa == 3 * off / 2, 'sat', 'QF_LRA'))
+    rows.append(('pulled_point_accepted_only_within_the_spec_band_cap', band_prem, dxa > SPEC_BAND_OFFSETS * off, 'unsat', 'QF_LRA'))
+    # 4. From the C# text: the accept test rejects the cc-inside-offset ray (dx <= |x - q_I| = dc + (r2 - s2) < delta, using
+    #    oracle.Distance(x) <= dist(x, q_I)) whatever PullMaxOffsets is; only the lower guard `dx >= offset` rejects it.
     ray_inside = [
         alpha > delta, delta > 0, sep_def,
-        r2 > s2,
-        dc >= 0, dc < delta,
+        r2 > s2, dc >= 0, dc < delta,
         delta - dc > r2 - s2,
-        dx == dc + (r2 - s2),
+        dx >= 0, dx <= dc + (r2 - s2),
     ]
     rows.append((
-        'pull_inside_offset_assumptions_sat',
-        ray_inside,
-        z3.And(alpha == 10, delta == 1, dc == z3.Q(1, 10), r2 == z3.Q(3, 2)),
-        'sat',
-        'QF_LRA',
-    ))
+        'pulled_point_accept_test_rejects_the_cc_inside_offset_ray',
+        ray_inside + [accept(dx, delta)], dx >= 0, 'unsat', 'QF_LRA'))
     rows.append((
-        'pulled_point_cc_inside_offset_stays_strictly_inside_offset',
-        ray_inside,
-        dx >= delta,
-        'unsat',
-        'QF_LRA',
-    ))
+        'pulled_point_accept_test_rejects_the_cc_inside_offset_ray_is_reachable_without_the_guard',
+        ray_inside, dx < delta, 'sat', 'QF_LRA'))
 
-    # 4. Minimum angle bound sin(theta_min) = e / (2*R) >= s / (2*alpha) <=> e*alpha >= s*R (QF_NRA, 5 vars)
+    # 5. Lemma: angle bound e / (2R) >= s / (2 alpha) (law of sines; QF_NRA)
     a3, d3, s3, R3, e3 = z3.Reals('a3 d3 s3 R3 e3')
     ang_base = [a3 > d3, d3 > 0, s3 == z3.If(d3 <= a3 - d3, d3, a3 - d3), R3 > 0, e3 > 0]
-    rows.append(('angle_bound_assumptions_sat', ang_base + [R3 <= a3, e3 >= s3], z3.And(a3 == 10, d3 == 1), 'sat', 'QF_NRA'))
-    rows.append((
-        'gate_facet_keeps_min_angle_bound',
-        ang_base + [R3 <= a3, e3 >= s3],
-        e3 * a3 < s3 * R3,
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control: make_manifold flip exposes R3 > a3 (breaks bound even when separation e3 >= s3 holds; Soup 42)
-    rows.append((
-        'manifold_flip_facet_breaks_angle_bound_negative_control',
-        ang_base + [R3 > a3, e3 >= s3],
-        e3 * a3 < s3 * R3,
-        'sat',
-        'QF_NRA',
-    ))
-    # Negative control: variant C half-separation (2*e3 >= s3) breaks angle bound even on gate facets (R3 <= a3)
-    rows.append((
-        'variant_c_half_sep_breaks_angle_bound_negative_control',
-        ang_base + [R3 <= a3, 2 * e3 >= s3],
-        e3 * a3 < s3 * R3,
-        'sat',
-        'QF_NRA',
-    ))
+    rows.append(('lemma_angle_bound_assumptions_sat', ang_base + [R3 <= a3, e3 >= s3], z3.And(a3 == 10, d3 == 1), 'sat', 'QF_NRA'))
+    rows.append(('lemma_gate_facet_keeps_min_angle_bound', ang_base + [R3 <= a3, e3 >= s3], e3 * a3 < s3 * R3, 'unsat', 'QF_NRA'))
+    rows.append(('lemma_gate_facet_keeps_min_angle_bound_control_manifold_flip_R_above_alpha', ang_base + [R3 > a3, e3 >= s3], e3 * a3 < s3 * R3, 'sat', 'QF_NRA'))
+    rows.append(('lemma_gate_facet_keeps_min_angle_bound_control_half_separation', ang_base + [R3 <= a3, 2 * e3 >= s3], e3 * a3 < s3 * R3, 'sat', 'QF_NRA'))
     return rows
 
 
-def refine_non_manifold_loop_obligations():
-    """Verify refine_non_manifold per-cell guard, round progress, and LocalPinchTrials confirmation (QF_LIA)."""
+def band_mutation_rows():
+    """Mutated reruns of the two obligations read from the C# text: each must be sat on a one-change copy of the source."""
+    wrap = _read(WRAP_SOURCE)
+    guard = 'if (!(dx >= offset && dx <= PullMaxOffsets * offset))'
+    mutations = (
+        ('pulled_point_accepted_only_within_the_spec_band_cap', 'cap_4_offsets',
+         'internal const double PullMaxOffsets = 2.0;', 'internal const double PullMaxOffsets = 4.0;'),
+        ('pulled_point_accepted_only_within_the_spec_band_cap', 'no_upper_guard', guard, 'if (!(dx >= offset))'),
+        ('pulled_point_accept_test_rejects_the_cc_inside_offset_ray', 'no_lower_guard', guard, 'if (!(dx <= PullMaxOffsets * offset))'),
+    )
     rows = []
-
-    # 1. Model the actual per-cell MaxSteinerPoints guard and round-continuation check (MeshAlphaWrap.cs:1553-1579):
-    #    status: 0 = Success, 1 = PointLimitReached; try_ok: 1 if pinch_point & insert_steiner succeed, else 0.
-    rnd, max_rnd, st0, st1, max_st, ins0, ins1, try_ok, status1, cont = z3.Ints(
-        'rnd max_rnd st0 st1 max_st ins0 ins1 try_ok status1 cont'
-    )
-    step_base = [
-        max_rnd >= 1, max_st >= 1,
-        0 <= rnd, rnd < max_rnd,
-        0 <= st0, st0 <= max_st,
-        ins0 == 0,
-        z3.Or(try_ok == 0, try_ok == 1),
-    ]
-    # Guarded per-cell transition (lines 1559-1566):
-    #   if (st0 >= max_st) { status1 = 1; st1 = st0; ins1 = ins0; }
-    #   else if (try_ok == 1) { status1 = 0; st1 = st0 + 1; ins1 = ins0 + 1; }
-    #   else { status1 = 0; st1 = st0; ins1 = ins0; }
-    guarded_step = step_base + [
-        status1 == z3.If(st0 >= max_st, 1, 0),
-        st1 == z3.If(z3.And(st0 < max_st, try_ok == 1), st0 + 1, st0),
-        ins1 == z3.If(z3.And(st0 < max_st, try_ok == 1), ins0 + 1, ins0),
-        # Round continues iff status1 == 0 and ins1 > 0 (lines 1571, 1577)
-        cont == z3.If(z3.And(status1 == 0, ins1 > 0), 1, 0),
-    ]
-    rows.append(('refine_step_assumptions_sat', guarded_step, z3.And(cont == 1, st0 == 0, max_st == 5), 'sat', 'QF_LIA'))
-    rows.append((
-        'refine_non_manifold_step_respects_point_limit',
-        guarded_step,
-        st1 > max_st,
-        'unsat',
-        'QF_LIA',
-    ))
-    rows.append((
-        'refine_non_manifold_continuing_round_strict_progress',
-        guarded_step + [cont == 1],
-        z3.Or(rnd + 1 > max_rnd, st1 <= st0, st1 > max_st),
-        'unsat',
-        'QF_LIA',
-    ))
-    # Negative control 1: dropping the `if (steiner >= MaxSteinerPoints)` guard allows exceeding max_st
-    unguarded_limit = step_base + [
-        status1 == 0,
-        st1 == z3.If(try_ok == 1, st0 + 1, st0),
-        ins1 == z3.If(try_ok == 1, ins0 + 1, ins0),
-    ]
-    rows.append((
-        'refine_non_manifold_without_point_limit_guard_overflows_negative_control',
-        unguarded_limit,
-        st1 > max_st,
-        'sat',
-        'QF_LIA',
-    ))
-    # Negative control 2: dropping `if (inserted == 0) break;` allows a continuing round with zero Steiner progress
-    no_zero_break = step_base + [
-        status1 == z3.If(st0 >= max_st, 1, 0),
-        st1 == z3.If(z3.And(st0 < max_st, try_ok == 1), st0 + 1, st0),
-        ins1 == z3.If(z3.And(st0 < max_st, try_ok == 1), ins0 + 1, ins0),
-        cont == z3.If(status1 == 0, 1, 0),
-    ]
-    rows.append((
-        'refine_non_manifold_without_zero_insert_break_stalls_negative_control',
-        no_zero_break + [cont == 1],
-        st1 <= st0,
-        'sat',
-        'QF_LIA',
-    ))
-
-    # 2. LocalPinchTrials confirmation necessity (MeshAlphaWrap.cs:1537-1545 & 1755-1763):
-    #    A vertex v outside changedSinceTrial & lastTrialVertices (in_seeds == 0) can become non-manifold
-    #    when remove_pockets flips an enclosed pocket cell incident to v -> local trial misses it, full catches it.
-    in_seeds, pocket_flip, was_nm, is_nm, local_found, full_found = z3.Ints(
-        'in_seeds pocket_flip was_nm is_nm local_found full_found'
-    )
-    trial_prem = [
-        z3.Or(in_seeds == 0, in_seeds == 1),
-        z3.Or(pocket_flip == 0, pocket_flip == 1),
-        z3.Or(was_nm == 0, was_nm == 1),
-        z3.Or(is_nm == 0, is_nm == 1),
-        # If neither changed (in_seeds == 0) nor pocket-flipped (pocket_flip == 0), a manifold vertex stays manifold
-        z3.Implies(z3.And(in_seeds == 0, pocket_flip == 0, was_nm == 0), is_nm == 0),
-        local_found == z3.If(z3.And(in_seeds == 1, is_nm == 1), 1, 0),
-        full_found == is_nm,
-    ]
-    rows.append((
-        'local_trial_assumptions_sat',
-        trial_prem + [pocket_flip == 0, was_nm == 0],
-        z3.And(in_seeds == 1, is_nm == 1),
-        'sat',
-        'QF_LIA',
-    ))
-    rows.append((
-        'local_trial_complete_without_pocket_flip',
-        trial_prem + [pocket_flip == 0, was_nm == 0],
-        z3.And(full_found == 1, local_found == 0),
-        'unsat',
-        'QF_LIA',
-    ))
-    rows.append((
-        'local_trial_can_miss_remote_pocket_flip_witness',
-        trial_prem + [was_nm == 0],
-        z3.And(full_found == 1, local_found == 0),
-        'sat',
-        'QF_LIA',
-    ))
+    for target, name, old, new in mutations:
+        if wrap.count(old) != 1:
+            raise ValueError(f'band mutation {name}: expected one match')
+        row = next(r for r in pull_pinch_geometry_obligations(wrap.replace(old, new)) if r[0] == target)
+        rows.append((f'{target}_control_{name}',) + row[1:3] + ('sat', 'QF_LRA'))
     return rows
 
 
-def lipschitz_bisection_obligations():
-    """Verify 1-Lipschitz pruning soundness, grazing-tangent non-pruning worst case, and analytic sphere_entry."""
+def _steiner_step_rows(prefix, wrap, guard_text):
+    """One guarded insertion keeps steiner <= MaxSteinerPoints (the guard read from the C# text)."""
+    st0, st1, max_st = z3.Ints('st0 st1 max_st')
+    guard = _parse_limit_guard(guard_text)
+    ok = z3.And(st0 < max_st) if guard else z3.BoolVal(True)   # guard `steiner >= Max` rejects st0 >= max_st
+    prem = [max_st >= 1, 0 <= st0, st0 <= max_st, ok, st1 == st0 + 1]   # insert_steiner does steiner++ (MeshAlphaWrap.cs:1266)
+    return [(f'{prefix}_insertion_keeps_the_point_limit', prem, st1 > max_st, 'unsat', 'QF_LIA'),
+            (f'{prefix}_insertion_can_be_made_at_the_limit_minus_one', prem, st0 == max_st - 1, 'sat', 'QF_LIA')]
+
+
+def refine_non_manifold_loop_obligations(wrap=None):
+    """Steiner-count and round-progress obligations whose structure (limit guards, `inserted == 0` break) is read from the C# text."""
+    wrap = _read(WRAP_SOURCE) if wrap is None else wrap
+    rows = []
+    # 1. The count: every insertion of the pinch round and of refine_and_carve (which runs after each round) sits behind
+    #    `if (steiner >= MaxSteinerPoints)` and adds one to steiner (insert_steiner, :1266): steiner <= MaxSteinerPoints.
+    rows += _steiner_step_rows('refine_non_manifold_pinch', wrap, _pinch_round_text(wrap))
+    rows += _steiner_step_rows('refine_and_carve', wrap, _insert_site_text(wrap))
+    # 2. Round progress: a round continues only when `inserted > 0`; each insertion adds one steiner point.
+    pr = _pinch_round_text(wrap)
+    has_zero_break = bool(re.search(r'if \(inserted == 0\)\s*break;', pr))
+    st0, st1, ins, cont = z3.Ints('p_st0 p_st1 p_ins p_cont')
+    prog = [0 <= st0, 0 <= ins, st1 == st0 + ins,   # inserted counts the successful insert_steiner calls (steiner++ each)
+            cont == (z3.If(ins > 0, 1, 0) if has_zero_break else 1)]
+    rows.append(('refine_non_manifold_continuing_round_adds_steiner_points', prog + [cont == 1], st1 <= st0, 'unsat', 'QF_LIA'))
+    rows.append(('refine_non_manifold_round_can_continue', prog + [cont == 1], st1 == st0 + 1, 'sat', 'QF_LIA'))
+    return rows
+
+
+def loop_mutation_rows():
+    wrap = _read(WRAP_SOURCE)
+    rows = []
+    pr = _pinch_round_text(wrap)
+    old = 'if (steiner >= MaxSteinerPoints) {'
+    bad = pr.replace(old, 'if (steiner > MaxSteinerPoints) {', 1)
+    assert bad != pr
+    mutated = wrap.replace(pr, bad, 1)
+    rows.append(next(
+        (f'refine_non_manifold_pinch_insertion_keeps_the_point_limit_control_guard_is_gt',) + r[1:3] + ('sat', 'QF_LIA')
+        for r in _steiner_step_rows('refine_non_manifold_pinch', mutated, _pinch_round_text(mutated))
+        if r[0].endswith('keeps_the_point_limit')))
+    site = _insert_site_text(wrap)
+    mutated = wrap.replace(site, site.replace(old, 'if (steiner > MaxSteinerPoints) {', 1), 1)
+    rows.append(next(
+        ('refine_and_carve_insertion_keeps_the_point_limit_control_guard_is_gt',) + r[1:3] + ('sat', 'QF_LIA')
+        for r in _steiner_step_rows('refine_and_carve', mutated, _insert_site_text(mutated))
+        if r[0].endswith('keeps_the_point_limit')))
+    mutated = wrap.replace('if (inserted == 0)\n                    break;', '// removed')
+    assert mutated != wrap
+    rows.append(('refine_non_manifold_continuing_round_adds_steiner_points_control_no_zero_insert_break',)
+                + next(r for r in refine_non_manifold_loop_obligations(mutated)
+                       if r[0] == 'refine_non_manifold_continuing_round_adds_steiner_points')[1:3] + ('sat', 'QF_LIA'))
+    return rows
+
+
+def lipschitz_bisection_obligations(oracle=None):
+    """Lemmas about a 1-Lipschitz bisection (design analysis; the C# exit bisection runs 60 fixed steps with no pruning, so no C#
+    text is modelled by lemma_*) and the discriminant test of sphere_entry read from the C# text."""
+    oracle = _read(ORACLE_SOURCE) if oracle is None else oracle
     rows = []
 
-    # 1. 1-Lipschitz interval pruning soundness along arclength [s0, s1] with non-negative distances (QF_LRA, 6 vars)
     s0, s1, s, delta, d_mid, d_s = z3.Reals('s0 s1 s delta d_mid d_s')
     sm = (s0 + s1) / 2
     dist_to_mid = z3.If(s >= sm, s - sm, sm - s)
     lip_domain = [delta > 0, s0 < s1, s0 <= s, s <= s1, d_mid >= 0, d_s >= 0]
-    lip1_prem = lip_domain + [
-        d_mid - d_s <= dist_to_mid,  # 1-Lipschitz lower bound on d(s)
-        d_mid - delta > (s1 - s0) / 2,
-    ]
-    rows.append(('lipschitz_prune_assumptions_sat', lip1_prem, z3.And(s0 == 0, s1 == 1, delta == 1, d_mid == 2), 'sat', 'QF_LRA'))
+    lip1_prem = lip_domain + [d_mid - d_s <= dist_to_mid, d_mid - delta > (s1 - s0) / 2]
+    rows.append(('lemma_lipschitz_prune_assumptions_sat', lip1_prem, z3.And(s0 == 0, s1 == 1, delta == 1, d_mid == 2), 'sat', 'QF_LRA'))
+    rows.append(('lemma_lipschitz_1_interval_pruning_sound', lip1_prem, d_s <= delta, 'unsat', 'QF_LRA'))
     rows.append((
-        'lipschitz_1_interval_pruning_sound',
-        lip1_prem,
-        d_s <= delta,
-        'unsat',
-        'QF_LRA',
-    ))
-    # Negative control 1: overly tight quarter-width guard (s1 - s0) / 4 admits an offset entry with d_s >= 0 (SAT)
+        'lemma_lipschitz_1_interval_pruning_sound_control_quarter_width_guard',
+        lip_domain + [d_mid - d_s <= dist_to_mid, d_mid - delta > (s1 - s0) / 4], d_s <= delta, 'sat', 'QF_LRA'))
     rows.append((
-        'lipschitz_quarter_width_guard_unsound_negative_control',
-        lip_domain + [d_mid - d_s <= dist_to_mid, d_mid - delta > (s1 - s0) / 4],
-        d_s <= delta,
-        'sat',
-        'QF_LRA',
-    ))
-    # Negative control 2: 2-Lipschitz function violates 1-Lipschitz pruning guard with d_s >= 0 (SAT)
-    rows.append((
-        'lipschitz_2_violates_1lipschitz_pruning_negative_control',
-        lip_domain + [d_mid - d_s <= 2 * dist_to_mid, d_mid - delta > (s1 - s0) / 2],
-        d_s <= delta,
-        'sat',
-        'QF_LRA',
-    ))
+        'lemma_lipschitz_1_interval_pruning_sound_control_2_lipschitz',
+        lip_domain + [d_mid - d_s <= 2 * dist_to_mid, d_mid - delta > (s1 - s0) / 2], d_s <= delta, 'sat', 'QF_LRA'))
 
-    # 2. Grazing-tangent worst case: segment at closest distance delta + eps > delta never enters offset,
-    #    yet defeats 1-Lipschitz pruning across the entire quadratic band u^2 <= 2*delta*(half_w - eps),
-    #    giving Omega(sqrt(delta / eps)) unpruned intervals of width 2*half_w (QF_NRA, 5 vars)
     u, del_g, eps, d_u, half_w = z3.Reals('u del_g eps d_u half_w')
     graz_prem = [del_g > 0, eps > 0, d_u >= 0, d_u * d_u == u * u + (del_g + eps) * (del_g + eps)]
-    rows.append(('grazing_tangent_assumptions_sat', graz_prem, z3.And(u == 0, del_g == 1, eps == z3.Q(1, 1000)), 'sat', 'QF_NRA'))
-    rows.append((
-        'grazing_tangent_never_enters_offset',
-        graz_prem,
-        d_u <= del_g,
-        'unsat',
-        'QF_NRA',
-    ))
+    rows.append(('lemma_grazing_tangent_assumptions_sat', graz_prem, z3.And(u == 0, del_g == 1, eps == z3.Q(1, 1000)), 'sat', 'QF_NRA'))
+    rows.append(('lemma_grazing_tangent_never_enters_offset', graz_prem, d_u <= del_g, 'unsat', 'QF_NRA'))
     band_prem = graz_prem + [half_w >= eps, u * u <= 2 * del_g * (half_w - eps)]
-    rows.append(('grazing_band_assumptions_sat', band_prem, z3.And(del_g == 1, eps == z3.Q(1, 100), half_w == z3.Q(1, 10), u == z3.Q(1, 5)), 'sat', 'QF_NRA'))
     rows.append((
-        'grazing_tangent_quadratic_band_defeats_lipschitz_pruning',
-        band_prem,
-        d_u - del_g > half_w,
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control: outside the exact quadratic band, 1-Lipschitz pruning succeeds (SAT)
+        'lemma_grazing_band_assumptions_sat', band_prem,
+        z3.And(del_g == 1, eps == z3.Q(1, 100), half_w == z3.Q(1, 10), u == z3.Q(1, 5)), 'sat', 'QF_NRA'))
+    rows.append(('lemma_grazing_tangent_quadratic_band_defeats_lipschitz_pruning', band_prem, d_u - del_g > half_w, 'unsat', 'QF_NRA'))
     rows.append((
-        'grazing_tangent_outside_band_prunes_negative_control',
-        graz_prem + [half_w >= eps, u * u > (half_w - eps) * (2 * del_g + half_w + eps)],
-        d_u - del_g > half_w,
-        'sat',
-        'QF_NRA',
-    ))
+        'lemma_grazing_tangent_quadratic_band_defeats_lipschitz_pruning_control_outside_band',
+        graz_prem + [half_w >= eps, u * u > (half_w - eps) * (2 * del_g + half_w + eps)], d_u - del_g > half_w, 'sat', 'QF_NRA'))
 
-    # 3. Analytic sphere_entry discriminant soundness (AlphaWrapOracle.cs:566-577; QF_NRA, 4 vars)
+    # sphere_entry's rejection test read from the C#: `if (disc < 0) return -1;`
+    m = re.search(r'double disc = B \* B - A \* C;\s*if \(disc (<=|<) 0\) return -1;', _section(
+        oracle, 'static double sphere_entry(Vector3d a, Vector3d d, Vector3d c, double r, double tmax)', 'static double capsule_entry('))
+    if not m:
+        raise ValueError('sphere_entry: discriminant test not recognised')
     A, B, C, tau = z3.Reals('A B C tau')
-    disc_prem = [A > 0, B * B - A * C < 0]
-    rows.append(('sphere_entry_disc_assumptions_sat', disc_prem, z3.And(A == 1, B == 0, C == 1), 'sat', 'QF_NRA'))
+    disc = B * B - A * C
+    rejected = disc < 0 if m.group(1) == '<' else disc <= 0
     rows.append((
-        'analytic_sphere_entry_negative_disc_rejects_all_t',
-        disc_prem,
-        A * tau * tau + 2 * B * tau + C <= 0,
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control: non-negative discriminant with B < 0, C > 0 admits a positive entry root (SAT)
-    rows.append((
-        'analytic_sphere_entry_nonnegative_disc_admits_hit_negative_control',
-        [A > 0, B < 0, C > 0, B * B - A * C >= 0],
-        z3.And(tau > 0, A * tau * tau + 2 * B * tau + C <= 0),
-        'sat',
-        'QF_NRA',
-    ))
+        'sphere_entry_rejected_discriminant_admits_no_hit',
+        [A > 0, rejected], z3.And(tau >= 0, A * tau * tau + 2 * B * tau + C <= 0), 'unsat' if m.group(1) == '<' else 'sat', 'QF_NRA'))
     return rows
+
+
+def sphere_entry_mutation_rows():
+    oracle = _read(ORACLE_SOURCE)
+    sec = _section(oracle, 'static double sphere_entry(Vector3d a, Vector3d d, Vector3d c, double r, double tmax)', 'static double capsule_entry(')
+    if sec.count('if (disc < 0) return -1;') != 1:
+        raise ValueError('sphere_entry mutation: expected one match')
+    mutated = lipschitz_bisection_obligations(oracle.replace(sec, sec.replace('if (disc < 0) return -1;', 'if (disc <= 0) return -1;')))
+    r0 = next(r for r in mutated if r[0] == 'sphere_entry_rejected_discriminant_admits_no_hit')
+    return [('sphere_entry_rejected_discriminant_admits_no_hit_control_rejects_tangent',) + r0[1:3] + ('sat', 'QF_NRA')]
 
 
 # ---- Python binary64 mirrors & exact rational predicates for replay_fp() ----
@@ -672,20 +544,34 @@ def replay_fp():
     return replays
 
 
+ASSUMPTIONS = [
+    'Real arithmetic: the obligations are over the reals, the C# computes in binary64. There is no floating-point link; the '
+    'binary64 replays are Python mirrors (not the C# code) of pulled_pinch_point, sphere_entry and the exit bisection.',
+    'lemma_* rows are premise-level geometry or design analysis with no C# text behind them (the 1-Lipschitz bisection is not in '
+    'the C#, which runs 60 fixed steps without pruning); they are labelled as lemmas.',
+    'insert_steiner adds one to steiner per successful insertion (MeshAlphaWrap.cs:1266, not pinned); the parallel-round guard '
+    '(steiner + keptInsertions) and the quality loop are not modelled.',
+    'oracle.Distance(x) <= dist(x, q_I): the oracle distance is a minimum over the input, q_I is an input point (not pinned).',
+]
+
+
 def run(timeout_ms=120000):
     source_contract(WRAP_SOURCE, WRAP_ANCHORS)
     source_contract(ORACLE_SOURCE, ORACLE_ANCHORS)
     obligations = (
         pull_pinch_geometry_obligations()
+        + band_mutation_rows()
         + refine_non_manifold_loop_obligations()
+        + loop_mutation_rows()
         + lipschitz_bisection_obligations()
+        + sphere_entry_mutation_rows()
     )
     rows = [
         check_expr(name, prem, goal, expected, timeout_ms, logic)
         for name, prem, goal, expected, logic in obligations
     ]
     replays = replay_fp()
-    out = report(rows, replays=replays)
+    out = report(rows, replays=replays, assumptions=ASSUMPTIONS)
     out['passed'] = out['passed'] and all(r['passed'] for r in replays)
     return out
 
