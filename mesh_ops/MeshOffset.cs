@@ -37,7 +37,9 @@ namespace gs
     /// Input: a closed, consistently outward oriented mesh without self-intersections (the sign of sd comes from the exact
     /// ray-crossing parity of DMeshAABBTree3.IsInside, which is only meaningful for such meshes; repair others first, eg with
     /// MeshRobustRepair, or wrap them with MeshAlphaWrap). Open meshes (NotClosed) and inside-out ones (negative volume,
-    /// InsideOut) are refused; self-intersections are not checked here.
+    /// InsideOut) are refused, and so is an input whose winding number is outside {0, 1} somewhere (Status InvalidInput, #1832: it
+    /// overlaps itself or nests a shell in one of the same orientation; the parity sign would make a cavity there). Self-intersections
+    /// that are only contacts (touching parts) are accepted.
     ///
     /// Not promised: triangle quality. Degenerate (zero-area) triangles were measured in 1 of 32 benchmark cases (the chamfer inset
     /// at a cell of |Distance| / 8: three dual contouring vertices on a crease line in one triangle) until DualContouring's quad
@@ -58,7 +60,12 @@ namespace gs
         {
             /// <summary> Result is set: closed and manifold; see SelfIntersectionFree and BandCertified </summary>
             Success,
-            /// <summary> null or empty mesh, non-finite coordinates, or an extent outside [2^-900, 2^900] </summary>
+            /// <summary>
+            /// null or empty mesh, non-finite coordinates, an extent outside [2^-900, 2^900], or (#1832) a closed mesh whose winding
+            /// number is outside {0, 1} somewhere: it overlaps itself (eg two overlapping solids appended into one mesh) or a shell
+            /// lies inside another of the same orientation. Resolve it first (ExactMeshBoolean.Resolve, MeshRobustRepair); touching
+            /// parts (contacts, winding 0 and 1 only) are accepted
+            /// </summary>
             InvalidInput,
             /// <summary> the mesh has boundary edges </summary>
             NotClosed,
@@ -195,6 +202,11 @@ namespace gs
             UsedCellSize = h * sInv;
             if (MeshMeasurements.VolumeArea(mesh, mesh.TriangleIndices(), mesh.GetVertex).x < 0)
                 return fail(Status.InsideOut);
+            // #1832: the sign of the field is the ray parity of the input, which is the solid only where its winding number is 0 or 1
+            // (an input that overlaps itself, or one shell nested in another of the same orientation, gets a cavity there)
+            if (OverlapsItself(mesh))
+                return fail(Status.InvalidInput);
+            phase("inputcheck");
 
             var tree = new DMeshAABBTree3(mesh, true);
             phase("setup");
@@ -768,6 +780,28 @@ namespace gs
         {
             long bits = BitConverter.DoubleToInt64Bits(x);
             return (int)((bits >> 52) & 0x7FF) - 1023;
+        }
+
+        // #1832: true if the winding number of the closed, positively oriented mesh is outside {0, 1} somewhere. Decided exactly by
+        // the one-mesh arrangement of ExactMeshBoolean (its classification records it per input), which runs only if it can be
+        // outside: the mesh has exact self-intersections (including contacts, which are fine: winding 0 and 1 on their sides) or
+        // more than one component (a nested shell of the same orientation has no intersection). One component without
+        // self-intersections is a simple closed surface, and with a positive volume its winding is 0 and 1. An arrangement that
+        // does not classify (it failed) decides nothing: the input is used as before
+        internal static bool OverlapsItself(DMesh3 mesh)
+        {
+            bool mayOverlap = MeshRepairMetrics.HasSelfIntersections(mesh);
+            if (mayOverlap == false) {
+                var components = new MeshConnectedComponents(mesh);
+                components.FindConnectedT();
+                mayOverlap = components.Count > 1;
+            }
+            if (mayOverlap == false)
+                return false;
+            var arrangement = new ExactMeshBoolean(new[] { mesh }, ExactMeshBoolean.Operations.Union);
+            arrangement.Compute();
+            return arrangement.WindingOutsideZeroOneOfInput != null && arrangement.WindingOutsideZeroOneOfInput.Length > 0
+                && arrangement.WindingOutsideZeroOneOfInput[0];
         }
 
         // 2^k for |k| <= 1022
