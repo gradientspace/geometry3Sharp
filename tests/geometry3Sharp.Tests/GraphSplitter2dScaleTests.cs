@@ -148,6 +148,69 @@ namespace geometry3Sharp.Tests
             Assert.ThrowsAny<Exception>(() => new GraphSplitter2d(build(true)) { RelativeOnVertexTol = true }.InsertLine(line));
         }
 
+        // the crossings of the switch path lie on the inserted line (within a few rounding units of the graph's coordinates) and inside the
+        // edge they split, at every scale; and at unit scale they are the crossings of the default path (IntrLine2Segment2) to 1e-12
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-10)]
+        [InlineData(-50)]
+        [InlineData(30)]
+        public void Relative_CrossingsLieOnTheLineAndInsideTheirEdge(int k)
+        {
+            double s = ExactPoint3.ScaleB(1, k);
+            var lines = new[] { new Line2d(new Vector2d(0, 0.13) * s, new Vector2d(0.6, 0.8)), new Line2d(new Vector2d(0.37, 0) * s, new Vector2d(-0.28, 0.96)) };
+            foreach (Line2d line in lines) {
+                DGraph2 g = GraphSplitter2dDefaultPathTests.Grid(5, s, s, p => p);
+                int before = g.MaxVertexID;
+                var edges = new List<Index2i>();
+                foreach (int e in g.EdgeIndices()) edges.Add(g.GetEdgeV(e));
+                var original = new List<Vector2d>();
+                for (int v = 0; v < before; ++v) original.Add(g.GetVertex(v));
+                Relative(g, line);
+                int added = 0;
+                for (int v = before; v < g.MaxVertexID; ++v) {
+                    if (!g.IsVertex(v)) continue;
+                    added++;
+                    Vector2d p = g.GetVertex(v);
+                    double d = Math.Abs(GraphSplitter2d.SignedDistance(line, p));
+                    Assert.True(d <= 64 * MathUtil.Epsilon * s, "2^" + k + ": vertex " + v + " is " + d + " from the line");
+                    // inside one of the original edges (collinear with its ends and between them)
+                    bool inside = false;
+                    foreach (Index2i ev in edges) {
+                        Vector2d a = original[ev.a], b = original[ev.b];
+                        double cross = Math.Abs((b - a).Cross(p - a)), dot = (p - a).Dot(b - a);
+                        if (cross <= 64 * MathUtil.Epsilon * s * s && dot > 0 && dot < (b - a).LengthSquared) { inside = true; break; }
+                    }
+                    Assert.True(inside, "2^" + k + ": vertex " + v + " is not inside an edge of the grid");
+                }
+                Assert.True(added >= 5, "2^" + k + ": " + added + " crossings");
+                if (k == 0) {
+                    DGraph2 off = GraphSplitter2dDefaultPathTests.Grid(5, 1, 1, p => p);
+                    new GraphSplitter2d(off).InsertLine(line);
+                    Assert.Equal(off.MaxVertexID, g.MaxVertexID);
+                    for (int v = before; v < g.MaxVertexID; ++v)
+                        Assert.True(off.GetVertex(v).Distance(g.GetVertex(v)) <= 1e-12, "vertex " + v + " against the default path");
+                }
+            }
+        }
+
+        // the exponent of the extent, also for a subnormal side (normalized by 2^64 first): 2^-1040 gives -1040, a side of 1.5 gives 0, 2^-10 gives -10
+        [Fact]
+        public void ExtentExponent_HandlesASubnormalSide()
+        {
+            Func<double, int> exponentOf = side => {
+                var g = new DGraph2();
+                g.AppendVertex(Vector2d.Zero); g.AppendVertex(new Vector2d(side, 0));
+                double magnitude;
+                return GraphSplitter2d.ExtentExponent(g, out magnitude);
+            };
+            Assert.Equal(-1040, exponentOf(ExactPoint3.ScaleB(1, -1040)));
+            Assert.Equal(-1040, exponentOf(ExactPoint3.ScaleB(1.5, -1040)));
+            Assert.Equal(0, exponentOf(1.5));
+            Assert.Equal(-10, exponentOf(1.0 / 1024));
+            Assert.Equal(0, exponentOf(0));
+        }
+
         // the floor never exceeds OnVertexTol: a graph whose larger side is in [1, 2) has the tolerance of the default path also at 1e8 (where 16
         // rounding units of the coordinates, 2.4e-7, are above Epsilonf), so a column 1.5e-7 from the line is off it on both paths
         [Fact]

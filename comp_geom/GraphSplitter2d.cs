@@ -82,7 +82,7 @@ namespace g3
         }
 
         // the determinant of Line2d.WhichSide (the signed distance for a unit direction)
-        static double SignedDistance(Line2d line, Vector2d p)
+        internal static double SignedDistance(Line2d line, Vector2d p)
         {
             return (p.x - line.Origin.x) * line.Direction.y - line.Direction.x * (p.y - line.Origin.y);
         }
@@ -102,7 +102,7 @@ namespace g3
         /// the binary exponent of the larger side of the bounding box of the vertices (0 for an empty or a one-point graph or one without a finite
         /// size), and the largest coordinate magnitude (0 then)
         /// </summary>
-        static int ExtentExponent(DGraph2 graph, out double magnitude)
+        internal static int ExtentExponent(DGraph2 graph, out double magnitude)
         {
             magnitude = 0;
             if (graph.VertexCount == 0) return 0;
