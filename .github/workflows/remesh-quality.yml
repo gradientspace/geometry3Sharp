@@ -84,6 +84,34 @@ jobs:
         run: |
           # (the summary tables to the step summary and to the job log, which the API serves without the artifact download)
           [ -f out.txt ] && grep -v '^{' out.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # The per-case times to the job log (output only, no check): the 20 slowest JSON rows, the case's seconds summed over its
+          # measured remeshes (off / on: Seconds; post: RemeshSeconds and PassSeconds; curv: uniform[2] and adaptive[2]).
+          [ -f out.txt ] && python3 - <<'PY' || true
+          import json
+          rows = []
+          for line in open("out.txt", encoding="utf-8"):
+              if not line.startswith("{"):
+                  continue
+              try:
+                  r = json.loads(line)
+              except ValueError:
+                  continue
+              parts = {}
+              for k, v in r.items():
+                  if isinstance(v, dict):
+                      for f in ("Seconds", "RemeshSeconds", "PassSeconds"):
+                          if isinstance(v.get(f), (int, float)):
+                              parts[k if f == "Seconds" else k + "." + f] = v[f]
+                  elif k in ("uniform", "adaptive") and isinstance(v, list) and len(v) > 2 and isinstance(v[2], (int, float)):
+                      parts[k] = v[2]
+              if parts:
+                  rows.append((sum(parts.values()), r.get("group", ""), r.get("case", ""), parts))
+          rows.sort(key=lambda x: -x[0])
+          print(f"Per-case times, the {min(20, len(rows))} slowest of {len(rows)} cases (seconds):")
+          for total, group, case, parts in rows[:20]:
+              detail = ", ".join(f"{k} {v:.2f}" for k, v in parts.items())
+              print(f"{total:9.2f}  {group}/{case}  ({detail})")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
