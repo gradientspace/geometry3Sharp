@@ -116,6 +116,42 @@ namespace geometry3Sharp.Tests
             Assert.True(maxDiff < 1e-3, $"{maxDiff} m between the origin and UTM results");
         }
 
+        // #1828: the bisection stop and the ray margins were absolute (1e-6 * (1 + d), 1, 2): the surface depended on the scale
+        public static IEnumerable<object[]> InvarianceCases() => Similarity.All2D().Select(s => new object[] { s.Name });
+
+        [Theory]
+        [MemberData(nameof(InvarianceCases))]
+        public void Offset_InEveryFrame_SameSurface(string similarity)
+        {
+            Similarity s = Similarity.ByName(similarity);
+            DMesh3 terrain = Grid(-2, -2, 2, 2, 41, (x, y) => 0.3 * Math.Sin(x) * Math.Cos(y));
+            var reference = new TerrainOffset(terrain, 0.2) { GridResolution = 32 };
+            Assert.True(reference.Compute());
+            var t = new TerrainOffset(Invariance.Transformed(terrain, s), 0.2 * s.Scale) { GridResolution = 32 };
+            Assert.True(t.Compute());
+            DMesh3 back = Invariance.MappedBack(t.Result, s);
+            if (s.IsExact)
+                Assert.Equal("", Invariance.Difference(reference.Result, back));
+            else if (s.IsRotated == false) {
+                // the issue's measure: the z range of the result, in units of the input (4e-4 of the size off at scale 1e-3 before)
+                AxisAlignedBox3d rb = reference.Result.CachedBounds, bb = back.CachedBounds;
+                double tol = 1e-6 + 8 * s.Resolution(4);
+                Assert.True(Math.Abs(rb.Max.z - bb.Max.z) < tol && Math.Abs(rb.Min.z - bb.Min.z) < tol, $"z range {rb.Min.z}..{rb.Max.z} vs {bb.Min.z}..{bb.Max.z}");
+            }
+            Assert.True(t.Result.TriangleCount > 100);
+            Assert.True(Invariance.AllFinite(t.Result));
+        }
+
+        [Fact]
+        public void Compute_Twice_SameResult()
+        {
+            var o = new TerrainOffset(Grid(-2, -2, 2, 2, 21, (x, y) => 0.3 * Math.Sin(x) * Math.Cos(y)), 0.2) { GridResolution = 24 };
+            Assert.True(o.Compute());
+            DMesh3 first = o.Result;
+            Assert.True(o.Compute());
+            Assert.Equal("", Invariance.Difference(first, o.Result));
+        }
+
         static double HeightAt(DMeshAABBTree3 s, double x, double y)
         {
             Ray3d ray = new Ray3d(new Vector3d(x, y, s.Mesh.CachedBounds.Max.z + 10), -Vector3d.AxisZ);
