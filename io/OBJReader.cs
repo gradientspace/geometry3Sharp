@@ -482,13 +482,13 @@ namespace g3
 						bool bRefused;
 						string sFile = FindMTLFile(sMTLPathString, out bRefused);
                         if (sFile != null) {
-                            IOReadResult result = ReadMaterials(sFile);
+                            IOReadResult result = ReadMaterials(sFile, WarningText(sMTLPathString));
                             if (result.code != IOCode.Ok)
-                                emit_warning("error parsing " + sFile + " : " + result.message);
+                                emit_warning("error parsing " + WarningText(sMTLPathString) + " : " + result.message);
                         } else if (bRefused)
                             emit_warning("material file " + WarningText(sMTLPathString) + " is not read: only files inside the directory of the OBJ file are read");
                         else
-							emit_warning("material file " + sMTLPathString + " could not be found in material search paths");
+							emit_warning("material file " + WarningText(sMTLPathString) + " could not be found in material search paths");
 
                     } else if (tokens[0] == "usemtl" && options.ReadMaterials) {
                         activeMaterial = find_material(tokens[1]);
@@ -635,7 +635,7 @@ namespace g3
 			foreach ( string sPath in MTLFileSearchPaths ) {
 				string sFullPath;
 				try {
-					string sRoot = Path.GetFullPath(sPath);
+					string sRoot = Path.GetFullPath(string.IsNullOrEmpty(sPath) ? "." : sPath);     // ("" is the directory of a bare relative file name)
 					if ( sRoot.EndsWith(Path.DirectorySeparatorChar.ToString()) == false )
 						sRoot += Path.DirectorySeparatorChar;
 					sFullPath = Path.GetFullPath(Path.Combine(sRoot, sMTLFilePath));
@@ -677,8 +677,14 @@ namespace g3
         /// </summary>
 		public IOReadResult ReadMaterials(string sPath)
 		{
+            return ReadMaterials(sPath, sPath);
+		}
+
+        // sLabel: the name of the file in warnings (for an mtllib line the name as written in the OBJ, not the path on this host)
+		IOReadResult ReadMaterials(string sPath, string sLabel)
+		{
             if (nWarningLevel >= 1)
-                emit_warning("[OBJReader] ReadMaterials " + sPath);
+                emit_warning("[OBJReader] ReadMaterials " + sLabel);
 
             StreamReader reader;
             try {
@@ -710,7 +716,7 @@ namespace g3
                             curMaterial.id = Materials.Count;
 
                             if (Materials.ContainsKey(curMaterial.name))
-                                emit_warning("Material file " + sPath + " / material " + WarningText(curMaterial.name) + " : already exists in Material set. Replacing.");
+                                emit_warning("Material file " + sLabel + " / material " + WarningText(curMaterial.name) + " : already exists in Material set. Replacing.");
                             if (nWarningLevel >= 1)
                                 emit_warning("[OBJReader] parsing material " + curMaterial.name);
 
@@ -766,7 +772,7 @@ namespace g3
                             emit_warning("unknown material command " + WarningText(tokens[0]));
                         }
                     } catch (Exception e) {
-                        emit_warning("error parsing material file " + sPath + " line: " + WarningText(line) + ", exception " + WarningText(e.Message));
+                        emit_warning("error parsing material file " + sLabel + " line: " + WarningText(line) + ", exception " + WarningText(e.Message));
                     }
 
                 }

@@ -135,3 +135,46 @@ namespace geometry3Sharp.Tests
         }
     }
 }
+
+namespace geometry3Sharp.Tests
+{
+    [CollectionDefinition("OBJMaterialCwd", DisableParallelization = true)]
+    public class OBJMaterialCwdCollection { }
+
+    /// <summary>
+    /// Reading by a bare relative file name (the directory of "a.obj" is ""): its materials are read, and the warnings name the
+    /// material file as written in the OBJ, not by its path on this machine. Changes the working directory: not run in
+    /// parallel with other tests.
+    /// </summary>
+    [Collection("OBJMaterialCwd")]
+    public class OBJMaterialRelativeNameTests
+    {
+        [Fact]
+        public void BareRelativeFileName_StillReadsItsMaterials_AndWarningsKeepTheHostPathOut()
+        {
+            string dir = MeshFormatTestUtil.TempDir();
+            string saved = Environment.CurrentDirectory;
+            try {
+                Directory.CreateDirectory(Path.Combine(dir, "sub"));
+                File.WriteAllText(Path.Combine(dir, "red.mtl"), "newmtl red\nKd 1 0 0\n");
+                File.WriteAllText(Path.Combine(dir, "sub", "bad.mtl"), "newmtl blue\nKd 1,5 0 0\n");
+                File.WriteAllText(Path.Combine(dir, "a.obj"), "mtllib red.mtl\nmtllib sub/bad.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n");
+                Environment.CurrentDirectory = dir;
+                var warnings = new List<string>();
+                var builder = new DMesh3Builder();
+                var reader = new StandardMeshReader() { MeshBuilder = builder };
+                reader.warningEvent += (m, o) => warnings.Add(m);
+                ReadOptions options = ReadOptions.Defaults;
+                options.ReadMaterials = true;
+                Assert.Equal(IOCode.Ok, reader.Read("a.obj", options).code);
+                Assert.Single(builder.Materials);                                            // red was found
+                Assert.DoesNotContain(warnings, w => w.Contains("is not read") || w.Contains("unknown material"));
+                Assert.Contains(warnings, w => w.Contains("error parsing material file sub/bad.mtl"));   // the name as written
+                Assert.DoesNotContain(warnings, w => w.Contains(dir) || w.Contains(Path.GetFileName(dir)));
+            } finally {
+                Environment.CurrentDirectory = saved;
+                Directory.Delete(dir, true);
+            }
+        }
+    }
+}
