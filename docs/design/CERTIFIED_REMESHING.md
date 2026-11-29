@@ -327,7 +327,8 @@ caller needs it.
   - Measured and dropped:
     - the patch bound (slower, 111 against 85 s);
     - a cache of the answers by corner positions (3 % hits, slower: 99 s).
-  - Cost and fidelity: `benchmarks/RemeshQualityBenchmark` README, section "Remesher.MaxDeviation".
+  - Cost and fidelity: `benchmarks/RemeshQualityBenchmark` README, section "Remesher.MaxDeviation" (a session-container run, confirmed
+    **GitHub-hosted**: `remesh-quality.yml` run 46250267111, master `cb6b294`, 2026-11-29, the same quality numbers, 8.6 / 79.0 s).
 - **Item 2: `gs.RemeshCertificate.Compute(input, result, maxDeviation)`**, composed of existing checks:
   - `IsClosed`, and `CheckValidity` without bowties;
   - `MeshRepairMetrics.SelfIntersections` (exact);
