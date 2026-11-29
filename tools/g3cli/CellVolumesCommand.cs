@@ -117,6 +117,8 @@ namespace g3cli
                 }
                 int withData = 0;
                 for (int k = 0; k < nx * ny; ++k) if (cv.OverlapArea[k] > 0) ++withData;
+                if (withData == 0)
+                    warnings.Add("the two surfaces have no overlap in XY inside the lattice: cut and fill are 0 only because nothing is compared (check the coordinate system and offsets of before and after)");
                 return new JsonObject() {
                     ["before"] = args.String("before"), ["after"] = args.String("after"), ["output"] = outPath,
                     ["lattice"] = new JsonObject() { ["x0"] = MeshReport.Num(x0), ["y0"] = MeshReport.Num(y0), ["cell_size_x"] = MeshReport.Num(dx), ["cell_size_y"] = MeshReport.Num(dy), ["nx"] = nx, ["ny"] = ny },

@@ -356,7 +356,7 @@ namespace g3
             MeshBoundaryLoops loops = new MeshBoundaryLoops(mesh);
             foreach ( EdgeLoop loop in loops ) {
                 DCurve3 loopC = MeshUtil.ExtractLoopV(mesh, loop.Vertices);
-                DCurveProjectionTarget target = new DCurveProjectionTarget(loopC);
+                DCurveProjectionTarget target = new DCurveProjectionTarget(loopC, true);
                 ConstrainVtxLoopTo(cons, mesh, loop.Vertices, target);
             }
         }

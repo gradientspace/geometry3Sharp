@@ -36,5 +36,27 @@ namespace g3.Examples
             }
             return qr;
         }
+
+        /// <summary>
+        /// Quad-remeshes a Boolean result: a box with a through hole (ExactMeshBoolean Difference of a box and a cylinder). The raw result has
+        /// long cap fans and slivers, edges well above TargetEdgeLength; the remesher refines a copy of a closed input like this when its first run
+        /// leaves a hole, so Success means a closed quad mesh here. A closed input whose result still has a hole reports NoFaces (Result is then
+        /// the open mesh, Error the reason): test the status, not only Result.
+        /// </summary>
+        public static QuadRemesher BooleanResult()
+        {
+            DMesh3 box = new GridBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(Vector3d.Zero, Vector3d.One)), EdgeVertices = 4 }.Generate().MakeDMesh();
+            DMesh3 cylinder = new CappedCylinderGenerator() { BaseRadius = 0.25f, TopRadius = 0.25f, Height = 1.5f, Slices = 24, NoSharedVertices = false }.Generate().MakeDMesh();
+            MeshTransforms.Translate(cylinder, new Vector3d(0.5, -0.25, 0.5));      // the generator's axis is y, from 0 to the height
+
+            var boolean = new ExactMeshBoolean(box, cylinder, ExactMeshBoolean.Operations.Difference);
+            if (!boolean.Compute())
+                return null;
+
+            var qr = new QuadRemesher(boolean.Result) { TargetEdgeLength = 0.1, PreserveCreases = true };
+            // if qr.Status is not Success, qr.Error says why: no face at all, or the faces of the closed input do not close up (Result is then the open mesh)
+            qr.Compute();
+            return qr;
+        }
     }
 }
