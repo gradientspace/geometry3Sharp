@@ -1,4 +1,18 @@
-oracle self-check: 496 checks passed
+# 2D meshing: the failure catalogue
+
+The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 119 covered, 0 pending, 8 deferred by the owner's scope, 2 blocked.
+The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue` (it prints the table only: replace the table below the legend with it, never redirect over this file); a test keeps it in sync.
+
+- **covered**: runs now through the oracle (or the named test), on the registered production mesher.
+- **pending**: the fixture exists and its input is checked now, including its area against the specification's value. `Meshing2CatalogueTests.Row_IsInItsState`
+  fails as soon as the row's feature is registered in `Candidates/CandidateRegistry.cs` while the row still says pending, and another test fails when the production type
+  appears without its feature. So nothing stays silently skipped.
+- **deferred**: out of the first version by a numbered decision of the owner (section 5 of the specification).
+- **blocked**: cannot run here, for the stated reason.
+
+Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. The
+`m4.*` rows (grid, wedge and Steiner post-processing, which #200's stage list calls M4) are covered, and so is `m3.refine-again`; no row is pending.
+
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
 | F-1/a | Three crossing segments | covered | f-1/a |  |
@@ -46,7 +60,7 @@ oracle self-check: 496 checks passed
 | F-17/b | A hole marker inside a hole smaller than the tolerance | covered | f-17/b | the contour collapses into one pixel; its marker must not empty the domain (area 100, at most 5 vertices); from the clean-room Q&A, MESHING2D_SNAP_QA.md answer 6 |
 | F-18/a | Building wall 4 mm along a parcel border, tolerance merges it | covered | f-18/a | dyadic analog: 2^-8 instead of 5 mm; band case (D14, w = tol): the wall at exactly tol/2, merged or not both pass |
 | F-18/b | Wall 62 mm away is kept | covered | f-18/b |  |
-| F-19 | Thin wedges, wedge tolerance | pending | m4.wedge | O13: beyond this brief; the fixture is the first of the spec's five |
+| F-19 | Thin wedges, wedge tolerance | covered | f-19 | O13: dyadic analog (o=1/32, snap=1/128, wedge=5/128); the fixture is the first of the spec's five |
 | F-20 | Long edges cross a dense polyline at tiny angles, procedural analog | covered | f-20 | the public input CDT issue-211 is not fetched here; this is an analog built from its description |
 | F-21 | Long parallel stripes: scaling check | covered | f-21 | the time target needs 20 000 stripes, run by the benchmark, not in the oracle's quadratic segment check |
 | F-22/a | Back-and-forth border, no snapping: limit stops it | covered | f-22/a |  |
@@ -67,7 +81,7 @@ oracle self-check: 496 checks passed
 | F-31/a | Min angle and area with locked outer boundary | covered | f-31/a |  |
 | F-31/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
 | F-32 | Extreme edge lengths in refinement | covered | f-32 |  |
-| F-33 | Per-triangle area limits on a point-set mesh | pending | m3.refine-again | I8. The input to refine again is the mesh of this point set; session 2 adds the area map to the fixture when the API exists |
+| F-33 | Per-triangle area limits on a point-set mesh | covered | f-33 | I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh |
 | F-34 | Area-only refinement (performance row) | covered | f-34 | time target about 14 ms; the time is measured by the benchmark |
 | F-35 | Refining a point-set mesh keeps the hull | covered | f-35 |  |
 | F-36 | Crossing locked breaklines: no vertex outside | covered | f-36 |  |
@@ -128,5 +142,5 @@ oracle self-check: 496 checks passed
 | F-64/a | Smoothing a finished mesh | deferred |  | Q4: O16 is out of the first version |
 | F-64/b | Bounded Voronoi after smoothing | deferred |  | Q1: Voronoi output is out of the first version |
 | F-64/c | Steiner point smoothing stays valid at 2^20 | covered | f-64/c | O15: 5 smoothing passes at 2^20 offset |
-| F-65 | Grid: rounding flips nothing | pending | m4.grid | O12: beyond this brief |
+| F-65 | Grid: rounding flips nothing | covered | f-65 | O12: dyadic analog (grid 1/128) of the spec's 0.01 decimal grid; SnapRounding2TestsDecimalGrid checks the exact decimal 0.01 case |
 | F-66 | Public polygon fixtures (earcut, delaunator, poly2tri) | blocked |  | no mesh files in the repository; needs a fetch script pinned by URL and hash and a licence check per fixture. GOLDEN_FORMAT section 2 has the slot for them |

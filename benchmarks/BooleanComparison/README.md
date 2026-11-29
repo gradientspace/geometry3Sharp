@@ -1325,6 +1325,41 @@ Raw rows of the study (no meshes, case names only): [perf/seam_levers_2026-11-22
 of two tubes of 634k triangles in all, with 806 of them split, takes 2.47 s at 1 thread and 1.37 s at 4 on the 4-vCPU
 container; the same seam between tubes of 40k triangles 0.25 s and 0.09 s.
 
+## Rounding setup scans (`rounding-setup`, lever 1a step 2, 2026-11-29)
+
+Step 2 of lever 1a of [EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md](../../docs/research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md) (section 10,
+rank 3). Kept in `MeshRoundingRepair`, with bit-identical results (ids, coordinates, `RemovedComponents`, `RemovedTriangles`,
+`ScaleDisparity`, the removed components' reasons and measurements): the measurement before the edits (#1216: connected
+components and four sums per triangle, serial) is lazy. Where it is due, the first change of the mesh records its triangles'
+corners and its vertices' positions (two flat arrays, in parallel), and the removal measures the mesh rebuilt from them with the
+same ids only when it asks (an edited component that is tiny or thin). A copy of the DMesh3 as the record gained nothing at 1
+thread (its thousands of blocks cost as much in collections as the measurement).
+
+Four parts were built and measured one at a time against master (each alone; in one process, the six variants in random order
+per round, a collection before each run, best of 9; the tubes of `seam-levers`, k 96; the same result hash in every variant).
+The container's noise is about ±7 % even on the rounding phase, so the boolean share is read from the rounding column:
+
+| part (alone) | half 48 union, 1 thread | half 48 union, 4 threads | half 48 difference, 1 / 4 | half 12 union, 1 / 4 | kept |
+|---|---|---|---|---|---|
+| (a) lazy measurement from the flat record | rounding 1215 → 984 ms (−19 %), boolean −7.7 % | rounding −7 % (about −3.5 % of the boolean) | −1 % / −7 % rounding | −5 % / −8 % rounding | **yes** (≥ 3 % at 1 thread) |
+| (b) the removal's per-triangle terms in parallel, summed serially | +4 % rounding | −6 % rounding (about −3 %) | +4 % / +8 % | +3 % / −2 % | no |
+| (c) one scan for the finite and range checks, `exactAtStart` in parallel | −5 % rounding (about −2 %) | −3 % | −4 % / +7 % | −2 % / −5 % | no |
+| (d) `ComponentBoxes` with an array instead of a dictionary | noise | noise | noise | noise | no |
+| all four | rounding −14 %, boolean −7.7 % | rounding −25 %, boolean −9.2 % | −10 % / −6 % | −11 % / −16 % | – |
+
+The bar (coordinator, 2026-11-29): a part stays if it gives at least 3 % of the boolean on its own at 1 thread or at least 5 % at
+4 threads on one tube case. Only (a) does; (b)-(d) were taken out again.
+
+Not changed, and why: the removal's connected components and sums over every component (judged by sums in a depth-first order;
+the large result component is edited, so its sums need all its triangles to stay bit-identical), the dictionary of all vertex
+positions (`atPosition`: an edit can move a vertex onto any position), the anchors, and the degenerate scan (it must see the
+unchanged triangles, section 8b of the study). The tree of all triangles is step 1 (#1322, not merged).
+
+`rounding-setup` ([RoundingSetup.cs](RoundingSetup.cs)) runs the boolean on the seam tubes alternately with the reference path
+(`MeshRoundingRepair.EagerSetupOnThisThread`: the measurement at once) and the lazy one, in one process, and checks that the
+results are the same. The study's bound for the step (−21 % of the seam union at 1 thread, about −30 % at 4) assumed scans that
+skip the unchanged triangles. T6 not measured (its cases are not in the container).
+
 ## Indirect predicates (`indirect`)
 
 `BooleanComparison indirect [rounds]` times the generated indirect predicates (`math/Generated/IndirectPredicates.cs`,

@@ -29,6 +29,14 @@ namespace Meshing2Acceptance
         public double? MaxArea;
     }
 
+    /// <summary> Per-triangle area limit on an existing triangulation (spec I8, F-33): the triangle of input points (A, B, C) must be refined to at most MaxArea. </summary>
+    public sealed class TriangleAreaInput
+    {
+        public int A, B, C;
+        public double MaxArea;
+        public TriangleAreaInput(int a, int b, int c, double maxArea) { A = a; B = b; C = c; MaxArea = maxArea; }
+    }
+
     /// <summary>What goes into a mesher: plain data, one type for all milestones.</summary>
     public sealed class Mesh2Input
     {
@@ -37,9 +45,11 @@ namespace Meshing2Acceptance
         public List<RingInput> Rings = new List<RingInput>();
         public List<double[]> HoleSeeds = new List<double[]>();
         public List<RegionInput> Regions = new List<RegionInput>();
+        public List<TriangleAreaInput> TriangleAreas = new List<TriangleAreaInput>();
         public double? MinAngleDeg, MaxArea;
         public int? SteinerLimit;
         public double SnapTolerance;     // 0 = automatic
+        public double WedgeTolerance;    // O13: 0 = off; written to text format only when positive
         public bool ResolveCrossings = true;
         public bool Conforming;          // O2: empty circumcircles against all vertices, also across segments
         /// <summary>
@@ -73,6 +83,8 @@ namespace Meshing2Acceptance
     {
         public Mesh2Status Status;
         public string FailureKind;
+        /// <summary> the mesher's own text for a Failed status (a report, no rule) </summary>
+        public string FailureDetail;
         public double[] VX = new double[0], VY = new double[0];
         /// <summary>Optional exact vertices: when a producer has them, the oracle judges these, not the doubles.</summary>
         public Pt[] ExactVertices;
@@ -121,7 +133,7 @@ namespace Meshing2Acceptance
         SubsegmentMarker, LockedSplit, BoundaryNotConstrained, TriangleOutsideDomain, RemovedPointCovered, KeptPointMissing,
         RegionLabelWrong, AngleBelowBound, BadListWrong, AreaAboveBound, SizeAboveBound, SteinerLimitExceeded, SteinerFlagWrong,
         LocateWrong, SnapTooFar, MissingReport, InputInvalid, CountOutOfRange, DoublesNotRounded, CannotJudge, OffGrid,
-        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube
+        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube, WedgeNotOnHost
     }
 
     public sealed class ViolationRecord

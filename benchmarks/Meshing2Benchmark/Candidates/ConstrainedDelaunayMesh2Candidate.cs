@@ -28,6 +28,7 @@ namespace Meshing2Acceptance
             if (result.Status == Triangulation2Status.Failed) {
                 output.Status = Mesh2Status.Failed;
                 output.FailureKind = result.FailureKind.ToString();
+                output.FailureDetail = result.FailureDetail;
                 return output;
             }
             var mesh = result.Mesh;
@@ -49,7 +50,7 @@ namespace Meshing2Acceptance
 
         public Mesh2Output Run(Mesh2Input input)
         {
-            var mesher = new ConstrainedDelaunayMesh2 { ResolveCrossings = input.ResolveCrossings, SnapTolerance = input.SnapTolerance };
+            var mesher = new ConstrainedDelaunayMesh2 { ResolveCrossings = input.ResolveCrossings, SnapTolerance = input.SnapTolerance, WedgeTolerance = input.WedgeTolerance };
             return Output(mesher.Compute(Convert(input)));
         }
     }
