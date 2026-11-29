@@ -59,7 +59,7 @@ Columns: Switch (default) | Determinism test (parallel == serial, repeats) | Str
 | Operation | Switch | Test | Strictness | Gap |
 |---|---|---|---|---|
 | MarchingCubes | `ParallelCompute` (true) | DeterminismTests.MarchingCubes_ParallelEqualsSerial | set | order-blind. Probed with `Invariance.Difference`: bit-equal in 10 runs |
-| MarchingCubesPro (Generate, GenerateContinuation) | `ParallelCompute` (true) | ReviewFixesTests (grid > 4096 cells); MarchingCubesContinuationTests | set / counts | **defect #1877**: vertex and triangle ids differ in 20/20 parallel runs; the tests cannot see it |
+| MarchingCubesPro (Generate, GenerateContinuation) | `ParallelCompute` (true) | MarchingCubesProDeterminismTests (Generate: serial, loop orders, parallel runs, thread witness, many slabs, similarity, reuse); ThreadingFixesTests; MarchingCubesContinuationTests | Generate: bit; continuation: set / counts | #1877 fixed for Generate: the slabs record in their own indices and are appended in z order |
 | DualContouring | `ParallelCompute` (true) | DeterminismTests.DualContouring_ParallelEqualsSerial; DualContouringSparseScaleTests.Sparse_ParallelEqualsSerial_AndRepeats; DualContouringSimplifyDefaultTests.ParallelEqualsSerial_AndRepeatedRunsAreIdentical; OrderAdversaryTests.Contouring_AnyLoopOrder_BitIdentical | bit | none for the uniform path. Hazard H5 (global `CollectDiagnostics`) |
 | AdaptiveDualContouring | `ParallelCompute` (true) | none | - | no test. Probed (10 runs, `MaxLevel` 3, two spheres): bit-equal |
 | TwoLevelMarchingTetrahedra | `ParallelCompute` (true) | TwoLevelMarchingTetrahedraRecordTests.Determinism_ParallelEqualsSerial_AndRepeatedRuns | to check | strictness not read |
@@ -173,7 +173,7 @@ to turn the pattern into one.
 
 | Issue | Operation | Difference | Runs |
 |---|---|---|---|
-| [#1877](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1877) | `MarchingCubesPro.Generate`, `ParallelCompute` = true | vertex and triangle ids / order differ between runs and from serial; geometry equal as a set | 20 of 20 |
+| [#1877](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1877) | `MarchingCubesPro.Generate`, `ParallelCompute` = true | vertex and triangle ids / order differ between runs and from serial; geometry equal as a set | 20 of 20; fixed |
 | [#1878](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1878) | `WindingNumberOctree.NodeValue`, `PropagateValues` = true | the sign of a zero value is +0 or -0 by schedule; cells and values otherwise equal | 12 of 12 (2365 nodes); fixed |
 
 Probed without a difference (bit compare, loop orders -1/1/2/3 and 6 to 20 parallel runs, also under load): MarchingCubes,
