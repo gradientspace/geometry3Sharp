@@ -77,19 +77,23 @@ namespace geometry3Sharp.Tests
         }
 
         // the default path is that of master: the hashes of the golden cases computed with the code of master (0b445b1f), including the drop of
-        // the #1847 line at 2^-10, 1e-3 and 2^-30 (the defect, kept on the default path)
-        static readonly Dictionary<string, ulong> golden = new Dictionary<string, ulong> {
-            { "1/0/1", 0x5E53DB5FF6408527UL }, { "0.0009765625/0/1", 0x245692032DC42DEFUL }, { "0.001/0/1", 0x37C574129BBBE869UL },
-            { "1024/0/1", 0x0FADA69E986EFB47UL }, { "1000/0/1", 0x28C5418C6F8B38DCUL }, { "9.313225746154785E-10/0/1", 0x449E382D067AFCF8UL },
-            { "1/632117.25/1", 0xDA6F31BCE9AC4CDFUL }, { "1/100000000/1.5", 0xFFEE21E10668AFFCUL }, { "1/0/0.5", 0x58696E59DFB3E127UL },
+        // the #1847 line at 2^-10, 1e-3 and 2^-30 (the defect, kept on the default path). The cases are matched by the bits of their numbers
+        // (a string key of the number differs between .NET Framework and .NET: "R" formats 2^-30 with 17 digits on net48)
+        static readonly ulong[] goldenHashes = {
+            0x5E53DB5FF6408527UL, 0x245692032DC42DEFUL, 0x37C574129BBBE869UL, 0x0FADA69E986EFB47UL, 0x28C5418C6F8B38DCUL, 0x449E382D067AFCF8UL,
+            0xDA6F31BCE9AC4CDFUL, 0xFFEE21E10668AFFCUL, 0x58696E59DFB3E127UL,
         };
 
-        static string Key(double s, double offset, double size) => FormattableString.Invariant($"{s:R}/{offset:R}/{size:R}");
-
-        [Theory, MemberData(nameof(GoldenCases))]
-        public void DefaultPath_IsBitIdenticalToMaster(double s, double offset, double size)
+        [Fact]
+        public void DefaultPath_IsBitIdenticalToMaster()
         {
-            Assert.Equal(golden[Key(s, offset, size)], OffPathHash(s, offset, size));
+            int i = 0;
+            foreach (object[] c in GoldenCases()) {
+                double s = (double)c[0], offset = (double)c[1], size = (double)c[2];
+                Assert.True(goldenHashes[i] == OffPathHash(s, offset, size), "case " + i + " (scale bits " + BitConverter.DoubleToInt64Bits(s).ToString("X16") + ")");
+                ++i;
+            }
+            Assert.Equal(goldenHashes.Length, i);
         }
     }
 }
