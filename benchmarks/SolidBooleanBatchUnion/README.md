@@ -17,6 +17,7 @@ Optional flags:
 
 - `--filter=<substring>` — run only matching case names (e.g., `--filter=diag_rods`)
 - `--no-force` — skip the `ForceBatched` column (only compare `Off` vs. `Auto`)
+- `--verify` — compare `BatchUnion = Auto` with `Verification = None` vs. `ExactQuantities | TopologyPreservation` vs. `Strict` (`Standard | InputIntentGuard`) on dense batched cases (`_48` and `_96`)
 
 ## Measured results (2026-11-29, .NET 10.0.15, Linux x64, 2 logical cores)
 
@@ -64,3 +65,26 @@ Summary:
 - **Cross-TFM parity (`net10.0` vs. `netstandard2.0` vs. `net48`):**
   - `net10.0` (`.NETCoreApp,Version=v10.0` on `.NET 10.0.15`) vs. `netstandard2.0` (`.NETStandard,Version=v2.0` loaded on `.NET 8.0.34`): all 24 / 24 cases produced **bit-identical** `ComputeBatchUnionMeanDegree` IEEE-754 bit patterns, **identical** Morton order hashes, and **identical** `Auto` routes.
   - `net48` (`.NET Framework 4.8`): `tests/geometry3Sharp.Tests` builds for `net48` (`-p:TestNet48=true`) and runs `SolidBooleanPipelineTests.BatchUnion_Predictor_CrossTfmExactDegreesAndRoutes` on `windows-latest` in CI, verifying the exact route and degree margins on `.NET Framework 4.8` as well.
+
+## Per-leaf and per-merge Verification overhead (`--verify`, 2026-11-29)
+
+Under `BatchUnion`, `Verification = ExactQuantities` and `TopologyPreservation` check every leaf and every binary merge op (failing closed with `VerificationFailed` on any drift or topology mismatch at any level). Measured on the 8 dense batched `_48` and `_96` cases with:
+
+```bash
+dotnet run --project benchmarks/SolidBooleanBatchUnion/SolidBooleanBatchUnion.csproj -c Release -m:1 -- --verify
+```
+
+| Case | N | Auto None ms | Auto EQ+Topo ms | EQ+Topo delta | Auto Strict ms | Clean |
+|---|---:|---:|---:|---:|---:|---|
+| dense104_48 | 48 | 1803 | 1685 | -6.6% | 1249 | OK |
+| dense103_48 | 48 | 881 | 893 | +1.4% | 1012 | OK |
+| dense_boxes_48 | 48 | 972 | 1061 | +9.2% | 1051 | OK |
+| dense_cyls_48 | 48 | 852 | 935 | +9.8% | 1111 | OK |
+| dense104_96 | 96 | 2961 | 2263 | -23.6% | 2720 | OK |
+| dense103_96 | 96 | 1448 | 1762 | +21.7% | 2629 | OK |
+| dense_boxes_96 | 96 | 2189 | 2208 | +0.9% | 2780 | OK |
+| dense_cyls_96 | 96 | 1626 | 1858 | +14.3% | 2582 | OK |
+| **Total (8 dense cases)** | | **12,732** | **12,665** | **-0.5%** | **15,134** | **8/8 OK** |
+
+Across all 8 dense batched cases, enabling per-leaf + per-merge `ExactQuantities | TopologyPreservation` adds `-0.5 %` net wall time (within single-run noise on a 2-core container, well below the `10 %` budget), with `0` failures and `8/8` clean results.
+

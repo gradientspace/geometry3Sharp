@@ -199,11 +199,14 @@ static class Program
         return "single (N<24)";
     }
 
-    static (double ms, bool clean, double vol, int tris, string route) RunMode(DMesh3[] parts, SolidBooleanPipeline.BatchUnionModes mode)
+    static (double ms, bool clean, double vol, int tris, string route) RunMode(
+        DMesh3[] parts, SolidBooleanPipeline.BatchUnionModes mode,
+        SolidBooleanPipeline.VerificationModes verify = SolidBooleanPipeline.VerificationModes.None)
     {
         var sw = Stopwatch.StartNew();
         var p = new SolidBooleanPipeline(parts, ExactMeshBoolean.Operations.Union) {
-            BatchUnion = mode
+            BatchUnion = mode,
+            Verification = verify
         };
         bool ok = p.Compute();
         sw.Stop();
@@ -218,16 +221,20 @@ static class Program
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         string filter = null;
         bool includeForced = true;
+        bool verifyMode = false;
         foreach (string a in args) {
             if (a.StartsWith("--filter=", StringComparison.OrdinalIgnoreCase))
                 filter = a.Substring("--filter=".Length);
             else if (a.Equals("--no-force", StringComparison.OrdinalIgnoreCase))
                 includeForced = false;
+            else if (a.Equals("--verify", StringComparison.OrdinalIgnoreCase))
+                verifyMode = true;
         }
 
         // Warmup JIT
         RunMode(MakeDenseBoxes(4, 1), SolidBooleanPipeline.BatchUnionModes.Off);
-        RunMode(MakeDenseBoxes(4, 1), SolidBooleanPipeline.BatchUnionModes.ForceBatched);
+        RunMode(MakeDenseBoxes(4, 1), SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+            verifyMode ? (SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard) : SolidBooleanPipeline.VerificationModes.None);
 
         var cases = new List<(string name, bool expectBatched, Func<DMesh3[]> make)> {
             ("dense104_12",     false, () => MakeDenseSpheres(12, 104)),
@@ -255,6 +262,36 @@ static class Program
             ("diag_rods_64",    false, () => MakeDiagRods(64)),
             ("diag_rods_144",   false, () => MakeDiagRods(144)),
         };
+
+        if (verifyMode) {
+            var eqTopo = SolidBooleanPipeline.VerificationModes.ExactQuantities | SolidBooleanPipeline.VerificationModes.TopologyPreservation;
+            var strict = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard;
+            Console.WriteLine($"# SolidBooleanBatchUnion --verify ({Environment.Version}, {Environment.ProcessorCount} logical cores)");
+            Console.WriteLine("| Case | N | Auto None ms | Auto EQ+Topo ms | EQ+Topo overhead | Auto Strict ms | Strict overhead | Clean |");
+            Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---|");
+            int vFail = 0;
+            foreach (var (name, expectBatched, make) in cases) {
+                if (!expectBatched)
+                    continue;
+                if (filter != null && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                DMesh3[] parts = make();
+                var rNone = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, SolidBooleanPipeline.VerificationModes.None);
+                var rEq = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, eqTopo);
+                var rStrict = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, strict);
+                bool ok = rNone.clean && rEq.clean && rStrict.clean
+                    && rNone.route.StartsWith("batched", StringComparison.Ordinal)
+                    && rEq.route.StartsWith("batched", StringComparison.Ordinal)
+                    && rStrict.route.StartsWith("batched", StringComparison.Ordinal)
+                    && rNone.tris == rEq.tris && rNone.tris == rStrict.tris;
+                if (!ok) vFail++;
+                double eqPct = rNone.ms > 0 ? 100.0 * (rEq.ms - rNone.ms) / rNone.ms : 0;
+                double stPct = rNone.ms > 0 ? 100.0 * (rStrict.ms - rNone.ms) / rNone.ms : 0;
+                Console.WriteLine($"| {name} | {parts.Length} | {rNone.ms:F0} | {rEq.ms:F0} | {eqPct:+0.0;-0.0}% | {rStrict.ms:F0} | {stPct:+0.0;-0.0}% | {(ok ? "OK" : "FAIL")} |");
+            }
+            Console.WriteLine($"# Failures: {vFail}");
+            return vFail == 0 ? 0 : 1;
+        }
 
         Console.WriteLine($"# SolidBooleanBatchUnion ({Environment.Version}, {Environment.ProcessorCount} logical cores)");
         Console.WriteLine("| Case | N | Off ms | Auto ms | Auto/Off | Force ms | Force/Off | Auto route | Off tris | Auto tris | Vol rel err | Clean |");

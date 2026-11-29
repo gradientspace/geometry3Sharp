@@ -784,10 +784,14 @@ namespace gs
         /// Report.Route records a "BatchUnion" step with mode, batch size, and mean degree). Under Verification,
         /// NoInventedSurface checks the final mesh against all caller inputs using the summed per-level rounding bound,
         /// RoundingVolume aggregates the net signed rounding volume delta across all levels, and ExactQuantities /
-        /// TopologyPreservation inspect only the final root binary merge (after lower levels have already rounded).
-        /// Power-of-two scalings of all inputs take the exact same route and produce bit-identical results. Ignored for
-        /// non-Union operations, open inputs, non-Solid InputRoles, or when TrackFaceProvenance is true (which requires
-        /// a single arrangement over the caller's inputs). Not a defined value: InvalidInput
+        /// TopologyPreservation check every leaf and merge op against its own exact unrounded surface (failing with
+        /// VerificationFailed on any mismatch at any level; Report.Exact* and Report.Rounded* record the root merge).
+        /// Report.ThinComponentsKept sums kept thin components across all leaves and merges. ConfigureBoolean runs on
+        /// every leaf and merge ExactMeshBoolean (global settings apply to every node; per-input arrays such as
+        /// GroupOffsets / Roles are managed by the pipeline per leaf/merge). Power-of-two scalings of all inputs take
+        /// the exact same route and produce bit-identical results. Ignored for non-Union operations, open inputs,
+        /// non-Solid InputRoles, or when TrackFaceProvenance is true (which requires a single arrangement over the
+        /// caller's inputs). Not a defined value: InvalidInput
         /// </summary>
         public BatchUnionModes BatchUnion = BatchUnionModes.Off;
         /// <summary>
@@ -1639,6 +1643,10 @@ namespace gs
             batchNormAabbs = null;
             batchRootRoundingRemoved = -1;
             batchRootRoundingExplained = 0;
+            batchThinComponentsKept = -1;
+            batchExactQtyMs = 0;
+            batchTopoMs = 0;
+            batchVerificationFailures = null;
 
             int criteria = (TargetTriangleCount > 0 ? 1 : 0) + (TargetFraction > 0 ? 1 : 0) + (MinEdgeLength > 0 ? 1 : 0) + (MaxQuadricError > 0 ? 1 : 0);
             if (criteria > 1)
@@ -1786,6 +1794,13 @@ namespace gs
             bool thinOnly;
             double batchMeanDeg;
             int batchGroupSize;
+            batchNormAabbs = null;
+            batchRootRoundingRemoved = -1;
+            batchRootRoundingExplained = 0;
+            batchThinComponentsKept = -1;
+            batchExactQtyMs = 0;
+            batchTopoMs = 0;
+            batchVerificationFailures = null;
             if (BatchUnion != BatchUnionModes.Off && shouldBatchUnion(used, active, anyOpen, out batchMeanDeg, out batchGroupSize)) {
                 if (!runBatchUnion(used, active, batchMeanDeg, batchGroupSize, total, out op, out mesh, out thinOnly))
                     return false;
@@ -1919,7 +1934,7 @@ namespace gs
                 Report.ExactAreaMin = aMin;
                 Report.ExactAreaMax = aMax;
                 exactRoundedVolume = ComponentShiftedVolume(mesh);
-                exactQtyMeasureMs = qtyClock.ElapsedMilliseconds;
+                exactQtyMeasureMs = batchExactQtyMs + qtyClock.ElapsedMilliseconds;
             }
             if ((Verification & VerificationModes.TopologyPreservation) != 0) {
                 var topoClock = Stopwatch.StartNew();
@@ -1930,7 +1945,7 @@ namespace gs
                 Report.RoundedComponents = roundedTopo.Components;
                 Report.RoundedEulerCharacteristic = roundedTopo.Euler;
                 topoMeasured = true;
-                topoMeasureMs = topoClock.ElapsedMilliseconds;
+                topoMeasureMs = batchTopoMs + topoClock.ElapsedMilliseconds;
             }
             // the sheet route followed the orientation of the sheets as given: the share of the first input that the Difference removed goes
             // into the steps, so that a sheet oriented the other way than meant shows (the volumes in doubles: a number for the reader)
@@ -1948,7 +1963,7 @@ namespace gs
             }
             Report.ContactsBoolean = thinOnly ? countContacts(mesh, null) : op.Contacts;
             Report.NonManifoldEdgesBoolean = op.NonManifoldEdges;
-            Report.ThinComponentsKept = thinOnly ? op.Rounding.ScaleDisparity : 0;
+            Report.ThinComponentsKept = batchThinComponentsKept >= 0 ? batchThinComponentsKept : (thinOnly ? op.Rounding.ScaleDisparity : 0);
             if (MinThickness > 0) {
                 Report.RemovedThinSolids = RemoveThinSolids(mesh, MinThickness);
                 // (the contacts of what is left: the pair pass of PairContactsMode Auto depends on them; BooleanTriangles stays the boolean's count)
@@ -2986,12 +3001,12 @@ namespace gs
         // arrangement has self-intersecting pairs keeps its given orientation (ExactMeshBoolean.OrientationModes.ByNesting), so for
         // it the advice names the self-intersections, and a repaired copy as what the repair produced. ByNesting is recommended
         // where it was not tried, with the self-intersections as its condition when the boolean found some
-        internal static string InsideOutAdvice(ExactMeshBoolean op, List<int> active, List<SolidBooleanInputRepair> repaired)
+        internal static string InsideOutAdvice(ExactMeshBoolean op, List<int> active, List<SolidBooleanInputRepair> repaired, int startIndex = 0)
         {
             int[] cells = op.InsideOutCellsOfInput, pairs = op.NestingSelfIntersectingPairsOfInput;
             var parts = new List<string>();
             bool nestingCanHelp = false;
-            for (int k = 0; cells != null && k < cells.Length; ++k) {
+            for (int k = startIndex; cells != null && k < cells.Length; ++k) {
                 if (cells[k] == 0)
                     continue;
                 int i = k < active.Count ? active[k] : k;
@@ -3016,21 +3031,28 @@ namespace gs
             return string.Join("; ", parts) + " or set AllowInsideOutInputs";
         }
 
-        ExactMeshBoolean runBoolean(List<DMesh3> meshes, List<int> active)
+        ExactMeshBoolean runBoolean(List<DMesh3> meshes, List<int> active, bool batchLeaf = false)
         {
             var op = new ExactMeshBoolean(meshes, Operation);
             op.Orientation = Orientation;
             op.CountInsideOutCells = true;      // (the InsideOutInput refusal and Report.InsideOutCells)
             op.PreserveTriangleGroups = PreserveTriangleGroups;
             op.TrackFaceProvenance = TrackFaceProvenance;
+            int[] activeOffsets = null;
             if (GroupOffsets != null) {
-                var offsets = new int[active.Count];
+                activeOffsets = new int[active.Count];
                 for (int k = 0; k < active.Count; ++k)
-                    offsets[k] = active[k] < GroupOffsets.Length ? GroupOffsets[active[k]] : 0;
-                op.GroupOffsets = offsets;
+                    activeOffsets[k] = active[k] < GroupOffsets.Length ? GroupOffsets[active[k]] : 0;
+                op.GroupOffsets = activeOffsets;
             }
             if (ConfigureBoolean != null)
                 ConfigureBoolean(op);
+            if (batchLeaf) {
+                // Re-apply pipeline-owned per-leaf arrays after ConfigureBoolean so caller arrays sized for Inputs do not clobber or crash a leaf subset.
+                op.GroupOffsets = activeOffsets;
+                op.Roles = null;
+                op.TrackFaceProvenance = false;
+            }
             // (the roles of the inputs the boolean gets, in its order)
             if (InputRoles != null || autoSheet != null) {
                 var roles = new List<ExactMeshBoolean.InputRole>(active.Count);
@@ -3066,6 +3088,12 @@ namespace gs
         int batchRootRoundingRemoved;
         // thin-part rounding volume change of the root merge of a batched union (for ExactQuantities)
         double batchRootRoundingExplained;
+        // total thin components kept across all leaves and merges of a batched union (-1 when single-pass)
+        int batchThinComponentsKept;
+        // ExactQuantities and TopologyPreservation time spent on non-root leaves and merges
+        long batchExactQtyMs, batchTopoMs;
+        // ExactQuantities / TopologyPreservation failures detected on non-root leaves or merges
+        List<string> batchVerificationFailures;
 
         // 15-axis Separating Axis Theorem for two OBBs in the same normalized coordinate frame (Gottschalk et al. 1996 / Ericson RTCD §4.4.1)
         internal static bool ObbIntersects(ref Box3d a, ref Box3d b)
@@ -3273,15 +3301,47 @@ namespace gs
                 sr[i] = radius;
             }
 
-            long bothSum = 0;
+            // Deterministic 1D Sweep-and-Prune on the widest normalized AABB axis (O(N log N + K) instead of O(N^2);
+            // examines the exact same AABB-overlapping pairs and is bit-identical under global 2^k coordinate scaling).
+            var activeIds = new List<int>(n);
+            AxisAlignedBox3d globalBox = AxisAlignedBox3d.Empty;
             for (int i = 0; i < n; ++i) {
                 if (!hasMesh[i])
                     continue;
-                for (int j = i + 1; j < n; ++j) {
-                    if (!hasMesh[j] || !normAabbs[i].Intersects(normAabbs[j]))
+                activeIds.Add(i);
+                globalBox.Contain(normAabbs[i]);
+            }
+            int activeCount = activeIds.Count;
+            if (activeCount < 2)
+                return 0.0;
+
+            Vector3d span = globalBox.Max - globalBox.Min;
+            int sweepAxis = 0;
+            double bestSpan = span.x;
+            if (span.y > bestSpan) { sweepAxis = 1; bestSpan = span.y; }
+            if (span.z > bestSpan) { sweepAxis = 2; }
+
+            AxisAlignedBox3d[] aabbsLocal = normAabbs;
+            var sweepOrder = activeIds.ToArray();
+            Array.Sort(sweepOrder, (a, b) => {
+                double ma = aabbsLocal[a].Min[sweepAxis], mb = aabbsLocal[b].Min[sweepAxis];
+                return ma != mb ? ma.CompareTo(mb) : a.CompareTo(b);
+            });
+
+            long bothSum = 0;
+            for (int p = 0; p < activeCount; ++p) {
+                int i = sweepOrder[p];
+                double maxI = normAabbs[i].Max[sweepAxis];
+                for (int q = p + 1; q < activeCount; ++q) {
+                    int j = sweepOrder[q];
+                    if (normAabbs[j].Min[sweepAxis] > maxI)
+                        break;
+                    if (!normAabbs[i].Intersects(normAabbs[j]))
                         continue;
-                    double rSum = sr[i] + sr[j];
-                    Vector3d diff = sc[i] - sc[j];
+                    int u = i < j ? i : j;
+                    int v = i < j ? j : i;
+                    double rSum = sr[u] + sr[v];
+                    Vector3d diff = sc[u] - sc[v];
                     if (rSum > 0 && rSum < 1e-150) {
                         int pe = CeilLog2(rSum);
                         rSum = ExactPoint3.ScaleB(rSum, -pe);
@@ -3292,14 +3352,11 @@ namespace gs
                     }
                     if (diff.LengthSquared > rSum * rSum)
                         continue;
-                    if (ObbIntersects(ref obbs[i], ref obbs[j]))
+                    if (ObbIntersects(ref obbs[u], ref obbs[v]))
                         bothSum += 2;
                 }
             }
-            int activeCount = 0;
-            for (int i = 0; i < n; ++i)
-                if (hasMesh[i]) activeCount++;
-            return activeCount >= 2 ? (double)bothSum / activeCount : 0.0;
+            return (double)bothSum / activeCount;
         }
 
         static uint Part1By2(uint x)
@@ -3415,7 +3472,7 @@ namespace gs
             return true;
         }
 
-        ExactMeshBoolean runBooleanBatchMerge(DMesh3 left, DMesh3 right, int rightOrigActive, bool isRoot)
+        ExactMeshBoolean runBooleanBatchMerge(DMesh3 left, DMesh3 right, int rightOrigActive)
         {
             var meshes = new List<DMesh3>(2) { left, right };
             var op = new ExactMeshBoolean(meshes, ExactMeshBoolean.Operations.Union);
@@ -3423,14 +3480,21 @@ namespace gs
             op.CountInsideOutCells = rightOrigActive >= 0;
             op.PreserveTriangleGroups = PreserveTriangleGroups;
             op.TrackFaceProvenance = false;
-            if (GroupOffsets != null && rightOrigActive >= 0)
-                op.GroupOffsets = new[] { 0, rightOrigActive < GroupOffsets.Length ? GroupOffsets[rightOrigActive] : 0 };
+            int[] mergeOffsets = (GroupOffsets != null && rightOrigActive >= 0)
+                ? new[] { 0, rightOrigActive < GroupOffsets.Length ? GroupOffsets[rightOrigActive] : 0 }
+                : null;
+            op.GroupOffsets = mergeOffsets;
             if (ConfigureBoolean != null)
                 ConfigureBoolean(op);
+            // Re-apply pipeline-owned per-input merge settings so a ConfigureBoolean callback written for single-pass
+            // inputs cannot apply full-input-length per-input arrays to a 2-input subtree merge.
+            op.GroupOffsets = mergeOffsets;
+            op.Roles = null;
+            op.TrackFaceProvenance = false;
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
             op.Cancellation = Cancellation;
-            op.RecordCertificate = isRoot && (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
+            op.RecordCertificate = (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
             MeshRoundingRepair.RecordComponentsOfNewRepairs = (Verification & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0;
             try {
                 op.Compute();
@@ -3444,21 +3508,26 @@ namespace gs
         {
             public readonly List<MeshRoundingRepair.RemovedComponentInfo> AllRemoved = new List<MeshRoundingRepair.RemovedComponentInfo>();
             public readonly SortedSet<int> OutsideZeroOneSet = new SortedSet<int>();
+            public readonly List<string> VerificationFailures = new List<string>();
             public int TotalInsideOut;
             public int TotalInsideOutUndecided;
+            public int TotalThinComponentsKept;
             public bool AnyRoundingRan;
             public double NetRoundingDelta;
             public double TotalThinExplained;
             public int TotalThinParts;
             public long TotalMeasureMs;
+            public long TotalExactQtyMs;
+            public long TotalTopoMs;
         }
 
-        // Consumes status, rounding diagnostics, and inside-out checks from one leaf or binary merge op of runBatchUnion.
+        // Consumes status, rounding diagnostics, inside-out checks, and (for non-root nodes) ExactQuantities /
+        // TopologyPreservation checks from one leaf or binary merge op of runBatchUnion.
         // For leaf ops, checkInsideOut is true and opActive maps every operand index to its original pipeline index.
         // For merge ops with a raw 3rd input (rightRaw >= 0), checkInsideOut is true and singleRawRightIndex == rightRaw
         // (only operand 1 is a raw caller input; operand 0 is an already-checked subtree).
         bool consumeBatchOpResult(ExactMeshBoolean op, List<int> opActive, bool checkInsideOut, int singleRawRightIndex,
-            bool needThinChange, BatchUnionAccumulator acc, Stopwatch clock, Stopwatch total,
+            bool isRoot, string nodeLabel, bool needThinChange, double batchExactFloor, BatchUnionAccumulator acc, Stopwatch clock, Stopwatch total,
             ref double levelMaxBound, out DMesh3 resultMesh, out bool thinOnly, out double thinExplained)
         {
             resultMesh = null;
@@ -3484,6 +3553,8 @@ namespace gs
                 acc.NetRoundingDelta += op.Rounding.VolumeAfter - op.Rounding.VolumeBefore;
                 if (op.Rounding.MaxLength > levelMaxBound)
                     levelMaxBound = op.Rounding.MaxLength;
+                if (thinOnly)
+                    acc.TotalThinComponentsKept += op.Rounding.ScaleDisparity;
             }
             if (op.Status != ExactMeshBoolean.BooleanStatus.Success && !thinOnly) {
                 Report.RoundingRemoved = acc.AllRemoved;
@@ -3519,21 +3590,65 @@ namespace gs
                     Report.InputsWithWindingOutsideZeroOne.AddRange(acc.OutsideZeroOneSet);
                     Report.BooleanMilliseconds = clock.ElapsedMilliseconds;
                     List<int> adviceActive = singleRawRightIndex >= 0
-                        ? new List<int> { singleRawRightIndex, singleRawRightIndex }
+                        ? new List<int> { -1, singleRawRightIndex }
                         : opActive;
+                    int adviceStart = singleRawRightIndex >= 0 ? 1 : 0;
                     return fail(PipelineStatus.InsideOutInput, insideOutCount + " component(s) of the closed inputs are inside-out (the winding number in front of them is negative: an empty or reversed solid, not what the surface encloses); " +
-                        InsideOutAdvice(op, adviceActive, Report.RepairedInputs), total);
+                        InsideOutAdvice(op, adviceActive, Report.RepairedInputs, adviceStart), total);
                 }
             }
 
             resultMesh = thinOnly ? op.Rounding.Mesh : op.Result;
             if (needThinChange && op.Rounding != null) {
+                clock.Stop();
                 var partsClock = Stopwatch.StartNew();
                 int parts;
                 thinExplained = RoundingVolumeThinChangeOf(op.Rounding, resultMesh, out parts);
                 acc.TotalThinExplained += thinExplained;
                 acc.TotalThinParts += parts;
                 acc.TotalMeasureMs += partsClock.ElapsedMilliseconds;
+                clock.Start();
+            }
+            if (!isRoot && (Verification & VerificationModes.ExactQuantities) != 0) {
+                clock.Stop();
+                var qtyClock = Stopwatch.StartNew();
+                double vLo, vHi, aLo, aHi;
+                bool okQty = ComputeExactQuantities(op, out vLo, out vHi, out aLo, out aHi);
+                double rVol = ComponentShiftedVolume(resultMesh);
+                if (!okQty) {
+                    if (resultMesh.TriangleCount > 0)
+                        acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): exact boolean surface was not recorded for a non-empty result");
+                } else {
+                    double floor = batchExactFloor;
+                    double adjusted = rVol - thinExplained;
+                    double dV = adjusted < vLo ? vLo - adjusted : (adjusted > vHi ? adjusted - vHi : 0.0);
+                    double basis = Math.Max(Math.Abs(vLo), Math.Abs(vHi));
+                    var ci = System.Globalization.CultureInfo.InvariantCulture;
+                    if (!IsFinite(vLo) || !IsFinite(vHi) || !IsFinite(aLo) || !IsFinite(aHi) || !IsFinite(rVol) || !IsFinite(thinExplained) || !IsFinite(dV) || !IsFinite(floor))
+                        acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): exact or rounded quantity is not finite (volume [" + vLo.ToString("G6", ci) + ", " + vHi.ToString("G6", ci) + "], area [" + aLo.ToString("G6", ci) + ", " + aHi.ToString("G6", ci) + "], rounded " + rVol.ToString("G6", ci) + ")");
+                    else if (!double.IsPositiveInfinity(MaxRoundingVolumeChange) && (basis > 0 ? dV > MaxRoundingVolumeChange * basis : dV > 0) && dV > floor)
+                        acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): rounded volume " + rVol.ToString("G6", ci) + " (adjusted " + adjusted.ToString("G6", ci) + ") differs from exact volume interval [" + vLo.ToString("G6", ci) + ", " + vHi.ToString("G6", ci)
+                            + "] by " + dV.ToString("G6", ci) + ", more than MaxRoundingVolumeChange " + MaxRoundingVolumeChange.ToString("G6", ci) + " and floor " + floor.ToString("G6", ci));
+                }
+                acc.TotalExactQtyMs += qtyClock.ElapsedMilliseconds;
+                clock.Start();
+            }
+            if (!isRoot && (Verification & VerificationModes.TopologyPreservation) != 0) {
+                clock.Stop();
+                var topoClock = Stopwatch.StartNew();
+                if (op.CertificateAssembled == null) {
+                    if (resultMesh.TriangleCount > 0)
+                        acc.VerificationFailures.Add("TopologyPreservation (" + nodeLabel + "): exact boolean surface was not recorded for a non-empty result");
+                } else {
+                    TopologySnapshot eT = MeasureTopology(op.CertificateAssembled);
+                    TopologySnapshot rT = MeasureTopology(resultMesh);
+                    int removedHere = op.Rounding != null ? op.Rounding.RemovedComponentInfos.Count : 0;
+                    string why;
+                    if (!TopologyMatches(eT, rT, removedHere, out why))
+                        acc.VerificationFailures.Add("TopologyPreservation (" + nodeLabel + ", exact -> rounded): " + why);
+                }
+                acc.TotalTopoMs += topoClock.ElapsedMilliseconds;
+                clock.Start();
             }
             return true;
         }
@@ -3557,6 +3672,14 @@ namespace gs
             var acc = new BatchUnionAccumulator();
             double totalRoundingBound = 0;
             bool needThinChange = (Verification & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0;
+            double batchExactFloor = 0;
+            if ((Verification & VerificationModes.ExactQuantities) != 0) {
+                clock.Stop();
+                var floorClock = Stopwatch.StartNew();
+                batchExactFloor = RoundingVolumeFloor();
+                acc.TotalExactQtyMs += floorClock.ElapsedMilliseconds;
+                clock.Start();
+            }
 
             // Current level items: (mesh, rawOriginalActiveIndex or -1 if already processed by a boolean leaf)
             var curMeshes = new List<DMesh3>();
@@ -3593,11 +3716,11 @@ namespace gs
                 pos += len;
                 leafCount++;
 
-                ExactMeshBoolean leafOp = runBoolean(leafMeshes, leafActive);
+                ExactMeshBoolean leafOp = runBoolean(leafMeshes, leafActive, batchLeaf: true);
                 DMesh3 leafMesh;
                 bool leafThinOnly;
                 double leafThinExplained;
-                if (!consumeBatchOpResult(leafOp, leafActive, true, -1, needThinChange, acc, clock, total,
+                if (!consumeBatchOpResult(leafOp, leafActive, true, -1, false, "batch leaf " + leafCount.ToString(inv), needThinChange, batchExactFloor, acc, clock, total,
                     ref leafMaxBound, out leafMesh, out leafThinOnly, out leafThinExplained))
                     return false;
                 curMeshes.Add(leafMesh);
@@ -3625,11 +3748,11 @@ namespace gs
                     bool isRoot = curMeshes.Count == 2;
                     int rightRaw = curRawActive[i + 1];
                     mergeCount++;
-                    ExactMeshBoolean mergeOp = runBooleanBatchMerge(curMeshes[i], curMeshes[i + 1], rightRaw, isRoot);
+                    ExactMeshBoolean mergeOp = runBooleanBatchMerge(curMeshes[i], curMeshes[i + 1], rightRaw);
                     DMesh3 mergeMesh;
                     bool mergeThinOnly;
                     double mergeThinExplained;
-                    if (!consumeBatchOpResult(mergeOp, null, rightRaw >= 0, rightRaw, needThinChange, acc, clock, total,
+                    if (!consumeBatchOpResult(mergeOp, null, rightRaw >= 0, rightRaw, isRoot, "batch merge " + mergeCount.ToString(inv), needThinChange, batchExactFloor, acc, clock, total,
                         ref levelMaxBound, out mergeMesh, out mergeThinOnly, out mergeThinExplained))
                         return false;
                     nextMeshes.Add(mergeMesh);
@@ -3660,6 +3783,10 @@ namespace gs
             roundingThinParts = acc.TotalThinParts;
             roundingMeasureMs = acc.TotalMeasureMs;
             batchRootRoundingRemoved = rootOp.Rounding != null ? rootOp.Rounding.RemovedComponentInfos.Count : 0;
+            batchThinComponentsKept = acc.TotalThinComponentsKept;
+            batchExactQtyMs = acc.TotalExactQtyMs;
+            batchTopoMs = acc.TotalTopoMs;
+            batchVerificationFailures = acc.VerificationFailures.Count > 0 ? acc.VerificationFailures : null;
             if (acc.AnyRoundingRan) {
                 double finalVol = rootOp.Rounding != null ? rootOp.Rounding.VolumeAfter : ComponentShiftedVolume(finalMesh);
                 Report.RoundingVolumeAfter = finalVol;
@@ -4023,6 +4150,10 @@ namespace gs
                     if (x.InResult)
                         added += x.AddedArea;
                 text.Add("SheetExtension: the strip of the extended sheet(s) is a reference surface of NoInventedSurface; it adds " + r(added) + " of area inside the workpiece (Report.SheetExtensions)");
+            }
+            if (batchVerificationFailures != null && batchVerificationFailures.Count > 0) {
+                failures.AddRange(batchVerificationFailures);
+                text.Add("BatchUnion levels: " + batchVerificationFailures.Count + " verification mismatch(es)");
             }
             step("Verification", -1, "Verification = " + Verification, string.Join("; ", text) + (failures.Count > 0 ? "; refused" : "; passed"));
             Report.VerificationMilliseconds += clock.ElapsedMilliseconds;

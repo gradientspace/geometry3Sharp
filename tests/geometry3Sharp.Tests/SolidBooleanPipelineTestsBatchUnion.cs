@@ -899,5 +899,337 @@ namespace geometry3Sharp.Tests
             Assert.False(p.Compute());
             Assert.Equal(SolidBooleanPipeline.PipelineStatus.InvalidInput, p.Status);
         }
+
+        static DMesh3 RotatedSphere(Vector3d center, double radius, Quaterniond rot, int edgeVerts = 5)
+        {
+            DMesh3 m = new Sphere3Generator_NormalizedCube { EdgeVertices = edgeVerts, Radius = radius }.Generate().MakeDMesh();
+            MeshTransforms.Rotate(m, Vector3d.Zero, rot);
+            MeshTransforms.Translate(m, center);
+            return m;
+        }
+
+        [Fact]
+        public void BatchUnion_LeafExactQuantitiesDrift_RefusesWithVerificationFailed()
+        {
+            // Leaf 1: canonical thin-plates union whose rounding moves 0.71 % of volume (> default MaxRoundingVolumeChange 0.001).
+            // Leaf 2: two large clean cubes far away so the root merge is disjoint (zero rounding at root!).
+            // Per-leaf ExactQuantities must catch Leaf 1's drift and refuse with VerificationFailed naming "batch leaf".
+            List<DMesh3> plates = RoundingThinVolumeTests.ThinPlates(
+                RoundingThinVolumeTests.TA, RoundingThinVolumeTests.E, RoundingThinVolumeTests.Dz);
+            DMesh3 bigA = Box(new Vector3d(100, 100, 100), 2.0, 1);
+            DMesh3 bigB = Box(new Vector3d(101, 100, 100), 2.0, 1);
+
+            var p = new SolidBooleanPipeline(new List<DMesh3> { plates[0], plates[1], bigA, bigB }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.ExactQuantities
+            };
+            Assert.False(p.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.VerificationFailed, p.Status);
+            Assert.Null(p.Result);
+            Assert.Contains("batch leaf", p.Error);
+        }
+
+        [Fact]
+        public void BatchUnion_LeafThinComponentsKept_IsSummedIntoReport()
+        {
+            // Leaf 1: canonical thin CAD layers whose union triggers RoundingNotClean with OnlyThinComponents (ScaleDisparity > 0).
+            // Leaf 2: two clean cubes far away so the root merge is disjoint (zero rounding at root!).
+            List<DMesh3> layers = SolidBooleanPipelineThinSolidTests.Layers();
+            var leafCheck = new SolidBooleanPipeline(layers, U);
+            Assert.True(leafCheck.Compute(), leafCheck.Error);
+            Assert.True(leafCheck.Report.ThinComponentsKept > 0, "leaf fixture should trigger ScaleDisparity / ThinComponentsKept");
+
+            Vector3d shift = layers[0].CachedBounds.Center + new Vector3d(500, 500, 0);
+            DMesh3 farA = Box(shift, 10.0, 1);
+            DMesh3 farB = Box(shift + new Vector3d(5, 0, 0), 10.0, 1);
+            var batched = new SolidBooleanPipeline(new List<DMesh3> { layers[0], layers[1], farA, farB }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched
+            };
+            Assert.True(batched.Compute(), batched.Error);
+            AssertSolid(batched);
+            Assert.Equal(leafCheck.Report.ThinComponentsKept, batched.Report.ThinComponentsKept);
+        }
+
+        [Fact]
+        public void BatchUnion_18RotatedSpheres_StrictVerification_MultiLevelRoundingPasses()
+        {
+            // 18 overlapping rotated spheres -> ForceBatched uses groupSize=16 (leaves of 16 and 2 -> 2 leaves + 1 root merge),
+            // forcing SafeRounding across both leaf level and root merge level under Verification = Strict.
+            var rng = new Random(2026);
+            var spheres = new List<DMesh3>(18);
+            var centers = new List<Vector3d> { Vector3d.Zero };
+            for (int i = 0; i < 18; ++i) {
+                Vector3d c;
+                if (i == 0) {
+                    c = Vector3d.Zero;
+                } else {
+                    Vector3d anchor = centers[rng.Next(centers.Count)];
+                    double u = 2.0 * rng.NextDouble() - 1.0;
+                    double phi = 2.0 * Math.PI * rng.NextDouble();
+                    double s = Math.Sqrt(1.0 - u * u);
+                    c = anchor + new Vector3d(s * Math.Cos(phi), s * Math.Sin(phi), u) * (0.85 + 0.35 * rng.NextDouble());
+                    centers.Add(c);
+                }
+                double u1 = rng.NextDouble(), u2 = rng.NextDouble() * 2.0 * Math.PI, u3 = rng.NextDouble() * 2.0 * Math.PI;
+                var q = new Quaterniond(Math.Sqrt(1 - u1) * Math.Sin(u2), Math.Sqrt(1 - u1) * Math.Cos(u2), Math.Sqrt(u1) * Math.Sin(u3), Math.Sqrt(u1) * Math.Cos(u3));
+                q.Normalize();
+                spheres.Add(RotatedSphere(c, 0.8 + 0.15 * (i % 3), q, edgeVerts: 4));
+            }
+
+            var single = new SolidBooleanPipeline(spheres, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.Off,
+                Verification = SolidBooleanPipeline.VerificationModes.NoInventedSurface
+            };
+            Assert.True(single.Compute(), single.Status + ": " + single.Error);
+
+            var p = new SolidBooleanPipeline(spheres, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard
+            };
+            Assert.True(p.Compute(), p.Status + ": " + p.Error);
+            AssertSolid(p);
+            Assert.True(p.Report.Clean, p.Report.NotCleanReason);
+            Assert.Contains(p.Report.Route, r => r.Name == "BatchUnion" && r.Change.Contains("2 leaves, 1 merges"));
+            Assert.Contains(p.Report.Route, r => r.Name == "Verification" && r.Change.Contains("passed"));
+            Assert.True(p.Report.ExactVolumeMin > 0 && p.Report.ExactVolumeMax >= p.Report.ExactVolumeMin);
+            Assert.Equal(p.Report.ExactComponents, p.Report.RoundedComponents);
+            // Multi-level rounding bound sums leaf max + root merge max, strictly exceeding a single-pass bound
+            Assert.True(single.Report.InventedSurfaceTolerance > 0);
+            Assert.True(p.Report.InventedSurfaceTolerance > 1.5 * single.Report.InventedSurfaceTolerance,
+                $"Expected multi-level InventedSurfaceTolerance ({p.Report.InventedSurfaceTolerance:G6}) > 1.5 * single-pass ({single.Report.InventedSurfaceTolerance:G6})");
+        }
+
+        [Fact]
+        public void BatchUnion_LeafOnlyRoundingRemoved_RootTopologyMatchesStrict()
+        {
+            // Leaf 1 unions a large rotated box (with an appended 1e-8-scale rotated micro-box component) with another rotated box
+            // so Leaf 1's rounding removes the micro-component (RoundingRemoved.Count > 0), while Leaf 2 and the disjoint root merge remove 0.
+            // Exercises batchRootRoundingRemoved vs Report.RoundingRemoved.Count in TopologyPreservation.
+            Quaterniond q1 = Quaterniond.AxisAngleD(new Vector3d(0.3, 0.5, 0.81).Normalized, 23);
+            DMesh3 bigRot = Box(Vector3d.Zero, 10.0, 1);
+            MeshTransforms.Rotate(bigRot, Vector3d.Zero, q1);
+            // Disjoint 1e-8 rotated micro-box component appended to bigRot so Leaf 1's rounding collapses and removes it
+            DMesh3 microA = Box(new Vector3d(12, 0, 0), 1e-8, 1);
+            MeshTransforms.Rotate(microA, new Vector3d(12, 0, 0), q1);
+            DMesh3 leafPairA = new DMesh3(bigRot);
+            MeshEditor.Append(leafPairA, microA);
+            DMesh3 leafPairB = Box(new Vector3d(1.5, 0.2, -0.3), 8.0, 1);
+            MeshTransforms.Rotate(leafPairB, Vector3d.Zero, Quaterniond.AxisAngleD(new Vector3d(-0.6, 0.4, 0.7).Normalized, 31));
+
+            // Confirm the 2-mesh leaf removes the micro-component during rounding
+            var leafOnly = new SolidBooleanPipeline(new List<DMesh3> { leafPairA, leafPairB }, U) {
+                Verification = SolidBooleanPipeline.VerificationModes.TopologyPreservation
+            };
+            Assert.True(leafOnly.Compute(), leafOnly.Status + ": " + leafOnly.Error);
+            Assert.NotEmpty(leafOnly.Report.RoundingRemoved);
+
+            DMesh3 farA = Box(new Vector3d(200, 0, 0), 2.0, 1);
+            DMesh3 farB = Box(new Vector3d(201, 0, 0), 2.0, 1);
+            var batched = new SolidBooleanPipeline(new List<DMesh3> { leafPairA, leafPairB, farA, farB }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard
+            };
+            Assert.True(batched.Compute(), batched.Status + ": " + batched.Error);
+            AssertSolid(batched);
+            Assert.NotEmpty(batched.Report.RoundingRemoved);
+            Assert.Equal(batched.Report.ExactComponents, batched.Report.RoundedComponents);
+        }
+
+        [Fact]
+        public void BatchUnion_Predictor_SweepAndPrune_MatchesUtmCenteringBruteForceAndScalesFast()
+        {
+            // 1. UTM-offset local centering: overlapping rotated elongated boxes translated by UTM offset produce identical non-zero degree
+            var originBoxes = new List<DMesh3>(16);
+            var utmBoxes = new List<DMesh3>(16);
+            Vector3d utm = new Vector3d(632117.25, 5712043.5, 113.75);
+            Quaterniond q = Quaterniond.AxisAngleD(new Vector3d(0.4, 0.6, 0.69).Normalized, 37);
+            for (int i = 0; i < 16; ++i) {
+                DMesh3 b = new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(2.0, 0.40, 0.15)), EdgeVertices = 2 }.Generate().MakeDMesh();
+                MeshTransforms.Rotate(b, Vector3d.Zero, q);
+                MeshTransforms.Translate(b, new Vector3d(0, i * 0.23, 0));
+                originBoxes.Add(b);
+                DMesh3 bu = new DMesh3(b);
+                MeshTransforms.Translate(bu, utm);
+                utmBoxes.Add(bu);
+            }
+            double degOrigin = SolidBooleanPipeline.ComputeBatchUnionMeanDegree(originBoxes);
+            double degUtm = SolidBooleanPipeline.ComputeBatchUnionMeanDegree(utmBoxes);
+            Assert.True(degOrigin > 1.0 && degOrigin < 15.0, $"UTM fixture should have partial non-zero overlap, got {degOrigin}");
+            Assert.Equal(degOrigin, degUtm);
+
+            // 2. Sweep-and-Prune parity vs exhaustive O(N^2) pairwise checks on mixed clusters, touching/identical-Min boxes, and zero-span coplanar centers
+            var mixed = new List<DMesh3> {
+                Box(new Vector3d(0, 0, 0), 1.0, 1),
+                Box(new Vector3d(0, 0, 0), 1.0, 1),   // identical Min & Max
+                Box(new Vector3d(1, 0, 0), 1.0, 1),   // boundary-touching on X
+                Box(new Vector3d(0.5, 0.2, 0), 1.0, 1),
+                Box(new Vector3d(5, 0, 0), 1.0, 1),
+                Box(new Vector3d(5.2, 0, 0), 1.0, 1),
+                Box(new Vector3d(5.4, 0, 0), 1.0, 1),
+                Box(new Vector3d(20, 0, 0), 1.0, 1)
+            };
+            // Rotate a few to exercise non-symmetric OBB pair normalization (u < v)
+            MeshTransforms.Rotate(mixed[3], mixed[3].CachedBounds.Center, Quaterniond.AxisAngleD(new Vector3d(1, 2, 3).Normalized, 29));
+            MeshTransforms.Rotate(mixed[5], mixed[5].CachedBounds.Center, Quaterniond.AxisAngleD(new Vector3d(-2, 1, 1).Normalized, 41));
+            int bruteHits = 0;
+            for (int i = 0; i < mixed.Count; ++i) {
+                for (int j = i + 1; j < mixed.Count; ++j) {
+                    if (SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new List<DMesh3> { mixed[i], mixed[j] }) > 0.0)
+                        bruteHits += 2;
+                }
+            }
+            double expectedDeg = (double)bruteHits / mixed.Count;
+            Assert.True(expectedDeg > 0.0);
+            Assert.Equal(expectedDeg, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(mixed));
+            // 2^k scaling bit-identity on Sweep-and-Prune
+            var scaledLarge = mixed.Select(m => Invariance.Transformed(m, Similarity.Pow2Large)).ToList();
+            var scaledSmall = mixed.Select(m => Invariance.Transformed(m, Similarity.Pow2Small)).ToList();
+            Assert.Equal(expectedDeg, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(scaledLarge));
+            Assert.Equal(expectedDeg, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(scaledSmall));
+
+            // 3. Sweep-and-Prune performance on 2,000 sparse boxes with local pairs (must stay fast)
+            var sparse = new List<DMesh3>(2000);
+            for (int i = 0; i < 2000; ++i)
+                sparse.Add(Box(new Vector3d(i * 3.0, (i % 7) * 2.5, (i % 5) * 2.5), 1.0, 1));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double degSparse = SolidBooleanPipeline.ComputeBatchUnionMeanDegree(sparse);
+            sw.Stop();
+            Assert.Equal(0.0, degSparse);
+            Assert.True(sw.ElapsedMilliseconds < 2000, $"Sweep-and-Prune took {sw.ElapsedMilliseconds} ms on 2000 boxes");
+        }
+
+        [Fact]
+        public void BatchUnion_MortonTieBreak_IdenticalCentersPreserveOriginalOrder()
+        {
+            // Two boxes with identical center (0, 0, 0) plus an anchor box at (10, 10, 10)
+            var meshes = new List<DMesh3> {
+                Box(Vector3d.Zero, 1.0, 1),
+                Box(Vector3d.Zero, 2.0, 1),
+                Box(new Vector3d(10, 10, 10), 1.0, 1)
+            };
+            int[] order = SolidBooleanPipeline.MortonOrderIndices(meshes);
+            Assert.Equal(new[] { 0, 1, 2 }, order);
+        }
+
+        [Fact]
+        public void BatchUnion_Reuse_TwoForceBatchedRunsAndRecoveryAfterVerificationFailed_AreClean()
+        {
+            List<DMesh3> dense = BatchDenseBoxes(10, 77, sub: 1);
+            var p = new SolidBooleanPipeline(dense, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard
+            };
+            Assert.True(p.Compute(), p.Error);
+            DMesh3 first = new DMesh3(p.Result);
+            double vMin1 = p.Report.ExactVolumeMin, vMax1 = p.Report.ExactVolumeMax;
+            int comp1 = p.Report.RoundedComponents, thin1 = p.Report.ThinComponentsKept, route1 = p.Report.Route.Count;
+
+            Assert.True(p.Compute(), p.Error);
+            Assert.Equal("", Invariance.Difference(first, p.Result));
+            Assert.Equal(vMin1, p.Report.ExactVolumeMin);
+            Assert.Equal(vMax1, p.Report.ExactVolumeMax);
+            Assert.Equal(comp1, p.Report.RoundedComponents);
+            Assert.Equal(thin1, p.Report.ThinComponentsKept);
+            Assert.Equal(route1, p.Report.Route.Count);
+
+            // Reuse after a VerificationFailed batched leaf drift: relaxing MaxRoundingVolumeChange must succeed with no leaked failure state
+            List<DMesh3> plates = RoundingThinVolumeTests.ThinPlates(
+                RoundingThinVolumeTests.TA, RoundingThinVolumeTests.E, RoundingThinVolumeTests.Dz);
+            var failThenPass = new SolidBooleanPipeline(new List<DMesh3> {
+                plates[0], plates[1],
+                Box(new Vector3d(100, 100, 100), 2.0, 1),
+                Box(new Vector3d(101, 100, 100), 2.0, 1)
+            }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.ExactQuantities
+            };
+            Assert.False(failThenPass.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.VerificationFailed, failThenPass.Status);
+
+            failThenPass.MaxRoundingVolumeChange = 0.05;
+            Assert.True(failThenPass.Compute(), failThenPass.Status + ": " + failThenPass.Error);
+            AssertSolid(failThenPass);
+            Assert.Equal(0, failThenPass.Report.ThinComponentsKept);
+        }
+
+        [Fact]
+        public void BatchUnion_ConfigureBooleanPerInputArrays_DoNotBreakLeavesOrSubtreeMerges()
+        {
+            var meshes = new List<DMesh3> {
+                TaggedCube(0, 0, 0, 2, 2, 2, 1),
+                TaggedCube(1, 0, 0, 3, 2, 2, 2),
+                TaggedCube(2, 0, 0, 4, 2, 2, 3),
+                TaggedCube(3, 0, 0, 5, 2, 2, 4)
+            };
+            var reference = new SolidBooleanPipeline(meshes, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.Off,
+                PreserveTriangleGroups = true,
+                GroupOffsets = new[] { 0, 10, 20, 30 }
+            };
+            Assert.True(reference.Compute(), reference.Error);
+            var expectedGroups = new HashSet<int>(reference.Result.TriangleIndices().Select(t => reference.Result.GetTriangleGroup(t)));
+            Assert.Equal(new HashSet<int> { 1, 12, 23, 34 }, expectedGroups);
+
+            var p = new SolidBooleanPipeline(meshes, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                PreserveTriangleGroups = true,
+                GroupOffsets = new[] { 0, 10, 20, 30 },
+                // Simulate a caller callback written for single-pass that sets full-length per-input arrays
+                ConfigureBoolean = op => {
+                    op.GroupOffsets = new[] { 99, 88, 77, 66 };
+                    op.Roles = new List<ExactMeshBoolean.InputRole> {
+                        ExactMeshBoolean.InputRole.Solid, ExactMeshBoolean.InputRole.Solid,
+                        ExactMeshBoolean.InputRole.Solid, ExactMeshBoolean.InputRole.Solid
+                    };
+                    op.TrackFaceProvenance = true;
+                }
+            };
+            Assert.True(p.Compute(), p.Status + ": " + p.Error);
+            AssertSolid(p);
+            Assert.True(p.Report.Clean, p.Report.NotCleanReason);
+            Assert.True(p.Result.HasTriangleGroups);
+            var actualGroups = new HashSet<int>(p.Result.TriangleIndices().Select(t => p.Result.GetTriangleGroup(t)));
+            Assert.Equal(expectedGroups, actualGroups);
+        }
+
+        [Fact]
+        public void BatchUnion_InsideOutAdvice_MergeSubtreeSlot0_DoesNotBlameRawRightInput()
+        {
+            // Direct check of InsideOutAdvice startIndex:
+            // When slot 0 is a merged subtree with cells[0] > 0 and slot 1 is raw input 2 (which was repaired so InsideOutAdvice
+            // names "input 2" whenever an inside-out slot maps to 2):
+            // - old bug (active = { 2, 2 }, startIndex = 0) wrongly blames "input 2";
+            // - fixed call (active = { -1, 2 }, startIndex = 1) does NOT blame "input 2".
+            var repaired = new List<SolidBooleanInputRepair> {
+                new SolidBooleanInputRepair { Index = 2, Method = "MeshAutoRepair" }
+            };
+
+            DMesh3 flipA = Box(Vector3d.Zero, 1.0, 1);
+            flipA.ReverseOrientation();
+            DMesh3 goodB = Box(new Vector3d(5, 0, 0), 1.0, 1);
+            var opSlot0Bad = new ExactMeshBoolean(new List<DMesh3> { flipA, goodB }, U) {
+                CountInsideOutCells = true,
+                Orientation = ExactMeshBoolean.OrientationModes.Refuse
+            };
+            Assert.True(opSlot0Bad.Compute(), opSlot0Bad.Error);
+            Assert.True(opSlot0Bad.InsideOutCellsOfInput[0] > 0);
+            Assert.Equal(0, opSlot0Bad.InsideOutCellsOfInput[1]);
+
+            string oldBugAdvice = SolidBooleanPipeline.InsideOutAdvice(opSlot0Bad, new List<int> { 2, 2 }, repaired, startIndex: 0);
+            Assert.Contains("input 2", oldBugAdvice);
+            string fixedAdvice = SolidBooleanPipeline.InsideOutAdvice(opSlot0Bad, new List<int> { -1, 2 }, repaired, startIndex: 1);
+            Assert.DoesNotContain("input 2", fixedAdvice);
+
+            // Conversely, when raw input 2 on slot 1 IS inside-out, startIndex = 1 still reports "input 2"
+            var opSlot1Bad = new ExactMeshBoolean(new List<DMesh3> { goodB, flipA }, U) {
+                CountInsideOutCells = true,
+                Orientation = ExactMeshBoolean.OrientationModes.Refuse
+            };
+            Assert.True(opSlot1Bad.Compute(), opSlot1Bad.Error);
+            Assert.Equal(0, opSlot1Bad.InsideOutCellsOfInput[0]);
+            Assert.True(opSlot1Bad.InsideOutCellsOfInput[1] > 0);
+            string slot1Advice = SolidBooleanPipeline.InsideOutAdvice(opSlot1Bad, new List<int> { -1, 2 }, repaired, startIndex: 1);
+            Assert.Contains("input 2", slot1Advice);
+        }
     }
 }
