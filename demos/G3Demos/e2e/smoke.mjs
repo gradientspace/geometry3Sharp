@@ -1,11 +1,8 @@
-// Headless browser check of the published demos: loads the page, runs one operation per demo, saves a screenshot
-// per demo and fails on any console error, page error or failed request.
+// Headless browser check of the published demos: loads the page, runs one operation per demo, tests client-side
+// mesh upload, saves a screenshot per demo and fails on any console error, page error or failed request.
 //
 //   node demos/G3Demos/e2e/smoke.mjs <publish>/wwwroot <three package dir> <screenshot dir> [cases.json filter out.txt]
 //
-// With the optional arguments it also runs the cases of cases.json whose name matches the regular expression `filter` in WebAssembly
-// (JS interop into Probe.RunCase, the code path of the UI) and writes one line per case to out.txt, for a comparison
-// with the same cases run natively (see README).
 // <three package dir> is the unpacked `npm pack three@0.170.0` (the folder with build/ and examples/): the CDN URLs of
 // the import map are served from it, so the check needs no network. Uses the pre-installed Playwright + Chromium.
 import { createServer } from 'node:http';
@@ -27,7 +24,7 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 const server = createServer(async (req, res) => {
     const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^(\.\.[/\\])+/, '');
     try {
-        const file = join(root, path.endsWith('/') ? path + 'index.html' : path);
+        const file = join(root, (path.endsWith('/') || path.endsWith('\\')) ? path + 'index.html' : path);
         const body = await readFile(file);
         res.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream' });
         res.end(body);
@@ -47,7 +44,6 @@ page.on('pageerror', e => problems.push('pageerror: ' + e.message));
 page.on('requestfailed', r => problems.push('requestfailed: ' + r.url()));
 await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/**', async route => {
     const rel = new URL(route.request().url()).pathname.replace('/npm/three@0.170.0/', '');
-    // (CORS header as the CDN sends it: the import map's integrity check needs a CORS response)
     route.fulfill({ body: await readFile(join(threeDir, rel)), contentType: 'text/javascript', headers: { 'access-control-allow-origin': '*' } });
 });
 
@@ -61,23 +57,44 @@ async function waitDone(label) {
     }
 }
 
+const allTabs = ['boolean', 'repair', 'remesh', 'wrap', 'contour', 'quad', 'geodesic', 'tet', 'analysis', 'uv', 'mesh2d', 'terrain', 'deform'];
+
 await page.goto(`http://localhost:${port}/`);
 await waitDone('boolean (initial)');
-for (const tab of ['boolean', 'repair', 'remesh', 'wrap', 'contour']) {
+for (const tab of allTabs) {
     if (tab !== 'boolean') {
         await page.click(`#tab-${tab}`);
         await waitDone(tab);
     }
-    // one more operation through the Run button
     await page.click('#run');
     await page.waitForTimeout(100);
     await waitDone(tab + ' (run)');
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(300);
     const headline = await page.textContent('#headline');
     const cls = await page.getAttribute('#headline', 'class');
     console.log(`${tab}: ${headline.trim()} [${cls}]`);
+    if (cls && cls.includes('bad'))
+        problems.push(`${tab} headline bad: ${headline.trim()}`);
     await page.screenshot({ path: join(shotDir, `${tab}.png`) });
 }
+
+// Verify client-side mesh upload with a tiny synthetic OBJ tetrahedron on the Analysis tab
+await page.click('#tab-analysis');
+await waitDone('analysis (upload prep)');
+const tetraObj = Buffer.from(
+    'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n' +
+    'f 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n', 'utf8');
+await page.setInputFiles('#mesh-upload', { name: 'tetra.obj', mimeType: 'text/plain', buffer: tetraObj });
+await page.waitForTimeout(200);
+await waitDone('analysis (uploaded tetra.obj)');
+const uploadSummary = await page.textContent('.upload-info');
+const uploadCls = await page.getAttribute('#headline', 'class');
+console.log(`upload: ${uploadSummary?.trim()} [${uploadCls}]`);
+if (!uploadSummary || !uploadSummary.includes('tetra.obj'))
+    problems.push('upload did not display tetra.obj summary: ' + uploadSummary);
+if (uploadCls && uploadCls.includes('bad'))
+    problems.push('upload analysis headline bad: ' + (await page.textContent('#headline'))?.trim());
+
 if (casesFile) {
     const { writeFile } = await import('node:fs/promises');
     const cases = JSON.parse(await readFile(casesFile, 'utf8')).filter(c => new RegExp(caseFilter || '').test(c.name));

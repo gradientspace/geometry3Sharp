@@ -4,22 +4,37 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); f
 #app, .shell { height: 100%; }
 .loading { padding: 2rem; color: var(--muted); }
 .shell { display: flex; flex-direction: column; }
-header { display: flex; align-items: center; gap: 1rem; padding: 0.4rem 0.8rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-header h1 { font-size: 15px; margin: 0; }
+header { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.8rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0; white-space: nowrap; }
+header nav { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 header .runtime { margin-left: auto; color: var(--muted); font-size: 11px; }
-.tab { border: 1px solid var(--line); background: #f9fafb; padding: 0.3rem 0.7rem; border-radius: 6px; cursor: pointer; }
+.tab { border: 1px solid var(--line); background: #f9fafb; padding: 0.25rem 0.55rem; border-radius: 6px; cursor: pointer; font-size: 12px; }
 .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-.body { flex: 1; display: grid; grid-template-columns: 260px 1fr 380px; min-height: 0; }
+.body { flex: 1; display: grid; grid-template-columns: 270px 1fr 380px; min-height: 0; }
 .params, .status { overflow: auto; padding: 0.6rem 0.8rem; border-right: 1px solid var(--line); }
 .status { border-right: 0; border-left: 1px solid var(--line); }
-.params h2 { font-size: 14px; margin: 0.2rem 0 0.6rem; }
-.params label { display: block; margin-bottom: 0.55rem; }
+.params h2 { font-size: 14px; margin: 0.35rem 0 0.55rem; }
+.params label { display: block; margin-bottom: 0.5rem; }
 .params label.check { display: flex; gap: 0.4rem; align-items: center; }
+.params label.small { font-size: 11px; margin: 0.3rem 0 0; }
 .params select, .params input[type=range] { width: 100%; }
-.buttons { display: flex; gap: 0.8rem; align-items: center; margin-top: 0.6rem; }
+.buttons { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.5rem; flex-wrap: wrap; }
 #run { padding: 0.35rem 1rem; }
+.mini { padding: 0.2rem 0.5rem; font-size: 11px; cursor: pointer; border: 1px solid var(--line); background: #f8fafc; border-radius: 4px; }
+.upload-box, .clip-box, .export-box { border: 1px solid var(--line); background: #f8fafc; border-radius: 6px; padding: 0.45rem 0.55rem; margin-bottom: 0.6rem; font-size: 12px; }
+.clip-box, .export-box { margin-top: 0.6rem; margin-bottom: 0; }
+.upload-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.3rem; }
+.upload-box input[type=file] { width: 100%; font-size: 11px; }
+.upload-sub { margin-top: 0.4rem; padding-top: 0.35rem; border-top: 1px dashed var(--line); }
+.upload-info { margin-top: 0.25rem; font-size: 11px; word-break: break-word; }
+.upload-info.good { color: var(--good); }
+.upload-info.bad { color: var(--bad); }
+.upload-info.warn { color: var(--warn); }
+.link-btn { background: none; border: 0; color: var(--accent); cursor: pointer; font-size: 11px; padding: 0; text-decoration: underline; }
+.muted { color: var(--muted); font-size: 11px; }
 main { position: relative; display: flex; flex-direction: column; min-width: 0; }
 canvas#view { flex: 1; width: 100%; min-height: 300px; display: block; }
+.legend { padding: 0.25rem 0.8rem; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); background: #f8fafc; }
 .headline { padding: 0.5rem 0.8rem; border-top: 1px solid var(--line); font-weight: 600; }
 .status h3 { font-size: 12px; margin: 0.7rem 0 0.2rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.03em; }
 .status table { width: 100%; border-collapse: collapse; }

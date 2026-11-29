@@ -158,6 +158,37 @@ Cost, one machine (Windows, .NET 10), medians of runs after a warm-up, a planar 
 | 49,152 / 20,000 | 39.4 | 33.2 | 11.3 | 20.2 | 206.0 |
 | 49,152 / 80,000 | 61.0 | 62.8 | 35.2 | 20.6 | 304.3 |
 
+### A Short Sheet in the Pipeline (`SheetExtension`)
+
+`SolidBooleanPipeline.SheetExtension` (opt-in, default `Off`: the run is the run without the option, bit for bit, and nothing extra is computed) lets the pipeline call `MeshSheetExtension` for a sheet that the sheet role refused with `RimInsideWorkpiece`, and cut again. The helper's limit (5 % of the sheet's bounding box diagonal) and all its refusals apply.
+
+| `SheetExtension` | Which sheets |
+|---|---|
+| `Off` | none (the default) |
+| `StatedSheets` | only a sheet the caller stated in `InputRoles` (the caller's word that the tool is a cutting surface) |
+| `AlsoAutoRoutedTools` | also an open tool that the pipeline routed to the sheet role by itself (no entry in `InputRoles`); read the warning below |
+
+- **Warning for `AlsoAutoRoutedTools`:** a routed tool may be a closed body that lost a face near the surface, which shape cannot tell from a sheet; it is then continued and cut as an open surface, with `Success`, instead of being repaired by `InputRepair`. Example: a box tool [3,7]^2 x [2,9.95] without its lid in the cube [0,10]^3: `AutoRepair` without the option gives a closed cavity (volume 872.8); this mode gives an open pocket (872.0), a clean `Solid`, and nothing in `Status` or `ResultKind` says so. The only signals are in `Report.SheetExtensions`: `Stated == false` and `AddedArea`. Use `StatedSheets` where a tool may be such a body.
+- **The order of a run:** the direct sheet cut; then the grid retry (`AutomaticSteps`: it answers a rim that is meant to lie in a face, exactly, with no convention); then the extension, on the inputs as given (not the snapped copies of the grid retry); then, for a routed tool, the fallback to solids. A flush rim is therefore cured by the grid and never extended.
+- **Several sheets:** the sheet role names one refused sheet. Only that sheet is continued, then the cut is tried again; each sheet at most once per `Compute` (n short sheets: at most n + 1 cuts). A sheet that cuts is not touched. The strip is checked by the helper against the other tools of the Difference (a solid or a sheet that is fine); another short sheet is left out of that check and is checked when it is extended in its turn, with the first strip among its tools. After the run with all extended sheets has cut, every strip is checked once more, exactly, against all the other tools (a sheet in full, with its own strip): a strip that meets one refuses the whole extension, so that the decision does not depend on the order of the inputs.
+- **A refusal changes nothing:** if the helper refuses (a rim deeper than the limit, a strip that meets another tool, `CutNotClean`, `GapBelowResolution`, any status of `ExtensionStatus`), or the run with the extended sheet fails, the run goes on exactly as without the option, the hole-fill fallback of `InputRepair` included. The route step `SheetExtension` and `Report.SheetExtensions` say what the helper answered.
+- **Measured on the inputs as given:** `MinThickness` and the thin-input checks see the sheet without the strip. `UncutSide` is passed to the helper's cut and to the run. The helper's `VerifyWithSheetRole` stays on.
+- **The report:** `Report.Route` gets a step `SheetExtension` (`Reason`: which sheet, stated or routed, and that the sheet role refused it; `Change`: the strip that was added, its depth and added area, or the helper's refusal and that the run goes on without it). `Report.SheetExtensions` lists one `SolidBooleanSheetExtension` per try, also a refused one: `Input`, `Stated`, the helper's `Status` and `Reason`, `Applied` (the strip was added and a run got the extended sheet), `InResult` (the run that is the result used it), the sheet's `Diagonal` and the `Depth` of its rim inside the workpiece (absolute and `DepthRelative` to the diagonal), `AddedTriangles` and `AddedArea` (the strip's area inside the workpiece: the surface that the cut has and the caller's sheet did not). `Report.SheetExtensionMilliseconds` is the time of the helper. `ResultKind` is not changed by the extension except through the result.
+- **`NoInventedSurface`:** the extended sheet is a reference surface of the check, so the strip is not invented surface of a repair; the `Verification` step says so and gives the added area. A result that is on the strip is on a surface the caller did not give: `AddedArea` is the number to look at.
+- **Frame dependence:** the depth limit is a share of the sheet's bounding box diagonal, which a rotation changes. A rim between about 3 % and 9 % of the diagonal (the limit of 5 % against a diagonal that a rotation changes by up to a factor sqrt(3)) can be continued in one orientation of the inputs and refused in another: the same absolute depth is a smaller share of the larger diagonal of a rotated flat sheet (measured: a rim at 5.5 % is refused in the frame of the axes and continued in a rotated one), and a sheet whose rotated box is smaller (a tilted, bent or curved one) goes the other way. A caller must not promise the same answer for a rotated input near the limit; far from it (below about 3 %, or above about 9 %) the outcome is the same in every frame. Scalings by powers of two give the same result bit for bit, translations and other scalings the same outcome and the same volume within the rounding of the frame. Where the sheet is continued, the cut is the continuation's in every frame; no wrong cut was seen in any.
+- **What a failed run does:** a run with an extended sheet that the boolean refuses, or that ends in `RoundingNotClean` (there is no grid retry on extended inputs), is dropped and the run goes on as without the option. A result that was cut with an extended sheet and that `Verification` then refuses stays that refusal (`VerificationFailed`): there is no fallback after a result.
+- **Cost:** none without a refused sheet, none for a run that cuts directly or on the grid. A refused sheet costs the helper's diagnosis, construction and own cut, plus one more run of the pipeline (`ConfigureBoolean` runs once more for it). A refused extension costs the helper and nothing more. Another short sheet is probed once per Compute (a diagnosis of the sheet as given, cached) before the first extension; with two or more extended sheets the strips are checked against the tools once more (exact triangle intersection, an AABB tree per tool).
+
+```csharp
+var pipeline = new SolidBooleanPipeline(new[] { workpiece, sheet }, ExactMeshBoolean.Operations.Difference) {
+    InputRoles = new List<ExactMeshBoolean.InputRole> { ExactMeshBoolean.InputRole.Solid, ExactMeshBoolean.InputRole.Sheet },
+    SheetExtension = SolidBooleanPipeline.SheetExtensionModes.StatedSheets
+};
+bool ok = pipeline.Compute();
+foreach (SolidBooleanSheetExtension e in pipeline.Report.SheetExtensions)
+    Console.WriteLine($"input {e.Input}: {e.Status}, depth {e.DepthRelative:P2} of the diagonal, added {e.AddedArea} of area, in result {e.InResult}");
+```
+
 ### Extruded Cut With an Open Sheet (Recipe)
 
 The role `Sheet` needs a sheet that crosses the workpiece fully and refuses one that ends inside it (`RimInsideWorkpiece`). Where the cut is meant along a direction (a step, a slot, a pocket under the sheet), sweep the sheet to a closed tool and subtract that: [SweptCutExample.cs](../examples/SweptCutExample.cs). There is no class for it; the recipe is `MeshExtrudeMesh` and the closed `ExactMeshBoolean`:
@@ -287,8 +318,9 @@ capped, the realized branch at a flush contact, each iteration's contacts report
   at every scale.
 - The bounds are relative to each entry's own magnitude, also when the inputs span many orders of magnitude (tested
   with boxes of size 1 and 2^-400 in one boolean).
-- The cost is linear in the number of kept pieces, about 3-4 µs per piece. It measured 15-142 % of the boolean's own time
-  ([benchmarks/BooleanVolumeGradient](../../benchmarks/BooleanVolumeGradient/README.md)).
+- The cost is linear in the number of kept pieces (16–30 % of the boolean's own time on spheres and flush boxes;
+  2.7–7.8× faster than the all-`BigInteger` local-frame baseline, see
+  [benchmarks/BooleanVolumeGradient](../../benchmarks/BooleanVolumeGradient/README.md)).
 
 **Formula.**
 A kept piece P of an input triangle T moves with T. So, by the Hadamard formula, the volume changes by the integral of
@@ -304,17 +336,30 @@ differentiated.
 
 **The error bound (proof).**
 1. *Corners, in a local frame per triangle.*
-   - The exact points are the arrangement's, in grid units: the input is 2^e times (grid point + center).
-   - Each term of input triangle T is evaluated in T's local frame. The coordinates are taken relative to T's first
-     corner and scaled by 2^-S_T, where 2^S_T bounds T's edge coordinates (from the bit lengths of the exact
-     differences), so T's edges have length at most about 1.
-   - Each difference (q − p) 2^-S_T of two exact points is formed exactly in integers, (X_q W_p − X_p W_q) / (W_p W_q),
-     and converted once with `ExactPoint3.ToDouble`, which is correctly rounded (by its documented method). The exact
-     value then lies within half a spacing of the result x, and therefore within [Down(x), Up(x)], the two neighbouring
-     doubles.
-   - The interval is the single point x only when den = 1 and x is an integer equal to num, which the code checks.
-   - The volume, V = Σ s_P N_P · p_0 / 3, uses the corner p_0 relative to the center, scaled by 2^-S, where 2^S bounds
-     every coordinate of the kept pieces. Its N_P comes from the local frame, scaled exactly by 2^(2(S_T − S)) (step 4).
+   - The exact points are the arrangement's, in grid units: the input is 2^e times (grid point + center). Every input
+     vertex also has its exact binary64 input coordinates stored by the arrangement.
+   - Each term of input triangle T is evaluated in T's local frame, with coordinates taken relative to T's first corner
+     and scaled by 2^-E_T (in input units), where 2^E_T bounds T's edge coordinates, so T's edges have length at most
+     about 1.
+   - When both endpoints of a difference (q − p) 2^-E are input vertices whose coordinates satisfy |a|, |b| ≤ 2^1020 and
+     whose rounded difference d = fl(a − b) is either 0 or strictly normal (|d| > 2^-1022), the code forms the exact
+     error-free transformation a − b = d + err via Knuth's TwoDiff (exact with IEEE 754 gradual underflow when no
+     intermediate overflows; Boldo & Melquiond 2005). Because d is the nearest double to a − b, err = 0 gives the exact
+     point [d, d], err > 0 gives [d, Up(d)], and err < 0 gives [Down(d), d], which is then scaled by 2^-E (step 4).
+   - For constructed intersection points, or outside the TwoDiff normal range, each difference (q − p) 2^-E is formed
+     exactly in integers, (X_q W_p − X_p W_q) / (W_p W_q) · 2^(e − E). When den = 1 and |num| < 2^53, `(double)num` is
+     exact and is scaled by step 4; otherwise `ExactPoint3.ToDouble` rounds once to nearest x and the code widens to
+     [Down(x), Up(x)].
+   - For an uncut kept piece (P = T in cyclic corner order), the centroid's exact barycentric coordinates are (1/3, 1/3,
+     1/3) and its area vector is (1/2)(V_1 − V_0) × (V_2 − V_0), so each corner directly receives s_P (1/6)(V_1 − V_0) ×
+     (V_2 − V_0) in T's local frame without forming a `Tri` or dividing by |N|^2.
+   - For the volume, V = Σ s_P N_P · (p_0 − O) / 3 (invariant under any fixed shift O for a closed surface, since
+     Σ s_P N_P = 0), Pass 1 picks an actual input vertex O of a kept piece and bounds E_vol over every kept piece's
+     vertex (V_0 for uncut pieces, ot.A for cut pieces) relative to O, falling back to the arrangement's center if any
+     vertex is outside the TwoDiff normal range or no kept piece has an input vertex at ot.A. Because every kept piece's
+     vertex lies in the plane of T and within the result itself, N_P · (V_0 − O) = N_P · (p_0 − O) for uncut pieces,
+     far-from-origin offsets such as UTM cancel, and a large clipping triangle does not inflate E_vol. Its N_P comes from
+     the local frame, scaled by 2^(2(E_T − E_vol)) (step 4).
    - So no product is formed of quantities much larger or smaller than 1. The evaluation neither overflows nor loses a
      small triangle far from the center, however far apart the magnitudes of the inputs are.
 2. *Terms and sums.*
@@ -326,8 +371,8 @@ differentiated.
      axis-aligned face, would become ±2^-1074 and underflow when it is scaled.
    - By induction over the evaluation, each per-vertex sum interval [Lo, Hi] contains the exact derivative. These sums
      add the terms of the formula in piece order.
-   - The same holds for the volume, Σ s_P p_0·(p_1×p_2)/6, and for the alternatives of the contact regions. No new error
-     constant is involved.
+   - The same holds for the volume, Σ s_P N_P · (p_0 − O) / 3, and for the alternatives of the contact regions. No new
+     error constant is involved.
 3. *Value and bound.*
    - The value is m = fl(Lo/2 + Hi/2), and the bound is b = Up(fl(max(Hi − m, m − Lo))).
    - For d ≥ 0, fl(d) ≥ d − ulp(d)/2. `Up` then adds one spacing of fl(d), which is at least ulp(d)/2. The spacing of
@@ -337,9 +382,12 @@ differentiated.
    - For a single point, Lo = Hi, the bound is 0.
    - A NaN or infinite end gives b = +∞.
 4. *Scaling to the input's units.*
-   - Each term interval is scaled by 2^(2(S_T + e)) into the input's units before it is added to its vertex. The volume
-     is scaled by 2^(3(S + e)) at the end.
-   - A scaling by a power of two is exact unless its result is subnormal or overflows. The code checks exactness by
+   - Each term interval is scaled by 2^(2 E_T) into the input's units before it is added to its vertex. The volume is
+     scaled by 2^(3 E_vol) at the end.
+   - A scaling by 2^k (−1022 ≤ k ≤ 1023) via multiplication by the exact power of two 2^k is exact whenever each nonzero
+     product is finite and strictly above MinNormal (2^-1022): by monotonicity of rounding, |fl(v · 2^k)| > 2^-1022
+     excludes subnormal products that could tie-to-even up to 2^-1022, so the 53-bit product is exact. All other cases
+     (k outside [−1022, 1023], |fl(v · 2^k)| ≤ 2^-1022, or overflow) use `ExactPoint3.ScaleB` and check exactness by
      scaling back.
    - Where it is not exact, the interval's ends are widened by one spacing: ScaleB rounds once, by less than one spacing
      of its result. An end that overflows to infinity is at least as far out as the exact value.
@@ -525,12 +573,14 @@ It flags self-overlapping or inside-out inputs, **not wrong results**: the resul
 |---|---|---|
 | `SheetRole` | An input of a Difference is not closed (`IsWindingClosed`; this includes a closed surface with flipped triangles, which the sheet role then refuses), is not the first, and `InputRoles` has no entry for it. | The input is handed to the boolean with the role `Sheet`: not repaired, the first input is cut along it. |
 | `Grid` | By default: the sheet role refused an open tool it had routed itself with `RimInsideWorkpiece`, or a run ended with `RoundingNotClean` (the failure is in `Reason`); with `AutomaticSteps = Grid` also a sheet stated in `InputRoles` that refused. | The inputs are snapped to the cell in `Grid` and the run is done again; see [the Grid step](#the-grid-step-automaticsteps). |
+| `SheetExtension` | `SheetExtension` is on and the sheet role refused a sheet with `RimInsideWorkpiece` (the caller's stated one, or with `AlsoAutoRoutedTools` a routed tool) that the grid retry did not cure. | The rim of that sheet is continued to the first input's surface (`MeshSheetExtension`) and the run is done again, or the helper's refusal and that the run goes on without it; see [the extension in the pipeline](#a-short-sheet-in-the-pipeline-sheetextension). |
 | `Fallback` | The sheet role refused (`SheetReason`, the boolean's text in `Reason`), eg `RimInsideWorkpiece`, `NotSurface`, `OrientationInconsistent`, `SidesInconsistent`, `UncutComponents`, `FloatingComponent`, or `WorkpieceNotClosed` for an open first input. | The run is done again with the inputs as solids, as without the route. |
 | `InputRepair` | An open input was closed on a copy (`InputRepair` is `AutoRepair` or `AutoRepairThenRobust`). | The repair method and the triangle counts, as in `Report.RepairedInputs`. |
 | `Verification` | `Verification` is not `None` and a result exists. | Nothing: it says which checks ran with their numbers, and "refused" when a limit was exceeded; see [Verification](#verification-of-the-result-verification). |
 | `Refused` | An open input is left: `InputRepair` is `Refuse`, or no allowed repair closed it (also `MeshRobustRepair` did not repair it: `Apply()` false), or `MeshAutoRepair` closed it into a self-intersecting copy (the input as given has none). | No result, status `OpenInput`. |
 
 - **Stated roles are used as stated.** An entry in `InputRoles` (`Solid` or `Sheet`) switches the route off for that input: `Solid` gives the behaviour without the route (refused or repaired as an open input), `Sheet` gives the sheet role with its own refusal (`BooleanFailed`, `SheetReason`) and no fallback.
+- **A sheet that ends short of the surface:** with `SheetExtension` on, a refused rim (`RimInsideWorkpiece`) is continued up to the surface and cut again, after the grid retry and before the fallback; see [the extension in the pipeline](#a-short-sheet-in-the-pipeline-sheetextension).
 - **Several open tools** are all tried as sheets; one refusal sends the run to the fallback for all of them.
 - **The orientation of the sheet is taken as given.** The part of the first input behind the sheet is removed. An open tool whose normals point inward (a bucket turned inside out) therefore removes the other part than its repaired, reoriented copy would, with `Success`. The `SheetRole` step shows it: after a cut its `Change` ends with the share of the first input's volume that the Difference removed ("removed 81.25 %" where 18.75 % was meant). State the role `Solid` for a tool that is a solid with a hole and may be oriented either way.
 - **Why the orientation is followed (owner decision 2026-11-23, prior-art check):** every system found that gives "solid minus open surface" a side takes it from the surface's orientation or from an explicit side switch, and none reorients the cutter by a rule: SolidWorks Cut With Surface (a flip flag), Onshape Split (keep one side, an opposite-direction arrow), NX Trim Body (reverse the trim direction), MCUT (fragments above or below by the cut mesh's winding order), and the plane trims of CGAL (`clip` keeps the negative side) and Manifold (`TrimByPlane` keeps the side the normal points to). The others refuse an open tool or split without a side (CGAL `split`, OpenCASCADE Splitter); see [the study](../research/OPEN_CUTTING_SURFACE_2026-11.md), section 3.
@@ -613,6 +663,18 @@ if (!pipeline.Compute() && pipeline.Status == SolidBooleanPipeline.PipelineStatu
 - **By design it refuses a legitimate thin result whose rounding moved a visible share.** The loss of a contraction is about the bound times the area of the fan it pulls over, divided by 3, so relative to a solid of thickness t it is about the move over 3 t: a Difference that leaves a slab of 1e-3 whose rounding contracts an edge by 1e-5 loses about 0.3 % of it and is refused at the default limit although it is not wrong in any other sense. Raise `MaxRoundingVolumeChange` for such results, or read `RoundingVolumeChange` with `PositiveInfinity`.
 - **Not covered:** the volume that `MinThickness` and the reduction change after the rounding (`RoundingVolumeBefore` and `After` describe the rounding only).
 - **Cost:** passes that are not free: the floor asks each input for its winding closure as passed and measures its volume and area, the repair records its components before the first edit, and the thin parts are found by labelling the components of the boolean's result and measuring each one. Measured (two spheres, union, a machine loaded by other work): the whole check is 35 to 41 ms for 150,000 input and 98,000 result triangles (17 to 41 ms for 36,500 input and 24,700 result triangles), against a boolean of 470 to 690 ms: about 6 to 8 percent. `Report.VerificationMilliseconds` has the time of the run that is the result (not that of a retry or fallback run that was replaced). With `Verification = None` none of it runs (no pass, no allocation, no report field).
+
+---
+
+## Face Provenance, Triangle Groups & Attribute Transfer
+
+Both `ExactMeshBoolean` and `SolidBooleanPipeline` keep triangle groups and face provenance off by default (bit-identical output and zero overhead). Enable them opt-in when CAD face IDs, material tags, or rendering attributes must survive booleans:
+
+- **`PreserveTriangleGroups = true`** (and optional per-input `GroupOffsets`): enables `DMesh3.TriangleGroups` on `Result`, preserving each supporting face's input group ID (plus `GroupOffsets[meshIndex]` when set; `0` for ungrouped inputs). Both coplanar region clipping (`ExactMeshArrangement`) and `ExactPlanarSimplify` keep boundaries between different output groups intact. On `SolidBooleanPipeline`, group boundary edges are pinned via `MeshConstraints` during optional reduction (note: `Reducer` does not combine `PairCoincidentVertices` with `MeshConstraints`, so `PairCoincidentVertices` is disabled whenever group boundary edges exist).
+- **`TrackFaceProvenance = true`**: populates `ResultProvenance` (`TriangleProvenance[]`, indexed by output triangle ID, with `MeshIndex`, `SourceTriangle`, and `Reversed`). `ExactPlanarSimplify` keeps each input triangle in its own simplification group so every output triangle's vertices lie on its cited source triangle (up to rounding drift), and triangles locally edited by `SafeRounding` are re-derived to their nearest consistently oriented pre-rounding source triangle. On `SolidBooleanPipeline`, `MeshIndex` maps back to the caller's `Inputs` order; triangles originating from an open input that required `InputRepair` (which remeshes its copy) report `TriangleProvenance.None`, and `ResultProvenance` is `null` if reduction runs.
+- **`MeshAttributeTransfer`**: evaluates or transfers vertex UVs, normals (flipped when `Reversed` is true), and colors using local-frame barycentric coordinates shifted to each source triangle's first corner and scaled by exact powers of two (avoiding catastrophic cancellation at UTM coordinates and extreme scales). Set `AttributeTransferOptions.SplitAttributeSeams = true` to split shared vertices along UV, normal, color, or triangle-group seams at identical 3D positions so attributes do not bleed across sharp creases or material interfaces; because splitting duplicates vertices along seams, it opens seam edges (and can create bowtie vertices at multi-seam corners) and should be run as a rendering/export post-pass rather than before further solid booleans.
+
+- **Example:** [BooleanAttributeTransferExample.cs](../examples/BooleanAttributeTransferExample.cs): a difference with group offsets and provenance, then `MeshAttributeTransfer.Transfer` with seam splitting. The overloads with `out int refusedCorners` (`Transfer`, `ApplyCornerAttributes`) report the corners that `DMesh3.SetTriangle` refused to move to their split vertex (such a corner keeps the original vertex and so the attributes of the first cluster); it is 0 on a valid manifold mesh.
 
 ---
 
