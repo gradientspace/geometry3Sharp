@@ -73,8 +73,23 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the oracle: the exact path itself, whatever the platform and the switch
         static string Fixed3(Vector3d p, int d) =>
-            MeshIOUtil.FormatFixed(p.x, d) + " " + MeshIOUtil.FormatFixed(p.y, d) + " " + MeshIOUtil.FormatFixed(p.z, d);
+            MeshIOUtil.FormatFixedExact(p.x, d) + " " + MeshIOUtil.FormatFixedExact(p.y, d) + " " + MeshIOUtil.FormatFixedExact(p.z, d);
+
+        static string Fixed2(Vector2f p, int d) => MeshIOUtil.FormatFixedExact(p.x, d) + " " + MeshIOUtil.FormatFixedExact(p.y, d);
+
+        // written under de-DE, into a writer of that culture: a number formatted in the current culture would get a ","
+        static string German(Func<TextWriter, IOWriteResult> write)
+        {
+            string text = WithGermanCulture(() => {
+                var sw = new StringWriter();
+                Assert.Equal(IOCode.Ok, write(sw).code);
+                return sw.ToString();
+            });
+            Assert.DoesNotContain(",", text);
+            return text;
+        }
 
         static string WriteOff(DMesh3 m, int digits)
         {
@@ -96,11 +111,11 @@ namespace geometry3Sharp.Tests
             Assert.Equal(IOCode.Ok, new OFFReader().Read(new StringReader(text), ReadOptions.Defaults, builder).code);
             DMesh3 back = builder.Meshes[0];
             Assert.Equal(m.VertexCount, back.VertexCount);
-            // 15 decimals are 17 significant digits from |x| >= 100 on: those read back exactly (the UTM points; the small ones of
+            // 15 decimals are 17 significant digits from |x| >= 10 on: those read back exactly (the UTM points; the small ones of
             // the list do not, on any framework)
             for (int v = 0; v < m.VertexCount; ++v)
                 for (int j = 0; j < 3; ++j)
-                    if (Math.Abs(m.GetVertex(v)[j]) >= 100)
+                    if (Math.Abs(m.GetVertex(v)[j]) >= 10)
                         Assert.True(BitConverter.DoubleToInt64Bits(m.GetVertex(v)[j]) == BitConverter.DoubleToInt64Bits(back.GetVertex(v)[j]),
                             $"vertex {v}[{j}]: {m.GetVertex(v)[j]:R} -> {back.GetVertex(v)[j]:R} ({Lines(text)[2 + v]})");
         }
@@ -118,16 +133,14 @@ namespace geometry3Sharp.Tests
             string[] lines = Lines(text);
             List<Vector3d> pts = Points();
             for (int v = 0; v < pts.Count; ++v)
-                Assert.Equal(Exact(() => Fixed3(pts[v], digits)), lines[2 + v]);
+                Assert.Equal(Fixed3(pts[v], digits), lines[2 + v]);
         }
 
         static string WriteObj(DMesh3 m)
         {
             var o = WriteOptions.Defaults;
             o.bPerVertexColors = o.bPerVertexNormals = o.bPerVertexUVs = true;
-            var sw = new StringWriter(CultureInfo.InvariantCulture);
-            Assert.Equal(IOCode.Ok, new OBJWriter().Write(sw, new List<WriteMesh> { new WriteMesh(m) }, o).code);
-            return sw.ToString();
+            return German(sw => new OBJWriter().Write(sw, new List<WriteMesh> { new WriteMesh(m) }, o));
         }
 
         [Fact]
@@ -142,9 +155,9 @@ namespace geometry3Sharp.Tests
             for (int i = 0; i < m.VertexCount; ++i) {
                 Vector3d n = m.GetVertexNormal(i), c = m.GetVertexColor(i);
                 Vector2f uv = m.GetVertexUV(i);
-                Assert.Equal(Exact(() => "vn " + Fixed3(n, 10)), vn[i]);
-                Assert.Equal(Exact(() => "vt " + MeshIOUtil.FormatFixed(uv.x, 10) + " " + MeshIOUtil.FormatFixed(uv.y, 10)), vt[i]);
-                Assert.EndsWith(Exact(() => " " + Fixed3(c, 8)), v[i]);
+                Assert.Equal("vn " + Fixed3(n, 10), vn[i]);
+                Assert.Equal("vt " + Fixed2(uv, 10), vt[i]);
+                Assert.EndsWith(" " + Fixed3(c, 8), v[i]);
             }
             Assert.Equal("vt 0.1000000015 12345.7773437500", vt[0]);
             Assert.Equal("vt 0.0004882812 0.0014648438", vt[1]);
@@ -163,16 +176,13 @@ namespace geometry3Sharp.Tests
             uvs.UVs.Add(new Vector2f(1e-7f, TieAt8));
             foreach (int t in m.TriangleIndices())
                 uvs.TriangleUVs.Add(new Index3i(0, 1, 2));
-            string write()
-            {
-                var sw = new StringWriter(CultureInfo.InvariantCulture);
-                Assert.Equal(IOCode.Ok, new OBJWriter().Write(sw, new List<WriteMesh> { new WriteMesh(m) { UVs = uvs } }, WriteOptions.Defaults).code);
-                return sw.ToString();
-            }
+            string write() => German(sw => new OBJWriter().Write(sw, new List<WriteMesh> { new WriteMesh(m) { UVs = uvs } }, WriteOptions.Defaults));
             string text = write();
             Assert.Equal(Exact(write), text);
             string[] vt = Lines(text).Where(l => l.StartsWith("vt ")).ToArray();
             Assert.Equal(new[] { "vt 0.10000000 98765.42968750", "vt 1.29999995 -0.69999999", "vt 0.00000010 0.00195312" }, vt);
+            for (int i = 0; i < uvs.UVs.Length; ++i)
+                Assert.Equal("vt " + Fixed2(uvs.UVs[i], 8), vt[i]);
         }
 
         static SimpleQuadMesh Quads(bool attributes)
@@ -255,16 +265,17 @@ namespace geometry3Sharp.Tests
         public void SimpleQuadMesh_Obj_Attributes_AreTheExactFixedFormat()
         {
             SimpleQuadMesh q = Quads(true);
-            string text = WriteQuads(q, true);
+            string text = WithGermanCulture(() => WriteQuads(q, true));       // the StreamWriter of WriteOBJ: the current culture
+            Assert.DoesNotContain(",", text);
             Assert.Equal(Exact(() => WriteQuads(q, true)), text);
             string[] lines = Lines(text);
             string[] vn = lines.Where(l => l.StartsWith("vn ")).ToArray(), v = lines.Where(l => l.StartsWith("v ")).ToArray();
             Assert.Equal(q.VertexCount, vn.Length);
             for (int i = 0; i < q.VertexCount; ++i) {
                 Vector3d n = q.GetVertexNormal(i), c = q.GetVertexColor(i);
-                Assert.Equal(Exact(() => "vn " + Fixed3(n, 10)), vn[i]);
-                Assert.Equal(Exact(() => "v " + MeshIOUtil.FormatDouble(Points()[i].x) + " " + MeshIOUtil.FormatDouble(Points()[i].y) + " "
-                    + MeshIOUtil.FormatDouble(Points()[i].z) + " " + Fixed3(c, 8)), v[i]);
+                Assert.Equal("vn " + Fixed3(n, 10), vn[i]);
+                Assert.Equal("v " + MeshIOUtil.FormatDouble(Points()[i].x) + " " + MeshIOUtil.FormatDouble(Points()[i].y) + " "
+                    + MeshIOUtil.FormatDouble(Points()[i].z) + " " + Fixed3(c, 8), v[i]);
             }
             Assert.Equal("vn 0.1000000015 -0.0333333351 1.2999999523", vn[0]);
             Assert.Equal("vn 0.0004882812 -0.0004882812 1.0000000000", vn[1]);

@@ -58,9 +58,16 @@ This fork maintains public API compatibility with upstream `geometry3Sharp 1.0.3
 | `VoxelSurfaceGenerator` (`MaxMeshElementCount`) | Could exceed limit by up to 17 vertices (off-by-one and fixed reservation) | Enforces hard `<=` bound per voxel (limits `< 24` vertices emit one voxel per mesh) |
 | `OBJReader`, `OFFReader` (out-of-range indices) | OBJ threw on bad normal/UV indices; OFF dropped polygons silently or threw on negative indices | OBJ falls back to default normal/UV; OFF fan-triangulates polygons and skips out-of-range polygons with a warning |
 | `DMesh3Builder.AppendTriangle` (OBJ, STL, OFF, PLY, 3MF, glTF readers): a triangle on an existing one's vertices in opposite orientation; a repeat of a detached triangle | Opposite: discarded as a duplicate, so a two-sided flap lost a side by file order (#1556). Repeat: copied again | Opposite: non-manifold path (own vertices; `DiscardTriangle` returns `NonManifoldID`), both kept in either order. Repeat in the same orientation: a duplicate (`DuplicateTriBehavior`) |
+| Fixed-decimal text of `OFFWriter`, `OBJWriter` (colours, normals, UVs), ASCII `STLWriter`, `SimpleQuadMesh.WriteOBJ` (#1826) | The platform's `F`: 15 significant digits on .NET Framework (UTM positions did not read back); `SimpleQuadMesh.WriteOBJ` in the current culture | Exact decimal value, ties to even: the same text everywhere, 1.0.324's on .NET Core; see the note below |
 | Mesh readers (OBJ, STL, OFF, PLY, 3MF, glTF/GLB, .g3mesh) on NaN/Inf vertices | Framework-dependent parsing or silent acceptance of NaN/Inf | Fails with `FileParsingError` by default across runtimes (checked after 3MF/glTF transforms); opt in with `ReadOptions.AllowNonFiniteCoordinates = true` |
 
 ---
+
+### Notes on Writer Text (#1826)
+
+- **Who sees a change:** on .NET Core (3.0 and later, .NET 10) the OFF, OBJ and ASCII STL text is byte for byte that of 1.0.324. On .NET Framework, coordinates with more than 15 significant digits get their exact digits, where before the last ones were zeros. UVs were formatted as `float` there, with 7 digits, and now get their exact digits too.
+- **`SimpleQuadMesh.WriteOBJ`:** positions are now the shortest text that reads back exactly (`MeshIOUtil.FormatDouble`, as `OBJWriter`), in invariant culture on every framework. Under a culture with a decimal comma it wrote `632117,25` before, which OBJ readers do not read. Colours and normals are written as `OBJWriter` writes them.
+- **ASCII STL against the unreleased fork state (#1811):** the fixed format rounded exact ties half away from zero there. It now rounds them to even, as 1.0.324 on .NET Core. An example is `160.555130004882813` → `...812`, a float-derived coordinate at 15 decimals.
 
 ## Mesh Repair, Remeshing, Simplification & Cutting
 

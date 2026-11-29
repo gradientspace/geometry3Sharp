@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -62,8 +63,26 @@ namespace g3
         /// </summary>
         internal static string FormatFixed(double v, int decimals)
         {
-            if ((PlatformFixedFormatIsExact && !ForceExactFixedFormat) || double.IsNaN(v) || double.IsInfinity(v) || decimals < 0)
-                return v.ToString("F" + decimals.ToString(Inv), Inv);
+            if (UsesPlatformFixedFormat || double.IsNaN(v) || double.IsInfinity(v) || decimals < 0 || decimals > MaxExactFixedDecimals)
+                return v.ToString(FixedFormatString(decimals), Inv);
+            return FormatFixedExact(v, decimals);
+        }
+
+        /// <summary> FormatFixed takes the platform's "F": it is exact (probed) and the tests do not force the exact path </summary>
+        internal static bool UsesPlatformFixedFormat => PlatformFixedFormatIsExact && !ForceExactFixedFormat;
+
+        /// <summary> above this count FormatFixed uses the platform's "F" (an exact double needs at most 1074 decimals; 10^count
+        /// of an absurd count would take very long) </summary>
+        internal const int MaxExactFixedDecimals = 1100;
+
+        static readonly string[] FixedFormatStrings = Enumerable.Range(0, 21).Select(d => "F" + d.ToString(Inv)).ToArray();
+
+        static string FixedFormatString(int decimals) =>
+            decimals >= 0 && decimals < FixedFormatStrings.Length ? FixedFormatStrings[decimals] : "F" + decimals.ToString(Inv);
+
+        /// <summary> the text of FormatFixed computed exactly (BigInteger), for a finite v and 0 &lt;= decimals &lt;= MaxExactFixedDecimals </summary>
+        internal static string FormatFixedExact(double v, int decimals)
+        {
             long bits = BitConverter.DoubleToInt64Bits(v);
             bool negative = bits < 0;
             int be = (int)((bits >> 52) & 0x7FF);

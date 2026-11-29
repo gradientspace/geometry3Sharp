@@ -382,6 +382,34 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the switch of the tests reaches FormatFixed (else the writers' "exact" comparisons would compare the platform with itself),
+        // FormatFixed is FormatFixedExact on the forced path, and an absurd decimal count does not reach the exact path (10^count)
+        [Fact]
+        public void FormatFixed_ForcedPath_IsFormatFixedExact_AndLargeCountsUseThePlatform()
+        {
+            Assert.Equal(MeshIOUtil.PlatformFixedFormatIsExact, MeshIOUtil.UsesPlatformFixedFormat);
+            try {
+                MeshIOUtil.ForceExactFixedFormat = true;
+                Assert.False(MeshIOUtil.UsesPlatformFixedFormat);
+                foreach (var (v, d, text) in Ties)
+                    Assert.Equal(MeshIOUtil.FormatFixedExact(v, d), MeshIOUtil.FormatFixed(v, d));
+                var ic = System.Globalization.CultureInfo.InvariantCulture;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                int big = MeshIOUtil.MaxExactFixedDecimals + 1;
+                if (OnNetFramework) {
+                    Assert.Throws<FormatException>(() => MeshIOUtil.FormatFixed(1.5, big));   // its "F" takes at most 99 decimals
+                } else {
+                    Assert.Equal(1.5.ToString("F" + big, ic), MeshIOUtil.FormatFixed(1.5, big));
+                    Assert.Equal(double.Epsilon.ToString("F" + MeshIOUtil.MaxExactFixedDecimals, ic),
+                        MeshIOUtil.FormatFixed(double.Epsilon, MeshIOUtil.MaxExactFixedDecimals));
+                }
+                Assert.StartsWith("0.000", MeshIOUtil.FormatFixed(double.Epsilon, MeshIOUtil.MaxExactFixedDecimals));
+                Assert.True(sw.ElapsedMilliseconds < 2000, sw.ElapsedMilliseconds + " ms");
+            } finally {
+                MeshIOUtil.ForceExactFixedFormat = false;
+            }
+        }
+
         // the writer's ascii text with the exact path is the text of the platform path (byte for byte on .NET Core): the output does
         // not depend on the framework, and its round trip is the one the tests above check
         [Fact]
