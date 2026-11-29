@@ -6,7 +6,7 @@ name: Remesh quality (Thingi10K)
 # Manual only (workflow_dispatch, no other trigger): the job fetches the Thingi10K models from huggingface at run time, which
 # a PR-tier test never does, and Thingi10K is measured only here, never in a session container. GitHub-hosted runners only;
 # no mesh is committed. The raw output (JSON per case and the summary tables) is the artifact; the summary goes to the step
-# summary. The benchmark arguments are checked against the benchmark's own keys before they reach the command line.
+# summary and to the job log. One run at a time: a newer pending dispatch replaces an older pending one (concurrency group). The benchmark arguments are checked against the benchmark's own keys before they reach the command line.
 on:
   workflow_dispatch:
     inputs:
@@ -82,7 +82,8 @@ jobs:
       - name: Report
         if: always()
         run: |
-          [ -f out.txt ] && grep -v '^{' out.txt >> "$GITHUB_STEP_SUMMARY" || true
+          # (the summary tables to the step summary and to the job log, which the API serves without the artifact download)
+          [ -f out.txt ] && grep -v '^{' out.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

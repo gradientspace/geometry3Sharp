@@ -13,7 +13,7 @@ namespace geometry3Sharp.Tests
     /// <summary>
     /// SolidBooleanPipeline.SheetExtension = Off (the default) is the run without the option, bit for bit: the status, the error text, the route, the report's numbers
     /// and the result mesh of several fixtures (a cut, a flush rim cured by the grid retry, short sheets that are refused, stated and routed, with and without the
-    /// repair fallback, two short sheets, a sheet that cuts) are hashed, and the hashes are those of the library before the option existed (taken with this file on
+    /// repair fallback, two short sheets, a sheet that cuts) are hashed, and the hashes are those of the library with the option off (taken with this file on
     /// the base library: the file does not use the option, so it compiles there). A mode that is ignored (always on) changes the fixtures with a short sheet.
     /// </summary>
     public class SolidBooleanPipelineSheetExtensionOffTests
@@ -78,21 +78,33 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // FNV-1a over what a run returns that does not depend on the clock or on the formatting of a number in a text (the texts of the route and of the error
-        // carry witness points: they are compared against a run of the same library in the other tests, not hashed here)
+        // Every number in a text is replaced by the bits of the double it parses to: .NET Framework writes "R" with 17 digits where .NET Core writes the shortest 16, the doubles are the same
+        static string Canon(string s)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(s, @"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?", m => {
+                double d;
+                return double.TryParse(m.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) ? "#" + BitConverter.DoubleToInt64Bits(d).ToString("x16") : m.Value;
+            });
+        }
+
+        // FNV-1a over what a run returns that does not depend on the clock: the status, the error text, the route steps (name, input, reason, change, sheet reason, grid), every public
+        // field of the report except the times, the route and the extension's own list (by name, so that the file does not use the option and compiles on the library before it), and the mesh
         static string Hash(SolidBooleanPipeline p)
         {
             ulong h = 14695981039346656037UL;
             Action<byte[]> add = bytes => { foreach (byte b in bytes) { h ^= b; h *= 1099511628211UL; } };
-            Action<string> str = s => add(Encoding.UTF8.GetBytes(s ?? "<null>"));
+            Action<string> str = s => add(Encoding.UTF8.GetBytes(s == null ? "<null>" : Canon(s)));
             Action<double> dbl = d => add(BitConverter.GetBytes(d));
             Action<long> lng = l => add(BitConverter.GetBytes(l));
-            str(p.Status.ToString()); str(p.BooleanStatus.ToString()); str(p.SheetReason.ToString()); lng(p.Error == null ? 0 : 1);
+            str(p.Status.ToString()); str(p.BooleanStatus.ToString()); str(p.SheetReason.ToString()); str(p.Error);
             foreach (SolidBooleanRouteStep s in p.Report.Route) {
-                str(s.Name); lng(s.Input); str(s.SheetReason.ToString()); dbl(s.Grid);
+                str(s.Name); lng(s.Input); str(s.Reason); str(s.Change); str(s.SheetReason.ToString()); dbl(s.Grid);
             }
-            str(p.Report.ResultKind.ToString()); lng(p.Report.BooleanTriangles); lng(p.Report.ResultTriangles); lng(p.Report.InputSnappedVertices);
-            str(p.Report.NotCleanReason); lng(p.Report.InputTriangles.Length);
+            foreach (System.Reflection.FieldInfo f in typeof(SolidBooleanReport).GetFields().OrderBy(x => x.Name, StringComparer.Ordinal)) {
+                if (f.Name.EndsWith("Milliseconds") || f.Name == "Route" || f.Name == "SheetExtensions")
+                    continue;
+                str(f.Name); str(Flat(f.GetValue(p.Report)));
+            }
             if (p.Result != null) {
                 lng(p.Result.VertexCount); lng(p.Result.TriangleCount);
                 foreach (int v in p.Result.VertexIndices()) { Vector3d x = p.Result.GetVertex(v); dbl(x.x); dbl(x.y); dbl(x.z); }
@@ -101,18 +113,28 @@ namespace geometry3Sharp.Tests
             return h.ToString("x16");
         }
 
-        // taken with this file on the library of master before the option (677e2ce32). Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
+        static string Flat(object v)
+        {
+            if (v == null) return "null";
+            if (v is double dv) return dv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            if (v is float fv) return fv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            if (v is string || v.GetType().IsPrimitive || v.GetType().IsEnum) return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+            if (v is System.Collections.IEnumerable e) return "[" + string.Join(";", e.Cast<object>().Select(Flat)) + "]";
+            return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
+        }
+
+        // taken with this file on master 7bb263c52 (the merge of #1760, which added report fields; the branch gives the same hashes with the option off) Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
         // refusal BooleanFailed / SheetRefused (stated short sheet, two of them, stated deep sheet: the hash of the first and the last is the same, a refusal without
         // a result), OpenInput after the fallback (routed short sheet, with and without the repair)
         static readonly Dictionary<string, string> Expected = new Dictionary<string, string> {
-            { "closed tool", "e4d39eaadc9b9fda" },
-            { "flush rim", "ba7802237549e75d" },
-            { "stated short sheet", "9367678c8ef1165b" },
-            { "routed short sheet", "184726ea8f96b03f" },
-            { "routed short sheet with repair", "926076e3df3aad4a" },
-            { "two stated short sheets", "746ca0838401cc3a" },
-            { "sheet that cuts", "a6a7a0722272f904" },
-            { "stated deep sheet", "9367678c8ef1165b" },
+            { "closed tool", "e957e04333ade947" },
+            { "flush rim", "7cda64828b72e221" },
+            { "stated short sheet", "a068af7e08159211" },
+            { "routed short sheet", "fd1137064d138ece" },
+            { "routed short sheet with repair", "a86482e813c39202" },
+            { "two stated short sheets", "704e632acdaca692" },
+            { "sheet that cuts", "642bece9ab7a9853" },
+            { "stated deep sheet", "b49e1f61c966bc3a" },
         };
 
         [Theory]

@@ -753,10 +753,10 @@ def box_pad(c, r):
 
 @entry('SN-5 SnapGrid.CrossesInteriorFilter', 'comp_geom/SnapRounding2.cs',
        ['double ex = cx - a.x, ey = cy - a.y, l = dx * ey, r = dy * ex, o = l - r;',
-        'double bound = 1e-14 * (Math.Abs(dx) * (Math.Abs(ey) + Math.Abs(cy)) + Math.Abs(dy) * (Math.Abs(ex) + Math.Abs(cx)));',
+        'double bound = 6e-16 * (Math.Abs(dx) * (Math.Abs(ey) + Math.Abs(cy)) + Math.Abs(dy) * (Math.Abs(ex) + Math.Abs(cx)));',
         'bool Ok(double v) => v == 0 || (Math.Abs(v) > 1e-140 && Math.Abs(v) < 1e140);'],
        'sign of the orientation of a pixel corner (k +- 1/2) w, rounded once, against the segment a-b',
-       'every input, side and product 0 or in [1e-140, 1e140] (checked: Ok)', '1e-14 (|dx| (|ey| + |cy|) + |dy| (|ex| + |cx|))',
+       'every input, side and product 0 or in [1e-140, 1e140] (checked: Ok)', '6e-16 (|dx| (|ey| + |cy|) + |dy| (|ex| + |cx|))',
        emin=-100, emax=100)
 def crosses_interior(c, r):
     # (no range fact on the differences: the code checks Ok(l), Ok(r), Ok(bound), so where the filter decides the
@@ -768,7 +768,7 @@ def crosses_interior(c, r):
     ex = c.leaf('ex', CX * U + Poly.atom('ex') * U)
     ey = c.leaf('ey', CY * U + Poly.atom('ey') * U)
     o = dx * ey - dy * ex
-    b = c.const(1e-14) * (dx.abs() * (ey.abs() + cyv) + dy.abs() * (ex.abs() + cxv))
+    b = c.const(6e-16) * (dx.abs() * (ey.abs() + cyv) + dy.abs() * (ex.abs() + cxv))
     r.add('sign', sign_dominates(o, b.lo, b.defect, abs_floor=Fraction(1e-140)))
     r.observe_sign(o, b)
 
@@ -1028,7 +1028,7 @@ def dipole_evaluation(c, r):
 
 
 @entry('BT-4 the sum order and the decision margin', WIND,
-       ['double sumOrderErr = 7.5e-16 * (double)boundary.Length * tree.TotalWeight;',
+       ['return 7.5e-16 * (double)boundaryCount * totalWeight + BatchAtan2Err * (totalWeight / MaxAngleBatch + 1.0);',
         'return 1.01 * (bErr + 1e-9 + 4e-15 * (Math.Abs((double)chi) + Math.Abs(bSum)));',
         'bErr = 1.01 * (err + sumOrderErr) / MathUtil.TwoPI;'],
        'the tree sum and the full sum differ by at most the summation order: 2 N u pi sum|w| (N edges, N u < 0.0099); the quotient by 2 pi and chi + bSum round at most u relative each',
@@ -1047,6 +1047,29 @@ def order_and_margin(c, r):
     nu = n * U                                                  # (1 + u)^n <= exp(n u) <= 1 + n u + (n u)^2 for n u < 1
     r.add('1.01 covers the accumulation of err', Verdict(1 + nu + nu * nu <= Fraction(101, 100), Fraction(101, 100) / (1 + nu + nu * nu),
           'for up to %.2e terms (2^26 edges at most here)' % float(n)))
+
+
+@entry('BT-7 the batching term of the decision margin', WIND,
+       ['double sumOrderErr = sum_order_and_batching_err(boundary.Length, tree.TotalWeight);',
+        'return 7.5e-16 * (double)boundaryCount * totalWeight + BatchAtan2Err * (totalWeight / MaxAngleBatch + 1.0);',
+        'const double BatchAtan2Err = 4.0e-15;'],
+       'a batch of at most 12 complex factors (1 + i t), |t| <= 0.25, closed by Atan2, differs from the sum of the angles of its edges by at most 22.0 u (32.5 u with an Atan2 within 2 ulp); the batches of the full sum are at most sum|w| / 12 + 1',
+       'MaxAngleBatch = 12, |t| <= BatchTanLimit = 0.25 (the design note, "The decision margin")',
+       'BatchAtan2Err (sum|w| / 12 + 1), BatchAtan2Err = 4.0e-15')
+def batching_term(c, r):
+    # the terms of the design note ("The error of one batch"), in u: the products 13.7, the rounding of t 12 x 0.236, the reference atans
+    # 12 x 0.125 (0.5 under an Atan2 within 2 ulp), the rounded w * angle for w = 3, 4: 4 x 0.5, the final Atan2 2 (8 within 2 ulp)
+    products, t_round, w_round = Fraction(137, 10), 12 * Fraction(236, 1000), 4 * Fraction(1, 2)
+    correct = products + t_round + 12 * Fraction(1, 8) + w_round + 2
+    two_ulp = products + t_round + 12 * Fraction(1, 2) + w_round + 8
+    constant = Fraction(4, 10**15) / U
+    r.add('a batch with a correctly rounded Atan2 (%.2f u) against 4.0e-15' % float(correct), Verdict(correct <= constant, constant / correct, 'the constant is %.1f u' % float(constant)))
+    r.add('a batch with an Atan2 within 2 ulp (%.2f u) against 4.0e-15' % float(two_ulp), Verdict(two_ulp <= constant, constant / two_ulp, 'the constant is %.1f u' % float(constant)))
+    # |t| <= 0.25: the rounding of t moves atan(t) by at most t / (1 + t^2) u
+    r.add('t / (1 + t^2) <= 0.236 for |t| <= 0.25', Verdict(Fraction(1, 4) / (1 + Fraction(1, 16)) <= Fraction(236, 1000), Fraction(236, 1000) / (Fraction(1, 4) / (1 + Fraction(1, 16))), 'at |t| = 0.25'))
+    for w in (1, 11, 12, 13, 24, 25, 1000):
+        batches = -(-w // 12)
+        r.add('batches of weight %d: ceil(w / 12) <= w / 12 + 1' % w, Verdict(batches <= Fraction(w, 12) + 1, Fraction(w, 12) + 1 - batches + 1, '%d batches' % batches))
 
 
 @entry('BT-5 the edge angle under the certificate (A1)', WIND,

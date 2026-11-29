@@ -72,6 +72,8 @@ static class Program
         int reps = A.ContainsKey("reps") ? int.Parse(A["reps"]) : 3;
         if (A.ContainsKey("compare") && A["compare"] == "nd")
             return RunCompareND(only, reps);
+        if (A.ContainsKey("compare") && A["compare"] == "small")
+            return RunCompareSmall(only, A.ContainsKey("reps") ? reps : 7);
         var cases = new (string name, Func<SparseCholesky> make, string hash)[] {
             ("grid2d bs=1 n=40000", () => Grid2(200, 200, 1), "5af59d2818b8f21d"),
             ("grid2d bs=2 n=80000 (CrossField-like)", () => Grid2(200, 200, 2), "ce7f838b19a99e97"),
@@ -87,6 +89,7 @@ static class Program
             double bf = double.MaxValue, bs = double.MaxValue, bss = double.MaxValue; long nnz = 0; ulong h = 0;
             for (int r = 0; r < reps; ++r) {
                 var c = cs.make();
+                c.Ordering = CholeskyOrdering.MinimumDegree;   // the hashes check the kernels against the scalar code, on its ordering
                 var sw = Stopwatch.StartNew();
                 if (!c.Factorize()) throw new Exception(c.Error);
                 bf = Math.Min(bf, sw.Elapsed.TotalSeconds);
@@ -105,6 +108,7 @@ static class Program
             double bf = double.MaxValue, bs = double.MaxValue, bss = double.MaxValue; long nnz = 0; ulong h = 0;
             for (int r = 0; r < reps; ++r) {
                 var c = HermitianGrid(nx, nx);
+                c.Ordering = CholeskyOrdering.MinimumDegree;
                 var sw = Stopwatch.StartNew();
                 if (!c.Factorize()) throw new Exception(c.Error);
                 bf = Math.Min(bf, sw.Elapsed.TotalSeconds);
@@ -321,6 +325,152 @@ static class Program
             if (!(nd.relRes <= 1e-12)) bad = true;
         }
         return bad ? 1 : 0;
+    }
+
+    // the upper-bound check of the nested dissection default on small and degenerate matrices: Factorize() (analysis + numeric)
+    // of MinimumDegree against NestedDissection, median of `reps` batches of fresh instances (the assembly is not timed)
+    static int RunCompareSmall(string only, int reps)
+    {
+        var cases = new List<(string name, Func<SparseCholesky> make)> {
+            ("single vertex n=1", () => { var c = new SparseCholesky(1); c.Add(0, 0, 2.0); return c; }),
+            ("diagonal n=500", () => { var c = new SparseCholesky(500); for (int i = 0; i < 500; ++i) c.Add(i, i, 2.0 + i % 3); return c; }),
+            ("path n=100", () => Band(100, 1)),
+            ("path n=2000", () => Band(2000, 1)),
+            ("band w=5 n=500", () => Band(500, 5)),
+            ("band w=5 n=5000", () => Band(5000, 5)),
+            ("band w=5 n=50000", () => Band(50000, 5)),
+            ("path n=50000", () => Band(50000, 1)),
+            ("disconnected 50 x path 8", () => Disconnected(50, 8)),
+            ("disconnected 20 x grid 10x10", () => DisconnectedGrids(20, 10)),
+            ("very sparse random n=1000 m=600", () => RandomSparse(1000, 600)),
+            ("grid2d bs=1 n=16", () => Grid2(4, 4, 1)),
+            ("grid2d bs=1 n=100", () => Grid2(10, 10, 1)),
+            ("grid2d bs=1 n=144", () => Grid2(12, 12, 1)),
+            ("grid2d bs=1 n=256", () => Grid2(16, 16, 1)),
+            ("grid2d bs=1 n=484", () => Grid2(22, 22, 1)),
+            ("grid2d bs=1 n=1024", () => Grid2(32, 32, 1)),
+            ("grid2d bs=1 n=2500", () => Grid2(50, 50, 1)),
+            ("grid2d bs=1 n=5041", () => Grid2(71, 71, 1)),
+            ("grid2d bs=1 n=10000", () => Grid2(100, 100, 1)),
+            ("grid2d bs=1 n=20164", () => Grid2(142, 142, 1)),
+            ("grid2d bs=2 n=200", () => Grid2(10, 10, 2)),
+            ("grid2d bs=2 n=968", () => Grid2(22, 22, 2)),
+            ("grid2d bs=2 n=5000", () => Grid2(50, 50, 2)),
+            ("grid2d bs=2 n=20000", () => Grid2(100, 100, 2)),
+            ("grid3d n=512", () => Grid3(8)),
+            ("grid3d n=3375", () => Grid3(15)),
+            ("sphere V=56", () => MeshLaplacian(MakeSphere(4))),
+            ("sphere V=488", () => MeshLaplacian(MakeSphere(10))),
+            ("sphere V=2402", () => MeshLaplacian(MakeSphere(21))),
+            ("sphere V=5402", () => MeshLaplacian(MakeSphere(31))),
+            ("sphere V=9602", () => MeshLaplacian(MakeSphere(41))),
+            ("sphere V=21602", () => MeshLaplacian(MakeSphere(61))),
+            ("biharmonic2d n=400", () => BiharmonicGrid2(20, 20)),
+            ("biharmonic2d n=2500", () => BiharmonicGrid2(50, 50)),
+        };
+        // warmup of both paths
+        foreach (var cs in cases) foreach (var o in new[] { CholeskyOrdering.MinimumDegree, CholeskyOrdering.NestedDissection }) {
+            var w = cs.make(); w.Ordering = o; if (!w.Factorize()) throw new Exception(cs.name + ": " + w.Error);
+        }
+        Console.WriteLine($"CPUs: {Environment.ProcessorCount}");
+        Console.WriteLine("| matrix | nnz(L) MD / ND | Factorize MD / ND (us) | ND / MD |");
+        Console.WriteLine("|---|---|---|---|");
+        foreach (var cs in cases) {
+            if (!Regex.IsMatch(cs.name, only)) continue;
+            var md = MeasureSmall(cs.make, CholeskyOrdering.MinimumDegree, reps);
+            var nd = MeasureSmall(cs.make, CholeskyOrdering.NestedDissection, reps);
+            Console.WriteLine($"| {cs.name} | {md.nnz} / {nd.nnz} | {md.us:F1} / {nd.us:F1} | {nd.us / md.us:F2} |");
+        }
+        foreach (var nx in new[] { 4, 10, 16, 22, 50, 71, 100, 142 }) {
+            string name = $"hermitian grid2d n={nx * nx}";
+            if (!Regex.IsMatch(name, only)) continue;
+            var md = MeasureSmallHerm(() => HermitianGrid(nx, nx), CholeskyOrdering.MinimumDegree, reps);
+            var nd = MeasureSmallHerm(() => HermitianGrid(nx, nx), CholeskyOrdering.NestedDissection, reps);
+            Console.WriteLine($"| {name} | {md.nnz} / {nd.nnz} | {md.us:F1} / {nd.us:F1} | {nd.us / md.us:F2} |");
+        }
+        return 0;
+    }
+
+    static (long nnz, double us) MeasureSmall(Func<SparseCholesky> make, CholeskyOrdering ord, int reps)
+    {
+        var times = new List<double>(); long nnz = 0;
+        for (int r = 0; r < reps; ++r) {
+            var first = make(); first.Ordering = ord;
+            var sw0 = Stopwatch.StartNew(); first.Factorize(); double one = sw0.Elapsed.TotalSeconds;
+            nnz = first.FactorNonZeros;
+            int k = Math.Max(1, Math.Min(2000, (int)(0.05 / Math.Max(one, 1e-7))));
+            var cs = new SparseCholesky[k];
+            for (int i = 0; i < k; ++i) { cs[i] = make(); cs[i].Ordering = ord; }
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < k; ++i) if (!cs[i].Factorize()) throw new Exception(cs[i].Error);
+            times.Add(sw.Elapsed.TotalSeconds * 1e6 / k);
+        }
+        times.Sort();
+        return (nnz, times[times.Count / 2]);
+    }
+
+    static (long nnz, double us) MeasureSmallHerm(Func<SparseHermitianCholesky> make, CholeskyOrdering ord, int reps)
+    {
+        var times = new List<double>(); long nnz = 0;
+        for (int r = 0; r < reps; ++r) {
+            var first = make(); first.Ordering = ord;
+            var sw0 = Stopwatch.StartNew(); first.Factorize(); double one = sw0.Elapsed.TotalSeconds;
+            nnz = first.FactorNonZeros;
+            int k = Math.Max(1, Math.Min(2000, (int)(0.05 / Math.Max(one, 1e-7))));
+            var cs = new SparseHermitianCholesky[k];
+            for (int i = 0; i < k; ++i) { cs[i] = make(); cs[i].Ordering = ord; }
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < k; ++i) if (!cs[i].Factorize()) throw new Exception(cs[i].Error);
+            times.Add(sw.Elapsed.TotalSeconds * 1e6 / k);
+        }
+        times.Sort();
+        return (nnz, times[times.Count / 2]);
+    }
+
+    // banded SPD matrix: unknown i coupled to i+1 .. i+w
+    static SparseCholesky Band(int n, int w)
+    {
+        ulong s = 3; var c = new SparseCholesky(n);
+        for (int i = 0; i < n; ++i) {
+            c.Add(i, i, 2.0 * w + 1 + (Next(ref s) % 16) / 16.0);
+            for (int d = 1; d <= w && i + d < n; ++d) c.Add(i + d, i, -(double)(1 + Next(ref s) % 8) / 8.0);
+        }
+        return c;
+    }
+
+    static SparseCholesky Disconnected(int parts, int len)
+    {
+        int n = parts * len; ulong s = 5; var c = new SparseCholesky(n);
+        for (int i = 0; i < n; ++i) {
+            c.Add(i, i, 3.0 + (Next(ref s) % 16) / 16.0);
+            if ((i + 1) % len != 0) c.Add(i + 1, i, -1.0);
+        }
+        return c;
+    }
+
+    static SparseCholesky DisconnectedGrids(int parts, int k)
+    {
+        int n = parts * k * k; ulong s = 9; var c = new SparseCholesky(n);
+        for (int p = 0; p < parts; ++p)
+            for (int y = 0; y < k; ++y) for (int x = 0; x < k; ++x) {
+                int a = p * k * k + y * k + x;
+                c.Add(a, a, 5.0 + (Next(ref s) % 16) / 16.0);
+                if (x + 1 < k) c.Add(a + 1, a, -1.0);
+                if (y + 1 < k) c.Add(a + k, a, -1.0);
+            }
+        return c;
+    }
+
+    // m random off-diagonal entries (a forest-like, very sparse graph with many isolated unknowns), diagonally dominant
+    static SparseCholesky RandomSparse(int n, int m)
+    {
+        ulong s = 11; var c = new SparseCholesky(n);
+        for (int i = 0; i < n; ++i) c.Add(i, i, 8.0);
+        for (int e = 0; e < m; ++e) {
+            int a = (int)(Next(ref s) % (ulong)n), b = (int)(Next(ref s) % (ulong)n);
+            if (a != b) c.Add(Math.Max(a, b), Math.Min(a, b), -0.5);
+        }
+        return c;
     }
 
     // internal test switches of the solvers (reflection: the benchmark project has no InternalsVisibleTo)

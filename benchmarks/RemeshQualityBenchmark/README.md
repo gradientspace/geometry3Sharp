@@ -529,7 +529,9 @@ Thingi10K runs only on GitHub-hosted runners, never in a session container. The 
 (`workflow_dispatch` only) builds this benchmark at a given `ref`, fetches the selection of `benchmarks/RemeshBenchmark/fetch_data.py`
 at run time (nothing is committed) and runs `thingi=<selection> only=^[0-9]+$` with the given `args` (space-separated `key=value` of
 this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv runs
-fidelity`). The summary tables go to the step summary, the raw output (JSON per case) to the artifact `remesh-quality-<run id>`.
+fidelity`). The summary tables go to the step summary and to the job log, the raw output (JSON per case) to the artifact
+`remesh-quality-<run id>`. **Dispatch one run at a time:** the workflow's concurrency group keeps one run going and one pending,
+and a newer dispatch replaces the pending one (it is cancelled before it starts).
 Examples:
 - the band guard: `base=0.2 quality=0.2 band=0.005 runs=3`;
 - the quality post-pass: `post=0.005 runs=3 fidelity=0`;

@@ -360,7 +360,13 @@ namespace gs
                 if (fj == false) e.Add(entry(j, j, w));
                 if (fi == false && fj == false) e.Add(entry(i, j, -w));
             }
-            return new SparseCholesky(N, e);
+            // minimum degree, not the nested dissection default of large systems: its fill stays local, so the factor has no
+            // entry that couples vertices far apart along the decaying heat, where it would underflow and SolveLog lose
+            // its accuracy (GeodesicDistanceTests.VeryLongStrip_DirectSolvesInTheLogDomain)
+            var c = new SparseCholesky(N) { Ordering = CholeskyOrdering.MinimumDegree };
+            foreach (var kv in e) c.Add(kv.Key.a, kv.Key.b, kv.Value);
+            c.Factorize();
+            return c;
         }
 
         // cotan Laplacian with the rows of the fixed vertices (and of vertices without triangles) replaced by the identity
