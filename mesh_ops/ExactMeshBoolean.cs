@@ -334,9 +334,15 @@ namespace g3
         /// <summary>
         /// triangles that could not be added to the result mesh and got copies of some of their vertices: at an edge with
         /// more than two triangles that could not be split, or at an edge they would run the same way as the triangle
-        /// there (see ConflictEdges); expected to be 0 for closed inputs
+        /// there (see ConflictEdges); or at a vertex that already has 32,766 triangles (a DMesh3 vertex count is a short, #1693: the triangle takes a copy of
+        /// that vertex, one copy for the following ones that fit it). Expected to be 0 for closed inputs whose result has no vertex that large
         /// </summary>
         public int NonManifoldTriangles;
+        /// <summary>
+        /// triangles that could not be added to the result at all, not even with copies of all their vertices (a degenerate piece that no copy can make a triangle of):
+        /// they are missing from Result. Expected to be 0
+        /// </summary>
+        public int DroppedTriangles;
         /// <summary>
         /// edges where the kept pieces cannot all be joined as neighbours that run the edge in opposite directions (two
         /// that run it the same way, or pieces left without such a neighbour around the edge), so that the result is open
@@ -380,6 +386,10 @@ namespace g3
         // embedded, so nesting oriented it; > 0: not embedded, the given orientation stayed; -1: not closed modulo 2, not tested);
         // null in the other modes
         internal int[] InsideOutCellsOfInput;
+        // (internal, for SolidBooleanReport.InputsWithWindingOutsideZeroOne) per input of Compute(): the winding number of the closed (not sheet) input
+        // is outside {0, 1} on a side of some classified piece (it overlaps itself: 2 or more, or it is inside out: -1); null before the classification
+        // ran (also after a failure before it)
+        internal bool[] WindingOutsideZeroOneOfInput;
         internal int[] NestingSelfIntersectingPairsOfInput;
         // tests: called with the input triangle of each component's ray before it is shot (it may throw InvalidOperationException,
         // as a ray that finds no direction does)
@@ -496,7 +506,8 @@ namespace g3
         /// <summary>
         /// positions in Result where two or more vertices lie: where the solid touches itself (at a point, or along an edge
         /// split into manifold pairs, see the class comment), plus contacts the rounding made and SafeRounding left
-        /// (Rounding.RemainingFalseContacts). Result is manifold with its duplicated vertices; welded by position (eg
+        /// (Rounding.RemainingFalseContacts), plus the copies of a vertex that has more than 32,766 triangles in the result (a DMesh3 vertex count is a short, #1693;
+        /// the copy is a seam: NonManifoldTriangles counts its triangles). Result is manifold with its duplicated vertices; welded by position (eg
         /// written to STL and read back) it is not manifold there. 0 for a result without contacts
         /// </summary>
         public int Contacts;
@@ -612,6 +623,14 @@ namespace g3
         /// all of its source's coplanar triangles, for A/B tests; the same stacks)
         /// </summary>
         internal bool CoplanarBoxFilter = true;
+        /// <summary>
+        /// #1630: the coplanar stacks of the pieces of an input triangle with at least CoplanarWalkMinCoplanar coplanar triangles and CoplanarWalkMinPieces pieces
+        /// are carried from piece to piece across the edges they share (one exact scan for the first piece, then only the coplanar triangles whose boundary the crossed
+        /// edge lies on are tested again) instead of a scan per piece; the same stacks in the same order (docs/design/COPLANAR_FAN_DIAGNOSIS.md, COPLANAR_PROPAGATION.md).
+        /// False: the scan of every piece, for A/B tests; 0 and 0 walk every source with coplanar triangles
+        /// </summary>
+        internal bool CoplanarWalk = true;
+        internal int CoplanarWalkMinCoplanar = 16, CoplanarWalkMinPieces = 8;
         /// <summary> #1047: L2's exact sides of a piece's centroid, per triangle and piece, computed once per cluster (off: per test, for A/B tests) </summary>
         internal bool MemoTracedSides = true;
         /// <summary> tests: keep the coplanar stack of every piece (StacksPerPiece; null for a piece without one) </summary>
@@ -799,12 +818,21 @@ namespace g3
 
         ExactMeshArrangement arr;
 
+        /// <summary>
+        /// #1630, stage 2 of docs/design/COPLANAR_REGION_CLIPPING.md (internal, off by default): region clipping. A flat edge of a region (a set of triangles
+        /// of one mesh in one exact plane joined through edges that traverse in opposite directions) does not cut the coplanar triangles of the other
+        /// meshes. A piece is output from the stack's first triangle as before: the members of a stack are triangles of other meshes, so the region of the lowest rank is that of the lowest mesh.
+        /// The result is the same surface; the triangulation of coplanar clusters differs. The stack walk is not used with it.
+        /// </summary>
+        internal bool RegionClipping = true;
+
         // the arrangement of Compute() with this instance's settings (also the one-mesh arrangement of nest_input)
         ExactMeshArrangement new_arrangement(List<DMesh3> inputs)
         {
             return new ExactMeshArrangement(inputs) { SelfIntersections = true, DisableFilters = DisableFilters, CandidateBatchSize = CandidateBatchSize,
                 FixedWidthPoints = FixedWidthPoints, MaxPieces = MaxPieces, Cancellation = Cancellation, LocalFilters = LocalTriangulationFilters,
-                HashSalt = ArrangementHashSalt, SingleShard = ArrangementSingleShard, PreDecideCoplanar = ArrangementPreDecideCoplanar };
+                HashSalt = ArrangementHashSalt, SingleShard = ArrangementSingleShard, PreDecideCoplanar = ArrangementPreDecideCoplanar,
+                RecordEdgeLines = CoplanarWalk && RegionClipping == false, EdgeLinesMinCoplanar = CoplanarWalkMinCoplanar, RegionClipping = RegionClipping };
         }
 
         /// <summary>
@@ -824,10 +852,12 @@ namespace g3
             Rounding = null;
             ResultExactVertices = null;
             // (the meshes or the operation may have changed since the last call)
-            IntersectingPairs = SelfIntersectingPairs = NonManifoldEdges = NonManifoldTriangles = SplitNonManifoldEdges = ConflictEdges = Patches = RemovedVertices = 0;
+            IntersectingPairs = SelfIntersectingPairs = NonManifoldEdges = NonManifoldTriangles = DroppedTriangles = SplitNonManifoldEdges = ConflictEdges = Patches = RemovedVertices = 0;
+            fullVertexCopies = null;
             SplitBowtieVertices = 0;
             ReorientedTriangles = Contacts = InsideOutCells = InsideOutUndecided = 0;
             InsideOutCellsOfInput = null;
+            WindingOutsideZeroOneOfInput = null;
             NestingSelfIntersectingPairsOfInput = null;
             ExactWindingA = ExactWindingB = false;
             ExactWinding = null;
@@ -1964,7 +1994,19 @@ namespace g3
             var stack = new List<int>[n];
             bool[] representative = new bool[n];
             double[] coplanarBoxes = coplanar_boxes();
-            gParallel.ForRange(n, (i) => representative[i] = coplanar_stack(output[i], coplanarBoxes, out stack[i]));
+            // (#1630: the sources that are walked; their pieces are not scanned one by one)
+            List<int> walks = CoplanarWalk && RegionClipping == false ? walked_sources(output) : null;
+            bool[] walked = null;
+            if (walks != null && walks.Count > 0) {
+                walked = new bool[n];
+                for (int w = 0; w < walks.Count; w += 2)
+                    for (int i = walks[w]; i < walks[w + 1]; ++i)
+                        walked[i] = true;
+            }
+            gParallel.ForRange(n, (i) => { if (walked == null || walked[i] == false) representative[i] = coplanar_stack(output[i], coplanarBoxes, out stack[i]); });
+            if (walked != null)
+                gParallel.ForRange(walks.Count / 2, (w) => coplanar_walk(output, walks[2 * w], walks[2 * w + 1], coplanarBoxes, representative, stack));
+            arr.ReleaseEdgeLines();       // (#1630: the edge planes are read by the walk only)
             StacksPerPiece = (RecordStacks || RetainClassification) ? stack : null;
             steps.LapMicroseconds("classification.stacks");
 
@@ -2100,6 +2142,8 @@ namespace g3
             }
 
             int[] winding = new int[nm];
+            // (the closed inputs whose winding number leaves {0, 1} on a side of a piece, read from the numbers the classification has anyway)
+            bool[] outsideZeroOne = new bool[nm];
             // (RetainClassification: only the pieces with a coplanar stack, for the contact regions of BooleanVolumeGradient)
             int[][] front = (RecordCertificate || RetainClassification) ? new int[n][] : null;
             bool[] isTouched = new bool[nm];
@@ -2148,6 +2192,9 @@ namespace g3
                             add(m, sheetFront[m][i]);
                 if (front != null && (RecordCertificate || stack[i] != null))
                     front[i] = (int[])winding.Clone();
+                foreach (int m in touched)
+                    if (ExactWinding[m] && (winding[m] < 0 || winding[m] > 1))
+                        outsideZeroOne[m] = true;
                 bool inFront = inside(winding, touched);
                 foreach (int m in openInputs) {
                     mine[m] = ot.Mesh == m;
@@ -2170,6 +2217,8 @@ namespace g3
                         var U = arr.Triangles[ti];
                         if (sheetRole != null && sheetRole[U.Mesh])
                             continue;
+                        if (RegionClipping && region_listed_before(stack[i], ti))
+                            continue;
                         int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                         add(U.Mesh, (dot > 0) ? 1 : -1);
                     }
@@ -2178,6 +2227,9 @@ namespace g3
                     for (int m = 0; m < nm; ++m)
                         if (sheetFront[m] != null && sheetFront[m][i] != sheetBack[m][i])
                             add(m, sheetBack[m][i] - sheetFront[m][i]);
+                foreach (int m in touched)
+                    if (ExactWinding[m] && (winding[m] < 0 || winding[m] > 1))
+                        outsideZeroOne[m] = true;
                 bool inBack = inside(winding, touched);
                 keep[i] = inFront != inBack;
                 flip[i] = inFront;
@@ -2203,6 +2255,7 @@ namespace g3
                 if (matters[m] && effect[m] == false)
                     classifiedWithoutEffect.Add(m);
             CertificateFront = front;
+            WindingOutsideZeroOneOfInput = outsideZeroOne;
             steps.LapMicroseconds("classification.decisions");
         }
 
@@ -2241,6 +2294,8 @@ namespace g3
                     foreach (int ti in stack[i]) {
                         var U = arr.Triangles[ti];
                         if (U.Mesh != 0)
+                            continue;
+                        if (RegionClipping && region_listed_before(stack[i], ti))
                             continue;
                         int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                         b += (dot > 0) ? 1 : -1;
@@ -2440,6 +2495,150 @@ namespace g3
             }
             System.Threading.Interlocked.Add(ref coplanarTests, tests);
             return representative;
+        }
+
+        // RegionClipping: the stack lists every input triangle that contains the piece's centroid; a centroid on a flat edge of a region is in two
+        // triangles of it, which are one member (one crossing of the stack): true if an earlier entry of the stack is in the region of triangle ti
+        // (the source, the first entry, stands for its own region)
+        bool region_listed_before(List<int> stack, int ti)
+        {
+            int r = arr.RegionKey(ti);
+            foreach (int x in stack) {
+                if (x == ti)
+                    return false;
+                if (arr.RegionKey(x) == r)
+                    return true;
+            }
+            return false;
+        }
+
+        // #1630: the runs of pieces (start, end, as pairs in the list) of the input triangles that are walked: the pieces of a source are consecutive in the output,
+        // and the arrangement kept the edge planes of its edges (RecordEdgeLines: it has at least CoplanarWalkMinCoplanar coplanar triangles)
+        List<int> walked_sources(List<ExactMeshArrangement.OutputTriangle> output)
+        {
+            var runs = new List<int>();
+            int n = output.Count;
+            for (int s = 0; s < n; ) {
+                int e = s + 1, source = output[s].Source;
+                while (e < n && output[e].Source == source)
+                    ++e;
+                var src = arr.Triangles[source];
+                if (e - s >= CoplanarWalkMinPieces && src.Coplanar.Count >= CoplanarWalkMinCoplanar && src.Coplanar.Count > 0 && arr.EdgeLinesOf(source) != null) {
+                    runs.Add(s);
+                    runs.Add(e);
+                }
+                s = e;
+            }
+            return runs;
+        }
+
+        /// <summary>
+        /// #1630: the coplanar stacks of the pieces output[s .. e) of one input triangle: the first piece by the scan (coplanar_stack), the others from a neighbour across a
+        /// shared edge. A coplanar triangle u contains a piece's centroid or not; two pieces that share an edge are on the same side of the boundary of u unless the
+        /// edge lies on that boundary (the interiors of the two pieces and the edge's relative interior do not meet it: every segment of the boundary of u inside the
+        /// source is a constraint of the triangulation, and an edge of a piece is on it only if it is a part of a constraint segment, and then the arrangement has
+        /// recorded the edge plane of u for the edge), so the stack of the neighbour is the stack of the piece with the triangles whose edge planes are recorded for
+        /// the edge tested again at the new centroid. The lists are built in ascending order as the scan builds them.
+        /// </summary>
+        [MethodImpl(JitHints.Optimize)]
+        void coplanar_walk(List<ExactMeshArrangement.OutputTriangle> output, int s, int e, double[] boxes, bool[] representative, List<int>[] stack)
+        {
+            int count = e - s, source = output[s].Source;
+            var src = arr.Triangles[source];
+            Dictionary<long, int[]> lines = arr.EdgeLinesOf(source);
+            // the neighbours of each piece across its three edges (-1: none), and the key of the edge
+            var neighbour = new int[3 * count];
+            var edgeKey = new long[3 * count];
+            var open = new Dictionary<long, int>(3 * count, EdgeKeyComparer.Instance);
+            for (int i = 0; i < count; ++i) {
+                ExactMeshArrangement.OutputTriangle ot = output[s + i];
+                for (int k = 0; k < 3; ++k) {
+                    int a = k == 0 ? ot.A : k == 1 ? ot.B : ot.C, b = k == 0 ? ot.B : k == 1 ? ot.C : ot.A;
+                    long key = ExactMeshArrangement.EdgeKey(a, b);
+                    int slot = 3 * i + k, other;
+                    neighbour[slot] = -1;
+                    edgeKey[slot] = key;
+                    if (open.TryGetValue(key, out other)) {
+                        neighbour[slot] = other / 3;
+                        neighbour[other] = i;
+                    }
+                    else
+                        open[key] = slot;
+                }
+            }
+            representative[s] = coplanar_stack(output[s], boxes, out stack[s]);
+            var seen = new bool[count];
+            var queue = new int[count];
+            int head = 0, tail = 0;
+            queue[tail++] = 0;
+            seen[0] = true;
+            long tests = 0;
+            var members = new int[0];
+            while (head < tail) {
+                int p = queue[head++];
+                for (int k = 0; k < 3; ++k) {
+                    int q = neighbour[3 * p + k];
+                    if (q < 0 || seen[q])
+                        continue;
+                    seen[q] = true;
+                    queue[tail++] = q;
+                    List<int> sp = stack[s + p];
+                    int[] planes;
+                    lines.TryGetValue(edgeKey[3 * p + k], out planes);
+                    if (planes == null) {
+                        // (no coplanar triangle has this edge on its boundary: the same side of every one of them)
+                        List<int> copy = null;
+                        if (sp != null) {
+                            copy = new List<int>(sp.Count);
+                            for (int m = 0; m < sp.Count; ++m)
+                                copy.Add(sp[m]);
+                        }
+                        stack[s + q] = copy;
+                        representative[s + q] = representative[s + p];
+                        continue;
+                    }
+                    int c = centroid(output[s + q]);
+                    // (the members of p's stack after the source, in ascending order, then the changes)
+                    int size = sp == null ? 0 : sp.Count - 1;
+                    if (members.Length < size + planes.Length)
+                        members = new int[size + planes.Length];
+                    for (int m = 0; m < size; ++m)
+                        members[m] = sp[m + 1];
+                    foreach (int ui in planes) {
+                        // (a recorded plane is the edge plane of a clipped edge of u, so u is in src.Coplanar: clip_into adds it to the source's list whenever it adds a segment)
+                        ++tests;
+                        bool inside = inside_coplanar(src, arr.Triangles[ui], c);
+                        int at = 0;
+                        while (at < size && members[at] < ui)
+                            ++at;
+                        bool present = at < size && members[at] == ui;
+                        if (inside && present == false) {
+                            for (int m = size; m > at; --m)
+                                members[m] = members[m - 1];
+                            members[at] = ui;
+                            ++size;
+                        }
+                        else if (inside == false && present) {
+                            for (int m = at; m + 1 < size; ++m)
+                                members[m] = members[m + 1];
+                            --size;
+                        }
+                    }
+                    if (size == 0) {
+                        stack[s + q] = null;
+                        representative[s + q] = true;
+                    }
+                    else {
+                        var list = new List<int>(size + 1);
+                        list.Add(source);
+                        for (int m = 0; m < size; ++m)
+                            list.Add(members[m]);
+                        stack[s + q] = list;
+                        representative[s + q] = members[0] > source;
+                    }
+                }
+            }
+            System.Threading.Interlocked.Add(ref coplanarTests, tests);
         }
 
         // #1047: per input triangle that has coplanar triangles (6 entries each: min x, y, z, max x, y, z; NaN for the others),
@@ -5162,6 +5361,10 @@ namespace g3
                     continue;
                 Index3i t = m.GetTriangle(U.Tid);
                 w -= MathUtil.TriSolidAngle(m.GetVertex(t.a), m.GetVertex(t.b), m.GetVertex(t.c), ref pv) / MathUtil.FourPI;
+                // (RegionClipping: a centroid on a flat edge of a region lies in two of its triangles: one sheet, one -1/2 or +1/2; the solid angles
+                // above stay per triangle, the tree evaluates each of them)
+                if (stack != null && RegionClipping && region_listed_before(stack, ti))
+                    continue;
                 int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                 w -= (dot > 0) ? 0.5 : -0.5;
             }
@@ -6668,7 +6871,7 @@ namespace g3
         int[] resultPointId;
 
         [MethodImpl(JitHints.Optimize)]
-        void append_triangle(DMesh3 result, int a, int b, int c, List<int> vertexPoint)
+        internal void append_triangle(DMesh3 result, int a, int b, int c, List<int> vertexPoint)
         {
             // (a triangle that would run an edge of the mesh the same way as the triangle there is not added there
             // either: the pieces' corners can be joined around both ends of an edge where they are not neighbours)
@@ -6684,8 +6887,14 @@ namespace g3
                 bool ok = true;
                 for (int k = 0; k < 3 && ok; ++k) {
                     int k1 = (k + 1) % 3;
-                    if ((mask & (1 << k)) == 0 && (mask & (1 << k1)) == 0)
-                        ok = can_add_edge(result, f[k], f[k1]);
+                    if ((mask & (1 << k)) == 0 && (mask & (1 << k1)) == 0) {
+                        // (two corners that are the same vertex and both keep it: AppendTriangle refuses the triangle, so a mask that copies the third one only would lose it)
+                        ok = f[k] != f[k1] && can_add_edge(result, f[k], f[k1]);
+                    }
+                    // (a vertex that keeps its place gets one more triangle: not past the 32,766 of a short count, #1693; AppendTriangle would refuse the triangle
+                    // and it would be lost. The vertex that is full gets a copy, like those at an edge that cannot be added; the mask 7 copies all three)
+                    if (ok && (mask & (1 << k)) == 0)
+                        ok = result.vertex_refs_fit(f[k], 1);
                 }
                 if (ok == false)
                     continue;
@@ -6693,14 +6902,35 @@ namespace g3
                 for (int k = 0; k < 3; ++k) {
                     g[k] = f[k];
                     if ((mask & (1 << k)) != 0) {
+                        // (a vertex that is full: the triangles after this one that cannot stay at it go to the same copy while it has room, so that they share one seam,
+                        // not one flap each; any other vertex gets a copy of its own for each triangle, as before)
+                        bool full = result.vertex_refs_fit(f[k], 1) == false;
+                        int copy;
+                        if (full && fullVertexCopies != null && fullVertexCopiesOf == result && fullVertexCopies.TryGetValue(f[k], out copy) && result.vertex_refs_fit(copy, 1)) {
+                            g[k] = copy;
+                            continue;
+                        }
                         g[k] = result.AppendVertex(result.GetVertex(f[k]));
                         vertexPoint.Add(vertexPoint[f[k]]);
+                        if (full) {
+                            if (fullVertexCopies == null || fullVertexCopiesOf != result) {
+                                fullVertexCopies = new Dictionary<int, int>();
+                                fullVertexCopiesOf = result;
+                            }
+                            fullVertexCopies[f[k]] = g[k];
+                        }
                     }
                 }
-                result.AppendTriangle(g[0], g[1], g[2]);
+                if (result.AppendTriangle(g[0], g[1], g[2]) < 0)
+                    DroppedTriangles++;       // (no known input: the copies are new vertices, so it cannot be refused for a count; counted, not hidden)
                 return;
             }
+            DroppedTriangles++;
         }
+
+        // (append_triangle) the copy that takes the triangles of a full vertex of the result being built, per vertex; reset by Compute
+        Dictionary<int, int> fullVertexCopies;
+        DMesh3 fullVertexCopiesOf;
 
         // a triangle can run a -> b: no edge (a, b) yet, or one with one triangle that runs it b -> a
         [MethodImpl(JitHints.Optimize)]

@@ -24,7 +24,7 @@ here in the same PR; history, numbers and reasons stay in [roadmap/](roadmap/) a
 
 | Topic | State | Next step / waiting on | Link |
 |---|---|---|---|
-| Exact Boolean: sheet extension, pipeline option (C) for a refused stated sheet (the helper `MeshSheetExtension` is PR #1550) | Not started; design `docs/design/SHEET_EXTENSION.md` sections 6 and 9, "Under automatic use" | After #1550: stated sheets only or also auto-routed tools; does a failed extension block the hole-fill fallback; the strip as a reference surface of the verification | #1550, [design](design/SHEET_EXTENSION.md) |
+| Exact Boolean: sheet extension, pipeline option (C) `SolidBooleanPipeline.SheetExtension` (the helper `MeshSheetExtension` is PR #1550) | Built (opt-in, default Off; decisions in `docs/design/SHEET_EXTENSION.md` section 9; names approved by the owner) | Follow-up: the mutation run of the shard for the new test classes (`SolidBooleanPipelineSheetExtension*Tests`) on master | #1550, [design](design/SHEET_EXTENSION.md) |
 | Tet: P4(c), input-conforming CDT for clean inputs | Open; P4(a) merged, P4(b) built (#1196) | Parked (owner 2026-11-22): starts only on the owner's go | [tet](design/TET_MESHING.md), [plan](plans/tet-p4c-input-conforming-cdt.md) (was #1250) |
 | Platform/QA/CI: delete merged / superseded branches | Decided; branches still exist | Owner deletes them (sessions cannot) | [index](ROADMAP.md#open-decisions-owner), [plan](plans/platform-delete-merged-branches.md) (was #1252) |
 | Exact Boolean: exact gradients of the volume and area of a Boolean result | Research note and test-only prototype (#1522); the volume gradient is exact | A public API is the owner's decision | #1522, [exact-boolean](roadmap/exact-boolean.md#board-update-2026-11-24-open-items-of-the-exact-boolean-and-the-solid-pipeline) |
@@ -113,6 +113,7 @@ here in the same PR; history, numbers and reasons stay in [roadmap/](roadmap/) a
 | Platform/QA/CI: robustness sweep deferred items | R16, R21, R31, S2, S10, S17-S27, S34-S37 deferred | Fix when a caller hits one | [sweep](ROBUSTNESS_SWEEP.md) |
 | Platform/QA/CI: late cron runs of `mutation.yml` | Kept as they are, owner 2026-11-17 | None | [platform](roadmap/platform.md#open-for-the-future-2026-11-15) |
 | Other: Remesher defaults (degenerates, self-intersections), thin walls 135363 | Defaults upstream's; safe preset opt-in | None | [wrap](roadmap/alpha-wrap-and-repair.md#other-open-items) |
+| Other: remesh quality post-pass below 20° at the 1 % rank (11.7° mean on the 20 Thingi10K meshes, band 0.5 %) | Measured limit: acute crease sectors, noisy crease networks, remesh outputs outside the band | Owner: crease-graph cleanup (fidelity); public names of the internal free-corner / strip-merge variants | [design](design/REMESH_QUALITY_PASS.md#5-open-items) |
 | Other: CCD on the 1M-triangle ToI frame, serial above 20 s | Documented limit, owner 2026-11-16 | None | [hotspots](roadmap/hotspots.md#open-for-the-future-2026-11-15) |
 | Other: `IntrRay3Box3` / `DCurve3BoxTree` ray queries 1.6 to 1.9 times slower after the exact box decision | Accepted, owner 2026-11-22 | Optional certified division-free SAT prefilter for the oriented ray (needs a Gram-deviation margin for non-orthonormal axes; estimated +20 to 30 % instead of +60 to 90 %) | [benchmark](../benchmarks/IntrBox3Benchmark/README.md) |
 

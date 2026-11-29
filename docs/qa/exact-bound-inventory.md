@@ -59,6 +59,7 @@ rule; **S** speed or strategy only.
 | Merge order of `sum` and `scale`, D | `AdaptivePredicates.cs:284-297` | non-overlapping, sorted output (Shewchuk's theorems) | Tests only (stage D against BigInteger) | open in the mutation README (item 6); test-gap audit P4 |
 | Coincidence shortcuts, F | `ExactPredicates.cs:194-247` | repeated points give 0 | Tests | equivalent (the exact path gives 0); non-finite input: test-gap audit P3, decided 2026-11-25 |
 | orient3d_int widths (EP-7) | `ExactPredicates.cs:257` | integer widths fit | EBA-checked | EBA anchor |
+| Orient3dDirection (#1672), F | `ExactPredicates.cs` `Orient3dDirection`, `orient3d_direction_int` | no bound of its own: the filter is `Orient3dFilter` (EP-2) with u = d exact (a rounding of 0, inside EP-2's premise of differences rounded once); the integer stage has the nine inputs of `orient3d_int` (u = d - 0) and so its widths (EP-7) | reuses EP-2 and EP-7; tests `ExactPredicatesTests.Orient3dDirection_*` against BigInteger, every stage | predicates-2 shard (incremental) |
 
 ### 3.2 Generated predicates (`math/Generated/*.cs`, `tools/PredicateCompiler`)
 
@@ -81,6 +82,8 @@ rule; **S** speed or strategy only.
 | planes_approx, segment_point (quotients), segment_hits slack 1e-9, F | `ExactMeshArrangement.cs` | quotient error bounds | read only (division is outside `fpbound.py`) | not known |
 | Devillers-Guigue prefilter, D | `ExactMeshArrangement.cs` (apart_on_the_line) | apart iff the line segments are disjoint | Z3 `tritri_prefilter.py` (real arithmetic) | Z3 contract |
 | CertifiedDet3 (CD-1) | `queries/CertifiedDet3.cs:22` | certified determinant | EBA-derived | EBA |
+| CertifiedPointMeshDistance box lower bound (CPM-1) | `queries/CertifiedPointMeshDistance.cs:114` | certified AABB squared-distance lower bound (with `ExactInterval` fallback) | EBA-derived | EBA |
+| CertifiedPointMeshDistance plane filter (CPM-2) | `queries/CertifiedPointMeshDistance.cs:144` | certified supporting-plane squared-distance lower bound via `CertifiedDet3` | EBA-derived | EBA |
 
 ### 3.4 Snap rounding, rounding repair
 
@@ -100,11 +103,12 @@ rule; **S** speed or strategy only.
 |---|---|---|---|---|
 | IntrExactBox3 RayAabb `3U(|tn|+|tf|) + AbsErr`, TErr, Prep `6U S`, Kind, Away, D (filter) | `IntrExactBox3.cs:25-27`, `:260-265`, `:317-321`, `:361-449`, `:502-512` | certified ray/box decisions and t enclosures | Design doc BOX3_EXACT_FILTER.md; tests `IntrBox3FilterEdgeTests` (adversarial edges) | tests (not measured) |
 | ExactDoubleWord Eps2 = 2^-100, ErrUp, ErrFloor, D | `ExactDoubleWord.cs:31`, `:45-48`, `:104-165` | certified double-word error (6.4x margin) | Design doc TRI3TRI3_DOUBLE_WORD.md; tests `ErrorBound_HoldsAtTheOperandErrorExtremes_*` | tests at the extremes |
-| SecondPoint exponent (F2 of EBA), D | `ExactRayTriangle.cs:49-75` | the scaled point defines the same ray | read; #1348 open (range not enforced) | - |
+| SecondPoint exponent (F2 of EBA), D | `ExactRayTriangle.cs` `SecondPoint` | the scaled point defines the same ray | read; #1348 open (range not enforced); not a premise of the ray queries since #1672 (`LineDirection`: an exact multiple of the direction, checked by scaling back) | - |
 | TriangleTriangleFilter | `intersection/TriangleTriangleFilter.cs` | exact predicates only, no float constant | - | - |
 | ContinuousCollision filter `e = Up(M 2^-47 + 16 * 2^-1074)`, D | `ContinuousCollision.cs:806-837`, `:473`, `:898-922` | covers 62 M u + 21 eta (no exact fallback: a box is discarded) | Design doc CCD.md (hand table); tests `ContinuousCollisionTests` | not known |
 | ContinuousCollision `separated_along` fast path (CCD-1), F | `ContinuousCollision.cs:405-406`, `:636-680` | `baseScale * (1 + 2e-15) + 2e-15 * ad` over `(NormalSqLo, NormalSqHi)` encloses `n . F +/- (eDot + ms \|n\|_1)` and dot roundings (margins 1.57x, 4.50x), `ExactInterval` fallback outside range | EBA-derived (`bounds.py` `CCD-1`); design doc `CCD.md` 10.13; tests `ContinuousCollisionTests.SeparatedAlong_CCD1_*` | EBA anchor and derivation; 12/12 hand mutants killed (`baseFactor`, `adFactor`, `NormalSqLo`, `NormalSqHi`, 4 `UpdateTClip` branches, `t`-clip disable, 3 `Solve` post-clip guards) |
 | ContinuousCollision caps (MaxIterations, MaxTighteningIterations, AbandonAfter), T | `ContinuousCollision.cs:48`, `:66`, `:282`, `:377` | IterationLimit / Abandoned statuses; tightening stops silently with a valid bound | tests | status |
+| TriangleSeparatingAxes margin `m = 8u max s~ + 2^-1072`, D (filter) | `TriangleSeparatingAxes.cs` (class comment), used by `MeshRoundingRepair.intersecting_pairs_all` | a pair strictly apart along one of 8 axes has no common point (`|p~ - p| < 4u S`; the absolute term covers subnormal products) | Z3 lemma `separating_axis.py` corresponds to the relative part for the prototype (no `Tiny` term, no underflow; its G1 query is `unknown`; no source contract on this file); the absolute term and the underflow case split by code comment and review; tests `TriangleSeparatingAxesTests` (exact-arithmetic soundness, a value per term, UTM and 2^+-500) | hand mutants: `u`, `Tiny = 0`, `2^-1074`, dropped abs / term / corner / margin side, `>=`, three axes, FMA (build error G3E0003): killed. `2u` and `4u`: killed only by the value tests (no input found that answers wrongly: `4u (1-u)^-3` suffices) |
 
 ### 3.6 Envelope, geodesics, contouring certificate
 
@@ -124,7 +128,7 @@ rule; **S** speed or strategy only.
 | Slb `cos(2 theta)(1 - 1e-6)`, reach `1.01`, box `1.05 dMax`, GradientBound `(1 + 1e-9)`, D (cull) | `TerrainSlopeDesign.cs:1389-1426`, `:2193`, `TerrainSlopeRamps.cs:381-385`, `ExactSlopeKernel.cs:111` | lower bounds of the slope, upper bounds of the reach | design docs TERRAIN.md, TERRAIN_RAMPS.md; tests | not known |
 | Tolerance budget (ez, lambdaBound, facet 2^-49, MergeShare, FlipShare), D | `TerrainSlopeDesign.cs:1286-1373`, `:1933-1951`, `TerrainSlopeCatchLineBound.cs:38`, `:112-113` | the realised surface stays within the tolerance | design doc TERRAIN.md (departures); tests | not known |
 | TanLowerBound (48 Taylor terms, pi tail), D | `TerrainSlope.cs:121`, `:147-170` | a proven lower bound of tan | code comment (sign of the cut term) | tests `TerrainSlopeOracleTests` |
-| Loops: rounds 3, attempts 7, realization 7, k 8, tries 60, FanTolerance 400, FlipNeedles 64, onto_slope_side 64, T | `TerrainSlopeDesign.cs:453-475`, `:1118-1166`, `:1346`, `:1497`, `:2055`, `:2167`; `TerrainSlopeMap.cs:1559`; `TerrainSlopeComposite.cs:1702` | statuses or throws; FlipNeedles and onto_slope_side stop silently (an exact check follows) | tests | status; the two silent caps are followed by exact checks |
+| Loops: rounds 3, attempts 7, realization 7, k 8, tries 60, FanTolerance 400, FlipNeedles 64, flip-scale reruns 2 (F in 2^10..2^20), onto_slope_side 64, T | `TerrainSlopeDesign.cs:453-475`, `:1118-1166`, `:1346`, `:1497`, `:2055`, `:2167`; `TerrainSlopeMap.cs:1559`; `TerrainSlopeComposite.cs:1702` | statuses or throws; FlipNeedles and onto_slope_side stop silently (an exact check follows) | tests | status; the two silent caps are followed by exact checks |
 
 ### 3.8 Termination rules elsewhere
 

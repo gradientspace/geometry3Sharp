@@ -33,23 +33,28 @@ namespace geometry3Sharp.Tests
             // 0.6 collapses a short boundary edge that 0.4 keeps (1 edge, 17 -> 13 irregular vertices); since the fix of #1179 (the lattice line of boundary vertices, PositionField)
             // the patch has no ragged boundary row any more, so the effect is small and needs this finer target edge length
             DMesh3 m = CrossFieldShapes.OpenPatch(50);
-            QuadRemesher now = Run(m, 0.03), old = Run(m, 0.03, q => q.CollapseLength = 0.4);
+            // (without the repair of crossing edges, #1674, which the 0.4 run needs to get rid of a hole of 6 boundary vertices: the effect of the collapse length alone is measured here)
+            QuadRemesher now = Run(m, 0.03, q => q.SkipCrossingRepair = true), old = Run(m, 0.03, q => { q.CollapseLength = 0.4; q.SkipCrossingRepair = true; });
             PolyMeshMetrics a = PolyMeshMetrics.Compute(now.Result), b = PolyMeshMetrics.Compute(old.Result);
             Assert.True(a.IsManifold && b.IsManifold);
             Assert.True(now.CollapsedEdges > old.CollapsedEdges, "collapsed " + old.CollapsedEdges + " -> " + now.CollapsedEdges);
             Assert.True(a.IrregularVertices < b.IrregularVertices, "irregular " + b.IrregularVertices + " -> " + a.IrregularVertices);
             Assert.True(a.QuadFraction >= b.QuadFraction - 0.001, "quads " + b.QuadFraction + " -> " + a.QuadFraction);
             Assert.True(a.QuadFraction >= 0.95, "quads " + a.QuadFraction);
+            // with the repair (the default) neither run has a hole, and the old collapse length gets the same boundary as the new
+            QuadRemesher oldRepaired = Run(m, 0.03, q => q.CollapseLength = 0.4);
+            Assert.Equal(0, oldRepaired.DroppedFaces);
+            Assert.Equal(a.BoundaryVertices, PolyMeshMetrics.Compute(oldRepaired.Result).BoundaryVertices);
         }
 
         // a narrow open strip of 1 x 0.1 (width 2.5 target edges): boundary vertices of the two sides are close, the wider collapse must not merge them into a broken mesh
-        static DMesh3 Strip(int nx, int ny, double width)
+        internal static DMesh3 Strip(int nx, int ny, double width)
         {
             var m = new DMesh3();
             int[,] ids = new int[nx + 1, ny + 1];
             for (int j = 0; j <= ny; ++j)
                 for (int i = 0; i <= nx; ++i)
-                    ids[i, j] = m.AppendVertex(new Vector3d((double)i / nx, width * j / ny, 0.1 * Math.Sin(3.0 * i / nx)));
+                    ids[i, j] = m.AppendVertex(new Vector3d((double)i / nx, width * j / ny, 0.1 * PortableMath.Sin(3.0 * i / nx)));
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i) {
                     m.AppendTriangle(ids[i, j], ids[i + 1, j], ids[i + 1, j + 1]);

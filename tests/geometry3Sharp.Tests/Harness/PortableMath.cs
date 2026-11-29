@@ -14,8 +14,25 @@ namespace geometry3Sharp.Tests
     /// </summary>
     internal static class PortableMath
     {
+        // (the quad pipeline fixtures use it too: QuadRemesherClosedOutputTests, QuadCreasePreservationTests, CrossFieldShapes.OpenPatch and
+        // the strips of the quad tests; QuadFixtureInputTests pins their inputs)
         internal static double Sin(double x) { return CoreMath.Sin(x); }
         internal static double Cos(double x) { return CoreMath.Cos(x); }
+
+        /// <summary> Matrix3d.AxisAngleD with correctly rounded sine and cosine (the same steps; #1660) </summary>
+        internal static Matrix3d AxisAngleMatrixD(Vector3d axis, double angleDeg)
+        {
+            double angle = angleDeg * MathUtil.Deg2Rad;
+            double cs = Cos(angle), sn = Sin(angle);
+            double oneMinusCos = 1.0 - cs;
+            double x2 = axis[0] * axis[0], y2 = axis[1] * axis[1], z2 = axis[2] * axis[2];
+            double xym = axis[0] * axis[1] * oneMinusCos, xzm = axis[0] * axis[2] * oneMinusCos, yzm = axis[1] * axis[2] * oneMinusCos;
+            double xSin = axis[0] * sn, ySin = axis[1] * sn, zSin = axis[2] * sn;
+            return new Matrix3d(
+                x2 * oneMinusCos + cs, xym - zSin, xzm + ySin,
+                xym + zSin, y2 * oneMinusCos + cs, yzm - xSin,
+                xzm - ySin, yzm + xSin, z2 * oneMinusCos + cs);
+        }
 
         /// <summary> Quaterniond.AxisAngleD with correctly rounded sine and cosine (the same steps as SetAxisAngleD) </summary>
         internal static Quaterniond AxisAngleD(Vector3d axis, double angleDeg)
@@ -56,6 +73,37 @@ namespace geometry3Sharp.Tests
                 double radius = p.y == 0 ? baseRadius : topRadius;
                 m.SetVertex(v, new Vector3d(radius * Cos(angles[best]), p.y, radius * Sin(angles[best])));
             }
+            return m;
+        }
+
+        /// <summary> a hash of the vertex bits (in id order) and the triangles of a mesh: the identity of a test input. Normals, colours, uvs and groups
+        /// are left out (the quad pipeline recomputes its normals from the positions), so two meshes that differ only there have the same hash </summary>
+        internal static string Hash(DMesh3 m)
+        {
+            var bytes = new System.Collections.Generic.List<byte>();
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                bytes.AddRange(BitConverter.GetBytes(v));
+                bytes.AddRange(BitConverter.GetBytes(p.x)); bytes.AddRange(BitConverter.GetBytes(p.y)); bytes.AddRange(BitConverter.GetBytes(p.z));
+            }
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tri = m.GetTriangle(t);
+                bytes.AddRange(BitConverter.GetBytes(tri.a)); bytes.AddRange(BitConverter.GetBytes(tri.b)); bytes.AddRange(BitConverter.GetBytes(tri.c));
+            }
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "").Substring(0, 16);
+        }
+
+        /// <summary>
+        /// A test input whose results are topology-sensitive (the gear fixture of the quad tests, which failed on Windows net10.0: where a 1-ulp change of one outline
+        /// point decides whether the extraction drops a face) is pinned: a platform-dependent input then fails here, at the fixture, and not
+        /// as a changed result deep in the operation
+        /// </summary>
+        internal static DMesh3 Pinned(string fixture, DMesh3 m, string expected)
+        {
+            string h = Hash(m);
+            if (h != expected)
+                throw new Xunit.Sdk.XunitException("the test input " + fixture + " is not its pinned mesh (hash " + h + ", pinned " + expected + "): it was built with a platform-dependent step; build it with PortableMath");
             return m;
         }
     }
