@@ -498,6 +498,31 @@ moves', of 85 s). Measured and dropped: the patch bound (111 s), a cache of the 
 
 The reverse direction is what the stage 1 coverage (`RemeshQualityPass.TwoSided`) would guard inside the remesher, an open item.
 
+## RemeshSizing.FromCurvature (`curv=<f>`)
+
+`curv=<f>` measures `RemeshSizing.FromCurvature(input, f x diagonal)` per case against uniform remeshes: at the case's target, with
+the adaptive triangle count, and "fine" (at the 1 % rank of the field's vertex lengths, at least target / 8). It adds a "curved"
+group (rounded boxes, ellipsoids, a torus as the no-gain control). The Hausdorff distance is certified (`RemeshCertificate`), the
+larger direction, over eps.
+
+```
+dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- quality=0.2 curv=0.001 runs=1
+```
+
+4 cores, net10.0, 2026-11-29, procedural cases only, run in a session container; raw output
+[perf/curvature_sizing_2026-11-29.txt](perf/curvature_sizing_2026-11-29.txt):
+
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| curved | 6 | 1059 / 3896 / 12280 | 0.464 | 50.94 / 2.14 / 9.27 / 1.93 | 5 | 6 / 6 / 6 / 6 | 0.5 / 1.6 |
+| primitives | 150 | 1265 / 1530 / 1642 | 1.000 | 34.58 / 17.22 / 17.00 / 16.59 | 38 | 148 / 150 / 150 / 150 | 5.6 / 10.3 |
+| tubes | 24 | 193 / 3841 / 3602 | 0.984 | 82.88 / 4.07 / 4.42 / 4.22 | 15 | 1 / 24 / 21 / 24 | 0.2 / 4.2 |
+| gears | 18 | 585 / 585 / 585 | 1.000 | 0.10 / 0.10 / 0.10 / 0.10 | 0 | 18 / 18 / 18 / 18 | 0.4 / 0.9 |
+
+The gain is on mixed curvature only (the curved group without the torus: 0.12 - 0.54 of the fine uniform's triangles, whose Hausdorff
+distance is slightly smaller: 1.3 - 2.5 eps against 1.6 - 2.9). Shapes whose largest curvature is constant per smooth patch (the primitives, the torus) or zero (gears)
+gain nothing. The reading and the per-case table: [docs/design/REMESH_SIZING.md](../../docs/design/REMESH_SIZING.md) section 3.
+
 ## Decision
 - `g3cli remesh` turns the option on: `min_quality` defaults to 0.2 (`--min-quality 0` for the old behaviour). On the
   inputs the command sees (Thingi10K, CAD-like gears) every fidelity mean is equal or better with it (F-score,
