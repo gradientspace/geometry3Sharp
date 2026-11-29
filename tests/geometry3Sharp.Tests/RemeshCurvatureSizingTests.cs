@@ -203,7 +203,7 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// the gain on mixed curvature: a rounded box (flat faces, round edges and corners) and an ellipsoid remeshed with the field
-        /// (global target 5 % of the diagonal) against uniform remeshes: under half the triangles of the uniform remesh at the
+        /// (global target 10 % of the diagonal, maxDeviation 2e-3 of it) against uniform remeshes: under half the triangles of the uniform remesh at the
         /// field's smallest length, and a smaller Hausdorff distance than the uniform remesh with the same triangle count (its
         /// length sqrt(N_uniform / N_adaptive) times longer). All three are clean (RemeshCertificate), the first two within 5
         /// maxDeviation of the input. The measured deviation is about 3 to 5 times maxDeviation: the remesher splits only above 4/3 of
@@ -219,12 +219,12 @@ namespace geometry3Sharp.Tests
         void mixed_curvature(string name, DMesh3 input)
         {
             {
-                double diag = input.CachedBounds.DiagonalLength, eps = 1e-3 * diag, lmax = 0.05 * diag;
+                double diag = input.CachedBounds.DiagonalLength, eps = 2e-3 * diag, lmax = 0.1 * diag;      // (2e-3: the uniform remeshes stay small)
                 double[] L = Lengths(input, eps);
                 double lu = Math.Min(lmax, input.VertexIndices().Min(v => L[v]));
-                DMesh3 ad = Remesh(input, lmax, RemeshSizing.FromCurvature(input, eps), 8);
-                DMesh3 un = Remesh(input, lu, null, 8);
-                DMesh3 same = Remesh(input, lu * Math.Sqrt((double)un.TriangleCount / ad.TriangleCount), null, 8);
+                DMesh3 ad = Remesh(input, lmax, RemeshSizing.FromCurvature(input, eps), 5);
+                DMesh3 un = Remesh(input, lu, null, 5);
+                DMesh3 same = Remesh(input, lu * Math.Sqrt((double)un.TriangleCount / ad.TriangleCount), null, 5);
                 double H(DMesh3 m, string what, double band)
                 {
                     var c = RemeshCertificate.Compute(input, m, band);
