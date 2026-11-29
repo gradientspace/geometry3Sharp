@@ -540,20 +540,61 @@ the adaptive remesh takes 13.8x the uniform time, 6.3 s per mesh on average (125
 per-case times are in the job log since the Report step prints them (the slowest 20); whether a single case is above 20 s is open
 until the next run.
 
+## Crease loops and sliver inputs (`slivers=<n1,n2,..>`, #1796)
+
+`slivers=` remeshes cylinders of n slices whose caps are zigzag strips: long thin triangles across the disks, as CAD STL
+exports, with two crease loops of n segments. Each is remeshed uniform at the input's mean edge and adaptive
+(`FromCurvature`, `curv=`, default 0.001 of the diagonal), 20 passes, `MinTriangleQuality = 0.2`. The columns are the time,
+the result's triangles, the adaptive peak over the passes and the sum of the pass triangle counts.
+
+```
+dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- slivers=2000,8000,32000
+```
+
+4 cores, net10.0, 2026-11-29, session container. Before: the library's crease targets scan every segment of their loop
+(`DCurveProjectionTarget`). After: they search a box hierarchy over the segments, with the same point bit for bit:
+
+| slices | input tris | uniform s before / after | adaptive s before / after | tris uniform / adaptive | adaptive peak tris (pass, 0-based) | adaptive triangle-passes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2000 | 7996 | 0.42 / 0.14 | 2.79 / 1.99 | 36 / 2306 | 42208 (3) | 202726 |
+| 8000 | 31996 | 2.35 / 0.40 | 14.80 / 9.06 | 36 / 2304 | 176746 (3) | 732630 |
+| 32000 | 127996 | 34.83 / 1.42 | 114.14 / 48.95 | 36 / 2306 | 668406 (3) | 2737838 |
+
+- **The scan was quadratic:** from 8000 to 32000 slices, 4x the loop length cost 15x the uniform time before and costs
+  3.5x now (from 2000 to 8000: 5.6x before, 2.9x now). The results are the
+  same before and after (the triangle counts here; bit for bit in `CurveProjectionIndexTests`).
+- **What remains in the adaptive runs is the overshoot.** The field is shorter than the slivers' long edges, so the
+  first passes split those edges along their whole length. The count peaks at 18-290x the result, then collapses back.
+  The time follows the triangle-passes, at 10-18 us per triangle and pass (the field query included; it gets slower on
+  sliver inputs). The results' validity is not printed here; `CurveProjectionIndexTests` checks the remeshes bit for bit.
+- **On Thingi10K** (`remesh-quality.yml` run 46263704774, the `# curv profile` lines): 93370 peaks at 714536 triangles in
+  pass 8 (0-based) for a result of 67170, about 5.2M triangle-passes in 54.3 s (10.4 us each). 104582 peaks at 427294 for 39062,
+  in 23.5 s. Both inputs have a longest edge about 100x their median one. The field build takes 0.05-0.06 s, and the
+  passes converge.
+- **Remedies** ([REMESH_SLIVER_OVERSHOOT.md](../../docs/design/REMESH_SLIVER_OVERSHOOT.md); `curv_pre=` and
+  `curv_nosplit=` run them in the `curv=` mode):
+  - 3 uniform passes before the field (R1) take the 8000-slice cylinder from 10.1 to 0.8 s (a scratch probe), but they
+    lose thin features (the thin ellipsoid, the tubes);
+  - 3 passes without splits first (R2) are as fast there and keep the fidelity.
+  Neither is built into anything.
+
 ## On GitHub (`remesh-quality.yml`, Thingi10K)
 
 Thingi10K runs only on GitHub-hosted runners, never in a session container. The manual workflow `.github/workflows/remesh-quality.yml`
 (`workflow_dispatch` only) builds this benchmark at a given `ref`, fetches the selection of `benchmarks/RemeshBenchmark/fetch_data.py`
 at run time (nothing is committed) and runs `thingi=<selection> only=^[0-9]+$` with the given `args` (space-separated `key=value` of
-this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv runs
-fidelity`). The summary tables go to the step summary and to the job log, the 20 slowest cases with their seconds (summed over
+this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv curv_pre
+curv_nosplit curv_order runs fidelity`). The summary tables go to the step summary and to the job log, the 20 slowest cases with their seconds (summed over
 the case's timed remeshes) to the job log, the raw output (JSON per case) to the artifact
 `remesh-quality-<run id>`. **Dispatch one run at a time:** the workflow's concurrency group keeps one run going and one pending,
 and a newer dispatch replaces the pending one (it is cancelled before it starts).
 Examples:
 - the band guard: `base=0.2 quality=0.2 band=0.005 runs=3`;
 - the quality post-pass: `post=0.005 runs=3 fidelity=0`;
-- the curvature sizing: `quality=0.2 curv=0.001 runs=1`.
+- the curvature sizing: `quality=0.2 curv=0.001 runs=1`;
+- the overshoot remedies of [REMESH_SLIVER_OVERSHOOT.md](../../docs/design/REMESH_SLIVER_OVERSHOOT.md):
+  `quality=0.2 curv=0.001 runs=1 curv_nosplit=3` (R2), `... curv_pre=3` (R1) or `... curv_order=longest` (S2, longest
+  edges first). Each changes only the adaptive run.
 
 ## Decision
 - `g3cli remesh` turns the option on: `min_quality` defaults to 0.2 (`--min-quality 0` for the old behaviour). On the

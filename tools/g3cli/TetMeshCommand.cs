@@ -167,6 +167,13 @@ namespace g3cli
                     ["met"] = tr.Met,
                 };
 
+                if (tr.Met == false) {
+                    var missed = new List<string>();
+                    if (tr.MinDihedralMet == false) missed.Add($"{tr.TetsBelowMinDihedral} tets below the minimum dihedral {Val(tr.MinDihedralDegrees)} degrees (worst {Val(tr.WorstMinDihedral)})");
+                    if (tr.RadiusEdgeMet == false) missed.Add($"{tr.TetsAboveRadiusEdge} tets above the radius-edge ratio {Val(tr.MaxRadiusEdgeRatio)} (worst {Val(tr.WorstRadiusEdge)})");
+                    warnings.Add("the quality targets are not met: " + string.Join("; ", missed) + " (see targets)");
+                }
+
                 var dev = new JsonObject();
                 if (markers != null) {
                     int distinct = markers.BoundaryMarker.Where(x => x >= 0).Distinct().Count();

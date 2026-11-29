@@ -57,7 +57,7 @@ namespace geometry3Sharp.Tests
             var worse = new List<string>(); var still = new List<string>();
             foreach (int passes in Parts[part]) {
                 double s = QuadRemesherClosedOutputTests.TargetOf(name);
-                var before = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s, SkipSurfaceRepair = true };
+                var before = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s, SkipSurfaceRepair = true, ClosedOutputGuard = false };
                 var after = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s };
                 Assert.Equal(QuadRemeshStatus.Success, before.Compute());
                 Assert.Equal(QuadRemeshStatus.Success, after.Compute());
