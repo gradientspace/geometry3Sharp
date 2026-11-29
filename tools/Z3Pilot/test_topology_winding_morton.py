@@ -1,3 +1,4 @@
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,16 +8,25 @@ from check_pilot_obligations import ROOT, source_contract
 from topology_winding_morton import BATCH_ANCHORS, BATCH_PATH, EDGE_ANCHORS, EDGE_PATH, PILOTS, WINDING_ANCHORS, WINDING_PATH
 
 
+_RUNS = {}
+
+
+def _cached_run(name):
+    if name not in _RUNS:
+        _RUNS[name] = PILOTS[name](int(os.environ.get('Z3_PILOT_TIMEOUT_MS', '120000')))
+    return _RUNS[name]
+
+
 class TopologyWindingMortonTests(unittest.TestCase):
     def test_pilots(self):
-        for name, run in PILOTS.items():
+        for name in PILOTS:
             with self.subTest(pilot=name):
-                run_test(self, run, 'Z3_TOPOLOGY_WINDING_MORTON_REPORT')
+                run_test(self, lambda timeout, name=name: _cached_run(name), 'Z3_TOPOLOGY_WINDING_MORTON_REPORT')
 
     def test_every_unsat_row_has_a_sat_mutant_or_is_a_lemma(self):
-        for name, run in PILOTS.items():
+        for name in PILOTS:
             with self.subTest(pilot=name):
-                rows = run(120000)['obligations']
+                rows = _cached_run(name)['obligations']
                 names = {row['name']: row for row in rows}
                 for row in rows:
                     if '__mutant_' in row['name']:

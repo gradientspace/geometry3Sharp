@@ -12,7 +12,7 @@ What is not shown. The early return `Failed_HitValenceLimit` of FlipEdge and Set
 returns a permutation of `order` (assumed, not modelled), the exact ray behind `cull_outside` certifies that a point is
 outside a closed mesh (assumed), winding numbers do not wrap int32 (a premise of the `add` rows), and `IntersectBatch`
 and `RunRays` are neither pinned nor modelled. Real-arithmetic rows are over the reals or bit vectors as stated;
-the Unit/Q10 row uses binary64 operations.
+the Unit rows use binary64 comparisons with a free quotient and the Q10 rows a (5, 6) float format (power-of-two scaling and truncation do not depend on the significand width).
 """
 import re
 
@@ -332,24 +332,34 @@ def batch_morton(timeout_ms):
     items += paired('morton6_can_set_a_bit_above_bit_59', [], lambda m: z.Extract(63, 60, morton6(m)) != 0, timeout_ms,
                     ['morton3_z_shifted_by_3'])
 
-    # Unit then Q10, in binary64: v, lo, hi free. Unit returns 0.5 for a degenerate extent and for NaN, clamps to [0, 1];
-    # Q10 is Math.Min(1023, ToIntSaturating(u * 1024)); u * 1024 lies in [0, 1024] so the conversion is a truncation.
-    v, lo, hi = z.FPs('unit_v unit_lo unit_hi', F)
+    # Unit (binary64): returns 0.5 for a degenerate extent e and for a NaN quotient u, then clamps to [0, 1]. The quotient u
+    # is left free (any binary64 value, NaN and infinities included), so the claim is about the branches, not the division.
+    e, u = z.FPs('unit_extent unit_quotient', F)
     zero, one, half = (z.FPVal(x, F) for x in (0, 1, 0.5))
-    e = z.fpSub(RN, hi, lo)
-    u = z.fpDiv(RN, z.fpSub(RN, v, lo), e)
 
-    def q10(mutant):
+    def unit(mutant):
         after_nan = u if mutant == 'nan_passed_through' else z.If(z.fpIsNaN(u), half, u)
         low = after_nan if mutant == 'lower_clamp_removed' else z.If(z.fpLT(after_nan, zero), zero, after_nan)
-        unit = z.If(z.Not(z.fpGT(e, zero)), half, z.If(z.fpGT(low, one), one, low))
-        quantized = z.fpToSBV(z.RTZ(), z.fpMul(RN, unit, z.FPVal(1024, F)), z.BitVecSort(32))
-        return z.If(quantized < 1023, quantized, z.BitVecVal(1023, 32))
+        return z.If(z.Not(z.fpGT(e, zero)), half, z.If(z.fpGT(low, one), one, low))
 
-    items.append(('last_quantized_bucket_reachable', [], q10(None) == 1023, 'sat'))
-    items += paired('q10_of_unit_can_leave_ten_bit_domain', [],
-                    lambda m: z.Or(q10(m) < 0, q10(m) > 1023), timeout_ms,
+    items += paired('unit_can_leave_unit_interval', [],
+                    lambda m: z.Not(z.And(z.fpGEQ(unit(m), zero), z.fpLEQ(unit(m), one))), timeout_ms,
                     ['nan_passed_through', 'lower_clamp_removed'])
+
+    # Q10 = Math.Min(1023, ToIntSaturating(x * 1024)) for any x in [0, 1] (the range that Unit returns, previous rows).
+    # u * 1024 is an exact power-of-two scaling and the conversion a truncation toward zero, whatever the significand
+    # width, so the row runs in a (5, 6) format: the binary64 version of this row costs seconds in the solver.
+    small = z.FPSort(5, 6)
+    x = z.FP('q10_x', small)
+    x_range = [z.fpGEQ(x, z.FPVal(0, small)), z.fpLEQ(x, z.FPVal(1, small))]
+
+    def q10(mutant):
+        quantized = z.fpToSBV(z.RTZ(), z.fpMul(RN, x, z.FPVal(1024, small)), z.BitVecSort(32))
+        return quantized if mutant == 'min_1023_removed' else z.If(quantized < 1023, quantized, z.BitVecVal(1023, 32))
+
+    items.append(('q10_premises_satisfiable', x_range, q10(None) == 1023, 'sat'))
+    items += paired('q10_can_leave_ten_bit_domain', x_range, lambda m: z.Or(q10(m) < 0, q10(m) > 1023), timeout_ms,
+                    ['min_1023_removed'])
 
     # Block scheduling of Execute: blocks = (int)(((long)n + BlockSize - 1) / BlockSize); block b visits
     # [b * BlockSize, min(n, (b + 1) * BlockSize)).

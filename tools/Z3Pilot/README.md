@@ -1202,9 +1202,9 @@ Spread3/Spread2 masks and the block size, by reading the constants from the C# t
   closed mesh. Assumed, not modelled: `cull_outside` drops only points that the exact ray certifies as outside a closed
   mesh of `against`.
 * **Batch Morton keys and block scheduling.** Both spread masks and the six-axis key against direct bit placement, the
-  absence of bits above bit 59, `Unit` then `Q10` in binary64 (`fpToSBV` truncation of `u * 1024`) and the integer
+  absence of bits above bit 59, `Unit` in binary64 (free quotient: the branches, not the division) and `Q10` for any x in [0, 1] (`fpToSBV` truncation of `x * 1024`, in a (5, 6) float format: the power-of-two scaling and the truncation do not depend on the significand width) and the integer
   partition of every legal query count into blocks, with no int32 overflow of `b * BlockSize`. Mutants: a dropped mask
-  bit, a z coordinate shifted by 3, a `Unit` without the NaN branch or without the lower clamp, a floored block count, a
+  bit, a z coordinate shifted by 3, a `Unit` without the NaN branch or without the lower clamp, a `Q10` without the `Math.Min(1023, ...)`, a floored block count, a
   block count rounded up twice and an inclusive block end. `Array.Sort(keys, order)` returning a permutation (so that
   results are written to the original slots) is assumed, not modelled. The spans of `IntersectBatch` and `RunRays`
   are not pinned.
