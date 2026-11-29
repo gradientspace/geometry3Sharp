@@ -120,8 +120,7 @@ namespace g3 {
         /// Roll back a pass (BasicRemeshPass, RemesherPro.RemeshIteration) that turns a closed component of the mesh
         /// inside out (an outer surface or a cavity): after it, the number of closed components with a positive or
         /// with a negative signed volume differs from before, or a component has another sign than most of its
-        /// vertices had before (by vertex id; the ids that a collapse of the pass removed do not count, since the mesh can
-        /// reuse them for new vertices of another component, #1801) (a volume within 1e-9 area^1.5 of zero counts as neither, so a component flattened to
+        /// vertices had before, by vertex id (a volume within 1e-9 area^1.5 of zero counts as neither, so a component flattened to
         /// zero volume is rolled back too). This happens when the target edge length
         /// is far above the wall thickness (the walls are folded through each other), with or without
         /// MinTriangleQuality. The mesh and the constraints are restored to their state before the pass and
@@ -131,8 +130,10 @@ namespace g3 {
         /// that keeps inverting (eg a coarse cone among finer parts) stops the remeshing of all other parts too. In
         /// RemesherPro.FastestRemesh a rolled-back last iteration leaves the state after an iteration without
         /// projection. Not guarded: the other passes (FullSmoothPass, FullProjectionPass,
-        /// RemesherPro.FastSplitIteration, TrackedFaceProjectionPass) and a cancelled pass. Default true (false in
-        /// EdgeLoopRemesher).
+        /// RemesherPro.FastSplitIteration, TrackedFaceProjectionPass) and a cancelled pass. The ids of the vertices that a
+        /// collapse of the pass removed do not vote, since the mesh can reuse them for new vertices of another component (#1801);
+        /// a subclass that collapses edges itself (an override of ProcessEdge calling DMesh3.CollapseEdge) is not tracked, so
+        /// its reused ids still vote with their old sign. Default true (false in EdgeLoopRemesher).
         /// </summary>
         public bool RejectInvertingPasses = true;
 

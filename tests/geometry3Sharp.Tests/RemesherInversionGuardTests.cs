@@ -375,7 +375,7 @@ namespace geometry3Sharp.Tests
                 Assert.Equal("", Invariance.Difference(serial, parallel));
             }
         }
-    
+
         // #1801: a coarse outer box (12 triangles: the pass splits it) around a dense cavity (a reversed grid box: the pass
         // collapses it). The mesh reuses the ids that the collapses free for the vertices of the splits, so before the fix
         // most vertices of the outer box voted with the cavity's sign and every pass was rolled back: the remesh did nothing
@@ -479,6 +479,52 @@ namespace geometry3Sharp.Tests
             RemeshPlain(six, input, 1.0, false, passes: 6);
             Assert.Equal("", Invariance.Difference(six, mesh));
             Assert.NotEqual("", Invariance.Difference(afterThree, mesh));
+        }
+
+        // a real inversion in a pass that also reuses ids across components: the dense cavity in a coarse box (its collapses
+        // free ids, the box's splits take them) next to the thin-walled tube of 135363, which a pass at its target turns
+        // inside out. With the ids of removed vertices left out of the vote the inverting pass must still be rolled back
+        [Fact]
+        public void InvertingPassWithReusedIds_StillRolledBack()
+        {
+            DMesh3 input = new TrivialBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(Vector3d.Zero, new Vector3d(100, 100, 100))) }.Generate().MakeDMesh();
+            DMesh3 cavity = new GridBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(new Vector3d(30, 30, 30), new Vector3d(70, 70, 70))), EdgeVertices = 40 }.Generate().MakeDMesh();
+            cavity.ReverseOrientation();
+            new MeshEditor(input).AppendMesh(cavity);
+            int cavityFirst = input.MaxVertexID - cavity.VertexCount;
+            DMesh3 tube = Tube135363();
+            MeshTransforms.Translate(tube, new Vector3d(300, 0, 0));
+            new MeshEditor(input).AppendMesh(tube);
+            Assert.Equal(new Index2i(2, 1), Remesher.ClosedComponentSigns(input));
+
+            // the first pass (without the guard) after which the tube is inside out, and in it a cavity id taken by a box vertex
+            int passes = 1;
+            for (; passes <= 20; ++passes) {
+                DMesh3 probe = new DMesh3(input);
+                Remesh(probe, input, Target135363, 0, false, false, passes);
+                if (InsideOut(probe))
+                    break;
+            }
+            Assert.True(passes <= 20);
+            DMesh3 before = new DMesh3(input);
+            Remesh(before, input, Target135363, 0, false, false, passes - 1);
+            DMesh3 after = new DMesh3(input);
+            Remesher unguarded = Remesh(after, input, Target135363, 0, false, false, passes - 1);
+            unguarded.BasicRemeshPass();
+            Assert.True(InsideOut(after));
+            bool reusedOnBox = after.VertexIndices().Any(v => v >= cavityFirst && v < before.MaxVertexID && before.IsVertex(v)
+                && before.GetVertex(v).x >= 30 && before.GetVertex(v).x <= 70 && after.GetVertex(v).x < 25);
+            Assert.True(reusedOnBox, "the inverting pass reuses an id of the cavity on the box");
+
+            DMesh3 mesh = new DMesh3(input);
+            Remesher r = Remesh(mesh, input, Target135363, 0, false, false, passes - 1);
+            Assert.False(InsideOut(mesh));
+            DMesh3 restored = new DMesh3(mesh);
+            r.RejectInvertingPasses = true;
+            r.BasicRemeshPass();
+            Assert.Equal(1, r.InvertingPassesRejected);
+            Assert.False(InsideOut(mesh));
+            Assert.Equal("", Invariance.Difference(restored, mesh));
         }
     }
 }
