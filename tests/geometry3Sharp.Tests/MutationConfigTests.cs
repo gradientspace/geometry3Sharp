@@ -219,14 +219,14 @@ namespace geometry3Sharp.Tests
                     // (IsThinOrTiny, the input test of KeepWhenEmptied, #985)
                     "FullyQualifiedName~SafeRoundingLastComponentTests",
                     // (DescribeBlocker, the text of RoundingNotClean and the place of a defect, #1805)
-                    "FullyQualifiedName~RoundingNotCleanMessageTests",
+                    "FullyQualifiedName~RoundingNotCleanMessageTests", "FullyQualifiedName~RoundingNotCleanMessageInternalTests",
                     // (RuleLockedEdges and the final stage where they follow a contraction, #1034: the lock tests in parts 1, 10 and 5)
                     sliverStage, stageLimit },
                 ["stryker-mesh-rounding-10"] = new[] { serialWork + "NotFiniteInOneTriangle", serialWork + "Field_SerialEqualsParallel", sliverStage, stageLimit,
                     // (VolumeBefore / VolumeAfter, #1463: Apply's two sums and signed_volume are in this part's span)
                     "FullyQualifiedName~RoundingVolumeReportTests",
                     // (the place of a remaining defect and of a removed component at the end of Apply, #1805)
-                    "FullyQualifiedName~RoundingNotCleanMessageTests",
+                    "FullyQualifiedName~RoundingNotCleanMessageTests", "FullyQualifiedName~RoundingNotCleanMessageInternalTests",
                     // (the pair budget's growth with the defects, RC4a)
                     "FullyQualifiedName~SafeRoundingBudgetTests" },
                 ["stryker-mesh-rounding-5"] = new[] { sliverStage },
@@ -272,7 +272,7 @@ namespace geometry3Sharp.Tests
                     // (KeepWhenEmptied in remove_tiny_components, #985)
                     "FullyQualifiedName~SafeRoundingLastComponentTests",
                     // (the place of a component kept as thin, ScaleDisparity, #1805)
-                    "FullyQualifiedName~RoundingNotCleanMessageTests",
+                    "FullyQualifiedName~RoundingNotCleanMessageTests", "FullyQualifiedName~RoundingNotCleanMessageInternalTests",
                     // (the numerically-zero-volume removal in remove_tiny_components, #1067, and its margin)
                     "FullyQualifiedName~SafeRoundingZeroVolumeSheetTests", "FullyQualifiedName~SafeRoundingZeroVolumeMarginTests" },
             };

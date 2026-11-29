@@ -56,15 +56,6 @@ namespace geometry3Sharp.Tests
             return string.Format(Inv, "({0}, {1} triangles, thickness {2:G3}) at {3:R} {4:R} {5:R}", info.Reason, info.Triangles, info.Thickness, c.x, c.y, c.z);
         }
 
-        // the text that master printed for a defect left: the counts, the place, the rest
-        static string OldText(MeshRoundingRepair r)
-        {
-            return string.Format(Inv,
-                "rounding not clean within the bound {0:G3}: {1} intersecting pairs, {2} degenerate triangles, {7} contacts made by the rounding left, eg at {3:R} {4:R} {5:R}; the smallest edit rejected by the bound needed {6:G3}; {8} components kept that the bound took as thin (scale disparity); {10} components removed that their coordinates resolve (still defective, or changed by the repair){9}",
-                new object[] { r.MaxLength, r.RemainingIntersections, r.RemainingDegenerate, r.RemainingDefectAt.x, r.RemainingDefectAt.y, r.RemainingDefectAt.z, r.SmallestRejectedDrift, r.RemainingFalseContacts, r.ScaleDisparity,
-                    (r.ScaleNotFinite ? "; the scale is not finite (a diagonal overflows), every edit rejected" : "") + (r.OutsideRange ? "; the coordinates are outside the supported range (2^-200 .. 2^200), the rounding did not run" : "") + (r.EvaluationLimitReached ? "; the repair stopped at its effort limit: the smallest rejected edit is the smallest of those proposed before it" : ""), r.RemovedResolvable });
-        }
-
         static void AssertNamesTheComponent(ExactMeshBoolean op, int resolvable)
         {
             Assert.Equal(ExactMeshBoolean.BooleanStatus.RoundingNotClean, op.Status);
@@ -80,7 +71,6 @@ namespace geometry3Sharp.Tests
             Assert.True(first.Bounds.Contains(centre));
             Assert.NotEqual(Vector3d.Zero, centre);
             Assert.Equal(centre, r.RemainingDefectAt);
-            Assert.True(r.RemainingDefectLocated);
             // (no information lost: the counts follow, with the place of the defect)
             Assert.Contains(string.Format(Inv, "contacts made by the rounding left, eg at {0:R} {1:R} {2:R}; the smallest edit", centre.x, centre.y, centre.z), op.Error);
             Assert.EndsWith(r.RemovedResolvable + " components removed that their coordinates resolve (still defective, or changed by the repair)", op.Error);
@@ -162,24 +152,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(at, op.Rounding.RemainingDefectAt);
         }
 
-        /// <summary>
-        /// a defect that remains (a UTM case that the bound cannot repair, SafeRoundingBoundTests): the text is the one of before, with
-        /// the same place, and no head
-        /// </summary>
-        [Fact]
-        public void RemainingDefect_TextIsAsBefore()
-        {
-            var (name, mesh) = SafeRoundingBoundTests.UtmCases().First(c => c.name == "Cluster k30 count 4 seed 0");
-            var op = new ExactMeshBoolean(new DMesh3(mesh), new DMesh3(), Ops.Union) { StrictRounding = true };
-            Assert.False(op.Compute(), name);
-            MeshRoundingRepair r = op.Rounding;
-            Assert.True(r.RemainingIntersections + r.RemainingDegenerate > 0, op.Error);
-            Assert.Equal(0, r.RemovedResolvable);
-            Assert.Equal(OldText(r), op.Error);
-            Assert.DoesNotContain("resolvable component", op.Error);
-            Assert.NotEqual(Vector3d.Zero, r.RemainingDefectAt);
-        }
-
         // a sphere and a cube of edge 1e-3 with a needle (ExactBooleanScaleDisparityTests): with the bound at 1e-2 of the diagonal the cube
         // is thin by the bound but holds real volume for its area, so it is kept and counted as ScaleDisparity
         static DMesh3 NeedleCube(double x)
@@ -208,7 +180,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ExactMeshBoolean.BooleanStatus.RoundingNotClean, op.Status);
             Assert.Equal(1, r.ScaleDisparity);
             Assert.Equal(0, r.RemovedResolvable + r.RemainingIntersections + r.RemainingDegenerate + r.RemainingFalseContacts);
-            Assert.True(r.RemainingDefectLocated);
             Assert.InRange(r.RemainingDefectAt.x, 3 - 1e-3, 3 + 1e-3);
             Assert.InRange(r.RemainingDefectAt.y, -1e-3, 1e-3);
             Assert.InRange(r.RemainingDefectAt.z, -1e-3, 1e-3);
@@ -223,24 +194,6 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(1, m.Rounding.ScaleDisparity);
                 Assert.Equal(sim.Apply(r.RemainingDefectAt), m.Rounding.RemainingDefectAt);
             }
-        }
-
-        /// <summary>
-        /// where nothing is located (coordinates outside the supported range: the rounding did not run), the text claims no place
-        /// (before: "eg at 0 0 0")
-        /// </summary>
-        [Fact]
-        public void NoLocation_ClaimsNone()
-        {
-            var op = new ExactMeshBoolean(Box(0, 0, 0, 1e80, 1e80, 1e80), Box(5e79, 5e79, 5e79, 2e80, 2e80, 2e80), Ops.Union) { StrictRounding = true };
-            Assert.False(op.Compute());
-            Assert.Equal(ExactMeshBoolean.BooleanStatus.RoundingNotClean, op.Status);
-            Assert.True(op.Rounding.OutsideRange);
-            Assert.False(op.Rounding.RemainingDefectLocated);
-            Assert.Equal(Vector3d.Zero, op.Rounding.RemainingDefectAt);
-            Assert.DoesNotContain("eg at", op.Error);
-            Assert.Contains("0 contacts made by the rounding left; the smallest edit", op.Error);
-            Assert.DoesNotContain("resolvable component", op.Error);
         }
 
         /// <summary>
@@ -261,7 +214,6 @@ namespace geometry3Sharp.Tests
             MeshRoundingRepair r = op.Rounding;
             Assert.Equal(1, r.KeptWhenEmptied);
             Assert.Equal(1, r.ScaleDisparity);
-            Assert.True(r.RemainingDefectLocated);
             Assert.Equal(new Vector3d(10.5, 20.5, 30 + 0.5e-7), r.RemainingDefectAt);
             Assert.Contains("1 components kept that the bound took as thin (scale disparity)", op.Error);
             Assert.Contains("eg at 10.5 20.5 30.00000005;", op.Error);
