@@ -938,11 +938,13 @@ namespace gs
             PhaseMilliseconds.Clear();
         }
 
-        // the input of the last Apply() if its components lie so far apart that a triangle of one is below the degenerate
+        // the input of apply_core (the rest that goes through the stages, with PassThroughCleanParts) if its components lie so far apart that a triangle of one is below the degenerate
         // area of all triangles (global_scale_share > 0), null otherwise: only then are parts checked for loss
         DMesh3 lostPartInput;
-        // the input of the last Apply() if MinVolumeIoU > 0, whatever its scale disparity: the alpha wrap of an input of 2 to MaxFarParts components is
-        // checked against the largest component (wrap_too_coarse), see ApplyWrapGuard (#1813). Only the wrap guard reads it
+        // the welded, oriented copy of the input of apply_core (reference; the input itself if it needs no welding; with PassThroughCleanParts the
+        // rest that goes through the stages) if MinVolumeIoU > 0, whatever its scale disparity: the alpha wrap of such an input of 2 to
+        // MaxFarParts components that lie far apart (far_apart_parts) is checked against the largest component (wrap_too_coarse, #1813).
+        // Counted on the copy the wrap is built from, not on a raw soup (every triangle on its own vertices, hundreds of components). Only the wrap guard reads it
         DMesh3 wrapGuardInput;
         // the input of the last Apply() has far parts (see lostPartInput; independent of MinVolumeIoU): the cleanups are relative to the largest component
         bool farParts;
@@ -998,7 +1000,7 @@ namespace gs
             if (MinVolumeIoU > 0 && disparity)
                 lostPartInput = input;
             if (MinVolumeIoU > 0)
-                wrapGuardInput = input;
+                wrapGuardInput = reference;
             DMesh3 result;
             if (RepairF != null) {
                 result = RepairF(Mesh);
