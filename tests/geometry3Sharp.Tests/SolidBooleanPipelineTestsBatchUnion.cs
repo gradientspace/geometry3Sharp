@@ -1231,5 +1231,82 @@ namespace geometry3Sharp.Tests
             string slot1Advice = SolidBooleanPipeline.InsideOutAdvice(opSlot1Bad, new List<int> { -1, 2 }, repaired, startIndex: 1);
             Assert.Contains("input 2", slot1Advice);
         }
+
+        [Fact]
+        public void BatchUnion_LeafExactQuantitiesThinAdjustment_PassesOnlyWithThinExplained()
+        {
+            // Leaf 1: two overlapping rotated 1x1x1e-11 thin plates whose exact intersection vertices round by ~1e-15..1e-12,
+            // changing the thin result's volume by >> MaxRoundingVolumeChange (0.001) and >> floor (~1e-17).
+            // Because the union is thinner than its own rounding length (~1.4e-5), thinExplained accounts for the full shift
+            // so Leaf 1 passes ExactQuantities ONLY when rVol - thinExplained is used (kills mutant rVol - thinExplained -> rVol).
+            Quaterniond q = Quaterniond.AxisAngleD(new Vector3d(0.3, 0.5, 0.81).Normalized, 23);
+            DMesh3 plateA = new GridBox3Generator {
+                Box = new Box3d(new Vector3d(0.0, 0.0, 0.0), new Vector3d(0.5, 0.5, 5e-12)),
+                EdgeVertices = 2
+            }.Generate().MakeDMesh();
+            DMesh3 plateB = new GridBox3Generator {
+                Box = new Box3d(new Vector3d(0.1, 0.1, 2e-12), new Vector3d(0.5, 0.5, 5e-12)),
+                EdgeVertices = 2
+            }.Generate().MakeDMesh();
+            MeshTransforms.Rotate(plateA, Vector3d.Zero, q);
+            MeshTransforms.Rotate(plateB, Vector3d.Zero, q);
+
+            // Confirm single-leaf raw rounding change exceeds MaxRoundingVolumeChange (0.001) and floor
+            var leafCheck = new SolidBooleanPipeline(new List<DMesh3> { plateA, plateB }, U) {
+                Verification = SolidBooleanPipeline.VerificationModes.RoundingVolume | SolidBooleanPipeline.VerificationModes.ExactQuantities
+            };
+            Assert.True(leafCheck.Compute(), leafCheck.Status + ": " + leafCheck.Error);
+            Assert.True(leafCheck.Report.RoundingVolumeChange > 1e-3,
+                $"Expected raw thin leaf rounding change > 1e-3, got {leafCheck.Report.RoundingVolumeChange:E3}");
+
+            DMesh3 farA = Box(new Vector3d(200, 0, 0), 0.1, 1);
+            DMesh3 farB = Box(new Vector3d(200.05, 0, 0), 0.1, 1);
+
+            var p = new SolidBooleanPipeline(new List<DMesh3> { plateA, plateB, farA, farB }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.ExactQuantities
+            };
+            Assert.True(p.Compute(), p.Status + ": " + p.Error);
+            AssertSolid(p);
+            Assert.Contains(p.Report.Route, r => r.Name == "BatchUnion" && r.Change.Contains("Morton-ordered batches"));
+        }
+
+        [Fact]
+        public void BatchUnion_LeafTopologyPreservationMismatch_RefusesWithVerificationFailed()
+        {
+            // Leaf 1 unions two overlapping cubes (exact: 1 genus-0 component, chi=2). Inject a clean genus-1 solid (chi=0)
+            // as Leaf 1's post-rounding Result (simulating a silent rounding Euler-characteristic change with 0 RemovedComponentInfos)
+            // while Leaf 2 and the disjoint root merge remain clean. Per-leaf TopologyPreservation must refuse with "batch leaf".
+            var torusBuild = new SolidBooleanPipeline(
+                new List<DMesh3> {
+                    Box(Vector3d.Zero, 4.0, 1),
+                    new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 5.0)), EdgeVertices = 2 }.Generate().MakeDMesh()
+                },
+                ExactMeshBoolean.Operations.Difference);
+            Assert.True(torusBuild.Compute(), torusBuild.Error);
+            DMesh3 genusOne = torusBuild.Result;
+            var torusTopo = SolidBooleanPipeline.MeasureTopology(genusOne);
+            Assert.Equal(1, torusTopo.Components);
+            Assert.Equal(0, torusTopo.Euler);
+
+            DMesh3 a = Box(Vector3d.Zero, 2.0, 1);
+            DMesh3 b = Box(new Vector3d(1.0, 0, 0), 2.0, 1);
+            DMesh3 farA = Box(new Vector3d(200, 0, 0), 2.0, 1);
+            DMesh3 farB = Box(new Vector3d(201, 0, 0), 2.0, 1);
+
+            var p = new SolidBooleanPipeline(new List<DMesh3> { a, b, farA, farB }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.TopologyPreservation,
+                BatchOpObserverForTests = (op, label) => {
+                    if (label == "batch leaf 1")
+                        op.Result = new DMesh3(genusOne);
+                }
+            };
+            Assert.False(p.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.VerificationFailed, p.Status);
+            Assert.Null(p.Result);
+            Assert.Contains("batch leaf 1", p.Error);
+            Assert.Contains("Euler", p.Error);
+        }
     }
 }

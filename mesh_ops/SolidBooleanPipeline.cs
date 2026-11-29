@@ -810,9 +810,10 @@ namespace gs
         /// RoundingVolume aggregates the net signed rounding volume delta across all levels, and ExactQuantities /
         /// TopologyPreservation check every leaf and merge op against its own exact unrounded surface (failing with
         /// VerificationFailed on any mismatch at any level; Report.Exact* and Report.Rounded* record the root merge).
-        /// Report.ThinComponentsKept sums kept thin components across all leaves and merges. ConfigureBoolean runs on
-        /// every leaf and merge ExactMeshBoolean (global settings apply to every node; per-input arrays such as
-        /// GroupOffsets / Roles are managed by the pipeline per leaf/merge). Power-of-two scalings of all inputs take
+        /// Report.ThinComponentsKept sums kept thin components per level across all leaves and merges (a thin component
+        /// kept across more than one level is counted per level). ConfigureBoolean runs on every leaf and merge
+        /// ExactMeshBoolean (global settings apply to every node; per-input arrays such as GroupOffsets / Roles are
+        /// managed by the pipeline per leaf/merge). Power-of-two scalings of all inputs take
         /// the exact same route and produce bit-identical results. Ignored for non-Union operations, open inputs,
         /// non-Solid InputRoles, or when TrackFaceProvenance is true (which requires a single arrangement over the
         /// caller's inputs). Not a defined value: InvalidInput
@@ -3128,6 +3129,8 @@ namespace gs
         long batchExactQtyMs, batchTopoMs;
         // ExactQuantities / TopologyPreservation failures detected on non-root leaves or merges
         List<string> batchVerificationFailures;
+        // Test-only observer invoked after each batch leaf/merge ExactMeshBoolean completes (null in production)
+        internal Action<ExactMeshBoolean, string> BatchOpObserverForTests;
 
         // 15-axis Separating Axis Theorem for two OBBs in the same normalized coordinate frame (Gottschalk et al. 1996 / Ericson RTCD §4.4.1)
         internal static bool ObbIntersects(ref Box3d a, ref Box3d b)
@@ -3600,6 +3603,7 @@ namespace gs
                     ? op.InsideOutCellsOfInput[1]
                     : op.InsideOutCells;
                 acc.TotalInsideOut += insideOutCount;
+                // ExactMeshBoolean.InsideOutUndecided is boolean-wide (no per-input array); keep conservative fail-closed tracking when checking a raw input.
                 acc.TotalInsideOutUndecided += op.InsideOutUndecided;
                 if (op.WindingOutsideZeroOneOfInput != null) {
                     if (singleRawRightIndex >= 0) {
@@ -3635,54 +3639,63 @@ namespace gs
             resultMesh = thinOnly ? op.Rounding.Mesh : op.Result;
             if (needThinChange && op.Rounding != null) {
                 clock.Stop();
-                var partsClock = Stopwatch.StartNew();
-                int parts;
-                thinExplained = RoundingVolumeThinChangeOf(op.Rounding, resultMesh, out parts);
-                acc.TotalThinExplained += thinExplained;
-                acc.TotalThinParts += parts;
-                acc.TotalMeasureMs += partsClock.ElapsedMilliseconds;
-                clock.Start();
+                try {
+                    var partsClock = Stopwatch.StartNew();
+                    int parts;
+                    thinExplained = RoundingVolumeThinChangeOf(op.Rounding, resultMesh, out parts);
+                    acc.TotalThinExplained += thinExplained;
+                    acc.TotalThinParts += parts;
+                    acc.TotalMeasureMs += partsClock.ElapsedMilliseconds;
+                } finally {
+                    clock.Start();
+                }
             }
             if (!isRoot && (Verification & VerificationModes.ExactQuantities) != 0) {
                 clock.Stop();
-                var qtyClock = Stopwatch.StartNew();
-                double vLo, vHi, aLo, aHi;
-                bool okQty = ComputeExactQuantities(op, out vLo, out vHi, out aLo, out aHi);
-                double rVol = ComponentShiftedVolume(resultMesh);
-                if (!okQty) {
-                    if (resultMesh.TriangleCount > 0)
-                        acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): exact boolean surface was not recorded for a non-empty result");
-                } else {
-                    double floor = batchExactFloor;
-                    double adjusted = rVol - thinExplained;
-                    double dV = adjusted < vLo ? vLo - adjusted : (adjusted > vHi ? adjusted - vHi : 0.0);
-                    double basis = Math.Max(Math.Abs(vLo), Math.Abs(vHi));
-                    var ci = System.Globalization.CultureInfo.InvariantCulture;
-                    if (!IsFinite(vLo) || !IsFinite(vHi) || !IsFinite(aLo) || !IsFinite(aHi) || !IsFinite(rVol) || !IsFinite(thinExplained) || !IsFinite(dV) || !IsFinite(floor))
-                        acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): exact or rounded quantity is not finite (volume [" + vLo.ToString("G6", ci) + ", " + vHi.ToString("G6", ci) + "], area [" + aLo.ToString("G6", ci) + ", " + aHi.ToString("G6", ci) + "], rounded " + rVol.ToString("G6", ci) + ")");
-                    else if (!double.IsPositiveInfinity(MaxRoundingVolumeChange) && (basis > 0 ? dV > MaxRoundingVolumeChange * basis : dV > 0) && dV > floor)
-                        acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): rounded volume " + rVol.ToString("G6", ci) + " (adjusted " + adjusted.ToString("G6", ci) + ") differs from exact volume interval [" + vLo.ToString("G6", ci) + ", " + vHi.ToString("G6", ci)
-                            + "] by " + dV.ToString("G6", ci) + ", more than MaxRoundingVolumeChange " + MaxRoundingVolumeChange.ToString("G6", ci) + " and floor " + floor.ToString("G6", ci));
+                try {
+                    var qtyClock = Stopwatch.StartNew();
+                    double vLo, vHi, aLo, aHi;
+                    bool okQty = ComputeExactQuantities(op, out vLo, out vHi, out aLo, out aHi);
+                    double rVol = ComponentShiftedVolume(resultMesh);
+                    if (!okQty) {
+                        if (resultMesh.TriangleCount > 0)
+                            acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): exact boolean surface was not recorded for a non-empty result");
+                    } else {
+                        double floor = batchExactFloor;
+                        double adjusted = rVol - thinExplained;
+                        double dV = adjusted < vLo ? vLo - adjusted : (adjusted > vHi ? adjusted - vHi : 0.0);
+                        double basis = Math.Max(Math.Abs(vLo), Math.Abs(vHi));
+                        var ci = System.Globalization.CultureInfo.InvariantCulture;
+                        if (!IsFinite(vLo) || !IsFinite(vHi) || !IsFinite(aLo) || !IsFinite(aHi) || !IsFinite(rVol) || !IsFinite(thinExplained) || !IsFinite(dV) || !IsFinite(floor))
+                            acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): exact or rounded quantity is not finite (volume [" + vLo.ToString("G6", ci) + ", " + vHi.ToString("G6", ci) + "], area [" + aLo.ToString("G6", ci) + ", " + aHi.ToString("G6", ci) + "], rounded " + rVol.ToString("G6", ci) + ")");
+                        else if (!double.IsPositiveInfinity(MaxRoundingVolumeChange) && (basis > 0 ? dV > MaxRoundingVolumeChange * basis : dV > 0) && dV > floor)
+                            acc.VerificationFailures.Add("ExactQuantities (" + nodeLabel + "): rounded volume " + rVol.ToString("G6", ci) + " (adjusted " + adjusted.ToString("G6", ci) + ") differs from exact volume interval [" + vLo.ToString("G6", ci) + ", " + vHi.ToString("G6", ci)
+                                + "] by " + dV.ToString("G6", ci) + ", more than MaxRoundingVolumeChange " + MaxRoundingVolumeChange.ToString("G6", ci) + " and floor " + floor.ToString("G6", ci));
+                    }
+                    acc.TotalExactQtyMs += qtyClock.ElapsedMilliseconds;
+                } finally {
+                    clock.Start();
                 }
-                acc.TotalExactQtyMs += qtyClock.ElapsedMilliseconds;
-                clock.Start();
             }
             if (!isRoot && (Verification & VerificationModes.TopologyPreservation) != 0) {
                 clock.Stop();
-                var topoClock = Stopwatch.StartNew();
-                if (op.CertificateAssembled == null) {
-                    if (resultMesh.TriangleCount > 0)
-                        acc.VerificationFailures.Add("TopologyPreservation (" + nodeLabel + "): exact boolean surface was not recorded for a non-empty result");
-                } else {
-                    TopologySnapshot eT = MeasureTopology(op.CertificateAssembled);
-                    TopologySnapshot rT = MeasureTopology(resultMesh);
-                    int removedHere = op.Rounding != null ? op.Rounding.RemovedComponentInfos.Count : 0;
-                    string why;
-                    if (!TopologyMatches(eT, rT, removedHere, out why))
-                        acc.VerificationFailures.Add("TopologyPreservation (" + nodeLabel + ", exact -> rounded): " + why);
+                try {
+                    var topoClock = Stopwatch.StartNew();
+                    if (op.CertificateAssembled == null) {
+                        if (resultMesh.TriangleCount > 0)
+                            acc.VerificationFailures.Add("TopologyPreservation (" + nodeLabel + "): exact boolean surface was not recorded for a non-empty result");
+                    } else {
+                        TopologySnapshot eT = MeasureTopology(op.CertificateAssembled);
+                        TopologySnapshot rT = MeasureTopology(resultMesh);
+                        int removedHere = op.Rounding != null ? op.Rounding.RemovedComponentInfos.Count : 0;
+                        string why;
+                        if (!TopologyMatches(eT, rT, removedHere, out why))
+                            acc.VerificationFailures.Add("TopologyPreservation (" + nodeLabel + ", exact -> rounded): " + why);
+                    }
+                    acc.TotalTopoMs += topoClock.ElapsedMilliseconds;
+                } finally {
+                    clock.Start();
                 }
-                acc.TotalTopoMs += topoClock.ElapsedMilliseconds;
-                clock.Start();
             }
             return true;
         }
@@ -3709,10 +3722,13 @@ namespace gs
             double batchExactFloor = 0;
             if ((Verification & VerificationModes.ExactQuantities) != 0) {
                 clock.Stop();
-                var floorClock = Stopwatch.StartNew();
-                batchExactFloor = RoundingVolumeFloor();
-                acc.TotalExactQtyMs += floorClock.ElapsedMilliseconds;
-                clock.Start();
+                try {
+                    var floorClock = Stopwatch.StartNew();
+                    batchExactFloor = RoundingVolumeFloor();
+                    acc.TotalExactQtyMs += floorClock.ElapsedMilliseconds;
+                } finally {
+                    clock.Start();
+                }
             }
 
             // Current level items: (mesh, rawOriginalActiveIndex or -1 if already processed by a boolean leaf)
@@ -3751,10 +3767,12 @@ namespace gs
                 leafCount++;
 
                 ExactMeshBoolean leafOp = runBoolean(leafMeshes, leafActive, batchLeaf: true);
+                string leafLabel = "batch leaf " + leafCount.ToString(inv);
+                BatchOpObserverForTests?.Invoke(leafOp, leafLabel);
                 DMesh3 leafMesh;
                 bool leafThinOnly;
                 double leafThinExplained;
-                if (!consumeBatchOpResult(leafOp, leafActive, true, -1, false, "batch leaf " + leafCount.ToString(inv), needThinChange, batchExactFloor, acc, clock, total,
+                if (!consumeBatchOpResult(leafOp, leafActive, true, -1, false, leafLabel, needThinChange, batchExactFloor, acc, clock, total,
                     ref leafMaxBound, out leafMesh, out leafThinOnly, out leafThinExplained))
                     return false;
                 curMeshes.Add(leafMesh);
@@ -3783,10 +3801,12 @@ namespace gs
                     int rightRaw = curRawActive[i + 1];
                     mergeCount++;
                     ExactMeshBoolean mergeOp = runBooleanBatchMerge(curMeshes[i], curMeshes[i + 1], rightRaw);
+                    string mergeLabel = "batch merge " + mergeCount.ToString(inv);
+                    BatchOpObserverForTests?.Invoke(mergeOp, mergeLabel);
                     DMesh3 mergeMesh;
                     bool mergeThinOnly;
                     double mergeThinExplained;
-                    if (!consumeBatchOpResult(mergeOp, null, rightRaw >= 0, rightRaw, isRoot, "batch merge " + mergeCount.ToString(inv), needThinChange, batchExactFloor, acc, clock, total,
+                    if (!consumeBatchOpResult(mergeOp, null, rightRaw >= 0, rightRaw, isRoot, mergeLabel, needThinChange, batchExactFloor, acc, clock, total,
                         ref levelMaxBound, out mergeMesh, out mergeThinOnly, out mergeThinExplained))
                         return false;
                     nextMeshes.Add(mergeMesh);

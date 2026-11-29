@@ -264,9 +264,10 @@ static class Program
         };
 
         if (verifyMode) {
+            const int reps = 5;
             var eqTopo = SolidBooleanPipeline.VerificationModes.ExactQuantities | SolidBooleanPipeline.VerificationModes.TopologyPreservation;
             var strict = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard;
-            Console.WriteLine($"# SolidBooleanBatchUnion --verify ({Environment.Version}, {Environment.ProcessorCount} logical cores)");
+            Console.WriteLine($"# SolidBooleanBatchUnion --verify (median of {reps} interleaved runs, {Environment.Version}, {Environment.ProcessorCount} logical cores)");
             Console.WriteLine("| Case | N | Auto None ms | Auto EQ+Topo ms | EQ+Topo overhead | Auto Strict ms | Strict overhead | Clean |");
             Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---|");
             int vFail = 0;
@@ -276,18 +277,41 @@ static class Program
                 if (filter != null && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
                 DMesh3[] parts = make();
-                var rNone = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, SolidBooleanPipeline.VerificationModes.None);
-                var rEq = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, eqTopo);
-                var rStrict = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, strict);
-                bool ok = rNone.clean && rEq.clean && rStrict.clean
-                    && rNone.route.StartsWith("batched", StringComparison.Ordinal)
-                    && rEq.route.StartsWith("batched", StringComparison.Ordinal)
-                    && rStrict.route.StartsWith("batched", StringComparison.Ordinal)
-                    && rNone.tris == rEq.tris && rNone.tris == rStrict.tris;
+                var noneTimes = new double[reps];
+                var eqTimes = new double[reps];
+                var strictTimes = new double[reps];
+                bool ok = true;
+                // Interleaved rounds (alternating order across rounds to reduce thermal/GC drift)
+                for (int r = 0; r < reps; ++r) {
+                    (double ms, bool clean, double vol, int tris, string route) rNone, rEq, rStrict;
+                    if ((r & 1) == 0) {
+                        rNone = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, SolidBooleanPipeline.VerificationModes.None);
+                        rEq = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, eqTopo);
+                        rStrict = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, strict);
+                    } else {
+                        rStrict = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, strict);
+                        rEq = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, eqTopo);
+                        rNone = RunMode(parts, SolidBooleanPipeline.BatchUnionModes.Auto, SolidBooleanPipeline.VerificationModes.None);
+                    }
+                    noneTimes[r] = rNone.ms;
+                    eqTimes[r] = rEq.ms;
+                    strictTimes[r] = rStrict.ms;
+                    ok &= rNone.clean && rEq.clean && rStrict.clean
+                        && rNone.route.StartsWith("batched", StringComparison.Ordinal)
+                        && rEq.route.StartsWith("batched", StringComparison.Ordinal)
+                        && rStrict.route.StartsWith("batched", StringComparison.Ordinal)
+                        && rNone.tris == rEq.tris && rNone.tris == rStrict.tris;
+                }
                 if (!ok) vFail++;
-                double eqPct = rNone.ms > 0 ? 100.0 * (rEq.ms - rNone.ms) / rNone.ms : 0;
-                double stPct = rNone.ms > 0 ? 100.0 * (rStrict.ms - rNone.ms) / rNone.ms : 0;
-                Console.WriteLine($"| {name} | {parts.Length} | {rNone.ms:F0} | {rEq.ms:F0} | {eqPct:+0.0;-0.0}% | {rStrict.ms:F0} | {stPct:+0.0;-0.0}% | {(ok ? "OK" : "FAIL")} |");
+                Array.Sort(noneTimes);
+                Array.Sort(eqTimes);
+                Array.Sort(strictTimes);
+                double mNone = noneTimes[reps / 2];
+                double mEq = eqTimes[reps / 2];
+                double mStrict = strictTimes[reps / 2];
+                double eqPct = mNone > 0 ? 100.0 * (mEq - mNone) / mNone : 0;
+                double stPct = mNone > 0 ? 100.0 * (mStrict - mNone) / mNone : 0;
+                Console.WriteLine($"| {name} | {parts.Length} | {mNone:F0} | {mEq:F0} | {eqPct:+0.0;-0.0}% | {mStrict:F0} | {stPct:+0.0;-0.0}% | {(ok ? "OK" : "FAIL")} |");
             }
             Console.WriteLine($"# Failures: {vFail}");
             return vFail == 0 ? 0 : 1;

@@ -66,25 +66,27 @@ Summary:
   - `net10.0` (`.NETCoreApp,Version=v10.0` on `.NET 10.0.15`) vs. `netstandard2.0` (`.NETStandard,Version=v2.0` loaded on `.NET 8.0.34`): all 24 / 24 cases produced **bit-identical** `ComputeBatchUnionMeanDegree` IEEE-754 bit patterns, **identical** Morton order hashes, and **identical** `Auto` routes.
   - `net48` (`.NET Framework 4.8`): `tests/geometry3Sharp.Tests` builds for `net48` (`-p:TestNet48=true`) and runs `SolidBooleanPipelineTests.BatchUnion_Predictor_CrossTfmExactDegreesAndRoutes` on `windows-latest` in CI, verifying the exact route and degree margins on `.NET Framework 4.8` as well.
 
-## Per-leaf and per-merge Verification overhead (`--verify`, 2026-11-29)
+## Per-leaf and per-merge Verification overhead (`--verify`, median of 5 interleaved runs, 2026-11-29)
 
-Under `BatchUnion`, `Verification = ExactQuantities` and `TopologyPreservation` check every leaf and every binary merge op (failing closed with `VerificationFailed` on any drift or topology mismatch at any level). Measured on the 8 dense batched `_48` and `_96` cases with:
+Under `BatchUnion`, `Verification = ExactQuantities` and `TopologyPreservation` check every leaf and every binary merge op (failing closed with `VerificationFailed` on any drift or topology mismatch at any level). Measured as the median of 5 interleaved runs (alternating mode order across rounds) on the 8 dense batched `_48` and `_96` cases with:
 
 ```bash
-dotnet run --project benchmarks/SolidBooleanBatchUnion/SolidBooleanBatchUnion.csproj -c Release -m:1 -- --verify
+dotnet run --project benchmarks/SolidBooleanBatchUnion/SolidBooleanBatchUnion.csproj -c Release -m:1 -- --verify --filter=_48
+dotnet run --project benchmarks/SolidBooleanBatchUnion/SolidBooleanBatchUnion.csproj -c Release -m:1 -- --verify --filter=_96
 ```
 
-| Case | N | Auto None ms | Auto EQ+Topo ms | EQ+Topo delta | Auto Strict ms | Clean |
-|---|---:|---:|---:|---:|---:|---|
-| dense104_48 | 48 | 1803 | 1685 | -6.6% | 1249 | OK |
-| dense103_48 | 48 | 881 | 893 | +1.4% | 1012 | OK |
-| dense_boxes_48 | 48 | 972 | 1061 | +9.2% | 1051 | OK |
-| dense_cyls_48 | 48 | 852 | 935 | +9.8% | 1111 | OK |
-| dense104_96 | 96 | 2961 | 2263 | -23.6% | 2720 | OK |
-| dense103_96 | 96 | 1448 | 1762 | +21.7% | 2629 | OK |
-| dense_boxes_96 | 96 | 2189 | 2208 | +0.9% | 2780 | OK |
-| dense_cyls_96 | 96 | 1626 | 1858 | +14.3% | 2582 | OK |
-| **Total (8 dense cases)** | | **12,732** | **12,665** | **-0.5%** | **15,134** | **8/8 OK** |
+| Case | N | Auto None ms | Auto EQ+Topo ms | EQ+Topo overhead | Auto Strict ms | Strict overhead | Clean |
+|---|---:|---:|---:|---:|---:|---:|---|
+| dense104_48 | 48 | 747 | 815 | +9.1% | 1103 | +47.7% | OK |
+| dense103_48 | 48 | 575 | 662 | +15.1% | 942 | +63.7% | OK |
+| dense_boxes_48 | 48 | 817 | 856 | +4.7% | 994 | +21.7% | OK |
+| dense_cyls_48 | 48 | 721 | 817 | +13.4% | 1008 | +39.9% | OK |
+| dense104_96 | 96 | 1414 | 1593 | +12.7% | 2484 | +75.7% | OK |
+| dense103_96 | 96 | 1256 | 1476 | +17.5% | 2315 | +84.3% | OK |
+| dense_boxes_96 | 96 | 1991 | 2154 | +8.2% | 2547 | +28.0% | OK |
+| dense_cyls_96 | 96 | 1586 | 1768 | +11.5% | 2382 | +50.2% | OK |
+| **Sum of medians (8 dense cases)** | | **9,107** | **10,141** | **+11.4%** | **13,775** | **+51.3%** | **8/8 OK** |
 
-Across all 8 dense batched cases, enabling per-leaf + per-merge `ExactQuantities | TopologyPreservation` adds `-0.5 %` net wall time (within single-run noise on a 2-core container, well below the `10 %` budget), with `0` failures and `8/8` clean results.
+Per-row `ExactQuantities | TopologyPreservation` median overhead ranges from `+4.7 %` (`dense_boxes_48`) to `+17.5 %` (`dense103_96`), with `+11.4 %` across the sum of medians; five of the eight dense rows exceed `+10 %` (`dense103_48` `+15.1 %`, `dense_cyls_48` `+13.4 %`, `dense104_96` `+12.7 %`, `dense103_96` `+17.5 %`, `dense_cyls_96` `+11.5 %`). All 8 cases stay batched with identical triangle counts across all three verification modes (`0` failures, `8/8` clean); per-leaf and per-merge checking stays on as decided so `Verification` checks every level of a batched tree.
+
 
