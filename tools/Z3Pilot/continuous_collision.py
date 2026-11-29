@@ -9,7 +9,8 @@ are convex combinations, bounded by M. Taking absolute errors loses
 correlations and covers both signs in the edge-edge and vertex-triangle
 expressions. This pilot checks the axis discard. Extending corner
 separation to the search box uses the affine-in-space, linear-in-time
-convex hull argument in CCD.md. Normal-direction culling is separate.
+convex hull argument in CCD.md. Normal-direction culling is separate. The linear t-clipping
+(UpdateTClip) is checked as real obligations in tclip_obligations.
 """
 from fractions import Fraction
 
@@ -27,13 +28,21 @@ SPANS = [
      '4decdbdf207e777245a58f41ce6f3b06098bbebb7b0ee02b2141914c5716df8c'),
     ('void corners_filter(int axis, ref Box b)', 'internal double[] FilterCornersForTests',
      '446b0afd1a66372c6e74c987f72e157c412e3c77b30149fea03f55f229285bd4'),
-    ('if (lo > threshold || hi < -threshold)', 'double w = hi - lo;',
-     'ceb0dc3acd65b636e1d83b05157accff24061c5708a36d422e754b2654a7bf9f'),
+    # the axis discard of the search loop (threshold selection, the corner bounds, the discard test, the t-clip call)
+    ('bool evaluate(ref Box b, out double width)', 'double w = hi - lo;', 'd35ffed35303a97d9da120c4cb10d3ce3b87c2729312807ace367f5aa11fa9f4'),
+    # the linear t-clipping that narrows [alphaLo, alphaHi]
+    ('internal static void UpdateTClip(', '// true if the box is discarded', '5acfebdb7538bc849014b8413b265d47c6c99170f3ec864f6ce0c73ecdd7168f'),
 ]
+# The discard test `if (lo > threshold || hi < -threshold)` occurs twice: in evaluate (the first span above, which also
+# holds the t-clip call) and in the root test (the third span, `double threshold = thresholds[axis];`). The pin takes the
+# first occurrence of a start marker, so a start marker must occur exactly once.
 
 
 def source_contract(root=ROOT):
+    text = (root / SOURCE).read_text(encoding='utf-8-sig')
     for span in SPANS:
+        if text.count(span[0]) != 1:
+            raise ValueError(f'{SOURCE}: the start marker is not unique (review the solver transcription at {span[0]})')
         pin(SOURCE, *span, root=root)
 
 
@@ -80,6 +89,61 @@ def replay_mutant():
     return actual, exact
 
 
+def tclip_obligations():
+    """The four discards of UpdateTClip as real obligations (QF_NRA): (name, goal, expected).
+
+    g(a) = (1 - a) g0 + a g1 is the exact corner coordinate at the fraction a of the box's time span, with
+    g0 >= lo0 - e, g1 >= lo1 - e (the filter's enclosure; e = 0 on the interval path) and the other face and
+    sign symmetric. alpha is any value at most (for the lower end) or at least (for the upper end) the exact
+    ratio the code computes: the ExactInterval ratio is rounded outward (.Lo / .Hi). The code discards
+    every a below alphaLo or above alphaHi; the obligation says that such an a puts g(a) strictly beyond ms,
+    that is, the box really has no contact at that time. The checks are the exact ratios, the outward rounding
+    is only the direction of the inequality. The `mutant_*` rows keep the goal and mutate one term: sat.
+    """
+    names = ['lo0', 'lo1', 'hi0', 'hi1', 'thr', 'ms', 'e', 'alpha', 'a', 'g0', 'g1', 'g', 'ratio']
+    model = '\n'.join(f'(declare-const {name} Real)' for name in names)
+    base = ['(>= ms 0)', '(>= e 0)', '(>= thr (+ ms e))', '(<= 0 a)', '(<= a 1)', '(= g (+ (* (- 1 a) g0) (* a g1)))']
+
+    def conj(*parts):
+        return '(and ' + ' '.join(parts) + ')'
+
+    # lower end, positive side: lo0 > thr >= lo1, ratio (lo0 - thr) / (lo0 - lo1), a below alphaLo <= ratio
+    pos_lo = ['(> lo0 thr)', '(<= lo1 thr)', '(>= g0 (- lo0 e))', '(>= g1 (- lo1 e))',
+              '(= (* ratio (- lo0 lo1)) (- lo0 thr))', '(<= alpha ratio)', '(< a alpha)']
+    # lower end, negative side: hi1 >= -thr > hi0, ratio (-thr - hi0) / (hi1 - hi0)
+    neg_lo = ['(< hi0 (- thr))', '(>= hi1 (- thr))', '(<= g0 (+ hi0 e))', '(<= g1 (+ hi1 e))',
+              '(= (* ratio (- hi1 hi0)) (- (- thr) hi0))', '(<= alpha ratio)', '(< a alpha)']
+    # upper end, positive side: lo1 > thr >= lo0, ratio (thr - lo0) / (lo1 - lo0), a above alphaHi >= ratio
+    pos_hi = ['(> lo1 thr)', '(<= lo0 thr)', '(>= g0 (- lo0 e))', '(>= g1 (- lo1 e))',
+              '(= (* ratio (- lo1 lo0)) (- thr lo0))', '(>= alpha ratio)', '(> a alpha)']
+    # upper end, negative side: hi1 < -thr <= hi0, ratio (hi0 + thr) / (hi0 - hi1)
+    neg_hi = ['(< hi1 (- thr))', '(>= hi0 (- thr))', '(<= g0 (+ hi0 e))', '(<= g1 (+ hi1 e))',
+              '(= (* ratio (- hi0 hi1)) (+ hi0 thr))', '(>= alpha ratio)', '(> a alpha)']
+    reaches_positive, reaches_negative = '(<= g ms)', '(>= g (- ms))'
+    rows = [
+        ('tclip_lower_positive', conj(*base, *pos_lo, reaches_positive), 'unsat'),
+        ('tclip_lower_negative', conj(*base, *neg_lo, reaches_negative), 'unsat'),
+        ('tclip_upper_positive', conj(*base, *pos_hi, reaches_positive), 'unsat'),
+        ('tclip_upper_negative', conj(*base, *neg_hi, reaches_negative), 'unsat'),
+        ('tclip_lower_positive_reachable', conj(*base, *pos_lo, '(> a 0)', '(> alpha 0)'), 'sat'),
+    ]
+    # mutants of the first row (the same goal): the threshold dropped from the numerator; the closed end a <= alpha
+    # (a discarded at exactly the ratio sits on the threshold, g - e = ms, not beyond ms); e dropped from the threshold
+    mutants = [
+        ('mutant_tclip_without_threshold',
+         [x if x != '(= (* ratio (- lo0 lo1)) (- lo0 thr))' else '(= (* ratio (- lo0 lo1)) lo0)' for x in pos_lo]),
+        ('mutant_tclip_closed_end', [x if x != '(< a alpha)' else '(<= a alpha)' for x in pos_lo]),
+        ('mutant_tclip_threshold_without_error', pos_lo),
+    ]
+    for name, premises in mutants:
+        shared = base
+        if name == 'mutant_tclip_threshold_without_error':
+            shared = [x if x != '(>= thr (+ ms e))' else '(>= thr ms)' for x in base]
+        extra = ['(= alpha ratio)'] if name == 'mutant_tclip_closed_end' else []
+        rows.append((name, conj(*shared, *premises, *extra, reaches_positive), 'sat'))
+    return model, rows
+
+
 def run(timeout_ms=120000):
     source_contract()
     shift, spacings = 47, 16
@@ -120,6 +184,10 @@ def run(timeout_ms=120000):
     result = verify('QF_LRA', model, [(name, with_premises(premises, goal), expected)
                                      for name, premises, goal, expected in cases], timeout_ms)
     assert abs(actual - exact) > 1
+    clip_model, clip_rows = tclip_obligations()
+    clip = verify('QF_NRA', clip_model, clip_rows, timeout_ms)
+    result = dict(result, passed=result['passed'] and clip['passed'],
+                  obligations=result['obligations'] + clip['obligations'])
     return dict(result, filter_relative_shift=shift, filter_absolute_spacings=spacings,
                 mutant_replay=dict(computed=str(actual), exact=str(exact), bound='1', unit='2^-1074'))
 
