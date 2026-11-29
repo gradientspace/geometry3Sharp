@@ -5,7 +5,7 @@ docs/perf/ALPHA_DEFAULTS_800.md) and the extreme-scale range work on mesh_ops/Al
 
 Code obligations (constants read from the pinned C#; a rerun on a one-change copy of the source goes sat):
 1. Grid welding: with fl(maxAbs / cell) <= SafeGridLimit (fast path) or fl(2 / workCell) <= SafeGridLimit (normalized path,
-   coordinates in [0, 2]) the Cell quotient is below 2^53 and the 9e18 clamp, relative division error 2^-53. Rerun: limit 1e18.
+   coordinates in [0, 2]) the Cell quotient is below 2^53 and the 9e18 clamp, relative division error 2^-53. Reruns on one-change copies of the source: limit 1e18, the upper clamp 9e3, the lower clamp -9e3.
    Not modelled: WeldCells (cell = workAlpha / WeldCells is taken as the cell value) and the early checks of PrepareFrame.
 2. NormBits: equal coordinates (-0 and +0 included) get one key. The model follows the C# text; the expectation is fixed, so
    dropping the zero normalization fails the row. Rerun without it: sat.
@@ -93,59 +93,76 @@ def _estimate_const(name, mutation=None):
     return _const(ESTIMATE_SOURCE, r'(?:const double|static readonly double) ' + name + r' = ([0-9.e+-]+);', mutation)
 
 
-def _cell_clamp():
-    return _const(ESTIMATE_SOURCE, r'static long Cell\(double v, double cell\) => \(long\)Math\.Max\(-([0-9.e+]+), Math\.Min\(')
+def _cell_clamp(mutation=None):
+    """The clamp of Cell: both literals of Math.Max(-lower, Math.Min(upper, ...)); the smaller magnitude bounds the result."""
+    text = _text(ESTIMATE_SOURCE, mutation)
+    match = re.search(r'static long Cell\(double v, double cell\) => \(long\)Math\.Max\(-([0-9.e+]+), Math\.Min\(([0-9.e+]+), ', text)
+    if match is None:
+        raise ValueError('Cell clamp not found')
+    return min(Fraction(float(match.group(1))), Fraction(float(match.group(2))))
 
 
-def grid_saturation_obligations(limit=None):
+def grid_saturation_obligations(mutation=None):
     """Cell(v, cell) = floor(v / cell) stays an exact binary64 integer below 2^53 (and under the +-9e18 clamp) on both paths
     that PrepareFrame admits: the fast path (maxAbs / cell <= SafeGridLimit) and the normalized path (coordinates in [0, 2) and
     not exactKeys, i.e. 2 / workCell <= SafeGridLimit). Division and the comparison are modelled with relative error 2^-53.
-    limit overrides SafeGridLimit (the mutated rerun of the control)."""
+    SafeGridLimit and the clamp are read from the source; mutation = (old, new) reruns on a one-change copy of it (expected sat)."""
     rows = []
-    limit = _estimate_const('SafeGridLimit') if limit is None else limit
-    clamp = _cell_clamp()
+    limit = _estimate_const('SafeGridLimit', mutation)
+    clamp = _cell_clamp(mutation)
+    expected = 'unsat' if mutation is None else 'sat'
+    tag = '' if mutation is None else '_rerun'
     u = Fraction(1, 1 << 53)
     c, v, m, d1, d2 = z3.Reals('cell v maxAbs d_cmp d_quot')
     err = [d1 >= -u, d1 <= u, d2 >= -u, d2 <= u]
-    exact = Fraction(1, 1 << 53)
     two53 = 1 << 53
     # normalized path: coordinate v in [0, 2], not exactKeys: fl(2 / cell) <= limit; cell = workAlpha / WeldCells
     normalized = [c > 0, v >= 0, v <= 2] + err + [(2 / c) * (1 + d1) <= limit]
     quotient = (v / c) * (1 + d2)
-    rows.append(('grid_normalized_path_reachable', normalized, quotient > 1, 'sat', 'QF_NRA'))
-    rows.append(('grid_normalized_path_quotient_below_2p53_and_clamp', normalized,
-                 z3.Or(quotient >= two53, quotient >= clamp), 'unsat' if limit == _estimate_const('SafeGridLimit') else 'sat', 'QF_NRA'))
+    if mutation is None:
+        rows.append(('grid_normalized_path_reachable', normalized, quotient > 1, 'sat', 'QF_NRA'))
+    rows.append(('grid_normalized_path_quotient_below_2p53_and_clamp' + tag, normalized,
+                 z3.Or(quotient >= two53, quotient >= clamp), expected, 'QF_NRA'))
     # fast path: |v| <= maxAbs and fl(maxAbs / cell) <= limit
     fast = [c > 0, v >= 0, m >= v, m > 0] + err + [(m / c) * (1 + d1) <= limit]
-    rows.append(('grid_fast_path_reachable', fast, quotient > 1, 'sat', 'QF_NRA'))
-    rows.append(('grid_fast_path_quotient_below_2p53_and_clamp', fast,
-                 z3.Or(quotient >= two53, quotient >= clamp), 'unsat' if limit == _estimate_const('SafeGridLimit') else 'sat', 'QF_NRA'))
+    if mutation is None:
+        rows.append(('grid_fast_path_reachable', fast, quotient > 1, 'sat', 'QF_NRA'))
+    rows.append(('grid_fast_path_quotient_below_2p53_and_clamp' + tag, fast,
+                 z3.Or(quotient >= two53, quotient >= clamp), expected, 'QF_NRA'))
     return rows
 
 
+GRID_MUTATIONS = [
+    ('const double SafeGridLimit = 4503599627370496.0;', 'const double SafeGridLimit = 1000000000000000000.0;'),  # the old limit 1e18
+    ('Math.Min(9e18,', 'Math.Min(9e3,'),                                                                          # the upper clamp
+    ('Math.Max(-9e18,', 'Math.Max(-9e3,'),                                                                       # the lower clamp
+]
+
+
 def grid_mutated_rerun_obligations():
-    # the same obligations with SafeGridLimit = 1e18 (the old limit): both go sat (quotients beyond 2^53 where ulp(v / cell) >= 2)
-    rows = grid_saturation_obligations(limit=Fraction(10**18))
-    return [(name + '_with_limit_1e18_rerun', prem, goal, expected, logic)
-            for name, prem, goal, expected, logic in rows if 'quotient' in name]
+    out = []
+    for i, mutation in enumerate(GRID_MUTATIONS):
+        out += [(name + f'_{i}', prem, goal, expected, logic) for name, prem, goal, expected, logic in grid_saturation_obligations(mutation)]
+    return out
 
 
-def norm_bits_obligations():
-    """NormBits (the exact-bit weld key): equal coordinates, -0 and +0 included, get one key. The model follows the C# (it normalizes
-    zero iff the source says `d == 0.0 ? 0.0 : d`); the expectation is fixed, so dropping the normalization from the code fails the row."""
+def norm_bits_obligations(mutation=None):
+    """NormBits (the exact-bit weld key): equal coordinates, -0 and +0 included, get one key. The model follows the C# text (parsed:
+    `DoubleToInt64Bits(d == 0.0 ? 0.0 : d)` normalizes zero, `DoubleToInt64Bits(d)` does not, anything else fails); the expectation
+    is fixed, so dropping the normalization from the code fails the row. mutation reruns on a one-change copy (expected sat)."""
+    text = _text(ESTIMATE_SOURCE, mutation)
+    if 'BitConverter.DoubleToInt64Bits(d == 0.0 ? 0.0 : d)' in text:
+        normalize_zero = True
+    elif 'static long NormBits(double d) => BitConverter.DoubleToInt64Bits(d);' in text:
+        normalize_zero = False
+    else:
+        raise ValueError('NormBits: unknown form')
     x, y = z3.FPs('x y', z3.Float64())
-    def bits(d, normalize_zero):
-        raw = z3.fpToIEEEBV(d)
-        return z3.If(z3.fpIsZero(d), z3.BitVecVal(0, 64), raw) if normalize_zero else raw
-    def row(name, normalize_zero, expected):
-        goal = z3.And(z3.Not(z3.fpIsNaN(x)), z3.Not(z3.fpIsNaN(y)), z3.fpEQ(x, y), bits(x, normalize_zero) != bits(y, normalize_zero))
-        return (name, [], goal, expected, None)
-    normalizes = 'd == 0.0 ? 0.0 : d' in _text(ESTIMATE_SOURCE)
-    return [
-        row('norm_bits_equal_coordinates_share_a_key', normalizes, 'unsat'),
-        row('norm_bits_without_zero_normalization_rerun', False, 'sat'),
-    ]
+    raw = lambda d: z3.fpToIEEEBV(d)
+    bits = lambda d: z3.If(z3.fpIsZero(d), z3.BitVecVal(0, 64), raw(d)) if normalize_zero else raw(d)
+    goal = z3.And(z3.Not(z3.fpIsNaN(x)), z3.Not(z3.fpIsNaN(y)), z3.fpEQ(x, y), bits(x) != bits(y))
+    name = 'norm_bits_equal_coordinates_share_a_key' + ('' if mutation is None else '_rerun')
+    return [(name, [], goal, 'unsat' if mutation is None else 'sat', None)]
 
 
 def thin_constant_obligations(mutation=None):
@@ -206,16 +223,18 @@ def coarsening_cap_obligations(mutation=None):
     drift only), so it is a lemma about the comparison; the comparison direction is read from the pinned C#, the expectation is fixed
     and a rerun on a source with `<` is sat."""
     text = _text(WRAP_SOURCE, mutation)
-    use_gt = 'if (coarse / alpha > cap)' in text
+    match = re.search(r'if \(coarse / alpha (>=|<=|>|<) cap\)', text)
+    if match is None:
+        raise ValueError('coarsening comparison not found')
+    op = match.group(1)
     alpha, coarse, cap, w_neck = z3.Reals('alpha coarse cap w_neck')
     prem = [alpha > 0, coarse > 0, cap >= 1]
-    exceeds = (coarse / alpha > cap) if use_gt else (coarse / alpha < cap)
+    ratio = coarse / alpha
+    exceeds = {'>': ratio > cap, '>=': ratio >= cap, '<': ratio < cap, '<=': ratio <= cap}[op]
     used = z3.If(exceeds, alpha * cap, coarse)
     tag = '' if mutation is None else '_rerun_lt'
     expected = 'unsat' if mutation is None else 'sat'
-    return [(f'lemma_coarsening_limited_alpha_never_exceeds_alpha_times_cap{tag}', prem, used > alpha * cap, 'unsat' if use_gt else 'sat', 'QF_NRA')
-            if mutation is None else
-            (f'lemma_coarsening_limited_alpha_never_exceeds_alpha_times_cap{tag}', prem, used > alpha * cap, expected, 'QF_NRA'),
+    return [(f'lemma_coarsening_limited_alpha_never_exceeds_alpha_times_cap{tag}', prem, used > alpha * cap, expected, 'QF_NRA'),
             (f'lemma_coarsening_neck_wider_than_2_alpha_cap_stays_open{tag}', prem + [w_neck > 2 * alpha * cap], 2 * used >= w_neck, expected, 'QF_NRA')]
 
 
@@ -401,6 +420,7 @@ def run(timeout_ms=120000):
         grid_saturation_obligations()
         + grid_mutated_rerun_obligations()
         + norm_bits_obligations()
+        + norm_bits_obligations(('BitConverter.DoubleToInt64Bits(d == 0.0 ? 0.0 : d)', 'BitConverter.DoubleToInt64Bits(d)'))
         + thin_constant_obligations()
         + thin_constant_rerun_obligations()
         + scale_lemmas()
