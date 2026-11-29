@@ -150,7 +150,7 @@ namespace gs
         /// <summary> the work of one CurvatureLengths call (tests: the cost does not grow with patches times vertices) </summary>
         internal sealed class CurvatureStats
         {
-            /// <summary> MeshPrincipalCurvature runs, and entries of the vertex map reset between patches (counted in the reset loop, one per entry written) </summary>
+            /// <summary> MeshPrincipalCurvature runs, and entries of the vertex map reset between patches (counted in the reset loop, one per entry written); one instance per call (the counts add up, PatchVertices is set) </summary>
             public int CurvatureRuns, Patches;
             public long MapResets, PatchVertices;
         }

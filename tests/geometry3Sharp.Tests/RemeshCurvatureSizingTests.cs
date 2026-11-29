@@ -409,12 +409,13 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// the cost after one big patch: a smooth sphere (one patch of 15000 vertices) first, then 15000 small patches (pairs
-        /// of triangles folded at 20 degrees, each its own component). The work is counted: one curvature run over all
+        /// the cost after one big patch: a smooth sphere (one patch of 15002 vertices) first, then 15000 small patches (pairs
+        /// of triangles in one tilted plane, each its own component). The work is counted: one curvature run over all
         /// patches, and the vertex map reset through each patch's own vertices (at most the patches' vertices in all, not
         /// patches times the largest patch). No wall time (#1933: a ratio of times failed under load): the counts of both together are
-        /// the sum of the parts, and the map resets are counted in the reset loop, so a reset of the whole map per patch (15000 x
-        /// 72000 entries) shows in them
+        /// the sum of the parts, and the map resets are counted in the reset loop, so a reset of the whole map per patch (15001 x
+        /// 75002 entries) shows in them. Only these two are counted: quadratic work elsewhere (in the patch search, the fill of a
+        /// patch or the gradient limiting) is not seen by this test
         /// </summary>
         [Fact]
         public void BigPatchThenManySmall_LinearCost()
