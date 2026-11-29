@@ -8,10 +8,12 @@ on:
       - 'mesh_ops/ExactMeshGeodesicDistance.cs'
       - 'math/ExactDoubleWord.cs'
       - 'math/ExactIntervals.cs'
+      - 'mesh_ops/AlphaWrapOracle.cs'
       - 'math/AxisAlignedBox3d.cs'
       - 'comp_geom/SnapRounding2.cs'
       - 'mesh_generators/MarchingCubes.cs'
       - 'mesh_generators/MarchingCubesPro.cs'
+      - 'comp_geom/Delaunay3.cs'
       - 'benchmarks/Meshing2Benchmark/Oracle/Oracle.cs'
       - 'benchmarks/Meshing2Benchmark/Oracle/Exact.cs'
       # pilot 2: the filter rules of the predicate generator and the generated filters
@@ -38,23 +40,30 @@ on:
       - 'math/AxisAlignedBox2d.cs'
       - 'math/MathUtil.cs'
       - 'implicit/CachingGridImplicit3d.cs'
+      - 'mesh_ops/AlphaWrapOracle.cs'
       - 'mesh_ops/IntrinsicIntegerCoordinates.cs'
       # the exact-bound inventory (docs/qa/exact-bound-inventory.md): the expansion range (adaptive_range.py, its source
       # contract also scans the library for unguarded calls of AdaptivePredicates), may_meet_box (may_meet_box.py) and the
       # corner error of the terrain prefilter (slope_approx.py)
       - 'math/ExactPredicates.cs'
+      - 'mesh_ops/AlphaWrapFeaturePass.cs'
+      - 'mesh_ops/AlphaWrapQualityPass.cs'
       - 'math/AdaptivePredicates.cs'
       - 'mesh_generators/DualContouring.cs'
+      - 'mesh_ops/PassageWrap.cs'
       - 'mesh_ops/ContouringTopologyCertificate.cs'
       - 'math/ExactSlopeKernel.cs'
+      - 'comp_geom/Delaunay3.cs'
       - 'mesh_ops/TerrainSlopeMap.cs'
       - 'tools/ErrorBoundAudit/range_callers.py'
       # pilot 9: the segment test and the wide bound of the Antipodal sum (antipodal_segment.py, its source contract)
       - 'mesh_ops/ExactMeshBoolean.cs'
       - 'math/ExactLimbSigns.cs'
+      - 'comp_geom/Delaunay3.cs'
       - 'mesh_generators/TwoLevelMarchingTetrahedra.cs'
       - 'math/ExactRayTriangle.cs'
       - 'math/ExactPoint3.cs'
+      - 'mesh_ops/AlphaSizeField.cs'
       - 'mesh_ops/AlphaWrapEstimate.cs'
       - 'mesh_ops/MeshAlphaWrap.cs'
 
@@ -116,28 +125,38 @@ jobs:
           Z3_NUMERICAL_CERTIFICATE_REPORT: z3-numerical-certificates-report.json
           Z3_FILTER_RULES_REPORT: z3-filter-rules-report.json
           Z3_CONSERVATIVE_MC_REPORT: z3-conservative-mc-report.json
+          Z3_ALPHA_WRAP_CARVING_REPORT: z3-alpha-wrap-carving-report.json
           Z3_DRIFT_APEX_REPORT: z3-drift-apex-report.json
           Z3_CLIPPER_FRAME_REPORT: z3-clipper-frame-report.json
+          Z3_ALPHA_WRAP_ORACLE_REPORT: z3-alpha-wrap-oracle-report.json
           Z3_DRIFT_REFERENCE_REPORT: z3-drift-reference-report.json
           Z3_STEP_LOOPS_REPORT: z3-step-loops-report.json
+          Z3_ALPHA_WRAP_FIX_STAR_REPORT: z3-alpha-wrap-fix-star-report.json
           Z3_TRITRI_REPORT: z3-tritri-report.json
           Z3_SPLIT_TERMINATION_REPORT: z3-split-termination-report.json
+          Z3_ALPHA_WRAP_BUDGET_REPORT: z3-alpha-wrap-budget-report.json
           Z3_PILOT_FOLLOWUPS_REPORT: z3-pilot-followups-report.json
           Z3_SEPARATING_AXIS_REPORT: z3-separating-axis-report.json
+          Z3_ALPHA_WRAP_PINCH_BISECTION_REPORT: z3-alpha-wrap-pinch-bisection-report.json
           Z3_INTERVAL_SEGMENT_REPORT: z3-interval-segment-report.json
           Z3_PLATEAU_SEARCH_REPORT: z3-plateau-search-report.json
           Z3_ADAPTIVE_RANGE_REPORT: z3-adaptive-range-report.json
           Z3_RAY_AABB_MAY_REPORT: z3-ray-aabb-may-report.json
+          Z3_ALPHA_WRAP_PASSES_REPORT: z3-alpha-wrap-passes-report.json
           Z3_TERRAIN_BOX_REPORT: z3-terrain-box-expansion-report.json
           Z3_SATURATING_CONVERSIONS_REPORT: z3-saturating-conversions-report.json
           Z3_INTRINSIC_FLIP_REPORT: z3-intrinsic-flip-report.json
           Z3_CONTINUOUS_COLLISION_REPORT: z3-continuous-collision-report.json
+          Z3_ALPHA_WRAP_ROUNDS_CONFLICTS_REPORT: z3-alpha-wrap-rounds-conflicts-report.json
           Z3_MAY_MEET_BOX_REPORT: z3-may-meet-box-report.json
           Z3_SLOPE_APPROX_REPORT: z3-slope-approx-report.json
+          Z3_PASSAGE_WRAP_REPORT: z3-passage-wrap-report.json
           Z3_LIMB_NEGATION_REPORT: z3-limb-negation-report.json
           Z3_TETRAHEDRA_SHARED_FACES_REPORT: z3-tetrahedra-shared-faces-report.json
+          Z3_DELAUNAY3_COSPHERICAL_REPORT: z3-delaunay3-cospherical-report.json
           Z3_RAY_SECOND_POINT_REPORT: z3-ray-second-point-report.json
           Z3_ANTIPODAL_SEGMENT_REPORT: z3-antipodal-segment-report.json
+          Z3_ALPHA_SIZE_FIELD_REPORT: z3-alpha-size-field-report.json
           Z3_ALPHA_WRAP_ESTIMATE_REPORT: z3-alpha-wrap-estimate-report.json
 
           Z3_BISECTOR_SOS_REPORT: z3-bisector-sos-report.json
@@ -150,28 +169,38 @@ jobs:
             z3-numerical-certificates-report.json
             z3-filter-rules-report.json
             z3-conservative-mc-report.json
+            z3-alpha-wrap-carving-report.json
             z3-drift-apex-report.json
             z3-clipper-frame-report.json
+            z3-alpha-wrap-oracle-report.json
             z3-drift-reference-report.json
             z3-step-loops-report.json
+            z3-alpha-wrap-fix-star-report.json
             z3-tritri-report.json
             z3-split-termination-report.json
+            z3-alpha-wrap-budget-report.json
             z3-pilot-followups-report.json
             z3-separating-axis-report.json
+            z3-alpha-wrap-pinch-bisection-report.json
             z3-interval-segment-report.json
             z3-plateau-search-report.json
             z3-adaptive-range-report.json
             z3-ray-aabb-may-report.json
+            z3-alpha-wrap-passes-report.json
             z3-terrain-box-expansion-report.json
             z3-saturating-conversions-report.json
             z3-intrinsic-flip-report.json
             z3-continuous-collision-report.json
+            z3-alpha-wrap-rounds-conflicts-report.json
             z3-may-meet-box-report.json
             z3-slope-approx-report.json
+            z3-passage-wrap-report.json
             z3-limb-negation-report.json
             z3-tetrahedra-shared-faces-report.json
+            z3-delaunay3-cospherical-report.json
             z3-ray-second-point-report.json
             z3-antipodal-segment-report.json
+            z3-alpha-size-field-report.json
             z3-alpha-wrap-estimate-report.json
 
             z3-bisector-sos-report.json

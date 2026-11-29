@@ -197,6 +197,29 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void BooleanAttributeTransferExample_GroupsProvenanceAndAttributesOnTheResult()
+        {
+            BooleanAttributeTransferExample.Output o = BooleanAttributeTransferExample.Run();
+            Assert.NotNull(o);
+            Assert.Equal(0, o.RefusedCorners);
+            Assert.True(o.Result.HasTriangleGroups && o.Result.HasVertexUVs && o.Result.HasVertexNormals && o.Result.HasVertexColors);
+            Assert.True(o.SplitVertices > 0);       // the creases of the boxes and the A/B interface split vertices
+            bool fromA = false, fromB = false;
+            foreach (int tid in o.Result.TriangleIndices()) {
+                TriangleProvenance tp = o.Provenance[tid];
+                Assert.True(tp.IsValid);
+                int g = o.Result.GetTriangleGroup(tid);
+                if (tp.MeshIndex == 0) { fromA = true; Assert.InRange(g, 10, 15); Assert.False(tp.Reversed); }
+                else { fromB = true; Assert.InRange(g, 100, 105); Assert.True(tp.Reversed); }   // B's faces bound the cavity of the difference
+                // a transferred normal has unit length (per-face normals of the boxes; the Reversed facets point into the cavity)
+                Index3i tv = o.Result.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k)
+                    Assert.InRange((double)o.Result.GetVertexNormal(tv[k]).Length, 0.999, 1.001);
+            }
+            Assert.True(fromA && fromB);
+        }
+
+        [Fact]
         public void ExactMeshBooleanExample_ExactVolumesAndClosedResults()
         {
             // cube 1, bar 0.5 x 0.5 x 2 of which 0.25 lies inside the cube
@@ -447,6 +470,34 @@ namespace geometry3Sharp.Tests
             Assert.True(c.Closed && c.Manifold && c.SelfIntersectingPairs == 0 && c.NestingPreserved);
             Assert.Equal(MeshTopologySummary.Changes.None, c.TopologyChanges);
             Assert.Equal(c.HausdorffInputToResult <= d, c.WithinBand);
+        }
+
+        [Fact]
+        public void CurvatureSizingExample_FinerOnTheRoundEdges_Clean()
+        {
+            // a box with rounded edges: cube grid points p -> clamp(p, -a, a) + r normalize(p - clamp(p, -a, a))
+            Vector3d a = new Vector3d(0.8, 0.5, 0.25);
+            double r = 0.25;
+            DMesh3 m = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, a + new Vector3d(r, r, r)), EdgeVertices = 11, NoSharedVertices = false }.Generate().MakeDMesh();
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                var c = new Vector3d(Math.Max(-a.x, Math.Min(a.x, p.x)), Math.Max(-a.y, Math.Min(a.y, p.y)), Math.Max(-a.z, Math.Min(a.z, p.z)));
+                if ((p - c).Length > 0) m.SetVertex(v, c + r * (p - c).Normalized);
+            }
+            DMesh3 input = new DMesh3(m), plain = new DMesh3(m);
+            double target = 0.08 * input.CachedBounds.DiagonalLength;
+            CurvatureSizingExample.Run(m, target, 1e-3, walls: true);
+            // the same remesh without the fields
+            var rem = new Remesher(plain);
+            rem.SetTargetEdgeLength(target);
+            rem.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+            MeshConstraintUtil.PreserveBoundaryAndFeatures(rem, 30);
+            rem.ApplySafePreset();
+            for (int pass = 0; pass < 10; ++pass) rem.BasicRemeshPass();
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            Assert.True(RemeshCertificate.Compute(input, m).Passed);
+            // finer than the same remesh without the fields (the round edges are refined, the flat faces keep the target)
+            Assert.True(m.TriangleCount > plain.TriangleCount, $"{m.TriangleCount} {plain.TriangleCount}");
         }
 
         [Fact]
