@@ -76,7 +76,12 @@ namespace gs
     /// Components far apart compared to their size (the far-part mode): the alpha wrap, whose alpha and offset are fractions of the diagonal of
     /// all triangles, is taken only if alpha + offset is at most 5 % of the largest component's diagonal (WrapTooCoarse otherwise, in
     /// WrapReason): a part below alpha is replaced by a blob of that size, which no check sees. Only with MinVolumeIoU > 0, and for at most 64
-    /// connected components (a triangle soup is not a set of parts), whatever WrapRelativeAlpha is (a coarse alpha is refused in that mode).
+    /// connected components (a triangle soup is not a set of parts), whatever WrapRelativeAlpha is (a coarse alpha is refused in that mode). The
+    /// check runs also for an input of 2 to 64 components whose diagonal of all triangles is more than 13 times its largest component's diagonal,
+    /// where no triangle is below the degenerate area of all triangles (a scale disparity of about 13 to 1e5, #1813; a wrap that is too coarse is
+    /// then refused, with the solidify result judged as always; a single component, or parts that lie close together, are not checked there);
+    /// with a disparity above that (the lost-part mode) it runs for up to 64 components, one included. The diagonals are those of axis-aligned
+    /// boxes, which change under a rotation by up to a factor of sqrt(3): a decision near the ratio 13 can depend on the frame.
     ///
     /// Clean parts (PassThroughCleanParts, on by default): a closed component that is clean on its own and whose box meets no other component's box is passed through
     /// untouched, and only the other components go through the stages (design note, option B, stage 0); see PassThroughCleanParts. An input that is clean as a
@@ -519,6 +524,7 @@ namespace gs
         public bool Apply()
         {
             lostPartInput = null;
+            wrapGuardInput = null;
             farParts = false;
             lostFarRejected = false;
             frameScale = 1;
@@ -889,6 +895,7 @@ namespace gs
                 }
             } finally {
                 lostPartInput = null;
+                wrapGuardInput = null;
             }
             return ok;
         }
@@ -934,6 +941,9 @@ namespace gs
         // the input of the last Apply() if its components lie so far apart that a triangle of one is below the degenerate
         // area of all triangles (global_scale_share > 0), null otherwise: only then are parts checked for loss
         DMesh3 lostPartInput;
+        // the input of the last Apply() if MinVolumeIoU > 0, whatever its scale disparity: the alpha wrap of an input of 2 to MaxFarParts components is
+        // checked against the largest component (wrap_too_coarse), see ApplyWrapGuard (#1813). Only the wrap guard reads it
+        DMesh3 wrapGuardInput;
         // the input of the last Apply() has far parts (see lostPartInput; independent of MinVolumeIoU): the cleanups are relative to the largest component
         bool farParts;
         /// <summary> (tests) the last Apply() treated the input as having far parts (relative cleanups and tolerances) </summary>
@@ -944,6 +954,28 @@ namespace gs
             var comps = new MeshConnectedComponents(mesh);
             comps.FindConnectedT();
             return comps.Count <= MaxFarParts;
+        }
+        // 2 to MaxFarParts connected components: a scene of parts (one component has no other part to be far from, more is a soup)
+        internal static bool several_parts(DMesh3 mesh)
+        {
+            var comps = new MeshConnectedComponents(mesh);
+            comps.FindConnectedT();
+            return comps.Count >= 2 && comps.Count <= MaxFarParts;
+        }
+        // the ratio of the diagonal of all triangles to the largest component's diagonal above which the parts of an input lie far apart for the wrap
+        // guard (#1813): the default wrap (alpha 1/300 + offset 1/3000 of the full diagonal) exceeds WrapMaxResolutionShare (5 %) of the largest part
+        // from a ratio of about 13.6 (0.05 / 0.00367); 13 as in the comment of WrapMaxResolutionShare. The boxes' diagonals change under rotation by up to
+        // sqrt(3), so a decision near this ratio can depend on the frame
+        const double FarPartsDiagonalRatio = 13;
+        // the parts of the input lie far apart: 2 to MaxFarParts components and the ratio above FarPartsDiagonalRatio. Written as !(ratio <= limit), so
+        // that a NaN or infinite diagonal counts as far apart (the guard then runs, and refuses a wrap it cannot judge): the safe side
+        internal static bool far_apart_parts(DMesh3 mesh)
+        {
+            if (several_parts(mesh) == false)
+                return false;
+            double largest = MeshRepairMetrics.LargestComponentDiagonal(mesh);
+            double all = MeshRepairMetrics.TriangleBounds(mesh).DiagonalLength;
+            return !(all <= FarPartsDiagonalRatio * largest);
         }
         // a resolve was rejected for a lost part in the last Apply(): the repair stage collapsed it (its cleanups are relative to the
         // diagonal of all triangles), so the retry relative to the largest component starts from the input
@@ -965,6 +997,8 @@ namespace gs
             farParts = disparity && BypassEarlyLostPartChecks == false && input.IsClosed() && few_parts(input);
             if (MinVolumeIoU > 0 && disparity)
                 lostPartInput = input;
+            if (MinVolumeIoU > 0)
+                wrapGuardInput = input;
             DMesh3 result;
             if (RepairF != null) {
                 result = RepairF(Mesh);
@@ -1153,7 +1187,11 @@ namespace gs
                     // components far apart compared to their size: the wrap is one global alpha, and a result with surface far from the input (one
                     // blob over the separated parts, which encloses the parts: the lost-part check cannot see it) is not a repair of it. The
                     // solidify result is taken instead, and judged as always
-                    if (lostPartInput != null && few_parts(lostPartInput) && wrap_too_coarse(lostPartInput, AlphaWrap.UsedAlpha + AlphaWrap.UsedOffset))
+                    // (#1813: also for an input of 2 or more parts below the disparity of lostPartInput: the wrap's alpha is a share of the diagonal of
+                    // all triangles, which is far above a part where the parts lie far apart, also if no triangle is below the degenerate area)
+                    DMesh3 guardInput = lostPartInput ?? wrapGuardInput;
+                    if (guardInput != null && (lostPartInput != null ? few_parts(guardInput) : far_apart_parts(guardInput))
+                        && wrap_too_coarse(guardInput, AlphaWrap.UsedAlpha + AlphaWrap.UsedOffset))
                         WrapReason = WrapTooCoarse;
                     else {
                     AlphaWrapTriangles = AlphaWrap.Result.TriangleCount;
@@ -1256,7 +1294,8 @@ namespace gs
         // every part below alpha is replaced by an alpha-sized blob (a sphere of radius 1 next to a part at 4e6 became an octahedron of radius
         // 1400), and the result is "closed and encloses the input" but not a repair, which no check sees (the parts are inside their blobs). In that
         // mode a wrap is taken only if alpha + offset is at most this share of the largest component's diagonal (a single part at the defaults:
-        // 0.0037, so a scene is accepted up to a disparity of about 13)
+        // 0.0037, so a scene is accepted up to a disparity of about 13). The check runs for an input of 2 to MaxFarParts components with
+        // MinVolumeIoU > 0 whose parts lie far apart (FarPartsDiagonalRatio, #1813), and in the lost-part mode (a disparity of about 1e5 and up) for up to MaxFarParts, also one
         const double WrapMaxResolutionShare = 0.05;
 
         internal static bool wrap_too_coarse(DMesh3 input, double alphaPlusOffset)
