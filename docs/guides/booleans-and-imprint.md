@@ -318,8 +318,9 @@ capped, the realized branch at a flush contact, each iteration's contacts report
   at every scale.
 - The bounds are relative to each entry's own magnitude, also when the inputs span many orders of magnitude (tested
   with boxes of size 1 and 2^-400 in one boolean).
-- The cost is linear in the number of kept pieces, about 3-4 µs per piece. It measured 15-142 % of the boolean's own time
-  ([benchmarks/BooleanVolumeGradient](../../benchmarks/BooleanVolumeGradient/README.md)).
+- The cost is linear in the number of kept pieces (16–30 % of the boolean's own time on spheres and flush boxes;
+  2.7–7.8× faster than the all-`BigInteger` local-frame baseline, see
+  [benchmarks/BooleanVolumeGradient](../../benchmarks/BooleanVolumeGradient/README.md)).
 
 **Formula.**
 A kept piece P of an input triangle T moves with T. So, by the Hadamard formula, the volume changes by the integral of
@@ -335,17 +336,30 @@ differentiated.
 
 **The error bound (proof).**
 1. *Corners, in a local frame per triangle.*
-   - The exact points are the arrangement's, in grid units: the input is 2^e times (grid point + center).
-   - Each term of input triangle T is evaluated in T's local frame. The coordinates are taken relative to T's first
-     corner and scaled by 2^-S_T, where 2^S_T bounds T's edge coordinates (from the bit lengths of the exact
-     differences), so T's edges have length at most about 1.
-   - Each difference (q − p) 2^-S_T of two exact points is formed exactly in integers, (X_q W_p − X_p W_q) / (W_p W_q),
-     and converted once with `ExactPoint3.ToDouble`, which is correctly rounded (by its documented method). The exact
-     value then lies within half a spacing of the result x, and therefore within [Down(x), Up(x)], the two neighbouring
-     doubles.
-   - The interval is the single point x only when den = 1 and x is an integer equal to num, which the code checks.
-   - The volume, V = Σ s_P N_P · p_0 / 3, uses the corner p_0 relative to the center, scaled by 2^-S, where 2^S bounds
-     every coordinate of the kept pieces. Its N_P comes from the local frame, scaled exactly by 2^(2(S_T − S)) (step 4).
+   - The exact points are the arrangement's, in grid units: the input is 2^e times (grid point + center). Every input
+     vertex also has its exact binary64 input coordinates stored by the arrangement.
+   - Each term of input triangle T is evaluated in T's local frame, with coordinates taken relative to T's first corner
+     and scaled by 2^-E_T (in input units), where 2^E_T bounds T's edge coordinates, so T's edges have length at most
+     about 1.
+   - When both endpoints of a difference (q − p) 2^-E are input vertices whose coordinates satisfy |a|, |b| ≤ 2^1020 and
+     whose rounded difference d = fl(a − b) is either 0 or strictly normal (|d| > 2^-1022), the code forms the exact
+     error-free transformation a − b = d + err via Knuth's TwoDiff (exact with IEEE 754 gradual underflow when no
+     intermediate overflows; Boldo & Melquiond 2005). Because d is the nearest double to a − b, err = 0 gives the exact
+     point [d, d], err > 0 gives [d, Up(d)], and err < 0 gives [Down(d), d], which is then scaled by 2^-E (step 4).
+   - For constructed intersection points, or outside the TwoDiff normal range, each difference (q − p) 2^-E is formed
+     exactly in integers, (X_q W_p − X_p W_q) / (W_p W_q) · 2^(e − E). When den = 1 and |num| < 2^53, `(double)num` is
+     exact and is scaled by step 4; otherwise `ExactPoint3.ToDouble` rounds once to nearest x and the code widens to
+     [Down(x), Up(x)].
+   - For an uncut kept piece (P = T in cyclic corner order), the centroid's exact barycentric coordinates are (1/3, 1/3,
+     1/3) and its area vector is (1/2)(V_1 − V_0) × (V_2 − V_0), so each corner directly receives s_P (1/6)(V_1 − V_0) ×
+     (V_2 − V_0) in T's local frame without forming a `Tri` or dividing by |N|^2.
+   - For the volume, V = Σ s_P N_P · (p_0 − O) / 3 (invariant under any fixed shift O for a closed surface, since
+     Σ s_P N_P = 0), Pass 1 picks an actual input vertex O of a kept piece and bounds E_vol over every kept piece's
+     vertex (V_0 for uncut pieces, ot.A for cut pieces) relative to O, falling back to the arrangement's center if any
+     vertex is outside the TwoDiff normal range or no kept piece has an input vertex at ot.A. Because every kept piece's
+     vertex lies in the plane of T and within the result itself, N_P · (V_0 − O) = N_P · (p_0 − O) for uncut pieces,
+     far-from-origin offsets such as UTM cancel, and a large clipping triangle does not inflate E_vol. Its N_P comes from
+     the local frame, scaled by 2^(2(E_T − E_vol)) (step 4).
    - So no product is formed of quantities much larger or smaller than 1. The evaluation neither overflows nor loses a
      small triangle far from the center, however far apart the magnitudes of the inputs are.
 2. *Terms and sums.*
@@ -357,8 +371,8 @@ differentiated.
      axis-aligned face, would become ±2^-1074 and underflow when it is scaled.
    - By induction over the evaluation, each per-vertex sum interval [Lo, Hi] contains the exact derivative. These sums
      add the terms of the formula in piece order.
-   - The same holds for the volume, Σ s_P p_0·(p_1×p_2)/6, and for the alternatives of the contact regions. No new error
-     constant is involved.
+   - The same holds for the volume, Σ s_P N_P · (p_0 − O) / 3, and for the alternatives of the contact regions. No new
+     error constant is involved.
 3. *Value and bound.*
    - The value is m = fl(Lo/2 + Hi/2), and the bound is b = Up(fl(max(Hi − m, m − Lo))).
    - For d ≥ 0, fl(d) ≥ d − ulp(d)/2. `Up` then adds one spacing of fl(d), which is at least ulp(d)/2. The spacing of
@@ -368,9 +382,12 @@ differentiated.
    - For a single point, Lo = Hi, the bound is 0.
    - A NaN or infinite end gives b = +∞.
 4. *Scaling to the input's units.*
-   - Each term interval is scaled by 2^(2(S_T + e)) into the input's units before it is added to its vertex. The volume
-     is scaled by 2^(3(S + e)) at the end.
-   - A scaling by a power of two is exact unless its result is subnormal or overflows. The code checks exactness by
+   - Each term interval is scaled by 2^(2 E_T) into the input's units before it is added to its vertex. The volume is
+     scaled by 2^(3 E_vol) at the end.
+   - A scaling by 2^k (−1022 ≤ k ≤ 1023) via multiplication by the exact power of two 2^k is exact whenever each nonzero
+     product is finite and strictly above MinNormal (2^-1022): by monotonicity of rounding, |fl(v · 2^k)| > 2^-1022
+     excludes subnormal products that could tie-to-even up to 2^-1022, so the 53-bit product is exact. All other cases
+     (k outside [−1022, 1023], |fl(v · 2^k)| ≤ 2^-1022, or overflow) use `ExactPoint3.ScaleB` and check exactness by
      scaling back.
    - Where it is not exact, the interval's ends are widened by one spacing: ScaleB rounds once, by less than one spacing
      of its result. An end that overflows to infinity is at least as far out as the exact value.
@@ -612,12 +629,16 @@ foreach (SolidBooleanRouteStep step in pipeline.Report.Route)   // "SheetRole", 
 
 ### Verification of the Result (`Verification`)
 
-The pipeline can return `Success` with a result that is wrong in a way its own report does not show. `Verification` (a flags value, default `None`) measures two such cases on the finished result, reports the numbers in the `Report` also when the result passes, and refuses the result (`PipelineStatus.VerificationFailed`, `Result` null, `Error` naming the check, the measured value and the limit, `Report` and its route kept) when a limit is exceeded. With `None` nothing is built or measured and the run is the run without the option, bit for bit. The checks run on the run that is the result (after a Grid retry or the fallback); a value with unknown bits, or a negative or NaN limit, is `InvalidInput`.
+The pipeline can return `Success` with a result that is wrong in a way its own report does not show. `Verification` (a flags value, default `None`) runs opt-in checks on the finished result, reports the numbers in `Report` also when the result passes, and refuses the result (`PipelineStatus.VerificationFailed`, `Result` null, `Error` naming the check, the measured value and the limit, `Report` and its route kept) when a check fails. With `None` nothing is built or measured and the run is the run without the option, bit for bit. The checks run on the run that is the result (after a Grid retry or the fallback); a value with unknown bits, or a negative or NaN limit, is `InvalidInput`.
 
 | Check | What it measures | Limit (default) | Report |
 |---|---|---|---|
 | `NoInventedSurface` | The share of the boolean result's area in triangles with a sample farther than a tolerance from every input as the caller passed it. | `MaxInventedSurfaceShare` (0: any invented triangle refuses; `PositiveInfinity` reports only) | `InventedSurfaceShare`, `InventedSurfaceArea`, `InventedTriangles`, `InventedSurfaceMaxDistance`, `InventedSurfaceTolerance` |
 | `RoundingVolume` | The volume the rounding repair moved, relative to the volume before it: `RoundingVolumeChange` = abs(After - Before) / abs(Before) (+infinity for a Before of 0 and a change). | `MaxRoundingVolumeChange` (1e-3), with a floor (a share of the inputs, and the parts thinner than the rounding length) | `RoundingVolumeChange`, next to `RoundingVolumeBefore` and `RoundingVolumeAfter` |
+| `ExactQuantities` | Certified `ExactInterval` bounds on exact unrounded volume and area of $E_s$, checked against per-component shifted post-rounding volume. | `MaxRoundingVolumeChange` (1e-3), with the same floor and thin-part adjustment | `ExactVolumeMin`, `ExactVolumeMax`, `ExactAreaMin`, `ExactAreaMax` |
+| `TopologyPreservation` | Connected components, Euler characteristic ($\chi = V - E + F$), closedness, and per-component `ExactPredicates.VolumeSign` across $E_s$, post-rounding, post-`MinThickness`, and post-reduction. | Exact match (sub-multiset match for documented `RoundingRemoved` and `RemovedThinSolids` shells) | `ExactComponents`, `ExactEulerCharacteristic`, `RoundedComponents`, `RoundedEulerCharacteristic`, `ReducedComponents`, `ReducedEulerCharacteristic` |
+| `InputIntentGuard` | Fails closed when a closed input has winding outside `{0, 1}` (e.g., outward cavity wall) or a non-empty exact result becomes `EmptyAfterRounding`. | Fail-closed (no tolerance) | `InputsWithWindingOutsideZeroOne`, `ResultKind` |
+| `Standard` | Convenience preset: `NoInventedSurface \| RoundingVolume \| ExactQuantities \| TopologyPreservation`. | Limits of the combined flags | Report fields of the combined flags |
 
 ```csharp
 var pipeline = new SolidBooleanPipeline(new[] { workpiece, openTool }, ExactMeshBoolean.Operations.Difference) {
@@ -646,6 +667,28 @@ if (!pipeline.Compute() && pipeline.Status == SolidBooleanPipeline.PipelineStatu
 - **By design it refuses a legitimate thin result whose rounding moved a visible share.** The loss of a contraction is about the bound times the area of the fan it pulls over, divided by 3, so relative to a solid of thickness t it is about the move over 3 t: a Difference that leaves a slab of 1e-3 whose rounding contracts an edge by 1e-5 loses about 0.3 % of it and is refused at the default limit although it is not wrong in any other sense. Raise `MaxRoundingVolumeChange` for such results, or read `RoundingVolumeChange` with `PositiveInfinity`.
 - **Not covered:** the volume that `MinThickness` and the reduction change after the rounding (`RoundingVolumeBefore` and `After` describe the rounding only).
 - **Cost:** passes that are not free: the floor asks each input for its winding closure as passed and measures its volume and area, the repair records its components before the first edit, and the thin parts are found by labelling the components of the boolean's result and measuring each one. Measured (two spheres, union, a machine loaded by other work): the whole check is 35 to 41 ms for 150,000 input and 98,000 result triangles (17 to 41 ms for 36,500 input and 24,700 result triangles), against a boolean of 470 to 690 ms: about 6 to 8 percent. `Report.VerificationMilliseconds` has the time of the run that is the result (not that of a retry or fallback run that was replaced). With `Verification = None` none of it runs (no pass, no allocation, no report field).
+
+**`ExactQuantities`.** Computes sound `double` interval enclosures `[Report.ExactVolumeMin, ExactVolumeMax]` and `[Report.ExactAreaMin, ExactAreaMax]` directly from the exact unrounded boolean surface $E_s$ (before rounding and before reduction) in caller input units, using `ExactInterval` with local-origin shifting (immune to catastrophic cancellation on UTM / `1e7`-offset and distant multi-component coordinates; falls back to per-component `ExactPoint3` rational enclosures if the fast interval width exceeds `1e-11` or coordinates overflow double range in grid units). Compares the per-component shifted post-rounding volume (adjusted by thin-part rounding changes, with the same `MaxRoundingVolumeChange` and floor contract as `RoundingVolume`) against `[ExactVolumeMin, ExactVolumeMax]` and refuses (`VerificationFailed`) on non-finite quantities or excess drift.
+
+**`TopologyPreservation`.** Compares connected-component counts, Euler characteristics ($\chi = V - E + F$), closedness, and per-component `ExactPredicates.VolumeSign` across snapshots: the pre-rounding assembled mesh $E_s$ (exact topology $(V, E, F, \chi)$ with double-rounded vertex coordinates for `VolumeSign`; `Report.ExactComponents`, `ExactEulerCharacteristic`), post-rounding (`Report.RoundedComponents`, `RoundedEulerCharacteristic`, accounting for documented `Report.RoundingRemoved` drops via sub-multiset matching), post-`MinThickness` (accounting for total removed shells `s.Shells` in `Report.RemovedThinSolids`), and final post-reduction (`Report.ReducedComponents`, `ReducedEulerCharacteristic`). Catches silent genus/Euler changes, undocumented component loss, opening, or volume-sign flips across rounding and reduction. **Non-guarantee:** reports topological invariants honestly and does *not* claim ambient isotopy for features thinner than the rounding bound.
+
+**`InputIntentGuard`.** Turns soft advisory signals into a fail-closed `VerificationFailed` gate when `Report.InputsWithWindingOutsideZeroOne` is non-empty (e.g., an outward-pointing cavity wall or self-overlapping closed input) or when a non-empty exact solid becomes `SolidBooleanResultKind.EmptyAfterRounding` (via rounding, thin-solid removal, or `ThinInputs.TreatAsEmpty`). Legitimate `EmptyExact` results (e.g., disjoint intersection) pass.
+
+**`Standard` preset.** `NoInventedSurface | RoundingVolume | ExactQuantities | TopologyPreservation`. With `Verification = None`, none of these checks run and the output is bit-identical to `None`.
+
+**Cost of `ExactQuantities` and `TopologyPreservation`.** Either flag makes the pipeline set `RecordCertificate` on its boolean, so the boolean records its exact result (the pieces, their points and labels) and keeps the arrangement alive until the checks have run: the peak memory holds the arrangement next to the result, and the recording is paid on every run with the flag, also when the checks pass. The checks themselves are one pass over the kept pieces (interval volume and area, serial) and a union-find over the exact mesh for the components and the Euler characteristic, once for the exact result and once per later snapshot. When the fast interval is not tight (width above `1e-11` of the value, as on a thin result far from the origin), the quantities are recomputed in `BigInteger` per component, which costs more the longer the exact points are. Measured once, on a machine loaded by other work (medians of six runs, `SolidBooleanPipeline` union of two spheres of 192 to 588 triangles each, results of 404 to 1014 triangles): `None` 12 to 24 ms, `ExactQuantities | TopologyPreservation` 21 to 33 ms, `Standard` 29 to 42 ms (the two older checks add the rest), and 15 to 25 % more allocated memory with the two new flags. These are small inputs and a noisy machine, so read them as the order of magnitude (the new flags cost about as much as the boolean itself on a small input), not as a benchmark; the cost grows with the number of kept pieces and the size of the exact points, like the boolean.
+
+---
+
+## Face Provenance, Triangle Groups & Attribute Transfer
+
+Both `ExactMeshBoolean` and `SolidBooleanPipeline` keep triangle groups and face provenance off by default (bit-identical output and zero overhead). Enable them opt-in when CAD face IDs, material tags, or rendering attributes must survive booleans:
+
+- **`PreserveTriangleGroups = true`** (and optional per-input `GroupOffsets`): enables `DMesh3.TriangleGroups` on `Result`, preserving each supporting face's input group ID (plus `GroupOffsets[meshIndex]` when set; `0` for ungrouped inputs). Both coplanar region clipping (`ExactMeshArrangement`) and `ExactPlanarSimplify` keep boundaries between different output groups intact. On `SolidBooleanPipeline`, group boundary edges are pinned via `MeshConstraints` during optional reduction (note: `Reducer` does not combine `PairCoincidentVertices` with `MeshConstraints`, so `PairCoincidentVertices` is disabled whenever group boundary edges exist).
+- **`TrackFaceProvenance = true`**: populates `ResultProvenance` (`TriangleProvenance[]`, indexed by output triangle ID, with `MeshIndex`, `SourceTriangle`, and `Reversed`). `ExactPlanarSimplify` keeps each input triangle in its own simplification group so every output triangle's vertices lie on its cited source triangle (up to rounding drift), and triangles locally edited by `SafeRounding` are re-derived to their nearest consistently oriented pre-rounding source triangle. On `SolidBooleanPipeline`, `MeshIndex` maps back to the caller's `Inputs` order; triangles originating from an open input that required `InputRepair` (which remeshes its copy) report `TriangleProvenance.None`, and `ResultProvenance` is `null` if reduction runs.
+- **`MeshAttributeTransfer`**: evaluates or transfers vertex UVs, normals (flipped when `Reversed` is true), and colors using local-frame barycentric coordinates shifted to each source triangle's first corner and scaled by exact powers of two (avoiding catastrophic cancellation at UTM coordinates and extreme scales). Set `AttributeTransferOptions.SplitAttributeSeams = true` to split shared vertices along UV, normal, color, or triangle-group seams at identical 3D positions so attributes do not bleed across sharp creases or material interfaces; because splitting duplicates vertices along seams, it opens seam edges (and can create bowtie vertices at multi-seam corners) and should be run as a rendering/export post-pass rather than before further solid booleans.
+
+- **Example:** [BooleanAttributeTransferExample.cs](../examples/BooleanAttributeTransferExample.cs): a difference with group offsets and provenance, then `MeshAttributeTransfer.Transfer` with seam splitting. The overloads with `out int refusedCorners` (`Transfer`, `ApplyCornerAttributes`) report the corners that `DMesh3.SetTriangle` refused to move to their split vertex (such a corner keeps the original vertex and so the attributes of the first cluster); it is 0 on a valid manifold mesh.
 
 ---
 
