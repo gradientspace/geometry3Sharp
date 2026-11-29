@@ -240,8 +240,9 @@ an edge (`boundary_edge_angle_x`) and θ_e its exact value, the terms are:
 
 | term | covered by |
 |---|---|
-| order of the additions in the full sum and in the tree: N u π Σw each | `sumOrderErr` = 7.5e-16 N Σw ≥ 2 N u π Σw (6.97e-16 N Σw); tested from below on a 40006-edge boundary |
-| edges the tree visits as leaves | the same T_e bit for bit in both sums: no difference but the order |
+| order of the additions in the full sum and in the tree: N u π Σw each | `sum_order_and_batching_err`, first term: 7.5e-16 N Σw ≥ 2 N u π Σw (6.97e-16 N Σw); tested from below on a 40006-edge boundary |
+| the batching of the full sum: `boundary_sum_x` multiplies the factors (1 + i t_e) of up to 12 weight units of the edges with weight ≤ 4 and takes one `Atan2` per batch, the tree's leaf edges are single `boundary_edge_angle_x` values; a batch differs from the sum of its edges' T_e by at most 22.0 u (derivation below), 32.5 u if the atan2 were only within 2 ulp; the constant is 36 u = 4.0e-15 rad | `sum_order_and_batching_err`, second term: 4.0e-15 (Σw / 12 + 1): a batch closes after 12 weight units, only the last closes early (BT-7). The tree is built only for n ≥ 16 boundary edges, and there the slack of the first term already covers the batching, so this term is defence in depth that makes the proof independent of that slack; the test checks the helper against the derived terms for small boundaries, where the first term alone would not |
+| edges the tree visits as leaves | the leaf edges are evaluated by `boundary_edge_angle_x` like the unbatched edges of the full sum: no difference but the order and the batching row above |
 | a node's edges, approximated by chord + dipole instead of ΣT_e: the analytic remainder | `rem` = AAbs r / (d - r)³ (the Jacobian of x/‖x‖³ has norm 2/‖x‖³; remainder of the fan from c) |
 | the rounding of va (the dipole moment) | `vaErrTerm` = 0.5 VaErr ‖dx‖₁ / d³; VaErr = 0.5 Σ ‖v-c‖‖w-c‖ (count + 8) 4.5e-16; tested against the true error in exact integers (slack about 2) |
 | the rounding of the dipole's own evaluation and of dx = c - p | `(1e-12 + 16 coordEps) dipScale`; coordEps = 2.3e-16 (pm + M1) / (d - r) |
@@ -252,11 +253,21 @@ an edge (`boundary_edge_angle_x`) and θ_e its exact value, the terms are:
 
 Each clause of this table has a model in `tools/ErrorBoundAudit/bounds.py` (BT-1 to BT-6; margins in [the audit note](../research/ERROR_BOUND_AUDIT_2026-11.md)), checked with exact rationals and against doubles; the model agrees with the hand table (the tight clauses: A1 against 1e-14, 1.013 with the proof's constants below, 1.30 with the sharper count of 16u in step 4; `sumOrderErr`, 1.064). The analytic remainder, the cap geometry and the coordinate term of `coordEps` are not modelled.
 
+*The error of one batch (BT-7).* A batch is w ≤ 12 weight units of factors z_j = 1 + i t_j with |t_j| ≤ 0.25, multiplied in sequence, then `Atan2(im, re)`; the reference is the sum of the edges' angles, each `boundary_edge_angle_x`, i.e. atan of the same t_j up to its own error (the leaf's, charged elsewhere). In units of u = 2^-53:
+(a) the complex products: each of the up to 11 products into a running z with |z| in [1, 1.44] has a componentwise relative error of at most (1 + u)² - 1 in each of re and im (two roundings of a difference and of a product), the angle of the running value moves by at most that over |z|; summed over 11 steps: 13.7 u in total (the sequence of angle errors adds, each below 1.25 u);
+(b) the rounding of t_j = num / den: one relative u of t, which moves atan(t) by at most t / (1 + t²) u ≤ 0.236 u per edge, 12 edges: 2.83 u;
+(c) the reference: atan(t_j) of the exact t_j against the sum of the leaf's own evaluations is the leaf's error, not part of the batch; the reference atan values are rounded once each in the identity, 12 × 0.125 u = 1.5 u (half an ulp of a result in [0.125, 0.25), ulp = 0.25 u);
+(d) the edges with weight 3 or 4 (`e.Weight * boundary_edge_angle_x` in the leaf, w factors of the same t in the batch): the product rounds once, 4 × 0.5 u = 2 u at most (angles below 0.245 rad times w ≤ 4 is below 1, ulp ≤ 2^-53... counted as 0.5 u each for the four weight units at most);
+(e) the final `Atan2` of the closed batch: the result has |θ| ≤ 2.94 < π (no wrap), ulp ≤ 4 u, correctly rounded: 2 u.
+Sum: 13.7 + 2.83 + 1.5 + 2 + 2 = 22.0 u. With an Atan2 within 2 ulp instead: (c) becomes 12 × 0.5 u = 6 u and (e) 8 u, total 32.5 u. The constant `BatchAtan2Err` = 4.0e-15 = 36 u covers both. The model BT-7 re-adds the terms with exact rationals.
+
+*Output change.* The full sum is batched (complex angles, `boundary_sum_x` and the row variant of the grid), so a winding value of a boundary with batched edges is not bit-identical to master's: it differs in the last bits (a few units of 2^-52 relative to the angle terms; the benchmark README shows …467 against …464). Decisions that are not within the margin of the iso value are the same; a value within the rounding of iso can decide differently. The margin above covers the difference of the tree's value and this full sum.
+
 What the table rests on, and the 1e-9: the rows `1e-11 + 16 coordEps` and `1e-12 (hi - lo)` rest on **A1: for every edge
 of an accepted node, and for the chord, the computed angle T_e is within 1e-14 of its exact value** (the code charges
 1e-12 per edge: a margin of 100). A1 is proved below for the edges of an accepted node, which `node_query` restricts to the fast
 path of `boundary_edge_angle_x` by a certificate (`fast_path_certificate`); a node that fails it is descended into, and the
-leaf edges below it are evaluated by the same function as the full sum, bit for bit, so no assumption is needed for them. The
+leaf edges below it are evaluated by `boundary_edge_angle_x`, which the full sum also uses for every edge that is not batched; the batched edges differ by the batching row of the table above, so no assumption beyond A1 is needed for them. The
 additive 1e-9 in the margin is **not part of the proof and not a term of the table**: it is a cushion on top of the proved bound
 (it covers an error of up to 1e-9 in the sum, whatever its cause), and an absolute term because a winding number is
 dimensionless (a solid angle over 4π) and every row is an angle. It costs no speed: a decision within 1e-9 of iso is rare,
@@ -298,12 +309,11 @@ Total: 8.3e-15 + 0.7e-15 + 0.9e-15 = 9.9e-15 ≤ 1e-14. ∎
 
 *Assumptions of the proof.* (i) Every `+ - * /` and `sqrt` of the fast path is IEEE binary64 round-to-nearest (a fused
 multiply-add contraction only removes a rounding, so the bounds hold: each is u times a sum of absolute values of terms). The
-bit-for-bit identity of the leaf edges with the full sum also assumes that the compiled `boundary_edge_angle_x` gives the same
+identity bit for bit of the leaf edges with the unbatched edges of the full sum also assumes that the compiled `boundary_edge_angle_x` gives the same
 value at every call site (the JIT may inline it differently in the tree and in the full sum; .NET does not reassociate or
 contract floating-point expressions, which the exact code relies on throughout, and no leaf term of the margin depends on it:
-a leaf difference would be charged as 1e-12 per edge, 100 times the 1e-14 of the proof). (ii) `Math.Atan2` returns a result within 2 ulp of the exact
-value. It calls the platform's C runtime (glibc's libm documents at most 1 ulp for atan2 on x86-64; the .NET documentation
-states no bound), so it is a measured assumption: `MathAtan2_IsWithinTwoUlpOfTheExactValue_OnTheArgumentsOfTheFastPath` compares
+a leaf difference would be charged as 1e-12 per edge, 100 times the 1e-14 of the proof). (ii) `CoreMath.Atan2` (the library's own correctly rounded port of CORE-MATH, the one the code calls) returns the correctly rounded value, at most half an ulp; the proofs use at most 2 ulp (the budget of the batching row also holds then, 32.5 u). `Math.Atan2`, the platform's C runtime (glibc's libm documents at most 1 ulp for atan2 on x86-64; the .NET documentation
+states no bound), is not used by the sums any more; the measurement of the old assumption is kept as `MathAtan2_IsWithinTwoUlpOfTheExactValue_OnTheArgumentsOfTheFastPath` compares
 6000 argument pairs (exponents 2^-200 .. 2^200, ratios 1e-15 .. 1e15, near ±π) with an exact arctangent (a fixed-point
 Taylor series over 2^-220) and asserts ≤ 2 ulp; the largest seen on the CI-type Linux x64 runner is 1.0 ulp. A platform whose
 atan2 is worse fails that test and the 1e-14 test (then the 1e-12 charged per edge still holds up to 1e3 ulp).
@@ -316,7 +326,7 @@ distance of at least pi - 0.505 from every edge of the node, where `hypot(num, d
 For p near an edge, `1 + U.V` goes to 0 and the same steps 4 and 5 give an error of up to (pi / 2)(2 u S1 + 22 u S2) / hypot + 2 pi u +
 2 ulp, about 8e-15 / sin(theta / 2), that is 1.6e-14 / theta, for the angular distance theta of p from the edge: unbounded as theta goes to 0. That was the
 fast formula of master, and the exact zone (a sign guard) did not bound it. It is corrected by "The accuracy of the edge angle" below (`finish_edge_angle`: the rounded angle is kept only where
-hypot ≥ 0.0220 (S1 + S2), error at most 1.8e-13, else the accurate evaluation; audit model BT-6 re-derives the rounded part). The leaf edges of the tree and the full sum evaluate the same function bit for bit, so the
+hypot ≥ 0.0220 (S1 + S2), error at most 1.8e-13, else the accurate evaluation; audit model BT-6 re-derives the rounded part). The leaf edges of the tree and the unbatched edges of the full sum evaluate the same function bit for bit, and the batched ones are covered by the batching row of the margin, so the
 tree's decisions do not depend on this; it is an accuracy statement about the full sum (the value of `Evaluate`) for p near an open edge.
 *The rescaled path* (`boundary_edge_angle_x_extreme`: `rescale_diff_2d`, `scaled_d_factor`, `rescale_pow2`) has no proof of A1: the steps 1 to
 5 are for the fast formulas (rounded differences, `da`, `db`, `den = da db + dotYZ` in doubles). The rescaled path computes `da` as
