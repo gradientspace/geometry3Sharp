@@ -11,6 +11,20 @@ namespace geometry3Sharp.Tests
     public class ClothSimulationScaleTests
     {
         // 40 x 40 jittered terrain points plus 48 points 3-4 units above it (trees)
+        // a hill: the cloth settles slowly there, so the stop (maxMove < 0.005 * ClothResolution) ends the loop: with an absolute 0.005 it
+        // ran 108 iterations at 2^10 and 11 at 2^-10, against 32 at unit scale
+        static List<Vector3d> Hill()
+        {
+            var rnd = new Random(5);
+            var pts = new List<Vector3d>();
+            for (int j = 0; j < 80; ++j)
+                for (int i = 0; i < 80; ++i) {
+                    double x = 0.5 * i + 0.1 * (rnd.NextDouble() - 0.5), y = 0.5 * j + 0.1 * (rnd.NextDouble() - 0.5);
+                    pts.Add(new Vector3d(x, y, 6 * Math.Exp(-((x - 10) * (x - 10) + (y - 10) * (y - 10)) / 20)));
+                }
+            return pts;
+        }
+
         static List<Vector3d> Cloud()
         {
             var rnd = new Random(5);
@@ -27,9 +41,9 @@ namespace geometry3Sharp.Tests
             return pts;
         }
 
-        static ClothSimulationFilter Run(Similarity s)
+        static ClothSimulationFilter Run(Similarity s, bool hill = false)
         {
-            var pts = Cloud().Select(p => s.Apply(p)).ToList();
+            var pts = (hill ? Hill() : Cloud()).Select(p => s.Apply(p)).ToList();
             var f = new ClothSimulationFilter(pts) { ClothResolution = s.Scale, ClassThreshold = 0.5 * s.Scale, SlopeStep = 1.5 * s.Scale, SlopeStepDown = 20 * s.Scale };
             Assert.True(f.Compute());
             return f;
@@ -53,6 +67,20 @@ namespace geometry3Sharp.Tests
                 Assert.True(different <= 0.02 * reference.IsGround.Length, $"{different} points classified differently");
                 Assert.True(f.Iterations < 100, $"{f.Iterations} iterations");
             }
+        }
+
+        [Theory]
+        [MemberData(nameof(Frames))]
+        public void Hill_StopsAtTheSameIteration_InEveryFrame(string similarity)
+        {
+            Similarity s = similarity == "scale 1e6" ? new Similarity("scale 1e6", 1e6, Matrix3d.Identity, Vector3d.Zero) : Similarity.ByName(similarity);
+            ClothSimulationFilter reference = Run(Similarity.Identity, true), f = Run(s, true);
+            Assert.InRange(reference.Iterations, 20, 60);
+            if (s.IsExact) {
+                Assert.Equal(reference.Iterations, f.Iterations);
+                Assert.Equal(reference.IsGround, f.IsGround);
+            } else
+                Assert.InRange(f.Iterations, reference.Iterations - 10, reference.Iterations + 10);
         }
 
         [Fact]

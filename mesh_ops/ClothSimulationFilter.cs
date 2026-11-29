@@ -45,7 +45,7 @@ namespace gs
         /// face) is terrain. 0 = off.
         /// </summary>
         public double SlopeStep = 1.5;
-        /// <summary> see SlopeStep: largest drop per ClothResolution that is still followed (steep faces) </summary>
+        /// <summary> see SlopeStep: largest drop per ClothResolution that is still followed (steep faces); a length in the units of the points, like SlopeStep and ClassThreshold: the caller scales it with the cloud (#1854) </summary>
         public double SlopeStepDown = 20;
 
         // share of the height difference each of two movable particles moves per relaxation pass
