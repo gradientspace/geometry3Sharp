@@ -566,3 +566,26 @@ exit code 1 if a result is `Failed` or judged invalid. The vertex counts are the
 `NodingLimit` on heavy collinear overlap, superlinear edge recovery on near-parallel bundles, the cost of snap rounding on long
 segments with many hot pixels, a marker disagreement of mesher and oracle under snap rounding):
 [ROBUST_PLANAR_MAPS_2026-11.md](../../docs/research/ROBUST_PLANAR_MAPS_2026-11.md).
+
+## M1 kernel speed: radix insertion order, deferred validation formatting, hot-path loops (2026-11-29)
+
+Paired before (`master` `cddd95f4`, after `#1824` and `#1853`) vs after on the same Linux container (.NET 10.0.15, 2 cores, x64, `Release`, `DOTNET_TieredPGO=0`), median of 5 runs after warm-up:
+
+```sh
+DOTNET_TieredPGO=0 dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 --no-build -- perf --sizes 1000000 --repeats 5
+DOTNET_TieredPGO=0 dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 --no-build -- perf --m2 --kinds coastline --sizes 10000,100000 --repeats 5
+```
+
+`alloc MB` is `GC.GetAllocatedBytesForCurrentThread()` for one single-threaded `Compute()` run (`perf`'s `allocated_mb` column: cumulative managed allocations on the calling thread, not retained heap or peak memory). Peak RSS (`VmHWM` from `/proc/self/status`, single-case process per row) and full output SHA-256 (vertices, `InputToVertex`, triangles, neighbours, and for M2 also `TriangleLabels` and `Subsegments`) were measured on both `cddd95f4` and this branch:
+
+| Case | before median (min) ms | after median (min) ms | time delta | before alloc MB | after alloc MB | before peak RSS MB | after peak RSS MB | output |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| M1 `uniform` 1M | 2 010.9 (1 989.7) | 1 529.4 (1 482.3) | -23.9 % | 313.2 | 192.7 | 271.2 | 191.6 | bit-identical |
+| M1 `grid` 1M | 3 059.3 (3 007.5) | 2 529.8 (2 480.6) | -17.3 % | 351.2 | 230.7 | 309.6 | 203.7 | bit-identical |
+| M1 `utm` 1M | 1 980.3 (1 928.3) | 1 464.5 (1 441.7) | -26.0 % | 351.3 | 230.8 | 302.2 | 200.0 | bit-identical |
+| M1 `clustered` 1M | 1 933.7 (1 920.0) | 1 488.8 (1 470.4) | -23.0 % | 313.2 | 192.7 | 271.2 | 206.6 | bit-identical |
+| M2 `coastline` 10k | 44.7 (30.6) | 38.9 (37.3) | -13.0 % | 11.8 | 11.6 | — | — | — |
+| M2 `coastline` 100k | 491.0 (477.2) | 430.9 (427.4) | -12.2 % | 117.7 | 116.2 | 106.5 | 108.4 | bit-identical |
+
+Changes: linear-time 8-bit LSB radix `InsertionOrder` reusing one pair of ping-pong buffers and `ushort[]` `[0, 65535]` grid ranks (mapping `-0.0` to `+0.0` and preserving ascending index order on ties, verified element-for-element identical to `master`'s `Array.Sort` + `SortTies` order), 4-bit-per-axis 2 KB `HilbertLut`, direct `Vector2d[]` overload avoiding temporary `x`/`y` copies in `DelaunayMesh2.Compute`, deferred `"points[" + i + "]"` validation formatting (only on error), direct cavity boundary capture (`tmpU`/`tmpV`/`tmpOut`, no `boundary[]` or `% 3`), flattened union-find roots in `CanonicalizeTies`/`Fan`, and `% 3` removal in `Extract`. No changes to `ExactPredicates.cs`; `grid` remains limited by its exact cocircular `InCircle` fallbacks. All golden suites (`ci`: 28 M1, 33 M2, 60 M3, 60 M3-constrained rows) have 0 differences.
+
