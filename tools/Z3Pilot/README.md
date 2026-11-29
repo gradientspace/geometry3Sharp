@@ -919,8 +919,18 @@ and uses Z3 linear real arithmetic to check that the bound covers the corner err
 places every exact corner on the indicated side of the separation threshold. The two strict discard
 comparisons each have satisfiable assumptions. The model assumes binary64 round-to-nearest with separate
 multiplication and addition. Outward rounding and extension from the corners to the box are mathematical
-arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites.
+arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites (in `evaluate`,
+whose span also holds the threshold selection and the `UpdateTClip` call, and in the root test), and `UpdateTClip`.
+A pin starts at a marker that occurs once in the file, so it cannot match another occurrence of the same line.
 The enclosure uses `ExactInterval.Up` and the convex-combination bridge in the CCD design.
+
+The linear t-clipping (`UpdateTClip`) is checked as four real obligations (QF_NRA), one per discard: for the exact
+ratio the code computes, any `a` below `alphaLo` (above `alphaHi`) puts the exact corner coordinate
+`(1 - a) g0 + a g1` strictly beyond `ms`, given the filter enclosure `g >= lo - e` and the threshold `>= ms + e`.
+The outward rounding of the ratio (`.Lo` and `.Hi` of an `ExactInterval` quotient) only gives the direction of
+the inequality `alpha <= ratio` (`alpha >= ratio`) and is not modelled further. Three `mutant_tclip_*` rows keep
+the goal of the first obligation and mutate one term (the threshold dropped from the numerator, the closed end
+`a <= alpha`, `e` dropped from the threshold): each must be satisfiable.
 
 Removing the absolute term gives a subnormal regression case. With edge-edge inputs and all parameters
 equal to 1/2, the float corner is zero and the exact corner is −3/2 subnormal spacings. The weakened bound
@@ -961,6 +971,66 @@ The analogous lower-face result follows by reflecting the coordinate.
 ```sh
 python3 tools/Z3Pilot/terrain_box_expansion.py --out /tmp/z3-terrain-box-expansion-report.json
 ```
+
+## Alpha Wrap budget and coordinate range
+
+Run `python3 tools/Z3Pilot/alpha_wrap_budget.py` for the local obligations and binary64 replays.
+
+For frozen nonnegative bulk/band and rim coefficients, the real model checks
+the positive quadratic root, strict decrease of `P/k² + R/k` for positive scales, and
+infeasibility below a cap where the estimate still exceeds the budget. Only the quadratic-root
+obligation (`mixed_quadratic_branch_can_miss_exact_budget`) is tied to the C#
+(`MeshAlphaWrap.cs`, the `4 * budget` term and the `2 * budget` denominator; mutating either turns it
+sat). The other obligations follow from their own premises and document the reasoning; they do
+not read the code. The floating-point model checks the final ratio clamp given a nonnegative input
+ratio, which holds by the meaning of `If` (NaN from `Math.Min` and an infinite alpha plus offset are
+not modelled). The `mutant_*` rows rerun an obligation's goal with one premise or term mutated and
+must be satisfiable. The binary64 replays are Python and Z3 ground re-derivations of the
+arithmetic, not runs of the C#. They record
+the rounded square root just below the exact budget root, a division rounded to cap equality
+despite an exact ratio above the cap, square-first underflow, and overflow of the mixed
+discriminant despite a representable root. The extreme arithmetic witnesses concern the
+formula on given intermediate values. Reachability from a mesh and the complete floating-point
+budget path are separate questions. The estimated triangle count is a heuristic. The geometry
+and timing comparison for one gap case is in the
+[OpenSoupWrapBenchmark](../../benchmarks/OpenSoupWrapBenchmark/README.md#coarsening-budget-on-a-narrow-gap).
+
+The mixed discriminant overflow replay above feeds synthetic intermediate values into the formula.
+The range queries additionally check the formula under conservative input enclosures. A supported
+coordinate has magnitude at most `2^128`, so edge components have magnitude at most `2^129`,
+edge lengths are below `2^131`, and per-triangle areas are below `2^262`. The corner list
+and distinct edge and component counts fit in an Int32. Summing at most that many positive
+terms leaves headroom in the `2^300` area and `2^192` length enclosures.
+The per-component areas partition the original triangle contributions, and each of the
+two sum levels adds only rounding headroom to that bound. The latter also covers a sum of per-component disc rim
+terms, each below `2^152`. With the existing coefficient and ratio bounds, Z3 checks the
+enclosure for the bulk and rim operands and a discriminant below `2^436` after allowing
+extra factor-of-two headroom for each operand. The solver scope starts at the supplied
+term enclosures. The argument connecting them to the geometry and sums is separate.
+
+The **scale factor** overflow is reachable on an in-range unit mesh. Before the
+fix, the minimum positive binary64 request for both alpha and offset gave a finite
+coarsened alpha, an infinite factor and an infinite adjusted offset. The fallback
+computes the offset as the exact quotient `offset * coarse / alpha` with one
+binary64 rounding. The factor remains infinite in the diagnostic. A ground replay
+also shows that dividing the requested offset by alpha first can overflow with a
+finite rounded result. The public API results and scale controls are in
+[the benchmark](../../benchmarks/OpenSoupWrapBenchmark/README.md#range-and-public-api-replay).
+
+The weld-cell clamp (distinct corners merged by clamped grid indices) is not modelled here: it is fixed in the frame
+normalization and exact keys of `AlphaWrapEstimate.Analyze` (#1745), which the `alpha_wrap_estimate` pilot covers.
+
+The frame audit adds three ground binary64 replays. The ordinary box
+margin loses bits when the UTM y offset is applied and removed, and the
+dyadic `1/8` margin survives that operation. The z coordinate of the first
+Steiner point in the dyadic control has an unrepresentable exact sum with
+the UTM z offset. Rounding that sum then mapping it back reproduces the
+coordinate measured in the translated run. These replays cover concrete
+arithmetic steps. The benchmark separately exercises the full carving.
+[Frame audit](../../benchmarks/OpenSoupWrapBenchmark/README.md#carving-under-translation)
+
+[Solver output](results/alpha_wrap_budget_2026-11-27.json)
+
 
 ## Saturating floor conversions
 
@@ -1148,70 +1218,21 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-## Alpha Wrap budget and coordinate range
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
 
-Run `python3 tools/Z3Pilot/alpha_wrap_budget.py` for the local obligations and binary64 replays.
-
-For frozen nonnegative bulk/band and rim coefficients, the real model checks
-the positive quadratic root, strict decrease of `P/k² + R/k` for positive scales, and
-infeasibility below a cap where the estimate still exceeds the budget. Only the quadratic-root
-obligation (`mixed_quadratic_branch_can_miss_exact_budget`) is tied to the C#
-(`MeshAlphaWrap.cs`, the `4 * budget` term and the `2 * budget` denominator; mutating either turns it
-sat). The other obligations follow from their own premises and document the reasoning; they do
-not read the code. The floating-point model checks the final ratio clamp given a nonnegative input
-ratio, which holds by the meaning of `If` (NaN from `Math.Min` and an infinite alpha plus offset are
-not modelled). The `mutant_*` rows rerun an obligation's goal with one premise or term mutated and
-must be satisfiable. The binary64 replays are Python and Z3 ground re-derivations of the
-arithmetic, not runs of the C#. They record
-the rounded square root just below the exact budget root, a division rounded to cap equality
-despite an exact ratio above the cap, square-first underflow, and overflow of the mixed
-discriminant despite a representable root. The extreme arithmetic witnesses concern the
-formula on given intermediate values. Reachability from a mesh and the complete floating-point
-budget path are separate questions. The estimated triangle count is a heuristic. The geometry
-and timing comparison for one gap case is in the
-[OpenSoupWrapBenchmark](../../benchmarks/OpenSoupWrapBenchmark/README.md#coarsening-budget-on-a-narrow-gap).
-
-The mixed discriminant overflow replay above feeds synthetic intermediate values into the formula.
-The range queries additionally check the formula under conservative input enclosures. A supported
-coordinate has magnitude at most `2^128`, so edge components have magnitude at most `2^129`,
-edge lengths are below `2^131`, and per-triangle areas are below `2^262`. The corner list
-and distinct edge and component counts fit in an Int32. Summing at most that many positive
-terms leaves headroom in the `2^300` area and `2^192` length enclosures.
-The per-component areas partition the original triangle contributions, and each of the
-two sum levels adds only rounding headroom to that bound. The latter also covers a sum of per-component disc rim
-terms, each below `2^152`. With the existing coefficient and ratio bounds, Z3 checks the
-enclosure for the bulk and rim operands and a discriminant below `2^436` after allowing
-extra factor-of-two headroom for each operand. The solver scope starts at the supplied
-term enclosures. The argument connecting them to the geometry and sums is separate.
-
-The **scale factor** overflow is reachable on an in-range unit mesh. Before the
-fix, the minimum positive binary64 request for both alpha and offset gave a finite
-coarsened alpha, an infinite factor and an infinite adjusted offset. The fallback
-computes the offset as the exact quotient `offset * coarse / alpha` with one
-binary64 rounding. The factor remains infinite in the diagnostic. A ground replay
-also shows that dividing the requested offset by alpha first can overflow with a
-finite rounded result. The public API results and scale controls are in
-[the benchmark](../../benchmarks/OpenSoupWrapBenchmark/README.md#range-and-public-api-replay).
-
-The weld-cell follow-up checks a different overflow. Clamping grid indices
-merged distinct corners before computing the estimator's area and rim terms.
-A ground replay exhibits the collision and another exhibits cell width
-underflow. The real arithmetic check starts from the binary64 spacing bound
-`gap >= |coordinate| / 2^53` and the conservative wide-index bound
-`|coordinate| >= 2^62 * cell_width` (written in the model; it is not read from `CellIndexLimit`).
-Under these premises it rules out a distinct representable coordinate in the same cell on that axis. The production key uses the exact
-coordinate there and the ordinary grid index on each unsaturated axis.
-
-The frame audit adds three ground binary64 replays. The ordinary box
-margin loses bits when the UTM y offset is applied and removed, and the
-dyadic `1/8` margin survives that operation. The z coordinate of the first
-Steiner point in the dyadic control has an unrepresentable exact sum with
-the UTM z offset. Rounding that sum then mapping it back reproduces the
-coordinate measured in the translated run. These replays cover concrete
-arithmetic steps. The benchmark separately exercises the full carving.
-[Frame audit](../../benchmarks/OpenSoupWrapBenchmark/README.md#carving-under-translation)
-
-[Solver output](results/alpha_wrap_budget_2026-11-27.json)
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
+```
 
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
 

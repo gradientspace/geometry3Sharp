@@ -1,0 +1,84 @@
+{
+  "assets": [
+    {
+      "path": "abc/00000177.step",
+      "url": "https://concept-collection.github.io/abc-step-1000/step/00000177_b21aa794b6b64d87a57c245e_step_007.step.gz",
+      "sha256": "0dc116b2bd8068655385189de798b599d5e75dd7d73e9a388d473f3a37a4cbe1",
+      "gzip": true
+    },
+    {
+      "path": "abc/00000325.step",
+      "url": "https://concept-collection.github.io/abc-step-1000/step/00000325_3062bccff48e47a2b9de05e3_step_020.step.gz",
+      "sha256": "297dee9cc0ba04c877f8772c03a5569af4ca9ea1649d42581154a6cbbc509c5f",
+      "gzip": true
+    },
+    {
+      "path": "abc/00000342.step",
+      "url": "https://concept-collection.github.io/abc-step-1000/step/00000342_fe70be720f7e49fa90ded969_step_001.step.gz",
+      "sha256": "7dcac6265230b2471ab5d8d82a49f119160b27e847c276218becae5c4c942ed8",
+      "gzip": true
+    },
+    {
+      "path": "abc/00000382.step",
+      "url": "https://concept-collection.github.io/abc-step-1000/step/00000382_239bbf0e92974a32bd214366_step_003.step.gz",
+      "sha256": "45643be6b15941374c91288bf316d3e2101f277767ed55821c62ff242088c148",
+      "gzip": true
+    },
+    {
+      "path": "abc/00000684.step",
+      "url": "https://concept-collection.github.io/abc-step-1000/step/00000684_24615f5ff44d4cd5809e77a5_step_000.step.gz",
+      "sha256": "6d5e377b238798b2faceae03927d2a09154fc4ed8413dbdaa605a1c6bf555e7f",
+      "gzip": true
+    },
+    {
+      "path": "abc/00000960.step",
+      "url": "https://concept-collection.github.io/abc-step-1000/step/00000960_56fafb97eff7460ba8c04210_step_000.step.gz",
+      "sha256": "e58f56d12e3e3ac7fe422814268b0185d68ac3a92536c4441b35d98bd4f75f7f",
+      "gzip": true
+    }
+  ],
+  "abc_index": [
+    {
+      "id": "00000177",
+      "name": "00000177_b21aa794b6b64d87a57c245e_step_007.step",
+      "path": "step/00000177_b21aa794b6b64d87a57c245e_step_007.step.gz",
+      "stepBytes": 18129,
+      "gzBytes": 3170
+    },
+    {
+      "id": "00000325",
+      "name": "00000325_3062bccff48e47a2b9de05e3_step_020.step",
+      "path": "step/00000325_3062bccff48e47a2b9de05e3_step_020.step.gz",
+      "stepBytes": 20315,
+      "gzBytes": 3465
+    },
+    {
+      "id": "00000342",
+      "name": "00000342_fe70be720f7e49fa90ded969_step_001.step",
+      "path": "step/00000342_fe70be720f7e49fa90ded969_step_001.step.gz",
+      "stepBytes": 18200,
+      "gzBytes": 3248
+    },
+    {
+      "id": "00000382",
+      "name": "00000382_239bbf0e92974a32bd214366_step_003.step",
+      "path": "step/00000382_239bbf0e92974a32bd214366_step_003.step.gz",
+      "stepBytes": 18379,
+      "gzBytes": 3272
+    },
+    {
+      "id": "00000684",
+      "name": "00000684_24615f5ff44d4cd5809e77a5_step_000.step",
+      "path": "step/00000684_24615f5ff44d4cd5809e77a5_step_000.step.gz",
+      "stepBytes": 28434,
+      "gzBytes": 4608
+    },
+    {
+      "id": "00000960",
+      "name": "00000960_56fafb97eff7460ba8c04210_step_000.step",
+      "path": "step/00000960_56fafb97eff7460ba8c04210_step_000.step.gz",
+      "stepBytes": 22551,
+      "gzBytes": 3896
+    }
+  ]
+}

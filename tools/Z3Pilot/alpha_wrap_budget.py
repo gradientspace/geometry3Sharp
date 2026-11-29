@@ -5,16 +5,15 @@ The real model is the budget algebra, not a bound on wrap output size.
 
 Scope of the claims. Only `mixed_quadratic_branch_can_miss_exact_budget` transcribes code: the
 quadratic branch of MeshAlphaWrap.cs (`4 * budget`, the `2 * budget` denominator); mutating either
-turns it sat. The monotonicity and weld-cell obligations and the ratio clamp follow from their own
-premises (written here, `2^62` is not read from `CellIndexLimit`; the clamp is true by the meaning of
-`If`, NaN from `Math.Min` is not modelled), and the range obligations link to `RangeMin`/`RangeMax`
-by the README prose only: they document the reasoning. The `replay_fp` checks are Python / Z3
-ground re-derivations of the arithmetic (some through `fractions`, one through a Python copy of the
-legacy weld clamp); none of them runs the C#. The `mutant_*` rows rerun an obligation's goal with
+turns it sat. The monotonicity obligations and the ratio clamp follow from their own premises (the
+clamp is true by the meaning of `If`, NaN from `Math.Min` is not modelled), and the range obligations
+link to `RangeMin`/`RangeMax` by the README prose only: they document the reasoning. The `replay_fp`
+checks are Python / Z3 ground re-derivations of the arithmetic (some through `fractions`); none of them
+runs the C#. The weld-cell clamp is fixed in the frame normalization of AlphaWrapEstimate (#1745) and
+covered by the alpha_wrap_estimate pilot, not here. The `mutant_*` rows rerun an obligation's goal with
 one premise or term mutated and expect sat. Not modelled: the branch choice and the square-root
 branch, the cap comparison and `Math.Max(1.0, MaxAlphaCoarsening)`, the `ExactPoint3` fallback,
-`outside_range` and the extent rule, the finite-box check, `pos`/`Terms()`/`OpeningFactor`, and the
-`(long)` cast with its signed-zero key.
+`outside_range` and the extent rule, the finite-box check and `pos`/`Terms()`/`OpeningFactor`.
 """
 from fractions import Fraction
 import math
@@ -56,31 +55,6 @@ def real_obligations(timeout_ms):
                    excess(b) > 0, 'unsat', timeout_ms, 'QF_NRA'),
         check_expr('mutant_without_rim_term_can_miss_exact_budget', mutant_branch,
                    excess(a) != 0, 'sat', timeout_ms, 'QF_NRA'),
-    ]
-
-
-TERMS_SOURCE = 'mesh_ops/AlphaWrapEstimate.cs'
-TERMS_ANCHORS = [
-    ('public const double OpeningFactor =', 'public static double OpenArea(', '307c00ec243b8c09968a66ef02171336bab1cf481878bc2582dcf48b72311279'),
-    ('double cell = alpha / WeldCells;', 'comp = new int[nv];', '7dc600ba9fdc4a1434ff0aa2a7547ae6d0c88e1f0abf24ae9f37e5de583d599c'),
-    ('pos = new Vector3d[nv];', 'var chain = new int[nv];', '23ae3b16b0cda7d1e0fac52106ac7902a5b98ad75768997085043d601b923eba'),
-    ('public static EstimateTerms Terms(', 'public static double LargestOpening(', '862ecfbc33be1f98e971f9d34da43fbf2b41a0f484dd760940f82f94d1abdc1e'),
-    ('const double CellIndexLimit', 'static void CountEdge', '0a12ef70891cf9da5255efdf888b4531b79597fc3640b48e2866f3da470c04c2'),
-]
-
-
-def weld_cell_obligations(timeout_ms):
-    magnitude, width, gap = z3.Reals('coordinate_magnitude weld_cell_width adjacent_coordinate_gap')
-    # The gap to any neighboring binary64 coordinate is at least |coordinate| / 2^53.
-    # A rounded quotient outside +/-9e18 has exact magnitude above 2^62.
-    premises = [width > 0, magnitude >= 2**62*width, 2**53*gap >= magnitude]
-    return [
-        check_expr('wide_index_premises_are_reachable', premises, gap > width, 'sat', timeout_ms, 'QF_LRA'),
-        check_expr('wide_index_can_have_distinct_coordinates_in_one_cell', premises,
-                   gap <= width, 'unsat', timeout_ms, 'QF_LRA'),
-        check_expr('narrow_index_can_have_distinct_coordinates_in_one_cell',
-                   [width > 0, magnitude >= 2**52*width, 2**53*gap >= magnitude],
-                   gap <= width, 'sat', timeout_ms, 'QF_LRA'),
     ]
 
 
@@ -136,10 +110,6 @@ def replay_fp():
     legacy_offset = z3.fpMul(rnd, fp(minsub), factor)
     wide_offset = 2.0**-49
     exact_offset = lambda offset: Fraction(offset) * Fraction(coarse_alpha) / Fraction(minsub)
-    translated, other_corner = 2.0**57, 2.0**57 + 64
-    width = 2.0**-7
-    limit = 9e18
-    old_index = lambda v: min(limit, math.floor(v / width))
     # Inputs and measured first Steiner coordinates from --frame-audit.
     padding = 1e-3 * math.sqrt((65 / 32)**2 + 2)
     ordinary_alpha, dyadic_alpha = 0.026868839879520764, (0.125 - padding) / 4
@@ -159,11 +129,6 @@ def replay_fp():
         'dyadic_first_steiner_z_roundtrip_matches_utm_run':
             same(z3.fpSub(rnd, rounded_steiner, fp(shift_z)), utm_steiner_z)
             and Fraction(local_steiner_z) + Fraction(shift_z) != Fraction(local_steiner_z + shift_z),
-        'legacy_weld_cell_clamp_collapses_two_distinct_corners':
-            old_index(translated) == old_index(other_corner) == limit
-            and not same(fp(translated), other_corner),
-        'smallest_alpha_underflows_weld_cell_width':
-            same(z3.fpDiv(rnd, fp(minsub), fp(8)), 0.0),
         'factor_overflows_but_same_ratio_coarsened_offset_is_finite':
             same(factor, math.inf) and same(legacy_offset, math.inf)
             and float(exact_offset(minsub)) == coarse_alpha
@@ -200,8 +165,7 @@ def replay_fp():
 
 def run(timeout_ms=8000):
     source_contract(SOURCE, ANCHORS)
-    source_contract(TERMS_SOURCE, TERMS_ANCHORS)
-    rows = real_obligations(timeout_ms) + discriminant_range_obligations(timeout_ms) + weld_cell_obligations(timeout_ms)
+    rows = real_obligations(timeout_ms) + discriminant_range_obligations(timeout_ms)
     f64 = z3.Float64()
     ratio = z3.FP('uncapped_ratio', f64)
     maximum = z3.FPVal(1e6, f64)

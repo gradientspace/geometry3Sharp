@@ -36,16 +36,6 @@ class AlphaWrapBudgetTests(TestCase):
              'const double RangeMin = 1e-38'),
             (alpha_wrap_budget.SOURCE, alpha_wrap_budget.ANCHORS, '1e-3 * Math.Max(diag, offset)',
              '2e-3 * Math.Max(diag, offset)'),
-            (alpha_wrap_budget.TERMS_SOURCE, alpha_wrap_budget.TERMS_ANCHORS,
-             'public const double WeldCells = 8.0;', 'public const double WeldCells = 16.0;'),
-            (alpha_wrap_budget.TERMS_SOURCE, alpha_wrap_budget.TERMS_ANCHORS,
-             'long kx = WideCellKey(p.x, x, 1, ref exactAxes);', 'long kx = WideCellKey(p.x, x, 2, ref exactAxes);'),
-            (alpha_wrap_budget.TERMS_SOURCE, alpha_wrap_budget.TERMS_ANCHORS,
-             'pos[corner[i]] = tris[i];', 'pos[corner[i]] = 2 * tris[i];'),
-            (alpha_wrap_budget.TERMS_SOURCE, alpha_wrap_budget.TERMS_ANCHORS,
-             'terms.OpenArea += area[root];', 'terms.OpenArea += 2 * area[root];'),
-            (alpha_wrap_budget.TERMS_SOURCE, alpha_wrap_budget.TERMS_ANCHORS,
-             'Math.Abs(index) <= CellIndexLimit', 'Math.Abs(index) < CellIndexLimit'),
         ):
             with self.subTest(path=path, mutation=before), TemporaryDirectory() as directory:
                 root = Path(directory)
