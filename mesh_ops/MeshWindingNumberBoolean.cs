@@ -337,13 +337,13 @@ namespace gs
             if (Cancelled() || contour == null)
                 return false;
 
-            Result = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, Cancelled, end_phase);
+            DMesh3 processed = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, Cancelled, end_phase);
             // a cancel first seen during the post-processing skipped (part of) it: the mesh is not the result (#1818); the latch keeps a
-            // cancel that CancelF reports once (and that the post-processing consumed) seen
-            if (Cancelled()) {
-                Result = null;
+            // cancel that CancelF reports once (and that the post-processing consumed) seen. Result is set after this last poll, so a
+            // CancelF that throws there leaves no result either
+            if (Cancelled())
                 return false;
-            }
+            Result = processed;
             return true;
         }
 
