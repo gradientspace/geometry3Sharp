@@ -1052,13 +1052,21 @@ def order_and_margin(c, r):
 @entry('BT-7 the batching term of the decision margin', WIND,
        ['double sumOrderErr = sum_order_and_batching_err(boundary.Length, tree.TotalWeight);',
         'return 7.5e-16 * (double)boundaryCount * totalWeight + BatchAtan2Err * (totalWeight / MaxAngleBatch + 1.0);',
-        'const double BatchAtan2Err = 3.5e-15;'],
-       'a batch of at most 12 complex factors (1 + i t), |t| <= 0.25, closed by Atan2, differs from the sum of the angles of its edges by less than 31 u; the batches of the full sum are at most sum|w| / 12 + 1',
+        'const double BatchAtan2Err = 4.0e-15;'],
+       'a batch of at most 12 complex factors (1 + i t), |t| <= 0.25, closed by Atan2, differs from the sum of the angles of its edges by at most 22.0 u (32.5 u with an Atan2 within 2 ulp); the batches of the full sum are at most sum|w| / 12 + 1',
        'MaxAngleBatch = 12, |t| <= BatchTanLimit = 0.25 (the design note, "The decision margin")',
-       'BatchAtan2Err (sum|w| / 12 + 1), BatchAtan2Err = 3.5e-15')
+       'BatchAtan2Err (sum|w| / 12 + 1), BatchAtan2Err = 4.0e-15')
 def batching_term(c, r):
-    # 31 u against the constant, and the count of batches: a batch closes after 12 weight units, only the last closes early
-    r.add('3.5e-15 against 31 u', Verdict(Fraction(35, 10**16) >= 31 * U, Fraction(35, 10**16) / (31 * U), 'the constant is %.3f of 31 u = %.4e' % (float(Fraction(35, 10**16) / (31 * U)), float(31 * U))))
+    # the terms of the design note ("The error of one batch"), in u: the products 13.7, the rounding of t 12 x 0.236, the reference atans
+    # 12 x 0.125 (0.5 under an Atan2 within 2 ulp), the rounded w * angle for w = 3, 4: 4 x 0.5, the final Atan2 2 (8 within 2 ulp)
+    products, t_round, w_round = Fraction(137, 10), 12 * Fraction(236, 1000), 4 * Fraction(1, 2)
+    correct = products + t_round + 12 * Fraction(1, 8) + w_round + 2
+    two_ulp = products + t_round + 12 * Fraction(1, 2) + w_round + 8
+    constant = Fraction(4, 10**15) / U
+    r.add('a batch with a correctly rounded Atan2 (%.2f u) against 4.0e-15' % float(correct), Verdict(correct <= constant, constant / correct, 'the constant is %.1f u' % float(constant)))
+    r.add('a batch with an Atan2 within 2 ulp (%.2f u) against 4.0e-15' % float(two_ulp), Verdict(two_ulp <= constant, constant / two_ulp, 'the constant is %.1f u' % float(constant)))
+    # |t| <= 0.25: the rounding of t moves atan(t) by at most t / (1 + t^2) u
+    r.add('t / (1 + t^2) <= 0.236 for |t| <= 0.25', Verdict(Fraction(1, 4) / (1 + Fraction(1, 16)) <= Fraction(236, 1000), Fraction(236, 1000) / (Fraction(1, 4) / (1 + Fraction(1, 16))), 'at |t| = 0.25'))
     for w in (1, 11, 12, 13, 24, 25, 1000):
         batches = -(-w // 12)
         r.add('batches of weight %d: ceil(w / 12) <= w / 12 + 1' % w, Verdict(batches <= Fraction(w, 12) + 1, Fraction(w, 12) + 1 - batches + 1, '%d batches' % batches))

@@ -445,7 +445,7 @@ namespace g3
         ///       7.5e-16 N sum|w| &gt;= 2 u pi / (1 - 0.0099) N sum|w| (BT-4 in tools/ErrorBoundAudit/bounds.py);
         ///   (2) the batching: the tree evaluates every leaf edge by boundary_edge_angle_x, the full sum evaluates the edges
         ///       with a small positive weight as batches of up to MaxAngleBatch complex factors (boundary_sum_x). A batch
-        ///       differs from the sum of its edges' angles by at most BatchAtan2Err = 3.5e-15 rad (31 u, see the constants
+        ///       differs from the sum of its edges' angles by at most BatchAtan2Err = 4.0e-15 rad (36 u, see the constants
         ///       at "Coupled Antipodal boundary term"; fewer factors give less). The weight sum of the batched edges is at most
         ///       sum|w|, a batch closes after MaxAngleBatch weight units, and only the last one closes early, so there are at most
         ///       sum|w| / MaxAngleBatch + 1 batches: BatchAtan2Err (sum|w| / MaxAngleBatch + 1) in total (BT-7).
@@ -622,7 +622,7 @@ namespace g3
             // A1 (the evaluation error of every replaced edge is at most 1e-14, design note, "The decision margin") is proved for
             // edges that take the fast path of boundary_edge_angle_x; the certificate makes sure that every edge of an accepted
             // node does (no rescaling, no extreme path, no exact fallback). A node that fails it is descended into, and its leaf
-            // edges are evaluated via boundary_edge_angle_x (within < 3.5e-15 rad per batch of boundary_sum_x, well inside the
+            // edges are evaluated via boundary_edge_angle_x (within < 4.0e-15 rad per batch of boundary_sum_x, well inside the
             // 1e-12 per-edge charge).
             if (!fast_path_certificate(d, r, dy, dz))
                 return 0;
@@ -1719,14 +1719,16 @@ namespace g3
         //      cancels bit-for-bit in num / den.
         //   3. Multiplying up to MaxAngleBatch = 12 factors (1 + i * t_j) keeps |sum theta_j| <= 2.940 rad < pi
         //      (0.20 rad margin from the branch cut) and |re + i * im| in [1, (17/16)^6] ~ [1, 1.44] (no over/underflow).
-        //   4. Rounding error over a 12-factor batch plus CoreMath.Atan2 is < 31 u < 3.5e-15 rad (< 2.9e-16 rad per weight unit),
-        //      3000x below the 1e-12 rad per-edge budget charged by BoundaryTree.
+        //   4. Rounding error over a 12-factor batch plus CoreMath.Atan2 (correctly rounded) is 22.0 u (32.5 u if Atan2 were only within
+        //      2 ulp; derivation in the design note and BT-7), below BatchAtan2Err = 36 u = 4.0e-15 rad (< 3.4e-16 rad per weight unit),
+        //      2500x below the 1e-12 rad per-edge budget charged by BoundaryTree.
         const double FastLowThresh = 7.8886090522101181e-31;   // 2^-100
         const double FastHighThresh = 1.2676506002282294e30;   // 2^100
         const int MaxAngleBatch = 12;
         const int MaxBatchWeight = 4;
-        // the error of one batch (31 u = 3.44e-15, rounded up); used by the decision margin (sum_order_and_batching_err)
-        const double BatchAtan2Err = 3.5e-15;
+        // the error of one batch: 36 u = 4.0e-15 rad, covering the 22.0 u of the derivation with CoreMath.Atan2 correctly rounded and
+        // the 32.5 u of a model with an Atan2 within 2 ulp (design note, "The decision margin", batching row; BT-7); used by sum_order_and_batching_err
+        const double BatchAtan2Err = 4.0e-15;
         const double BatchTanLimit = 0.25;
 
         sealed class BoundaryScratch
@@ -1742,7 +1744,8 @@ namespace g3
             public double[] EAn = Array.Empty<double>();
             public double[] EDotYZ = Array.Empty<double>();
             public double[] ES1 = Array.Empty<double>();
-            public double[] EAbsDotYZ = Array.Empty<double>();
+            public double[] EAbsDotYZ = Array.Empty<double>();   // |ay by|
+            public double[] EAbsAzBz = Array.Empty<double>();   // |az bz|
 
             public void EnsureVerts(int nVerts)
             {
@@ -1767,6 +1770,7 @@ namespace g3
                     EDotYZ = new double[nEdges];
                     ES1 = new double[nEdges];
                     EAbsDotYZ = new double[nEdges];
+                    EAbsAzBz = new double[nEdges];
                 }
             }
         }
@@ -1834,7 +1838,7 @@ namespace g3
                         double prod = vdaArr[va] * vdaArr[vb];
                         double den = prod + dotYZ;
                         double s1 = Math.Abs(p1) + Math.Abs(p2);
-                        double s2 = prod + (Math.Abs(ay * by) + Math.Abs(az * bz));
+                        double s2 = prod + Math.Abs(ay * by) + Math.Abs(az * bz);   // the association of boundary_edge_angle_x (so the batch test and the leaf agree)
                         if (an <= BatchTanLimit * den && an + den >= FastAngleRatio * (s1 + s2)) {
                             t = num / den;
                             batched = true;
@@ -1900,7 +1904,7 @@ namespace g3
             double dotYZ = ay * by + az * bz;
             double den = prod + dotYZ;
             double s1 = Math.Abs(p1) + Math.Abs(p2);
-            double s2 = prod + (Math.Abs(ay * by) + Math.Abs(az * bz));
+            double s2 = prod + Math.Abs(ay * by) + Math.Abs(az * bz);   // the association of boundary_edge_angle_x (so the batch test and the leaf agree)
             if (an <= BatchTanLimit * den && an + den >= FastAngleRatio * (s1 + s2)) {
                 t = num / den;
                 return true;
@@ -1928,7 +1932,7 @@ namespace g3
             }
 
             int[] edgeVA = bEdgeVA, edgeVB = bEdgeVB;
-            double[] eNum = sc.ENum, eAn = sc.EAn, eDotYZ = sc.EDotYZ, eS1 = sc.ES1, eAbsDotYZ = sc.EAbsDotYZ;
+            double[] eNum = sc.ENum, eAn = sc.EAn, eDotYZ = sc.EDotYZ, eS1 = sc.ES1, eAbsDotYZ = sc.EAbsDotYZ, eAbsAzBz = sc.EAbsAzBz;
             for (int i = 0; i < nEdges; ++i) {
                 int va = edgeVA[i], vb = edgeVB[i];
                 double ay = vyArr[va], az = vzArr[va];
@@ -1940,7 +1944,8 @@ namespace g3
                 eAn[i] = Math.Abs(num);
                 eDotYZ[i] = ay * by + az * bz;
                 eS1[i] = Math.Abs(p1) + Math.Abs(p2);
-                eAbsDotYZ[i] = Math.Abs(ay * by) + Math.Abs(az * bz);
+                eAbsDotYZ[i] = Math.Abs(ay * by);
+                eAbsAzBz[i] = Math.Abs(az * bz);
             }
         }
 
@@ -1972,7 +1977,7 @@ namespace g3
 
             BoundaryEdge[] edges = boundary;
             int[] edgeVA = bEdgeVA, edgeVB = bEdgeVB;
-            double[] eNum = sc.ENum, eAn = sc.EAn, eDotYZ = sc.EDotYZ, eS1 = sc.ES1, eAbsDotYZ = sc.EAbsDotYZ;
+            double[] eNum = sc.ENum, eAn = sc.EAn, eDotYZ = sc.EDotYZ, eS1 = sc.ES1, eAbsDotYZ = sc.EAbsDotYZ, eAbsAzBz = sc.EAbsAzBz;
             bool allUnit = bAllUnitWeight;
             int nEdges = edges.Length;
 
@@ -1989,7 +1994,7 @@ namespace g3
                         double prod = vdaArr[va] * vdaArr[vb];
                         double den = prod + eDotYZ[i];
                         double an = eAn[i];
-                        double s2 = prod + eAbsDotYZ[i];
+                        double s2 = prod + eAbsDotYZ[i] + eAbsAzBz[i];
                         if (an <= BatchTanLimit * den && an + den >= FastAngleRatio * (eS1[i] + s2)) {
                             t = eNum[i] / den;
                             batched = true;

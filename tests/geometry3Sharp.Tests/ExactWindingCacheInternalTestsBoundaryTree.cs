@@ -358,10 +358,10 @@ namespace geometry3Sharp.Tests
         }
 
         // The margin's order-and-batching term against the two derived terms (design note, "The decision margin"; BT-4 and BT-7 of
-        // tools/ErrorBoundAudit/bounds.py): 2 N u pi sum|w| / (1 - N u) for the order of the additions, plus one batch error of 31 u
+        // tools/ErrorBoundAudit/bounds.py): 2 N u pi sum|w| / (1 - N u) for the order of the additions, plus one batch error of 36 u
         // for every batch of MaxAngleBatch = 12 weight units that the full sum closes. With only the order term (7.5e-16 N sum|w|,
         // the margin before the batching term) a boundary of a few edges is not covered: the batches of the full sum differ from
-        // the leaf edges of the tree (boundary_edge_angle_x) by up to 31 u each.
+        // the leaf edges of the tree (boundary_edge_angle_x) by up to 22 u each (36 u charged).
         [Theory]
         [InlineData(1, 1.0)]
         [InlineData(3, 3.0)]
@@ -375,11 +375,37 @@ namespace geometry3Sharp.Tests
             double u = Math.Pow(2.0, -53);
             double order = 2.0 * n * u * Math.PI * totalWeight / (1.0 - 0.0099);
             double batches = Math.Ceiling(totalWeight / 12.0);
-            double needed = order + 31.0 * u * batches;
+            double needed = order + 36.0 * u * batches;
             double err = ExactWindingCache.sum_order_and_batching_err(n, totalWeight);
             Assert.True(err >= needed, $"N={n}, W={totalWeight}: {err:E4} < {needed:E4}");
             // the value itself (a changed constant is not an equivalent mutant: it is the margin of every tree decision)
-            Assert.True(Math.Abs(err - (7.5e-16 * n * totalWeight + 3.5e-15 * (totalWeight / 12.0 + 1.0))) <= 1e-15 * err, $"{err:R}");
+            Assert.True(Math.Abs(err - (7.5e-16 * n * totalWeight + 4.0e-15 * (totalWeight / 12.0 + 1.0))) <= 1e-15 * err, $"{err:R}");
+        }
+
+        // The test of the batch fast path (boundary_sum_x, the row variant, try_extreme_edge_batch_t) and the leaf edge
+        // (boundary_edge_angle_x) must make the same decision for every edge: an edge that the full sum batches must not go to
+        // accurate_edge_angle_x as a leaf, or the per-batch bound (36 u) would compare against the accurate value (the fast
+        // path is proved only to 1.8e-13 there). The two used to differ in the association of s2 = prod + |ay by| + |az bz|
+        // (prod + (|ay by| + |az bz|) in the batch test): for this input the batch test accepted the edge, the leaf did not.
+        [Fact]
+        public void BatchTest_AndLeafEdge_AgreeOnTheFastPath_ForAnInputWhereS2AssociatesDifferently()
+        {
+            var p = new Vector3d(-0.1265383571819964, -0.2370717762756166, -0.2918879677476814);
+            var a = new Vector3d(0.06461753963114414, -0.7102192188908607, -0.6536403892922866);
+            var b = new Vector3d(-0.2907565828510188, 0.09292983472035865, -0.04843294272810161);
+            var c = new Vector3d(0.35, 0.4, 0.45);
+            var m = new DMesh3();
+            m.AppendTriangle(m.AppendVertex(a), m.AppendVertex(b), m.AppendVertex(c));
+            ExactWindingCache cache = new DMeshAABBTree3(m, true).GetExactWindingCache();
+
+            int Accurate(Action act) { int before = ExactWindingCache.AccurateEdgeAngleCalls; act(); return ExactWindingCache.AccurateEdgeAngleCalls - before; }
+            int leaves = 0;
+            leaves += Accurate(() => ExactWindingCache.boundary_edge_angle_x(p, a, b));
+            leaves += Accurate(() => ExactWindingCache.boundary_edge_angle_x(p, b, c));
+            leaves += Accurate(() => ExactWindingCache.boundary_edge_angle_x(p, c, a));
+            Assert.True(leaves >= 1, "the input has to send the edge (a, b) to the accurate evaluation as a leaf");
+            int full = Accurate(() => cache.Evaluate(p));
+            Assert.Equal(leaves, full);
         }
 
         [Fact]
