@@ -102,7 +102,8 @@ def clip_interval_obligations(timeout_ms):
     ]
 
 
-EB, SB = 5, 8          # the small binary format of the gap_exceeds model: min normal 2^-14, max about 2^16
+EB, SB = 5, 7          # the small binary format of the gap_exceeds model: min normal 2^-14, max about 2^16
+DIV_SB = 5
 
 
 def gap_exceeds_obligations(timeout_ms):
@@ -111,11 +112,14 @@ def gap_exceeds_obligations(timeout_ms):
     new: the squared comparison is taken iff gap2 is normal and finite, whatever gap is, else the unsquared one;
     old: the squared comparison was taken iff gap * gap was also normal and finite, so the path depended on gap.
     Monotone in gap: gap1 <= gap2 and the answer at gap1 is true imply true at gap2.
+    The monotone proof is for any gap2, len, lim and margin (they do not depend on gap: the path is fixed before gap enters),
+    so it splits into the two comparisons; the mutated rerun and the reachability keep the related values
+    (gap2 = margin^2 * l2, len = sqrt(l2), lim = margin * len) so that the old rule's counterexample is a real one of the model.
     """
     fs = z3.FPSort(EB, SB)
     rm = z3.RNE()
-    zero, one = z3.FPVal(0.0, fs), z3.FPVal(1.0, fs)
-    min_normal = z3.FPVal(2.0 ** -14, fs)
+    zero = z3.FPVal(0.0, fs)
+    min_normal = z3.FPVal(2.0 ** (2 - 2 ** (EB - 1)), fs)
     margin, l2, g1, g2 = (z3.FP(n, fs) for n in ('margin', 'l2', 'gap_a', 'gap_b'))
     m2 = z3.fpMul(rm, margin, margin)
     normal = lambda v: z3.And(z3.fpGEQ(v, min_normal), z3.Not(z3.fpIsInf(v)))
@@ -134,15 +138,31 @@ def gap_exceeds_obligations(timeout_ms):
     base = [z3.fpGT(margin, zero), z3.fpGT(l2, zero), z3.Not(z3.fpIsInf(l2)), z3.Not(z3.fpIsNaN(margin)),
             z3.fpGT(g1, zero), z3.fpLEQ(g1, g2), z3.Not(z3.fpIsInf(g2)), z3.Not(z3.fpIsNaN(g2)), z3.Not(z3.fpIsNaN(l2)),
             z3.Not(z3.fpIsInf(margin))]
-    non_monotone = lambda old: z3.And(result(g1, old), z3.Not(result(g2, old)))
+    # the new rule, branch by branch, for any (gap2, len, lim, margin) with the premises the C# establishes before gap enters
+    fgap2, flen, flim, fmargin = (z3.FP(n, fs) for n in ('any_gap2', 'any_len', 'any_lim', 'any_margin'))
+    free = [z3.fpGT(g1, zero), z3.fpLEQ(g1, g2), z3.Not(z3.fpIsInf(g2)), z3.Not(z3.fpIsNaN(g2)),
+            z3.fpGT(flen, zero), z3.Not(z3.fpIsInf(flen)), z3.Not(z3.fpIsNaN(flen)), z3.fpGT(fmargin, zero), z3.Not(z3.fpIsNaN(fmargin)),
+            z3.Not(z3.fpIsInf(fmargin)), z3.Not(z3.fpIsNaN(flim)), z3.Not(z3.fpIsNaN(fgap2))]
+    sq1, sq2 = z3.fpMul(rm, g1, g1), z3.fpMul(rm, g2, g2)
+    sq_nonmono = z3.And(z3.fpGT(sq1, fgap2), z3.Not(z3.fpGT(sq2, fgap2)))
+    lim_nonmono = z3.And(z3.fpGT(g1, flim), z3.Not(z3.fpGT(g2, flim)))
+    # the divided comparison alone (a division is the expensive part for the solver): the same claim in the format (5, DIV_SB)
+    ds = z3.FPSort(EB, DIV_SB)
+    dg1, dg2, dlen, dmargin = (z3.FP(n, ds) for n in ('div_gap_a', 'div_gap_b', 'div_len', 'div_margin'))
+    dfree = [z3.fpGT(dg1, z3.FPVal(0.0, ds)), z3.fpLEQ(dg1, dg2), z3.Not(z3.fpIsInf(dg2)), z3.Not(z3.fpIsNaN(dg2)),
+             z3.fpGT(dlen, z3.FPVal(0.0, ds)), z3.Not(z3.fpIsInf(dlen)), z3.Not(z3.fpIsNaN(dlen)), z3.Not(z3.fpIsNaN(dmargin))]
+    div_nonmono = z3.And(z3.fpGT(z3.fpDiv(rm, dg1, dlen), dmargin), z3.Not(z3.fpGT(z3.fpDiv(rm, dg2, dlen), dmargin)))
+    old_nonmonotone = z3.And(result(g1, True), z3.Not(result(g2, True)))
     return [
         check_expr('gap_exceeds_squared_path_reachable', base,
                    z3.And(path_a_ok, normal(z3.fpMul(rm, g1, g1))), 'sat', timeout_ms),
         check_expr('gap_exceeds_unsquared_path_reachable', base,
                    z3.And(z3.Not(path_a_ok), normal(lim)), 'sat', timeout_ms),
-        check_expr('gap_exceeds_is_monotone_in_gap', base, non_monotone(False), 'unsat', timeout_ms),
+        check_expr('gap_exceeds_squared_comparison_is_monotone_in_gap', free, sq_nonmono, 'unsat', timeout_ms),
+        check_expr('gap_exceeds_limit_comparison_is_monotone_in_gap', free, lim_nonmono, 'unsat', timeout_ms),
+        check_expr('gap_exceeds_divided_comparison_is_monotone_in_gap', dfree, div_nonmono, 'unsat', timeout_ms),
         check_expr('mutated_gap_exceeds_path_chosen_by_gap_squared_is_not_monotone', base,
-                   non_monotone(True), 'sat', timeout_ms),
+                   old_nonmonotone, 'sat', timeout_ms),
     ]
 
 

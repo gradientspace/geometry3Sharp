@@ -1154,9 +1154,25 @@ Run `python3 tools/Z3Pilot/alpha_wrap_oracle.py` (or `python3 -m unittest discov
 
 - **Face-plane box projection (`face_separates`):** proves that `bmin` (sum of the per-axis minimum of `axis_k * mn_k`, `axis_k * mx_k`) and `bmax` bound `axis · p` for every point `p` in `[mn, mx]` (real arithmetic; the rounding argument, that both sums add in the same order, is in the C# comment). Mutated reruns: `bmin` selecting the maximum, `bmax` selecting the minimum, no sign selection.
 - **Interval clip (`clip`):** proves the sign-selected products enclose `x * inv` for `dir > 0` and `dir < 0` (real arithmetic; the `Down`/`Up` widening is not modelled; the non-finite-reciprocal branch of `clip` is inside the pinned span for drift detection only, not modelled; the outward-rounding layers (box `Down`/`Up`, reciprocal bracket, product `Down`/`Up`) are defence in depth: each alone covers the rounding error of the step it brackets, so removing one layer is not observable and only removing all of them is, as `FirstEntry_OppositeRoundingInClip_MatchesBruteForce` shows). Mutated reruns: the reciprocal bounds swapped, for each direction.
-- **`gap_exceeds` control flow:** a small binary format (5 exponent, 8 significand bits; a binary64 multiplier is too slow for the solver) model of the path rule: the squared comparison iff `gap2 = margin^2 * l2` is normal and finite, whatever `gap` is. Proves the answer is monotone in `gap`. The mutated rerun (the old rule: also requires `gap * gap` normal) is SAT, with its counterexample in the (5,8) format; in binary64 the non-monotone cases lie near `margin * len = 2^-511` (the C# test `GapExceeds_IsMonotoneInGap_NearTheSquaredRangeEdge` runs the real code).
+- **`gap_exceeds` control flow:** a small binary format (5 exponent, 7 significand bits; a binary64 multiplier is too slow for the solver) model of the path rule: the squared comparison iff `gap2 = margin^2 * l2` is normal and finite, whatever `gap` is. Proves the answer is monotone in `gap`. The mutated rerun (the old rule: also requires `gap * gap` normal) is SAT, with its counterexample in the (5,7) format; in binary64 the non-monotone cases lie near `margin * len = 2^-511` (the C# test `GapExceeds_IsMonotoneInGap_NearTheSquaredRangeEdge` runs the real code).
 - **Not modelled, not pinned:** the slab slack (derivation in the C# comment at `tet_rec`), `Tet`, `Seg`, `box_box_apart`, `sphere_entry`. Their behaviour is tested in C#.
 - **Binary64 witnesses:** arithmetic facts about the inputs of the C# regression tests (`margin^2` underflow or subnormal, `margin^2 * l2` overflow, `1 / dir` overflow, UTM inward rounding, 3-rounding clip). They do not run the C# code; the C# tests with the same inputs do (`TetrahedronTouches_TinyMarginAtLargeScale_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_DoesNotFalseSeparate`, `..._SubnormalMarginSquared_BoxCheckDoesNotFalsePrune`, `..._HugeMarginAtSmallScale_PreservesSeparation`, `FirstEntry_SubnormalDirection_...`, `FirstEntry_UtmSmallRadius_...`, `FirstEntry_OppositeRoundingInClip_...`).
+
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
+```
 
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
 
