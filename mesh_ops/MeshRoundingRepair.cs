@@ -375,8 +375,8 @@ namespace g3
         /// a location of a defect left after the repair, in the coordinates of the mesh the repair was given, by the first that applies:
         /// the centroid of a degenerate triangle, else of an intersecting one; the first vertex of a contact made by the rounding; the
         /// centre of the box of the first component kept for ScaleDisparity; the centre of the box of the first removed component that
-        /// counts in RemovedResolvable (RemovedComponentInfo.Bounds, when it was removed; #1805). Vector3d.Zero where none is located
-        /// (see RemainingDefectLocated, which tells that from a defect at the origin)
+        /// counts in RemovedResolvable (RemovedComponentInfo.Bounds, when it was removed; #1805). Vector3d.Zero where no defect is
+        /// located (a defect may also lie at the origin)
         /// </summary>
         public Vector3d RemainingDefectAt;
         /// <summary> true where RemainingDefectAt holds a location (it is Vector3d.Zero otherwise) </summary>
@@ -1117,6 +1117,8 @@ namespace g3
             if (at >= 0 && Mesh.IsTriangle(at)) {
                 RemainingDefectAt = Mesh.GetTriCentroid(at);
                 RemainingDefectLocated = true;
+            } else if (at >= 0) {
+                // (the first triangle of the defects is gone: no place is given, and not the place of another defect)
             } else if (RemainingFalseContacts > 0) {
                 RemainingDefectAt = Mesh.GetVertex(contactsLeft[0][0]);
                 RemainingDefectLocated = true;
