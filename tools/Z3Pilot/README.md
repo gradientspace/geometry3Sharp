@@ -751,6 +751,28 @@ factor 16 (S1), without its `1e-15` (S3), the condition `0.8 hypot` and the angl
 30 queries in about 0.6 s in all, the slowest (D1) about 0.5 s (0.45 to 0.53 s measured; one query of the whole norm took up to the 120 s timeout,
 review of #1624, hence the split); the report records each query's time; result of 2026-11-25: `results/antipodal_segment_2026-11-25.json`.
 
+* `alpha_wrap_pinch_bisection.py` checks `RefineNonManifold` / `PullPinchPoints` (`#1045`,
+  `docs/design/ALPHA_WRAP_MANIFOLD_QUALITY.md`) in `mesh_ops/MeshAlphaWrap.cs` and
+  `mesh_ops/AlphaWrapOracle.cs`. Rows read from the C# text (each has a `_control_` row that reruns it on a
+  one-change copy of the source and must be sat): the accept test of `pulled_pinch_point`
+  (`dx >= offset && dx <= PullMaxOffsets * offset`: an accepted pulled point is at most 2 offsets
+  from the input, and the test rejects the ray where `cc` lies inside the offset), the
+  `steiner >= MaxSteinerPoints` guard before the insertions of `refine_non_manifold` and of the
+  `refine_and_carve` loop (steiner stays within the limit), the `inserted == 0` break (a continuing round
+  adds Steiner points), and the `disc < 0` rejection of `sphere_entry` (a `disc <= 0` copy is sat).
+  Rows named `lemma_*` are premise-level geometry or design analysis with no C# text behind them: the pulled
+  point's parameter, separation and clearance from the offset ball, the law-of-sines angle bound, and the
+  1-Lipschitz bisection analysis (the C# does not prune; its exit bisection runs 60 fixed steps). Three
+  `binary64` replays are Python mirrors, not the C# code (Soup 42/28, the grazing tangent, the
+  `rule_intersection` 60-step stalls). The obligations are over the reals: there is no floating-point
+  link (the report lists the assumptions). `project_to_offset` and `pinch_point` are pinned for drift detection only;
+  `FirstEntry`, `rule_intersection`, `cells_moved_by_manifold_step` (the `LocalPinchTrials` confirmation) and the
+  option fields are neither pinned nor proved. The parallel-round limit guard and the quality loop are not modelled.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_pinch_bisection.py -v
+```
+
 ## Pilot 8: the plateau variant of the position search (a design, not library code)
 
 `plateau_search.py` checks the argument of docs/design/SNAP_ROUNDING_3D.md section 10 for a position search that also
@@ -919,8 +941,18 @@ and uses Z3 linear real arithmetic to check that the bound covers the corner err
 places every exact corner on the indicated side of the separation threshold. The two strict discard
 comparisons each have satisfiable assumptions. The model assumes binary64 round-to-nearest with separate
 multiplication and addition. Outward rounding and extension from the corners to the box are mathematical
-arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites.
+arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites (in `evaluate`,
+whose span also holds the threshold selection and the `UpdateTClip` call, and in the root test), and `UpdateTClip`.
+A pin starts at a marker that occurs once in the file, so it cannot match another occurrence of the same line.
 The enclosure uses `ExactInterval.Up` and the convex-combination bridge in the CCD design.
+
+The linear t-clipping (`UpdateTClip`) is checked as four real obligations (QF_NRA), one per discard: for the exact
+ratio the code computes, any `a` below `alphaLo` (above `alphaHi`) puts the exact corner coordinate
+`(1 - a) g0 + a g1` strictly beyond `ms`, given the filter enclosure `g >= lo - e` and the threshold `>= ms + e`.
+The outward rounding of the ratio (`.Lo` and `.Hi` of an `ExactInterval` quotient) only gives the direction of
+the inequality `alpha <= ratio` (`alpha >= ratio`) and is not modelled further. Three `mutant_tclip_*` rows keep
+the goal of the first obligation and mutate one term (the threshold dropped from the numerator, the closed end
+`a <= alpha`, `e` dropped from the threshold): each must be satisfiable.
 
 Removing the absolute term gives a subnormal regression case. With edge-edge inputs and all parameters
 equal to 1/2, the float corner is zero and the exact corner is −3/2 subnormal spacings. The weakened bound
@@ -1148,26 +1180,20 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-* `alpha_wrap_pinch_bisection.py` checks `RefineNonManifold` / `PullPinchPoints` (`#1045`,
-  `docs/design/ALPHA_WRAP_MANIFOLD_QUALITY.md`) in `mesh_ops/MeshAlphaWrap.cs` and
-  `mesh_ops/AlphaWrapOracle.cs`. Rows read from the C# text (each has a `_control_` row that reruns it on a
-  one-change copy of the source and must be sat): the accept test of `pulled_pinch_point`
-  (`dx >= offset && dx <= PullMaxOffsets * offset`: an accepted pulled point is at most 2 offsets
-  from the input, and the test rejects the ray where `cc` lies inside the offset), the
-  `steiner >= MaxSteinerPoints` guard before the insertions of `refine_non_manifold` and of the
-  `refine_and_carve` loop (steiner stays within the limit), the `inserted == 0` break (a continuing round
-  adds Steiner points), and the `disc < 0` rejection of `sphere_entry` (a `disc <= 0` copy is sat).
-  Rows named `lemma_*` are premise-level geometry or design analysis with no C# text behind them: the pulled
-  point's parameter, separation and clearance from the offset ball, the law-of-sines angle bound, and the
-  1-Lipschitz bisection analysis (the C# does not prune; its exit bisection runs 60 fixed steps). Three
-  `binary64` replays are Python mirrors, not the C# code (Soup 42/28, the grazing tangent, the
-  `rule_intersection` 60-step stalls). The obligations are over the reals: there is no floating-point
-  link (the report lists the assumptions). `project_to_offset` and `pinch_point` are pinned for drift detection only;
-  `FirstEntry`, `rule_intersection`, `cells_moved_by_manifold_step` (the `LocalPinchTrials` confirmation) and the
-  option fields are neither pinned nor proved. The parallel-round limit guard and the quality loop are not modelled.
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
 
 ```sh
-python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_pinch_bisection.py -v
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
 ```
 
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)

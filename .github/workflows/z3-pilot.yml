@@ -38,6 +38,7 @@ on:
       - 'math/AxisAlignedBox2d.cs'
       - 'math/MathUtil.cs'
       - 'implicit/CachingGridImplicit3d.cs'
+      - 'mesh_ops/AlphaWrapOracle.cs'
       - 'mesh_ops/IntrinsicIntegerCoordinates.cs'
       # the exact-bound inventory (docs/qa/exact-bound-inventory.md): the expansion range (adaptive_range.py, its source
       # contract also scans the library for unguarded calls of AdaptivePredicates), may_meet_box (may_meet_box.py) and the
@@ -55,8 +56,9 @@ on:
       - 'mesh_generators/TwoLevelMarchingTetrahedra.cs'
       - 'math/ExactRayTriangle.cs'
       - 'math/ExactPoint3.cs'
+      - 'mesh_ops/AlphaWrapEstimate.cs'
       - 'mesh_ops/MeshAlphaWrap.cs'
-      - 'mesh_ops/AlphaWrapOracle.cs'
+
       # the bisector predicates and their symbolic perturbation (bisector_sos.py, its source contract)
       - 'tools/PredicateCompiler/bisector.spec'
       - 'math/ExactBisectorSoS.cs'
@@ -123,6 +125,7 @@ jobs:
           Z3_SPLIT_TERMINATION_REPORT: z3-split-termination-report.json
           Z3_PILOT_FOLLOWUPS_REPORT: z3-pilot-followups-report.json
           Z3_SEPARATING_AXIS_REPORT: z3-separating-axis-report.json
+          Z3_ALPHA_WRAP_PINCH_BISECTION_REPORT: z3-alpha-wrap-pinch-bisection-report.json
           Z3_INTERVAL_SEGMENT_REPORT: z3-interval-segment-report.json
           Z3_PLATEAU_SEARCH_REPORT: z3-plateau-search-report.json
           Z3_ADAPTIVE_RANGE_REPORT: z3-adaptive-range-report.json
@@ -137,7 +140,8 @@ jobs:
           Z3_TETRAHEDRA_SHARED_FACES_REPORT: z3-tetrahedra-shared-faces-report.json
           Z3_RAY_SECOND_POINT_REPORT: z3-ray-second-point-report.json
           Z3_ANTIPODAL_SEGMENT_REPORT: z3-antipodal-segment-report.json
-          Z3_ALPHA_WRAP_PINCH_BISECTION_REPORT: z3-alpha-wrap-pinch-bisection-report.json
+          Z3_ALPHA_WRAP_ESTIMATE_REPORT: z3-alpha-wrap-estimate-report.json
+
           Z3_BISECTOR_SOS_REPORT: z3-bisector-sos-report.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -156,6 +160,7 @@ jobs:
             z3-split-termination-report.json
             z3-pilot-followups-report.json
             z3-separating-axis-report.json
+            z3-alpha-wrap-pinch-bisection-report.json
             z3-interval-segment-report.json
             z3-plateau-search-report.json
             z3-adaptive-range-report.json
@@ -170,5 +175,6 @@ jobs:
             z3-tetrahedra-shared-faces-report.json
             z3-ray-second-point-report.json
             z3-antipodal-segment-report.json
-            z3-alpha-wrap-pinch-bisection-report.json
+            z3-alpha-wrap-estimate-report.json
+
             z3-bisector-sos-report.json
