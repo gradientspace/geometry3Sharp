@@ -55,7 +55,7 @@ namespace g3
             // Projection of P-C onto plane is Q-C = P-C - Dot(N,P-C)*N.
             Vector2d PmC = point - circle.Center;
             double lengthPmC = PmC.Length;
-            if (lengthPmC > MathUtil.Epsilon) {
+            if (lengthPmC > 0) {           // (#1823: not an absolute epsilon, which took a point on a circle of radius below 2e-16 for its centre)
                 CircleClosest = circle.Center + circle.Radius * PmC / lengthPmC;
                 AllCirclePointsEquidistant = false;
             } else {
