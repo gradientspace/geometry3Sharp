@@ -786,6 +786,21 @@ check. Not modelled: the candidates and their seeded order (any sequence termina
 note, 10.5). 28 queries and P2, under a second; result of 2026-11-15: `results/plateau_search_2026-11-15.json`.
 `test_plateau_search.py` also checks that no state but the end is stuck, and holds a source contract on the probe.
 
+* `alpha_wrap_passes.py` for `AlphaWrapFeaturePass` and `AlphaWrapQualityPass`. Tied to the C#: `SegmentGrid.ClampCell` (its
+  `CellLimit` and clamp returns are read from the source; no clamped index + 1 reaches `Int32.MaxValue`; a rerun on a source with
+  `CellLimit = 2^31` is sat). Lemmas in real arithmetic (rows `lemma_*`, not tied to constants or rounding of the C#; each has a
+  one-term-change control that is sat): the uncapped miter shift lies on both offset planes, capping in dimensionless offset units gives
+  `|s| = M * offset` (that the binary64 `k * dl` is `M` is not shown), `crease_point` satisfies both plane equations, monotone clamping to
+  `[-1, 66]` preserves overlap, and the `unit_normal` threshold is scale invariant. The binary64 replays are Python mirrors of the
+  old formulas at `2^600`, `2^-600`, `2^-540` and `2^-537`; they do not execute the C#. The anchors (`build_miters`, `crease_point`,
+  `unit_normal`, `SegmentGrid` up to `SegmentWithin`, `build_protected`, `angle`) only detect drift of the source and are not modelled.
+  `SegmentTriangleWithin`, `SegmentWithin`, `SafePointSegmentDistance` and `AnyWithin` are neither modelled nor pinned: the C# tests
+  (for example `SegmentTriangleWithin_NearButDisjoint_DecidedByTheLinearDistance`) check them.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_passes.py -v
+```
+
 ## Mesher checks (pilot 3, `mesher_checks.py`, 2026-11-08)
 
 Z3 checks for the 2D mesher `QualityMesh2` (owner 2026-11-08): the error bound of the exact-corner filter `ShortestEdgeCorner` (#437) and

@@ -44,6 +44,8 @@ on:
       # contract also scans the library for unguarded calls of AdaptivePredicates), may_meet_box (may_meet_box.py) and the
       # corner error of the terrain prefilter (slope_approx.py)
       - 'math/ExactPredicates.cs'
+      - 'mesh_ops/AlphaWrapFeaturePass.cs'
+      - 'mesh_ops/AlphaWrapQualityPass.cs'
       - 'math/AdaptivePredicates.cs'
       - 'mesh_generators/DualContouring.cs'
       - 'mesh_ops/ContouringTopologyCertificate.cs'
@@ -130,6 +132,7 @@ jobs:
           Z3_PLATEAU_SEARCH_REPORT: z3-plateau-search-report.json
           Z3_ADAPTIVE_RANGE_REPORT: z3-adaptive-range-report.json
           Z3_RAY_AABB_MAY_REPORT: z3-ray-aabb-may-report.json
+          Z3_ALPHA_WRAP_PASSES_REPORT: z3-alpha-wrap-passes-report.json
           Z3_TERRAIN_BOX_REPORT: z3-terrain-box-expansion-report.json
           Z3_SATURATING_CONVERSIONS_REPORT: z3-saturating-conversions-report.json
           Z3_INTRINSIC_FLIP_REPORT: z3-intrinsic-flip-report.json
@@ -165,6 +168,7 @@ jobs:
             z3-plateau-search-report.json
             z3-adaptive-range-report.json
             z3-ray-aabb-may-report.json
+            z3-alpha-wrap-passes-report.json
             z3-terrain-box-expansion-report.json
             z3-saturating-conversions-report.json
             z3-intrinsic-flip-report.json
