@@ -1571,6 +1571,140 @@ namespace geometry3Sharp.Tests
             Assert.False(env.ContainsSegment(a, b2));
         }
 
+        // The single-pass classification of ContainsTriangle against the exact signs, facet by facet (so that a wrong mask is seen even
+        // where the other two edges, C2 or C3 would hide it in the verdict): every one of the nine sign pairs of every edge occurs.
+        [Fact]
+        public void ClassifyTriangleFacets_MatchesTheExactSigns_OnSharedPlanes()
+        {
+            var rand = new Random(21);
+            var seen = new HashSet<(int edge, int sa, int sb)>();
+            int disjointCount = 0, classified = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 120);
+                for (int p = 0; p < env.PolyhedronCount; ++p) {
+                    int nf = env.FacetCount(p);
+                    var fac = new Vector3d[nf * 3];
+                    for (int f = 0; f < nf; ++f) env.GetFacet(p, f, out fac[3 * f], out fac[3 * f + 1], out fac[3 * f + 2]);
+                    for (int k = 0; k < 300; ++k) {
+                        Vector3d[] v = { pts[rand.Next(pts.Count)], pts[rand.Next(pts.Count)], pts[rand.Next(pts.Count)] };
+                        // the signs with the oracle's exact determinant (> 0: outside)
+                        var sg = new int[nf, 3];
+                        for (int f = 0; f < nf; ++f)
+                            for (int i = 0; i < 3; ++i) sg[f, i] = Det(fac[3 * f], fac[3 * f + 1], fac[3 * f + 2], v[i]).Sign;
+                        bool wantDisjoint = false;
+                        for (int f = 0; f < nf; ++f) if (sg[f, 0] >= 0 && sg[f, 1] >= 0 && sg[f, 2] >= 0) wantDisjoint = true;
+                        bool disjoint = PolyhedralEnvelope.classify_triangle_facets(fac, 0, nf, v[0], v[1], v[2],
+                            out byte tm, out byte cAB, out byte eAB, out byte cBC, out byte eBC, out byte cCA, out byte eCA,
+                            out bool dAB, out bool dBC, out bool dCA);
+                        Assert.Equal(wantDisjoint, disjoint);
+                        if (disjoint) { disjointCount++; continue; }
+                        classified++;
+                        int wTm = 0;
+                        var wc = new int[3]; var we = new int[3]; var wd = new bool[3];
+                        for (int f = 0; f < nf; ++f) {
+                            if (sg[f, 0] > 0 || sg[f, 1] > 0 || sg[f, 2] > 0) wTm |= 1 << f;
+                            for (int e = 0; e < 3; ++e) {
+                                int s0 = sg[f, e], s1 = sg[f, (e + 1) % 3];
+                                seen.Add((e, s0, s1));
+                                if (s0 >= 0 && s1 >= 0) wd[e] = true;
+                                if (s0 > 0 && s1 < 0 || s0 < 0 && s1 > 0) wc[e] |= 1 << f;
+                                if (s0 < 0 && s1 > 0) we[e] |= 1 << f;
+                            }
+                        }
+                        Assert.Equal(wTm, tm);
+                        Assert.Equal(new[] { wc[0], wc[1], wc[2] }, new int[] { cAB, cBC, cCA });
+                        Assert.Equal(new[] { we[0], we[1], we[2] }, new int[] { eAB, eBC, eCA });
+                        Assert.Equal(new[] { wd[0], wd[1], wd[2] }, new[] { dAB, dBC, dCA });
+                    }
+                }
+            }
+            // all 3 x 9 sign pairs were classified, and both outcomes of the early exit
+            Assert.Equal(27, seen.Count);
+            Assert.True(disjointCount > 100 && classified > 100, $"{disjointCount} disjoint, {classified} classified");
+        }
+
+        // sign of Orient3d(g, P) for the rational point P = N / det, exactly: sign(n_g . N - (n_g . g0) det) sign(det)
+        static int SideOfRational(Dy[] N, Dy det, Vector3d g0, Vector3d g1, Vector3d g2)
+        {
+            Dy[] ng = Cross(Sub(D(g1), D(g0)), Sub(D(g2), D(g0)));
+            Dy v = Dot(ng, N) - Dot(ng, D(g0)) * det;
+            return v.Sign * det.Sign;
+        }
+
+        static Dy[] Scale(Dy k, Dy[] v) => new[] { k * v[0], k * v[1], k * v[2] };
+        static Dy[] Add(Dy[] u, Dy[] v) => new[] { u[0] + v[0], u[1] + v[1], u[2] + v[2] };
+
+        // The closure and the strict-inside tests of a prepared point (the meeting of two facet planes with the triangle's plane, or of the
+        // line of an edge with a facet plane) over a mask of facets, against the exact rational point: facets outside the mask are ignored,
+        // a facet the point lies on (value 0) is inside the closure and not strictly inside.
+        [Fact]
+        public void ClosureAndInsideTests_OfPreparedPoints_MatchTheExactRationalPoint()
+        {
+            var rand = new Random(31);
+            var zeroSeen = new HashSet<string>(); int checks = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 100);
+                int np = env.PolyhedronCount;
+                for (int k = 0; k < 250; ++k) {
+                    Vector3d a = pts[rand.Next(pts.Count)], b = pts[rand.Next(pts.Count)], c = pts[rand.Next(pts.Count)];
+                    int pa = rand.Next(np), pb = rand.Next(np);
+                    int fa = rand.Next(env.FacetCount(pa)), fb = rand.Next(env.FacetCount(pb));
+                    env.GetFacet(pa, fa, out Vector3d r1, out Vector3d s1, out Vector3d t1);
+                    env.GetFacet(pb, fb, out Vector3d r2, out Vector3d s2, out Vector3d t2);
+                    // (1) the point of two facet planes and the plane of the triangle (a, b, c)
+                    Dy[] nT = Cross(Sub(D(b), D(a)), Sub(D(c), D(a))), n1 = Cross(Sub(D(s1), D(r1)), Sub(D(t1), D(r1))), n2 = Cross(Sub(D(s2), D(r2)), Sub(D(t2), D(r2)));
+                    Dy detT = Dot(nT, Cross(n1, n2));
+                    if (detT.Sign != 0) {
+                        Dy[] N = Add(Add(Scale(Dot(nT, D(a)), Cross(n1, n2)), Scale(Dot(n1, D(r1)), Cross(n2, nT))), Scale(Dot(n2, D(r2)), Cross(nT, n1)));
+                        IndirectPredicates.Orient3dTPIPrepared tpi;
+                        IndirectPredicates.Orient3dTPIPrepare(a, b, c, r1, s1, t1, r2, s2, t2, out tpi);
+                        for (int p = 0; p < np; ++p) {
+                            int nf = env.FacetCount(p);
+                            var side = new int[nf];
+                            for (int f = 0; f < nf; ++f) {
+                                env.GetFacet(p, f, out Vector3d q0, out Vector3d q1, out Vector3d q2);
+                                side[f] = SideOfRational(N, detT, q0, q1, q2);
+                                if (side[f] == 0) zeroSeen.Add("tpi");
+                            }
+                            foreach (int mask in new[] { 0, (1 << nf) - 1, rand.Next(1 << nf), rand.Next(1 << nf) }) {
+                                bool wantClosure = true, wantInside = true;
+                                for (int f = 0; f < nf; ++f) if ((mask >> f & 1) != 0) { if (side[f] > 0) wantClosure = false; if (side[f] >= 0) wantInside = false; }
+                                Assert.True(wantClosure == env.in_closure_tpi(p, mask, ref tpi), $"{name}: in_closure_tpi p={p} mask={mask}");
+                                Assert.True(wantInside == env.inside_tpi(p, mask, ref tpi), $"{name}: inside_tpi p={p} mask={mask}");
+                                checks++;
+                            }
+                        }
+                    }
+                    // (2) the point of the line (a, b) and a facet plane
+                    Dy den = Dot(n1, Sub(D(b), D(a)));
+                    if (den.Sign != 0) {
+                        Dy num = Dot(n1, Sub(D(r1), D(a)));
+                        Dy[] N = Add(Scale(den, D(a)), Scale(num, Sub(D(b), D(a))));
+                        IndirectPredicates.Orient3dLPIPrepared lpi;
+                        IndirectPredicates.Orient3dLPIPrepare(a, b, r1, s1, t1, out lpi);
+                        for (int p = 0; p < np; ++p) {
+                            int nf = env.FacetCount(p);
+                            var side = new int[nf];
+                            for (int f = 0; f < nf; ++f) {
+                                env.GetFacet(p, f, out Vector3d q0, out Vector3d q1, out Vector3d q2);
+                                side[f] = SideOfRational(N, den, q0, q1, q2);
+                                if (side[f] == 0) zeroSeen.Add("lpi");
+                            }
+                            foreach (int mask in new[] { 0, (1 << nf) - 1, rand.Next(1 << nf), rand.Next(1 << nf) }) {
+                                bool wantClosure = true, wantInside = true;
+                                for (int f = 0; f < nf; ++f) if ((mask >> f & 1) != 0) { if (side[f] > 0) wantClosure = false; if (side[f] >= 0) wantInside = false; }
+                                Assert.True(wantClosure == env.in_closure_lpi(p, mask, ref lpi), $"{name}: in_closure_lpi p={p} mask={mask}");
+                                Assert.True(wantInside == env.inside_lpi(p, mask, ref lpi), $"{name}: inside_lpi p={p} mask={mask}");
+                                checks++;
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.True(zeroSeen.Contains("tpi") && zeroSeen.Contains("lpi"), "points on facet planes occur");
+            Assert.True(checks > 2000, $"{checks} checks");
+        }
+
         [Fact]
         public void Envelope4Helpers_ExactSignBoxExtremaPlaneAndFacetFilters()
         {
