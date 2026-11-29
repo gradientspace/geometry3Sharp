@@ -206,7 +206,7 @@ namespace gs
             // #1832: the sign of the field is the ray parity of the input, which is the solid only where its winding number is 0 or 1
             // (an input that overlaps itself, or one shell nested in another of the same orientation, gets a cavity there)
             if (CancelF()) return fail(Status.Cancelled);
-            if (OverlapsItself(mesh))
+            if (SkipOverlapCheckForTests == false && OverlapsItself(mesh))
                 return fail(Status.InvalidInput);
             phase("inputcheck");
             if (CancelF()) return fail(Status.Cancelled);
@@ -801,6 +801,9 @@ namespace gs
         // invariants, eg "no non-degenerate ray found") proves nothing about the input. The other statuses that stop before the
         // classification cannot occur here: InvalidInput (MeshOffset refused null, empty and non-finite input before), Refuse-mode
         // InconsistentOrientation (AreaMajority), BudgetExceeded (MaxPieces 0), the sheet refusals (no roles), Cancelled (no token)
+        /// <summary> (tests) skip the #1832 check on this thread: the path before it, to compare both in one process </summary>
+        [ThreadStatic] internal static bool SkipOverlapCheckForTests;
+
         internal static bool OverlapsItself(DMesh3 mesh)
         {
             if (MeshRepairMetrics.HasSelfIntersections(mesh) == false) {
