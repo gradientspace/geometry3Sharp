@@ -83,7 +83,7 @@ namespace geometry3Sharp.Tests
             Assert.Null(Repair(p, sliver, out repaired));
             Assert.Null(repaired);
             string refusal = "MeshMiteredOffset " + miter.Status + (string.IsNullOrEmpty(miter.Error) ? "" : ": " + miter.Error);
-            Assert.True(p.Compute() == false);
+            Assert.False(p.Compute());
             Assert.Contains(": " + refusal, p.Error);
         }
 
@@ -97,14 +97,14 @@ namespace geometry3Sharp.Tests
             DMesh3 repaired;
             Assert.NotNull(Repair(p, mixed, out repaired));
             Assert.True(ExactMeshBoolean.IsWindingClosed(repaired));
-            Assert.Equal(12 + Repaired(sheet, 0.25), repaired.TriangleCount);
+            Assert.Equal(12 + Repaired(sheet, 0.25, p.OpenSheetMiterLimit), repaired.TriangleCount);
             Assert.Equal(0.0, repaired.GetBounds().Min.x);
             Assert.Equal(0.25, repaired.GetBounds().Max.z - 5, 9);
         }
 
-        static int Repaired(DMesh3 sheet, double half)
+        static int Repaired(DMesh3 sheet, double half, double miterLimit)
         {
-            var miter = new MeshMiteredOffset { Mesh = sheet, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = half, MiterLimit = 2, SafeRounding = true };
+            var miter = new MeshMiteredOffset { Mesh = sheet, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = half, MiterLimit = miterLimit, SafeRounding = true };
             Assert.True(miter.Compute());
             return miter.Result.TriangleCount;
         }

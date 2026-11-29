@@ -19,6 +19,8 @@ namespace geometry3Sharp.Tests
     /// ConfigureBoolean, which the boolean's clock includes, makes the time of a run known), the number of runs, and the order with the Grid step.
     /// The workpiece is the cube [0,10]^3 and the sheets are those of SolidBooleanPipelineSheetExtensionTests. Procedural inputs only; the name contains
     /// "SolidBooleanPipelineFinalCheckTests" so that the test-case-filter of the solid-pipeline shards selects it.
+    /// Contract that the stage-time tests rely on: ConfigureBoolean runs inside the clock of the boolean (Report.BooleanMilliseconds of a run), so a
+    /// pause in it is time of that run (ConfigureBooleanRunsInsideTheBooleansClock checks it); the tests only assert lower bounds.
     /// </summary>
     public class SolidBooleanPipelineFinalCheckTestsSurvivors4
     {
@@ -57,6 +59,16 @@ namespace geometry3Sharp.Tests
         };
 
         static string Names(SolidBooleanPipeline p) => string.Join(",", p.Report.Route.Select(s => s.Name));
+
+        [Fact]
+        public void ConfigureBooleanRunsInsideTheBooleansClock()
+        {
+            var count = new[] { 0 };
+            var p = new SolidBooleanPipeline(new List<DMesh3> { Cube(), SheetGeometry.Box(2, 2, 2, 4, 4, 4) }, D);
+            PauseIn(1, count)(p);
+            Assert.True(p.Compute(), p.Error);
+            Assert.True(p.Report.BooleanMilliseconds >= Pause - 5, p.Report.BooleanMilliseconds.ToString());
+        }
 
         // ---- the texts of the steps ----
 

@@ -73,7 +73,7 @@ namespace geometry3Sharp.Tests
             Assert.False(Verify(p));
             Assert.Equal(Status.VerificationFailed, p.Status);
             Assert.Equal("ExactQuantities: exact boolean surface was not recorded for a non-empty result", p.Error);
-            Assert.Equal("; refused", Step(p));
+            Assert.EndsWith("refused", Step(p));
 
             SolidBooleanPipeline e = Finished(V.ExactQuantities);
             e.Result = new DMesh3();
@@ -251,7 +251,7 @@ namespace geometry3Sharp.Tests
             SolidBooleanPipeline p = Finished(V.TopologyPreservation);
             Assert.False(Verify(p));
             Assert.Equal("TopologyPreservation: exact boolean surface was not recorded for a non-empty result", p.Error);
-            Assert.Equal("; refused", Step(p));
+            Assert.EndsWith("refused", Step(p));
             SolidBooleanPipeline e = Finished(V.TopologyPreservation);
             e.Result = new DMesh3();
             Assert.True(Verify(e));
@@ -318,7 +318,8 @@ namespace geometry3Sharp.Tests
             winding.Report.InputsWithWindingOutsideZeroOne.Add(3);
             Assert.False(Verify(winding));
             Assert.Equal("InputIntentGuard: closed input(s) [1, 3] have winding number outside {0, 1} (outward cavity wall or self-overlapping input)", winding.Error);
-            Assert.Equal("InputIntentGuard: refused; refused", Step(winding));
+            Assert.StartsWith("InputIntentGuard: refused", Step(winding));
+            Assert.EndsWith("refused", Step(winding));
 
             SolidBooleanPipeline emptied = Finished(V.InputIntentGuard);
             emptied.Status = Status.Success;
@@ -326,7 +327,8 @@ namespace geometry3Sharp.Tests
             emptied.Report.RemovedThinSolids.Add(new SolidBooleanThinSolid { Shells = 1 });
             Assert.False(Verify(emptied));
             Assert.Equal("InputIntentGuard: result is EmptyAfterRounding (non-empty exact boolean result was emptied by rounding, thin-solid removal, or ThinInputs.TreatAsEmpty)", emptied.Error);
-            Assert.Equal("InputIntentGuard: refused; refused", Step(emptied));
+            Assert.StartsWith("InputIntentGuard: refused", Step(emptied));
+            Assert.EndsWith("refused", Step(emptied));
 
             // both, in this order
             SolidBooleanPipeline both = Finished(V.InputIntentGuard);

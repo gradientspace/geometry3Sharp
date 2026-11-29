@@ -3,13 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
-using System.Threading;
 using g3;
 using gs;
-using geometry3Sharp.Tests.SheetExt;
 using Xunit;
 using Modes = gs.SolidBooleanPipeline.SheetExtensionModes;
-using Status = gs.SolidBooleanPipeline.PipelineStatus;
 
 namespace geometry3Sharp.Tests
 {
@@ -207,9 +204,19 @@ namespace geometry3Sharp.Tests
         public void CellSmall_AClosedInputOfNoVolume_IsNotMeasured_AndWhatIsClosedIsTheReportsAnswerWhereItHasOne()
         {
             string text;
-            // a box of 10 x 10 x 5e-13: its volume is below the round-off of its area times its size, so it has no thickness to distort
+            // a box of 10 x 10 x 5e-13 has the volume 5e-11, far above the round-off of its own sum; it counts as having no volume because the code's threshold
+            // (1e-13 * area * extent = 2e-10) is above it: there is no thickness that the snap could distort that the check could rely on
             DMesh3 flat = Box(P(0, 0, 0), P(10, 10, 5e-13));
             Assert.True(Small(Pipe(flat), 1.0 / (1 << 20), out text));
+            Assert.Equal("", text);
+            // a sheet given twice with opposite orientations: the volume is exactly 0, the report calls it closed
+            DMesh3 doubled = Sheet(3);
+            DMesh3 back = Sheet(3);
+            back.ReverseOrientation();
+            new MeshEditor(doubled).AppendMesh(back);
+            SolidBooleanPipeline twice = Pipe(doubled);
+            twice.Report.InputClosed = new[] { true };
+            Assert.True(Small(twice, 1.0 / 8, out text));
             Assert.Equal("", text);
             // the report says that it is not closed: then it is measured
             SolidBooleanPipeline open = Pipe(flat);
