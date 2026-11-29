@@ -1730,6 +1730,11 @@ namespace geometry3Sharp.Tests
             Vector3d N = (b - a).Cross(c - a);
             Vector3d top = PolyhedralEnvelope.apex(a, b, c, N);
             Assert.NotEqual(0, ExactPredicates.Orient3d(a, b, c, top));
+            // a flat triangle far from the origin: the offset L n is below the spacing of the coordinates for k = 1, 2, 4 (the loop has to double)
+            Vector3d fa = new Vector3d(0, 0, 1e17), fb = new Vector3d(1, 0, 1e17), fc = new Vector3d(0, 1, 1e17);
+            Vector3d ftop = PolyhedralEnvelope.apex(fa, fb, fc, new Vector3d(0, 0, 1));
+            Assert.NotEqual(0, ExactPredicates.Orient3d(fa, fb, fc, ftop));
+            Assert.True(ftop.z != 1e17);
             // a zero normal: the offset is zero for every k, the loop ends in the exception after about a thousand doublings
             var ex = Assert.Throws<InvalidOperationException>(() => PolyhedralEnvelope.apex(a, b, c, Vector3d.Zero));
             Assert.Contains("no point off the triangle's plane", ex.Message);

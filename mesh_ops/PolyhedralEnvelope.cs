@@ -459,10 +459,10 @@ namespace gs
             var fSigns = new byte[m * MaxFacets];
             for (int i = 0; i < m; ++i) {
                 int p = active[i];
-                // Stryker disable once Assignment: mm is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-                for (int f = 0, mm = triMask[i]; mm != 0; ++f, mm >>= 1) {
+                int tmask = triMask[i];
+                for (int f = 0, fb = 1; fb <= tmask; ++f, fb <<= 1) {
                     // Stryker disable once Bitwise,Statement: fSigns of a facet outside triMask[i] is never read (filter_pair_facets reads the bits of its mask, which is triMask[i]); computing it for a facet of the polyhedron is harmless
-                    if ((mm & 1) == 0) continue;
+                    if ((tmask & fb) == 0) continue;
                     int o = (p * MaxFacets + f) * 3;
                     fSigns[i * MaxFacets + f] = normal_signs(facets[o], facets[o + 1], facets[o + 2]);
                 }
@@ -489,15 +489,13 @@ namespace gs
                     // Stryker disable once Statement: pm2 == 0 leaves the loop over its bits without an iteration
                     if (pm2 == 0) continue;
                     var interBox = new AxisAlignedBox3d(x0, y0, z0, x1, y1, z1);
-                    // Stryker disable once Assignment: m1 is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-                    for (int f1 = 0, m1 = pm1; m1 != 0; ++f1, m1 >>= 1) {
+                    for (int f1 = 0, g1 = 1; g1 <= pm1; ++f1, g1 <<= 1) {
                         // Stryker disable once Bitwise,Statement: pre-filter: a facet outside pm1 has no point of the pair in B (its plane misses B or it does not cross the triangle), and a vertex in closure(p1) n closure(p2) n T is in B; the exact tests below reject such a pair
-                        if ((m1 & 1) == 0) continue;
+                        if ((pm1 & g1) == 0) continue;
                         int o1 = (p1 * MaxFacets + f1) * 3;
-                        // Stryker disable once Assignment: m2 is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-                        for (int f2 = 0, m2 = pm2; m2 != 0; ++f2, m2 >>= 1) {
+                        for (int f2 = 0, g2 = 1; g2 <= pm2; ++f2, g2 <<= 1) {
                             // Stryker disable once Bitwise,Statement: pre-filter: as for f1 above, the exact tests below reject a pair whose plane is not in pm2
-                            if ((m2 & 1) == 0) continue;
+                            if ((pm2 & g2) == 0) continue;
                             int o2 = (p2 * MaxFacets + f2) * 3;
                             // (Dependent planes, no single point, need no test of their own: Orient3dTPI is 0 then,
                             // and the strict inside test below drops the pair.)
@@ -509,9 +507,8 @@ namespace gs
                                 || IndirectPredicates.Orient3dTPI(ref tpi, a, b, top) != ec) continue;
                             // only a vertex of the arrangement of the polyhedra's boundaries in the triangle matters:
                             // the point on the closure of both polyhedra (ENVELOPE.md 4.5)
-                            // Stryker disable once Bitwise: the point lies on the plane of f1 (of f2), where the value is 0 and not > 0, so the facet may stay in the mask
-                            if (in_closure_tpi(p1, tm1 & ~(1 << f1), ref tpi) == false
-                                    || in_closure_tpi(p2, tm2 & ~(1 << f2), ref tpi) == false) continue;
+                            if (in_closure_tpi(p1, tm1 & ~g1, ref tpi) == false
+                                    || in_closure_tpi(p2, tm2 & ~g2, ref tpi) == false) continue;
                             // (the point is on a facet plane of p1 and of p2, so in neither); the cover set first
                             bool covered = false;
                             foreach (int j in cover) {
@@ -562,23 +559,16 @@ namespace gs
                 int sc = ExactPredicates.Orient3d(r, s, t, c);
                 if (sa >= 0 && sb >= 0 && sc >= 0) return true;
                 byte bit = (byte)(1 << f);
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                if (sa > 0 || sb > 0 || sc > 0) tm |= bit;
+                if (sa > 0 || sb > 0 || sc > 0) tm = (byte)(tm | bit);
                 if (sa >= 0 && sb >= 0) dAB = true;
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                else if (sa > 0) cAB |= bit;
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                else if (sb > 0) { cAB |= bit; eAB |= bit; }
+                else if (sa > 0) cAB = (byte)(cAB | bit);
+                else if (sb > 0) { cAB = (byte)(cAB | bit); eAB = (byte)(eAB | bit); }
                 if (sb >= 0 && sc >= 0) dBC = true;
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                else if (sb > 0) cBC |= bit;
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                else if (sc > 0) { cBC |= bit; eBC |= bit; }
+                else if (sb > 0) cBC = (byte)(cBC | bit);
+                else if (sc > 0) { cBC = (byte)(cBC | bit); eBC = (byte)(eBC | bit); }
                 if (sc >= 0 && sa >= 0) dCA = true;
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                else if (sc > 0) cCA |= bit;
-                // Stryker disable once Assignment: each of these masks gets bit f at most once per call (f differs per iteration, the masks start at 0), so ^= equals |=
-                else if (sa > 0) { cCA |= bit; eCA |= bit; }
+                else if (sc > 0) cCA = (byte)(cCA | bit);
+                else if (sa > 0) { cCA = (byte)(cCA | bit); eCA = (byte)(eCA | bit); }
             }
             return false;
         }
@@ -593,8 +583,9 @@ namespace gs
             x1 = Math.Min(tbox.Max.x, Math.Min(b1.Max.x, b2.Max.x));
             if (x0 > x1) { y0 = y1 = z0 = z1 = 0; return false; }
             y0 = Math.Max(tbox.Min.y, Math.Max(b1.Min.y, b2.Min.y));
+            double ymaxT = tbox.Max.y, ymax1 = b1.Max.y, ymax2 = b2.Max.y;
             // Stryker disable once Linq: a larger box is a weaker pre-filter, B only has to contain closure(p1) n closure(p2) n T
-            y1 = Math.Min(tbox.Max.y, Math.Min(b1.Max.y, b2.Max.y));
+            y1 = Math.Min(ymaxT, Math.Min(ymax1, ymax2));
             if (y0 > y1) { z0 = z1 = 0; return false; }
             z0 = Math.Max(tbox.Min.z, Math.Max(b1.Min.z, b2.Min.z));
             z1 = Math.Min(tbox.Max.z, Math.Min(b1.Max.z, b2.Max.z));
@@ -607,12 +598,9 @@ namespace gs
         internal static byte normal_signs(Vector3d a, Vector3d b, Vector3d c)
         {
             byte m = 0;
-            // Stryker disable once Assignment: m starts at 0 and gets bit 1 once, so ^= equals |=
-            if (ExactPredicates.Orient2d(new Vector2d(a.y, a.z), new Vector2d(b.y, b.z), new Vector2d(c.y, c.z)) > 0) m |= 1;
-            // Stryker disable once Assignment: m starts at 0 and gets bit 2 once, so ^= equals |=
-            if (ExactPredicates.Orient2d(new Vector2d(a.z, a.x), new Vector2d(b.z, b.x), new Vector2d(c.z, c.x)) > 0) m |= 2;
-            // Stryker disable once Assignment: m starts at 0 and gets bit 4 once, so ^= equals |=
-            if (ExactPredicates.Orient2d(new Vector2d(a.x, a.y), new Vector2d(b.x, b.y), new Vector2d(c.x, c.y)) > 0) m |= 4;
+            if (ExactPredicates.Orient2d(new Vector2d(a.y, a.z), new Vector2d(b.y, b.z), new Vector2d(c.y, c.z)) > 0) m = (byte)(m | 1);
+            if (ExactPredicates.Orient2d(new Vector2d(a.z, a.x), new Vector2d(b.z, b.x), new Vector2d(c.z, c.x)) > 0) m = (byte)(m | 2);
+            if (ExactPredicates.Orient2d(new Vector2d(a.x, a.y), new Vector2d(b.x, b.y), new Vector2d(c.x, c.y)) > 0) m = (byte)(m | 4);
             return m;
         }
 
@@ -639,14 +627,12 @@ namespace gs
             double x0, double y0, double z0, double x1, double y1, double z1)
         {
             int kept = 0;
-            // Stryker disable once Assignment: mm is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-            for (int f = 0, mm = mask; mm != 0; ++f, mm >>= 1) {
-                if ((mm & 1) == 0) continue;
+            for (int f = 0, fb = 1; fb <= mask; ++f, fb <<= 1) {
+                if ((mask & fb) == 0) continue;
                 int o = (p * MaxFacets + f) * 3;
                 box_extrema(fSigns[signBase + f], x0, y0, z0, x1, y1, z1, out Vector3d cmin, out Vector3d cmax);
                 if (ExactPredicates.Orient3d(facets[o], facets[o + 1], facets[o + 2], cmin) > 0) return 0;
-                // Stryker disable once Assignment: kept starts at 0 and gets bit f once per iteration, so ^= equals |=
-                if (ExactPredicates.Orient3d(facets[o], facets[o + 1], facets[o + 2], cmax) >= 0) kept |= 1 << f;
+                if (ExactPredicates.Orient3d(facets[o], facets[o + 1], facets[o + 2], cmax) >= 0) kept = kept | fb;
             }
             return kept;
         }
@@ -663,13 +649,12 @@ namespace gs
         {
             Vector3d n;
             unit(N, out n);
-            // Stryker disable once Linq,Arithmetic: L only scales the first try, the loop doubles k until the point is off the plane, and every point off the plane gives the same side tests (the plane through an edge and top meets the triangle's plane in that edge's line)
             double L = Math.Max(length(b - a), Math.Max(length(c - b), length(a - c)));
             for (double k = 1; ; k *= 2) {
-                // Stryker disable once Arithmetic: a point on either side of the plane gives the same side tests (see L above)
-                Vector3d top = a + (k * L) * n;
+                Vector3d off = (k * L) * n;
+                // Stryker disable once Arithmetic: a point on either side of the plane gives the same side tests (the plane through an edge and top meets the triangle's plane in that edge's line)
+                Vector3d top = a + off;
                 if (ExactPredicates.Orient3d(a, b, c, top) != 0) return top;
-                // Stryker disable once Equality,Boolean: the bound only decides after how many doublings the exception is thrown
                 if (k > 1e300) throw new InvalidOperationException("PolyhedralEnvelope: no point off the triangle's plane");
             }
         }
@@ -679,18 +664,16 @@ namespace gs
         internal bool in_closure_tpi(int p, int mask, ref IndirectPredicates.Orient3dTPIPrepared tpi)
         {
             int o = p * MaxFacets * 3;
-            // Stryker disable once Update,Assignment: f is only the loop counter (the body reads o), and mask is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-            for (int f = 0; mask != 0; ++f, o += 3, mask >>= 1)
-                if ((mask & 1) != 0 && IndirectPredicates.Orient3dTPI(ref tpi, facets[o], facets[o + 1], facets[o + 2]) > 0) return false;
+            for (int bit = 1; bit <= mask; bit <<= 1, o += 3)
+                if ((mask & bit) != 0 && IndirectPredicates.Orient3dTPI(ref tpi, facets[o], facets[o + 1], facets[o + 2]) > 0) return false;
             return true;
         }
 
         internal bool inside_tpi(int p, int mask, ref IndirectPredicates.Orient3dTPIPrepared tpi)
         {
             int o = p * MaxFacets * 3;
-            // Stryker disable once Update,Assignment: f is only the loop counter (the body reads o), and mask is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-            for (int f = 0; mask != 0; ++f, o += 3, mask >>= 1)
-                if ((mask & 1) != 0 && IndirectPredicates.Orient3dTPI(ref tpi, facets[o], facets[o + 1], facets[o + 2]) >= 0) return false;
+            for (int bit = 1; bit <= mask; bit <<= 1, o += 3)
+                if ((mask & bit) != 0 && IndirectPredicates.Orient3dTPI(ref tpi, facets[o], facets[o + 1], facets[o + 2]) >= 0) return false;
             return true;
         }
 
@@ -733,14 +716,12 @@ namespace gs
                 // Stryker disable once Statement: em == 0 leaves the loop over its bits without an iteration
                 if (em == 0) continue;
                 int p = active[i], cm = cross[i];
-                // Stryker disable once Assignment: em is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-                for (int f = 0; em != 0; ++f, em >>= 1) {
-                    if ((em & 1) == 0) continue;
+                for (int f = 0, fb = 1; fb <= em; ++f, fb <<= 1) {
+                    if ((em & fb) == 0) continue;
                     int o = (p * MaxFacets + f) * 3;
                     IndirectPredicates.Orient3dLPIPrepared lpi;
                     IndirectPredicates.Orient3dLPIPrepare(a, b, facets[o], facets[o + 1], facets[o + 2], out lpi);
-                    // Stryker disable once Bitwise: the crossing is on the plane of f, where the value is 0 and not > 0, so f may stay in the mask
-                    if (in_closure_lpi(p, cm & ~(1 << f), ref lpi) == false) continue;
+                    if (in_closure_lpi(p, cm & ~fb, ref lpi) == false) continue;
                     bool covered = false;
                     foreach (int j in cover) {
                         int p2 = active[j];
@@ -770,9 +751,8 @@ namespace gs
         internal bool in_closure_lpi(int p, int mask, ref IndirectPredicates.Orient3dLPIPrepared lpi)
         {
             int o = p * MaxFacets * 3;
-            // Stryker disable once Update,Assignment: f is only the loop counter (the body reads o), and mask is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-            for (int f = 0; mask != 0; ++f, o += 3, mask >>= 1)
-                if ((mask & 1) != 0 && IndirectPredicates.Orient3dLPI(ref lpi, facets[o], facets[o + 1], facets[o + 2]) > 0) return false;
+            for (int bit = 1; bit <= mask; bit <<= 1, o += 3)
+                if ((mask & bit) != 0 && IndirectPredicates.Orient3dLPI(ref lpi, facets[o], facets[o + 1], facets[o + 2]) > 0) return false;
             return true;
         }
 
@@ -780,9 +760,8 @@ namespace gs
         internal bool inside_lpi(int p, int mask, ref IndirectPredicates.Orient3dLPIPrepared lpi)
         {
             int o = p * MaxFacets * 3;
-            // Stryker disable once Update,Assignment: f is only the loop counter (the body reads o), and mask is a non-negative int (the bits of a mask of at most 8 facets), so >> and >>> are the same
-            for (int f = 0; mask != 0; ++f, o += 3, mask >>= 1)
-                if ((mask & 1) != 0 && IndirectPredicates.Orient3dLPI(ref lpi, facets[o], facets[o + 1], facets[o + 2]) >= 0) return false;
+            for (int bit = 1; bit <= mask; bit <<= 1, o += 3)
+                if ((mask & bit) != 0 && IndirectPredicates.Orient3dLPI(ref lpi, facets[o], facets[o + 1], facets[o + 2]) >= 0) return false;
             return true;
         }
 
