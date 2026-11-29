@@ -6,11 +6,11 @@ namespace geometry3Sharp.Tests
 {
     /// <summary>
     /// The public NextBoxF traversal of DMeshAABBTree3 converts every box to float boxes. That conversion allocated
-    /// two byte arrays per rounded coordinate (about 80 B per box visit). Uses only public API.
+    /// two byte arrays per rounded coordinate (up to about 200 B per box visit). Uses only public API.
     /// </summary>
     public class AabbFloatBoxAllocationTests
     {
-        // fails on the old code: about 80 B per box visit
+        // fails on the old code: up to about 200 B per box visit
         [Fact]
         public void NextBoxF_Traversal_DoesNotAllocatePerBox()
         {

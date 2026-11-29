@@ -7,7 +7,7 @@ namespace geometry3Sharp.Tests
 {
     /// <summary>
     /// The float boxes of <see cref="DMeshAABBTree3"/> (public NextBoxF) are its double boxes rounded outwards. The
-    /// rounding used BitConverter.GetBytes, two array allocations per call and about 80 B per box visit; it now reads the
+    /// rounding used BitConverter.GetBytes, two array allocations per call and up to about 200 B per box visit; it now reads the
     /// bits in place. The old code is copied here as the reference: the results must agree bit for bit.
     /// </summary>
     public class AabbFloatBoxConversionTests
@@ -148,6 +148,8 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(Bits(OldRoundUp(db[i].Max.z)), Bits(fb[i].Max.z));
                 // and the float box contains the double box
                 Assert.True(fb[i].Min.x <= db[i].Min.x && fb[i].Max.x >= db[i].Max.x);
+                Assert.True(fb[i].Min.y <= db[i].Min.y && fb[i].Max.y >= db[i].Max.y);
+                Assert.True(fb[i].Min.z <= db[i].Min.z && fb[i].Max.z >= db[i].Max.z);
             }
         }
     }

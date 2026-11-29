@@ -2873,7 +2873,7 @@ namespace g3
         }
         internal static float round_down(double v) { float f = (float)v; return (f <= v) ? f : next_float(f, -1); }
         internal static float round_up(double v) { float f = (float)v; return (f >= v) ? f : next_float(f, 1); }
-        // The bits are read and written in place: BitConverter.GetBytes allocated two arrays per call (about 80 B per
+        // The bits are read and written in place: BitConverter.GetBytes allocated two arrays per call (up to about 200 B per
         // box of a NextBoxF traversal), and BitConverter.SingleToInt32Bits does not exist on netstandard2.0.
         internal static unsafe float next_float(float f, int dir)
         {

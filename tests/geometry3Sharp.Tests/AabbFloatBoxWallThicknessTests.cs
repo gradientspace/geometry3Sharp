@@ -9,6 +9,8 @@ namespace geometry3Sharp.Tests
     /// MeshWallThickness runs its ray and inscribed sphere queries through DMeshAABBTree3's float boxes. Removing the
     /// allocation of their conversion must not change a value: the hashes of the bits of the thicknesses were
     /// captured on master (de27acb0f) before the change.
+    /// They show that whole results are unchanged, not that the boxes are right: the box padding (box_eps) hides a
+    /// 1 ulp change of a float box. AabbFloatBoxConversionTests pins the conversion bit for bit.
     /// </summary>
     public class AabbFloatBoxWallThicknessTests
     {
