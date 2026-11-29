@@ -85,6 +85,9 @@ namespace geometry3Sharp.Tests
             ["twoFarDiff"] = new[] { "1.5119999999999967", "1.5120000000000036", "8.03999999999998", "8.04000000000002", "1.5119999999999967", "1.5120000000000036", "8.03999999999998", "8.04000000000002" },
         };
 
+        // (the pinned numbers are read back as doubles: the round-trip text of a double has 15 to 17 digits on .NET Framework, the shortest on .NET Core)
+        static double[] Parse(string[] s, int from) => s.Skip(from).Take(4).Select(x => double.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+
         [Fact]
         public void ComputeExactQuantities_FastPathAndExactFallback_GiveTheEnclosuresBitForBit()
         {
@@ -96,9 +99,9 @@ namespace geometry3Sharp.Tests
                 Assert.True(eb.Compute(), kv.Key + ": " + eb.Error);
                 double v0, v1, a0, a1;
                 Assert.True(SolidBooleanPipeline.ComputeExactQuantities(eb, out v0, out v1, out a0, out a1, false));
-                Assert.Equal(kv.Key + " fast " + string.Join(" ", kv.Value.Take(4)), kv.Key + " fast " + string.Join(" ", new[] { R(v0), R(v1), R(a0), R(a1) }));
+                Assert.Equal(Parse(kv.Value, 0), new[] { v0, v1, a0, a1 });
                 Assert.True(SolidBooleanPipeline.ComputeExactQuantities(eb, out v0, out v1, out a0, out a1, true));
-                Assert.Equal(kv.Key + " exact " + string.Join(" ", kv.Value.Skip(4)), kv.Key + " exact " + string.Join(" ", new[] { R(v0), R(v1), R(a0), R(a1) }));
+                Assert.Equal(Parse(kv.Value, 4), new[] { v0, v1, a0, a1 });
             }
         }
 
