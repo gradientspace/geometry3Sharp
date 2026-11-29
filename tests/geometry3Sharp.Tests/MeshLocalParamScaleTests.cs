@@ -65,5 +65,27 @@ namespace geometry3Sharp.Tests
             DMesh3 m = Bump();
             Assert.Equal(Lengths(m, 1, out _), Lengths(m, 1, out _));
         }
+
+        // the squared distance 1e-40 is a float above zero, its inverse overflows: the UV is the neighbour's, not NaN
+        [Fact]
+        public void VertexAtTheNeighbourWithinFloatRange_UVIsFinite()
+        {
+            var m = new DMesh3();
+            int c = m.AppendVertex(new Vector3d(0, 0, 0));
+            int[] r = new int[6];
+            for (int i = 0; i < 6; ++i) r[i] = m.AppendVertex(new Vector3d(Math.Cos(i * Math.PI / 3), Math.Sin(i * Math.PI / 3), 0));
+            int e = m.AppendVertex(new Vector3d(1e-20, 1e-21, 0));
+            m.AppendTriangle(c, r[0], e); m.AppendTriangle(c, e, r[1]); m.AppendTriangle(e, r[0], r[1]);
+            for (int i = 1; i < 6; ++i) m.AppendTriangle(c, r[i], r[(i + 1) % 6]);
+            MeshNormals.QuickCompute(m);
+            var mlp = new MeshLocalParam(m.MaxVertexID, v => (Vector3f)m.GetVertex(v), v => m.GetVertexNormal(v), v => m.VtxVerticesItr(v));
+            Frame3f frame = new Frame3f((Vector3f)m.GetVertex(r[3]), m.GetVertexNormal(r[3]));
+            mlp.ComputeToMaxDistance(frame, m.GetTriangle(m.VtxTrianglesItr(r[3]).First()), float.MaxValue / 2);
+            foreach (int v in m.VertexIndices()) {
+                Vector2f uv = mlp.GetUV(v);
+                Assert.True(!float.IsNaN(uv.x) && !float.IsNaN(uv.y) && !float.IsInfinity(uv.x) && !float.IsInfinity(uv.y), "uv of vertex " + v);
+            }
+            Assert.True(mlp.GetUV(e).Distance(mlp.GetUV(c)) < 1e-4f);
+        }
     }
 }
