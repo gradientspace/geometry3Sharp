@@ -70,12 +70,12 @@ namespace gs
             int set_index = 10;
 
             foreach (EdgeSpan span in Spans) {
-                DCurveProjectionTarget target = new DCurveProjectionTarget(span.ToCurve());
+                DCurveProjectionTarget target = new DCurveProjectionTarget(span.ToCurve(), true);
                 MeshConstraintUtil.ConstrainVtxSpanTo(constraints, Mesh, span.Vertices, target, set_index++);
             }
 
             foreach (EdgeLoop loop in Loops) {
-                DCurveProjectionTarget target = new DCurveProjectionTarget(loop.ToCurve());
+                DCurveProjectionTarget target = new DCurveProjectionTarget(loop.ToCurve(), true);
                 MeshConstraintUtil.ConstrainVtxLoopTo(constraints, Mesh, loop.Vertices, target, set_index++);
             }
 

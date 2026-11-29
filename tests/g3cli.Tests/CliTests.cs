@@ -638,7 +638,11 @@ namespace g3cli.Tests
                 tube.AppendTriangle(o0, o1 + 1, o1); tube.AppendTriangle(o0, o0 + 1, o1 + 1);                 // bottom rim
             }
             string path = m.Path_("thin_tube.stl");
-            g3.StandardMeshWriter.WriteMesh(path, tube, g3.WriteOptions.Defaults);
+            // binary STL (float coordinates): the input these tests were tuned on. Until #1803 the ascii file was read as float
+            // too; read as double the tube at 11.6 folds without turning inside out, and no pass is rolled back
+            var options = g3.WriteOptions.Defaults;
+            options.bWriteBinary = true;
+            g3.StandardMeshWriter.WriteMesh(path, tube, options);
             return path;
         }
 

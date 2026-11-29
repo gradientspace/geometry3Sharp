@@ -190,6 +190,50 @@ namespace geometry3Sharp.Tests
                 Assert.True(((Vector3d)m.GetVertexNormal(vid)).Distance(expected) < 1e-6, m.GetVertexNormal(vid).ToString());
         }
 
+        // #1827: the normal transform was skipped for a node scale below about 2e-3 (scale^3 under an absolute determinant limit)
+        public static IEnumerable<object[]> NodeScales()
+        {
+            foreach (double s in new[] { 1e-4, 1e-3, 0.002, 0.01, 1, 1e2, 1e4 })
+                foreach (bool uniform in new[] { true, false })
+                    foreach (double sign in new[] { 1.0, -1.0 })
+                        yield return new object[] { s, uniform, sign };
+        }
+
+        [Theory]
+        [MemberData(nameof(NodeScales))]
+        public void Read_NormalsAreTransformedForEveryNodeScale(double s, bool uniform, double sign)
+        {
+            Vector3d a = Vector3d.Zero, b = new Vector3d(1, 0, 1), c = new Vector3d(0, 1, 0);
+            Vector3f n = (Vector3f)MathUtil.Normal(a, b, c);
+            byte[] buffer = Floats(0, 0, 0, 1, 0, 1, 0, 1, 0).Concat(Floats(n.x, n.y, n.z, n.x, n.y, n.z, n.x, n.y, n.z)).ToArray();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            // rotation of 70 degrees about the axis (1,2,3)
+            Vector3d axis = new Vector3d(1, 2, 3).Normalized;
+            double h = 35 * Math.PI / 180, sh = Math.Sin(h);
+            string q = string.Join(",", new[] { axis.x * sh, axis.y * sh, axis.z * sh, Math.Cos(h) }.Select(x => x.ToString("R", inv)));
+            double[] sc = uniform ? new[] { s, s, s } : new[] { s, 3 * s, 0.5 * s };
+            sc[0] *= sign;
+            string scale = string.Join(",", sc.Select(x => x.ToString("R", inv)));
+            string json = "{\"asset\":{\"version\":\"2.0\"}," +
+                "\"buffers\":[{\"byteLength\":72,\"uri\":\"" + DataUri(buffer) + "\"}]," +
+                "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36}]," +
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+                "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]," +
+                "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1}}]}]," +
+                "\"nodes\":[{\"mesh\":0,\"rotation\":[" + q + "],\"scale\":[" + scale + "]}]}";
+            IOReadResult r;
+            DMesh3 m = ReadJson(json, out r)[0];
+            Assert.True(r.code == IOCode.Ok, r.message);
+            // the face normal of the transformed triangle (a mirroring node flips the winding, the reader flips the triangles back,
+            // so the geometric normal is the transformed surface normal in both cases)
+            Vector3d expected = m.GetTriNormal(0);
+            for (int vid = 0; vid < 3; ++vid) {
+                Vector3d vn = m.GetVertexNormal(vid);
+                Assert.True(vn.Distance(expected) < 1e-6, $"scale {s}, uniform {uniform}, sign {sign}: {vn} vs {expected}");
+                Assert.True(Math.Abs(vn.Length - 1) < 1e-6);
+            }
+        }
+
         [Fact]
         public void Read_MeshInstancedByTwoNodes()
         {

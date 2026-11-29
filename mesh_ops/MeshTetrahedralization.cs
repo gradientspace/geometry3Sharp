@@ -188,7 +188,9 @@ namespace gs
         /// separately the rescue passes, when this many passes in a row neither lowered the number of tets below SliverDihedralDegrees by 1 % nor
         /// raised the worst smallest dihedral by 0.1 degrees. Counted, never wall-clock, so the result is deterministic and the same for every 2^k scale.
         /// 0 or less: off (the default; the result is bit for bit as without the option). A time/quality trade: it leaves the tets below the target that
-        /// were still being worked off; The pass that judges is counted in Counts["improve_passes"] and does not run its operations; Counts["improve_stall_stop"] counts the phases it ended (only then the key exists).
+        /// were still being worked off (a 10 x 10 x 0.1 plate at floor 30: 10 takes the improver from 130 to 48 s at the same worst angle and 6 % more tets below
+        /// the floor; Thingi10K meshes at floor 20 to 30: 1 to 36 % more; small inputs barely gain and can lose 0.01 degrees of the worst angle; TET_MESHING.md 17.17),
+        /// so it is not the default: use it for slow plate-like inputs where the time matters more than the last slivers. The pass that judges is counted in Counts["improve_passes"] and does not run its operations; Counts["improve_stall_stop"] counts the phases it ended (only then the key exists).
         /// </summary>
         public int StallStopPasses = 0;
         /// <summary>

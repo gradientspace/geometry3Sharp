@@ -753,15 +753,16 @@ namespace geometry3Sharp.Tests
                 pi++;
             }
             Assert.Equal(env.PolyhedronCount, pi);
+            // every 12th query (every 6th before: the unfiltered oracle is most of the 3 s, #1773)
             int n = 0, yes = 0;
-            foreach (var (a, b, c) in QueryTriangles(env, new Random(13)).Where((q, i) => i % 6 == 0)) {
+            foreach (var (a, b, c) in QueryTriangles(env, new Random(13)).Where((q, i) => i % 12 == 0)) {
                 bool r = OracleTriangle(env, a, b, c, true);
                 Assert.True(r == OracleTriangle(env, a, b, c, false), $"triangle {a} {b} {c}");
                 if (r) yes++;
                 n++;
             }
             Assert.True(yes > n / 5 && yes < n, $"{yes} of {n}");
-            foreach (var (a, b) in QuerySegments(env, new Random(5)).Where((q, i) => i % 6 == 0))
+            foreach (var (a, b) in QuerySegments(env, new Random(5)).Where((q, i) => i % 12 == 0))
                 Assert.True(OracleSegment(env, a, b, true) == OracleSegment(env, a, b, false), $"segment {a} {b}");
         }
 
@@ -1146,11 +1147,28 @@ namespace geometry3Sharp.Tests
                     for (int i = 0; i < 250; ++i) {
                         Vector3d a = pick(), b = pick(), c = pick();
                         if (rand.Next(3) == 0) { b.z = a.z; c.z = a.z; } else if (rand.Next(3) == 0) { b.x = a.x; c.x = a.x; }
-                        bool r = env.ContainsTriangle(a, b, c);
-                        Assert.True(OracleTriangle(env, a, b, c) == r, $"gaps {gapX} {gapY}: ({a.x:R},{a.y:R},{a.z:R}) ({b.x:R},{b.y:R},{b.z:R}) ({c.x:R},{c.y:R},{c.z:R})");
-                        if (r) yes++; else no++;
+                        bool want = OracleTriangle(env, a, b, c);
+                        // the six vertex orders: each edge takes each role in the three C2 checks
+                        foreach ((Vector3d x, Vector3d y, Vector3d z) in new[] { (a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a), (b, a, c) })
+                            Assert.True(want == env.ContainsTriangle(x, y, z), $"gaps {gapX} {gapY}: ({x.x:R},{x.y:R},{x.z:R}) ({y.x:R},{y.y:R},{y.z:R}) ({z.x:R},{z.y:R},{z.z:R})");
+                        if (want) yes++; else no++;
                     }
                     Assert.True(yes > 10 && no > 10, $"gaps {gapX} {gapY}: {yes} contained, {no} not");
+                    // an edge through the meeting point (the point of the edge that the cubes leave uncovered is on that edge only, a vertex
+                    // of the arrangement strictly inside the triangle would be found by C3): a and b are symmetric about it
+                    int through = 0, throughNo = 0;
+                    foreach (double sx in new[] { 0.3, 0.2, 0.15 })
+                        foreach (double sy in new[] { 0.3, -0.3, 0.2, -0.2, 0.0 }) {
+                            Vector3d a = new Vector3d(X0 - sx * delta, Y0 - sy * delta, 0.2), b = new Vector3d(X0 + sx * delta, Y0 + sy * delta, 0.2);
+                            for (int k = 0; k < 12; ++k) {
+                                Vector3d c = pick();
+                                bool want = OracleTriangle(env, a, b, c);
+                                foreach ((Vector3d x, Vector3d y, Vector3d z) in new[] { (a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a), (b, a, c) })
+                                    Assert.True(want == env.ContainsTriangle(x, y, z), $"through, gaps {gapX} {gapY}: ({x.x:R},{x.y:R},{x.z:R}) ({y.x:R},{y.y:R},{y.z:R}) ({z.x:R},{z.y:R},{z.z:R})");
+                                if (want) through++; else throughNo++;
+                            }
+                        }
+                    Assert.True(through + throughNo == 180);
                     Vector3d ta = new Vector3d(X0 - 0.3 * delta, Y0 - 0.3 * delta, 0.2), tb = new Vector3d(X0 + 0.3 * delta, Y0 - 0.2 * delta, 0.2), tc = new Vector3d(X0, Y0 + 0.3 * delta, 0.2);
                     Assert.Equal(gapX < 0 || gapY < 0, env.ContainsTriangle(ta, tb, tc));
                     Assert.Equal(gapX < 0 || gapY < 0, OracleTriangle(env, ta, tb, tc));
@@ -1320,6 +1338,559 @@ namespace geometry3Sharp.Tests
                 }
             }
             Assert.True(tested >= 2, $"{tested} boundary points");
+        }
+
+        /// <summary>
+        /// Segment boundary cases targeting single-pass facet classification and closure-restricted LPI:
+        /// a coplanar third cube (sa == 0, sb == 0), a boundary-touching outside cube (sa == 0, sb &gt; 0),
+        /// a boundary-touching covering cube (sa == 0, sb &lt; 0), and an uncovered crossing on a two-facet ridge
+        /// of a cube (Orient3dLPI == 0 on the sibling facet in in_closure_lpi).
+        /// </summary>
+        [Fact]
+        public void ContainsSegment_BoundaryTouchingAndCoplanar_MatchesOracle()
+        {
+            double eps = 0.1, delta = eps / Math.Sqrt(3);
+            Vector3d cA = new Vector3d(0, 0, 0);
+            double xA = CubeFace(cA, eps, 0, 1);
+            // 1-ulp gap between cA (+x face at xA) and cB (-x face at Up(xA))
+            Vector3d cB = PlaceCube(new Vector3d(xA + delta, 0, 0), eps, 0, -1, xA, 1);
+            // cC covers the gap in x and y, with its -z face at zC strictly inside cA and cB's z-range
+            Vector3d cC = new Vector3d(xA, 0, 0.5 * delta);
+            double zC = CubeFace(cC, eps, 2, -1);
+            var env = new PolyhedralEnvelope(Soup(new[] { cA, cB, cC }.Select(c => new[] { c, c, c })), eps);
+            Assert.Equal(EnvelopeStatus.Ready, env.Status);
+
+            double ax = xA - 0.3 * delta, bx = xA + 0.3 * delta;
+            // (1) segment lies in cC's -z facet plane (sa == 0, sb == 0): cC must be dropped as disjoint
+            Vector3d a0 = new Vector3d(ax, 0, zC), b0 = new Vector3d(bx, 0, zC);
+            Assert.False(env.ContainsSegment(a0, b0));
+            Assert.False(env.ContainsSegment(b0, a0));
+            Assert.False(OracleSegment(env, a0, b0));
+
+            // (2) one endpoint on cC's -z facet plane and the other strictly outside (sa == 0, sb > 0 and reversed)
+            Vector3d bOut = new Vector3d(bx, 0, zC - 0.1 * delta);
+            Assert.False(env.ContainsSegment(a0, bOut));
+            Assert.False(env.ContainsSegment(bOut, a0));
+            Assert.False(OracleSegment(env, a0, bOut));
+
+            // (3) one endpoint on cC's -z facet plane and the other strictly inside cC (sa == 0, sb < 0):
+            // cC strictly covers the open segment (a, b) with crossMask == 0
+            Vector3d bIn = new Vector3d(bx, 0, zC + 0.1 * delta);
+            Assert.True(env.ContainsSegment(a0, bIn));
+            Assert.True(env.ContainsSegment(bIn, a0));
+            Assert.True(OracleSegment(env, a0, bIn));
+
+            // (4) uncovered crossing directly on a two-facet ridge (x = xA, y = yA) of cA:
+            // Orient3dLPI is 0 on the sibling facet, so in_closure_lpi must keep (not reject) zero values
+            double yA = CubeFace(cA, eps, 1, 1);
+            Vector3d cR = PlaceCube(new Vector3d(xA + delta, yA, 0), eps, 0, -1, xA, 1);
+            var envRidge = new PolyhedralEnvelope(Soup(new[] { cA, cR }.Select(c => new[] { c, c, c })), eps);
+            Assert.Equal(EnvelopeStatus.Ready, envRidge.Status);
+            Vector3d ra = new Vector3d(xA - 0.3 * delta, yA - 0.3 * delta, 0);
+            Vector3d rb = new Vector3d(xA + 0.3 * delta, yA + 0.3 * delta, 0);
+            Assert.True(envRidge.Contains(ra) && envRidge.Contains(rb));
+            Assert.False(envRidge.ContainsSegment(ra, rb));
+            Assert.False(envRidge.ContainsSegment(rb, ra));
+            Assert.False(OracleSegment(envRidge, ra, rb));
+
+            // (5) point segments and non-finite inputs
+            Assert.True(env.ContainsSegment(cA, cA));
+            Assert.False(env.ContainsSegment(new Vector3d(xA, 0, zC), new Vector3d(xA, 0, zC)));
+            Assert.False(env.ContainsSegment(new Vector3d(double.NaN, 0, 0), cA));
+            Assert.False(env.ContainsSegment(cA, new Vector3d(double.PositiveInfinity, 0, 0)));
+        }
+
+        /// <summary>
+        /// Triangle cases targeting exact normal-sign box-extrema pruning across all 8 normal-sign octants,
+        /// exact coplanar/touching plane boundaries, and delayed exact_normal on degenerate triangles.
+        /// </summary>
+        [Fact]
+        public void ContainsTriangle_AllNormalOctantsTouchingAndDegenerate_MatchesOracle()
+        {
+            // (1) tilted 4x4 grid with hole [1, 2]^2 reflected into all 8 normal-sign octants (+/-, +/-, +/-)
+            foreach (double sx in new[] { -1.0, 1.0 })
+                foreach (double sy in new[] { -1.0, 1.0 })
+                    foreach (double sz in new[] { -1.0, 1.0 }) {
+                        Func<double, double, Vector3d> pt = (u, v) => new Vector3d(sx * u, sy * v, sz * (0.3 * u + 0.5 * v));
+                        var tris = new List<Vector3d[]>();
+                        for (int i = 0; i < 4; ++i)
+                            for (int j = 0; j < 4; ++j) {
+                                if (i == 1 && j == 1) continue;
+                                tris.Add(new[] { pt(i, j), pt(i + 1, j), pt(i + 1, j + 1) });
+                                tris.Add(new[] { pt(i, j), pt(i + 1, j + 1), pt(i, j + 1) });
+                            }
+                        var env = new PolyhedralEnvelope(Soup(tris), 0.1);
+                        Assert.Equal(EnvelopeStatus.Ready, env.Status);
+                        // triangle whose vertices and edges lie in the ring around the hole [1, 2]^2
+                        Vector3d ha = pt(0.5, 0.5), hb = pt(3.5, 0.5), hc = pt(0.5, 3.5);
+                        Assert.True(env.ContainsSegment(ha, hb) && env.ContainsSegment(hb, hc) && env.ContainsSegment(hc, ha));
+                        Assert.False(env.ContainsTriangle(ha, hb, hc), $"octant ({sx},{sy},{sz}) hole");
+                        Assert.False(env.ContainsTriangle(ha, hc, hb), $"octant ({sx},{sy},{sz}) hole flipped");
+                        Assert.False(OracleTriangle(env, ha, hb, hc));
+                        // covered multi-triangle region beside the hole
+                        Vector3d ca = pt(2.2, 0.2), cb = pt(3.8, 0.2), cc = pt(2.2, 3.8);
+                        Assert.True(env.ContainsTriangle(ca, cb, cc), $"octant ({sx},{sy},{sz}) covered");
+                        Assert.True(env.ContainsTriangle(ca, cc, cb), $"octant ({sx},{sy},{sz}) covered flipped");
+                        Assert.True(OracleTriangle(env, ca, cb, cc));
+                    }
+
+            // (2) flat z = 0 grid with hole [1, 2]^2 plus a coplanar cube whose -z facet lies exactly on z = 0
+            // (sa == sb == sc == 0 on -z, < 0 on all other facets)
+            {
+                double eps = 0.1, delta = eps / Math.Sqrt(3);
+                var tris = new List<Vector3d[]>();
+                for (int i = 0; i < 4; ++i)
+                    for (int j = 0; j < 4; ++j) {
+                        if (i == 1 && j == 1) continue;
+                        var p = new Vector3d(i, j, 0);
+                        tris.Add(new[] { p, p + Vector3d.AxisX, p + Vector3d.AxisX + Vector3d.AxisY });
+                        tris.Add(new[] { p, p + Vector3d.AxisX + Vector3d.AxisY, p + Vector3d.AxisY });
+                    }
+                Vector3d cCopl = PlaceCube(new Vector3d(1.5, 1.5, delta), eps, 2, -1, 0.0, 0);
+                tris.Add(new[] { cCopl, cCopl, cCopl });
+                var env = new PolyhedralEnvelope(Soup(tris), eps);
+                Assert.Equal(EnvelopeStatus.Ready, env.Status);
+                Vector3d a = new Vector3d(0.5, 0.5, 0), b = new Vector3d(3.5, 0.5, 0), c = new Vector3d(0.5, 3.5, 0);
+                Assert.True(env.ContainsSegment(a, b) && env.ContainsSegment(b, c) && env.ContainsSegment(c, a));
+                Assert.False(env.ContainsTriangle(a, b, c));
+                Assert.False(OracleTriangle(env, a, b, c));
+                // (3) degenerate triangles (delayed exact_normal): collinear covered, collinear C1-pass/C2-fail, point, non-finite
+                Assert.True(env.ContainsTriangle(a, b, 0.5 * (a + b)));
+                Assert.True(OracleTriangle(env, a, b, 0.5 * (a + b)));
+                Vector3d d0 = new Vector3d(0.5, 1.5, 0), d1 = new Vector3d(3.5, 1.5, 0);
+                Assert.True(env.Contains(d0) && env.Contains(d1));
+                Assert.False(env.ContainsTriangle(d0, d1, d0));
+                Assert.False(OracleTriangle(env, d0, d1, d0));
+                Assert.True(env.ContainsTriangle(a, a, a));
+                Assert.False(env.ContainsTriangle(new Vector3d(1.5, 1.5, 0), new Vector3d(1.5, 1.5, 0), new Vector3d(1.5, 1.5, 0)));
+                Assert.False(env.ContainsTriangle(new Vector3d(double.NaN, 0, 0), b, c));
+            }
+        }
+
+        // a cube whose face lies on the target plane, as closely as the rounding of the face allows: exactly, else 1 ulp off
+        static Vector3d PlaceNear(Vector3d c, double eps, int axis, int sgn, double target, params int[] ulpsToTry)
+        {
+            foreach (int u in ulpsToTry)
+                try { return PlaceCube(c, eps, axis, sgn, target, u); } catch (InvalidOperationException) { }
+            throw new InvalidOperationException("no placement");
+        }
+
+        // aligned cubes (shared face planes to the last bit) for the corner/plane query tests below
+        static IEnumerable<(string name, PolyhedralEnvelope env)> AlignedCubeScenes()
+        {
+            double eps = 0.1, delta = eps / Math.Sqrt(3);
+            Vector3d c0 = new Vector3d(0, 0, 0);
+            double xA = CubeFace(c0, eps, 0, 1), yA = CubeFace(c0, eps, 1, 1), zA = CubeFace(c0, eps, 2, 1);
+            Vector3d cx = PlaceNear(new Vector3d(xA + delta, 0, 0), eps, 0, -1, xA, 0, 1, -1);       // beside c0 in x
+            Vector3d cy = PlaceNear(new Vector3d(0, yA + delta, 0), eps, 1, -1, yA, 0, -1, 1);       // beside c0 in y
+            double xB = CubeFace(cx, eps, 0, 1);
+            Vector3d cx2 = PlaceNear(new Vector3d(xB + delta, 0, 0), eps, 0, -1, xB, 0, -1, 1);      // beside cx in x
+            double yB = CubeFace(cx, eps, 1, 1);
+            Vector3d cxy = PlaceNear(new Vector3d(xA + delta, yB + delta, 0), eps, 1, -1, yB, 0, 1, -1);   // above cx in y, shifted in x
+            Vector3d cz = PlaceNear(new Vector3d(0, 0, zA + delta), eps, 2, -1, zA, 0, -1, 1);       // on top of c0
+            Vector3d cxz = PlaceNear(new Vector3d(xA + delta, 0, zA + delta), eps, 2, -1, zA, 0, -1, 1);
+            Vector3d half = new Vector3d(xA, 0, 0.5 * (zA - delta));       // straddles the c0 / cx seam, lower than both tops
+            var scenes = new (string, Vector3d[])[] {
+                ("L", new[] { c0, cx, cy }),
+                ("square", new[] { c0, cx, cx2, cy, cxy }),
+                ("stack", new[] { c0, cx, cz, cxz }),
+                ("seam", new[] { c0, cx, half }),
+                ("diagonal", new[] { c0, cx2 }),
+            };
+            foreach ((string name, Vector3d[] cs) in scenes) {
+                var env = new PolyhedralEnvelope(Soup(cs.Select(c => new[] { c, c, c })), eps);
+                if (env.Status == EnvelopeStatus.Ready) yield return (name, env);
+            }
+        }
+
+        // points of the union's box, each coordinate either on a facet plane of some polyhedron (zero orientation against it) or
+        // random: many are inside the polyhedra, many on shared planes, edges and corners
+        static List<Vector3d> PlanePoints(PolyhedralEnvelope env, Random rand, int count)
+        {
+            var coords = new List<double>[] { new List<double>(), new List<double>(), new List<double>() };
+            for (int p = 0; p < env.PolyhedronCount; ++p)
+                for (int f = 0; f < env.FacetCount(p); ++f) {
+                    env.GetFacet(p, f, out Vector3d q0, out _, out _);
+                    for (int k = 0; k < 3; ++k) coords[k].Add(q0[k]);
+                }
+            var lo = new double[3]; var hi = new double[3];
+            for (int k = 0; k < 3; ++k) { lo[k] = coords[k].Min(); hi[k] = coords[k].Max(); coords[k] = coords[k].Distinct().ToList(); }
+            var res = new List<Vector3d>();
+            for (int i = 0; i < count; ++i) {
+                var v = new Vector3d();
+                for (int k = 0; k < 3; ++k)
+                    v[k] = rand.Next(3) != 0 ? coords[k][rand.Next(coords[k].Count)] : lo[k] + rand.NextDouble() * (hi[k] - lo[k]);
+                res.Add(v);
+            }
+            return res;
+        }
+
+        // triangles with corners on shared facet planes, edges and corners of aligned cubes, in all six vertex orders, against the exact oracle
+        [Fact]
+        public void ContainsTriangle_CornersOnSharedPlanes_MatchTheOracle()
+        {
+            var rand = new Random(11);
+            int tris = 0, accepted = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 60);
+                for (int k = 0; k < 120; ++k) {
+                    Vector3d a = pts[rand.Next(pts.Count)], b = pts[rand.Next(pts.Count)], c = pts[rand.Next(pts.Count)];
+                    // the verdict does not depend on the order of the vertices: the six orders move every edge into every role
+                    // (the single-pass classification of the three edges, C2 and C3)
+                    bool want = OracleTriangle(env, a, b, c);
+                    foreach ((Vector3d x, Vector3d y, Vector3d z) in new[] { (a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a), (b, a, c) })
+                        Assert.True(want == env.ContainsTriangle(x, y, z), $"{name}: triangle {x} {y} {z}, oracle {want}");
+                    tris++; if (want) accepted++;
+                }
+            }
+            // both verdicts occur
+            Assert.True(accepted > 10 && accepted < tris - 10, $"{accepted} of {tris} triangles accepted");
+        }
+
+        // segments between points on shared planes of aligned cubes (a direct test of the closure mask of the exit crossings,
+        // the triangle test above reaches it only through the edges)
+        [Fact]
+        public void ContainsSegment_EndsOnSharedPlanes_MatchTheOracle()
+        {
+            var rand = new Random(12);
+            int segs = 0, accepted = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 80);
+                for (int k = 0; k < 400; ++k) {
+                    Vector3d a = pts[rand.Next(pts.Count)], b = pts[rand.Next(pts.Count)];
+                    bool want = OracleSegment(env, a, b);
+                    Assert.True(want == env.ContainsSegment(a, b) && want == env.ContainsSegment(b, a), $"{name}: segment {a} {b}, oracle {want}");
+                    segs++; if (want) accepted++;
+                }
+            }
+            Assert.True(accepted > 10 && accepted < segs - 10, $"{accepted} of {segs} segments accepted");
+        }
+
+        // The exit crossing of a facet plane of p that lies outside the closure of p (it violates another facet of p) is
+        // not an exit of p: the closure mask drops it. Without the mask it would need a covering polyhedron whose box meets
+        // the box of p, and the only one covering it (r) is far from p: the segment would be refused.
+        [Fact]
+        public void ContainsSegment_PlaneCrossingOutsideTheClosure_IsNotAnExit()
+        {
+            double eps = 1.0, u = eps / Math.Sqrt(3);
+            Func<double, double, Vector3d> at = (x, y) => new Vector3d(x * u, y * u, 0);
+            Vector3d[] centres = { at(0, 0), at(1.5, 0.5), at(3.0, 0.5), at(4.5, 0.5) };     // p, q, s, r (cubes of side 2u, each overlapping the next)
+            var env = new PolyhedralEnvelope(Soup(centres.Select(c => new[] { c, c, c })), eps);
+            Assert.Equal(EnvelopeStatus.Ready, env.Status);
+            Vector3d a = at(-0.3, 0.2), b = at(5.3, 1.096);
+            // the line meets the top plane of p (y = u) at x = 4.7 u, inside r only (s ends at x = 4 u): its box is far from p's
+            Assert.True(env.Contains(a) && env.Contains(b));
+            Assert.True(OracleSegment(env, a, b));
+            Assert.True(env.ContainsSegment(a, b));
+            Assert.True(env.ContainsSegment(b, a));
+            // and a variant that does leave the union: lifted so that it passes above r at the far end
+            Vector3d b2 = at(5.3, 1.6);
+            Assert.False(env.Contains(b2));
+            Assert.False(env.ContainsSegment(a, b2));
+        }
+
+        // The single-pass classification of ContainsTriangle against the exact signs, facet by facet (so that a wrong mask is seen even
+        // where the other two edges, C2 or C3 would hide it in the verdict): every one of the nine sign pairs of every edge occurs.
+        [Fact]
+        public void ClassifyTriangleFacets_MatchesTheExactSigns_OnSharedPlanes()
+        {
+            var rand = new Random(21);
+            var seen = new HashSet<(int edge, int sa, int sb)>();
+            int disjointCount = 0, classified = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 120);
+                for (int p = 0; p < env.PolyhedronCount; ++p) {
+                    int nf = env.FacetCount(p);
+                    var fac = new Vector3d[nf * 3];
+                    for (int f = 0; f < nf; ++f) env.GetFacet(p, f, out fac[3 * f], out fac[3 * f + 1], out fac[3 * f + 2]);
+                    for (int k = 0; k < 300; ++k) {
+                        Vector3d[] v = { pts[rand.Next(pts.Count)], pts[rand.Next(pts.Count)], pts[rand.Next(pts.Count)] };
+                        // the signs with the oracle's exact determinant (> 0: outside)
+                        var sg = new int[nf, 3];
+                        for (int f = 0; f < nf; ++f)
+                            for (int i = 0; i < 3; ++i) sg[f, i] = Det(fac[3 * f], fac[3 * f + 1], fac[3 * f + 2], v[i]).Sign;
+                        bool wantDisjoint = false;
+                        for (int f = 0; f < nf; ++f) if (sg[f, 0] >= 0 && sg[f, 1] >= 0 && sg[f, 2] >= 0) wantDisjoint = true;
+                        bool disjoint = PolyhedralEnvelope.classify_triangle_facets(fac, 0, nf, v[0], v[1], v[2],
+                            out byte tm, out byte cAB, out byte eAB, out byte cBC, out byte eBC, out byte cCA, out byte eCA,
+                            out bool dAB, out bool dBC, out bool dCA);
+                        Assert.Equal(wantDisjoint, disjoint);
+                        if (disjoint) { disjointCount++; continue; }
+                        classified++;
+                        int wTm = 0;
+                        var wc = new int[3]; var we = new int[3]; var wd = new bool[3];
+                        for (int f = 0; f < nf; ++f) {
+                            if (sg[f, 0] > 0 || sg[f, 1] > 0 || sg[f, 2] > 0) wTm |= 1 << f;
+                            for (int e = 0; e < 3; ++e) {
+                                int s0 = sg[f, e], s1 = sg[f, (e + 1) % 3];
+                                seen.Add((e, s0, s1));
+                                if (s0 >= 0 && s1 >= 0) wd[e] = true;
+                                if (s0 > 0 && s1 < 0 || s0 < 0 && s1 > 0) wc[e] |= 1 << f;
+                                if (s0 < 0 && s1 > 0) we[e] |= 1 << f;
+                            }
+                        }
+                        Assert.Equal(wTm, tm);
+                        Assert.Equal(new[] { wc[0], wc[1], wc[2] }, new int[] { cAB, cBC, cCA });
+                        Assert.Equal(new[] { we[0], we[1], we[2] }, new int[] { eAB, eBC, eCA });
+                        Assert.Equal(new[] { wd[0], wd[1], wd[2] }, new[] { dAB, dBC, dCA });
+                    }
+                }
+            }
+            // all 3 x 9 sign pairs were classified, and both outcomes of the early exit
+            Assert.Equal(27, seen.Count);
+            Assert.True(disjointCount > 100 && classified > 100, $"{disjointCount} disjoint, {classified} classified");
+        }
+
+        // sign of Orient3d(g, P) for the rational point P = N / det, exactly: sign(n_g . N - (n_g . g0) det) sign(det)
+        static int SideOfRational(Dy[] N, Dy det, Vector3d g0, Vector3d g1, Vector3d g2)
+        {
+            Dy[] ng = Cross(Sub(D(g1), D(g0)), Sub(D(g2), D(g0)));
+            Dy v = Dot(ng, N) - Dot(ng, D(g0)) * det;
+            return v.Sign * det.Sign;
+        }
+
+        static Dy[] Scale(Dy k, Dy[] v) => new[] { k * v[0], k * v[1], k * v[2] };
+        static Dy[] Add(Dy[] u, Dy[] v) => new[] { u[0] + v[0], u[1] + v[1], u[2] + v[2] };
+
+        // The closure and the strict-inside tests of a prepared point (the meeting of two facet planes with the triangle's plane, or of the
+        // line of an edge with a facet plane) over a mask of facets, against the exact rational point: facets outside the mask are ignored,
+        // a facet the point lies on (value 0) is inside the closure and not strictly inside.
+        [Fact]
+        public void ClosureAndInsideTests_OfPreparedPoints_MatchTheExactRationalPoint()
+        {
+            var rand = new Random(31);
+            var zeroSeen = new HashSet<string>(); int checks = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 100);
+                int np = env.PolyhedronCount;
+                for (int k = 0; k < 250; ++k) {
+                    Vector3d a = pts[rand.Next(pts.Count)], b = pts[rand.Next(pts.Count)], c = pts[rand.Next(pts.Count)];
+                    int pa = rand.Next(np), pb = rand.Next(np);
+                    int fa = rand.Next(env.FacetCount(pa)), fb = rand.Next(env.FacetCount(pb));
+                    env.GetFacet(pa, fa, out Vector3d r1, out Vector3d s1, out Vector3d t1);
+                    env.GetFacet(pb, fb, out Vector3d r2, out Vector3d s2, out Vector3d t2);
+                    // (1) the point of two facet planes and the plane of the triangle (a, b, c)
+                    Dy[] nT = Cross(Sub(D(b), D(a)), Sub(D(c), D(a))), n1 = Cross(Sub(D(s1), D(r1)), Sub(D(t1), D(r1))), n2 = Cross(Sub(D(s2), D(r2)), Sub(D(t2), D(r2)));
+                    Dy detT = Dot(nT, Cross(n1, n2));
+                    if (detT.Sign != 0) {
+                        Dy[] N = Add(Add(Scale(Dot(nT, D(a)), Cross(n1, n2)), Scale(Dot(n1, D(r1)), Cross(n2, nT))), Scale(Dot(n2, D(r2)), Cross(nT, n1)));
+                        IndirectPredicates.Orient3dTPIPrepared tpi;
+                        IndirectPredicates.Orient3dTPIPrepare(a, b, c, r1, s1, t1, r2, s2, t2, out tpi);
+                        for (int p = 0; p < np; ++p) {
+                            int nf = env.FacetCount(p);
+                            var side = new int[nf];
+                            for (int f = 0; f < nf; ++f) {
+                                env.GetFacet(p, f, out Vector3d q0, out Vector3d q1, out Vector3d q2);
+                                side[f] = SideOfRational(N, detT, q0, q1, q2);
+                                if (side[f] == 0) zeroSeen.Add("tpi");
+                            }
+                            foreach (int mask in new[] { 0, (1 << nf) - 1, rand.Next(1 << nf), rand.Next(1 << nf) }) {
+                                bool wantClosure = true, wantInside = true;
+                                for (int f = 0; f < nf; ++f) if ((mask >> f & 1) != 0) { if (side[f] > 0) wantClosure = false; if (side[f] >= 0) wantInside = false; }
+                                Assert.True(wantClosure == env.in_closure_tpi(p, mask, ref tpi), $"{name}: in_closure_tpi p={p} mask={mask}");
+                                Assert.True(wantInside == env.inside_tpi(p, mask, ref tpi), $"{name}: inside_tpi p={p} mask={mask}");
+                                checks++;
+                            }
+                        }
+                    }
+                    // (2) the point of the line (a, b) and a facet plane
+                    Dy den = Dot(n1, Sub(D(b), D(a)));
+                    if (den.Sign != 0) {
+                        Dy num = Dot(n1, Sub(D(r1), D(a)));
+                        Dy[] N = Add(Scale(den, D(a)), Scale(num, Sub(D(b), D(a))));
+                        IndirectPredicates.Orient3dLPIPrepared lpi;
+                        IndirectPredicates.Orient3dLPIPrepare(a, b, r1, s1, t1, out lpi);
+                        for (int p = 0; p < np; ++p) {
+                            int nf = env.FacetCount(p);
+                            var side = new int[nf];
+                            for (int f = 0; f < nf; ++f) {
+                                env.GetFacet(p, f, out Vector3d q0, out Vector3d q1, out Vector3d q2);
+                                side[f] = SideOfRational(N, den, q0, q1, q2);
+                                if (side[f] == 0) zeroSeen.Add("lpi");
+                            }
+                            foreach (int mask in new[] { 0, (1 << nf) - 1, rand.Next(1 << nf), rand.Next(1 << nf) }) {
+                                bool wantClosure = true, wantInside = true;
+                                for (int f = 0; f < nf; ++f) if ((mask >> f & 1) != 0) { if (side[f] > 0) wantClosure = false; if (side[f] >= 0) wantInside = false; }
+                                Assert.True(wantClosure == env.in_closure_lpi(p, mask, ref lpi), $"{name}: in_closure_lpi p={p} mask={mask}");
+                                Assert.True(wantInside == env.inside_lpi(p, mask, ref lpi), $"{name}: inside_lpi p={p} mask={mask}");
+                                checks++;
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.True(zeroSeen.Contains("tpi") && zeroSeen.Contains("lpi"), "points on facet planes occur");
+            Assert.True(checks > 2000, $"{checks} checks");
+        }
+
+        // apex: a point strictly off the triangle's plane (any one gives the same side tests); no normal, no such point
+        [Fact]
+        public void Apex_IsOffThePlane_AndThrowsWhereNoPointCanBeFound()
+        {
+            Vector3d a = new Vector3d(1, 2, 3), b = new Vector3d(4, 2, 3.5), c = new Vector3d(1.5, 6, -1);
+            Vector3d N = (b - a).Cross(c - a);
+            Vector3d top = PolyhedralEnvelope.apex(a, b, c, N);
+            Assert.NotEqual(0, ExactPredicates.Orient3d(a, b, c, top));
+            // a flat triangle far from the origin: the offset L n is below the spacing of the coordinates for k = 1, 2, 4 (the loop has to double)
+            Vector3d fa = new Vector3d(0, 0, 1e17), fb = new Vector3d(1, 0, 1e17), fc = new Vector3d(0, 1, 1e17);
+            Vector3d ftop = PolyhedralEnvelope.apex(fa, fb, fc, new Vector3d(0, 0, 1));
+            Assert.NotEqual(0, ExactPredicates.Orient3d(fa, fb, fc, ftop));
+            Assert.True(ftop.z != 1e17);
+            // a zero normal: the offset is zero for every k, the loop ends in the exception after about a thousand doublings
+            var ex = Assert.Throws<InvalidOperationException>(() => PolyhedralEnvelope.apex(a, b, c, Vector3d.Zero));
+            Assert.Contains("no point off the triangle's plane", ex.Message);
+        }
+
+        // A chain of overlapping cubes (the union is covered) with distractor cubes whose boxes meet the triangles' boxes but
+        // which the triangle misses (all three vertices beyond one of their facets): such a polyhedron must be dropped, its
+        // partial facet masks would put points outside its closure into the exit tests of the edges.
+        [Fact]
+        public void ContainsTriangle_DistractorCubesTheTriangleMisses_AreDropped()
+        {
+            double eps = 1.0, u = eps / Math.Sqrt(3);
+            var rand = new Random(41);
+            int accepted = 0, total = 0;
+            for (int scene = 0; scene < 40; ++scene) {
+                var centres = new List<Vector3d> { new Vector3d(0, 0, 0), new Vector3d(1.5 * u, 0.5 * u, 0), new Vector3d(3 * u, 0.5 * u, 0), new Vector3d(4.5 * u, 0.5 * u, 0) };
+                int chain = centres.Count;
+                for (int d = 0; d < 3; ++d)
+                    centres.Add(new Vector3d((rand.NextDouble() * 7 - 1) * u, (rand.NextDouble() * 7 - 3) * u, (rand.NextDouble() * 6 - 3) * u));
+                var env = new PolyhedralEnvelope(Soup(centres.Select(c => new[] { c, c, c })), eps);
+                if (env.Status != EnvelopeStatus.Ready) continue;
+                Func<Vector3d> inChain = () => { Vector3d c = centres[rand.Next(chain)]; return c + u * new Vector3d(rand.NextDouble() * 1.8 - 0.9, rand.NextDouble() * 1.8 - 0.9, rand.NextDouble() * 1.8 - 0.9); };
+                for (int k = 0; k < 30; ++k) {
+                    Vector3d a = inChain(), b = inChain(), c = inChain();
+                    bool want = OracleTriangle(env, a, b, c);
+                    Assert.True(want == env.ContainsTriangle(a, b, c), $"scene {scene}: ({a.x:R},{a.y:R},{a.z:R}) ({b.x:R},{b.y:R},{b.z:R}) ({c.x:R},{c.y:R},{c.z:R}), oracle {want}");
+                    total++; if (want) accepted++;
+                }
+            }
+            Assert.True(accepted > total / 10 && accepted < total, $"{accepted} of {total} accepted");
+        }
+
+        [Fact]
+        public void Envelope4Helpers_ExactSignBoxExtremaPlaneAndFacetFilters()
+        {
+            // 1. normal_signs across all 8 octants and zero-component boundaries (strictly > 0 vs == 0 vs < 0).
+            for (int bits = 0; bits < 8; ++bits) {
+                double nx = (bits & 1) != 0 ? 2.0 : -2.0;
+                double ny = (bits & 2) != 0 ? 3.0 : -3.0;
+                double nz = (bits & 4) != 0 ? 5.0 : -5.0;
+                Vector3d n = new Vector3d(nx, ny, nz);
+                Vector3d u = Math.Abs(nx) < Math.Abs(ny) ? Vector3d.AxisX : Vector3d.AxisY;
+                Vector3d e1 = n.Cross(u);
+                Vector3d e2 = n.Cross(e1);
+                // (e1) x (e2) = |e1|^2 * n, so its component signs match n exactly.
+                Assert.Equal((byte)bits, PolyhedralEnvelope.normal_signs(Vector3d.Zero, e1, e2));
+            }
+            // Zero-component boundaries: axis-aligned planes have two zero components and one +/- component.
+            Assert.Equal((byte)4, PolyhedralEnvelope.normal_signs(Vector3d.Zero, Vector3d.AxisX, Vector3d.AxisY)); // (0,0,+1)
+            Assert.Equal((byte)0, PolyhedralEnvelope.normal_signs(Vector3d.Zero, Vector3d.AxisY, Vector3d.AxisX)); // (0,0,-1)
+            Assert.Equal((byte)1, PolyhedralEnvelope.normal_signs(Vector3d.Zero, Vector3d.AxisY, Vector3d.AxisZ)); // (+1,0,0)
+            Assert.Equal((byte)0, PolyhedralEnvelope.normal_signs(Vector3d.Zero, Vector3d.AxisZ, Vector3d.AxisY)); // (-1,0,0)
+            Assert.Equal((byte)2, PolyhedralEnvelope.normal_signs(Vector3d.Zero, Vector3d.AxisZ, Vector3d.AxisX)); // (0,+1,0)
+            Assert.Equal((byte)0, PolyhedralEnvelope.normal_signs(Vector3d.Zero, Vector3d.AxisX, Vector3d.AxisZ)); // (0,-1,0)
+
+            // 2. box_extrema across all 8 sign masks.
+            for (byte bits = 0; bits < 8; ++bits) {
+                PolyhedralEnvelope.box_extrema(bits, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, out Vector3d cmin, out Vector3d cmax);
+                Assert.Equal((bits & 1) != 0 ? 1.0 : 4.0, cmin.x);
+                Assert.Equal((bits & 1) != 0 ? 4.0 : 1.0, cmax.x);
+                Assert.Equal((bits & 2) != 0 ? 2.0 : 5.0, cmin.y);
+                Assert.Equal((bits & 2) != 0 ? 5.0 : 2.0, cmax.y);
+                Assert.Equal((bits & 4) != 0 ? 3.0 : 6.0, cmin.z);
+                Assert.Equal((bits & 4) != 0 ? 6.0 : 3.0, cmax.z);
+            }
+
+            // 3. plane_misses_box: strictly +, strictly -, touching cmin == 0, touching cmax == 0, straddling.
+            // Plane x + y + z = 0: a=(0,0,0), b=(1,-1,0), c=(0,1,-1) => (b-a)x(c-a) = (+1,+1,+1) => signs = 7.
+            Vector3d pa = Vector3d.Zero, pb = new Vector3d(1, -1, 0), pc = new Vector3d(0, 1, -1);
+            byte pSigns = PolyhedralEnvelope.normal_signs(pa, pb, pc);
+            Assert.Equal((byte)7, pSigns);
+            Assert.True(PolyhedralEnvelope.plane_misses_box(pa, pb, pc, pSigns, 0.1, 0.1, 0.1, 1.0, 1.0, 1.0));   // cmin > 0
+            Assert.True(PolyhedralEnvelope.plane_misses_box(pa, pb, pc, pSigns, -2.0, -2.0, -2.0, -0.1, -0.1, -0.1)); // cmax < 0
+            Assert.False(PolyhedralEnvelope.plane_misses_box(pa, pb, pc, pSigns, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0));  // cmin == 0
+            Assert.False(PolyhedralEnvelope.plane_misses_box(pa, pb, pc, pSigns, -1.0, -1.0, -1.0, 0.0, 0.0, 0.0)); // cmax == 0
+            Assert.False(PolyhedralEnvelope.plane_misses_box(pa, pb, pc, pSigns, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0)); // straddles
+
+            // 4. pair_box_meets_plane: disjoint X/Y/Z, touching X/Y/Z, plane miss, and exact intersection coordinates.
+            var unit = new AxisAlignedBox3d(new Vector3d(-1, -1, -1), new Vector3d(1, 1, 1));
+            Assert.False(PolyhedralEnvelope.pair_box_meets_plane(unit, new AxisAlignedBox3d(new Vector3d(2, -1, -1), new Vector3d(3, 1, 1)), unit, pa, pb, pc, pSigns, out _, out _, out _, out _, out _, out _));
+            Assert.False(PolyhedralEnvelope.pair_box_meets_plane(unit, unit, new AxisAlignedBox3d(new Vector3d(-1, 2, -1), new Vector3d(1, 3, 1)), pa, pb, pc, pSigns, out _, out _, out _, out _, out _, out _));
+            Assert.False(PolyhedralEnvelope.pair_box_meets_plane(unit, new AxisAlignedBox3d(new Vector3d(-1, -1, 2), new Vector3d(1, 1, 3)), unit, pa, pb, pc, pSigns, out _, out _, out _, out _, out _, out _));
+            // Plane miss on non-empty intersection [0.2, 0.8]^3
+            var posBox = new AxisAlignedBox3d(new Vector3d(0.2, 0.2, 0.2), new Vector3d(0.8, 0.8, 0.8));
+            Assert.False(PolyhedralEnvelope.pair_box_meets_plane(unit, posBox, posBox, pa, pb, pc, pSigns, out _, out _, out _, out _, out _, out _));
+            // Non-empty intersection where each of tbox, b1, b2 supplies distinct active min/max bounds
+            var tb = new AxisAlignedBox3d(new Vector3d(-0.5, -2.0, -3.0), new Vector3d(3.0, 0.6, 4.0));
+            var b1 = new AxisAlignedBox3d(new Vector3d(-2.0, -0.4, -2.0), new Vector3d(4.0, 2.0, 0.7));
+            var b2 = new AxisAlignedBox3d(new Vector3d(-3.0, -3.0, -0.3), new Vector3d(0.5, 3.0, 3.0));
+            Assert.True(PolyhedralEnvelope.pair_box_meets_plane(tb, b1, b2, pa, pb, pc, pSigns,
+                out double ix0, out double iy0, out double iz0, out double ix1, out double iy1, out double iz1));
+            Assert.Equal(-0.5, ix0); Assert.Equal(-0.4, iy0); Assert.Equal(-0.3, iz0);
+            Assert.Equal(0.5, ix1); Assert.Equal(0.6, iy1); Assert.Equal(0.7, iz1);
+            // Touching single-point intersection (0,0,0) on the plane: x0 == x1, y0 == y1, z0 == z1
+            Assert.True(PolyhedralEnvelope.pair_box_meets_plane(
+                new AxisAlignedBox3d(new Vector3d(-1, -1, -1), Vector3d.Zero),
+                new AxisAlignedBox3d(Vector3d.Zero, new Vector3d(1, 1, 1)),
+                unit, pa, pb, pc, pSigns, out ix0, out iy0, out iz0, out ix1, out iy1, out iz1));
+            Assert.Equal(0.0, ix0); Assert.Equal(0.0, ix1);
+
+            // 5. boxes_meet: all 6 separating faces + all 6 touching-boundary equalities (two opposite corners).
+            Assert.True(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(1, 1, 1), new Vector3d(2, 2, 2))));
+            Assert.True(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(-2, -2, -2), new Vector3d(-1, -1, -1))));
+            Assert.False(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(1.1, -1, -1), new Vector3d(2, 1, 1))));
+            Assert.False(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(-2, -1, -1), new Vector3d(-1.1, 1, 1))));
+            Assert.False(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(-1, 1.1, -1), new Vector3d(1, 2, 1))));
+            Assert.False(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(-1, -2, -1), new Vector3d(1, -1.1, 1))));
+            Assert.False(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(-1, -1, 1.1), new Vector3d(1, 1, 2))));
+            Assert.False(PolyhedralEnvelope.boxes_meet(unit, new AxisAlignedBox3d(new Vector3d(-1, -1, -2), new Vector3d(1, 1, -1.1))));
+
+            // 6. filter_pair_facets on a 2-cube polyhedron envelope (p = 0 at origin, p = 1 at x = 2).
+            double eps = 0.2;
+            var cubeEnv = new PolyhedralEnvelope(Soup(new[] {
+                new[] { Vector3d.Zero, Vector3d.Zero, Vector3d.Zero },
+                new[] { new Vector3d(2, 0, 0), new Vector3d(2, 0, 0), new Vector3d(2, 0, 0) }
+            }), eps);
+            Assert.Equal(EnvelopeStatus.Ready, cubeEnv.Status);
+            int nf = cubeEnv.FacetCount(0);
+            Assert.Equal(6, nf);
+            int signBase = 8; // non-zero signBase tests signBase + f indexing
+            var fSigns = new byte[signBase + nf];
+            int plusXBit = 0, plusYBit = 0;
+            double xFace = 0, yFace = 0;
+            for (int f = 0; f < nf; ++f) {
+                cubeEnv.GetFacet(0, f, out Vector3d q0, out Vector3d q1, out Vector3d q2);
+                byte sg = PolyhedralEnvelope.normal_signs(q0, q1, q2);
+                fSigns[signBase + f] = sg;
+                if (sg == 1 && q0.x > 0) { plusXBit = 1 << f; xFace = q0.x; }
+                if (sg == 2 && q0.y > 0) { plusYBit = 1 << f; yFace = q0.y; }
+            }
+            Assert.True(plusXBit != 0 && plusYBit != 0);
+            int bothMask = plusXBit | plusYBit;
+            // Box strictly outside +x facet -> returns 0 immediately (closure(p) n B empty)
+            Assert.Equal(0, cubeEnv.filter_pair_facets(0, bothMask, fSigns, signBase, xFace + 0.01, -0.01, -0.01, xFace + 0.05, 0.01, 0.01));
+            // Box straddling +x facet (sets kept = plusXBit) while strictly outside +y facet (cmin > 0) -> must still return 0
+            Assert.Equal(0, cubeEnv.filter_pair_facets(0, bothMask, fSigns, signBase, xFace - 0.01, yFace + 0.01, -0.01, xFace + 0.01, yFace + 0.05, 0.01));
+            // Box strictly inside +x and +y facets -> returns 0 (neither plane touches B)
+            Assert.Equal(0, cubeEnv.filter_pair_facets(0, bothMask, fSigns, signBase, -0.01, -0.01, -0.01, 0.01, 0.01, 0.01));
+            // Box straddling +x facet but strictly inside +y facet -> keeps ONLY plusXBit
+            Assert.Equal(plusXBit, cubeEnv.filter_pair_facets(0, bothMask, fSigns, signBase, xFace - 0.01, -0.01, -0.01, xFace + 0.01, 0.01, 0.01));
+            // Box touching +x facet from outside (cmin == 0) and touching +y facet from inside (cmax == 0) -> keeps both bits
+            Assert.Equal(bothMask, cubeEnv.filter_pair_facets(0, bothMask, fSigns, signBase, xFace, yFace - 0.02, -0.01, xFace + 0.02, yFace, 0.01));
+            // Polyhedron p = 1 (centered at x = 2) tests non-zero p * MaxFacets indexing
+            var fSigns1 = new byte[signBase + nf];
+            int plusXBit1 = 0;
+            double xFace1 = 0;
+            for (int f = 0; f < nf; ++f) {
+                cubeEnv.GetFacet(1, f, out Vector3d q0, out Vector3d q1, out Vector3d q2);
+                byte sg = PolyhedralEnvelope.normal_signs(q0, q1, q2);
+                fSigns1[signBase + f] = sg;
+                if (sg == 1 && q0.x > 2.0) { plusXBit1 = 1 << f; xFace1 = q0.x; }
+            }
+            Assert.True(plusXBit1 != 0);
+            Assert.Equal(plusXBit1, cubeEnv.filter_pair_facets(1, plusXBit1, fSigns1, signBase, xFace1 - 0.01, -0.01, -0.01, xFace1 + 0.01, 0.01, 0.01));
+            Assert.Equal(0, cubeEnv.filter_pair_facets(1, plusXBit1, fSigns1, signBase, xFace - 0.01, -0.01, -0.01, xFace + 0.01, 0.01, 0.01));
         }
     }
 }

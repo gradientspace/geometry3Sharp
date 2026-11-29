@@ -361,7 +361,13 @@ namespace geometry3Sharp.Tests
                 Assert.True(s.ComponentsFlippedByNesting > 0);
                 return;
             }
-            // documented: false only for an empty input, a bad cell size, a too large grid, an ambiguous nesting (MinVolumeIoU) or a cancel
+            // (#1831: a closed input with a volume that is thinner than the cells gives false with EmptyResult)
+            if (name == "thin slab" && ok == false) {
+                Assert.Equal(MeshWindingNumberSolidify.EmptyResult, s.ResultReason);
+                Assert.Null(s.Result);
+                return;
+            }
+            // documented: false only for an empty input, a bad cell size, a too large grid, an ambiguous nesting (MinVolumeIoU), an empty result of a closed input with a volume or a cancel
             Assert.True(ok, name + ": Compute failed");
             AssertValid(s.Result, name);
             // documented: closed, without self-intersections (empty where the input has no solid: open sheet, flat,

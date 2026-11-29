@@ -178,6 +178,88 @@ namespace geometry3Sharp.Tests
             Assert.True(raw.Statistics.Max < 0);
         }
 
+        // an outward box [-1,1]^3 inside an outward box [-2,2]^3, in one mesh (an insert in a housing)
+        static DMesh3 InsertInHousing()
+        {
+            DMesh3 m = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, 2 * Vector3d.One) }.Generate().MakeDMesh();
+            DMesh3 insert = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, Vector3d.One) }.Generate().MakeDMesh();
+            new MeshEditor(m).AppendMesh(insert);
+            return m;
+        }
+
+        // the sign of the deviation of p, and the direction of the pseudo-normal it implies at the closest point: sign * (p - closest) / |p - closest|
+        static double SignedAt(MeshDeviation dev, Vector3d p, out Vector3d closest, out Vector3d normal)
+        {
+            int tid;
+            double d = dev.SignedDistance(p, out closest, out tid);
+            Vector3d off = p - closest;
+            normal = Math.Sign(d) * off.Normalized;
+            return d;
+        }
+
+        [Fact]
+        public void PseudoNormal_InsertInHousing_IsReadAsACavityByParity_AndOffWithoutOrientInvertedParts()
+        {
+            // The parity reading (#1609, MeshWallThickness.InvertedTriangles): an outward shell inside an odd number of others is a cavity, so an insert in a
+            // housing gets its normals reversed and the pseudo-normal sign says "inside" outside the insert and "outside" within it. Documented, not changed:
+            // with OrientInvertedParts false the stored (outward) orientation is used for both shells.
+            DMesh3 reference = InsertInHousing();
+            bool[] flipped = MeshWallThickness.InvertedTriangles(reference);
+            int nFlipped = 0;
+            foreach (int tid in reference.TriangleIndices()) {
+                bool insertTri = reference.GetTriCentroid(tid).Length < 1.8;      // the insert's triangles lie on |x|,|y|,|z| = 1, the housing's on 2
+                if (flipped[tid]) ++nFlipped;
+                Assert.Equal(insertTri, flipped[tid]);
+            }
+            Assert.Equal(12, nFlipped);
+
+            Vector3d inGap = new Vector3d(1.2, 0, 0);          // between the insert's +x face (x = 1) and the housing's wall (x = 2); closest to the insert
+            Vector3d inInsert = new Vector3d(0.8, 0, 0);       // inside the insert, closest to its +x face
+            Vector3d inWall = new Vector3d(1.8, 0, 0);         // 0.2 from the housing's +x face, on the side of the housing's own normal
+            foreach (bool parity in new[] { true, false }) {
+                var dev = new MeshDeviation(new DMesh3(), reference) { OrientInvertedParts = parity };
+                Vector3d c, n;
+                double sGap = SignedAt(dev, inGap, out c, out n);
+                Assert.True(c.Distance(new Vector3d(1, 0, 0)) < 1e-12);
+                Assert.Equal(parity ? -0.2 : 0.2, sGap, 12);                         // outward normal (+x): outside, positive; reversed: negative
+                Assert.True(n.Distance(parity ? -Vector3d.AxisX : Vector3d.AxisX) < 1e-12, "gap normal " + n);
+
+                double sIn = SignedAt(dev, inInsert, out c, out n);
+                Assert.True(c.Distance(new Vector3d(1, 0, 0)) < 1e-12);
+                Assert.Equal(parity ? 0.2 : -0.2, sIn, 12);
+                Assert.True(n.Distance(parity ? -Vector3d.AxisX : Vector3d.AxisX) < 1e-12, "insert normal " + n);
+
+                // the housing is outward either way
+                double sWall = SignedAt(dev, inWall, out c, out n);
+                Assert.True(c.Distance(new Vector3d(2, 0, 0)) < 1e-12);
+                Assert.Equal(-0.2, sWall, 12);
+                Assert.True(n.Distance(Vector3d.AxisX) < 1e-12, "wall normal " + n);
+            }
+        }
+
+        [Fact]
+        public void PseudoNormal_InsertInHousing_UnderEverySimilarity_SameSignsAndScaledDistances()
+        {
+            DMesh3 reference = InsertInHousing();
+            Vector3d[] points = { new Vector3d(1.2, 0, 0), new Vector3d(0.8, 0, 0), new Vector3d(1.8, 0, 0), new Vector3d(0, 1.4, 0.3) };
+            foreach (bool parity in new[] { true, false }) {
+                var dev0 = new MeshDeviation(new DMesh3(), reference) { OrientInvertedParts = parity };
+                var expected = points.Select(p => { Vector3d c; int t; return dev0.SignedDistance(p, out c, out t); }).ToArray();
+                foreach (Similarity sim in Similarity.All()) {
+                    var dev = new MeshDeviation(new DMesh3(), Invariance.Transformed(reference, sim)) { OrientInvertedParts = parity };
+                    for (int i = 0; i < points.Length; ++i) {
+                        Vector3d c; int t;
+                        double d = dev.SignedDistance(sim.Apply(points[i]), out c, out t);
+                        Assert.Equal(Math.Sign(expected[i]), Math.Sign(d));
+                        if (sim.IsExact)
+                            Assert.Equal(expected[i] * sim.Scale, d);                // bit for bit in the 2^k frames
+                        else
+                            Assert.Equal(expected[i] * sim.Scale, d, 9);
+                    }
+                }
+            }
+        }
+
         [Fact]
         public void PseudoNormalSign_DoesNotDependOnTheUnit()
         {

@@ -410,10 +410,10 @@ namespace g3cli
                 if (args.Has("output")) {
                     DMesh3 outMesh = composite == "replacement" ? d.Replacement : d.Composite;
                     if (outMesh == null) throw new CommandException(ResultCodes.InternalError, "the composite is missing");
-                    MeshFiles.Write(args.String("output"), outMesh, args.Bool("binary"), groups: true);
+                    MeshFiles.Write(args.String("output"), outMesh, args.Bool("binary"), groups: true, warnings: warnings);
                 }
-                if (args.Has("surface")) MeshFiles.Write(args.String("surface"), d.SlopeSurface, args.Bool("binary"), groups: true);
-                if (args.Has("region")) MeshFiles.Write(args.String("region"), d.SlopeRegion, args.Bool("binary"), groups: true);
+                if (args.Has("surface")) MeshFiles.Write(args.String("surface"), d.SlopeSurface, args.Bool("binary"), groups: true, warnings: warnings);
+                if (args.Has("region")) MeshFiles.Write(args.String("region"), d.SlopeRegion, args.Bool("binary"), groups: true, warnings: warnings);
                 var catchLines = d.CatchLines.Select(l => (l.Points, l.Closed, new JsonObject() {
                     ["closed"] = l.Closed, ["start_reason"] = Snake(l.StartReason.ToString()), ["end_reason"] = Snake(l.EndReason.ToString()),
                     ["max_uncertainty"] = MeshReport.Num(l.Uncertainty.Count > 0 ? l.Uncertainty.Max() : 0),

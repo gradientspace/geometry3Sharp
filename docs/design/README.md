@@ -32,6 +32,7 @@ Architecture specifications, algorithm design notes, error-bound derivations, an
 | [TRITRI_PREFILTER.md](TRITRI_PREFILTER.md) | Devillers-Guigue sign-based triangle-triangle prefilter |
 | [EXACT_BOOLEAN_30_PRESTUDY.md](EXACT_BOOLEAN_30_PRESTUDY.md) | Exact Boolean 3.0 pre-study (measurements, upper bounds, targets) |
 | [EXACT_BOOLEAN_40_DESIGN.md](EXACT_BOOLEAN_40_DESIGN.md) | Exact Boolean 4.0 design analysis (lazy `ExactMesh` chains) |
+| [EXACT_BOOLEAN_ENDPOINT_BUDGET.md](EXACT_BOOLEAN_ENDPOINT_BUDGET.md) | Opt-in endpoint certificate for early piece-budget refusal |
 | [EXACT_BOOLEAN_ANTIPODAL_HIERARCHICAL.md](EXACT_BOOLEAN_ANTIPODAL_HIERARCHICAL.md) | Hierarchical Antipodal boundary sum for open inputs |
 | [EXACT_BOOLEAN_T1B_PROFILE.md](EXACT_BOOLEAN_T1B_PROFILE.md) | Profiling study of parallel SafeRounding edits (closed) |
 | [EXACT_BOOLEAN_T5_CROSS_CARRY.md](EXACT_BOOLEAN_T5_CROSS_CARRY.md) | Carrying open winding numbers across input-triangle edges |
@@ -78,6 +79,7 @@ Architecture specifications, algorithm design notes, error-bound derivations, an
 | [REMESHER_CREASE_SLIVERS.md](REMESHER_CREASE_SLIVERS.md) | Upper bounds for remesher crease slivers |
 | [REMESH_QUALITY_PASS.md](REMESH_QUALITY_PASS.md) | Worst-first remesh quality post-pass (`RemeshQualityPass`): operations, certificates (band, crease band, two-sided coverage), measurements and limits |
 | [REMESH_SIZING.md](REMESH_SIZING.md) | Curvature-adaptive remesh sizing (`RemeshSizing.FromCurvature`, Dunyach et al. 2013): the formula, the crease rule, the upper bound and the measured gain |
+| [REMESH_SLIVER_OVERSHOOT.md](REMESH_SLIVER_OVERSHOOT.md) | The remesher's triangle overshoot on sliver inputs (#1796): papers, four remedies measured on procedural inputs, the fidelity of R1 and R2, the proposal |
 | [INVERSION_GUARD_SNAPSHOT.md](INVERSION_GUARD_SNAPSHOT.md) | Cost analysis of `RejectInvertingPasses` mesh snapshots |
 | [RESEARCH_REDUCER_REMESHER.md](RESEARCH_REDUCER_REMESHER.md) | Literature review on cost of guarantees in `Reducer` and remeshers |
 | [SELF_INTERSECTION_PATCH_CERTIFICATE.md](SELF_INTERSECTION_PATCH_CERTIFICATE.md) | Patch certificate prototype for self-intersection checks (closed) |

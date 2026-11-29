@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -18,6 +19,9 @@ namespace g3
         // .NET Framework: no.) If not, ExactDecimal parses.
         static readonly bool PlatformDoubleParseIsExact = ProbeDoubleParse();
         static readonly bool PlatformFloatParseIsExact = ProbeFloatParse();
+        // Does the platform's "F" format print the exact decimal value, rounded (.NET Core 3.0 and later: yes; .NET Framework: no,
+        // it keeps 15 significant digits and pads with zeros)? If not, FormatFixed computes it (#1803: STLWriter's ascii output)
+        internal static readonly bool PlatformFixedFormatIsExact = ProbeFixedFormat();
 
         /// <summary> (tests) use ExactDecimal on every framework, to test the readers' use of it where the platform parser is exact </summary>
         internal static volatile bool ForceExactDecimal;
@@ -32,6 +36,79 @@ namespace g3
             } catch (Exception) {
                 return false;
             }
+        }
+
+        static bool ProbeFixedFormat()
+        {
+            try {
+                return (0.1).ToString("F20", Inv) == "0.10000000000000000555"
+                    && (632117.55).ToString("F15", Inv) == "632117.550000000046566"
+                    && (-0.0).ToString("F2", Inv) == "-0.00"
+                    && (0.125).ToString("F2", Inv) == "0.12" && (-0.125).ToString("F2", Inv) == "-0.12"    // ties to even
+                    && (0.375).ToString("F2", Inv) == "0.38" && (2.5).ToString("F0", Inv) == "2";
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        /// <summary> (tests) compute FormatFixed exactly on every framework, to compare it with the platform where that is exact </summary>
+        internal static volatile bool ForceExactFixedFormat;
+
+        /// <summary>
+        /// v with the given number of decimals in invariant culture, as v.ToString("F" + decimals) on .NET 10: the exact decimal value
+        /// of v rounded to the nearest, an exact tie (of the binary value) to even, a negative value (also -0, and one that rounds to 0)
+        /// with its "-". Where the platform's "F" gives that text (probed) it is used; elsewhere, eg on .NET
+        /// Framework, whose "F" keeps only 15 significant digits, the same text is computed exactly, so a writer's output is the same on
+        /// every framework. Not finite, or a negative count: the platform's text (or its exception).
+        /// </summary>
+        internal static string FormatFixed(double v, int decimals)
+        {
+            if (UsesPlatformFixedFormat || double.IsNaN(v) || double.IsInfinity(v) || decimals < 0 || decimals > MaxExactFixedDecimals)
+                return v.ToString(FixedFormatString(decimals), Inv);
+            return FormatFixedExact(v, decimals);
+        }
+
+        /// <summary> FormatFixed takes the platform's "F": it is exact (probed) and the tests do not force the exact path </summary>
+        internal static bool UsesPlatformFixedFormat => PlatformFixedFormatIsExact && !ForceExactFixedFormat;
+
+        /// <summary> above this count FormatFixed uses the platform's "F" (an exact double needs at most 1074 decimals; 10^count
+        /// of an absurd count would take very long) </summary>
+        internal const int MaxExactFixedDecimals = 1100;
+
+        static readonly string[] FixedFormatStrings = Enumerable.Range(0, 21).Select(d => "F" + d.ToString(Inv)).ToArray();
+
+        static string FixedFormatString(int decimals) =>
+            decimals >= 0 && decimals < FixedFormatStrings.Length ? FixedFormatStrings[decimals] : "F" + decimals.ToString(Inv);
+
+        /// <summary> the text of FormatFixed computed exactly (BigInteger), for a finite v and 0 &lt;= decimals &lt;= MaxExactFixedDecimals </summary>
+        internal static string FormatFixedExact(double v, int decimals)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(v);
+            bool negative = bits < 0;
+            int be = (int)((bits >> 52) & 0x7FF);
+            long frac = bits & 0xFFFFFFFFFFFFFL;
+            System.Numerics.BigInteger m = be == 0 ? frac : (frac | (1L << 52));
+            int e = be == 0 ? -1074 : be - 1075;        // |v| = m * 2^e
+            System.Numerics.BigInteger scaled = m * System.Numerics.BigInteger.Pow(10, decimals), q;
+            if (e >= 0) {
+                q = scaled << e;
+            } else {
+                System.Numerics.BigInteger den = System.Numerics.BigInteger.One << -e;
+                q = System.Numerics.BigInteger.DivRem(scaled, den, out System.Numerics.BigInteger r);
+                System.Numerics.BigInteger twice = 2 * r;
+                if (twice > den || (twice == den && !q.IsEven))
+                    q += 1;                             // nearest, an exact tie to even
+            }
+            string digits = q.ToString(Inv);
+            if (digits.Length <= decimals)
+                digits = new string('0', decimals + 1 - digits.Length) + digits;
+            var sb = new StringBuilder(digits.Length + 2);
+            if (negative)
+                sb.Append('-');
+            sb.Append(digits, 0, digits.Length - decimals);
+            if (decimals > 0)
+                sb.Append('.').Append(digits, digits.Length - decimals, decimals);
+            return sb.ToString();
         }
 
         static bool ProbeFloatParse()

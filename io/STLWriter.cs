@@ -13,7 +13,8 @@ namespace g3
     /// <summary>
     /// Write STL, binary (BinaryWriter overload) or ascii (TextWriter overload); StandardMeshWriter picks one
     /// from options.bWriteBinary. Facet normals are computed from the triangle vertices, coordinates are written
-    /// as float in binary and with options.RealPrecisionDigits decimals in ascii.
+    /// as float in binary and with options.RealPrecisionDigits decimals in ascii (the exact decimal value rounded, the same text on every
+    /// framework: .NET Framework's "F" keeps only 15 significant digits, so the decimals are computed there, #1803).
     /// Binary STL writes all meshes as one triangle list. Ascii writes one solid per mesh (named by WriteMesh.Name
     /// or "mesh_N"), or one solid "mesh" if options.bCombineMeshes is set. Normals, colors and UVs are not written.
     /// </summary>
@@ -92,7 +93,10 @@ namespace g3
             if (options.bCombineMeshes == true)
                 writer.WriteLine("solid \"mesh\"");
 
-            string three_floats = Util.MakeVec3FormatString(0, 1, 2, options.RealPrecisionDigits);
+            int digits = options.RealPrecisionDigits;
+            // the exact decimals on every framework (MeshIOUtil.FormatFixed: .NET Framework's "F" keeps 15 significant digits only, #1803)
+            string three_floats(double x, double y, double z) =>
+                MeshIOUtil.FormatFixed(x, digits) + " " + MeshIOUtil.FormatFixed(y, digits) + " " + MeshIOUtil.FormatFixed(z, digits);
 
             for (int mi = 0; mi < vMeshes.Count; ++mi) {
 
@@ -112,10 +116,10 @@ namespace g3
                     Index3i t = mesh.GetTriangle(ti);
                     Vector3d a = mesh.GetVertex(t.a), b = mesh.GetVertex(t.b), c = mesh.GetVertex(t.c);
                     Vector3d n = MathUtil.Normal(a, b, c);
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "facet normal " + three_floats, n.x, n.y, n.z));
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "outer loop" + writer.NewLine + "vertex " + three_floats, a.x, a.y, a.z));
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "vertex " + three_floats, b.x, b.y, b.z));
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "vertex " + three_floats, c.x, c.y, c.z));
+                    writer.WriteLine("facet normal " + three_floats(n.x, n.y, n.z));
+                    writer.WriteLine("outer loop" + writer.NewLine + "vertex " + three_floats(a.x, a.y, a.z));
+                    writer.WriteLine("vertex " + three_floats(b.x, b.y, b.z));
+                    writer.WriteLine("vertex " + three_floats(c.x, c.y, c.z));
                     writer.WriteLine("endloop" + writer.NewLine + "endfacet");
                 }
 

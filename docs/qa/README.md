@@ -12,7 +12,11 @@ This directory organizes the QA strategy, test tiers, verification gates, fuzzin
 | [local-setup.md](local-setup.md) | Local .NET SDK installation and verification commands |
 | [test-gap-audit.md](test-gap-audit.md) | Test-gap audit of 2026-11-25: gaps, weak tests and edge cases of the exact Boolean, repair, predicates, remeshing and 2D meshing, with hand mutations and a ranked top 15 |
 | [silent-success-audit.md](silent-success-audit.md) | Audit of success / clean statuses against their checks (2026-11-25): inventory, risk classes, probes, issues #1566, #1567, #1569 |
+| [success-contract-audit.md](success-contract-audit.md) | Audit of 2026-11-29: for every public operation with a status, `Apply()` / `Compute()`, reason string or certificate, whether the success path checks its result; one table (120 rows), issues #1830-#1836 |
 | [exact-bound-inventory.md](exact-bound-inventory.md) | Inventory of the exact code's filters, error bounds and termination rules (2026-11-25): coverage by Z3, ErrorBoundAudit, FPTaylor, design docs or tests; which mutants are killed; gaps ranked by risk |
+| [scale-position-matrix.md](scale-position-matrix.md) | Scale and position coverage matrix (2026-11-29): which public operations are tested in the `Similarity` frames (2^k bit for bit, rotation, UTM, 1e-3 / 1e3), the gaps ranked, and the absolute tolerances that do not scale with the input |
+| [parallel-determinism-matrix.md](parallel-determinism-matrix.md) | Parallel determinism matrix (2026-11-29): every public operation with a parallel path, its switch, whether parallel == serial and repeated runs are tested and how strictly, ranked hazards with file:line, two defects found (#1877, #1878) and the gaps for the follow-up tests |
+| [io-robustness-matrix.md](io-robustness-matrix.md) | Reader and writer robustness matrix (2026-11-29): what the fuzzers cover and miss per format, probed behaviour (truncation, counts, indices, culture, non-finite), ranked hazards H1-H9 and the proposed test order |
 
 ---
 

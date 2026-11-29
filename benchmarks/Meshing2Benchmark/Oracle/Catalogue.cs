@@ -39,7 +39,7 @@ namespace Meshing2Acceptance
         /// Features whose mesher exists: their rows are covered, all others stay pending. A feature moves here only when
         /// every one of its rows passes (MESHING2D_PLAN.md, section 4).
         /// </summary>
-        public static readonly HashSet<string> CoveredFeatures = new HashSet<string> { Feature.Kernel, Feature.Api, Feature.Cdt, Feature.Domain, Feature.Regions, Feature.Noding, Feature.Refine, Feature.Locks, Feature.Snap, Feature.RingInterior, Feature.Steiner, Feature.Grid };
+        public static readonly HashSet<string> CoveredFeatures = new HashSet<string> { Feature.Kernel, Feature.Api, Feature.Cdt, Feature.Domain, Feature.Regions, Feature.Noding, Feature.Refine, Feature.Locks, Feature.RefineAgain, Feature.Snap, Feature.RingInterior, Feature.Steiner, Feature.Grid, Feature.Wedge };
 
         /// <summary>
         /// Rows whose results are large (Steiner limits of 10 000 to 100 000, or dense refinement), or whose many crossing constraints
@@ -129,7 +129,7 @@ namespace Meshing2Acceptance
             double ox = 370000, oy = 5710000;
             Mesh("F-18", "a", "Building wall 4 mm along a parcel border, tolerance merges it", Feature.Snap, M3, new B().Rect(ox, oy, ox + 32, oy + 20).Hole(ox + 8, oy + 1.0 / 256, ox + 18, oy + 1.0 / 256, ox + 18, oy + 8, ox + 8, oy + 8).Snap(1.0 / 128).Min(20).Limit(50000), note: "dyadic analog: 2^-8 instead of 5 mm; band case (D14, w = tol): the wall at exactly tol/2, merged or not both pass");
             Mesh("F-18", "b", "Wall 62 mm away is kept", Feature.Snap, M3, new B().Rect(ox, oy, ox + 32, oy + 20).Hole(ox + 8, oy + 1.0 / 16, ox + 18, oy + 1.0 / 16, ox + 18, oy + 8, ox + 8, oy + 8).Snap(1.0 / 128).Min(20).Limit(50000));
-            Mesh("F-19", null, "Thin wedges, wedge tolerance", Feature.Wedge, M3, new B().Rect(-1, -1, 21, 6).Seg(0, 0, 20, 0).Polyline(5, 0, 15, 1.0 / 32, 15, 5).Snap(1.0 / 128).Min(30), note: "O13: beyond this brief; the fixture is the first of the spec's five");
+            Mesh("F-19", null, "Thin wedges, wedge tolerance", Feature.Wedge, M3, new B().Rect(-1, -1, 21, 6).Seg(0, 0, 20, 0).Polyline(5, 0, 15, 1.0 / 32, 15, 5).Snap(1.0 / 128).Wedge(5.0 / 128).Min(30), note: "O13: dyadic analog (o=1/32, snap=1/128, wedge=5/128); the fixture is the first of the spec's five");
             Mesh("F-20", null, "Long edges cross a dense polyline at tiny angles, procedural analog", Feature.Snap, M2, Zigzag(), tweak: e => e.MaxVertices = 20000, note: "the public input CDT issue-211 is not fetched here; this is an analog built from its description");
             Mesh("F-21", null, "Long parallel stripes: scaling check", Feature.Noding, M2, Stripes(64), note: "the time target needs 20 000 stripes, run by the benchmark, not in the oracle's quadratic segment check");
             Mesh("F-22", "a", "Back-and-forth border, no snapping: limit stops it", Feature.Refine, M3, Backforth().Min(20).Limit(20000));
@@ -153,7 +153,9 @@ namespace Meshing2Acceptance
             Mesh("F-31", "a", "Min angle and area with locked outer boundary", Feature.Locks, M3, new B().OuterLocked(0, 0, 16, 1, 19, 9, 13, 17, 2, 15).RandomPoints(10, 8, 31).Area(4).Min(20));
             Deferred("F-31", "b", "The same with a max angle", "Q3: no maximum angle bound in scope");
             Mesh("F-32", null, "Extreme edge lengths in refinement", Feature.Refine, M3, new B().Outer(0, 0, Math.Pow(2, 200), 0, Math.Pow(2, 200), Math.Pow(2, 200), 0, Math.Pow(2, 200)).Point(1, 1).Point(1 + Math.Pow(2, -500), 1).Min(20).Limit(10000), tweak: e => e.AngleGuaranteed = false);
-            Mesh("F-33", null, "Per-triangle area limits on a point-set mesh", Feature.RefineAgain, M3, new B().RandomPoints(16, 12, 33), note: "I8. The input to refine again is the mesh of this point set; session 2 adds the area map to the fixture when the API exists");
+            Mesh("F-33", null, "Per-triangle area limits on a point-set mesh", Feature.RefineAgain, M3,
+                new B().RandomPoints(16, 12, 33).TriangleArea(0, 1, 6, 0.25).TriangleArea(1, 5, 6, 0.25).TriangleArea(3, 4, 6, 0.25).Min(20),
+                note: "I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh");
             Mesh("F-34", null, "Area-only refinement (performance row)", Feature.Refine, M3, new B().Square(1).Area(1.0 / 1024), 1, note: "time target about 14 ms; the time is measured by the benchmark");
             Mesh("F-35", null, "Refining a point-set mesh keeps the hull", Feature.Refine, M3, new B().RandomPoints(100, 40, 35).Min(20).Limit(20000));
             Mesh("F-36", null, "Crossing locked breaklines: no vertex outside", Feature.Locks, M3, new B().Square(96).RandomPoints(96, 30, 36).RandomSegments(96, 5, 37, locked: true, marker: 7).Min(20), 9216);

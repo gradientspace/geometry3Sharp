@@ -38,6 +38,8 @@ namespace g3
     /// <see cref="ConstrainedMesh2.BadTriangles"/> when below the angle). Under both <see cref="MinAngle"/> and <see cref="MaxArea"/>,
     /// triangles incident to a locked edge of length L have an angle-consistent area floor of (L^2 / 4) tan(MinAngle); with
     /// <see cref="MinAngle"/> = 0 there is no area floor.</para>
+    /// <para>Existing triangulations can be refined further via <see cref="Refine(TriangulationMesh2, IReadOnlyList{double?}, CancellationToken)"/>
+    /// and <see cref="Refine(ConstrainedMesh2, IReadOnlyList{double?}, CancellationToken)"/> with optional per-triangle maximum areas (spec I8, O17).</para>
     /// </remarks>
     public sealed class QualityMesh2
     {
@@ -74,6 +76,14 @@ namespace g3
         public double SnapTolerance;
 
         /// <summary>
+        /// Thin-wedge collapse tolerance in coordinate units (spec O13, F-19), as <see cref="ConstrainedDelaunayMesh2.WedgeTolerance"/>;
+        /// 0 (default): off. A moved vertex lies on its host within rounding, not exactly (see there). Typical production value:
+        /// <c>3 * SnapTolerance</c>.
+        /// </summary>
+        public double WedgeTolerance;
+
+
+        /// <summary>
         /// Optional decimal output grid precision (spec O12, F-65): when set to <c>d</c> in <c>0..15</c>, snaps the input and
         /// every constructed or Steiner vertex onto the decimal grid of spacing <c>10^-d</c> with exact decimal centres
         /// <c>k / 10^d</c> (bit-identical to <see cref="Math.Round(double, int)"/> to <c>d</c> places, so post-export decimal
@@ -102,24 +112,300 @@ namespace g3
         /// </summary>
         public int SmoothingPasses;
 
-        /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
+        /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, an invalid WedgeTolerance, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
-            if (double.IsNaN(MinAngle) || MinAngle < 0 || MinAngle >= 60) throw new ArgumentException("MinAngle must be at least 0 and below 60 degrees (decision D12)");
-            if (MaxArea != null && !(MaxArea.Value > 0) || MaxArea != null && double.IsInfinity(MaxArea.Value)) throw new ArgumentException("MaxArea must be positive and finite");
-            if (SteinerLimit != null && SteinerLimit.Value < 0) throw new ArgumentException("SteinerLimit must not be negative");
-            ConstrainedDelaunayMesh2.ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out double snapTolerance, out int decimalPlaces);
-            if (SmoothingPasses < 0) throw new ArgumentOutOfRangeException(nameof(SmoothingPasses), "SmoothingPasses must not be negative (spec O15)");
+            ValidateOptions(out double snapTolerance, out int decimalPlaces);
             if (input.Regions != null)
                 foreach (var r in input.Regions)
                     if (r != null && r.MaxArea != null && !(r.MaxArea.Value > 0)) throw new ArgumentException("a region's MaxArea must be positive");
+
+            // Thin-wedge collapse (spec O13) preprocesses the input; Refine of an existing mesh has no such step
+            int origInputCount = input.Points?.Count ?? 0;
+            int mergedV = 0, reroutedE = 0;
+            if (WedgeTolerance > 0) {
+                new ConstrainedDelaunayMesh2.Builder(input, true, cancellationToken).Validate();
+                if (!ConstrainedDelaunayMesh2.HullHasNoArea(input))
+                    input = WedgeCollapse2.Apply(input, WedgeTolerance, cancellationToken, out mergedV, out reroutedE);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            var result = ComputeCore(input, null, snapTolerance, decimalPlaces, cancellationToken);
+            if (mergedV == 0 && reroutedE == 0) return result;
+
+            var diagnostics = new List<string> {
+                "wedge: tolerance " + WedgeTolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+                + ", merged " + mergedV + " vertices, rerouted " + reroutedE + " edges"
+            };
+            if (result.Diagnostics != null) diagnostics.AddRange(result.Diagnostics);
+            return new ConstrainedTriangulation2Result(result.Status, result.FailureKind, result.Mesh?.WithInputCount(origInputCount), diagnostics,
+                result.ProblemCoordinate, result.FailureDetail);
+        }
+
+        /// <summary>
+        /// Refines an existing point-set triangulation further (spec I8, O17), keeping its vertices and convex hull while enforcing
+        /// this instance's quality bounds and optional per-triangle maximum areas. Does not modify <paramref name="mesh"/> (spec I9).
+        /// </summary>
+        /// <param name="mesh">The triangulation to refine.</param>
+        /// <param name="triangleMaxAreas">Optional per-triangle maximum area (length equal to <see cref="TriangulationMesh2.TriangleCount"/>;
+        /// null entries leave that triangle without a per-triangle limit). Combined with <see cref="MaxArea"/> by taking the stricter bound.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="mesh"/> is null.</exception>
+        /// <exception cref="ArgumentException">An option is invalid, or <paramref name="triangleMaxAreas"/> has the wrong length or a non-positive/non-finite entry.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        public ConstrainedTriangulation2Result Refine(TriangulationMesh2 mesh, IReadOnlyList<double?> triangleMaxAreas = null, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (mesh == null) throw new ArgumentNullException(nameof(mesh));
+            ValidateOptions(out double snapTolerance, out int decimalPlaces);
+            var areas = ValidateTriangleAreas(triangleMaxAreas, mesh.TriangleCount);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (mesh.TriangleCount == 0)
+                return RefineEmptyMesh(mesh.Vertices, mesh.Vertices.Count, mesh.InputToVertex, null, snapTolerance, decimalPlaces, cancellationToken);
+            var input = new ConstrainedMesh2Input { Points = mesh.Vertices.ToList() };
+            var areaMap = areas == null ? null : new TriangleAreaMap(mesh, areas);
+            return ComputeCore(input, areaMap, snapTolerance, decimalPlaces, cancellationToken);
+        }
+
+        /// <summary>
+        /// Refines an existing constrained triangulation further (spec I8, O17), preserving its domain (outer boundaries, holes,
+        /// islands), region labels, subsegment markers, locks, heights, input vertex mapping, and original constraint geometry (spec O12)
+        /// while enforcing this instance's quality bounds and optional per-triangle maximum areas. Does not modify <paramref name="mesh"/> (spec I9).
+        /// </summary>
+        /// <param name="mesh">The constrained triangulation to refine.</param>
+        /// <param name="triangleMaxAreas">Optional per-triangle maximum area (length equal to <see cref="ConstrainedMesh2.TriangleCount"/>;
+        /// null entries leave that triangle without a per-triangle limit). Combined with <see cref="MaxArea"/> by taking the stricter bound.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="mesh"/> is null.</exception>
+        /// <exception cref="ArgumentException">An option is invalid, or <paramref name="triangleMaxAreas"/> has the wrong length or a non-positive/non-finite entry.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        public ConstrainedTriangulation2Result Refine(ConstrainedMesh2 mesh, IReadOnlyList<double?> triangleMaxAreas = null, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (mesh == null) throw new ArgumentNullException(nameof(mesh));
+            ValidateOptions(out double snapTolerance, out int decimalPlaces);
+            var areas = ValidateTriangleAreas(triangleMaxAreas, mesh.TriangleCount);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (mesh.TriangleCount == 0)
+                return RefineEmptyMesh(mesh.Vertices, mesh.InputCount, mesh.InputToVertex, mesh.Heights, snapTolerance, decimalPlaces, cancellationToken);
+
+            bool hasTriangleAreas = areas != null;
+            bool willRefine = MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas;
+            bool useSavedSources = snapTolerance == 0 && mesh.SavedSources != null && mesh.SubsegmentSourceIds != null
+                && mesh.SubsegmentSourceIds.Length == mesh.Subsegments.Count;
+
+            var segments = new List<Mesh2Segment>(mesh.Subsegments.Count);
+            var segSourceIds = useSavedSources ? new List<int[]>(mesh.Subsegments.Count) : null;
+            var edgeSet = new HashSet<long>(PairKeys.Comparer);
+            static long EdgeKey(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+
+            for (int i = 0; i < mesh.Subsegments.Count; ++i) {
+                var s = mesh.Subsegments[i];
+                edgeSet.Add(EdgeKey(s.A, s.B));
+                if (useSavedSources) {
+                    segments.Add(new Mesh2Segment(s.A, s.B, s.Marker, s.Locked));
+                    segSourceIds.Add(mesh.SubsegmentSourceIds[i]);
+                } else if (s.Markers != null && s.Markers.Length > 0) {
+                    for (int m = 0; m < s.Markers.Length; ++m)
+                        segments.Add(new Mesh2Segment(s.A, s.B, s.Markers[m], s.Locked));
+                } else {
+                    segments.Add(new Mesh2Segment(s.A, s.B, s.Marker, s.Locked));
+                }
+            }
+
+            // Preserve any interior region-label transition edges not already in Subsegments (defensive)
+            for (int t = 0; t < mesh.TriangleCount; ++t) {
+                var tri = mesh.Triangles[t];
+                var nbs = mesh.Neighbours[t];
+                int label = mesh.TriangleLabels[t];
+                for (int k = 0; k < 3; ++k) {
+                    int nb = nbs[k];
+                    if (nb > t && mesh.TriangleLabels[nb] != label) {
+                        int u = tri[(k + 1) % 3], v = tri[(k + 2) % 3];
+                        if (edgeSet.Add(EdgeKey(u, v))) {
+                            segments.Add(new Mesh2Segment(u, v));
+                            segSourceIds?.Add(null);
+                        }
+                    }
+                }
+            }
+
+            // Constrain domain boundary edges not already in Subsegments (e.g. convex hull edges of a point-set mesh) when refining or snapping
+            int hullFrom = segments.Count;
+            if (willRefine || snapTolerance > 0) {
+                for (int t = 0; t < mesh.TriangleCount; ++t) {
+                    var tri = mesh.Triangles[t];
+                    var nbs = mesh.Neighbours[t];
+                    for (int k = 0; k < 3; ++k) {
+                        if (nbs[k] >= 0) continue;
+                        int u = tri[(k + 1) % 3], v = tri[(k + 2) % 3];
+                        if (edgeSet.Add(EdgeKey(u, v))) {
+                            segments.Add(new Mesh2Segment(u, v));
+                            segSourceIds?.Add(null);
+                        }
+                    }
+                }
+            }
+
+            // Synthetic regions so Builder.Build maps tag > 0 back to each distinct nonzero region label
+            var distinctLabels = new SortedSet<int>();
+            for (int t = 0; t < mesh.TriangleCount; ++t) {
+                int l = mesh.TriangleLabels[t];
+                if (l != 0) distinctLabels.Add(l);
+            }
+            var regions = new List<Mesh2Region>(distinctLabels.Count);
+            var labelToTag = new Dictionary<int, int>(distinctLabels.Count);
+            foreach (int l in distinctLabels) {
+                regions.Add(new Mesh2Region { Label = l });
+                labelToTag.Add(l, regions.Count);
+            }
+
+            // Canonicalize D17 near-duplicate alias slots (i < InputCount with InputToVertex[i] != i) to their representative's
+            // coordinates so pass 2 never splits an already-merged alias across a snap pixel boundary or resurrects it as a vertex.
+            var points = new List<Vector2d>(mesh.Vertices.Count);
+            for (int i = 0; i < mesh.Vertices.Count; ++i) {
+                if (i < mesh.InputCount) {
+                    int rep = mesh.InputToVertex[i];
+                    points.Add(rep >= 0 && rep < mesh.Vertices.Count ? mesh.Vertices[rep] : mesh.Vertices[i]);
+                } else {
+                    points.Add(mesh.Vertices[i]);
+                }
+            }
+
+            var input = new ConstrainedMesh2Input {
+                Points = points,
+                Segments = segments,
+                Regions = regions,
+                Heights = mesh.Heights?.ToList()
+            };
+
+            bool hasExtraHull = hullFrom < segments.Count;
+            var result = ConstrainedDelaunayMesh2.Snapped(input, snapTolerance, cancellationToken, (snapped, snap) => {
+                var builder = new ConstrainedDelaunayMesh2.Builder(snapped, ResolveCrossings, cancellationToken) {
+                    OuterRingsCollapsed = snap?.OuterRingsCollapsed ?? false,
+                    SnapRounded = snap != null
+                };
+                if (snap == null) {
+                    if (useSavedSources) {
+                        builder.PreloadedSources = mesh.SavedSources;
+                        builder.SegmentSourceIds = segSourceIds;
+                    }
+                    if (mesh.ExistedBeforeRefinement != null) builder.PreloadedBeforeRefinement = mesh.ExistedBeforeRefinement;
+                    if (hasExtraHull) builder.ExtraHullFrom = hullFrom;
+                } else if (hasExtraHull) {
+                    if (willRefine) {
+                        builder.HullSegmentsFrom = snap.SegmentChainStart[hullFrom];
+                        builder.HullSegmentsTo = snap.SegmentChainStart[input.Segments.Count];
+                    } else {
+                        builder.ExtraHullFrom = snap.SegmentChainStart[hullFrom];
+                    }
+                }
+                int classifyHint = -1;
+                builder.ClassifyTriangle = (pa, pb, pc) => {
+                    if (!mesh.TryLocateCentroidMinArea(pa, pb, pc, null, ref classifyHint, out _, out int origT)) return -1;
+                    int label = mesh.TriangleLabels[origT];
+                    return label == 0 ? 0 : labelToTag[label];
+                };
+                var areaMap = areas == null ? null : new TriangleAreaMap(mesh, areas);
+                var refiner = new Refiner(this, builder, snap, areaMap);
+                builder.refine = refiner.Run;
+                builder.IsBad = refiner.BelowAngle;
+                return builder.Run();
+            }, decimalPlaces);
+
+            if (result.Mesh == null) return result;
+            var composedMap = new int[mesh.InputCount];
+            for (int i = 0; i < mesh.InputCount; ++i) {
+                int m = mesh.InputToVertex[i];
+                composedMap[i] = m >= 0 && m < result.Mesh.InputToVertex.Count ? result.Mesh.InputToVertex[m] : -1;
+            }
+            var mappedMesh = result.Mesh.WithInputMapping(mesh.InputCount, composedMap, keepMetadata: snapTolerance == 0);
+            return new ConstrainedTriangulation2Result(result.Status, result.FailureKind, mappedMesh, result.Diagnostics, result.ProblemCoordinate, result.FailureDetail);
+        }
+
+        ConstrainedTriangulation2Result RefineEmptyMesh(IReadOnlyList<Vector2d> vertices, int inputCount, IReadOnlyList<int> inputToVertex, IReadOnlyList<double> heights, double snapTolerance, int decimalPlaces, CancellationToken cancellationToken)
+        {
+            var points = new List<Vector2d>(vertices.Count);
+            for (int i = 0; i < vertices.Count; ++i) {
+                var p = snapTolerance > 0 && i < inputCount && inputToVertex[i] >= 0 && inputToVertex[i] < vertices.Count ? vertices[inputToVertex[i]] : vertices[i];
+                points.Add(new Vector2d(p.x == 0 ? 0.0 : p.x, p.y == 0 ? 0.0 : p.y));
+            }
+            if (snapTolerance > 0) {
+                var emptyInput = new ConstrainedMesh2Input {
+                    Points = points,
+                    Heights = heights?.ToList()
+                };
+                var snappedRes = ConstrainedDelaunayMesh2.Snapped(emptyInput, snapTolerance, cancellationToken, (snapped, snap) => {
+                    var sv = new Vector2d[snapped.Points.Count];
+                    for (int i = 0; i < sv.Length; ++i) {
+                        var p = snapped.Points[i];
+                        sv[i] = new Vector2d(p.x == 0 ? 0.0 : p.x, p.y == 0 ? 0.0 : p.y);
+                    }
+                    var smap = new int[sv.Length];
+                    var first = new Dictionary<Vector2d, int>();
+                    for (int i = 0; i < sv.Length; ++i) {
+                        if (!first.TryGetValue(sv[i], out int f)) first.Add(sv[i], f = i);
+                        smap[i] = f;
+                    }
+                    var smesh = new ConstrainedMesh2(sv, sv.Length, smap, new Index3i[0], new Index3i[0], new int[0], new Mesh2Subsegment[0],
+                        snapped.Heights == null ? null : snapped.Heights.ToArray(), new int[0], new int[0], new int[0], new Vector2d[0], 0);
+                    return new ConstrainedTriangulation2Result(Triangulation2Status.Empty, Triangulation2FailureKind.None, smesh, new string[0]);
+                }, decimalPlaces);
+                if (snappedRes.Mesh == null) return snappedRes;
+                var composed = new int[inputCount];
+                for (int i = 0; i < inputCount; ++i) {
+                    int m = inputToVertex[i];
+                    composed[i] = m >= 0 && m < snappedRes.Mesh.InputToVertex.Count ? snappedRes.Mesh.InputToVertex[m] : -1;
+                }
+                return new ConstrainedTriangulation2Result(snappedRes.Status, snappedRes.FailureKind,
+                    snappedRes.Mesh.WithInputMapping(inputCount, composed, keepMetadata: false),
+                    snappedRes.Diagnostics, snappedRes.ProblemCoordinate, snappedRes.FailureDetail);
+            }
+            var map = new int[inputToVertex.Count];
+            for (int i = 0; i < map.Length; ++i) map[i] = inputToVertex[i];
+            var empty = new ConstrainedMesh2(points.ToArray(), inputCount, map, new Index3i[0], new Index3i[0], new int[0], new Mesh2Subsegment[0],
+                heights == null ? null : heights.ToArray(), new int[0], new int[0], new int[0], new Vector2d[0], 0);
+            return new ConstrainedTriangulation2Result(Triangulation2Status.Empty, Triangulation2FailureKind.None, empty, new string[0]);
+        }
+
+        void ValidateOptions(out double snapTolerance, out int decimalPlaces)
+        {
+            if (double.IsNaN(MinAngle) || MinAngle < 0 || MinAngle >= 60) throw new ArgumentException("MinAngle must be at least 0 and below 60 degrees (decision D12)");
+            if (MaxArea != null && !(MaxArea.Value > 0) || MaxArea != null && double.IsInfinity(MaxArea.Value)) throw new ArgumentException("MaxArea must be positive and finite");
+            if (SteinerLimit != null && SteinerLimit.Value < 0) throw new ArgumentException("SteinerLimit must not be negative");
+            if (WedgeTolerance != 0 && (double.IsNaN(WedgeTolerance) || !(WedgeTolerance > 0) || double.IsInfinity(WedgeTolerance)))
+                throw new ArgumentException("WedgeTolerance must be zero or positive and finite (spec O13)");
+            ConstrainedDelaunayMesh2.ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out snapTolerance, out decimalPlaces);
+            if (snapTolerance != 0 && (!(snapTolerance > 0) || double.IsInfinity(snapTolerance))) throw new ArgumentException("SnapTolerance must be zero or positive and finite (spec O11)");
+            if (SmoothingPasses < 0) throw new ArgumentOutOfRangeException(nameof(SmoothingPasses), "SmoothingPasses must not be negative (spec O15)");
+        }
+
+        static double?[] ValidateTriangleAreas(IReadOnlyList<double?> triangleMaxAreas, int triangleCount)
+        {
+            if (triangleMaxAreas == null) return null;
+            if (triangleMaxAreas.Count != triangleCount)
+                throw new ArgumentException("triangleMaxAreas must have one entry per triangle (" + triangleCount + " expected, got " + triangleMaxAreas.Count + ")", nameof(triangleMaxAreas));
+            var copy = new double?[triangleCount];
+            bool any = false;
+            for (int i = 0; i < triangleCount; ++i) {
+                var a = triangleMaxAreas[i];
+                if (a != null) {
+                    if (!(a.Value > 0) || double.IsInfinity(a.Value))
+                        throw new ArgumentException("triangleMaxAreas[" + i + "] must be positive and finite", nameof(triangleMaxAreas));
+                    copy[i] = a;
+                    any = true;
+                }
+            }
+            return any ? copy : null;
+        }
+
+        ConstrainedTriangulation2Result ComputeCore(ConstrainedMesh2Input input, TriangleAreaMap triangleAreas, double snapTolerance, int decimalPlaces, CancellationToken cancellationToken)
+        {
             // On the grid, a hull domain's hull edges are snap-rounded with the segments (owner decision 2026-11-02, option C of
             // MESHING2D_HULL_GRID.md): appended as segments, their chains through hot pixels become the hull sources, so refinement
             // splits them in the envelopes of the true hull edges, as it splits segments
             int hullFrom = -1;
-            if (snapTolerance > 0 && Refines(input) && !(input.Rings ?? new List<Mesh2Ring>()).Any(r => r != null && !r.Hole)) {
+            if (snapTolerance > 0 && Refines(input, triangleAreas != null) && !(input.Rings ?? new List<Mesh2Ring>()).Any(r => r != null && !r.Hole)) {
                 // (the input checked first, as Snapped does, so that a bad input gets its own message, not one of the hull; review)
                 new ConstrainedDelaunayMesh2.Builder(input, true, cancellationToken).Validate();
                 var hull = ExactHull(input.Points);
@@ -134,17 +420,35 @@ namespace g3
             return ConstrainedDelaunayMesh2.Snapped(input, snapTolerance, cancellationToken, (snapped, snap) => {
                 var builder = new ConstrainedDelaunayMesh2.Builder(snapped, ResolveCrossings, cancellationToken) { OuterRingsCollapsed = snap?.OuterRingsCollapsed ?? false, SnapRounded = snap != null };
                 if (hullFrom >= 0) { builder.HullSegmentsFrom = snap.SegmentChainStart[hullFrom]; builder.HullSegmentsTo = snap.SegmentChainStart[input.Segments.Count]; }
-                var refiner = new Refiner(this, builder, snap);
+                var refiner = new Refiner(this, builder, snap, triangleAreas);
                 builder.refine = refiner.Run;
                 builder.IsBad = refiner.BelowAngle;
                 return builder.Run();
             }, decimalPlaces);
         }
 
-        /// <summary> refinement runs: an angle, an area, a size, a region area, or conforming (as Refiner.Run decides) </summary>
-        bool Refines(ConstrainedMesh2Input input)
+        /// <summary> Per-triangle area lookup on an existing mesh, using hinted exact point location at the exact rational centroid. </summary>
+        internal sealed class TriangleAreaMap
         {
-            if (MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming) return true;
+            readonly TriangulationMesh2 triMesh;
+            readonly ConstrainedMesh2 conMesh;
+            readonly double?[] areas;
+            int hint = -1;
+
+            internal TriangleAreaMap(TriangulationMesh2 mesh, double?[] areas) { triMesh = mesh; this.areas = areas; }
+            internal TriangleAreaMap(ConstrainedMesh2 mesh, double?[] areas) { conMesh = mesh; this.areas = areas; }
+
+            internal double? At(Vector2d a, Vector2d b, Vector2d c)
+            {
+                if (triMesh != null) return triMesh.TryLocateCentroidMinArea(a, b, c, areas, ref hint, out var area) ? area : null;
+                return conMesh.TryLocateCentroidMinArea(a, b, c, areas, ref hint, out var cArea, out _) ? cArea : null;
+            }
+        }
+
+        /// <summary> refinement runs: an angle, an area, a size, a region area, per-triangle areas, or conforming (as Refiner.Run decides) </summary>
+        bool Refines(ConstrainedMesh2Input input, bool hasTriangleAreas = false)
+        {
+            if (MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas) return true;
             foreach (var r in input.Regions ?? new List<Mesh2Region>()) if (r != null && r.MaxArea != null) return true;
             return false;
         }
@@ -305,14 +609,15 @@ namespace g3
             /// 2026-11-01, MESHING2D_SNAP.md section 3g); null otherwise </summary>
             readonly SnapRounding2 snap;
             readonly SnapGrid grid;
+            readonly TriangleAreaMap triangleAreas;
             /// <summary> triangles whose rounded circumcentre was refused (its pixel holds a vertex or is crossed by a constraint) </summary>
             internal long GridBlocked;
             /// <summary> subsegments with no valid split point on the grid </summary>
             internal long GridUnsplittable;
 
-            internal Refiner(QualityMesh2 options, ConstrainedDelaunayMesh2.Builder builder, SnapRounding2 snap = null)
+            internal Refiner(QualityMesh2 options, ConstrainedDelaunayMesh2.Builder builder, SnapRounding2 snap = null, TriangleAreaMap triangleAreas = null)
             {
-                this.options = options; b = builder; this.snap = snap; grid = snap?.Grid;
+                this.options = options; b = builder; this.snap = snap; grid = snap?.Grid; this.triangleAreas = triangleAreas;
                 double s = Math.Sin(options.MinAngle * Math.PI / 180);
                 sin2Min = s * s;
                 tanMin = sin2Min > 0 ? Math.Sqrt(sin2Min / (1 - sin2Min)) : 0;
@@ -329,6 +634,7 @@ namespace g3
                 // sin^2 <= 3/16 (exact in doubles); above it the diametral circle (owner decision 2026-11-02, rule 3i)
                 lenses = LensesForBenchmarks ?? (!options.Conforming && options.MinAngle > 0 && sin2Min <= 3.0 / 16);
             }
+            bool hasSizeBound, anyLocked;
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
             static long Key(int a, int c) => a < c ? ((long)a << 32) | (uint)c : ((long)c << 32) | (uint)a;
@@ -455,12 +761,15 @@ namespace g3
             internal ConstrainedTriangulation2Result Run(ConstrainedDelaunayMesh2.Builder builder)
             {
                 k = b.k;
+                anyLocked = false;
+                for (int si = 0; si < b.sources.Count; ++si) if (b.sources[si].Locked) { anyLocked = true; break; }
+                hasSizeBound = options.MaxArea != null || options.SizeFunction != null || triangleAreas != null || HasRegionArea();
                 int segmentCount = (b.input.Segments?.Count ?? 0);
                 foreach (var r in b.input.Rings ?? new List<Mesh2Ring>()) segmentCount += r.Vertices.Length;
                 limit = options.SteinerLimit ?? 10L * (b.n + segmentCount) + 100000;
                 // (hull chains appended for refinement on the grid: refinement runs, also where the snapped input lost the region area
                 // that asked for it, so that the hull is constrained and flooded as on every grid path; review)
-                bool any = options.MinAngle > 0 || options.MaxArea != null || options.SizeFunction != null || HasRegionArea() || options.Conforming || b.HullFromSegments;
+                bool any = options.MinAngle > 0 || hasSizeBound || options.Conforming || b.HullFromSegments;
                 if (!any) return null;
                 // (what is in the domain before refinement: an input point or segment that refinement leaves in no triangle is reported)
                 var domainBefore = grid == null ? DomainVertices() : null;
@@ -551,7 +860,7 @@ namespace g3
                 // the result is a constrained Delaunay triangulation in any case, also when the limit stopped refinement
                 var bad = k.NonDelaunayEdges();
                 if (bad.Count > 0) k.RestoreDelaunay(bad);
-                if (options.ReduceSteiner && options.SizeFunction == null && !b.SteinerLimitReached) ReduceSteiner();
+                if (options.ReduceSteiner && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) ReduceSteiner();
                 if (options.SmoothingPasses > 0) SmoothSteiner();
                 return null;
             }
@@ -560,7 +869,9 @@ namespace g3
 
             bool LockedSeg(int segId)
             {
-                foreach (int s in k.Sources[segId]) if (b.sources[s].Locked) return true;
+                if (!anyLocked) return false;
+                var srcs = k.Sources[segId];
+                for (int i = 0; i < srcs.Count; ++i) if (b.sources[srcs[i]].Locked) return true;
                 return false;
             }
 
@@ -841,8 +1152,19 @@ namespace g3
                         if (ShortestEdgeCorner(cand, pu, pw) != ShortestEdgeCorner(oldPos, pu, pw)) return false;
                     }
 
-                    if (regionMaxArea != null && ExceedsScaledArea(cand, pu, pw, regionMaxArea.Value)) {
-                        if (!ExceedsScaledArea(oldPos, pu, pw, regionMaxArea.Value)
+                    double? triMaxArea = regionMaxArea;
+                    if (triangleAreas != null) {
+                        var ta = triangleAreas.At(cand, pu, pw);
+                        if (ta != null) triMaxArea = triMaxArea == null ? ta : Math.Min(triMaxArea.Value, ta.Value);
+                    }
+                    if (triMaxArea != null && ExceedsScaledArea(cand, pu, pw, triMaxArea.Value)) {
+                        double? oldMaxArea = regionMaxArea;
+                        if (triangleAreas != null) {
+                            var taOld = triangleAreas.At(oldPos, pu, pw);
+                            if (taOld != null) oldMaxArea = oldMaxArea == null ? taOld : Math.Min(oldMaxArea.Value, taOld.Value);
+                        }
+                        if (oldMaxArea == null
+                            || !ExceedsScaledArea(oldPos, pu, pw, oldMaxArea.Value)
                             || CompareScaledTriArea(cand, pu, pw, oldPos, pu, pw) > 0)
                             return false;
                     }
@@ -1043,14 +1365,14 @@ namespace g3
 
             bool HasRegionArea()
             {
-                foreach (var r in b.input.Regions ?? new List<Mesh2Region>()) if (r.MaxArea != null) return true;
+                foreach (var r in b.input.Regions ?? new List<Mesh2Region>()) if (r != null && r.MaxArea != null) return true;
                 return false;
             }
 
             /// <summary> without outer rings the hull is the boundary (D13): its edges become constraints, so it does not grow </summary>
             ConstrainedTriangulation2Result ConstrainHull()
             {
-                if (b.outerRings > 0 || b.OuterRingsCollapsed) return null;
+                if (b.outerRings > 0 || b.OuterRingsCollapsed || b.ClassifyTriangle != null) return null;
                 var pieces = new List<ConstrainedDelaunayMesh2.Builder.Piece>();
                 // (on the grid the hull edges came in as snapped segments, hull sources already: only the flood below)
                 for (int t = 0; t < k.TriangleSlots && !b.HullFromSegments; ++t) {
@@ -1166,14 +1488,14 @@ namespace g3
             void CheckTags()
             {
                 ++operations;
-                if (!CheckTagsForTests || (b.input.HoleSeeds?.Count ?? 0) > 0) return;
+                if (!CheckTagsForTests || (b.input.HoleSeeds?.Count ?? 0) > 0 || b.ClassifyTriangle != null) return;
                 if (k.TriangleSlots >= DenseCheckBelowTriangles && (operations & (operations - 1)) != 0) return;
                 CheckTagsNow();
             }
 
             void CheckTagsNow()
             {
-                if (!CheckTagsForTests || (b.input.HoleSeeds?.Count ?? 0) > 0) return;
+                if (!CheckTagsForTests || (b.input.HoleSeeds?.Count ?? 0) > 0 || b.ClassifyTriangle != null) return;
                 var inside = b.InsideFromScratch();
                 // The rule "a ghost neighbour counts as outside" in Collect reads -1 and not the ghost's stored tag, because every ghost's tag
                 // is -1; with that invariant the two are the same (so are ignoring the ghost, since the sliver is also tagged from the sides
@@ -1189,6 +1511,11 @@ namespace g3
                             + ", after operation " + operations + ": " + lastOperation);
             }
 
+            int[] collectMark = new int[0], collectPrevTag = new int[0];
+            int collectGen;
+            readonly List<int> collectDirty = new List<int>();
+            readonly Queue<int> collectQueue = new Queue<int>();
+
             /// <summary> after an insertion: the rewritten triangles may be bad, their constrained edges encroached </summary>
             void Collect(LiftedPiece? lifted = null)
             {
@@ -1197,11 +1524,27 @@ namespace g3
                 // joined to by unconstrained edges (a breadth-first search into the rewritten region), and from the sides of the
                 // pieces of the lifted piece, which keep the tags its sides had (a small hole or region enclosed by constraints has no
                 // unchanged neighbour through an unconstrained edge; found by the review of M3). Any other rewritten triangle keeps its tag.
-                var previous = new Dictionary<int, int>();
+                int slots = k.TriangleSlots;
+                if (collectMark.Length < slots) {
+                    int cap = Math.Max(slots, 2 * collectMark.Length);
+                    Array.Resize(ref collectMark, cap);
+                    Array.Resize(ref collectPrevTag, cap);
+                }
+                int gen = NextGeneration(ref collectGen, collectMark);
+                var dirty = collectDirty; dirty.Clear();
+                var kDirty = k.Dirty;
                 // (a slot a deletion freed after it was written is past the end now)
-                foreach (int t in k.Dirty) if (t < k.TriangleSlots && !k.IsGhost(t) && !previous.ContainsKey(t)) { previous.Add(t, k.Tag[t]); k.Tag[t] = int.MinValue; }
-                var queue = new Queue<int>();
-                foreach (int t in previous.Keys)
+                for (int di = 0; di < kDirty.Count; ++di) {
+                    int t = kDirty[di];
+                    if (t >= slots || k.IsGhost(t) || collectMark[t] == gen) continue;
+                    collectMark[t] = gen;
+                    collectPrevTag[t] = k.Tag[t];
+                    k.Tag[t] = int.MinValue;
+                    dirty.Add(t);
+                }
+                var queue = collectQueue; queue.Clear();
+                for (int di = 0; di < dirty.Count; ++di) {
+                    int t = dirty[di];
                     for (int j = 0; j < 3; ++j) {
                         int e = 3 * t + j;
                         int fromPiece = TagFromPiece(e, lifted);
@@ -1217,6 +1560,7 @@ namespace g3
                         int tag = k.IsGhost(t2) ? -1 : k.Tag[t2];
                         if (k.Tag[t] == int.MinValue) { k.Tag[t] = tag; queue.Enqueue(t); }
                     }
+                }
                 while (queue.Count > 0) {
                     int t = queue.Dequeue();
                     for (int j = 0; j < 3; ++j) {
@@ -1228,19 +1572,25 @@ namespace g3
                         queue.Enqueue(t2);
                     }
                 }
-                foreach (var pair in previous) if (k.Tag[pair.Key] == int.MinValue) k.Tag[pair.Key] = pair.Value;
+                for (int di = 0; di < dirty.Count; ++di) {
+                    int t = dirty[di];
+                    if (k.Tag[t] == int.MinValue) k.Tag[t] = collectPrevTag[t];
+                }
                 CheckTags();
-                foreach (int t in k.Dirty) {
-                    if (t >= k.TriangleSlots || k.IsGhost(t)) continue;
+                for (int di = 0; di < kDirty.Count; ++di) {
+                    int t = kDirty[di];
+                    if (t >= slots || k.IsGhost(t)) continue;
                     triangles.Enqueue(t);
                     QueueEdges(t);
                 }
-                k.Dirty.Clear();
+                kDirty.Clear();
             }
 
             bool Locked(int e)
             {
-                foreach (int s in k.Sources[k.Seg[e]]) if (b.sources[s].Locked) return true;
+                if (!anyLocked) return false;
+                var srcs = k.Sources[k.Seg[e]];
+                for (int i = 0; i < srcs.Count; ++i) if (b.sources[srcs[i]].Locked) return true;
                 return false;
             }
 
@@ -1248,7 +1598,8 @@ namespace g3
             bool Encroached(int e)
             {
                 if (Locked(e) || unsplittable.Contains(Key(k.V[e], k.V[Next(e)]))) return false;
-                foreach (int h in new[] { e, k.H[e] }) {
+                for (int side = 0; side < 2; ++side) {
+                    int h = side == 0 ? e : k.H[e];
                     int t = h / 3;
                     // conforming (O2) asks for empty circumcircles against all vertices, so a vertex of a hole or of the outside
                     // encroaches too
@@ -1294,6 +1645,17 @@ namespace g3
             /// <summary> tests only: every vertex encroachment Encroached looks at (the subsegment's ends, the vertex, whether it is exempt) </summary>
             [ThreadStatic] internal static List<(Vector2d U, Vector2d W, Vector2d V, bool Exempt)> ApexLogForTests;
 
+            /// <summary> Vertex v existed before the first quality refinement pass (input point or crossing, not a Steiner point of this or an earlier pass). </summary>
+            bool ExistedBeforeRefinement(int v)
+            {
+                if (v >= firstSteiner) return false;
+                if (b.PreloadedBeforeRefinement != null && v >= 0 && v < k.Representative.Length) {
+                    int rep = k.Representative[v];
+                    if (rep >= 0 && rep < b.PreloadedBeforeRefinement.Length) return b.PreloadedBeforeRefinement[rep];
+                }
+                return true;
+            }
+
             /// <summary>
             /// The small-angle rule (MESHING2D_SMALL_ANGLES.md, owner decision 2026-11-06; in the conforming mode with the Delaunay check of Encroached, MESHING2D_SMALL_ANGLES_CONFORMING.md, owner decision 2026-11-08): subsegment e is
             /// not split for vertex v when all of these hold.
@@ -1316,18 +1678,20 @@ namespace g3
                 if (options.Conforming && lenses || !(sin2Min > 0) || SmallAngleExemptionForTests == false || k.Seg[e] < 0) return false;
                 // v is a vertex refinement made on one source c, nothing else: not an input vertex, not a crossing, no third source
                 // (Shewchuk 2002 section 6.2 splits for a parent that is an input vertex or lies on a nonincident segment)
-                if (v < firstSteiner) return false;
-                var sv = SourcesAt(v);
-                if (sv.Count != 1) return false;
-                int c = sv[0];
-                foreach (int a in k.Sources[k.Seg[e]]) {
+                if (ExistedBeforeRefinement(v)) return false;
+                int sv = EnsureVertSrc(v);
+                if (sv < 1) return false;
+                int c = sv - 1;
+                var segSrcs = k.Sources[k.Seg[e]];
+                for (int si = 0; si < segSrcs.Count; ++si) {
+                    int a = segSrcs[si];
                     if (a == c) continue;
                     var pair = PairOf(a, c);
                     if (!pair.Meets) continue;
                     for (int end = 0; end < 2; ++end) {
                         int u = end == 0 ? k.V[e] : k.V[Next(e)], w = end == 0 ? k.V[Next(e)] : k.V[e];
                         // (i) a shell subsegment: u is on c too, and v on e's side of u (at a crossing the opposite ray is the supplement)
-                        if (DotSign(k.Point(v), k.Point(w), k.Point(u)) > 0 && SourcesAt(u).Contains(c)) { Note(pair.Kind == 1 ? 8 : 9); return true; }
+                        if (DotSign(k.Point(v), k.Point(w), k.Point(u)) > 0 && VertexHasSource(u, c)) { Note(pair.Kind == 1 ? 8 : 9); return true; }
                         // (ii) matched radii: v and an end of e at distances from the apex within a factor of 1.5, on the same side
                         if (NearSmallAngle(a, c, k.Point(u), k.Point(v), strict: false)) { Note(pair.Kind == 1 ? 8 : 9); return true; }
                     }
@@ -1415,7 +1779,7 @@ namespace g3
             }
 
             /// <summary> the exponent that brings the largest of the values to [1, 2), 0 if all are zero </summary>
-            static int ScaleOf(double a, double b, double c, double d)
+            internal static int ScaleOf(double a, double b, double c, double d)
             {
                 double m = Math.Max(Math.Max(Math.Abs(a), Math.Abs(b)), Math.Max(Math.Abs(c), Math.Abs(d)));
                 return m > 0 ? Exponent(m) : 0;
@@ -1508,11 +1872,11 @@ namespace g3
             /// <summary> the squared length of the longest locked edge of t, in the scale of <see cref="Local"/> </summary>
             double LongestLocked2(int t, Vector2d q, Vector2d r)
             {
+                if (!anyLocked) return 0;
                 double best = 0;
-                var corners = new[] { Vector2d.Zero, q, r };
                 for (int j = 0; j < 3; ++j) {
                     int e = 3 * t + j;
-                    if (k.Seg[e] >= 0 && Locked(e)) best = Math.Max(best, (corners[(j + 1) % 3] - corners[j]).LengthSquared);
+                    if (k.Seg[e] >= 0 && Locked(e)) best = Math.Max(best, (Corner(j + 1, q, r) - Corner(j, q, r)).LengthSquared);
                 }
                 return best;
             }
@@ -1543,6 +1907,7 @@ namespace g3
 
             bool BadBySize(int t)
             {
+                if (!hasSizeBound) return false;
                 Local(t, out var q0, out var r0, out int ex);
                 double localArea = LocalArea(q0, r0), area = ExactPoint3.ScaleB(localArea, 2 * ex);
                 double localLocked2 = LongestLocked2(t, q0, r0);
@@ -1557,16 +1922,19 @@ namespace g3
                     var ra = b.input.Regions[k.Tag[t] - 1].MaxArea;
                     if (ra != null) maxArea = maxArea == null ? ra : Math.Min(maxArea.Value, ra.Value);
                 }
+                if (triangleAreas != null) {
+                    var ta = triangleAreas.At(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+                    if (ta != null) maxArea = maxArea == null ? ta : Math.Min(maxArea.Value, ta.Value);
+                }
                 // (a margin of 2^-40 below the bound: the area in doubles may round down below it while the exact area is above)
                 if (maxArea != null && area > maxArea.Value * (1 - 1.0 / (1L << 40)) && !areaExempt) return true;
                 if (options.SizeFunction != null) {
                     var a = k.Point(k.V[3 * t]); var c = k.Point(k.V[3 * t + 1]); var d = k.Point(k.V[3 * t + 2]);
                     var g = (a + c + d) / 3;
                     double h = options.SizeFunction(g.x, g.y);
-                    var corners = new[] { Vector2d.Zero, q0, r0 };
                     double localUnlocked2 = 0, localLongest = 0;
                     for (int j = 0; j < 3; ++j) {
-                        double l2 = (corners[(j + 1) % 3] - corners[j]).LengthSquared;
+                        double l2 = (Corner(j + 1, q0, r0) - Corner(j, q0, r0)).LengthSquared;
                         if (l2 > localLongest) localLongest = l2;
                         int e = 3 * t + j;
                         if (!(k.Seg[e] >= 0 && Locked(e)) && l2 > localUnlocked2) localUnlocked2 = l2;
@@ -1646,11 +2014,46 @@ namespace g3
             {
                 long kx = grid.Pixel(c.x), ky = grid.Pixel(c.y);
                 double h = grid.W / 2;
-                foreach (int t in TrianglesNear(at, c.x - h, c.y - h, c.x + h, c.y + h))
-                    for (int j = 0; j < 3; ++j) {
-                        int e = 3 * t + j;
-                        if (k.Seg[e] >= 0 && grid.CrossesInterior(k.Point(k.V[e]), k.Point(k.V[Next(e)]), kx, ky)) return true;
+                double x0 = c.x - h, y0 = c.y - h, x1 = c.x + h, y1 = c.y + h;
+                double pad = 1.5 * grid.W;
+                double qMinX = c.x - pad, qMaxX = c.x + pad, qMinY = c.y - pad, qMaxY = c.y + pad;
+                if (nearMark.Length < k.TriangleSlots) Array.Resize(ref nearMark, Math.Max(k.TriangleSlots, 2 * nearMark.Length));
+                int gen = NextGeneration(ref nearGen, nearMark);
+                var stack = nearStack; stack.Clear();
+                nearMark[at] = gen;
+                stack.Push(at);
+                while (stack.Count > 0) {
+                    int t = stack.Pop();
+                    if (k.IsGhost(t)) {
+                        if (t == at) {
+                            for (int j = 0; j < 3; ++j) {
+                                int t2 = k.H[3 * t + j] / 3;
+                                if (nearMark[t2] != gen) { nearMark[t2] = gen; stack.Push(t2); }
+                            }
+                        }
+                        continue;
                     }
+                    int tb = 3 * t;
+                    int v0 = k.V[tb], v1 = k.V[tb + 1], v2 = k.V[tb + 2];
+                    double px0 = k.X[v0], py0 = k.Y[v0], px1 = k.X[v1], py1 = k.Y[v1], px2 = k.X[v2], py2 = k.Y[v2];
+                    double lx = Math.Min(px0, Math.Min(px1, px2)), hx = Math.Max(px0, Math.Max(px1, px2));
+                    if (hx < x0 || lx > x1) continue;
+                    double ly = Math.Min(py0, Math.Min(py1, py2)), hy = Math.Max(py0, Math.Max(py1, py2));
+                    if (hy < y0 || ly > y1) continue;
+                    for (int j = 0; j < 3; ++j) {
+                        int e = tb + j;
+                        if (k.Seg[e] >= 0) {
+                            var a = k.Point(k.V[e]); var bPt = k.Point(k.V[Next(e)]);
+                            if (Math.Max(a.x, bPt.x) >= qMinX && Math.Min(a.x, bPt.x) <= qMaxX
+                                && Math.Max(a.y, bPt.y) >= qMinY && Math.Min(a.y, bPt.y) <= qMaxY
+                                && grid.CrossesInterior(a, bPt, kx, ky)) return true;
+                        }
+                    }
+                    for (int j = 0; j < 3; ++j) {
+                        int t2 = k.H[tb + j] / 3;
+                        if (nearMark[t2] != gen) { nearMark[t2] = gen; stack.Push(t2); }
+                    }
+                }
                 return false;
             }
 
@@ -1658,37 +2061,68 @@ namespace g3
             /// The real triangles whose bounding box meets the box, found from triangle t0 across all edges. t0 may be a ghost (the outer
             /// side of a hull edge): the search then starts from its real neighbour (a ghost start found nothing, so a grid split of a
             /// hull edge was not checked against the constraints near it, and its pieces crossed another chain at an unrounded vertex;
-            /// found with the Herne tiles at snap 0.01)
+            /// found with the Herne tiles at snap 0.01). Reuses <see cref="nearResult"/>; callers must finish reading it before the next call.
             /// </summary>
             List<int> TrianglesNear(int t0, double x0, double y0, double x1, double y1)
             {
-                var result = new List<int>();
-                // (marks by triangle slot with a generation and a reused stack instead of a set and a stack per call: a few allocations
-                // per call, from every split point tried on the grid, were most of its time; the result list stays per call, as callers
-                // keep it while asking again)
+                var result = nearResult; result.Clear();
                 if (nearMark.Length < k.TriangleSlots) Array.Resize(ref nearMark, Math.Max(k.TriangleSlots, 2 * nearMark.Length));
                 int gen = NextGeneration(ref nearGen, nearMark);
-                bool Seen(int t) { if (nearMark[t] == gen) return false; nearMark[t] = gen; return true; }
                 var stack = nearStack; stack.Clear();
-                Seen(t0);
+                nearMark[t0] = gen;
                 stack.Push(t0);
                 while (stack.Count > 0) {
                     int t = stack.Pop();
                     if (k.IsGhost(t)) {
-                        if (t == t0) for (int j = 0; j < 3; ++j) { int t2 = k.H[3 * t + j] / 3; if (Seen(t2)) stack.Push(t2); }
+                        if (t == t0) {
+                            for (int j = 0; j < 3; ++j) {
+                                int t2 = k.H[3 * t + j] / 3;
+                                if (nearMark[t2] != gen) { nearMark[t2] = gen; stack.Push(t2); }
+                            }
+                        }
                         continue;
                     }
-                    double lx = double.MaxValue, ly = double.MaxValue, hx = double.MinValue, hy = double.MinValue;
-                    for (int j = 0; j < 3; ++j) { var p = k.Point(k.V[3 * t + j]); lx = Math.Min(lx, p.x); ly = Math.Min(ly, p.y); hx = Math.Max(hx, p.x); hy = Math.Max(hy, p.y); }
-                    if (hx < x0 || lx > x1 || hy < y0 || ly > y1) continue;
+                    int tb = 3 * t;
+                    int v0 = k.V[tb], v1 = k.V[tb + 1], v2 = k.V[tb + 2];
+                    double px0 = k.X[v0], py0 = k.Y[v0], px1 = k.X[v1], py1 = k.Y[v1], px2 = k.X[v2], py2 = k.Y[v2];
+                    double lx = Math.Min(px0, Math.Min(px1, px2)), hx = Math.Max(px0, Math.Max(px1, px2));
+                    if (hx < x0 || lx > x1) continue;
+                    double ly = Math.Min(py0, Math.Min(py1, py2)), hy = Math.Max(py0, Math.Max(py1, py2));
+                    if (hy < y0 || ly > y1) continue;
                     result.Add(t);
-                    for (int j = 0; j < 3; ++j) { int t2 = k.H[3 * t + j] / 3; if (Seen(t2)) stack.Push(t2); }
+                    for (int j = 0; j < 3; ++j) {
+                        int t2 = k.H[tb + j] / 3;
+                        if (nearMark[t2] != gen) { nearMark[t2] = gen; stack.Push(t2); }
+                    }
                 }
                 return result;
             }
             int[] nearMark = new int[0];
             int nearGen;
             readonly Stack<int> nearStack = new Stack<int>();
+            readonly List<int> nearResult = new List<int>();
+            int[] validVertMark = new int[0];
+            int validVertGen;
+            readonly List<(Vector2d a, Vector2d b)> gridOriginsBuf = new List<(Vector2d a, Vector2d b)>();
+            readonly List<(double d, Vector2d c, long px, long py)> gridCandidatesBuf = new List<(double d, Vector2d c, long px, long py)>();
+            readonly List<(double d, Vector2d c, long px, long py)> gridWiderBuf = new List<(double d, Vector2d c, long px, long py)>();
+            readonly HashSet<(long, long)> gridSeenPixelsBuf = new HashSet<(long, long)>();
+            IReadOnlyList<(Vector2d a, Vector2d b)>[] cachedOriginLists = new IReadOnlyList<(Vector2d a, Vector2d b)>[0];
+            static readonly Comparison<(double d, Vector2d c, long px, long py)> CandidateDistOrder = (a, c) =>
+                a.d != c.d ? a.d.CompareTo(c.d) : a.c.x != c.c.x ? a.c.x.CompareTo(c.c.x) : a.c.y.CompareTo(c.c.y);
+
+            IReadOnlyList<(Vector2d a, Vector2d b)> OriginListOf(int si)
+            {
+                if (si >= cachedOriginLists.Length) Array.Resize(ref cachedOriginLists, Math.Max(si + 1, Math.Max(16, 2 * cachedOriginLists.Length)));
+                var all = cachedOriginLists[si];
+                if (all == null) {
+                    var ss = b.sources[si];
+                    all = snap.Origins(new Vector2d(ss.AX, ss.AY), new Vector2d(ss.BX, ss.BY));
+                    if (all.Count == 0) all = new[] { (new Vector2d(ss.AX, ss.AY), new Vector2d(ss.BX, ss.BY)) };
+                    cachedOriginLists[si] = all;
+                }
+                return all;
+            }
 
             /// <summary>
             /// The split point of constrained edge u-w on the grid (MESHING2D_SNAP.md section 3g): the point at the given fraction between
@@ -1703,17 +2137,20 @@ namespace g3
                 q = default(Vector2d);
                 // the input segments of all sources of the piece (snapped chains of several input segments can share it): the split point
                 // must lie in every one's envelope, so that no chain leaves its own (found by the fuzz test)
-                var origins = new List<(Vector2d a, Vector2d b)>();
-                foreach (int si in src) {
-                    var ss = b.sources[si];
-                    var all = snap.Origins(new Vector2d(ss.AX, ss.AY), new Vector2d(ss.BX, ss.BY));
-                    if (all.Count == 0) all = new List<(Vector2d a, Vector2d b)> { (new Vector2d(ss.AX, ss.AY), new Vector2d(ss.BX, ss.BY)) };
-                    foreach (var o in all) if (!origins.Contains(o)) origins.Add(o);
+                var origins = gridOriginsBuf; origins.Clear();
+                for (int sIdx = 0; sIdx < src.Count; ++sIdx) {
+                    var all = OriginListOf(src[sIdx]);
+                    for (int oi = 0; oi < all.Count; ++oi) {
+                        var o = all[oi];
+                        if (!origins.Contains(o)) origins.Add(o);
+                    }
                 }
+                int originCount = origins.Count;
                 Vector2d A = origins[0].a, B = origins[0].b;
                 bool InAllEnvelopes(long px, long py, bool own)
                 {
-                    for (int i = own ? 0 : 1; i < origins.Count; ++i) if (!grid.CrossesInterior(origins[i].a, origins[i].b, px, py) && !OnPixelCentre(origins[i], px, py)) return false;
+                    for (int i = own ? 0 : 1; i < originCount; ++i)
+                        if (!grid.CrossesInterior(origins[i].a, origins[i].b, px, py) && !OnPixelCentre(origins[i], px, py)) return false;
                     return true;
                 }
                 var dir = B - A;
@@ -1724,24 +2161,27 @@ namespace g3
                 double tu = Along(pu), tw = Along(pw), lo = Math.Min(tu, tw), hi = Math.Max(tu, tw);
                 var target = A + dir * (tu + (tw - tu) * fraction);
                 long kx = grid.Pixel(target.x), ky = grid.Pixel(target.y);
-                var candidates = new List<(double d, Vector2d c)>();
+                var candidates = gridCandidatesBuf; candidates.Clear();
                 for (long dx = -1; dx <= 1; ++dx)
                     for (long dy = -1; dy <= 1; ++dy) {
-                        var c = new Vector2d(grid.Centre(kx + dx), grid.Centre(ky + dy));
+                        long cx = kx + dx, cy = ky + dy;
+                        var c = new Vector2d(grid.Centre(cx), grid.Centre(cy));
                         double tc = Along(c);
                         if (!(tc > lo && tc < hi)) continue;
-                        if ((dx != 0 || dy != 0) && !grid.CrossesInterior(A, B, kx + dx, ky + dy)) continue;
-                        if (!InAllEnvelopes(kx + dx, ky + dy, false)) continue;
-                        candidates.Add((ScaleB(c - target, -es).LengthSquared, c));
+                        if ((dx != 0 || dy != 0) && !grid.CrossesInterior(A, B, cx, cy)) continue;
+                        if (originCount > 1 && !InAllEnvelopes(cx, cy, false)) continue;
+                        candidates.Add((ScaleB(c - target, -es).LengthSquared, c, cx, cy));
                     }
-                candidates.Sort((a, c) => a.d != c.d ? a.d.CompareTo(c.d) : a.c.x != c.c.x ? a.c.x.CompareTo(c.c.x) : a.c.y.CompareTo(c.c.y));
-                foreach (var (_, c) in candidates)
-                    if (c != pu && c != pw && ValidGridSplit(e, pu, pw, c)) { q = c; return true; }
+                if (candidates.Count > 1) candidates.Sort(CandidateDistOrder);
+                for (int ci = 0; ci < candidates.Count; ++ci) {
+                    var cand = candidates[ci];
+                    if (cand.c != pu && cand.c != pw && ValidGridSplit(e, pu, pw, cand.c, cand.px, cand.py)) { q = cand.c; return true; }
+                }
                 // none next to the target (vertices crowd it): the other pixels of the envelope between u and w, nearest to the target
                 // first, sampled every half pixel along the input segment (at most 256 samples; found by the fuzz test on a long subsegment)
-                var seenPixels = new HashSet<(long, long)>();
+                var seenPixels = gridSeenPixelsBuf; seenPixels.Clear();
                 for (long dx = -1; dx <= 1; ++dx) for (long dy = -1; dy <= 1; ++dy) seenPixels.Add((kx + dx, ky + dy));
-                var wider = new List<(double d, Vector2d c)>();
+                var wider = gridWiderBuf; wider.Clear();
                 double span = Math.Abs(tw - tu) * Math.Sqrt(dir.LengthSquared);
                 int samples = MathUtil.ToIntSaturating(Math.Min(256, Math.Max(2, Math.Ceiling(2 * span / grid.W))));
                 for (int i = 1; i < samples; ++i) {
@@ -1749,16 +2189,19 @@ namespace g3
                     long sx = grid.Pixel(sp.x), sy = grid.Pixel(sp.y);
                     for (long dx = -1; dx <= 1; ++dx)
                         for (long dy = -1; dy <= 1; ++dy) {
-                            if (!seenPixels.Add((sx + dx, sy + dy))) continue;
-                            var c = new Vector2d(grid.Centre(sx + dx), grid.Centre(sy + dy));
+                            long cx = sx + dx, cy = sy + dy;
+                            if (!seenPixels.Add((cx, cy))) continue;
+                            var c = new Vector2d(grid.Centre(cx), grid.Centre(cy));
                             double tc = Along(c);
-                            if (!(tc > lo && tc < hi) || !grid.CrossesInterior(A, B, sx + dx, sy + dy) || !InAllEnvelopes(sx + dx, sy + dy, false)) continue;
-                            wider.Add((ScaleB(c - target, -es).LengthSquared, c));
+                            if (!(tc > lo && tc < hi) || !grid.CrossesInterior(A, B, cx, cy) || (originCount > 1 && !InAllEnvelopes(cx, cy, false))) continue;
+                            wider.Add((ScaleB(c - target, -es).LengthSquared, c, cx, cy));
                         }
                 }
-                wider.Sort((a, c) => a.d != c.d ? a.d.CompareTo(c.d) : a.c.x != c.c.x ? a.c.x.CompareTo(c.c.x) : a.c.y.CompareTo(c.c.y));
-                foreach (var (_, c) in wider)
-                    if (c != pu && c != pw && ValidGridSplit(e, pu, pw, c)) { q = c; return true; }
+                if (wider.Count > 1) wider.Sort(CandidateDistOrder);
+                for (int wi = 0; wi < wider.Count; ++wi) {
+                    var cand = wider[wi];
+                    if (cand.c != pu && cand.c != pw && ValidGridSplit(e, pu, pw, cand.c, cand.px, cand.py)) { q = cand.c; return true; }
+                }
                 return false;
             }
 
@@ -1769,46 +2212,68 @@ namespace g3
                 return ExactPredicates.Orient2d(o.a, o.b, c) == 0 && c.x >= Math.Min(o.a.x, o.b.x) && c.x <= Math.Max(o.a.x, o.b.x) && c.y >= Math.Min(o.a.y, o.b.y) && c.y <= Math.Max(o.a.y, o.b.y);
             }
 
-            bool ValidGridSplit(int e, Vector2d pu, Vector2d pw, Vector2d q)
+            bool ValidGridSplit(int e, Vector2d pu, Vector2d pw, Vector2d q, long qx, long qy)
             {
                 double h = grid.W;
-                double x0 = Math.Min(q.x, Math.Min(pu.x, pw.x)) - h, y0 = Math.Min(q.y, Math.Min(pu.y, pw.y)) - h;
-                double x1 = Math.Max(q.x, Math.Max(pu.x, pw.x)) + h, y1 = Math.Max(q.y, Math.Max(pu.y, pw.y)) + h;
-                long qx = grid.Pixel(q.x), qy = grid.Pixel(q.y);
+                double uqMinX = Math.Min(pu.x, q.x), uqMaxX = Math.Max(pu.x, q.x), uqMinY = Math.Min(pu.y, q.y), uqMaxY = Math.Max(pu.y, q.y);
+                double qwMinX = Math.Min(q.x, pw.x), qwMaxX = Math.Max(q.x, pw.x), qwMinY = Math.Min(q.y, pw.y), qwMaxY = Math.Max(q.y, pw.y);
+                double x0 = Math.Min(uqMinX, qwMinX) - h, y0 = Math.Min(uqMinY, qwMinY) - h;
+                double x1 = Math.Max(uqMaxX, qwMaxX) + h, y1 = Math.Max(uqMaxY, qwMaxY) + h;
+                double uqPadMinX = uqMinX - h, uqPadMaxX = uqMaxX + h, uqPadMinY = uqMinY - h, uqPadMaxY = uqMaxY + h;
+                double qwPadMinX = qwMinX - h, qwPadMaxX = qwMaxX + h, qwPadMinY = qwMinY - h, qwPadMaxY = qwMaxY + h;
+                double qPadMinX = q.x - h, qPadMaxX = q.x + h, qPadMinY = q.y - h, qPadMaxY = q.y + h;
                 var near = TrianglesNear(e / 3, x0, y0, x1, y1);
-                var seen = new HashSet<int>();
-                foreach (int t in near)
+                if (validVertMark.Length < k.VertexCount) Array.Resize(ref validVertMark, Math.Max(k.VertexCount, Math.Max(16, 2 * validVertMark.Length)));
+                int vGen = NextGeneration(ref validVertGen, validVertMark);
+                int heTwin = k.H[e], segE = k.Seg[e];
+                for (int ni = 0; ni < near.Count; ++ni) {
+                    int tb = 3 * near[ni];
                     for (int j = 0; j < 3; ++j) {
-                        int f = 3 * t + j, v = k.V[f];
+                        int f = tb + j, v = k.V[f];
                         var pv = k.Point(v);
-                        if (seen.Add(v) && pv != pu && pv != pw && pv != q) {
-                            var (vx, vy) = PixelOf(v);
-                            if (grid.CrossesInterior(pu, q, vx, vy) || grid.CrossesInterior(q, pw, vx, vy)) return false;
+                        if (validVertMark[v] != vGen) {
+                            validVertMark[v] = vGen;
+                            if (pv != pu && pv != pw && pv != q) {
+                                bool nearUq = pv.x >= uqPadMinX && pv.x <= uqPadMaxX && pv.y >= uqPadMinY && pv.y <= uqPadMaxY;
+                                bool nearQw = pv.x >= qwPadMinX && pv.x <= qwPadMaxX && pv.y >= qwPadMinY && pv.y <= qwPadMaxY;
+                                if (nearUq || nearQw) {
+                                    var (vx, vy) = PixelOf(v);
+                                    if ((nearUq && grid.CrossesInterior(pu, q, vx, vy)) || (nearQw && grid.CrossesInterior(q, pw, vx, vy))) return false;
+                                }
+                            }
                         }
-                        if (k.Seg[f] < 0 || f == e || f == k.H[e]) continue;
-                        var a = pv; var c = k.Point(k.V[Next(f)]);
+                        int segF = k.Seg[f];
+                        if (segF < 0 || f == e || f == heTwin) continue;
+                        int vNext = k.V[Next(f)];
+                        var a = pv; var c = k.Point(vNext);
+                        double acMinX = Math.Min(a.x, c.x), acMaxX = Math.Max(a.x, c.x), acMinY = Math.Min(a.y, c.y), acMaxY = Math.Max(a.y, c.y);
                         // (a constraint ending at a vertex already at q leaves its pixel there: not a crossing)
-                        if (a != q && c != q && grid.CrossesInterior(a, c, qx, qy)) return false;
-                        if (ProperCross(pu, q, a, c) || ProperCross(q, pw, a, c)) return false;
+                        if (a != q && c != q && acMaxX >= qPadMinX && acMinX <= qPadMaxX && acMaxY >= qPadMinY && acMinY <= qPadMaxY
+                            && grid.CrossesInterior(a, c, qx, qy)) return false;
+                        if (acMaxX >= uqMinX && acMinX <= uqMaxX && acMaxY >= uqMinY && acMinY <= uqMaxY && ProperCross(pu, q, a, c)) return false;
+                        if (acMaxX >= qwMinX && acMinX <= qwMaxX && acMaxY >= qwMinY && acMinY <= qwMaxY && ProperCross(q, pw, a, c)) return false;
                         // a vertex of refinement already at q reroutes the piece through it: neither new piece may run along a
                         // constraint of another chain, or the two chains coincide there and the part between them collapses, which the
                         // rounding of the input keeps (owner decision 2026-11-03 on Q17; found with the zigzag of Q17 and a fuzz of star
                         // polygons: a spike's tip). Through a vertex of the snapped input (a hot pixel of an input point, a crossing or
                         // the restore step) the chains coincide in the rounding of the input itself: snap rounding routes both through it
-                        if (keepChainsApart && ((a == q && k.V[f] >= firstSteiner && (c == pu || c == pw)) || (c == q && k.V[Next(f)] >= firstSteiner && (a == pu || a == pw)))) return false;
+                        if (keepChainsApart && ((a == q && v >= firstSteiner && (c == pu || c == pw)) || (c == q && vNext >= firstSteiner && (a == pu || a == pw)))) return false;
                         // nor may the piece pass through a vertex of refinement that another chain already runs through: the two chains
                         // would meet in that vertex (a pinch), where the rounding of the input keeps them apart (owner decision
                         // 2026-11-03 on Q17, strict). Every pinch measured came this way: one chain's split made the vertex, another
                         // chain's split later chose it (star polygon fuzz, Herne)
-                        if (keepPinchFree && ((a == q && k.V[f] >= firstSteiner) || (c == q && k.V[Next(f)] >= firstSteiner)) && !SharesSource(k.Seg[f], k.Seg[e])) return false;
+                        if (keepPinchFree && ((a == q && v >= firstSteiner) || (c == q && vNext >= firstSteiner)) && !SharesSource(segF, segE)) return false;
                     }
+                }
                 return true;
             }
 
             /// <summary> the constraints c and d share an input source (one chain, or chains that share the edge) </summary>
             bool SharesSource(int c, int d)
             {
-                foreach (int s in k.Sources[c]) if (k.Sources[d].Contains(s)) return true;
+                var sc = k.Sources[c];
+                var sd = k.Sources[d];
+                for (int i = 0; i < sc.Count; ++i) if (sd.Contains(sc[i])) return true;
                 return false;
             }
 
@@ -1828,14 +2293,115 @@ namespace g3
             /// rounding </summary>
             internal const double SmallAngleSlack = 1.0 / (1L << 30) + 1.0 / (1L << 40);
 
+            readonly List<int> sourcesBufA = new List<int>();
+            // lazy per-vertex cache of incident constrained-edge sources:
+            //   0  => uncomputed / invalidated
+            //  -1  => no incident constrained edges
+            // >=1  => single unique source (value - 1)
+            //  -2  => multiple unique sources, stored in vertSrcLists[v]
+            // Invalidated in SplitSegment whenever constrained edges change.
+            int[] vertSrcState = new int[0];
+            List<int>[] vertSrcLists = new List<int>[0];
+            ConstrainedDelaunayMesh2.Source[] cachedOrigins = new ConstrainedDelaunayMesh2.Source[0];
+            bool[] originKnown = new bool[0];
+
+            ConstrainedDelaunayMesh2.Source CachedOriginOf(int si)
+            {
+                if (grid == null) return b.sources[si];
+                if (si >= originKnown.Length) {
+                    int cap = Math.Max(si + 1, Math.Max(16, 2 * originKnown.Length));
+                    Array.Resize(ref originKnown, cap);
+                    Array.Resize(ref cachedOrigins, cap);
+                }
+                if (!originKnown[si]) {
+                    cachedOrigins[si] = OriginOf(b.sources[si]);
+                    originKnown[si] = true;
+                }
+                return cachedOrigins[si];
+            }
+
+            void InvalidateVertexSources(int v)
+            {
+                if ((uint)v < (uint)vertSrcState.Length) vertSrcState[v] = 0;
+            }
+
+            int EnsureVertSrc(int v)
+            {
+                if (v >= vertSrcState.Length) {
+                    int cap = Math.Max(v + 1, Math.Max(64, 2 * vertSrcState.Length));
+                    Array.Resize(ref vertSrcState, cap);
+                    Array.Resize(ref vertSrcLists, cap);
+                }
+                int state = vertSrcState[v];
+                if (state != 0) return state;
+                var tmp = sourcesBufA;
+                tmp.Clear();
+                foreach (int e in k.Star(v)) {
+                    int c = k.Seg[e];
+                    if (c < 0) continue;
+                    // the hull edges of a hull domain count (D13: the hull is its boundary, so an input segment at a small angle to it makes a
+                    // small input angle as two segments would; found with CDT's issue-211, a segment at 0.096 degrees to a hull edge)
+                    var cs = k.Sources[c];
+                    for (int i = 0; i < cs.Count; ++i) {
+                        int src = cs[i];
+                        if (!tmp.Contains(src)) tmp.Add(src);
+                    }
+                }
+                if (tmp.Count == 0) {
+                    vertSrcState[v] = -1;
+                    return -1;
+                }
+                if (tmp.Count == 1) {
+                    int s = tmp[0] + 1;
+                    vertSrcState[v] = s;
+                    return s;
+                }
+                var list = vertSrcLists[v];
+                if (list == null) { list = new List<int>(tmp.Count); vertSrcLists[v] = list; }
+                else list.Clear();
+                list.AddRange(tmp);
+                vertSrcState[v] = -2;
+                return -2;
+            }
+
             bool SpansSmallAngle(int p, int q)
             {
-                var sp = SourcesAt(p); var sq = SourcesAt(q);
-                if (sp.Count == 0 || sq.Count == 0) return false;
+                int sp = EnsureVertSrc(p);
+                if (sp == -1) return false;
+                int sq = EnsureVertSrc(q);
+                if (sq == -1) return false;
+                if (sp >= 1 && sq >= 1) {
+                    int a = sp - 1, c = sq - 1;
+                    return a != c && NearSmallAngle(a, c, k.Point(p), k.Point(q));
+                }
                 var P = k.Point(p); var Qv = k.Point(q);
-                foreach (int a in sp)
-                    foreach (int c in sq)
+                if (sp >= 1) {
+                    int a = sp - 1;
+                    var lq = vertSrcLists[q];
+                    for (int j = 0; j < lq.Count; ++j) {
+                        int c = lq[j];
                         if (a != c && NearSmallAngle(a, c, P, Qv)) return true;
+                    }
+                    return false;
+                }
+                if (sq >= 1) {
+                    int c = sq - 1;
+                    var lp = vertSrcLists[p];
+                    for (int i = 0; i < lp.Count; ++i) {
+                        int a = lp[i];
+                        if (a != c && NearSmallAngle(a, c, P, Qv)) return true;
+                    }
+                    return false;
+                }
+                var listP = vertSrcLists[p];
+                var listQ = vertSrcLists[q];
+                for (int i = 0; i < listP.Count; ++i) {
+                    int a = listP[i];
+                    for (int j = 0; j < listQ.Count; ++j) {
+                        int c = listQ[j];
+                        if (a != c && NearSmallAngle(a, c, P, Qv)) return true;
+                    }
+                }
                 return false;
             }
 
@@ -1869,61 +2435,66 @@ namespace g3
 
             SmallPair PairOf(int a, int c)
             {
+                // on the grid the input angles are those of the input segments, not of their snapped chains (the oracle judges the
+                // input; a chain bends by up to half a pixel)
+                var s1 = CachedOriginOf(a); var s2 = CachedOriginOf(c);
+                if (grid != null && s1.AX == s2.AX && s1.AY == s2.AY && s1.BX == s2.BX && s1.BY == s2.BY)
+                    return default(SmallPair);
+                double d1x = s1.BX - s1.AX, d1y = s1.BY - s1.AY, d2x = s2.BX - s2.AX, d2y = s2.BY - s2.AY;
+                // exact axis-aligned parallel (cross == 0) or exact 90 degrees (sin^2 == 1): never a small pair
+                if ((d1x == 0 && d2x == 0) || (d1y == 0 && d2y == 0) || (d1x == 0 && d2y == 0) || (d1y == 0 && d2x == 0))
+                    return default(SmallPair);
+                // fast-reject angles clearly >= 60 deg (sin^2 > 0.76) in the safe normal double range without ScaleB, Sqrt, or dictionary lookup
+                double l1sq = d1x * d1x + d1y * d1y, l2sq = d2x * d2x + d2y * d2y;
+                if (l1sq > 1e-140 && l2sq > 1e-140 && l1sq < 1e140 && l2sq < 1e140) {
+                    double cr = d1x * d2y - d1y * d2x;
+                    if (cr * cr > 0.76 * (l1sq * l2sq)) return default(SmallPair);
+                }
                 long key = ((long)a << 32) | (uint)c;
                 if (smallPairs.TryGetValue(key, out var pair)) return pair;
                 pair = new SmallPair();
-                var s1 = b.sources[a]; var s2 = b.sources[c];
-                // on the grid the input angles are those of the input segments, not of their snapped chains (the oracle judges the
-                // input; a chain bends by up to half a pixel)
-                bool same = false;
-                if (grid != null) {
-                    s1 = OriginOf(s1); s2 = OriginOf(s2);
-                    same = s1.AX == s2.AX && s1.AY == s2.AY && s1.BX == s2.BX && s1.BY == s2.BY;
-                }
-                if (!same) {
-                    // all in a common scale by a power of two (no underflow at small magnitudes, the same bits at any 2^k)
-                    double d1x = s1.BX - s1.AX, d1y = s1.BY - s1.AY, d2x = s2.BX - s2.AX, d2y = s2.BY - s2.AY, ox = s2.AX - s1.AX, oy = s2.AY - s1.AY;
-                    int ex = Math.Max(ScaleOf(d1x, d1y, d2x, d2y), ScaleOf(ox, oy, 0, 0));
-                    d1x = ExactPoint3.ScaleB(d1x, -ex); d1y = ExactPoint3.ScaleB(d1y, -ex); d2x = ExactPoint3.ScaleB(d2x, -ex); d2y = ExactPoint3.ScaleB(d2y, -ex);
-                    ox = ExactPoint3.ScaleB(ox, -ex); oy = ExactPoint3.ScaleB(oy, -ex);
-                    double cross = d1x * d2y - d1y * d2x, l1 = Math.Sqrt(d1x * d1x + d1y * d1y), l2 = Math.Sqrt(d2x * d2x + d2y * d2y);
-                    if (Math.Abs(cross) > 0 && l1 > 0 && l2 > 0) {
-                        double sin = Math.Abs(cross) / (l1 * l2);
-                        // small means strictly below 60 degrees (SmallPairSin2) by the oracle's slack 2^-30 on sin^2 (its AngleBound), and by 2^-40 more for
-                        // the rounding of sin^2 here (about 20 units of 2^-53 by the error analysis; 200k random pairs: at most 2.75): never
-                        // small where the oracle would not excuse the triangle. 2^-40 = 8192 units is a proven margin, which no mutation test
-                        // can pin. Known limit: a segment about 2^1000 times shorter than the other has a subnormal scaled direction, and the
-                        // bound no longer holds. A relative 1e-9 (2.5e-10 at 30 degrees) was more lenient than the oracle's 9.3e-10, and
-                        // triangles at an input angle just below the bound were kept without the oracle's excuse (found by review of the
-                        // small-angle design)
-                        if (sin * sin < SmallPairSin2 - SmallAngleSlack) {
-                            // where the lines meet
-                            double t1 = (ox * d2y - oy * d2x) / cross;
-                            double t2 = (ox * d1y - oy * d1x) / cross;
-                            // for ApexExempt (which excuses no triangle): the closed segments meet, decided exactly (the oracle's t in
-                            // [0, 1]); the test in doubles below misses a shared endpoint when t rounds to 1 + eps
-                            int kind = MeetKind(s1, s2);
-                            // off the grid an end within the tolerance of the other segment is a vertex of its chain (O11, InsertPiece and
-                            // MergeNearPoints), so the chains meet there, at that end, although the input segments miss each other by a
-                            // rounding: a T-junction rotated or scaled into doubles is one (#664: an end 4e-17 beside the other segment, no
-                            // exemption, a cascade along the whole pair to the Steiner limit). The oracle's small-input-angle excuse takes
-                            // the same end as the apex, within its tube (twice this tolerance)
-                            bool nearMeet = false;
-                            Vector2d nearEnd = default(Vector2d);
-                            if (kind == 0 && grid == null && b.EndWithinTolerance(s1, s2, out nearEnd)) { kind = 2; nearMeet = true; }
-                            var apex = nearMeet ? new Vector2d(ExactPoint3.ScaleB(nearEnd.x - s1.AX, -ex), ExactPoint3.ScaleB(nearEnd.y - s1.AY, -ex))
-                                : new Vector2d(t1 * d1x, t1 * d1y);
-                            if (kind > 0) {
-                                pair.Meets = true; pair.Kind = kind; pair.Scale = ex;
-                                pair.From = new Vector2d(s1.AX, s1.AY); pair.Apex = apex;
-                            }
-                            // for SpansSmallAngle: the apex is on both segments, an input angle, not two lines that would meet far away
-                            // (slightly stricter than the oracle's exact test, so that rounding never exempts what it would not); or the
-                            // chains meet at an end within the tolerance
-                            if (nearMeet || !(t1 < 1e-12 && t1 != 0 || t1 > 1 || t2 < 1e-12 && t2 != 0 || t2 > 1 || t1 < 0 || t2 < 0)) {
-                                pair.Small = true; pair.Scale = ex;
-                                pair.From = new Vector2d(s1.AX, s1.AY); pair.Apex = apex;
-                            }
+                // all in a common scale by a power of two (no underflow at small magnitudes, the same bits at any 2^k)
+                double ox = s2.AX - s1.AX, oy = s2.AY - s1.AY;
+                int ex = Math.Max(ScaleOf(d1x, d1y, d2x, d2y), ScaleOf(ox, oy, 0, 0));
+                d1x = ExactPoint3.ScaleB(d1x, -ex); d1y = ExactPoint3.ScaleB(d1y, -ex); d2x = ExactPoint3.ScaleB(d2x, -ex); d2y = ExactPoint3.ScaleB(d2y, -ex);
+                ox = ExactPoint3.ScaleB(ox, -ex); oy = ExactPoint3.ScaleB(oy, -ex);
+                double cross = d1x * d2y - d1y * d2x, l1 = Math.Sqrt(d1x * d1x + d1y * d1y), l2 = Math.Sqrt(d2x * d2x + d2y * d2y);
+                if (Math.Abs(cross) > 0 && l1 > 0 && l2 > 0) {
+                    double sin = Math.Abs(cross) / (l1 * l2);
+                    // small means strictly below 60 degrees (SmallPairSin2) by the oracle's slack 2^-30 on sin^2 (its AngleBound), and by 2^-40 more for
+                    // the rounding of sin^2 here (about 20 units of 2^-53 by the error analysis; 200k random pairs: at most 2.75): never
+                    // small where the oracle would not excuse the triangle. 2^-40 = 8192 units is a proven margin, which no mutation test
+                    // can pin. Known limit: a segment about 2^1000 times shorter than the other has a subnormal scaled direction, and the
+                    // bound no longer holds. A relative 1e-9 (2.5e-10 at 30 degrees) was more lenient than the oracle's 9.3e-10, and
+                    // triangles at an input angle just below the bound were kept without the oracle's excuse (found by review of the
+                    // small-angle design)
+                    if (sin * sin < SmallPairSin2 - SmallAngleSlack) {
+                        // where the lines meet
+                        double t1 = (ox * d2y - oy * d2x) / cross;
+                        double t2 = (ox * d1y - oy * d1x) / cross;
+                        // for ApexExempt (which excuses no triangle): the closed segments meet, decided exactly (the oracle's t in
+                        // [0, 1]); the test in doubles below misses a shared endpoint when t rounds to 1 + eps
+                        int kind = MeetKind(s1, s2);
+                        // off the grid an end within the tolerance of the other segment is a vertex of its chain (O11, InsertPiece and
+                        // MergeNearPoints), so the chains meet there, at that end, although the input segments miss each other by a
+                        // rounding: a T-junction rotated or scaled into doubles is one (#664: an end 4e-17 beside the other segment, no
+                        // exemption, a cascade along the whole pair to the Steiner limit). The oracle's small-input-angle excuse takes
+                        // the same end as the apex, within its tube (twice this tolerance)
+                        bool nearMeet = false;
+                        Vector2d nearEnd = default(Vector2d);
+                        if (kind == 0 && grid == null && b.EndWithinTolerance(s1, s2, out nearEnd)) { kind = 2; nearMeet = true; }
+                        var apex = nearMeet ? new Vector2d(ExactPoint3.ScaleB(nearEnd.x - s1.AX, -ex), ExactPoint3.ScaleB(nearEnd.y - s1.AY, -ex))
+                            : new Vector2d(t1 * d1x, t1 * d1y);
+                        if (kind > 0) {
+                            pair.Meets = true; pair.Kind = kind; pair.Scale = ex;
+                            pair.From = new Vector2d(s1.AX, s1.AY); pair.Apex = apex;
+                        }
+                        // for SpansSmallAngle: the apex is on both segments, an input angle, not two lines that would meet far away
+                        // (slightly stricter than the oracle's exact test, so that rounding never exempts what it would not); or the
+                        // chains meet at an end within the tolerance
+                        if (nearMeet || !(t1 < 1e-12 && t1 != 0 || t1 > 1 || t2 < 1e-12 && t2 != 0 || t2 > 1 || t1 < 0 || t2 < 0)) {
+                            pair.Small = true; pair.Scale = ex;
+                            pair.From = new Vector2d(s1.AX, s1.AY); pair.Apex = apex;
                         }
                     }
                 }
@@ -1955,17 +2526,12 @@ namespace g3
                 return s;
             }
 
-            List<int> SourcesAt(int v)
+            bool VertexHasSource(int v, int targetSrc)
             {
-                var result = new List<int>();
-                foreach (int e in k.Star(v)) {
-                    int c = k.Seg[e];
-                    if (c < 0) continue;
-                    // the hull edges of a hull domain count (D13: the hull is its boundary, so an input segment at a small angle to it makes a
-                    // small input angle as two segments would; found with CDT's issue-211, a segment at 0.096 degrees to a hull edge)
-                    foreach (int src in k.Sources[c]) if (!result.Contains(src)) result.Add(src);
-                }
-                return result;
+                int state = EnsureVertSrc(v);
+                if (state == -1) return false;
+                if (state >= 1) return state - 1 == targetSrc;
+                return vertSrcLists[v].Contains(targetSrc);
             }
 
             long TriangleKey(int t)
@@ -2023,13 +2589,12 @@ namespace g3
                 double b2 = p1.LengthSquared, c2 = p2.LengthSquared;
                 var u = new Vector2d((p2.y * b2 - p1.y * c2) / d, (p1.x * c2 - p2.x * b2) / d);
                 // the shortest edge, opposite corner j (ties go to the first)
-                var corners = new[] { Vector2d.Zero, p1, p2 };
                 int j = 0; double best = double.MaxValue;
                 for (int i = 0; i < 3; ++i) {
-                    double l2 = (corners[(i + 2) % 3] - corners[(i + 1) % 3]).LengthSquared;
+                    double l2 = (Corner(i + 2, p1, p2) - Corner(i + 1, p1, p2)).LengthSquared;
                     if (l2 < best) { best = l2; j = i; }
                 }
-                var m = (corners[(j + 1) % 3] + corners[(j + 2) % 3]) * 0.5;
+                var m = (Corner(j + 1, p1, p2) + Corner(j + 2, p1, p2)) * 0.5;
                 double off = Math.Sqrt(best) * 0.5 * halfCot, dist = (u - m).Length;
                 if (!(dist > off) || double.IsInfinity(dist)) return false;
                 var o = m + (u - m) * (off / dist);
@@ -2104,17 +2669,18 @@ namespace g3
             /// Erten and Ungor 2007 (locally optimal Steiner points, SGP 2007), with step 1's score instead of their farthest point
             /// (MESHING2D_GRADING.md 4.3.1).
             /// </summary>
-            bool BestCandidate(int t, Vector2d cc, bool off, Vector2d oc, out Vector2d picked)
+            bool BestCandidate(int t, Vector2d cc, bool off, Vector2d oc, out Vector2d picked, out int bestAt, out bool verified)
             {
                 picked = default(Vector2d);
+                bestAt = -1;
+                verified = false;
                 if (!BadByAngle(t)) return false;
                 // the frame of Local: t's first vertex at the origin, scaled by a power of two to unit size, so the candidates and the scores
                 // of an input scaled by 2^k are the same bit for bit
                 var a0 = Local(t, out var q0, out var r0, out int ex);
-                var corners = new[] { Vector2d.Zero, q0, r0 };
                 int j = 0; double shortest = double.MaxValue;
-                for (int i = 0; i < 3; ++i) { double l = (corners[(i + 2) % 3] - corners[(i + 1) % 3]).LengthSquared; if (l < shortest) { shortest = l; j = i; } }
-                Vector2d m = (corners[(j + 1) % 3] + corners[(j + 2) % 3]) * 0.5;
+                for (int i = 0; i < 3; ++i) { double l = (Corner(i + 2, q0, r0) - Corner(i + 1, q0, r0)).LengthSquared; if (l < shortest) { shortest = l; j = i; } }
+                Vector2d m = (Corner(j + 1, q0, r0) + Corner(j + 2, q0, r0)) * 0.5;
                 Vector2d ccLocal = ScaleB(cc - a0, -ex);
                 double dcc = (ccLocal - m).Length;
                 if (!(dcc > 0) || double.IsInfinity(dcc)) return false;
@@ -2169,9 +2735,10 @@ namespace g3
                     // (a point other than the default exactly on a constrained edge is not chosen: EncroachedByPoint skips locked and
                     // unsplittable edges, so nothing else would refuse it there; review)
                     if (i > 0 && OnConstrainedEdge(at, p)) continue;
-                    bestScore = score; bestRadius = radius; picked = p; best = i;
+                    bestScore = score; bestRadius = radius; picked = p; best = i; bestAt = at;
                 }
                 if (PickedForTests != null) PickedForTests(floor, bestRadius, best > 0, picked);
+                verified = best >= 0;
                 // the default point winning is no choice: refinement goes on as without it (the same point, counted as before)
                 return best > 0;
             }
@@ -2265,7 +2832,8 @@ namespace g3
                 }
                 if (cavityMark[t] != gen) return false;
                 int destroyed = 0, created = 0;
-                foreach (int u in cavity) {
+                for (int ci = 0; ci < cavity.Count; ++ci) {
+                    int u = cavity[ci];
                     if (!InDomain(u)) continue;
                     // (the candidates' cavities overlap: each triangle judged once per choice; the mesh does not change during it)
                     if (badMark[u] != badGen) { badValue[u] = BadByAngle(u); badMark[u] = badGen; }
@@ -2277,13 +2845,14 @@ namespace g3
                 // score above the best, or equal with a larger radius. The default point, scored first, meets int.MinValue)
                 if (destroyed < toBeat && !ScoreBoundOffForTests) return false;
                 double nearest = double.MaxValue;
-                foreach (int e in boundary) {
+                for (int bi = 0; bi < boundary.Count; ++bi) {
+                    int e = boundary[bi];
                     // the new triangle of p and the boundary edge, in the frame scaled by 2^-ex around p
                     var u = ScaleB(k.Point(k.V[e]) - p, -ex); var w = ScaleB(k.Point(k.V[Next(e)]) - p, -ex);
                     double lu = u.LengthSquared, lw = w.LengthSquared, luw = (w - u).LengthSquared;
                     double area2 = u.x * w.y - u.y * w.x, a2 = area2 * area2;
                     double s2 = Math.Min(a2 / (lu * lw), Math.Min(a2 / (lu * luw), a2 / (lw * luw)));
-                    if (s2 < sin2Min) ++created;
+                    if (s2 < sin2Min && destroyed - ++created < toBeat && !ScoreBoundOffForTests) return false;
                     nearest = Math.Min(nearest, Math.Min(lu, lw));
                 }
                 score = destroyed - created;
@@ -2293,7 +2862,7 @@ namespace g3
 
             /// <summary> p (in triangle at) encroaches on no subsegment, and on the grid no constraint crosses its pixel: refinement would
             /// insert it as it is (<see cref="SplitTriangle"/>) </summary>
-            bool Insertable(int at, Vector2d p) => EncroachedByPoint(at, p).Count == 0 && !(grid != null && ConstraintInPixel(at, p));
+            bool Insertable(int at, Vector2d p) => !HasEncroachedByPoint(at, p) && !(grid != null && ConstraintInPixel(at, p));
 
             static bool Usable(Vector2d p) => !double.IsNaN(p.x) && !double.IsNaN(p.y)
                 && Math.Abs(p.x) <= DelaunayMesh2.CoordinateLimit && Math.Abs(p.y) <= DelaunayMesh2.CoordinateLimit;
@@ -2416,17 +2985,30 @@ namespace g3
                 // (a chosen point takes the path of an off-centre: rounded again, a no-op, and if the kernel refuses it after all, the
                 // triangle is tried once more without the choice; counted apart)
                 bool chosen = false;
-                if (bestCandidate && tryOffCentre && BestCandidate(t, c, off, oc, out var picked)) { off = true; oc = picked; chosen = true; }
-                if (off) c = grid != null ? grid.Round(oc) : oc;
+                bool verified = false;
+                int bestAt = -1;
+                Vector2d picked = default(Vector2d);
+                if (bestCandidate && tryOffCentre && BestCandidate(t, c, off, oc, out picked, out bestAt, out verified)) { off = true; oc = picked; chosen = true; }
+                if (chosen) c = picked;
+                else if (off) c = grid != null ? grid.Round(oc) : oc;
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
                 // walk from t towards c; a constrained edge on the way is split instead (it is encroached, or c is outside)
-                int at = Walk(t, c, out int blocked);
-                if (blocked < 0) blocked = LockedEdgeAt(at, c);
+                // when BestCandidate verified the point, Score already ran Walk(t, c) with blocked < 0 returning bestAt,
+                // and Insertable already verified !HasEncroachedByPoint(bestAt, c) and !ConstraintInPixel(bestAt, c).
+                // For a non-chosen default winner (best == 0), BestCandidate skips OnConstrainedEdge, so still check LockedEdgeAt.
+                int at, blocked;
+                if (verified) {
+                    at = bestAt;
+                    blocked = !chosen && anyLocked ? LockedEdgeAt(at, c) : -1;
+                } else {
+                    at = Walk(t, c, out blocked);
+                    if (blocked < 0 && anyLocked) blocked = LockedEdgeAt(at, c);
+                }
                 if (blocked >= 0) {
                     if (k.Seg[blocked] < 0) { exempt.Add(TriangleKey(t)); Note(11); return null; }   // (the domain is bounded by constraints: not expected)
                     if (Locked(blocked)) {
                         if (TryLockedFallback(t, blocked, cc, out var fb, out int fbAt)) {
-                            c = fb; at = fbAt; off = false; chosen = false;
+                            c = fb; at = fbAt; off = false; chosen = false; verified = false;
                         } else {
                             exempt.Add(TriangleKey(t)); Note(11); return null;
                         }
@@ -2440,26 +3022,28 @@ namespace g3
                         return SplitSegment(blocked);
                     }
                 }
-                // c would encroach a subsegment of its cavity: split those instead (Ruppert; Shewchuk 2002)
-                var encroached = EncroachedByPoint(at, c);
-                if (encroached.Count > 0) {
-                    // split one now (the others go to the queue, to be split if still encroached), then try t again
-                    int first = encroached[0];
-                    for (int i = 1; i < encroached.Count; ++i) segments.Enqueue(Key(k.V[encroached[i]], k.V[Next(encroached[i])]));
-                    long key = Key(k.V[first], k.V[Next(first)]), tKey = TriangleKey(t);
-                    triangles.Enqueue(t);
-                    splitCause = 2;
-                    var failure = SplitSegment(first);
-                    if (failure != null) return failure;
-                    // a piece that cannot be split stays, and t is tried again (it is queued): the encroachment of an unsplittable
-                    // subsegment no longer stops its point (EncroachedByPoint skips such pieces), on the grid and off it. Off the grid t was
-                    // given up here until the near-contact fan of #542 left a triangle below a T-junction whose off-centre lay in the
-                    // diametral circle of an O11-unsplittable piece, a case the oracle's O11 exemptions (a circumcentre behind such a
-                    // piece) do not excuse
-                    return null;
+                if (!verified) {
+                    // c would encroach a subsegment of its cavity: split those instead (Ruppert; Shewchuk 2002)
+                    var encroached = EncroachedByPoint(at, c);
+                    if (encroached.Count > 0) {
+                        // split one now (the others go to the queue, to be split if still encroached), then try t again
+                        int first = encroached[0];
+                        for (int i = 1; i < encroached.Count; ++i) segments.Enqueue(Key(k.V[encroached[i]], k.V[Next(encroached[i])]));
+                        long key = Key(k.V[first], k.V[Next(first)]), tKey = TriangleKey(t);
+                        triangles.Enqueue(t);
+                        splitCause = 2;
+                        var failure = SplitSegment(first);
+                        if (failure != null) return failure;
+                        // a piece that cannot be split stays, and t is tried again (it is queued): the encroachment of an unsplittable
+                        // subsegment no longer stops its point (EncroachedByPoint skips such pieces), on the grid and off it. Off the grid t was
+                        // given up here until the near-contact fan of #542 left a triangle below a T-junction whose off-centre lay in the
+                        // diametral circle of an O11-unsplittable piece, a case the oracle's O11 exemptions (a circumcentre behind such a
+                        // piece) do not excuse
+                        return null;
+                    }
+                    // (a refused off-centre falls back to the circumcentre's pixel once before t counts as grid-blocked; review)
+                    if (grid != null && ConstraintInPixel(at, c)) { if (off) return SplitTriangle(t, false); exempt.Add(TriangleKey(t)); ++GridBlocked; return null; }
                 }
-                // (a refused off-centre falls back to the circumcentre's pixel once before t counts as grid-blocked; review)
-                if (grid != null && ConstraintInPixel(at, c)) { if (off) return SplitTriangle(t, false); exempt.Add(TriangleKey(t)); ++GridBlocked; return null; }
                 int before = k.VertexCount;
                 if (CheckTagsForTests) lastOperation = "circumcentre of triangle " + t + " at (" + c.x.ToString("R") + ", " + c.y.ToString("R") + ")";
                 // (the walk above found the triangle that holds c: the kernel's point location starts there instead of at the last
@@ -2499,12 +3083,44 @@ namespace g3
                 return t;
             }
 
-            /// <summary> the unlocked constrained edges on the boundary of c's cavity whose diametral circle contains c </summary>
+            readonly List<int> encResult = new List<int>();
+            readonly Stack<int> encStack = new Stack<int>();
+            int[] encMark = new int[0];
+            int encGen;
+
+            /// <summary> true if c's cavity has at least one unlocked, splittable constrained edge whose diametral circle contains c </summary>
+            bool HasEncroachedByPoint(int t0, Vector2d c)
+            {
+                if (encMark.Length < k.TriangleSlots) Array.Resize(ref encMark, Math.Max(k.TriangleSlots, 2 * encMark.Length));
+                int gen = NextGeneration(ref encGen, encMark);
+                var stack = encStack; stack.Clear();
+                encMark[t0] = gen;
+                stack.Push(t0);
+                while (stack.Count > 0) {
+                    int t = stack.Pop();
+                    for (int j = 0; j < 3; ++j) {
+                        int e = 3 * t + j;
+                        if (k.Seg[e] >= 0) {
+                            if (!Locked(e) && !unsplittable.Contains(Key(k.V[e], k.V[Next(e)])) && EncroachesOn(k.Point(k.V[e]), k.Point(k.V[Next(e)]), c)) return true;
+                            continue;
+                        }
+                        int t2 = k.H[e] / 3;
+                        if (k.IsGhost(t2) || encMark[t2] == gen) continue;
+                        var p = k.Point(k.V[3 * t2]); var q = k.Point(k.V[3 * t2 + 1]); var r = k.Point(k.V[3 * t2 + 2]);
+                        if (ExactPredicates.InCircle(p, q, r, c) > 0) { encMark[t2] = gen; stack.Push(t2); }
+                    }
+                }
+                return false;
+            }
+
+            /// <summary> the unlocked constrained edges on the boundary of c's cavity whose diametral circle contains c (reused buffer; consumed before next call) </summary>
             List<int> EncroachedByPoint(int t0, Vector2d c)
             {
-                var result = new List<int>();
-                var seen = new HashSet<int> { t0 };
-                var stack = new Stack<int>();
+                var result = encResult; result.Clear();
+                if (encMark.Length < k.TriangleSlots) Array.Resize(ref encMark, Math.Max(k.TriangleSlots, 2 * encMark.Length));
+                int gen = NextGeneration(ref encGen, encMark);
+                var stack = encStack; stack.Clear();
+                encMark[t0] = gen;
                 stack.Push(t0);
                 while (stack.Count > 0) {
                     int t = stack.Pop();
@@ -2515,13 +3131,15 @@ namespace g3
                             continue;
                         }
                         int t2 = k.H[e] / 3;
-                        if (k.IsGhost(t2) || seen.Contains(t2)) continue;
+                        if (k.IsGhost(t2) || encMark[t2] == gen) continue;
                         var p = k.Point(k.V[3 * t2]); var q = k.Point(k.V[3 * t2 + 1]); var r = k.Point(k.V[3 * t2 + 2]);
-                        if (ExactPredicates.InCircle(p, q, r, c) > 0) { seen.Add(t2); stack.Push(t2); }
+                        if (ExactPredicates.InCircle(p, q, r, c) > 0) { encMark[t2] = gen; stack.Push(t2); }
                     }
                 }
                 return result;
             }
+
+            readonly List<int> liftedSourcesBuf = new List<int>();
 
             /// <summary>
             /// The exponent below which a piece's split point must lie exactly on its source: the piece's larger coordinate difference
@@ -2560,7 +3178,7 @@ namespace g3
                 double fraction = 0.5;
                 // concentric shells around the vertices that existed before refinement (input points and crossings): where segments
                 // meet at a small angle, their splits then lie on common circles and do not encroach each other (Shewchuk 2002)
-                bool uInput = u < firstSteiner, wInput = w < firstSteiner;
+                bool uInput = ExistedBeforeRefinement(u), wInput = ExistedBeforeRefinement(w);
                 if (uInput != wInput && length > 0) {
                     // the power of two nearest to half the length, from the bits (no Log or Pow: their last bit may differ by runtime)
                     ExactPoint3.Decompose(length / 2, out var mant, out int em);
@@ -2608,14 +3226,19 @@ namespace g3
                 }
                 ++splits;
                 if (CheckTagsForTests) lastOperation = "split of " + u + "=(" + pu.x.ToString("R") + ", " + pu.y.ToString("R") + ")-" + w + "=(" + pw.x.ToString("R") + ", " + pw.y.ToString("R") + ") (sources " + string.Join(",", src.Select(z => z + ":(" + b.sources[z].AX + "," + b.sources[z].AY + ")-(" + b.sources[z].BX + "," + b.sources[z].BY + ") ring " + b.sources[z].Ring)) + ") at (" + p.x.ToString("R") + ", " + p.y.ToString("R") + ") left " + TagOf(e / 3) + " right " + TagOf(k.H[e] / 3);
-                var lifted = new LiftedPiece { Sources = new List<int>(src), U = pu, W = pw, Left = TagOf(e / 3), Right = TagOf(k.H[e] / 3) };
+                liftedSourcesBuf.Clear();
+                liftedSourcesBuf.AddRange(src);
+                var lifted = new LiftedPiece { Sources = liftedSourcesBuf, U = pu, W = pw, Left = TagOf(e / 3), Right = TagOf(k.H[e] / 3) };
                 var sources = k.Unconstrain(e);
+                InvalidateVertexSources(u);
+                InvalidateVertexSources(w);
                 // without its constraint the edge may not be Delaunay: restore that first, Lawson's insertion assumes it (as at crossings)
-                k.RestoreDelaunay(new[] { ((long)u << 32) | (uint)w });
+                k.RestoreDelaunayEdge(e);
                 int before = k.VertexCount;
                 { int fe = k.FindEdge(u, w); k.LocateHint(fe >= 0 ? fe / 3 : e / 3); }
                 long walked = k.WalkSteps;
                 int q = k.InsertPoint(p.x, p.y);
+                InvalidateVertexSources(q);
                 SegmentWalkStepsForTests += k.WalkSteps - walked; ++SegmentLocationsForTests;
                 bool reroute = k.VertexCount == before && q != u && q != w;
                 if (k.VertexCount > before) {
@@ -2629,7 +3252,10 @@ namespace g3
                 long guard = 0;
                 while (pending.Count > 0) {
                     if (++guard > 100000) return b.Fail(Triangulation2FailureKind.NodingLimit, p, "a segment split did not settle");
-                    var failure = b.InsertPiece(pending.Pop(), pending);
+                    var piece = pending.Pop();
+                    InvalidateVertexSources(piece.U);
+                    InvalidateVertexSources(piece.W);
+                    var failure = b.InsertPiece(piece, pending);
                     if (failure != null) return failure;
                 }
                 // a split point that is a vertex already (on the grid, the vertex of another constraint, as ValidGridSplit allows)
@@ -2637,6 +3263,13 @@ namespace g3
                 // new chain change sides, and Collect retags only what is dirty, so they are marked (found with the grid fuzz with
                 // holes: a hole edge rerouted through a segment's vertex inside the hole kept a domain triangle tagged as hole)
                 if (reroute) { ++ReroutesForTests; if (!MarkSwept(k, u, w, sources)) for (int t = 0; t < k.TriangleSlots; ++t) k.Dirty.Add(t); }
+                foreach (int dt in k.Dirty) {
+                    if (dt < 0 || dt >= k.TriangleSlots) continue;
+                    int tb = 3 * dt;
+                    InvalidateVertexSources(k.V[tb]);
+                    InvalidateVertexSources(k.V[tb + 1]);
+                    InvalidateVertexSources(k.V[tb + 2]);
+                }
                 Collect(lifted);
                 return null;
             }
@@ -2667,6 +3300,13 @@ namespace g3
             /// scales; the margin is far above the rounding of these distances, and searching more only costs time: what is deleted is
             /// decided exactly). Returns the number deleted.
             /// </summary>
+            int[] delTriMark = new int[0], delVertMark = new int[0];
+            int delTriGen, delVertGen;
+            readonly Stack<int> delStack = new Stack<int>();
+            readonly List<(Vector2d a, Vector2d c)> delBlockers = new List<(Vector2d a, Vector2d c)>();
+            readonly List<int> delCandidates = new List<int>();
+            readonly List<int> delDoomed = new List<int>();
+
             int DeleteFreeInCircle(int e, Vector2d pu, Vector2d pw, Vector2d p)
             {
                 var m = (pu + pw) * 0.5;
@@ -2680,31 +3320,45 @@ namespace g3
                     double t = l2 > 0 ? Math.Max(0, Math.Min(1, -sa.Dot(d) / l2)) : 0;
                     return (sa + d * t).LengthSquared <= reach2;
                 }
-                var seen = new HashSet<int>();
-                var stack = new Stack<int>();
-                foreach (int h in new[] { e, k.H[e] }) if (!k.IsGhost(h / 3) && seen.Add(h / 3)) stack.Push(h / 3);
-                var blockers = new List<(Vector2d a, Vector2d c)>();
-                var candidates = new SortedSet<int>();
+                if (delTriMark.Length < k.TriangleSlots) Array.Resize(ref delTriMark, Math.Max(k.TriangleSlots, Math.Max(16, 2 * delTriMark.Length)));
+                int tGen = NextGeneration(ref delTriGen, delTriMark);
+                if (delVertMark.Length < k.VertexCount) Array.Resize(ref delVertMark, Math.Max(k.VertexCount, Math.Max(16, 2 * delVertMark.Length)));
+                int vGen = NextGeneration(ref delVertGen, delVertMark);
+                var stack = delStack; stack.Clear();
+                int tE = e / 3, tH = k.H[e] / 3;
+                if (!k.IsGhost(tE)) { delTriMark[tE] = tGen; stack.Push(tE); }
+                if (!k.IsGhost(tH) && delTriMark[tH] != tGen) { delTriMark[tH] = tGen; stack.Push(tH); }
+                var blockers = delBlockers; blockers.Clear();
+                var candidates = delCandidates; candidates.Clear();
+                int heTwin = k.H[e];
                 while (stack.Count > 0) {
                     int t = stack.Pop();
+                    int tb = 3 * t;
                     for (int j = 0; j < 3; ++j) {
-                        int f = 3 * t + j, v = k.V[f];
-                        if (v >= firstSteiner && v != k.Infinite) candidates.Add(v);
+                        int f = tb + j, v = k.V[f];
+                        if (v >= firstSteiner && v != k.Infinite && delVertMark[v] != vGen) {
+                            delVertMark[v] = vGen;
+                            candidates.Add(v);
+                        }
                         var a = k.Point(v); var c = k.Point(k.V[Next(f)]);
                         if (k.Seg[f] >= 0) {
-                            if (f != e && f != k.H[e]) blockers.Add((a, c));
+                            if (f != e && f != heTwin) blockers.Add((a, c));
                             continue;
                         }
                         int t2 = k.H[f] / 3;
-                        if (k.IsGhost(t2) || seen.Contains(t2) || !MeetsCircle(a, c)) continue;
-                        seen.Add(t2); stack.Push(t2);
+                        if (k.IsGhost(t2) || delTriMark[t2] == tGen || !MeetsCircle(a, c)) continue;
+                        delTriMark[t2] = tGen; stack.Push(t2);
                     }
                 }
-                var doomed = new List<int>();
-                foreach (int v in candidates) if (k.Point(v) != p && InCircleAndVisible(pu, pw, k.Point(v), blockers)) doomed.Add(v);
+                if (candidates.Count > 1) candidates.Sort();
+                var doomed = delDoomed; doomed.Clear();
+                for (int ci = 0; ci < candidates.Count; ++ci) {
+                    int v = candidates[ci];
+                    if (k.Point(v) != p && InCircleAndVisible(pu, pw, k.Point(v), blockers)) doomed.Add(v);
+                }
                 if (CheckDeletionForTests) CheckDeletion(e, pu, pw, p, doomed, true);
                 int deleted = 0;
-                foreach (int v in doomed) if (k.DeleteVertex(v)) ++deleted;
+                for (int di = 0; di < doomed.Count; ++di) if (k.DeleteVertex(doomed[di])) ++deleted;
                 DeletedForTests += deleted;
                 if (CheckTagsForTests && deleted > 0) lastOperation = "deletion of " + deleted + " free vertices before the split of " + k.V[e] + "-" + k.V[Next(e)];
                 if (CheckDeletionForTests) CheckDeletion(-1, pu, pw, p, doomed, false);
