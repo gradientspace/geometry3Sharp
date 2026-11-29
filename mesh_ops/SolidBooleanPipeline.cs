@@ -1106,7 +1106,7 @@ namespace gs
                 extended = used;
                 bool done = compute(total, true);
                 string meets = null;
-                if (done && used.Count >= 2 && StripsMeetOthers(used, out meets)) {
+                if (done && used.Count >= 1 && StripsMeetOthers(used, out meets)) {
                     // (a strip is checked by the helper against the tools as they were then: another short sheet was left out, or not yet extended; the whole is checked here)
                     var s = new SolidBooleanRouteStep { Name = "SheetExtension", Reason = "the extended sheets of the run are checked against each other and the other tools", Change = "refused: " + meets + "; the run goes on without the extension", SheetReason = ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece };
                     route.Add(s);
@@ -1146,18 +1146,29 @@ namespace gs
 
         // The new triangles of each extended sheet against every other tool as the run had it (an extended sheet in full, with its strip, or the input), exact, as the helper's
         // MeetsOtherTool does. The helper checked each strip against the tools it was given then; a short sheet that was left out of them, or extended later, is covered here
+        // the mesh as the boolean got it: with InputGrid snapped to it (the snap moves a vertex by up to half a cell, which can make or remove a contact; ids are kept)
+        DMesh3 OnFedGrid(DMesh3 m)
+        {
+            int moved;
+            return grid > 0 ? Snapped(m, grid, out moved) : m;
+        }
+
         bool StripsMeetOthers(SortedDictionary<int, DMesh3> used, out string text)
         {
             var trees = new Dictionary<int, DMeshAABBTree3>();
+            var fed = new Dictionary<int, DMesh3>();
             foreach (KeyValuePair<int, DMesh3> kv in used) {
-                DMesh3 ext = kv.Value;
-                DMesh3 original = Inputs[kv.Key];     // (a strip triangle is one that the input does not have at that id: AppendTriangle reuses freed ids, so ids above MaxTriangleID are not the test)
+                DMesh3 ext = OnFedGrid(kv.Value);
+                DMesh3 original = OnFedGrid(Inputs[kv.Key]);     // (a strip triangle is one that the input does not have at that id: AppendTriangle reuses freed ids, so ids above MaxTriangleID are not the test)
                 for (int j = 1; j < Inputs.Count; ++j) {
                     if (j == kv.Key || Inputs[j].TriangleCount == 0 || (ThinInputs == ThinInputModes.TreatAsEmpty && Report.ThinInputs.Exists(x => x.Index == j)))
                         continue;
                     DMesh3 other;
                     if (!used.TryGetValue(j, out other))
                         other = Inputs[j];
+                    if (!fed.TryGetValue(j, out DMesh3 snapped))
+                        fed[j] = snapped = OnFedGrid(other);
+                    other = snapped;
                     DMeshAABBTree3 tree;
                     if (!trees.TryGetValue(j, out tree))
                         trees[j] = tree = new DMeshAABBTree3(other, true);
