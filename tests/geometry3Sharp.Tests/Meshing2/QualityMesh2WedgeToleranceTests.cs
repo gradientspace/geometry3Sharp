@@ -531,57 +531,69 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        static readonly Vector2d[] SimilarityBasePoints = {
+            new Vector2d(-1, -1), new Vector2d(21, -1), new Vector2d(21, 6), new Vector2d(-1, 6),
+            new Vector2d(0, 0), new Vector2d(20, 0),
+            new Vector2d(5, 0), new Vector2d(15, 1.0 / 32), new Vector2d(15, 5)
+        };
+
+        static Mesh2Input SimilarityInput(Similarity sim)
+        {
+            var b = new B();
+            foreach (var p in SimilarityBasePoints) {
+                var q = sim.Apply(new Vector3d(p.x, p.y, 0));
+                b.Point(q.x, q.y);
+            }
+            b.Snap((1.0 / 128) * sim.Scale).Wedge((5.0 / 128) * sim.Scale).Min(30);
+            var inp = b.Build();
+            inp.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false));
+            inp.Segments.Add(new SegmentInput(4, 5));
+            inp.Segments.Add(new SegmentInput(6, 7));
+            inp.Segments.Add(new SegmentInput(7, 8));
+            return inp;
+        }
+
+        static QualityMesh2 SimilarityMesher(Similarity sim) => new QualityMesh2 {
+            MinAngle = 30, SnapTolerance = (1.0 / 128) * sim.Scale, WedgeTolerance = (5.0 / 128) * sim.Scale, Conforming = true
+        };
+
+        // The oracle judges the baseline and the frames that are no 2^k scaling; an exact frame must equal the baseline scaled, bit
+        // for bit, so the oracle's verdict on it would repeat the baseline's.
+        static void CheckSimilarityFrame(Similarity sim, ConstrainedMesh2 baseline)
+        {
+            var benchInput = SimilarityInput(sim);
+            var m = SimilarityMesher(sim);
+            ConstrainedMesh2 mesh;
+            if (sim.IsExact) {
+                var res = m.Compute(ConstrainedDelaunayMesh2Candidate.Convert(benchInput));
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                mesh = res.Mesh;
+            } else mesh = AssertOracleClean(benchInput, m);
+            if (sim.IsExact) {
+                Assert.Empty(mesh.BadTriangles);
+                Assert.True(MinAngleDegrees(mesh) >= 30.0 - 1e-9, "Min angle below 30 under " + sim.Name);
+                Assert.Equal(baseline.Vertices.Count, mesh.Vertices.Count);
+                Assert.Equal(baseline.Triangles.Count, mesh.Triangles.Count);
+                for (int i = 0; i < baseline.Vertices.Count; ++i) {
+                    Assert.Equal(baseline.Vertices[i].x * sim.Scale, mesh.Vertices[i].x);
+                    Assert.Equal(baseline.Vertices[i].y * sim.Scale, mesh.Vertices[i].y);
+                }
+                for (int i = 0; i < baseline.Triangles.Count; ++i)
+                    Assert.Equal(baseline.Triangles[i], mesh.Triangles[i]);
+            }
+        }
+
         [Fact]
         public void WedgeCollapse_SimilarityAll2D_Reuse_AndParallelDeterminism()
         {
-            var basePoints = new[] {
-                new Vector2d(-1, -1), new Vector2d(21, -1), new Vector2d(21, 6), new Vector2d(-1, 6),
-                new Vector2d(0, 0), new Vector2d(20, 0),
-                new Vector2d(5, 0), new Vector2d(15, 1.0 / 32), new Vector2d(15, 5)
-            };
-            Mesh2Input MakeTransformed(Similarity sim)
-            {
-                var b = new B();
-                foreach (var p in basePoints) {
-                    var q = sim.Apply(new Vector3d(p.x, p.y, 0));
-                    b.Point(q.x, q.y);
-                }
-                b.Snap((1.0 / 128) * sim.Scale).Wedge((5.0 / 128) * sim.Scale).Min(30);
-                var inp = b.Build();
-                inp.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false));
-                inp.Segments.Add(new SegmentInput(4, 5));
-                inp.Segments.Add(new SegmentInput(6, 7));
-                inp.Segments.Add(new SegmentInput(7, 8));
-                return inp;
-            }
-
-            var baselineInput = MakeTransformed(Similarity.Identity);
-            var baselineMesher = new QualityMesh2 { MinAngle = 30, SnapTolerance = 1.0 / 128, WedgeTolerance = 5.0 / 128, Conforming = true };
+            var baselineInput = SimilarityInput(Similarity.Identity);
+            var baselineMesher = SimilarityMesher(Similarity.Identity);
             var baseline = AssertOracleClean(baselineInput, baselineMesher);
             Assert.Empty(baseline.BadTriangles);
 
-            foreach (var sim in Similarity.All2D()) {
-                var benchInput = MakeTransformed(sim);
-                var m = new QualityMesh2 {
-                    MinAngle = 30,
-                    SnapTolerance = (1.0 / 128) * sim.Scale,
-                    WedgeTolerance = (5.0 / 128) * sim.Scale,
-                    Conforming = true
-                };
-                var mesh = AssertOracleClean(benchInput, m);
-                if (sim.IsExact) {
-                    Assert.Empty(mesh.BadTriangles);
-                    Assert.True(MinAngleDegrees(mesh) >= 30.0 - 1e-9, "Min angle below 30 under " + sim.Name);
-                    Assert.Equal(baseline.Vertices.Count, mesh.Vertices.Count);
-                    Assert.Equal(baseline.Triangles.Count, mesh.Triangles.Count);
-                    for (int i = 0; i < baseline.Vertices.Count; ++i) {
-                        Assert.Equal(baseline.Vertices[i].x * sim.Scale, mesh.Vertices[i].x);
-                        Assert.Equal(baseline.Vertices[i].y * sim.Scale, mesh.Vertices[i].y);
-                    }
-                    for (int i = 0; i < baseline.Triangles.Count; ++i)
-                        Assert.Equal(baseline.Triangles[i], mesh.Triangles[i]);
-                }
-            }
+            // (the rotated, UTM, millimetre frame is the oracle's exact arithmetic on long rationals, 3.5 s: its own test below)
+            foreach (var sim in Similarity.All2D())
+                if (sim != Similarity.RotatedZUtmMillimetre) CheckSimilarityFrame(sim, baseline);
 
             // Instance reuse
             var g3BaselineInput = ConstrainedDelaunayMesh2Candidate.Convert(baselineInput);
@@ -592,11 +604,102 @@ namespace geometry3Sharp.Tests
             // Parallel determinism across 8 threads
             var results = new ConstrainedMesh2[8];
             Parallel.For(0, 8, i => {
-                var m = new QualityMesh2 { MinAngle = 30, SnapTolerance = 1.0 / 128, WedgeTolerance = 5.0 / 128, Conforming = true };
-                results[i] = m.Compute(ConstrainedDelaunayMesh2Candidate.Convert(baselineInput)).Mesh;
+                results[i] = SimilarityMesher(Similarity.Identity).Compute(ConstrainedDelaunayMesh2Candidate.Convert(baselineInput)).Mesh;
             });
             for (int i = 0; i < results.Length; ++i)
                 Assert.True(SameMesh(baseline, results[i]), "Parallel run " + i + " differed from serial");
+        }
+
+        [Fact]
+        [Trait("Category", "Slow")] // oracle judgement of the rotated UTM millimetre frame: exact rationals of 20+ digits, about 3.5 s
+        public void WedgeCollapse_RotatedUtmMillimetreFrame_IsOracleClean()
+        {
+            var baseline = AssertOracleClean(SimilarityInput(Similarity.Identity), SimilarityMesher(Similarity.Identity));
+            CheckSimilarityFrame(Similarity.RotatedZUtmMillimetre, baseline);
+        }
+
+        // ---- review fixes (#1769): moved vertices on a rotated host, rerouted hosts, new crossings ----
+
+        static ConstrainedMesh2Input Wedge2Input(double[] xy, params int[][] segments)
+        {
+            var input = new ConstrainedMesh2Input();
+            for (int i = 0; i + 1 < xy.Length; i += 2) input.Points.Add(new Vector2d(xy[i], xy[i + 1]));
+            foreach (var sg in segments) input.Segments.Add(new Mesh2Segment(sg[0], sg[1], 0, false));
+            return input;
+        }
+
+        [Fact]
+        public void RotatedHost_NoSnap_MovedVertexLiesOnTheHostWithinRounding()
+        {
+            // Review probe: host (0,0)-(20,7), no snap grid. The foot of a rotated host is not representable, so the moved vertex is
+            // the rounded projection: within a few ulp of the host line (the documented contract), and the mesh stays valid.
+            double[] xy = { 0, 0, 20, 7, 1, 0.35, 3.0, 1.07, -1, -1, 21, -1, 21, 8, -1, 8 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 2, 3 });
+            input.Rings.Add(new Mesh2Ring(new[] { 4, 5, 6, 7 }, false, 0));
+            var applied = WedgeCollapse2.Apply(input, 0.03, CancellationToken.None, out int merged, out int rerouted);
+            Assert.Equal(1, merged);
+            Assert.Equal(0, rerouted);
+            Vector2d q = applied.Points[3];
+            Assert.NotEqual(new Vector2d(3.0, 1.07), q);
+            double dist = Math.Abs(7.0 * q.x - 20.0 * q.y) / Math.Sqrt(7.0 * 7.0 + 20.0 * 20.0);
+            Assert.True(dist <= 8 * MathUtil.Epsilon * 20.0, "moved vertex " + q + " is " + dist + " from the host line");
+            Assert.True(new Vector2d(3.0, 1.07).Distance(q) <= 0.03);
+            var res = new ConstrainedDelaunayMesh2 { WedgeTolerance = 0.03 }.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+        }
+
+        [Fact]
+        public void HostThatCaseIIRerouted_IsNoHostForALaterEdge()
+        {
+            // h = (0,0)-(10,0.2) is rerouted by Case II onto H = (0,0)-(20,0) (its far end (10,0.2) has a wall). e2 = (5,0.1)-(6,0.125) comes
+            // after h in the input order and lies within the tolerance of h: it must not collapse onto a line that no longer exists.
+            double[] xy = { 0, 0, 20, 0, 10, 0.2, 10, 3, 5, 0.1, 6, 0.125 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 0, 2 }, new[] { 2, 3 }, new[] { 4, 5 });
+            var applied = WedgeCollapse2.Apply(input, 0.3, CancellationToken.None, out int merged, out int rerouted);
+            Assert.Equal(1, rerouted);
+            Assert.Equal(0, merged);
+            Assert.Equal(new Vector2d(6, 0.125), applied.Points[5]);
+        }
+
+        [Fact]
+        public void HostUsedByAnEarlierCollapse_IsNotReroutedLater()
+        {
+            // The same input, e2 first: e2 collapses onto h. Then h (a Case II candidate) must keep its line, or the vertex that was
+            // moved onto it would lie on nothing.
+            double[] xy = { 0, 0, 20, 0, 10, 0.2, 10, 3, 5, 0.1, 6, 0.125 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 4, 5 }, new[] { 0, 2 }, new[] { 2, 3 });
+            var applied = WedgeCollapse2.Apply(input, 0.3, CancellationToken.None, out int merged, out int rerouted);
+            Assert.Equal(1, merged);
+            Assert.Equal(0, rerouted);
+            var q = applied.Points[5];
+            Assert.True(Math.Abs(q.y - 0.02 * q.x) <= 1e-15, "e2's far end " + q + " is not on h");
+        }
+
+        [Fact]
+        public void CaseIMove_ThatWouldCrossAnotherConstraint_IsRefused()
+        {
+            // Polyline (5,0)-(15,0.025)-(25,0.02) along H = (0,0)-(30,0). Moving (15,0.025) onto H turns its second edge into
+            // (15,0)-(25,0.02), which crosses S = (20,0.012)-(20,0.0095); S does not meet the input's edge. The move is refused
+            // (no change), so the input stays valid without ResolveCrossings.
+            double[] xy = { 0, 0, 30, 0, 5, 0, 15, 0.025, 25, 0.02, 20, 0.012, 20, 0.0095, -1, -1, 31, -1, 31, 2, -1, 2 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 2, 3 }, new[] { 3, 4 }, new[] { 5, 6 });
+            input.Rings.Add(new Mesh2Ring(new[] { 7, 8, 9, 10 }, false, 0));
+            var applied = WedgeCollapse2.Apply(input, 0.03, CancellationToken.None, out int merged, out int rerouted);
+            Assert.Equal(0, merged);
+            Assert.Equal(new Vector2d(15, 0.025), applied.Points[3]);
+            var res = new ConstrainedDelaunayMesh2 { WedgeTolerance = 0.03, ResolveCrossings = false }.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+        }
+
+        [Fact]
+        public void CaseIMove_WithoutANewCrossing_StillHappens()
+        {
+            // The same polyline without S: the move is made (the refusal is not a blanket veto).
+            double[] xy = { 0, 0, 30, 0, 5, 0, 15, 0.025, 25, 0.02, -1, -1, 31, -1, 31, 2, -1, 2 };
+            var input = Wedge2Input(xy, new[] { 0, 1 }, new[] { 2, 3 }, new[] { 3, 4 });
+            input.Rings.Add(new Mesh2Ring(new[] { 5, 6, 7, 8 }, false, 0));
+            WedgeCollapse2.Apply(input, 0.03, CancellationToken.None, out int merged, out _);
+            Assert.True(merged >= 1, "the polyline collapses onto the host without S");
         }
     }
 }

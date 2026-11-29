@@ -289,6 +289,7 @@ namespace Meshing2Acceptance
                 if (!r.Ok) return r; // the rest assumes positive triangles
                 EdgesAndNeighbours(); Lap("edges");
                 Sources(); Lap("sources");
+                WedgeMovedOnHost(); Lap("wedge moves");
                 Filters(); Lap("filters");
                 Conformity(); Lap("conformity: remaining");
                 Crossings();
@@ -2661,6 +2662,46 @@ namespace Meshing2Acceptance
             }
 
             /// <summary>The input constraints: segments and the edges of all rings.</summary>
+            /// <summary>
+            /// O13 (review of the wedge collapse): an input vertex that the wedge collapse moved (beyond what the snap grid alone does)
+            /// lies on its host, an input constraint that does not end at it: within one pixel of it when snapped, else within rounding
+            /// (8 ulp of the larger coordinate; the foot of a rotated host is not representable).
+            /// </summary>
+            void WedgeMovedOnHost()
+            {
+                if (!(input.WedgeTolerance > 0) || !o.IdentityRules || o.InputToVertex == null || o.InputToVertex.Length != input.Count) return;
+                bool snapped = input.SnapTolerance > 0;
+                Q pixel = snapped ? Q.FromDouble(input.SnapTolerance) : Q.Zero;
+                for (int i = 0; i < input.Count; ++i) {
+                    if (o.InputToVertex[i] != i || v[i].Equals(inPts[i])) continue;
+                    if (snapped && AtPixelCentre(inPts[i], v[i], pixel)) continue;   // the rounding of the grid alone
+                    double vx = Pt2D(v[i], out double vy);
+                    double scale = Math.Max(Math.Abs(vx), Math.Abs(vy));
+                    bool onHost = false;
+                    for (int k = 0; k < sources.Count && !onHost; ++k) {
+                        var s = sources[k];
+                        if (s.a.Equals(inPts[i]) || s.b.Equals(inPts[i])) continue;   // an edge at the vertex is no host of it
+                        var (ia, ib) = sourceInputs[k];
+                        double lim = snapped ? input.SnapTolerance : 8 * 2.220446049250313e-16 * Math.Max(scale, Math.Max(
+                            Math.Max(Math.Abs(input.X[ia]), Math.Abs(input.Y[ia])), Math.Max(Math.Abs(input.X[ib]), Math.Abs(input.Y[ib]))));
+                        lim *= 1.0001;
+                        if (Math.Min(input.X[ia], input.X[ib]) - lim > vx || Math.Max(input.X[ia], input.X[ib]) + lim < vx
+                            || Math.Min(input.Y[ia], input.Y[ib]) - lim > vy || Math.Max(input.Y[ia], input.Y[ib]) + lim < vy) continue;
+                        Q q = snapped ? pixel : Q.FromDouble(8 * 2.220446049250313e-16 * Math.Max(scale, Math.Max(
+                            Math.Max(Math.Abs(input.X[ia]), Math.Abs(input.Y[ia])), Math.Max(Math.Abs(input.X[ib]), Math.Abs(input.Y[ib])))));
+                        if (Exact.Dist2ToSegmentAtMost(s.a, s.b, v[i], q * q)) onHost = true;
+                    }
+                    if (!onHost)
+                        r.Add(Violation.WedgeNotOnHost, "input " + i + " moved to " + v[i] + " by the wedge collapse, which is on no host constraint");
+                }
+            }
+
+            static double Pt2D(Pt p, out double y)
+            {
+                y = (double)p.Y / (double)p.W;
+                return (double)p.X / (double)p.W;
+            }
+
             void Sources()
             {
                 sources = new List<(Pt, Pt, int, int, bool)>();
@@ -3514,6 +3555,20 @@ namespace Meshing2Acceptance
             /// Fails closed when ExistedBeforeRefinement is absent or false, or when the vertex is not both near an
             /// input vertex and within snapPixel of an input constraint segment.
             /// </summary>
+            int[] inByX;
+
+            // the first position in the order of x whose x is >= value (> value with upper)
+            static int LowerBoundX(int[] order, double[] xs, double value, bool upper = false)
+            {
+                int lo = 0, hi = order.Length;
+                while (lo < hi) {
+                    int mid = (lo + hi) >> 1;
+                    double x = xs[order[mid]];
+                    if (upper ? x <= value : x < value) lo = mid + 1; else hi = mid;
+                }
+                return lo;
+            }
+
             bool WedgeJunction(int id)
             {
                 if (!(input.WedgeTolerance > 0)) return false;
@@ -3528,7 +3583,19 @@ namespace Meshing2Acceptance
                     && FilterRange(input.WedgeTolerance + input.SnapTolerance);
                 double qx = useDoubleFilter ? o.VX[id] : 0, qy = useDoubleFilter ? o.VY[id] : 0;
                 double tolD = useDoubleFilter ? (input.WedgeTolerance + input.SnapTolerance) * 1.0001 + Math.Max(Math.Abs(qx), Math.Abs(qy)) * 1e-12 : 0;
-                for (int i = 0; i < inPts.Length; ++i) {
+                // the input points sorted by x (built once): only those within tolD in x are looked at, not every input point per vertex
+                int lo = 0, hi = inPts.Length;
+                if (useDoubleFilter) {
+                    if (inByX == null) {
+                        inByX = Enumerable.Range(0, inPts.Length).ToArray();
+                        var xs = input.X;
+                        Array.Sort(inByX, (a, b) => { int c = xs[a].CompareTo(xs[b]); return c != 0 ? c : a.CompareTo(b); });
+                    }
+                    lo = LowerBoundX(inByX, input.X, qx - tolD);
+                    hi = LowerBoundX(inByX, input.X, qx + tolD, upper: true);
+                }
+                for (int ii = lo; ii < hi; ++ii) {
+                    int i = useDoubleFilter ? inByX[ii] : ii;
                     if (useDoubleFilter && (Math.Abs(qx - input.X[i]) > tolD || Math.Abs(qy - input.Y[i]) > tolD))
                         continue;
                     if (Q.Abs(q.Qx - inPts[i].Qx) <= tol && Q.Abs(q.Qy - inPts[i].Qy) <= tol && Exact.Len2(q, inPts[i]) <= tol2) {

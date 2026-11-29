@@ -56,7 +56,10 @@ namespace g3
         /// (moving free drifting-polyline vertices onto the host or rerouting corners via a perpendicular foot while
         /// keeping corner vertices present). Short features at &gt;= 10 degrees and segments farther than the tolerance
         /// are left untouched; host segments never move, and no segment moves more than <see cref="WedgeTolerance"/>
-        /// from its original input position. Typical production value: <c>3 * SnapTolerance</c>.
+        /// from its original input position. A moved vertex lies on its host within rounding (a few ulp of the coordinates; the
+        /// projection foot of a rotated host is not representable), not exactly. A move that would make an edge meet a constraint
+        /// that it did not meet before is not made, and a host that a corner reroute replaced (or that an earlier collapse already
+        /// used) is no host of a later edge. Typical production value: <c>3 * SnapTolerance</c>.
         /// </summary>
         public double WedgeTolerance;
 

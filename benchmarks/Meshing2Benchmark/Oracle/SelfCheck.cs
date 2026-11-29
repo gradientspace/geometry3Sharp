@@ -2631,6 +2631,11 @@ namespace Meshing2Acceptance
             var okReport = Oracle.Check(input, MakeAt(2.0, 0.0), expect);
             must("accept: wedge vertex moved within WedgeTolerance on grid", !okReport.Has(Violation.SnapTooFar) && !okReport.Has(Violation.InputMoved), okReport.ToString());
 
+            // 1b. Reject: moved within WedgeTolerance and on the grid, but onto no host constraint (the square's sides are 3/64 away)
+            var offHostReport = Oracle.Check(input, MakeAt(2.0, 3.0 / 64), expect);
+            must("reject: wedge vertex moved onto no host constraint as WedgeNotOnHost", offHostReport.Has(Violation.WedgeNotOnHost), offHostReport.ToString());
+            must("accept: wedge vertex moved onto its host has no WedgeNotOnHost", !okReport.Has(Violation.WedgeNotOnHost), okReport.ToString());
+
             // 2. Reject: vertex 4 moved by 6/64 (just outside WedgeTolerance + SnapTolerance = 5/64) must fail SnapTooFar
             var tooFarReport = Oracle.Check(input, MakeAt(2.0, 1.0 / 32 + 6.0 / 64), expect);
             must("reject: wedge vertex moved just beyond WedgeTolerance + SnapTolerance fails SnapTooFar", tooFarReport.Has(Violation.SnapTooFar), tooFarReport.ToString());

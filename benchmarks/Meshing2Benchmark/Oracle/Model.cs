@@ -116,7 +116,7 @@ namespace Meshing2Acceptance
         SubsegmentMarker, LockedSplit, BoundaryNotConstrained, TriangleOutsideDomain, RemovedPointCovered, KeptPointMissing,
         RegionLabelWrong, AngleBelowBound, BadListWrong, AreaAboveBound, SizeAboveBound, SteinerLimitExceeded, SteinerFlagWrong,
         LocateWrong, SnapTooFar, MissingReport, InputInvalid, CountOutOfRange, DoublesNotRounded, CannotJudge, OffGrid,
-        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube
+        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube, WedgeNotOnHost
     }
 
     public sealed class ViolationRecord

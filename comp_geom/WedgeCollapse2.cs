@@ -21,7 +21,12 @@ namespace g3
     /// connector to the far endpoint.</item>
     /// </list>
     /// Host edges never move, coinciding input vertices move together as one canonical point, and no vertex or
-    /// rerouted edge moves more than <c>wedgeTolerance</c> from its original input position. Uses a static
+    /// rerouted edge moves more than <c>wedgeTolerance</c> from its original input position. A moved vertex or a
+    /// foot vertex is the projection foot rounded to a double (<c>h0 + t * (h1 - h0)</c>): it lies on its host
+    /// within rounding (a few ulp of the coordinates), not exactly, because a rotated host has no representable
+    /// points in general. A Case I move that would create an intersection with another constraint that the
+    /// original geometry did not have is refused, and a host that Case II rerouted (or that an earlier collapse
+    /// already used as host) is no host any more. Uses a static
     /// centroid-split BVH built in strict <c>O(E log E)</c> worst-case time via dual pre-sorted axes and a
     /// deterministic vertex-bounded worklist, preserving exact <c>2^k</c> scale invariance.
     /// </para>
@@ -189,6 +194,8 @@ namespace g3
             var vertexPinned = new bool[origN];
             var vertexMoved = new bool[origN];
             var vertexHasLocked = new bool[origN];
+            // an edge that an earlier collapse used as its host must keep its line (it is not rerouted later)
+            var hostUsed = new bool[hostCount];
             for (int ei = 0; ei < hostCount; ++ei) {
                 int va = edges[ei].A, vb = edges[ei].B;
                 if (incident[va] == null) incident[va] = new List<int>(4);
@@ -247,7 +254,7 @@ namespace g3
                 int ei = queue.Dequeue();
                 inQueue[ei] = false;
                 var e = edges[ei];
-                if (!e.Alive || e.Locked || e.Rerouted) continue;
+                if (!e.Alive || e.Locked || e.Rerouted || hostUsed[ei]) continue;
                 Vector2d pa = pts[e.A], pb = pts[e.B];
                 if (pa == pb) { e.Alive = false; edges[ei] = e; continue; }
 
@@ -275,6 +282,8 @@ namespace g3
                 for (int ci = 0; ci < candidates.Count; ++ci) {
                     int hi = candidates[ci];
                     if (hi == e.HostId) continue;
+                    // A host that Case II rerouted has no line any more; a degenerate one never had
+                    if (edges[hi].Rerouted || !edges[hi].Alive) continue;
                     // Host cannot have had either of its own endpoints moved by an earlier merge
                     if (vertexMoved[hostVA[hi]] || vertexMoved[hostVB[hi]]) continue;
                     // Host preference: locked > ring/region > free segment; within equal priority, longer > lower HostId.
@@ -356,6 +365,10 @@ namespace g3
                     // Case I: project free wedge vertex q (and all coinciding input aliases) onto host foot
                     Vector2d oldCoord = pts[bestQ];
                     Vector2d newCoord = new Vector2d(bestFoot.x == 0 ? 0.0 : bestFoot.x, bestFoot.y == 0 ? 0.0 : bestFoot.y);
+                    // The move happens after the input was validated: refuse it if an edge at q would then meet a constraint
+                    // that it did not meet before (a crossing that the input did not have is a failure without ResolveCrossings)
+                    if (MoveCreatesIntersection(bestQ, oldCoord, newCoord, bestHost, incident, edges, pts, bvh, bvhLeafIds, bvhStack, candidates, wedgeTolerance, ref bvhVisits))
+                        continue;
                     pts[bestQ] = newCoord;
                     for (int al = aliasHead[bestQ]; al >= 0; al = aliasNext[al])
                         pts[al] = newCoord;
@@ -368,6 +381,7 @@ namespace g3
                     vertexPinned[hostVB[bestHost]] = true;
                     if (bestP < origN) vertexPinned[bestP] = true;
                     vertexMoved[bestQ] = true;
+                    hostUsed[bestHost] = true;
                     ++mergedVertices;
 
                     // Re-queue other edges incident to bestQ so drifting polyline chains propagate cleanly
@@ -405,6 +419,7 @@ namespace g3
                     if (bestP < origN) vertexPinned[bestP] = true;
                     if (bestQ < origN) vertexPinned[bestQ] = true;
                     reroutes[(e.OwnerKind, e.OwnerIdx, e.LocalEdgeIdx)] = fIdx;
+                    hostUsed[bestHost] = true;
                     e.Rerouted = true;
                     edges[ei] = e;
                     ++reroutedEdges;
@@ -464,6 +479,52 @@ namespace g3
             }
 
             return result;
+        }
+
+        // True if moving vertex q from oldC to newC makes one of its edges meet an edge it did not meet before. The host
+        // (the edge the move collapses onto) and the edges at q or at the far ends are not counted. The candidates come
+        // from the static BVH with the query box widened by two tolerances (edges whose endpoints moved earlier stay in it).
+        static bool MoveCreatesIntersection(
+            int q, Vector2d oldC, Vector2d newC, int hostEdge,
+            List<int>[] incident, List<EdgeRec> edges, List<Vector2d> pts,
+            List<BvhNode> bvh, int[] leafIds, Stack<int> stack, List<int> scratch, double tol, ref long visits)
+        {
+            var inc = incident[q];
+            if (inc == null) return false;
+            for (int k = 0; k < inc.Count; ++k) {
+                int oe = inc[k];
+                var er = edges[oe];
+                if (!er.Alive) continue;
+                int r = er.A == q ? er.B : er.A;
+                Vector2d pr = pts[r];
+                scratch.Clear();
+                double w = 2 * tol;
+                visits += QueryBvh(bvh, leafIds, stack,
+                    Math.Min(Math.Min(oldC.x, newC.x), pr.x) - w, Math.Min(Math.Min(oldC.y, newC.y), pr.y) - w,
+                    Math.Max(Math.Max(oldC.x, newC.x), pr.x) + w, Math.Max(Math.Max(oldC.y, newC.y), pr.y) + w, scratch);
+                scratch.Sort();
+                for (int ci = 0; ci < scratch.Count; ++ci) {
+                    int j = scratch[ci];
+                    if (j == oe || j == hostEdge) continue;
+                    var ej = edges[j];
+                    if (!ej.Alive || ej.A == q || ej.B == q || ej.A == r || ej.B == r) continue;
+                    Vector2d a = pts[ej.A], b = pts[ej.B];
+                    if (SegmentsMeet(newC, pr, a, b) && !SegmentsMeet(oldC, pr, a, b))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        // Closed segments (p0, p1) and (q0, q1) share a point (exact orientation tests).
+        static bool SegmentsMeet(Vector2d p0, Vector2d p1, Vector2d q0, Vector2d q1)
+        {
+            if (Math.Max(p0.x, p1.x) < Math.Min(q0.x, q1.x) || Math.Max(q0.x, q1.x) < Math.Min(p0.x, p1.x)
+                || Math.Max(p0.y, p1.y) < Math.Min(q0.y, q1.y) || Math.Max(q0.y, q1.y) < Math.Min(p0.y, p1.y))
+                return false;
+            int o1 = ExactPredicates.Orient2d(p0, p1, q0), o2 = ExactPredicates.Orient2d(p0, p1, q1);
+            int o3 = ExactPredicates.Orient2d(q0, q1, p0), o4 = ExactPredicates.Orient2d(q0, q1, p1);
+            return o1 * o2 <= 0 && o3 * o4 <= 0;
         }
 
         static int HostPriority(bool locked, int ownerKind) => locked ? 2 : (ownerKind > 0 ? 1 : 0);

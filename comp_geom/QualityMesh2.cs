@@ -71,7 +71,8 @@ namespace g3
 
         /// <summary>
         /// Thin-wedge collapse tolerance in coordinate units (spec O13, F-19), as <see cref="ConstrainedDelaunayMesh2.WedgeTolerance"/>;
-        /// 0 (default): off. Typical production value: <c>3 * SnapTolerance</c>.
+        /// 0 (default): off. A moved vertex lies on its host within rounding, not exactly (see there). Typical production value:
+        /// <c>3 * SnapTolerance</c>.
         /// </summary>
         public double WedgeTolerance;
 
