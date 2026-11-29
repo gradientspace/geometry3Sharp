@@ -122,6 +122,35 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the facet's empty-ball radius over Similarity.All(): the radius scales with the frame, bit for bit in the 2^k frames (also the two extreme
+        // frames 2^350 and 2^-350, where the rescaling path runs), within the frame's rounding in the others
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void EmptyBallRadius_Invariance_OverSimilarityAll(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            foreach (Similarity frame in new[] { s, s.IsExact && s.Scale == 1 ? new Similarity("scale 2^350", ExactPoint3.ScaleB(1.0, 350), Matrix3d.Identity, Vector3d.Zero) : s,
+                                                 s.IsExact && s.Scale == 1 ? new Similarity("scale 2^-350", ExactPoint3.ScaleB(1.0, -350), Matrix3d.Identity, Vector3d.Zero) : s }) {
+                foreach (var (b0, d0, tNear, tFar) in new[] {
+                    (new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), 1.0, 2.0),
+                    (new Vector3d(4, 0, 0), new Vector3d(0, 6, 0), 3.0, 5.0),
+                    (new Vector3d(3, 2, 1), new Vector3d(1, 5, 2), 2.5, 4.5),
+                }) {
+                    Vector3d a0 = Vector3d.Zero;
+                    Vector3d w0 = b0.Cross(d0), n0 = w0.Normalized;
+                    Vector3d fc0 = (b0.LengthSquared * d0.Cross(w0) + d0.LengthSquared * w0.Cross(b0)) / (2 * w0.LengthSquared);
+                    foreach (var (from0, to0) in new[] { (fc0 - tNear * n0, fc0 + tFar * n0), (fc0 + tNear * n0, fc0 + tFar * n0) }) {
+                        double r0 = MeshAlphaWrap.EmptyBallRadius(a0, b0, d0, from0, to0);
+                        double r = MeshAlphaWrap.EmptyBallRadius(frame.Apply(a0), frame.Apply(b0), frame.Apply(d0), frame.Apply(from0), frame.Apply(to0));
+                        if (frame.IsExact)
+                            Assert.Equal(BitConverter.DoubleToInt64Bits(r0 * frame.Scale), BitConverter.DoubleToInt64Bits(r));
+                        else
+                            Assert.True(Math.Abs(r - frame.ApplyLength(r0)) <= 1e-9 * frame.ApplyLength(r0) + 8 * frame.Resolution(10), $"{frame.Name}: {r} vs {frame.ApplyLength(r0)}");
+                    }
+                }
+            }
+        }
+
         [Fact]
         public void EmptyBallRadius_ThinSliverUnderflowingCrossSquared_ReturnsExactCircumradius()
         {
