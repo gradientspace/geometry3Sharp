@@ -90,40 +90,94 @@ namespace geometry3Sharp.Tests
             Assert.Single(Entries(p));
             Assert.Equal("MeshAutoRepair", Entries(p)[0].Method);
             Assert.Equal("", Entries(p)[0].ResultReason);
+            Assert.True(p.Report.Clean, p.Report.NotCleanReason);
         }
 
+        // ThickenOpenSheet: the entry of the MeshMiteredOffset path has no ResultReason
         [Fact]
-        public void Reuse_ComputeTwice_SameEntries()
+        public void MeshMiteredOffset_ResultReasonIsEmpty()
         {
-            var p = MeshRobustRepairTests.WithUnrepairedContour(() => {
-                var q = Pipe(OpenPlates(), UncleanSetup);
-                q.Compute();
-                return q;
-            });
+            var sheet = new DMesh3();
+            int a = sheet.AppendVertex(new Vector3d(-0.5, -0.5, 0)), b = sheet.AppendVertex(new Vector3d(0.5, -0.5, 0));
+            int c = sheet.AppendVertex(new Vector3d(0.5, 0.5, 0)), d = sheet.AppendVertex(new Vector3d(-0.5, 0.5, 0));
+            sheet.AppendTriangle(a, b, c);
+            sheet.AppendTriangle(a, c, d);
+            var p = new SolidBooleanPipeline(Box(new Vector3d(0.3, 0, 0), 0.2), sheet, U) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet, OpenSheetHalfThickness = 0.05 };
+            Assert.True(p.Compute(), p.Error);
+            SolidBooleanInputRepair e = Assert.Single(Entries(p));
+            Assert.Equal("MeshMiteredOffset", e.Method);
+            Assert.Equal("", e.ResultReason);
+        }
+
+        // one instance: the unclean setup, then (the setup changed) the clean one; the entry follows the repair of the last run
+        [Fact]
+        public void Reuse_ComputeTwice_FollowsTheRepairOfTheRun()
+        {
+            var p = Pipe(OpenPlates(), UncleanSetup);
+            MeshRobustRepairTests.WithUnrepairedContour(() => p.Compute());
             string first = Key(p);
+            Assert.Equal("self-intersections", Entries(p)[0].ResultReason);
             MeshRobustRepairTests.WithUnrepairedContour(() => p.Compute());
             Assert.Equal(first, Key(p));
             Assert.Single(Entries(p));
-            Assert.Equal("self-intersections", Entries(p)[0].ResultReason);
+            p.RobustRepairSetupForTests = PlatesSetup;
+            Assert.True(p.Compute(), p.Error);
+            Assert.Single(Entries(p));
+            Assert.Equal("MeshRobustRepair", Entries(p)[0].Method);
+            Assert.Equal("", Entries(p)[0].ResultReason);
+            Assert.True(p.Report.Clean, p.Report.NotCleanReason);
         }
 
         public static IEnumerable<object[]> Frames() => Similarity.Names();
 
-        // the clean robust case (an open bowl, cheap settings) in every frame: Method and ResultReason do not depend on the frame
+        static SolidBooleanPipeline InFrame(Similarity s, Action<MeshRobustRepair> setup)
+        {
+            var p = new SolidBooleanPipeline(Invariance.Transformed(OpenPlates(), s), Invariance.Transformed(Box(new Vector3d(0.5, 0.5, 0.5), 0.2), s), U) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.AutoRepairThenRobust, SkipAutoRepairForTests = true, RobustRepairSetupForTests = setup };
+            return p;
+        }
+
+        // the unclean case in every frame: the entry names the reason and the final check reports the defect; in the 2^k frames the entry and
+        // the volume (divided by the scale cubed) are the same bit for bit as in the identity frame
+        [Theory]
+        [MemberData(nameof(Frames))]
+        public void UncleanSolidify_Invariance(string frame)
+        {
+            Similarity s = Similarity.ByName(frame);
+            SolidBooleanPipeline p = MeshRobustRepairTests.WithUnrepairedContour(() => { var q = InFrame(s, UncleanSetup); q.Compute(); return q; });
+            Assert.Single(Entries(p));
+            Assert.Equal("MeshRobustRepair", Entries(p)[0].Method);
+            Assert.Equal("self-intersections", Entries(p)[0].ResultReason);
+            Assert.False(p.Report.Clean);
+            Assert.Equal("self-intersections", p.Report.NotCleanReason);
+            if (s.IsExact) {
+                SolidBooleanPipeline r = MeshRobustRepairTests.WithUnrepairedContour(() => { var q = InFrame(Similarity.Identity, UncleanSetup); q.Compute(); return q; });
+                Assert.Equal(Key(r), Key(p));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(ResultChecks.Volume(r.Result)),
+                    BitConverter.DoubleToInt64Bits(ResultChecks.Volume(p.Result) / (s.Scale * s.Scale * s.Scale)));
+            }
+        }
+
+        // the clean case in every frame (the same plates, the contour repaired): ResultReason "", Clean; the 2^k frames as above
         [Theory]
         [MemberData(nameof(Frames))]
         public void CleanRobustRepair_Invariance(string frame)
         {
             Similarity s = Similarity.ByName(frame);
-            DMesh3 bowl = Invariance.Transformed(RobustRepairHollowWrapTests.Bowl(8, 0.1), s);
-            DMesh3 other = Invariance.Transformed(Box(new Vector3d(0.2, 0, -0.3), 0.3), s);
-            var p = new SolidBooleanPipeline(bowl, other, U) {
-                InputRepair = SolidBooleanPipeline.InputRepairModes.AutoRepairThenRobust, SkipAutoRepairForTests = true,
-                RobustRepairSetupForTests = r => { r.SolidifyResolution = 80; r.SimplifyAlphaWrap = false; r.WrapRelativeAlpha = 50; r.WrapRelativeOffset = 500; } };
+            SolidBooleanPipeline p = InFrame(s, PlatesSetup);
             Assert.True(p.Compute(), p.Error);
             Assert.Single(Entries(p));
             Assert.Equal("MeshRobustRepair", Entries(p)[0].Method);
             Assert.Equal("", Entries(p)[0].ResultReason);
+            Assert.True(p.Report.Clean, p.Report.NotCleanReason);
+            if (s.IsExact) {
+                SolidBooleanPipeline r = InFrame(Similarity.Identity, PlatesSetup);
+                Assert.True(r.Compute(), r.Error);
+                Assert.Equal(Key(r), Key(p));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(ResultChecks.Volume(r.Result)),
+                    BitConverter.DoubleToInt64Bits(ResultChecks.Volume(p.Result) / (s.Scale * s.Scale * s.Scale)));
+            }
         }
     }
 }
