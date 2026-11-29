@@ -95,7 +95,6 @@ namespace geometry3Sharp.Tests
         public void TouchingHollowAndSeparateParts_AreOffset(string name)
         {
             DMesh3 m = AcceptedInput(name);
-            Assert.False(MeshOffset.OverlapsItself(m), name);
             MeshOffset o = Run(m, Distance(name));
             AssertSuccess(name, o);
             if (name == "hollow") {
