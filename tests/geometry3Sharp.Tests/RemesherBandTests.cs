@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using g3;
 using gs;
 using Xunit;
@@ -357,16 +358,16 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// the off path (MaxDeviation = 0, the default) is master's, bit for bit: pinned fingerprints of three remeshes (plain;
-        /// projection and the safe preset; RemesherPro), the same on master and on this branch
+        /// projection and the safe preset; RemesherPro), the same on master and on this branch. Pinned on Linux x64 only, where
+        /// they were taken: the input itself is not portable (CappedCylinderGenerator places its vertices with Math.Cos / Math.Sin,
+        /// and the feature detection uses Math.Acos, whose last bit differs between C runtimes, eg on Windows).
+        /// OffPath_SameAsAPlainRemesher checks the off path on every platform
         /// </summary>
         [Fact]
         public void OffPath_Fingerprints_AsOnMaster()
         {
-#if NETFRAMEWORK
-            // (pinned on net10.0, where they were taken on master; .NET Framework's Math may round differently in the
-            // feature detection and the projection, and the off path is the same code on every target)
-            return;
-#else
+            if (!(RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && RuntimeInformation.ProcessArchitecture == Architecture.X64))
+                return;     // (the pins are of Linux x64's Math; see the summary)
             DMesh3 input = Cylinder();
             Assert.Equal("BB7EAD3227870DAE", Fingerprint(Remesh(input, 0.1, 0, 6)));
             Assert.Equal("43677C0567C712C6", Fingerprint(Remesh(input, 0.1, 0, 6, true, true, r => r.ApplySafePreset())));
@@ -377,7 +378,44 @@ namespace geometry3Sharp.Tests
             pro.SetTargetEdgeLength(0.1);
             pro.FastestRemesh(10);
             Assert.Equal("51F2225920DC73BB", Fingerprint(m));
-#endif
+        }
+
+        /// <summary>
+        /// the off path on every platform: MaxDeviation never set, set to 0, set to 0 with a deviation reference given, and given
+        /// then cleared, all give the plain Remesher's mesh bit for bit (in the same process: the same Math), for a plain remesh,
+        /// one with projection and the safe preset, and RemesherPro
+        /// </summary>
+        [Fact]
+        public void OffPath_SameAsAPlainRemesher()
+        {
+            DMesh3 input = Cylinder();
+            DMesh3 other = Box(Vector3d.Zero, 3);
+            var variants = new Action<Remesher>[] {
+                r => { },
+                r => r.MaxDeviation = 0,
+                r => { r.MaxDeviation = 0; r.SetDeviationReference(other); },
+                r => { r.SetDeviationReference(other); r.SetDeviationReference(null); },
+            };
+            DMesh3 run(bool pro, bool safe, Action<Remesher> set)
+            {
+                DMesh3 m = new DMesh3(input);
+                Remesher r = pro ? new RemesherPro(m) : new Remesher(m);
+                r.SmoothSpeedT = 0.5;
+                r.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+                MeshConstraintUtil.PreserveBoundaryAndFeatures(r, 30);
+                r.SetTargetEdgeLength(0.1);
+                if (safe) r.ApplySafePreset();
+                set(r);
+                if (pro) ((RemesherPro)r).FastestRemesh(4);
+                else for (int k = 0; k < 4; ++k) r.BasicRemeshPass();
+                Assert.Equal(0, r.DeviationRejected);
+                return m;
+            }
+            foreach (var (pro, safe) in new[] { (false, false), (false, true), (true, false) }) {
+                DMesh3 plain = run(pro, safe, variants[0]);
+                for (int k = 1; k < variants.Length; ++k)
+                    Assert.Equal("", Invariance.Difference(plain, run(pro, safe, variants[k])));
+            }
         }
 
         /// <summary> the parallel buffered moves give the serial result, and repeated runs the same </summary>
