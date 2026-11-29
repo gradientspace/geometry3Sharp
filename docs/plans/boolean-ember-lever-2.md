@@ -1,7 +1,7 @@
 # Plan: EMBER lever 2 — skip self-pairs of certified operands in chained booleans
 
 - **Board row:** OPEN_TOPICS.md §4 "Parked or on hold by owner decision", row "Boolean: EMBER lever 2 (skip self-pairs in chains)"
-- **Kind:** parked (owner 2026-11-16; trigger: a concrete caller that chains booleans and needs ~10-15 % more speed)
+- **Kind:** parked (owner 2026-11-16; trigger: a concrete caller that chains booleans and needs ~10-15 % more speed; the boolean speed stop of 2026-11-16 was lifted completely by the owner on 2026-11-29)
 - **Tier:** L (touches `mesh_ops/ExactMeshArrangement.cs` / `ExactMeshBoolean.cs`: exact-code review + mutation gate)
 - **Plan status:** draft, 2026-11-20 (Berlin); updated 2026-11-22 (Berlin): step 1 (the upper bound before any API code) is measured for T6-like steps and seam inputs, not on ABC chains at 12 threads ([EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md](../research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md) sections 5 and 8a; measurement only). Still parked under the boolean speed stop (owner 2026-11-16).
 
@@ -22,10 +22,14 @@
   clean pairs; a content stamp costs 0.8 % (64-bit mix) to 2.0 % (SHA-256) of the self-join, so the content-hash variant
   is affordable and no defensive copy of the mesh is needed. Not measured: ABC chains at 12 threads.
 
+## Relation to Spike `4C-0` (cross-reference)
+
+The `4C-1` verdict of [boolean-scaling-hygiene-and-batch-union.md](boolean-scaling-hygiene-and-batch-union.md) (NO-GO: `intersections.pairs` = 2.9 % of `abc-chained` Step 3) measured a different workload (chained steps on `abc-chained` at `threads=all`, cross + self-join pairs combined). It does not change this plan: the T6-like steps with two certified operands (−24 % at 1 thread, −15 % at 4) and the "concrete caller" trigger below stay as they are, as does item 10 of #1774.
+
 ## Trigger / decision needed
 
 A real workflow or caller chaining many sequential `ExactMeshBoolean` operations (where `g3.ExactMesh` single-pass is
-not applicable, e.g., interactive step-by-step CAD editing) plus owner lifting the boolean speed stop.
+not applicable, e.g., interactive step-by-step CAD editing). The boolean speed stop, which was a second condition, is no longer one: it was lifted completely by the owner on 2026-11-29.
 
 ## Goal
 
