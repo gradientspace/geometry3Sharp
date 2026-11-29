@@ -16,6 +16,7 @@ non-finite output) are real. Form after [scale-position-matrix.md](scale-positio
   net10.0, master head, `StandardMeshReader` / `StandardMeshWriter`, cultures de-DE, fr-FR, ar-SA, tr-TR). Cells marked **R** are
   from reading the code only. **n/p** = not probed (covered by the fuzzers only, or out of scope of this pass). The probe program is not
   committed; the repros of section 4 are small enough to rebuild in a test.
+- **Culture cells**: the first probe went through the default `StandardMeshWriter` / `StandardMeshReader`, which switch the thread to the invariant culture themselves (`WriteInvariantCulture`, `ReadInvariantCulture`), so it proved the switch, not the format classes. `WriterCultureTests` (PR #1876) repeats it with the switch off for all formats, with normals, colors and UVs: it holds.
 - Cell language: **Y** = tested by a named test or fuzz target; **P-ok** = probed, behaves; **gap** = no test and (if probed) a
   hazard; **-** = not applicable.
 
@@ -91,8 +92,7 @@ Rank = chance a real user hits it x damage. File:line on master 1570c2c4.
 | H8 | **A fuzz blind spot is also a hazard**: the number mutators skip binary containers, run under `InvariantCulture`, and use default options | `tests/.../ReaderFuzzTests.cs:239`, `tools/ReaderFuzzPilot/ReplayMutations.cs:57-58` | H6 was found by a probe, not by the fuzzers | test design |
 | H9 | `OBJReader` reads `mtllib` files from the material search paths by the name in the OBJ | `io/OBJReader.cs:477-486` | not probed: a name with `..` or an absolute path; the readers get a stream, so the search path is the caller's | not probed |
 
-Not hazards (probed, behave): culture (all four text writers, the XYZ and PLY readers under de-DE / fr-FR / ar-SA / tr-TR, positions
-bit for bit), BOM / CRLF / lone CR in OBJ, OFF, STL ASCII, deep JSON nesting (`MiniJson.MaxDepth`), counts in PLY and OFF headers (no
+Not hazards (probed, behave): culture (all writers and the readers, with the culture switch of `StandardMeshWriter` / `StandardMeshReader` turned off, under de-DE / ar-SA / tr-TR; `WriterCultureTests`), BOM / CRLF / lone CR in OBJ, OFF, STL ASCII, deep JSON nesting (`MiniJson.MaxDepth`), counts in PLY and OFF headers (no
 preallocation), g3mesh counts (`read_count`), the 3MF element limit.
 
 ## 5. Issues filed from this audit
