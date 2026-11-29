@@ -150,9 +150,9 @@ namespace geometry3Sharp.Tests
         }
 
         // a GLB with one POSITION accessor over a 36 byte view (three float vertices), count and the rest from the arguments
-        static byte[] CountGlb(string accessorExtra)
+        static byte[] CountGlb(string accessorExtra, string viewExtra = "\"byteLength\":36")
         {
-            string json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}]," +
+            string json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0," + viewExtra + "}]," +
                 "\"accessors\":[{" + accessorExtra + "}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
             var bin = new byte[36];
             for (int i = 0; i < 9; ++i) BitConverter.GetBytes((float)i).CopyTo(bin, 4 * i);
@@ -181,6 +181,55 @@ namespace geometry3Sharp.Tests
 #endif
             Assert.Equal(IOCode.FileParsingError, r.code);
             Assert.True(allocated < 16L * 1024 * 1024, $"{allocated / (1024 * 1024)} MB allocated for {glb.Length} bytes");
+        }
+
+        [Theory]
+        [InlineData("\"byteLength\":36,\"byteOffset\":-4")]
+        [InlineData("\"byteLength\":-36")]
+        [InlineData("\"byteLength\":36,\"byteStride\":-12")]
+        [InlineData("\"byteLength\":36,\"byteStride\":4")]
+        [InlineData("\"byteLength\":36,\"byteStride\":-2147483648")]
+        public void BufferViewsThatAreOutOfRange_AreRefused(string view)
+        {
+            IOReadResult r = new GLTFReader().Read(new MemoryStream(CountGlb("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"", view), false), ReadOptions.Defaults, new DMesh3Builder());
+            Assert.Equal(IOCode.FileParsingError, r.code);
+        }
+
+        [Theory]
+        [InlineData(",\"sparse\":{\"count\":1}")]
+        [InlineData(",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":0}}")]
+        [InlineData(",\"sparse\":{\"count\":1,\"values\":{\"bufferView\":0}}")]
+        public void SparseAccessorWithoutIndicesOrValues_IsRefused(string sparse)
+        {
+            IOReadResult r = new GLTFReader().Read(new MemoryStream(CountGlb("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"" + sparse), false), ReadOptions.Defaults, new DMesh3Builder());
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("indices and values", r.message);
+        }
+
+        [Fact]
+        public void ManyAccessorsWithoutData_AreOneBudget()
+        {
+            // 40 primitives, each with its own POSITION accessor of 333333 vertices and no bufferView: 1e6 values (8 MB) each, 4e7 in all,
+            // more than the budget of 2^24 (16.7 million) values for the whole read: it stops after the 16th accessor
+            var acc = new StringBuilder(); var prims = new StringBuilder();
+            for (int i = 0; i < 40; ++i) {
+                acc.Append((i > 0 ? "," : "") + "{\"componentType\":5126,\"count\":333333,\"type\":\"VEC3\"}");
+                prims.Append((i > 0 ? "," : "") + "{\"attributes\":{\"POSITION\":" + i + "}}");
+            }
+            string json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":4}],\"accessors\":[" + acc + "],\"meshes\":[{\"primitives\":[" + prims + "]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+            byte[] glb = Pack(json, new byte[4]);
+            long allocated = 0;
+#if NETCOREAPP
+            long before = GC.GetAllocatedBytesForCurrentThread();
+#endif
+            IOReadResult r = new GLTFReader().Read(new MemoryStream(glb, false), ReadOptions.Defaults, new DMesh3Builder());
+#if NETCOREAPP
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+#endif
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("together", r.message);
+            // the 16 accessors that fit cost 16 x (8 MB of values + 8 MB of Vector3d + the rest) = about 310 MB; all 40 would be about 780 MB
+            Assert.True(allocated < 450L * 1024 * 1024, $"{allocated / (1024 * 1024)} MB allocated");
         }
 
         [Fact]

@@ -102,6 +102,8 @@ namespace g3
 
         IOReadResult read(Stream stream, IMeshBuilder builder)
         {
+            viewlessValues = 0;
+            viewlessAccessors.Clear();
             byte[] data = read_all(stream);
             byte[] glbBin = null;
             string json;
@@ -427,8 +429,13 @@ namespace g3
             byte[] dummyBuffer; long dummyStart; int dummyStride;       // (only the checks of locate_view are wanted here)
             if (hasView)
                 locate_view(to_int(acc["bufferView"]), get_int(acc, "byteOffset", 0), count, nComponents, compSize, null, out dummyBuffer, out dummyStart, out dummyStride);
-            else if (nValues > MaxValuesWithoutView)
-                throw new FormatException("accessor " + index + " without a bufferView has " + nValues + " values: more than " + MaxValuesWithoutView + " are not supported");
+            else if (viewlessAccessors.Add(index)) {
+                // (all accessors of one read together: a file of many accessors without data must not add up to gigabytes; an
+                // accessor that is read again, eg by two primitives, counts once)
+                viewlessValues += nValues;
+                if (viewlessValues > MaxValuesWithoutView)
+                    throw new FormatException("accessors without a bufferView have more than " + MaxValuesWithoutView + " values together (accessor " + index + ")");
+            }
 
             Dictionary<string, object> sparse = get_obj(acc, "sparse");
             int sparseCount = 0;
@@ -437,6 +444,8 @@ namespace g3
             if (sparse != null) {
                 sparseCount = get_int(sparse, "count", 0);
                 sIdx = get_obj(sparse, "indices"); sVal = get_obj(sparse, "values");
+                if (sIdx == null || sVal == null)
+                    throw new FormatException("sparse accessor " + index + " needs both indices and values");
                 if (sparseCount < 0 || sparseCount > count)
                     throw new FormatException("sparse accessor count " + sparseCount + " is outside 0 .. " + count);
                 idxType = get_int(sIdx, "componentType", 5125);
@@ -467,6 +476,8 @@ namespace g3
 
         /// <summary> the most values of an accessor that has no bufferView (all zeros, or only its sparse values) </summary>
         const long MaxValuesWithoutView = 1L << 24;
+        long viewlessValues;
+        HashSet<int> viewlessAccessors = new HashSet<int>();
 
         // Finds the data of an accessor: the buffer, the offset of its first element and the distance between elements,
         // after checking that count elements fit in the bufferView and the buffer (nothing is read or allocated here).
@@ -484,8 +495,13 @@ namespace g3
             buffer = buffers[bufferIndex];
             long viewOffset = get_int(view, "byteOffset", 0);
             long viewLength = get_int(view, "byteLength", 0);
+            if (viewOffset < 0 || viewLength < 0)
+                throw new FormatException("bufferView " + viewIndex + " has a negative byteOffset or byteLength");
             int elemSize = compSize * nComponents;
             stride = (forceStride == null) ? get_int(view, "byteStride", 0) : 0;
+            // (0 is packed; the stride of a bufferView is at least the size of an element)
+            if (stride < 0 || (stride != 0 && stride < elemSize))
+                throw new FormatException("bufferView " + viewIndex + " has a byteStride of " + stride + ", less than the " + elemSize + " bytes of an element");
             if (stride == 0)
                 stride = elemSize;
             start = viewOffset + accessorOffset;
