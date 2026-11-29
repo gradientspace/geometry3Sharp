@@ -1165,6 +1165,7 @@ namespace Meshing2Acceptance
             cross.Segments.Add(new SegmentInput(4, 5, 1));
             cross.Segments.Add(new SegmentInput(6, 7, 2));
             CrossingAcceptance(Must, cross);
+            WedgeAcceptance(Must);
 
             // locked segment, split at a free point, on the Steiner grid baseline
             var (steinerIn, steinerOut) = Grid(true);
@@ -1291,6 +1292,61 @@ namespace Meshing2Acceptance
             SecondReviewFindings(Must, Accept, Reject);
             M3ReviewFindings(Must, Accept, Reject);
             SnapGateFindings(Must, Accept, Reject);
+            // per-triangle area bounds (I8, F-33): accepted when triangles inside the bounded input triangle meet the area limit while outside
+            // triangles remain larger; rejected as AreaAboveBound when a triangle inside exceeds it; TextFormat round-trips triangle_areas
+            {
+                var sq = Points(0, 0, 2, 0, 2, 2, 0, 2);
+                sq.TriangleAreas.Add(new TriangleAreaInput(0, 1, 2, 1.0));
+                // split only (0,1,2) into two triangles of area 1 each by adding (1,1) on the diagonal; (0,2,3) keeps area 2
+                var splitTris = new[] { new[] { 0, 1, 4 }, new[] { 1, 2, 4 }, new[] { 0, 4, 3 }, new[] { 4, 2, 3 } };
+                var fine = new Mesh2Output {
+                    Status = Mesh2Status.Success,
+                    VX = new[] { 0.0, 2, 2, 0, 1 }, VY = new[] { 0.0, 0, 2, 2, 1 },
+                    InputToVertex = new[] { 0, 1, 2, 3 }, Triangles = splitTris, Neighbours = NeighboursOf(splitTris),
+                    Subsegments = new List<SubsegmentOutput> { new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 2), new SubsegmentOutput(2, 3), new SubsegmentOutput(3, 0) },
+                    TriangleLabels = new[] { 0, 0, 0, 0 }, BadTriangles = new int[0]
+                };
+                Accept("per-triangle area bound met", sq, fine, M3());
+                Accept("per-triangle area bound met (reference)", sq, fine, M3().WithReference());
+                var coarseTris = new[] { new[] { 0, 1, 2 }, new[] { 0, 2, 3 } };
+                var coarse = new Mesh2Output {
+                    Status = Mesh2Status.Success,
+                    VX = sq.X, VY = sq.Y, InputToVertex = new[] { 0, 1, 2, 3 },
+                    Triangles = coarseTris, Neighbours = NeighboursOf(coarseTris),
+                    Subsegments = new List<SubsegmentOutput> { new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 2), new SubsegmentOutput(2, 3), new SubsegmentOutput(3, 0) },
+                    TriangleLabels = new[] { 0, 0 }, BadTriangles = new int[0]
+                };
+                Reject("per-triangle area bound exceeded", Violation.AreaAboveBound, sq, coarse, M3());
+                Reject("per-triangle area bound exceeded (reference)", Violation.AreaAboveBound, sq, coarse, M3().WithReference());
+                // clockwise TriangleAreaInput must behave identically to counter-clockwise
+                var sqCw = Points(0, 0, 2, 0, 2, 2, 0, 2);
+                sqCw.TriangleAreas.Add(new TriangleAreaInput(0, 2, 1, 1.0));
+                Accept("per-triangle area bound met (clockwise)", sqCw, fine, M3());
+                Reject("per-triangle area bound exceeded (clockwise)", Violation.AreaAboveBound, sqCw, coarse, M3());
+                // degenerate / collinear TriangleAreaInput must be ignored, not apply to the whole plane
+                var sqDeg = Points(0, 0, 2, 0, 2, 2, 0, 2);
+                sqDeg.TriangleAreas.Add(new TriangleAreaInput(0, 0, 0, 0.01));
+                Accept("degenerate per-triangle area bound is ignored", sqDeg, coarse, M3());
+                // overlapping TriangleAreaInputs take the stricter (minimum) bound
+                var sqMin = Points(0, 0, 2, 0, 2, 2, 0, 2);
+                sqMin.TriangleAreas.Add(new TriangleAreaInput(0, 1, 2, 4.0));
+                sqMin.TriangleAreas.Add(new TriangleAreaInput(0, 1, 2, 0.5));
+                Reject("overlapping per-triangle area bounds take min", Violation.AreaAboveBound, sqMin, fine, M3());
+                // invalid TriangleAreaInput (bad index, non-positive, NaN, Inf) rejected as InputInvalid
+                var badIdx = Points(0, 0, 2, 0, 2, 2, 0, 2); badIdx.TriangleAreas.Add(new TriangleAreaInput(0, 1, 9, 1.0));
+                Reject("per-triangle area out-of-range index", Violation.InputInvalid, badIdx, coarse, M3());
+                var badZero = Points(0, 0, 2, 0, 2, 2, 0, 2); badZero.TriangleAreas.Add(new TriangleAreaInput(0, 1, 2, 0.0));
+                Reject("per-triangle area zero", Violation.InputInvalid, badZero, coarse, M3());
+                var badNan = Points(0, 0, 2, 0, 2, 2, 0, 2); badNan.TriangleAreas.Add(new TriangleAreaInput(0, 1, 2, double.NaN));
+                Reject("per-triangle area NaN", Violation.InputInvalid, badNan, coarse, M3());
+                var badInf = Points(0, 0, 2, 0, 2, 2, 0, 2); badInf.TriangleAreas.Add(new TriangleAreaInput(0, 1, 2, double.PositiveInfinity));
+                Reject("per-triangle area Infinity", Violation.InputInvalid, badInf, coarse, M3());
+                string text = TextFormat.WriteInput(sq);
+                var parsed = TextFormat.ReadInput(text);
+                Must("TextFormat round-trips triangle_areas", parsed.TriangleAreas.Count == 1
+                    && parsed.TriangleAreas[0].A == 0 && parsed.TriangleAreas[0].B == 1 && parsed.TriangleAreas[0].C == 2
+                    && parsed.TriangleAreas[0].MaxArea == 1.0 && TextFormat.WriteInput(parsed) == text);
+            }
             return items;
         }
 
@@ -2656,6 +2712,158 @@ namespace Meshing2Acceptance
             var tube = new OracleExpect { Milestone = Milestone.M2, Tube = new Q(1, BigInteger.One << 40) };
             var tubeReport = Oracle.Check(cross, doubles, tube);
             must("accept: the rounded crossing inside a tube", !tubeReport.Has(Violation.SegmentMissing), tubeReport.ToString());
+        }
+
+        static void WedgeAcceptance(Action<string, bool, string> must)
+        {
+            // Square [0,4]x[0,4] with wedge point (2, 1/32) on a 1/64 snap grid and WedgeTolerance = 1/16
+            var input = new B().Square(4).Point(2, 1.0 / 32).Snap(1.0 / 64).Wedge(1.0 / 16).Build();
+            var expect = new OracleExpect { Milestone = Milestone.M2 };
+
+            Mesh2Output MakeAt(double px, double py)
+            {
+                // 4 outer corners + vertex 4 at (px, py), triangulated as fan from (px, py)
+                var vx = new[] { 0.0, 4.0, 4.0, 0.0, px };
+                var vy = new[] { 0.0, 0.0, 4.0, 4.0, py };
+                var tris = new[] { new[] { 0, 1, 4 }, new[] { 1, 2, 4 }, new[] { 2, 3, 4 }, new[] { 3, 0, 4 } };
+                var subs = new List<SubsegmentOutput> { new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 2), new SubsegmentOutput(2, 3), new SubsegmentOutput(3, 0) };
+                return new Mesh2Output {
+                    Status = Mesh2Status.Success, VX = vx, VY = vy,
+                    InputToVertex = new[] { 0, 1, 2, 3, 4 },
+                    Triangles = tris, Neighbours = NeighboursOf(tris), Subsegments = subs
+                };
+            }
+
+            // 1. Accept: vertex 4 moved by 1/32 <= WedgeTolerance (1/16), staying on the 1/64 grid
+            var okReport = Oracle.Check(input, MakeAt(2.0, 0.0), expect);
+            must("accept: wedge vertex moved within WedgeTolerance on grid", !okReport.Has(Violation.SnapTooFar) && !okReport.Has(Violation.InputMoved), okReport.ToString());
+
+            // 1b. Reject: moved within WedgeTolerance and on the grid, but onto no host constraint (the square's sides are 3/64 away)
+            var offHostReport = Oracle.Check(input, MakeAt(2.0, 3.0 / 64), expect);
+            must("reject: wedge vertex moved onto no host constraint as WedgeNotOnHost", offHostReport.Has(Violation.WedgeNotOnHost), offHostReport.ToString());
+            must("accept: wedge vertex moved onto its host has no WedgeNotOnHost", !okReport.Has(Violation.WedgeNotOnHost), okReport.ToString());
+
+            // 2. Reject: vertex 4 moved by 6/64 (just outside WedgeTolerance + SnapTolerance = 5/64) must fail SnapTooFar
+            var tooFarReport = Oracle.Check(input, MakeAt(2.0, 1.0 / 32 + 6.0 / 64), expect);
+            must("reject: wedge vertex moved just beyond WedgeTolerance + SnapTolerance fails SnapTooFar", tooFarReport.Has(Violation.SnapTooFar), tooFarReport.ToString());
+
+            // 3. Reject: vertex 4 moved within WedgeTolerance but off the 1/64 snap grid must still fail SnapTooFar
+            var offGridReport = Oracle.Check(input, MakeAt(2.0, 1.0 / 128), expect);
+            must("reject: wedge vertex off snap grid still fails SnapTooFar", offGridReport.Has(Violation.SnapTooFar), offGridReport.ToString());
+
+            // 4-9. O-H5 Coincidences / Pinches with WedgeTolerance > 0:
+            // pre-refinement degree-3 wedge foot near input vertex AND on host constraint is accepted;
+            // refinement vertex, null ExistedBeforeRefinement (fail closed), distant vertex, off-constraint vertex, and degree-4 pinch all fail.
+            var footInput = new B().Square(4).Point(2, 1.0 / 32).Snap(1.0 / 64).Wedge(1.0 / 16).Build();
+            footInput.Segments.Add(new SegmentInput(0, 4));
+            Mesh2Output MakeFoot(double fx, double fy, bool? existedBefore, bool degree4 = false)
+            {
+                // 0=(0,0), 1=(4,0), 2=(4,4), 3=(0,4), 4=(2,1/32), 5=(fx,fy)
+                var vx = new[] { 0.0, 4.0, 4.0, 0.0, 2.0, fx };
+                var vy = new[] { 0.0, 0.0, 4.0, 4.0, 1.0 / 32, fy };
+                int[][] tris;
+                List<SubsegmentOutput> subs;
+                if (fy > 1.0 / 32) {
+                    // 5=(2, 4/64) sits above 4=(2, 2/64), with degree-3 subsegments at 5: (0-5, 1-5, 4-5)
+                    tris = new[] {
+                        new[] { 0, 1, 4 }, new[] { 0, 4, 5 }, new[] { 4, 1, 5 },
+                        new[] { 1, 2, 5 }, new[] { 2, 3, 5 }, new[] { 3, 0, 5 }
+                    };
+                    subs = new List<SubsegmentOutput> {
+                        new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 2), new SubsegmentOutput(2, 3), new SubsegmentOutput(3, 0),
+                        new SubsegmentOutput(0, 5), new SubsegmentOutput(1, 5), new SubsegmentOutput(4, 5)
+                    };
+                } else {
+                    tris = new[] { new[] { 0, 5, 4 }, new[] { 5, 1, 4 }, new[] { 1, 2, 4 }, new[] { 2, 3, 4 }, new[] { 3, 0, 4 } };
+                    subs = new List<SubsegmentOutput> {
+                        new SubsegmentOutput(0, 5), new SubsegmentOutput(5, 1), new SubsegmentOutput(1, 2),
+                        new SubsegmentOutput(2, 3), new SubsegmentOutput(3, 0), new SubsegmentOutput(5, 4)
+                    };
+                }
+                if (degree4) {
+                    // Add vertex 6=(2.5, 2.0) and subsegment 5-6 for a non-collinear degree-4 pinch at vertex 5=(2, 0)
+                    vx = new[] { 0.0, 4.0, 4.0, 0.0, 2.0, fx, 2.5 };
+                    vy = new[] { 0.0, 0.0, 4.0, 4.0, 1.0 / 32, fy, 2.0 };
+                    tris = new[] {
+                        new[] { 0, 5, 4 }, new[] { 5, 1, 6 }, new[] { 5, 6, 4 },
+                        new[] { 1, 2, 6 }, new[] { 2, 3, 6 }, new[] { 3, 0, 4 }, new[] { 3, 4, 6 }
+                    };
+                    subs.Add(new SubsegmentOutput(5, 6));
+                }
+                return new Mesh2Output {
+                    Status = Mesh2Status.Success, VX = vx, VY = vy,
+                    InputToVertex = new[] { 0, 1, 2, 3, 4 },
+                    Triangles = tris, Neighbours = NeighboursOf(tris), Subsegments = subs,
+                    ExistedBeforeRefinement = existedBefore.HasValue
+                        ? (degree4
+                            ? new[] { true, true, true, true, true, existedBefore.Value, false }
+                            : new[] { true, true, true, true, true, existedBefore.Value })
+                        : null
+                };
+            }
+
+            var footOk = Oracle.Check(footInput, MakeFoot(2.0, 0.0, existedBefore: true), expect);
+            must("accept: pre-refinement degree-3 wedge foot near input vertex on host has no RefinementCoincidence", !footOk.Has(Violation.RefinementCoincidence), footOk.ToString());
+
+            var refCoinc = Oracle.Check(footInput, MakeFoot(2.0, 0.0, existedBefore: false), expect);
+            must("reject: degree-3 refinement vertex still fails RefinementCoincidence under WedgeTolerance", refCoinc.Has(Violation.RefinementCoincidence), refCoinc.ToString());
+
+            var nullFlagCoinc = Oracle.Check(footInput, MakeFoot(2.0, 0.0, existedBefore: null), expect);
+            must("reject: degree-3 vertex with null ExistedBeforeRefinement fails closed on RefinementCoincidence", nullFlagCoinc.Has(Violation.RefinementCoincidence), nullFlagCoinc.ToString());
+
+            var farCoinc = Oracle.Check(footInput, MakeFoot(1.0, 0.0, existedBefore: true), expect);
+            must("reject: degree-3 vertex outside WedgeTolerance + SnapTolerance of input points fails RefinementCoincidence", farCoinc.Has(Violation.RefinementCoincidence), farCoinc.ToString());
+
+            // Off every constraint segment: (2, 4/64) is within WedgeTolerance (4/64) of (2, 2/64) but 2/64 > snapPixel from all constraints
+            var offSegCoinc = Oracle.Check(footInput, MakeFoot(2.0, 4.0 / 64, existedBefore: true), expect);
+            must("reject: degree-3 vertex near input point but off every constraint segment fails RefinementCoincidence", offSegCoinc.Has(Violation.RefinementCoincidence), offSegCoinc.ToString());
+
+            var pinchRep = Oracle.Check(footInput, MakeFoot(2.0, 0.0, existedBefore: false, degree4: true), expect);
+            must("reject: degree-4 refinement vertex still fails RefinementPinch under WedgeTolerance", pinchRep.Has(Violation.RefinementPinch), pinchRep.ToString());
+
+            // 10. Narrowed ChainThroughContactedPixels: distant segment (0,2)-(4,2) passes through isolated hot pixel (2,2)
+            // far from all other constraints; routing around (2,2) via (2, 2 - 1/64) must still fail ChainSkipsHotPixel.
+            var skipInput = new B().Square(4).Point(0, 2).Point(4, 2).Point(2, 2.0 + 1.0 / 256).Snap(1.0 / 64).Wedge(1.0 / 16).Build();
+            skipInput.Segments.Add(new SegmentInput(4, 5));
+            var skipVx = new[] { 0.0, 4.0, 4.0, 0.0, 0.0, 4.0, 2.0, 2.0 };
+            var skipVy = new[] { 0.0, 0.0, 4.0, 4.0, 2.0, 2.0, 2.0, 2.0 - 1.0 / 64 };
+            var skipTris = new[] {
+                new[] { 0, 1, 7 }, new[] { 0, 7, 4 }, new[] { 1, 5, 7 },
+                new[] { 4, 7, 6 }, new[] { 7, 5, 6 },
+                new[] { 4, 6, 3 }, new[] { 6, 2, 3 }, new[] { 6, 5, 2 }
+            };
+            var skipSubs = new List<SubsegmentOutput> {
+                new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 5), new SubsegmentOutput(5, 2),
+                new SubsegmentOutput(2, 3), new SubsegmentOutput(3, 4), new SubsegmentOutput(4, 0),
+                new SubsegmentOutput(4, 7), new SubsegmentOutput(7, 5)
+            };
+            var skipOut = new Mesh2Output {
+                Status = Mesh2Status.Success, VX = skipVx, VY = skipVy,
+                InputToVertex = new[] { 0, 1, 2, 3, 4, 5, 6 },
+                Triangles = skipTris, Neighbours = NeighboursOf(skipTris), Subsegments = skipSubs
+            };
+            var skipRep = Oracle.Check(skipInput, skipOut, expect);
+            must("reject: distant segment skipping isolated hot pixel still fails ChainSkipsHotPixel under WedgeTolerance", skipRep.Has(Violation.ChainSkipsHotPixel), skipRep.ToString());
+
+            // 11. Scaled iterated-image drift guard under WedgeTolerance > 0:
+            // SnapTolerance = 1, WedgeTolerance = 0.25 -> imageGuard = 2.5 + 0.25/1 = 2.75 pixels.
+            // Output staircase pulls the iterated image of (0,0)-(100,20) to (29, 9), drifting ~3.14 > 2.75 pixels.
+            var driftIn = new B().Point(0, 0).Point(100, 20).Point(100, 50).Point(0, 50).Snap(1.0).Wedge(0.25).Build();
+            driftIn.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false));
+            var stair = new[] { (3, 1), (6, 2), (9, 3), (12, 4), (15, 5), (18, 6), (21, 7), (25, 8), (29, 9) };
+            var dvx = new List<double> { 0, 100, 100, 0 };
+            var dvy = new List<double> { 0, 20, 50, 50 };
+            foreach (var p in stair) { dvx.Add(p.Item1); dvy.Add(p.Item2); }
+            var driftPts = new Mesh2Input { X = dvx.ToArray(), Y = dvy.ToArray() };
+            var driftTris = DelaunayByDefinition(driftPts);
+            var driftOut = new Mesh2Output {
+                Status = Mesh2Status.Success, VX = dvx.ToArray(), VY = dvy.ToArray(),
+                InputToVertex = new[] { 0, 1, 2, 3 },
+                Triangles = driftTris, Neighbours = NeighboursOf(driftTris)
+            };
+            var driftRep = Oracle.Check(driftIn, driftOut, expect);
+            must("reject: iterated-image drift exceeding 2.5 + WedgeTolerance/SnapTolerance fails BoundaryOutsideTube",
+                driftRep.Violations.Any(v => v.Kind == Violation.BoundaryOutsideTube && v.Detail.Contains("iterated image")), driftRep.ToString());
         }
     }
 }

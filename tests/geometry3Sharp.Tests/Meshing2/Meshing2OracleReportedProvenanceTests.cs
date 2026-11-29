@@ -315,7 +315,7 @@ namespace geometry3Sharp.Tests
 
         /// <summary> without refinement every vertex existed before it; with snap rounding (a mesh of the snapped input) nothing is reported </summary>
         [Fact]
-        public void ConstrainedDelaunay_ReportsEveryVertexAsBefore_SnapRoundingReportsNothing()
+        public void ConstrainedDelaunay_ReportsEveryVertexAsBefore_SnapRoundingReportsNoSources()
         {
             var input = Crossing();
             var mesh = new ConstrainedDelaunayMesh2().Compute(input).Mesh;
@@ -325,7 +325,9 @@ namespace geometry3Sharp.Tests
             Assert.True(mesh.Vertices.Count > input.Points.Count);
             var snapped = new QualityMesh2 { MinAngle = 25, SnapTolerance = 1.0 / 64 }.Compute(input).Mesh;
             Assert.NotNull(snapped);
-            Assert.Null(snapped.ExistedBeforeRefinement);
+            // the wedge collapse (O13) needs the report also on a snap-rounded mesh: it is known there now (ConstrainedMesh2.ExistedBeforeRefinement)
+            Assert.NotNull(snapped.ExistedBeforeRefinement);
+            Assert.Equal(snapped.Vertices.Count, snapped.ExistedBeforeRefinement.Length);
             Assert.Null(snapped.SubsegmentSources);
         }
     }
