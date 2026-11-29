@@ -493,6 +493,53 @@ namespace geometry3Sharp.Tests
             Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
         }
 
+        // ---- material files (OBJReader.ReadMaterials, the .mtl next to an OBJ) ----
+
+        const string ValidMtl =
+            "# material library\nnewmtl red\nKa 0.1 0.1 0.1\nKd 0.8 0.1 0.05\nKs 0.5 0.5 0.5\nKe 0 0 0\nTf 1 1 1\n" +
+            "d 0.75\nNs 96.078431\nNi 1.45\nsharpness 60\nillum 2\nmap_Kd tex/red.png\n\n" +
+            "newmtl blue\nKd 0.05 0.1 0.8\nTr 0.25\nillum 1\nmap_Ka a.png\nmap_Ks s.png\n";
+
+        static string CheckMaterialFile(byte[] data)
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "g3mtl_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try {
+                string path = Path.Combine(dir, "m.mtl");
+                File.WriteAllBytes(path, data);
+                Exception thrown = null;
+                bool finished = Timed.Finishes(() => {
+                    var saved = System.Threading.Thread.CurrentThread.CurrentCulture;
+                    try {
+                        System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+                        new OBJReader().ReadMaterials(path);
+                    } catch (Exception e) { thrown = e; }
+                    finally { System.Threading.Thread.CurrentThread.CurrentCulture = saved; }
+                }, TimeBudget);
+                if (finished == false) return "no result";
+                // (a bad value skips its line, ReadMaterials returns a code: nothing may be thrown)
+                return thrown == null ? "" : "threw " + thrown.GetType().Name + ": " + thrown.Message;
+            } finally {
+                Directory.Delete(dir, true);
+            }
+        }
+
+        [Fact]
+        public void MutatedMaterialFiles_ReadSafely()
+        {
+            byte[] valid = Encoding.ASCII.GetBytes(ValidMtl);
+            Assert.Equal("", CheckMaterialFile(valid));
+            var failures = new List<string>();
+            for (int seed = 0; seed < CasesPerFormat; ++seed) {
+                var rand = new Random(seed * 7919 + 31337);
+                byte[] data = Mutate(valid, true, rand, out string what);
+                string failure = CheckMaterialFile(data);
+                if (failure != "") failures.Add($"mtl seed {seed} ({what}): {failure}");
+                if (failure.StartsWith("no result")) break;
+            }
+            Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+        }
+
         // ---- height grids (HeightGridReader: XYZ and ESRI ASCII), text read from strings ----
 
         static string ValidHeightGridFile(string kind)
