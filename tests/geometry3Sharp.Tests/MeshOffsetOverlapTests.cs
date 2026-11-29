@@ -214,5 +214,27 @@ namespace geometry3Sharp.Tests
             parts.FindConnectedT();
             Assert.Equal(16, parts.Count);
         }
+    
+        // a valid input that reaches the arrangement and has a degenerate triangle: a hollow box (two components, one inside out:
+        // the gate fires) whose outer shell has a zero-area sliver (a face poked, the new vertex moved onto an edge of the
+        // poked triangle: three collinear vertices). The arrangement classifies it (winding 0 and 1): offset as on master
+        [Fact]
+        public void HollowWithADegenerateSliver_IsOffset()
+        {
+            DMesh3 outer = Box(Vector3d.Zero, 2);
+            int t = outer.TriangleIndices().First();
+            Index3i tri = outer.GetTriangle(t);
+            Vector3d a = outer.GetVertex(tri.a), b = outer.GetVertex(tri.b);
+            Assert.Equal(MeshResult.Ok, outer.PokeTriangle(t, out DMesh3.PokeTriangleInfo poke));
+            outer.SetVertex(poke.new_vid, 0.5 * (a + b));                      // on the edge ab: the triangle (a, b, new) has no area
+            Assert.True(outer.TriangleIndices().Any(k => outer.GetTriArea(k) == 0));
+            DMesh3 m = Append(outer, Box(Vector3d.Zero, 1), reverseB: true);
+            Assert.True(m.IsClosed());
+            MeshOffset o = Run(m, 0.4);
+            Assert.Equal(MeshOffset.Status.Success, o.ResultStatus);
+            var tree = new DMeshAABBTree3(o.Result, true);
+            Assert.False(tree.IsInside(Vector3d.Zero));
+            Assert.True(tree.IsInside(new Vector3d(1.5, 0, 0)));
+        }
     }
 }

@@ -794,8 +794,13 @@ namespace gs
         //  - otherwise (self-intersections, which include contacts, or a component inside out or possibly nested) the one-mesh
         //    arrangement of ExactMeshBoolean classifies the winding on both sides of every piece, with the orientation of each
         //    component taken by area majority (as Resolve; a closed mesh with a flipped triangle is not refused before the
-        //    classification) and without rounding (only the classification is read). An arrangement that did not classify
-        //    (an exception, or a status that stops before the classification) is taken as an overlap: refused, not used as before
+        //    classification) and without rounding (only the classification is read).
+        // Refused: only a winding outside {0, 1} that the classification found, or a component that is not closed in the winding
+        // sense even after the orientation by area majority (OpenInput: a non-orientable closed surface, which cannot be embedded,
+        // so it is no solid's boundary). Undecided, the input is used as before: an exception of the arrangement (its internal
+        // invariants, eg "no non-degenerate ray found") proves nothing about the input. The other statuses that stop before the
+        // classification cannot occur here: InvalidInput (MeshOffset refused null, empty and non-finite input before), Refuse-mode
+        // InconsistentOrientation (AreaMajority), BudgetExceeded (MaxPieces 0), the sheet refusals (no roles), Cancelled (no token)
         internal static bool OverlapsItself(DMesh3 mesh)
         {
             if (MeshRepairMetrics.HasSelfIntersections(mesh) == false) {
@@ -825,9 +830,11 @@ namespace gs
                 };
                 arrangement.Compute();
                 bool[] outside = arrangement.WindingOutsideZeroOneOfInput;
-                return outside == null || outside.Length == 0 || outside[0];
+                if (outside != null && outside.Length > 0)
+                    return outside[0];
+                return arrangement.Status == ExactMeshBoolean.BooleanStatus.OpenInput;
             } catch (InvalidOperationException) {
-                return true;
+                return false;
             }
         }
 
