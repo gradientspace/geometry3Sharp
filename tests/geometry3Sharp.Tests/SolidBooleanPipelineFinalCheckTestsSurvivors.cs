@@ -208,6 +208,39 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1013, one.BlockedByDeviation);
         }
 
+        [Fact]
+        public void MaxDeviationTwoSided_WithoutAMaxDeviation_ChangesNothing()
+        {
+            // without a MaxDeviation the two-sided flag has no effect: the same reduction as without it
+            SolidBooleanReport off = Run(new SolidBooleanPipeline(TwoSpheres(), U) { TargetFraction = 0.1, MaxDeviation = 0, MaxDeviationTwoSided = true });
+            SolidBooleanReport plain = Run(new SolidBooleanPipeline(TwoSpheres(), U) { TargetFraction = 0.1 });
+            Assert.Equal(plain.ResultTriangles, off.ResultTriangles);
+            Assert.Equal(268, off.ResultTriangles);
+        }
+
+        // ---- the refusal of an open input ----
+
+        [Fact]
+        public void AnOpenInputThatNoAllowedRepairCloses_IsRefused_WithoutASuffixWhenRobustRepairWasNotAsked()
+        {
+            // the open bucket: MeshAutoRepair is skipped and MeshRobustRepair is not allowed, so nothing closes it; no refusal of the robust repair to name
+            var bucket = new DMesh3();
+            var v = new int[8];
+            for (int k = 0; k < 8; ++k)
+                v[k] = bucket.AppendVertex(new Vector3d((k & 1) == 0 ? 1 : 3, (k & 2) == 0 ? 1 : 3, (k & 4) == 0 ? 1 : 3));
+            Action<int, int, int, int> quad = (a, b, c, d) => { bucket.AppendTriangle(v[a], v[b], v[c]); bucket.AppendTriangle(v[a], v[c], v[d]); };
+            quad(0, 2, 3, 1); quad(0, 1, 5, 4); quad(2, 6, 7, 3); quad(0, 4, 6, 2); quad(1, 3, 7, 5);
+            var p = new SolidBooleanPipeline(new List<DMesh3> { Box(Vector3d.Zero, 2, 2), bucket }, U) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.AutoRepair, SkipAutoRepairForTests = true
+            };
+            Assert.False(p.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, p.Status);
+            Assert.Equal("input 1 is not closed and no allowed repair closed it", p.Error);
+            SolidBooleanRouteStep step = p.Report.Route.Last();
+            Assert.Equal("Refused", step.Name);
+            Assert.Equal("input 1 is not closed and no allowed repair closed it (InputRepair = AutoRepair)", step.Reason);
+        }
+
         // ---- shortestEdgeAtLeast, countContacts ----
 
         static bool ShortestEdgeAtLeast(DMesh3 mesh, double length)
