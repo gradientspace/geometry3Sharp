@@ -483,6 +483,9 @@ What it does **not** say:
 - **Namespace & class:** `g3.ExactMesh` (`FromDMesh`, `Union`, `Difference`, `Intersection`, `Round`, `ToBoolean`)
 - **Input / mutability:** Immutable lazy expression tree; evaluates into a new `DMesh3` on `Round()`.
 - **Guarantees & limits:** Keeps intermediate faces in their exact original planes and runs a single n-ary exact boolean with one rounding pass at the end, avoiding cumulative rounding drift across chained operations.
+- **One rounding can be worse than many:** the exact result keeps near-coincident sources apart by a fraction of an ulp until the single final rounding. Rounding then puts two distinct exact points on one double, which can leave a degenerate triangle or a contact that the rounding repair cannot remove within its bound. A chain of eager booleans does not hit this, because each rounded intermediate makes such sources coincide, and the next exact step resolves them.
+  - Typical case: faces meant to be coplanar that are not exactly coplanar in doubles, eg the coplanar faces of a CAD part in a rotated frame. In one procedural scene (a plate, a rib, a hole and a boss, rotated), 6 of 90 rotations gave an unclean result. In the case of the report, a degenerate triangle and a contact remained, while the sequential chain was clean (#1804).
+  - With the default `StrictRounding = false` such a run is `Success` with `RoundingClean == false`. Check `RoundingClean` (or `MeshRobustRepair.NotCleanReason(Result)`), set `StrictRounding` to get `RoundingNotClean` instead, or round an intermediate result explicitly where it matters (`ExactMesh.FromDMesh(x.Round())`).
 - **Example:** [LazyExactMeshExample.cs](../examples/LazyExactMeshExample.cs)
 - **Further reading:** [EXACT_BOOLEAN_40_DESIGN.md](../design/EXACT_BOOLEAN_40_DESIGN.md)
 
@@ -490,7 +493,7 @@ What it does **not** say:
 using g3;
 
 ExactMesh expr = ExactMesh.FromDMesh(cube).Difference(ExactMesh.FromDMesh(hole));
-ExactMeshBoolean op = expr.ToBoolean();   // or expr.Round(out string error)
+ExactMeshBoolean op = expr.ToBoolean();   // or DMesh3 result = expr.Round();
 ```
 
 ---
