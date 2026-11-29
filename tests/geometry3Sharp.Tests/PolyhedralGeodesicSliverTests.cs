@@ -128,6 +128,11 @@ namespace geometry3Sharp.Tests
             Vector3d ps = m.GetVertex(0); double ext = m.CachedBounds.MaxDim;
             foreach (int v in m.VertexIndices())
                 Assert.True(g.Distance[v] >= m.GetVertex(v).Distance(ps) - 1e-9 * ext, $"vertex {v}: {g.Distance[v]} below the straight distance by more than the xi-level bound");
+            // and never too long (the failure of #1792): within the certified enclosure of the oracle, up to the class's tolerance
+            var orc = new ExactMeshGeodesicDistance(m);
+            Assert.Equal(ExactMeshGeodesicDistance.Result.Ok, orc.Compute(new[] { 0 }));
+            foreach (int v in m.VertexIndices())
+                Assert.True(g.Distance[v] <= orc.Upper[v] + 5e-15 * orc.Upper[v] + 5e-16 * ext, $"vertex {v}: {g.Distance[v]:R} above the oracle's {orc.Upper[v]:R}");
         }
 
         sealed class Torus : BoundedImplicitFunction3d

@@ -28,7 +28,7 @@ namespace g3
         /// essentially all needed (each is the minimum of its edge somewhere; GEODESICS.md A.7 note 11), about 0.8 to 0.9 per vertex and grid width (64 at about 78 x 78 vertices, about 120 at 141 x 141,
         /// about 270 at 317 x 317). Such a mesh needs an explicit <see cref="MaxWindows"/> beyond about 78 x 78 vertices; at the default budget of 64 per vertex the run ends with
         /// <see cref="PolyhedralGeodesicStatus.WindowLimit"/> (after about 13 s at 317 x 317). Fine convex meshes grow too: a MarchingCubes sphere of 17 000
-        /// vertices (CubeSize 1/30 of the radius) needs about 69 per vertex. (2) On meshes whose triangles have an aspect ratio beyond about 10^5 (a strip of
+        /// vertices (CubeSize 1/30 of the radius) needs about 69 per vertex (71 before #1792). (2) On meshes whose triangles have an aspect ratio beyond about 10^5 (a strip of
         /// height 1e-6 against a length of 1 with several rows) the run ends with <see cref="PolyhedralGeodesicStatus.WindowLimit"/> or, where a vertex stays
         /// unreached, <see cref="PolyhedralGeodesicStatus.PartiallyReached"/> (owner decision 2026-11-19; since #1792 mostly WindowLimit: the windows nearly
         /// parallel to the strip neither merge nor prune); with PartiallyReached the reached values are kept and <see cref="UnreachedVertices"/> counts the

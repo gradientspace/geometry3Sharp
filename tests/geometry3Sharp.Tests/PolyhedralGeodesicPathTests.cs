@@ -265,8 +265,10 @@ namespace geometry3Sharp.Tests
             // aspect 1e8 (the class remarks, limit 2): since #1792 the run ends with WindowLimit (or PartiallyReached); a trace then never claims a
             // path: NotComputed after WindowLimit, Unreached for the unreached vertices, and an Ok only where its length matches the distance
             var m = Grid(-1, -1e-8, 1, 1e-8, 21, 5, (x, y) => 0);
+            int limited = 0;
             foreach (int src in new[] { 10, 0 }) {
                 var g = new PolyhedralGeodesicDistance(m); var st = g.Compute(new[] { src });
+                if (st != PolyhedralGeodesicStatus.Ok) ++limited;
                 foreach (int v in m.VertexIndices()) {
                     var r = g.TracePath(v);
                     if (st == PolyhedralGeodesicStatus.WindowLimit) Assert.Equal(PolyhedralGeodesicPathStatus.NotComputed, r.Status);
@@ -277,6 +279,7 @@ namespace geometry3Sharp.Tests
                     }
                 }
             }
+            Assert.True(limited >= 1, "the strip no longer shows the limit: the NotComputed and Unreached traces are not exercised here");
         }
 
         [Fact]

@@ -332,15 +332,18 @@ namespace geometry3Sharp.Tests
             // windows nearly parallel to the strip neither merge nor prune; before, an unsound collapse lost coverage and gave PartiallyReached,
             // coordinator decision 2026-11-29, #1825) or PartiallyReached; it is never an Ok with a vertex missing or below the straight line
             var m = Grid(-1, -1e-8, 1, 1e-8, 21, 5, (x, y) => 0);
+            int limited = 0;
             foreach (int src in new[] { 10, 0 }) {
                 var g = new PolyhedralGeodesicDistance(m); var st = g.Compute(new[] { src });
                 Assert.True(st == PolyhedralGeodesicStatus.Ok || st == PolyhedralGeodesicStatus.PartiallyReached || st == PolyhedralGeodesicStatus.WindowLimit, st.ToString());
+                if (st != PolyhedralGeodesicStatus.Ok) ++limited;
                 int nan = m.VertexIndices().Count(v => double.IsNaN(g.Distance[v]));
                 if (st == PolyhedralGeodesicStatus.Ok) Assert.Equal(0, nan);
                 if (st == PolyhedralGeodesicStatus.PartiallyReached) Assert.Equal(nan, g.UnreachedVertices);
                 if (st == PolyhedralGeodesicStatus.WindowLimit) Assert.Equal(m.VertexCount, nan);
                 foreach (int v in m.VertexIndices()) if (!double.IsNaN(g.Distance[v])) Assert.True(g.Distance[v] >= m.GetVertex(v).Distance(m.GetVertex(src)) * (1 - 1e-9));
             }
+            Assert.True(limited >= 1, "the strip no longer shows the limit: update the test and the class remarks (limit 2)");
         }
 
         [Fact]
