@@ -200,15 +200,21 @@ namespace geometry3Sharp.Tests
         [InlineData("sharp-box", 1, 1, 1, 0)]
         [InlineData("sharp-cylinder", 0, 1, 1, 0)]
         [InlineData("sharp-cylinder", 1, 0, 0, 0)]
-        [InlineData("gear", 0, 2, 0, 2)]
-        [InlineData("gear", 1, 2, 1, 1)]
+        [InlineData("gear", 0, 1, 0, 1)]
+        [InlineData("gear", 1, 1, 0, 1)]
+        [InlineData("gear", 2, 1, 0, 1)]
+        [InlineData("gear", 3, 1, 1, 0)]
         [InlineData("l-profile", 0, 3, 2, 1)]
         [InlineData("l-profile", 1, 3, 2, 1)]
         public void DefaultPath_RepairNeverMakesAResultWorse_AndLeavesTheOthersAlone(string name, int half, int expectChanged, int expectClosed, int expectFewerDrops)
         {
             var worse = new List<string>();
             int changed = 0, newlyClosed = 0, fewerDrops = 0;
-            foreach (int passes in half == 0 ? new[] { 10, 12, 14, 16, 18, 20, 22, 24, 26 } : new[] { 27, 28, 29, 30, 32, 35, 40, 50, 60 }) {
+            // (the gear is split in four, 3 to 4 s each in the full run as one half took 6 s, #1773: halves 0 and 1 are the first part of the old halves)
+            int[] passList = half == 0 ? (name == "gear" ? new[] { 10, 12, 14, 16, 18 } : new[] { 10, 12, 14, 16, 18, 20, 22, 24, 26 })
+                           : half == 1 ? (name == "gear" ? new[] { 27, 28, 29, 30 } : new[] { 27, 28, 29, 30, 32, 35, 40, 50, 60 })
+                           : half == 2 ? new[] { 20, 22, 24, 26 } : new[] { 32, 35, 40, 50, 60 };
+            foreach (int passes in passList) {
                 double s = QuadRemesherClosedOutputTests.TargetOf(name);
                 var before = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s, SkipCrossingRepair = true, ClosedOutputGuard = false };
                 var after = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s, SkipSurfaceRepair = true, ClosedOutputGuard = false };     // the crossing repair alone (#1689 is tested apart)

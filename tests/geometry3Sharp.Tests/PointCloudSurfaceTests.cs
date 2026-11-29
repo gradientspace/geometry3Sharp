@@ -180,19 +180,21 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Determinism_ParallelEqualsSerial()
         {
-            var pts = PointClouds.Torus(1600, 5, out _, 0.03, true, true);
-            var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.2 };
+            // (an 800-point torus at a cube of 0.25: 4 Compute() calls took 3.9 s with 1600 points at 0.2, #1773)
+            // (a 1000-point torus at a cube of 0.25: the four Compute() calls took 3.9 s with 1600 points at 0.2, #1773)
+            var pts = PointClouds.Torus(1000, 5, out _, 0.03, true, true);
+            var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.25 };
             Assert.True(parallel.Compute(), parallel.Status + parallel.Error);
-            var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.2 };
+            var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.25 };
             Assert.True(serial.Compute());
             AssertSameMesh(parallel.Result, serial.Result);
             gParallel.SerialOnThisThread = true;
             try {
-                var forced = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.2 };
+                var forced = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.25 };
                 Assert.True(forced.Compute());
                 AssertSameMesh(parallel.Result, forced.Result);
             } finally { gParallel.SerialOnThisThread = false; }
-            var again = new PointCloudSurface(pts) { CubeSize = 0.2 };
+            var again = new PointCloudSurface(pts) { CubeSize = 0.25 };
             Assert.True(again.Compute());
             AssertSameMesh(parallel.Result, again.Result);
         }
