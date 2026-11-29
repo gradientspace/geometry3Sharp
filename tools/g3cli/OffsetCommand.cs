@@ -137,7 +137,7 @@ namespace g3cli
                 if (result == null || result.TriangleCount == 0)
                     throw new CommandException(ResultCodes.OperationFailed, "the offset surface is empty (a negative distance beyond the inner half thickness, or a cell larger than the shape)",
                         new JsonObject() { ["offset_status"] = "empty", ["enclosure_claim"] = "none" });
-                MeshFiles.Write(args.String("output"), result, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), result, args.Bool("binary"), warnings: warnings);
                 var o = new JsonObject() {
                     ["input"] = args.String("input"), ["output"] = args.String("output"), ["offset_status"] = "ok", ["method"] = "sdf_mc",
                     ["distance"] = distance, ["cell_size"] = cell, ["cells"] = new JsonArray(mc.CellDimensions.x, mc.CellDimensions.y, mc.CellDimensions.z),
@@ -204,7 +204,7 @@ namespace g3cli
                 warnings.Add($"the band is not certified within half a cell: {o.UncertifiedTriangles} triangles exceed it, the proven bound is band_deviation");
             if (!o.SelfIntersectionFree)
                 warnings.Add("the result has self-intersections that the repair could not remove");
-            MeshFiles.Write(args.String("output"), o.Result, args.Bool("binary"));
+            MeshFiles.Write(args.String("output"), o.Result, args.Bool("binary"), warnings: warnings);
             var r = new JsonObject() {
                 ["input"] = args.String("input"), ["output"] = args.String("output"), ["offset_status"] = "ok", ["method"] = "mesh_offset",
                 ["distance"] = distance, ["cell_size"] = o.UsedCellSize,

@@ -134,5 +134,65 @@ namespace geometry3Sharp.Tests
             Assert.True(Fill(m, f, out SmoothedHoleFill fill));
             AssertSound(name, m, fill, loops, $"{name} f={f}");
         }
+        // #1830: ConstrainToHoleInterior = false remeshes triangles of the input around the hole; a false Apply() must leave the mesh as it was
+        static DMesh3 UnconstrainedCap()
+        {
+            var g = new Sphere3Generator_NormalizedCube { Radius = 1, EdgeVertices = 12 };
+            g.Generate();
+            DMesh3 m = g.MakeDMesh();
+            foreach (int t in m.TriangleIndices().ToList())
+                if (m.GetTriCentroid(t).z > 0.8) m.RemoveTriangle(t, true, false);
+            return new DMesh3(m, true);
+        }
+
+        [Fact]
+        public void UnconstrainedFill_ThatFails_LeavesTheMeshAsItWas()
+        {
+            DMesh3 m = UnconstrainedCap();
+            m.EnableVertexNormals(Vector3f.AxisZ);
+            foreach (int v in m.VertexIndices().ToList()) m.SetVertexNormal(v, new Vector3f(1, 0.1f * (v % 7), 0.05f * (v % 5)).Normalized);
+            EdgeLoop loop = new MeshBoundaryLoops(m)[0];
+            double mean = MeanBoundaryEdge(m);
+            var before = new DMesh3(m);
+            var fill = new SmoothedHoleFill(m, loop) { TargetEdgeLength = 3 * mean };
+            Assert.False(fill.Apply());
+            Assert.Empty(fill.FillTriangles);
+            Assert.Equal(before.TriangleCount, m.TriangleCount);
+            Assert.Equal(before.VertexCount, m.VertexCount);
+            foreach (int v in before.VertexIndices()) {
+                Assert.True(m.IsVertex(v) && m.GetVertex(v) == before.GetVertex(v), "vertex " + v);
+                Assert.True(m.GetVertexNormal(v) == before.GetVertexNormal(v), "normal " + v);
+            }
+            foreach (int t in before.TriangleIndices()) Assert.True(m.IsTriangle(t) && m.GetTriangle(t) == before.GetTriangle(t), "triangle " + t);
+            Assert.True(m.CheckValidity(false, FailMode.ReturnOnly));
+            Assert.Single(new MeshBoundaryLoops(m).Loops);
+            Assert.True(loop.CheckValidity(FailMode.ReturnOnly), "the loop's edges are those of the restored mesh");
+            Assert.Equal(loop.Vertices.OrderBy(v => v), new MeshBoundaryLoops(m)[0].Vertices.OrderBy(v => v));
+
+            // the same instance fills the same hole again with a length that works
+            fill.TargetEdgeLength = 0.1;
+            Assert.True(fill.Apply());
+            Assert.Equal(0, new MeshBoundaryLoops(m).Count);
+            Assert.True(Invariance.AllFinite(m));
+            Assert.Equal("", MeshRobustRepair.NotCleanReasons(m));
+        }
+
+        // #1830: the successful unconstrained fill is as on master (hash of the ids, coordinate bits and triangles, taken on master)
+        [Fact]
+        public void UnconstrainedFill_ThatSucceeds_IsTheMeshOfMaster()
+        {
+            DMesh3 m = UnconstrainedCap();
+            var fill = new SmoothedHoleFill(m, new MeshBoundaryLoops(m)[0]) { TargetEdgeLength = 0.1 };
+            Assert.True(fill.Apply());
+            ulong h = 14695981039346656037UL;
+            void add(long x) { h ^= (ulong)x; h *= 1099511628211UL; }
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                add(v); add(BitConverter.DoubleToInt64Bits(p.x)); add(BitConverter.DoubleToInt64Bits(p.y)); add(BitConverter.DoubleToInt64Bits(p.z));
+            }
+            foreach (int t in m.TriangleIndices()) { Index3i tr = m.GetTriangle(t); add(t); add(tr.a); add(tr.b); add(tr.c); }
+            Assert.Equal((970, 1936), (m.VertexCount, m.TriangleCount));
+            Assert.Equal(0x7FA726017604CB53UL, h);
+        }
     }
 }

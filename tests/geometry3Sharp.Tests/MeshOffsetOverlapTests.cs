@@ -107,8 +107,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // the refusal and the acceptance are the same in every frame. (The hollow box's result in the frame rotated, scale 1e-3,
-        // utm has degenerate triangles until #1802 is fixed (#1843): its cleanliness is checked in the other frames here)
+        // the refusal and the acceptance are the same in every frame, and the accepted result is clean in each
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Refusal_UnderSimilarity(string name)
@@ -118,8 +117,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(MeshOffset.Status.InvalidInput, Run(Invariance.Transformed(Append(Box(Vector3d.Zero, 2), Box(Vector3d.Zero, 1)), s), s.ApplyLength(0.4)).ResultStatus);
             MeshOffset ok = Run(Invariance.Transformed(AcceptedInput("hollow"), s), s.ApplyLength(0.4));
             Assert.Equal(MeshOffset.Status.Success, ok.ResultStatus);
-            if (s != Similarity.RotatedUtmMillimetre)
-                Assert.True(MeshRobustRepair.NotCleanReason(ok.Result) == "", s.Name + ": " + MeshRobustRepair.NotCleanReason(ok.Result));
+            Assert.True(MeshRobustRepair.NotCleanReason(ok.Result) == "", s.Name + ": " + MeshRobustRepair.NotCleanReason(ok.Result));
         }
 
         // one instance: refused, then a valid mesh, then the refused one again

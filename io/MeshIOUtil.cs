@@ -18,6 +18,9 @@ namespace g3
         // .NET Framework: no.) If not, ExactDecimal parses.
         static readonly bool PlatformDoubleParseIsExact = ProbeDoubleParse();
         static readonly bool PlatformFloatParseIsExact = ProbeFloatParse();
+        // Does the platform's "F" format print the exact decimal value, rounded (.NET Core 3.0 and later: yes; .NET Framework: no,
+        // it keeps 15 significant digits and pads with zeros)? If not, FormatFixed computes it (#1803: STLWriter's ascii output)
+        internal static readonly bool PlatformFixedFormatIsExact = ProbeFixedFormat();
 
         /// <summary> (tests) use ExactDecimal on every framework, to test the readers' use of it where the platform parser is exact </summary>
         internal static volatile bool ForceExactDecimal;
@@ -32,6 +35,58 @@ namespace g3
             } catch (Exception) {
                 return false;
             }
+        }
+
+        static bool ProbeFixedFormat()
+        {
+            try {
+                return (0.1).ToString("F20", Inv) == "0.10000000000000000555"
+                    && (632117.55).ToString("F15", Inv) == "632117.550000000046566"
+                    && (-0.0).ToString("F2", Inv) == "-0.00"
+                    && (0.125).ToString("F2", Inv) == "0.13" && (-0.125).ToString("F2", Inv) == "-0.13";
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        /// <summary> (tests) compute FormatFixed exactly on every framework, to compare it with the platform where that is exact </summary>
+        internal static volatile bool ForceExactFixedFormat;
+
+        /// <summary>
+        /// v with the given number of decimals in invariant culture, as v.ToString("F" + decimals) on .NET Core 3.0 and later: the exact
+        /// decimal value of v rounded half away from zero, a negative value (also -0, and one that rounds to 0) with its "-". On .NET
+        /// Framework, whose "F" keeps only 15 significant digits, the same text is computed exactly, so a writer's output is the same on
+        /// every framework. Not finite, or a negative count: the platform's text (or its exception).
+        /// </summary>
+        internal static string FormatFixed(double v, int decimals)
+        {
+            if ((PlatformFixedFormatIsExact && !ForceExactFixedFormat) || double.IsNaN(v) || double.IsInfinity(v) || decimals < 0)
+                return v.ToString("F" + decimals.ToString(Inv), Inv);
+            long bits = BitConverter.DoubleToInt64Bits(v);
+            bool negative = bits < 0;
+            int be = (int)((bits >> 52) & 0x7FF);
+            long frac = bits & 0xFFFFFFFFFFFFFL;
+            System.Numerics.BigInteger m = be == 0 ? frac : (frac | (1L << 52));
+            int e = be == 0 ? -1074 : be - 1075;        // |v| = m * 2^e
+            System.Numerics.BigInteger scaled = m * System.Numerics.BigInteger.Pow(10, decimals), q;
+            if (e >= 0) {
+                q = scaled << e;
+            } else {
+                System.Numerics.BigInteger den = System.Numerics.BigInteger.One << -e;
+                q = System.Numerics.BigInteger.DivRem(scaled, den, out System.Numerics.BigInteger r);
+                if (2 * r >= den)
+                    q += 1;                             // half away from zero
+            }
+            string digits = q.ToString(Inv);
+            if (digits.Length <= decimals)
+                digits = new string('0', decimals + 1 - digits.Length) + digits;
+            var sb = new StringBuilder(digits.Length + 2);
+            if (negative)
+                sb.Append('-');
+            sb.Append(digits, 0, digits.Length - decimals);
+            if (decimals > 0)
+                sb.Append('.').Append(digits, digits.Length - decimals, decimals);
+            return sb.ToString();
         }
 
         static bool ProbeFloatParse()

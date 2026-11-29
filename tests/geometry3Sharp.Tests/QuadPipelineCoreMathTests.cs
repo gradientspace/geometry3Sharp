@@ -86,6 +86,17 @@ namespace geometry3Sharp.Tests
             return h.ToString();
         }
 
+        // a closed result (#1797): manifold, no boundary, the Euler characteristic of the input, finite
+        static void AssertClosed(QuadRemesher q, int euler)
+        {
+            PolyMeshMetrics pm = PolyMeshMetrics.Compute(q.Result);
+            Assert.True(pm.IsManifold);
+            Assert.Equal(0, pm.BoundaryVertices);
+            Assert.Equal(euler, pm.EulerCharacteristic);
+            Assert.Equal(0, q.DroppedFaces);
+            for (int v = 0; v < q.Result.VertexCount; ++v) Assert.True(q.Result.GetVertex(v).IsFinite);
+        }
+
         static string PolyHash(DPolyMesh r)
         {
             var h = new Hasher();
@@ -122,7 +133,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("7E9B1EDA00A4165E", FieldHash(cf, m));
             Assert.Equal("071EA1332B78B320", PositionHash(Positions(m, cf, true), m));
             // the extraction without the repair of crossing edges drops one face (the defect of QuadRemesherCrossingTests gear/18), the repair closes it
-            var without = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = Target, PreserveCreases = true, SkipCrossingRepair = true };
+            var without = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = Target, PreserveCreases = true, SkipCrossingRepair = true, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, without.Compute());
             Assert.Equal(1, without.DroppedFaces);
             Assert.Equal("A888E4408D38CE34", PolyHash(without.Result));
@@ -137,15 +148,31 @@ namespace geometry3Sharp.Tests
         public void Torus_CurvatureAlignedAndSizeAdapted_IsPinned()
         {
             // (also MeshPrincipalCurvature, the curvature directions of the alignment: CoreMath since #1713)
+            // (re-pinned for #1797: the first run on the torus drops 24 faces, 272 boundary vertices; the result is now the closed run on the
+            // refined copy, and the position field is that copy's, hashed over its vertices)
             // the paths the gear does not take: the curvature alignment of the field (FaceDirectionFrom), the integrable frames of the size
             // adaptation (IntegrableFrames: exp, log, sin, cos) and the rotated orientations of the position field
             DMesh3 m = CrossFieldShapes.TorusMesh();
             var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.1, CurvatureAlignment = 1, SizeAdaptation = SizeAdaptationMode.ScaleAndRotation };
             Assert.Equal(QuadRemeshStatus.Success, q.Compute());
             Assert.True(q.SizeAdaptationApplied);
+            AssertClosed(q, 0);
+            Assert.Equal("7A47308FC3E729CA", PositionHash(q.Positions, q.Positions.Mesh));
+            Assert.Equal("9D6718B54A31F861", PolyHash(q.Result));
+        }
+
+        // reuse: the edge factors of IntegrableFrames are built per Compute, a second Compute on the instance gives the same bits. On the first
+        // run (the guard of #1797 off, so not the refined copy of the pinned test: the same paths, a quarter of the time; the reuse of the refined
+        // run is QuadRemesherCoarseInputGuardTests)
+        [Fact]
+        public void Torus_CurvatureAlignedAndSizeAdapted_IsReusable()
+        {
+            DMesh3 m = CrossFieldShapes.TorusMesh();
+            var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.1, CurvatureAlignment = 1, SizeAdaptation = SizeAdaptationMode.ScaleAndRotation, ClosedOutputGuard = false };
+            Assert.Equal(QuadRemeshStatus.Success, q.Compute());
+            Assert.True(q.SizeAdaptationApplied);
             Assert.Equal("EA066027D9CBCF0B", PositionHash(q.Positions, m));
             Assert.Equal("412D3758B1F20D7C", PolyHash(q.Result));
-            // reuse: the edge factors of IntegrableFrames are built per Compute, a second Compute on the instance gives the same bits
             q.Compute();
             Assert.Equal("EA066027D9CBCF0B", PositionHash(q.Positions, m));
             Assert.Equal("412D3758B1F20D7C", PolyHash(q.Result));
@@ -154,12 +181,15 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Sphere_WithASizeFunction_IsPinned()
         {
-            // the size target of IntegrableFrames (the log of the asked size over the target)
+            // the size target of IntegrableFrames (the log of the asked size over the target). Re-pinned for #1797: the first run drops 2 faces
+            // (16 boundary vertices); the pins are of the closed run on the refined copy
             DMesh3 m = CrossFieldShapes.UnitSphere();
             var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.15, SizeAdaptation = SizeAdaptationMode.Scale, SizeFunction = p => 0.15 + 0.05 * p.z };
             Assert.Equal(QuadRemeshStatus.Success, q.Compute());
             Assert.True(q.SizeAdaptationApplied);
-            Assert.Equal("C51C2AD111C3D75E", PositionHash(q.Positions, m));
+            AssertClosed(q, 2);
+            Assert.Equal("55BA4BF1944BB91F", PositionHash(q.Positions, q.Positions.Mesh));
+            Assert.Equal("ECAC347D0A44FBE8", PolyHash(q.Result));
         }
 
         [Fact]

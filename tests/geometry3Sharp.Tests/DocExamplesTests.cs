@@ -1044,6 +1044,22 @@ namespace geometry3Sharp.Tests
             Assert.True(quadCount > roundTripped.FaceCount / 2);
         }
 
+        // #1797: the raw Boolean result (cap fans, edges well above the target) gives a closed quad mesh, the box with a through hole (genus 1)
+        [Fact]
+        public void QuadRemeshExample_BooleanResult_IsAClosedQuadMesh()
+        {
+            QuadRemesher qr = QuadRemeshExample.BooleanResult();
+            Assert.NotNull(qr);
+            Assert.Equal(QuadRemeshStatus.Success, qr.Status);
+            Assert.True(qr.Mesh.IsClosed());
+            PolyMeshMetrics metrics = PolyMeshMetrics.Compute(qr.Result);
+            Assert.True(metrics.IsManifold);
+            Assert.Equal(0, metrics.BoundaryVertices);
+            Assert.Equal(0, metrics.EulerCharacteristic);
+            Assert.True(metrics.QuadFraction > 0.75);
+            for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
+        }
+
         [Fact]
         public void Meshing2DExample_TriangulatesAndRefinesDomainWithHoleAndRegions()
         {
@@ -1271,6 +1287,64 @@ namespace geometry3Sharp.Tests
                 Assert.True(csf.IsGround[i]);
             for (int i = groundCount; i < csf.IsGround.Length; ++i)
                 Assert.False(csf.IsGround[i]);
+        }
+
+        [Fact]
+        public void RemeshedUVTransferExample_UVsSurviveRemeshAndDecimation()
+        {
+            DMesh3 src = ScenarioInputs.HeightGridMesh(40, 2.0, (x, y) => 0.15 * Math.Sin(3 * x) * Math.Cos(2 * y));
+            src.EnableVertexUVs(Vector2f.Zero);
+            foreach (int v in src.VertexIndices()) { Vector3d p = src.GetVertex(v); src.SetVertexUV(v, new Vector2f((float)p.x, (float)p.y)); }
+            DMesh3 m = RemeshedUVTransferExample.Run(src, 0.07, 600, out ParameterizationResult flat, out UVOverlap overlap, out int refused);
+            Assert.Equal(0, refused);
+            Assert.True(m.TriangleCount <= 602);
+            Assert.True(m.HasVertexUVs);
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v); Vector2f uv = m.GetVertexUV(v);
+                Assert.True(Math.Abs(uv.x - p.x) < 5e-3 && Math.Abs(uv.y - p.y) < 5e-3, $"vertex {v}: uv {uv} at {p}");
+            }
+            Assert.True(flat.Succeeded, flat.Status.ToString());
+            Assert.True(overlap.IsInjective);
+        }
+
+        [Fact]
+        public void PipelineGeodesicsExample_ContouredTorus()
+        {
+            var torus = new ScenarioInputs.TorusImplicit { R = 1.013, r = 0.4071 };
+            var r = PipelineGeodesicsExample.Run(torus, 0.08, 0, 0.1);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Surface));
+            Assert.True(r.Surface.VertexIndices().All(v => r.Curvature.Valid[v] && r.Curvature.K1[v] >= r.Curvature.K2[v]));
+            Assert.Equal(PolyhedralGeodesicStatus.Ok, r.ExactStatus);
+            Assert.NotNull(r.HeatDistance);
+            foreach (int v in r.Surface.VertexIndices())
+                Assert.True(r.ExactDistance[v] >= r.Surface.GetVertex(v).Distance(r.Surface.GetVertex(0)) * (1 - 1e-14));
+            Assert.Equal(MeshOffset.Status.Success, r.Offset.ResultStatus);
+            Assert.True(r.Offset.BandCertified && r.Offset.SelfIntersectionFree);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Offset.Result));
+        }
+
+        [Fact]
+        public void TerrainPipelineExample_PitVolumesAndSafetyLine()
+        {
+            int n = 81;
+            var zb = new double[n * n]; var za = new double[n * n];
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    double g = 5 * Math.Sin(i / 12.0) * Math.Cos(j / 9.0);
+                    double dx = Math.Max(0, Math.Max(30 - i, i - 50)), dy = Math.Max(0, Math.Max(30 - j, j - 50));
+                    zb[i + n * j] = g;
+                    za[i + n * j] = Math.Min(g, -6 + Math.Sqrt(dx * dx + dy * dy));
+                }
+            var r = TerrainPipelineExample.Run(new HeightGrid(zb, n, n, 0, 0, 1), new HeightGrid(za, n, n, 0, 0, 1), 0.05, 5);
+            Assert.NotNull(r.Safety);
+            Assert.True(r.Volume.CutVolume > 1000 && r.Volume.FillVolume <= 0.1 * r.Volume.FillArea + 1e-9);
+            Assert.Equal(TerrainSafetyLines.Statuses.Success, r.Safety.Status);
+            Assert.NotEmpty(r.Safety.Lines);
+            foreach (var p in r.Safety.Lines.SelectMany(l => l)) {
+                double d = double.MaxValue;
+                for (int i = 0; i + 1 < r.Crest.Count; ++i) d = Math.Min(d, Math.Sqrt(new Segment2d(r.Crest[i].xy, r.Crest[i + 1].xy).DistanceSquared(p.xy)));
+                Assert.InRange(d, 5 - 1e-9, 5 + 1e-9);
+            }
         }
 
         [Fact]

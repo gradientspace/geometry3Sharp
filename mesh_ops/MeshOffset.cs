@@ -31,6 +31,13 @@ namespace gs
     ///     of the supported extent [2^-900, 2^900] the scaling can round coordinates that are tiny against the extent into the
     ///     subnormal range (by at most 2^-1075 of the extent, about 2^-175 absolute at the limit), the input on the way in and
     ///     the result on the way out; the band and the bit identity then hold for that perturbed mesh.
+    ///   - position: a part whose box centre is beyond RecentreExtents (16) extents from the origin in a coordinate is offset on a
+    ///     copy translated near the origin (exactly) and translated back, one rounding per coordinate, which BandDeviation includes
+    ///     and after which SelfIntersectionFree is decided again on the returned coordinates. So far from the origin (eg UTM) the
+    ///     result is the one near the origin translated, not one with the rounding of the position in every step (#1802: needle
+    ///     triangles on creases). Parts nearer the origin are computed as before, bit for bit. The way back can still move a
+    ///     near-collinear triple by half an ulp of the position, so far away a result without degenerate triangles is likely (all
+    ///     the tested cases), not guaranteed (degenerate triangles are not promised, see below).
     ///
     /// Only the vertices of triangles are used: isolated vertices (in bounds, finiteness and the grid) are ignored.
     ///
@@ -121,6 +128,17 @@ namespace gs
         /// <summary> with Status.NotResolved: the refinement stopped at MaxGridNodes or MaxRefinementNodes, not at MaxCellRefinements (SuggestedCellSize may then give GridTooLarge: raise the limit, or accept the coarser cell) </summary>
         public bool RefinementLimited;
         public bool UseParallel = true;
+        /// <summary>
+        /// #1802: a coordinate of the input's box centre beyond this many extents of the part from the origin is recentred: the
+        /// offset is computed on a copy translated near the origin and translated back (one rounding per coordinate), so the result
+        /// does not depend on the position. 16: inputs near their own size from the origin keep the computation of before, bit for bit
+        /// </summary>
+        internal const double RecentreExtents = 16;
+        /// <summary>
+        /// (tests) a limit used instead of RecentreExtents on this thread if positive (+infinity: never recentre, the computation
+        /// of before #1802), so that a test can compare both paths in one process. Thread-local: other threads are not affected
+        /// </summary>
+        [ThreadStatic] internal static double RecentreExtentsForTests;
         public Func<bool> CancelF = () => false;
 
         /// <summary> the offset surface (a new mesh), null unless Success or Failed </summary>
@@ -199,6 +217,27 @@ namespace gs
             d *= s;
             double ad = Math.Abs(d);
             double h = (CellSize > 0) ? CellSize * s : RelativeCellSize * ad;
+            // #1802: far from the origin the copy is also translated, by refPt, so that the grid, the Hermite points and the dual
+            // contouring vertices carry the rounding of the part's size, not of its position (at UTM coordinates that rounding made
+            // three collinear crease vertices non-collinear, and DualContouring kept a needle triangle). Per coordinate, only where the
+            // box centre is beyond RecentreExtents extents of the part (s * extent, in [1, 2)): nearer the origin refPt is 0 and the
+            // computation is the one before, bit for bit. refPt is the centre rounded to a multiple of the largest power of two at or
+            // below the cell h, so every coordinate and refPt have the same sign and are within a factor 2 of each other: the
+            // translation of the input is exact (Sterbenz), and the result is translated back with one rounding per coordinate
+            Vector3d refPt = Vector3d.Zero;
+            if (h >= Pow2(-1000)) {
+                double q = Pow2(Exponent(h)), limit = (RecentreExtentsForTests > 0 ? RecentreExtentsForTests : RecentreExtents) * (s * extent);
+                Vector3d c = 0.5 * (s * box0.Min) + 0.5 * (s * box0.Max);     // (halves first: no overflow near the double range)
+                for (int i = 0; i < 3; ++i) {
+                    double r = Math.Round(c[i] / q) * q;
+                    if (Math.Abs(c[i]) > limit && MathUtil.IsFinite(r))
+                        refPt[i] = r;
+                }
+            }
+            bool recentred = refPt != Vector3d.Zero;
+            if (recentred)
+                foreach (int v in mesh.VertexIndices())
+                    mesh.SetVertex(v, mesh.GetVertex(v) - refPt);
             double tol = (BandTolerance > 0) ? BandTolerance * s : 0.5 * h;
             UsedCellSize = h * sInv;
             if (MeshMeasurements.VolumeArea(mesh, mesh.TriangleIndices(), mesh.GetVertex).x < 0)
@@ -222,7 +261,7 @@ namespace gs
             do {
                 retry = false;
                 // the grid: the box of the input, the offset and two cells, shifted by an odd fraction of a cell
-                AxisAlignedBox3d box = new AxisAlignedBox3d(s * box0.Min, s * box0.Max);   // exact: a power of two
+                AxisAlignedBox3d box = new AxisAlignedBox3d(s * box0.Min - refPt, s * box0.Max - refPt);   // exact: a power of two, and Sterbenz (refPt)
                 double margin = Math.Max(d, 0) + 2 * h;
                 Vector3d origin = box.Min - margin * Vector3d.One - h * GridShift;
                 Vector3d far = box.Max + margin * Vector3d.One;
@@ -353,8 +392,24 @@ namespace gs
             double dev = band_deviation(mesh, tree, result, d, tol, MaxBandSplitDepth, UseParallel, out unc);
             phase("band");
 
+            if (recentred) {
+                // back to the input's position: one rounding per coordinate, at most half an ulp of the returned coordinate. A
+                // returned coordinate is within |refPt| + 3.25 e of the origin on a recentred axis (e = s * extent: the half box,
+                // the offset and the grid's margin of 3 cells, the rounding of refPt), m below can be smaller by up to 1.25 e, but
+                // |refPt| > 16 e, so its exponent is at most one less: a whole ulp of m covers the half ulp (and the roundings of
+                // Math.Sqrt(3) and of the sum). sqrt(3) of it bounds the move of a vertex, so of every point of a triangle, and sd
+                // is 1-Lipschitz: the band certificate of the copy holds for the returned mesh with this term
+                double m = Math.Max(Math.Abs(refPt.x), Math.Max(Math.Abs(refPt.y), Math.Abs(refPt.z))) + 2 * (s * extent) + ad;
+                dev += Math.Sqrt(3) * Pow2(Exponent(m) - 52);
+                foreach (int v in result.VertexIndices())
+                    result.SetVertex(v, result.GetVertex(v) + refPt);
+            }
             foreach (int v in result.VertexIndices())
                 result.SetVertex(v, sInv * result.GetVertex(v));
+            if (recentred && SelfIntersectionFree) {
+                SelfIntersectionFree = !MeshRepairMetrics.HasSelfIntersections(result);   // decided again on the returned coordinates
+                phase("selfcheck");
+            }
             Result = result;
             BandDeviation = dev * sInv;
             UncertifiedTriangles = unc;
