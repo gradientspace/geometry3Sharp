@@ -18,7 +18,10 @@ namespace g3
     /// .StrategyFlag to ReadOptions.CustomFlags.Integers (value is a Strategy) to set this.
     /// 
     /// Each ascii "solid" becomes one mesh; binary STL is always one mesh. Facet normals are ignored.
-    /// Vertices are read as float. STL has no units. A truncated binary file is read up to the last complete
+    /// Vertices of binary STL are float by the format; vertices of ascii STL are read as double (correctly rounded, invariant
+    /// culture), and the welding strategies compare them in double, so a file written with more digits than a float holds
+    /// (eg STLWriter's RealPrecisionDigits at large coordinates) keeps them (#1803; before, ascii was read as float too).
+    /// STL has no units. A truncated binary file is read up to the last complete
     /// triangle without error; an ascii file without solids reads Ok with no meshes.
     /// Use the BinaryReader overload for binary STL and the TextReader overload for ascii
     /// (<see cref="STLFormatReader"/> detects which one to use).
@@ -113,9 +116,31 @@ namespace g3
 
         List<STLSolid> Objects;
 
+        // the vertices of the ascii solids in double (#1803), next to their float copy in STLSolid.Vertices (kept as before
+        // for subclasses that read it); a solid without an entry (binary, or one made by a subclass) is built from the floats
+        Dictionary<STLSolid, DVectorArray3d> doubleVertices = new Dictionary<STLSolid, DVectorArray3d>();
+
         void append_vertex(float x, float y, float z)
         {
             Objects.Last().Vertices.Append(x, y, z);
+        }
+
+        void append_vertex(double x, double y, double z)
+        {
+            STLSolid solid = Objects.Last();
+            solid.Vertices.Append((float)x, (float)y, (float)z);
+            DVectorArray3d d;
+            if (doubleVertices.TryGetValue(solid, out d) == false) {
+                d = new DVectorArray3d();
+                doubleVertices[solid] = d;
+            }
+            d.Append(x, y, z);
+        }
+
+        DVectorArray3d double_vertices(STLSolid solid)
+        {
+            DVectorArray3d d;
+            return (solid != null && doubleVertices.TryGetValue(solid, out d) && d.Count == solid.Vertices.Count) ? d : null;
         }
 
 
@@ -145,6 +170,7 @@ namespace g3
 
             Objects = new List<STLSolid>();
             Objects.Add(new STLSolid());
+            doubleVertices.Clear();
 
             int tri_size = 50;      // bytes
             IntPtr bufptr = Marshal.AllocHGlobal(tri_size);
@@ -218,6 +244,7 @@ namespace g3
             //int vertices_in_loop = 0;
 
             Objects = new List<STLSolid>();
+            doubleVertices.Clear();
 
             int nLines = 0;
             while (reader.Peek() >= 0) {
@@ -229,9 +256,9 @@ namespace g3
                     continue;
 
                 if (tokens[0].Equals("vertex", StringComparison.OrdinalIgnoreCase)) {
-                    float x = (tokens.Length > 1) ? MeshIOUtil.ParseFloat(tokens[1]) : 0;
-                    float y = (tokens.Length > 2) ? MeshIOUtil.ParseFloat(tokens[2]) : 0;
-                    float z = (tokens.Length > 3) ? MeshIOUtil.ParseFloat(tokens[3]) : 0;
+                    double x = (tokens.Length > 1) ? MeshIOUtil.ParseDouble(tokens[1]) : 0;
+                    double y = (tokens.Length > 2) ? MeshIOUtil.ParseDouble(tokens[2]) : 0;
+                    double z = (tokens.Length > 3) ? MeshIOUtil.ParseDouble(tokens[3]) : 0;
                     if (ReadOptions.RejectsPosition(options, x, y, z))
                         return ReadOptions.NonFinitePosition(x, y, z);
                     if (Objects.Count == 0) {       // handle bad STL: a vertex before any solid / facet
@@ -313,6 +340,19 @@ namespace g3
         protected virtual void BuildMesh_NoMerge(STLSolid solid, IMeshBuilder builder)
         {
             /*int meshID = */builder.AppendNewMesh(false, false, false, false);
+
+            DVectorArray3d dv = double_vertices(solid);
+            if (dv != null) {
+                int nTrisD = dv.Count / 3;
+                for (int ti = 0; ti < nTrisD; ++ti) {
+                    Vector3d va = dv[3 * ti], vb = dv[3 * ti + 1], vc = dv[3 * ti + 2];
+                    int a = builder.AppendVertex(va.x, va.y, va.z);
+                    int b = builder.AppendVertex(vb.x, vb.y, vb.z);
+                    int c = builder.AppendVertex(vc.x, vc.y, vc.z);
+                    builder.AppendTriangle(a, b, c);
+                }
+                return;
+            }
 
             DVectorArray3f vertices = solid.Vertices;
             int nTris = vertices.Count / 3;
@@ -398,6 +438,26 @@ namespace g3
             DMesh3Builder builder = new DMesh3Builder();
             builder.AppendNewMesh(false, false, false, false);
 
+            DVectorArray3d dv = double_vertices(solid);
+            if (dv != null) {
+                int ND = dv.Count;
+                int[] mapD = new int[ND];
+                var uniqueD = new Dictionary<Vector3d, int>();
+                for (int vi = 0; vi < ND; ++vi) {
+                    Vector3d v = dv[vi];
+                    int existing_idx;
+                    if (uniqueD.TryGetValue(v, out existing_idx)) {
+                        mapD[vi] = existing_idx;
+                    } else {
+                        int vid = builder.AppendVertex(v.x, v.y, v.z);
+                        uniqueD[v] = vid;
+                        mapD[vi] = vid;
+                    }
+                }
+                append_mapped_triangles(solid, builder, mapD);
+                return builder.Meshes[0];
+            }
+
             DVectorArray3f vertices = solid.Vertices;
             int N = vertices.Count;
             int[] mapV = new int[N];
@@ -426,6 +486,32 @@ namespace g3
         {
             DMesh3Builder builder = new DMesh3Builder();
             builder.AppendNewMesh(false, false, false, false);
+
+            DVectorArray3d dv = double_vertices(solid);
+            if (dv != null) {
+                int ND = dv.Count;
+                int[] mapD = new int[ND];
+                AxisAlignedBox3d boundsD = AxisAlignedBox3d.Empty;
+                for (int i = 0; i < ND; ++i)
+                    boundsD.Contain(dv[i]);
+                int binsD = tolerant_weld_bins(ND);
+                var uniqueD = new PointHashGrid3d<int>(boundsD.MaxDim / binsD, -1);
+                Vector3d[] posD = new Vector3d[ND];
+                for (int vi = 0; vi < ND; ++vi) {
+                    Vector3d v = dv[vi];
+                    var pair = uniqueD.FindNearestInRadius(v, weld_tolerance, (vid) => v.Distance(posD[vid]));
+                    if (pair.Key == -1) {
+                        int vid = builder.AppendVertex(v.x, v.y, v.z);
+                        uniqueD.InsertPoint(vid, v);
+                        mapD[vi] = vid;
+                        posD[vid] = v;
+                    } else {
+                        mapD[vi] = pair.Key;
+                    }
+                }
+                append_mapped_triangles(solid, builder, mapD);
+                return builder.Meshes[0];
+            }
 
             DVectorArray3f vertices = solid.Vertices;
             int N = vertices.Count;
@@ -469,6 +555,17 @@ namespace g3
         }
 
 
+
+        // the bins of the tolerant weld's hash grid, as in BuildMesh_TolerantWeld
+        static int tolerant_weld_bins(int N)
+        {
+            int num_bins = 256;
+            if (N > 100000) num_bins = 512;
+            if (N > 1000000) num_bins = 1024;
+            if (N > 2000000) num_bins = 2048;
+            if (N > 5000000) num_bins = 4096;
+            return num_bins;
+        }
 
         void append_mapped_triangles(STLSolid solid, DMesh3Builder builder, int[] mapV)
         {
