@@ -1044,6 +1044,22 @@ namespace geometry3Sharp.Tests
             Assert.True(quadCount > roundTripped.FaceCount / 2);
         }
 
+        // #1797: the raw Boolean result (cap fans, edges well above the target) gives a closed quad mesh, the box with a through hole (genus 1)
+        [Fact]
+        public void QuadRemeshExample_BooleanResult_IsAClosedQuadMesh()
+        {
+            QuadRemesher qr = QuadRemeshExample.BooleanResult();
+            Assert.NotNull(qr);
+            Assert.Equal(QuadRemeshStatus.Success, qr.Status);
+            Assert.True(qr.Mesh.IsClosed());
+            PolyMeshMetrics metrics = PolyMeshMetrics.Compute(qr.Result);
+            Assert.True(metrics.IsManifold);
+            Assert.Equal(0, metrics.BoundaryVertices);
+            Assert.Equal(0, metrics.EulerCharacteristic);
+            Assert.True(metrics.QuadFraction > 0.75);
+            for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
+        }
+
         [Fact]
         public void Meshing2DExample_TriangulatesAndRefinesDomainWithHoleAndRegions()
         {

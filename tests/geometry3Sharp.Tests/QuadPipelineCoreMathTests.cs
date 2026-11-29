@@ -122,7 +122,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("7E9B1EDA00A4165E", FieldHash(cf, m));
             Assert.Equal("071EA1332B78B320", PositionHash(Positions(m, cf, true), m));
             // the extraction without the repair of crossing edges drops one face (the defect of QuadRemesherCrossingTests gear/18), the repair closes it
-            var without = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = Target, PreserveCreases = true, SkipCrossingRepair = true };
+            var without = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = Target, PreserveCreases = true, SkipCrossingRepair = true, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, without.Compute());
             Assert.Equal(1, without.DroppedFaces);
             Assert.Equal("A888E4408D38CE34", PolyHash(without.Result));
@@ -137,10 +137,12 @@ namespace geometry3Sharp.Tests
         public void Torus_CurvatureAlignedAndSizeAdapted_IsPinned()
         {
             // (also MeshPrincipalCurvature, the curvature directions of the alignment: CoreMath since #1713)
+            // (the result has a hole, which the guard of #1797 would close by a second run on a refined copy: the pins are the bits of the
+            // first run, the one that exercises these paths on the input as it is)
             // the paths the gear does not take: the curvature alignment of the field (FaceDirectionFrom), the integrable frames of the size
             // adaptation (IntegrableFrames: exp, log, sin, cos) and the rotated orientations of the position field
             DMesh3 m = CrossFieldShapes.TorusMesh();
-            var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.1, CurvatureAlignment = 1, SizeAdaptation = SizeAdaptationMode.ScaleAndRotation };
+            var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.1, CurvatureAlignment = 1, SizeAdaptation = SizeAdaptationMode.ScaleAndRotation, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, q.Compute());
             Assert.True(q.SizeAdaptationApplied);
             Assert.Equal("EA066027D9CBCF0B", PositionHash(q.Positions, m));
@@ -154,9 +156,10 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Sphere_WithASizeFunction_IsPinned()
         {
-            // the size target of IntegrableFrames (the log of the asked size over the target)
+            // the size target of IntegrableFrames (the log of the asked size over the target); without the guard of #1797 (as in the torus above:
+            // the result has a hole, and the pin is of the run on the input as it is)
             DMesh3 m = CrossFieldShapes.UnitSphere();
-            var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.15, SizeAdaptation = SizeAdaptationMode.Scale, SizeFunction = p => 0.15 + 0.05 * p.z };
+            var q = new QuadRemesher(new DMesh3(m)) { TargetEdgeLength = 0.15, SizeAdaptation = SizeAdaptationMode.Scale, SizeFunction = p => 0.15 + 0.05 * p.z, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, q.Compute());
             Assert.True(q.SizeAdaptationApplied);
             Assert.Equal("C51C2AD111C3D75E", PositionHash(q.Positions, m));
