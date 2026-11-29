@@ -412,8 +412,9 @@ namespace geometry3Sharp.Tests
         /// the cost after one big patch: a smooth sphere (one patch of 15000 vertices) first, then 15000 small patches (pairs
         /// of triangles folded at 20 degrees, each its own component). The work is counted: one curvature run over all
         /// patches, and the vertex map reset through each patch's own vertices (at most the patches' vertices in all, not
-        /// patches times the largest patch). And timed loosely: both together cost no more than twice the sphere alone plus the
-        /// small patches alone
+        /// patches times the largest patch). No wall time (#1933: a ratio of times failed under load): the counts of both together are
+        /// the sum of the parts, and the map resets are counted in the reset loop, so a reset of the whole map per patch (15000 x
+        /// 72000 entries) shows in them
         /// </summary>
         [Fact]
         public void BigPatchThenManySmall_LinearCost()
@@ -429,22 +430,27 @@ namespace geometry3Sharp.Tests
             }
             var both = new DMesh3(sphere);
             new MeshEditor(both).AppendMesh(small);
-            var stats = new RemeshSizing.CurvatureStats();
-            double[] L = RemeshSizing.CurvatureLengths(both, 1e-3, 1e-3 * both.CachedBounds.DiagonalLength, RemeshSizing.DefaultGradation,
-                RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds, stats);
+            RemeshSizing.CurvatureStats Stats(DMesh3 m, out double[] L)
+            {
+                var st = new RemeshSizing.CurvatureStats();
+                L = RemeshSizing.CurvatureLengths(m, 1e-3, 1e-3 * m.CachedBounds.DiagonalLength, RemeshSizing.DefaultGradation,
+                    RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds, st);
+                return st;
+            }
+            var stats = Stats(both, out double[] L);
+            var sBig = Stats(sphere, out _);
+            var sSmall = Stats(small, out _);
             Assert.True(L[0] > 0, "the sphere has lengths");
             Assert.Equal(15001, stats.Patches);
             Assert.Equal(1, stats.CurvatureRuns);
             Assert.Equal(sphere.VertexCount + small.VertexCount, stats.PatchVertices);
+            // the sum of the parts: the patches and their vertices; the resets are the small patches' own plus the sphere's vertices
+            // once (the map is reset through the previous patch only; the sphere alone, one patch, resets nothing)
+            Assert.Equal(sBig.Patches + sSmall.Patches, stats.Patches);
+            Assert.Equal(sBig.PatchVertices + sSmall.PatchVertices, stats.PatchVertices);
+            Assert.Equal(0, sBig.MapResets);
+            Assert.Equal(sSmall.MapResets + sphere.VertexCount, stats.MapResets);
             Assert.True(stats.MapResets <= stats.PatchVertices, $"{stats.MapResets} resets for {stats.PatchVertices} patch vertices");
-            double time(DMesh3 m)
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                Lengths(m, 1e-3);
-                return sw.Elapsed.TotalSeconds;
-            }
-            double tBig = time(sphere), tSmall = time(small), tBoth = time(both);
-            Assert.True(tBoth < 2 * (tBig + tSmall) + 0.1, $"both {tBoth} s, alone {tBig} + {tSmall} s");
         }
 
         /// <summary> two components, one curved and one flat: the flat one keeps no length (NaN), the curved one has its own </summary>
