@@ -645,7 +645,7 @@ namespace g3
             bool collapse = h <= tolS;
             if (!collapse && h <= w.Xi + 8 * cEps && h + 2 * Pc <= PinSlack * cEps && double.IsPositiveInfinity(maxDistU)) {
                 int q = csx <= 0 ? edgeA[e2] : (csx >= len ? edgeB[e2] : -1);
-                // (and w reaches q: the proof needs q's distance within sigma + |Sq| + xi, which a q outside w's clip does not have from w)
+                // (and w reaches q: the proof needs q's recorded distance sigma + |Sq|, which a q outside w's clip does not have from w)
                 double tq = (q == pv) ? (left ? 0 : xc) : (left ? xc : L), Etq = EP(w, tq, L);
                 collapse = q >= 0 && kind[q] == 1 && tq >= t0 - Etq && tq <= t1 + Etq;
             }
@@ -795,7 +795,7 @@ namespace g3
         }
 
         // E = a + b - c (see MakeChild) with the rounding of the three lengths (each a Hyp of rounded differences: 4 Eps relative, doubled) and
-        // of the frame (S and Xp each within the hop error dHop: a moves by 2 dHop, b and c by dHop)
+        // of the frame: one common motion of S and Xp (the same direction from A) plus the product roundings, at most 2.5 dHop (GEODESICS.md A.7 (e))
         static double EndE(double a, double b, double c, double dHop) => Math.Max(a + b - c, 0) + 8 * Eps * (a + b + c) + 8 * dHop;
 
         // the largest position error (in cEps) at which a pin may drop its angle term: the slack every pseudo-source window carries

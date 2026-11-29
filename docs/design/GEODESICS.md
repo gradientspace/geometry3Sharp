@@ -1254,7 +1254,7 @@ Xi is a distance error that also holds the openings, not a position error. Four 
 which was the intent of rule 4, with the right quantity. Collapse also when h <= xi + 8 cEps and all of the following hold:
 - the origin projects outside the edge, on the side of its end vertex q (csx <= 0 or csx >= len);
 - q is a pseudo-source (saddle, boundary or source);
-- w reaches q: q's coordinate on the parent edge lies in the child's clip [t0, t1], widened by EP there. The proof below needs q's recorded distance to be at most sigma + |S q| + xi, which w gives only for a q its rays reach (review of 2026-11-29: with EP(0) < B0 < xc the collapse dropped the fan of [B0, xc] while q got its distance from another window, up to about 2 h longer);
+- w reaches q: q's coordinate on the parent edge lies in the child's clip [t0, t1], widened by EP there. The proof below needs q's recorded distance to be at most sigma + |S q| (what `RecordEnds` and `Propagate`'s `SetDist` record from w), which w gives only for a q its rays reach (review of 2026-11-29: with EP(0) < B0 < xc the collapse dropped the fan of [B0, xc] while q got its distance from another window, up to about 2 h longer);
 - h + 2 P_c <= PinSlack cEps;
 - MaxDistance is infinite. With a finite one, q may lie beyond it and never emit, while points of the dropped fan up to h closer are within it.
 
@@ -1263,7 +1263,7 @@ which was the intent of rule 4, with the right quantity. Collapse also when h <=
 - The path q -> X_u (along the edge) -> x (along the ray) is a surface path from q. Its excess over the straight |S* x| is
   g(u) = |S* q| + u - |S* X_u| = sqrt(d^2 + h*^2) + u - sqrt((d + u)^2 + h*^2).
 - g(0) = 0 and g'(u) = 1 - (d + u) / sqrt((d + u)^2 + h*^2) >= 0, so g grows towards its limit sqrt(d^2 + h*^2) - d <= h*.
-- So q's windows, which exist because q is a pseudo-source, reach every point of the dropped fan within h* + |S - S*| <= h + 2 P_c of its distance. They start from q's recorded distance, at most sigma + |S q| + xi because w reaches q.
+- So q's windows, which exist because q is a pseudo-source, reach every point of the dropped fan within h* + |S - S*| <= h + 2 P_c of its distance. They start from q's recorded distance, at most sigma + |S q| because w reaches q (with + xi there, the slack PinSlack cEps would not cover the fan).
 - Every emission window carries PinSlack cEps (64 cEps) in its xi, which covers this.
 
 *Realisability.* Unchanged: rule 4' collapses in a subset of the cases rule 4 did.
@@ -1309,10 +1309,12 @@ where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_
 
 *Rounding margins of E (8 Eps (a + b + c) + 8 delta_hop).*
 - Each of the lengths a = |S Xp|, b = |Xp x|, c = |S x| is a `Hyp` of two rounded differences. Its relative error is at most 4 Eps (1 per difference, at most 2 for the root of the sum of squares), so the computed a + b - c is within 4 Eps (a + b + c) of the exact value. The margin doubles that.
-- The frame change. x is a point of the child's edge, exact in the child's frame. S and Xp are carried over from the parent's frame by the child's direction u = (B - A) / len, whose rounding is up to 4 Eps (|A| + |B|) / len (norms L1, as in (P)):
-  - S: |r| times that, plus 4 Eps (|S| + |A| + |B|) for the differences and products: at most delta_hop / 2.
-  - Xp: the same with Xp - A in place of r. This holds only because Xp lies between S and the child edge's crossing: Xp is a clip end on the parent's edge, and the clip lies between the parent's end vertex or the split vertex and the crossing of the ray through it, so |Xp - A| <= 2 |r| + len (it does not hold for an arbitrary point). With |Xp| <= |A| + |Xp - A|, len <= |A| + |B| and |r| <= |S| + |A|, the error is at most 8 Eps |r| (|A| + |B|) / len + 8 Eps |S| + 24 Eps (|A| + |B|) <= 3 delta_hop.
-  - a moves by at most e_S + e_Xp, b by e_Xp and c by e_S: E by at most 2 e_S + 2 e_Xp <= 7 delta_hop. The margin is 8 delta_hop (it was 4 delta_hop, and 16 cEps before delta_hop, which this bound does not justify; review of 2026-11-29).
+- The frame change. x is a point of the child's edge, exact in the child's frame. S and Xp are carried over from the parent's frame by one and the same map: the child's direction u~ = (B - A) / len from A. So the frame's error is one common motion of S and Xp, not two independent ones (bound review of 2026-11-29):
+  - u~ is normalised by its own computed length, so |u~| = 1 within about 2 Eps: a scale error of 2 Eps, inside 8 Eps (a + b + c).
+  - Its angle is off by at most eta = 4 Eps (|A| + |B|) / len (norms L1, as in (P)). Turning S and Xp together by that angle about A leaves a = |S Xp| unchanged; for b and c it is the same as turning x the other way about A, which moves x by at most eta |x - A| <= eta len = 4 Eps (|A| + |B|) <= delta_hop / 2. E is 2-Lipschitz in x, so this moves E by at most delta_hop.
+  - The differences and products round S's coordinates by at most 4 Eps (|S| + |A| + |B|) <= delta_hop / 2, and Xp's by at most 4 Eps (|Xp| + |A| + |B|) <= cEps <= delta_hop / 4 (Xp lies on the parent edge, |Xp| <= L).
+  - a moves by both roundings, b by Xp's and the motion of x, c by S's and the motion of x: E by at most 2 (delta_hop / 2) + 2 (delta_hop / 4) + delta_hop = 2.5 delta_hop. Nothing here depends on where Xp lies, so the closed clips at a flat c (t0 = B0 > xc, or B1 < xc, by up to Es) are covered too.
+  - The margin is 8 delta_hop. 4 delta_hop was sound as well by this argument, and the mutant 8 -> 4 survives the bound tests accordingly; the first written argument of this amendment (two independent errors e_S + e_Xp, with |Xp - A| <= 2 |r| + len) gave 7 delta_hop and is withdrawn: its premise fails at those closed clips. 16 cEps before delta_hop was too small for short child edges.
 
 *Small openings.* The charge is computed only when 2 errU > 1e-10 of the extent. Below that the old charge 2 errU stays: it is an upper bound of the new one, so the shortcut is sound, and it keeps the cost of the charge off the many windows with tiny openings (plane and ridge grids: +22 % time without it, -3 % / +4 % with it).
 
