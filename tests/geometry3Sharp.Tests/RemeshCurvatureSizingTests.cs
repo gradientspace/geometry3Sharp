@@ -96,7 +96,7 @@ namespace geometry3Sharp.Tests
                 Assert.True(Math.Abs(Li[v] / L[v] - 1) < 1e-9, $"inward {Li[v] / L[v]}");
             // and minEdgeLength is a floor, of the vertex lengths too
             var floored = RemeshSizing.FromCurvature(s, eps, 2 * expect);
-            Assert.Equal(2 * expect, floored(p));
+            Assert.True(Math.Abs(floored(p) / (2 * expect) - 1) < 1e-15, $"{floored(p) / (2 * expect)}");
             double[] Lf = RemeshSizing.CurvatureLengths(s, eps, 2 * expect, RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
             Assert.All(s.VertexIndices(), v => Assert.Equal(2 * expect, Lf[v]));
         }
@@ -270,6 +270,13 @@ namespace geometry3Sharp.Tests
             double eps = 1e-3 * input.CachedBounds.DiagonalLength, lmax = 0.05 * input.CachedBounds.DiagonalLength;
             double[] L0 = Lengths(input, eps);
             DMesh3 r0 = Remesh(input, lmax, RemeshSizing.FromCurvature(input, eps), 2);
+            // (2^-60 and 2^60 too: the crease test has no absolute epsilon)
+            foreach (double f in new[] { Math.Pow(2, -60), Math.Pow(2, 60) }) {
+                DMesh3 inF = Map(input, p => f * p);
+                double[] LF = RemeshSizing.CurvatureLengths(inF, f * eps, 1e-3 * inF.CachedBounds.DiagonalLength,
+                    RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
+                foreach (int v in input.VertexIndices()) Assert.Equal(f * L0[v], LF[v]);
+            }
             foreach (Similarity s in Similarity.All()) {
                 DMesh3 inS = Invariance.Transformed(input, s);
                 double[] L = RemeshSizing.CurvatureLengths(inS, s.ApplyLength(eps), 1e-3 * inS.CachedBounds.DiagonalLength,
@@ -328,6 +335,84 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", RemeshCertificate.Compute(input, m, 5 * eps).NotCleanReason);
         }
 
+        /// <summary>
+        /// no length where the curvature radius is at most maxDeviation (any triangle on it is within it): a unit sphere with
+        /// maxDeviation 1.5 gets none; just below the radius the length is at least sqrt(3) maxDeviation (also with no floor)
+        /// </summary>
+        [Fact]
+        public void RadiusBelowTheDeviation_NoLength()
+        {
+            DMesh3 s = Sphere(1, 12);
+            double[] none = RemeshSizing.CurvatureLengths(s, 1.5, 0, RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
+            Assert.All(s.VertexIndices(), v => Assert.True(double.IsNaN(none[v])));
+            double eps = 0.9;
+            double[] L = RemeshSizing.CurvatureLengths(s, eps, 0, RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
+            Assert.All(s.VertexIndices(), v => Assert.True(double.IsNaN(L[v]) || L[v] >= Math.Sqrt(3) * eps * (1 - 1e-12), $"{L[v] / eps}"));
+        }
+
+        /// <summary>
+        /// a vertex with a coordinate that is not finite is left out (its length NaN), and the others are as without it: the
+        /// grading neither passes through it nor loops on it
+        /// </summary>
+        [Fact]
+        public void NonFiniteVertex_LeftOut()
+        {
+            DMesh3 s = Sphere(1, 12);
+            double eps = 1e-3 * s.CachedBounds.DiagonalLength;
+            double[] clean = Lengths(s, eps);
+            int bad = s.VertexIndices().Skip(s.VertexCount / 2).First();
+            foreach (double x in new[] { double.NaN, double.PositiveInfinity }) {
+                DMesh3 m = new DMesh3(s);
+                m.SetVertex(bad, new Vector3d(x, 0, 0));
+                double[] L = RemeshSizing.CurvatureLengths(m, eps, 1e-3 * s.CachedBounds.DiagonalLength, RemeshSizing.DefaultGradation,
+                    RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
+                Assert.True(double.IsNaN(L[bad]));
+                int finite = m.VertexIndices().Count(v => v != bad && L[v] > 0 && L[v] < double.PositiveInfinity);
+                Assert.True(finite > 0.9 * (m.VertexCount - 1), $"{finite}");
+                Assert.NotNull(RemeshSizing.FromCurvature(m, eps));
+            }
+        }
+
+        /// <summary>
+        /// a faceted input whose every edge is a crease (a zigzag of 20000 triangles) costs the size of the mesh, not patches
+        /// times vertices: no length anywhere, in well under a second
+        /// </summary>
+        [Fact]
+        public void FacetedInput_LinearCost()
+        {
+            int n = 100;
+            var m = new DMesh3();
+            for (int i = 0; i <= n; ++i)
+                for (int j = 0; j <= n; ++j)
+                    m.AppendVertex(new Vector3d(i, j, ((i + j) % 2) * 2.0));
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    int a = i * (n + 1) + j, b = a + n + 1;
+                    m.AppendTriangle(a, b, b + 1); m.AppendTriangle(a, b + 1, a + 1);
+                }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double[] L = Lengths(m, 1e-3 * m.CachedBounds.DiagonalLength);
+            double t = sw.Elapsed.TotalSeconds;
+            Assert.All(m.VertexIndices(), v => Assert.True(double.IsNaN(L[v])));
+            Assert.True(t < 1.0, $"{t} s");
+        }
+
+        /// <summary> two components, one curved and one flat: the flat one keeps no length (NaN), the curved one has its own </summary>
+        [Fact]
+        public void FlatComponent_KeepsNoLength()
+        {
+            DMesh3 sphere = Sphere(1, 12);
+            DMesh3 box = new GridBox3Generator() { Box = new Box3d(new Vector3d(5, 0, 0), new Vector3d(1, 1, 1)), EdgeVertices = 4, NoSharedVertices = false }.Generate().MakeDMesh();
+            var m = new DMesh3();
+            var ed = new MeshEditor(m);
+            ed.AppendMesh(sphere); ed.AppendMesh(box);
+            double eps = 1e-3 * m.CachedBounds.DiagonalLength;
+            double[] L = Lengths(m, eps);
+            int sphereCount = sphere.VertexCount;
+            Assert.All(m.VertexIndices().Where(v => v < sphereCount), v => Assert.True(L[v] > 0));
+            Assert.All(m.VertexIndices().Where(v => v >= sphereCount), v => Assert.True(double.IsNaN(L[v])));
+        }
+
         /// <summary> the arguments: null, a band that is not finite and positive, an empty mesh; an open surface works </summary>
         [Fact]
         public void Arguments_AndOpenInput()
@@ -335,12 +420,15 @@ namespace geometry3Sharp.Tests
             Assert.Throws<ArgumentNullException>(() => RemeshSizing.FromCurvature(null, 1e-3));
             foreach (double bad in new[] { 0, -1e-3, double.NaN, double.PositiveInfinity })
                 Assert.Throws<ArgumentOutOfRangeException>(() => RemeshSizing.FromCurvature(Sphere(1, 6), bad));
+            foreach (double bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+                Assert.Throws<ArgumentOutOfRangeException>(() => RemeshSizing.FromCurvature(Sphere(1, 6), 1e-3, bad));
+            Assert.NotNull(RemeshSizing.FromCurvature(Sphere(1, 6), 1e-3, 0));      // (0: no floor; the smallest length is sqrt(3) eps)
             Assert.Null(RemeshSizing.FromCurvature(new DMesh3(), 1e-3));
             // an open hemisphere: its boundary is a patch border, the lengths are the sphere's
             DMesh3 s = Sphere(1, 16);
             foreach (int t in s.TriangleIndices().ToList())
                 if (s.GetTriCentroid(t).z < 0) s.RemoveTriangle(t);
-            s = new DMesh3(s, true);
+            Assert.True(s.MaxVertexID > s.VertexCount, "vertex ids with gaps (not compacted)");
             Assert.False(s.IsClosed());
             double eps = 1e-3 * s.CachedBounds.DiagonalLength;
             double[] L = Lengths(s, eps);

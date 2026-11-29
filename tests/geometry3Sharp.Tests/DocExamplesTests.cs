@@ -464,10 +464,16 @@ namespace geometry3Sharp.Tests
             DMesh3 input = new DMesh3(m), plain = new DMesh3(m);
             double target = 0.08 * input.CachedBounds.DiagonalLength;
             CurvatureSizingExample.Run(m, target, 1e-3, walls: true);
-            RemeshExample.Run(plain, target);
+            // the same remesh without the fields
+            var rem = new Remesher(plain);
+            rem.SetTargetEdgeLength(target);
+            rem.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+            MeshConstraintUtil.PreserveBoundaryAndFeatures(rem, 30);
+            rem.ApplySafePreset();
+            for (int pass = 0; pass < 10; ++pass) rem.BasicRemeshPass();
             Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
             Assert.True(RemeshCertificate.Compute(input, m).Passed);
-            // finer than the plain remesh at the same global target (the round edges), coarser where flat
+            // finer than the same remesh without the fields (the round edges are refined, the flat faces keep the target)
             Assert.True(m.TriangleCount > plain.TriangleCount, $"{m.TriangleCount} {plain.TriangleCount}");
         }
 

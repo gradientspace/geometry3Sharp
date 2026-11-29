@@ -94,11 +94,14 @@ namespace gs
         ///   - Creases (a dihedral angle above 30 degrees) and boundaries split the input into smooth patches; the curvature is
         ///     computed on each patch on its own, so a crease does not count as curvature (it would refine every feature line to
         ///     minEdgeLength) and a vertex on a crease gets the smallest length of its patches (a cylinder's rim: its side).
-        ///   - A flat patch (k = 0) gives no length; neither does a vertex whose curvature radius is below maxDeviation / 2 (any
-        ///     edge length is then within maxDeviation). These vertices get the graded length below, or none (NaN: the global
-        ///     target) if no vertex of their part has one.
+        ///   - A flat patch (k = 0) gives no length; neither does a vertex whose curvature radius is at most maxDeviation (any
+        ///     triangle on it is then within maxDeviation; the smallest length is sqrt(3) maxDeviation, at radius maxDeviation),
+        ///     a vertex with a coordinate that is not finite (it is left out), nor one triangle alone between creases. A triangle
+        ///     of zero area has no normal and counts as bounded by creases. These vertices get the graded length below, or none
+        ///     (NaN: the global target) if no vertex of their connected part has one.
         ///   - The vertex lengths are graded (gradient limiting, Persson 2006: L(v) at most L(u) + 0.3 |uv| along the edges),
-        ///     at least minEdgeLength (default 1e-3 of the bounding box diagonal), and interpolated over the input triangle
+        ///     at least minEdgeLength (negative: the default, 1e-3 of the bounding box diagonal; NaN or infinite:
+        ///     ArgumentOutOfRangeException), and interpolated over the input triangle
         ///     nearest to a point as in FromWallThickness: continuous.
         /// Remesher caps the field by its global lengths, so the global target is the longest edge; edges get shorter where the
         /// surface curves. A surface of the same largest curvature everywhere (sphere, cylinder, torus) gets one length: no
@@ -120,6 +123,8 @@ namespace gs
                 throw new ArgumentNullException(nameof(input));
             if (!(maxDeviation > 0) || double.IsInfinity(maxDeviation))
                 throw new ArgumentOutOfRangeException(nameof(maxDeviation), "must be finite and > 0");
+            if (double.IsNaN(minEdgeLength) || double.IsInfinity(minEdgeLength))
+                throw new ArgumentOutOfRangeException(nameof(minEdgeLength), "must be finite (negative: the default)");
             DMesh3 copy = new DMesh3(input);
             if (copy.TriangleCount == 0)
                 return null;
@@ -136,12 +141,29 @@ namespace gs
         {
             double eps = maxDeviation;
             double cosCrease = Math.Cos(creaseAngleDegrees * Math.PI / 180);
+            bool[] finite = new bool[m.MaxVertexID];
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                finite[v] = MathUtil.IsFinite(p.x) && MathUtil.IsFinite(p.y) && MathUtil.IsFinite(p.z);
+            }
+            // the triangles' normals, not normalized (relative tests only: no absolute epsilon, so any 2^k scale reads the same)
+            var nrm = new Vector3d[m.MaxTriangleID];
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tv = m.GetTriangle(t);
+                Vector3d a = m.GetVertex(tv.a);
+                nrm[t] = (m.GetVertex(tv.b) - a).Cross(m.GetVertex(tv.c) - a);
+            }
+            // a crease: a boundary, a dihedral above the angle, or a triangle without a normal (zero area, not finite)
             bool crease(int eid)
             {
                 if (m.IsBoundaryEdge(eid))
                     return true;
                 Index2i et = m.GetEdgeT(eid);
-                return !(m.GetTriNormal(et.a).Dot(m.GetTriNormal(et.b)) >= cosCrease);
+                Vector3d na = nrm[et.a], nb = nrm[et.b];
+                double la = na.Length, lb = nb.Length;
+                if (!(la > 0) || !(lb > 0) || double.IsInfinity(la) || double.IsInfinity(lb))
+                    return true;
+                return !((na / la).Dot(nb / lb) >= cosCrease);
             }
             // the smooth patches: triangles joined across edges that are no crease (in id order, breadth first)
             int[] patchOf = new int[m.MaxTriangleID];
@@ -173,24 +195,41 @@ namespace gs
             }
             double[] L = new double[m.MaxVertexID];
             for (int i = 0; i < L.Length; ++i) L[i] = double.NaN;
+            // each patch as its own mesh (a local vertex map: the cost is the patch's size, not the mesh's)
+            var map = new Dictionary<int, int>();
+            var back = new List<int>();
             foreach (int[] patch in patches) {
-                var sub = new DSubmesh3(m, patch);
-                var pc = MeshPrincipalCurvature.Compute(sub.SubMesh, smoothingRounds);
-                foreach (int sv in sub.SubMesh.VertexIndices()) {
-                    if (pc.Valid[sv] == false)
+                if (patch.Length < 2)
+                    continue;       // (one triangle: its vertex normals are its normal, k = 0)
+                map.Clear(); back.Clear();
+                var sub = new DMesh3();
+                foreach (int t in patch) {
+                    Index3i tv = m.GetTriangle(t);
+                    for (int k = 0; k < 3; ++k)
+                        if (!map.ContainsKey(tv[k])) {
+                            map[tv[k]] = sub.AppendVertex(m.GetVertex(tv[k]));
+                            back.Add(tv[k]);
+                        }
+                    sub.AppendTriangle(map[tv.a], map[tv.b], map[tv.c]);
+                }
+                var pc = MeshPrincipalCurvature.Compute(sub, smoothingRounds);
+                foreach (int sv in sub.VertexIndices()) {
+                    int v = back[sv];
+                    if (pc.Valid[sv] == false || finite[v] == false)
                         continue;
                     double k = Math.Max(Math.Abs(pc.K1[sv]), Math.Abs(pc.K2[sv]));
-                    if (!(k > 0) || double.IsInfinity(k))
+                    // (a curvature radius 1 / k at most eps: any triangle on it is within eps)
+                    if (!(k * eps < 1) || !(k > 0) || double.IsInfinity(k))
                         continue;
                     double q = 6 * eps / k - 3 * eps * eps;
                     if (!(q > 0) || double.IsInfinity(q))
                         continue;
                     double l = Math.Max(Math.Sqrt(q), minEdgeLength);
-                    int v = sub.MapVertexToBaseMesh(sv);
                     if (!(L[v] <= l)) L[v] = l;
                 }
             }
-            // gradient limiting along the edges (Dijkstra from every vertex with a length; ties by vertex id)
+            // gradient limiting along the edges (Dijkstra from every vertex with a length; ties by vertex id). Vertices that
+            // are not finite take part in nothing (their candidates would be NaN)
             var heap = new SortedSet<(double, int)>();
             foreach (int v in m.VertexIndices())
                 if (!double.IsNaN(L[v])) heap.Add((L[v], v));
@@ -199,8 +238,10 @@ namespace gs
                 heap.Remove(heap.Min);
                 Vector3d pv = m.GetVertex(v);
                 foreach (int u in m.VtxVerticesItr(v)) {
+                    if (finite[u] == false)
+                        continue;
                     double cand = l + gradation * pv.Distance(m.GetVertex(u));
-                    if (L[u] <= cand)
+                    if (!(cand < double.PositiveInfinity) || L[u] <= cand)
                         continue;
                     if (!double.IsNaN(L[u])) heap.Remove((L[u], u));
                     L[u] = cand;

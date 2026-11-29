@@ -17,14 +17,21 @@ it by `MinEdgeLength` / `MaxEdgeLength`). The remesher itself is unchanged.
   smooth patches. The curvature is computed on each patch on its own: a box edge would otherwise read as k ~ 1 / edge length and
   refine every feature line down to `minEdgeLength`. A vertex on several patches takes the smallest length (a cylinder's rim: its
   side's).
-- **No length:** a flat patch (k = 0); a curvature radius below eps / 2 (any edge is then within eps); an invalid vertex.
+- **No length:** a flat patch (k = 0); a curvature radius at most eps (any triangle on it is then within eps; the formula needs
+  r >= eps, and the smallest length, at r = eps, is sqrt(3) eps); an invalid vertex; a vertex with a coordinate that is not finite
+  (left out of the grading too); one triangle alone between creases. A triangle of zero area has no normal: its edges count as
+  creases.
+- **Creases are read from unnormalized cross products** (normalized by their own length, no absolute epsilon), so the field scales
+  by 2^k bit for bit at any scale (tested at 2^-60 and 2^60). Each patch is copied with a local vertex map, so the cost is the
+  mesh's size, not patches times vertices (a zigzag of 20000 triangles, every edge a crease: well under a second).
 - **Grading** (gradient limiting, Persson 2006): along the edges, L(v) at most L(u) + 0.3 |uv|, by Dijkstra from every vertex
   with a length (ties by vertex id, deterministic). Vertices without a length of their own get the graded one; a connected part
   without any keeps NaN.
 - **Floor** `minEdgeLength` (default 1e-3 of the diagonal), and the field at a point is interpolated over the nearest input
   triangle from its vertices, as in `FromWallThickness` (the two share the code).
 - **Public surface** (owner): `FromCurvature(input, maxDeviation, minEdgeLength = -1)`. Gradation (0.3), crease angle (30 degrees)
-  and smoothing rounds (1) are internal until a need shows.
+  and smoothing rounds (1) are internal until a need shows. `minEdgeLength`: negative is the default, NaN or infinite throws, 0
+  is no floor.
 
 ## 2. Upper bound, before the build (2026-11-28)
 
