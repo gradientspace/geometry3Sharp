@@ -65,8 +65,10 @@ ESTIMATE_ANCHORS = [
      '56728091ee5be31c5c6e3e51435effbe097fb11fa72f9cb4750b8ed7d4168d76'),
 ]
 
+# (pinned for drift detection only; the digest follows the offset scaling of #1726, which moved `offset *= coarsening` into the
+# two branches with a single rounding of offset * coarse / alpha. The modelled `coarse / alpha > cap` and `alpha *= cap` are unchanged.)
 WRAP_ANCHORS = [
-    ('if (MaxEstimatedTriangles > 0 && EstimatedTriangles > MaxEstimatedTriangles) {', 'UsedAlpha = alpha; UsedOffset = offset;', '719f8fbd756e6581e3e1596776b988f09da90c6f3753841950563afd11405cc0'),
+    ('if (MaxEstimatedTriangles > 0 && EstimatedTriangles > MaxEstimatedTriangles) {', 'UsedAlpha = alpha; UsedOffset = offset;', 'efd14087148fc6212c1b00d6ec25dbd7d98a9cd2075c5b4351cae9e02e00a547'),
 ]
 
 
