@@ -50,6 +50,7 @@ on:
       - 'mesh_ops/AlphaWrapQualityPass.cs'
       - 'math/AdaptivePredicates.cs'
       - 'mesh_generators/DualContouring.cs'
+      - 'mesh_ops/PassageWrap.cs'
       - 'mesh_ops/ContouringTopologyCertificate.cs'
       - 'math/ExactSlopeKernel.cs'
       - 'comp_geom/Delaunay3.cs'
@@ -148,6 +149,7 @@ jobs:
           Z3_ALPHA_WRAP_ROUNDS_CONFLICTS_REPORT: z3-alpha-wrap-rounds-conflicts-report.json
           Z3_MAY_MEET_BOX_REPORT: z3-may-meet-box-report.json
           Z3_SLOPE_APPROX_REPORT: z3-slope-approx-report.json
+          Z3_PASSAGE_WRAP_REPORT: z3-passage-wrap-report.json
           Z3_LIMB_NEGATION_REPORT: z3-limb-negation-report.json
           Z3_TETRAHEDRA_SHARED_FACES_REPORT: z3-tetrahedra-shared-faces-report.json
           Z3_DELAUNAY3_COSPHERICAL_REPORT: z3-delaunay3-cospherical-report.json
@@ -190,6 +192,7 @@ jobs:
             z3-alpha-wrap-rounds-conflicts-report.json
             z3-may-meet-box-report.json
             z3-slope-approx-report.json
+            z3-passage-wrap-report.json
             z3-limb-negation-report.json
             z3-tetrahedra-shared-faces-report.json
             z3-delaunay3-cospherical-report.json
