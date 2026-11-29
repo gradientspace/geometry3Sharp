@@ -314,12 +314,27 @@ namespace gs
         }
 
         /// <summary> what one VolumeIoUAtLeast did (for tests and the benchmark) </summary>
+        /// <summary>
+        /// the volume check evaluates the samples of a round in Morton order (the votes are written at the sample's own index, so the result is the same bit for bit)
+        /// from this many triangles of the larger of the two meshes on: below it the sort costs more than the cache locality of the winding queries gives
+        /// (1 to 2 ms of a 5 to 17 ms check at 12 to 100 triangles; from about 1000 triangles on the saving is 11 to 50 %: benchmarks/MeshRepairBenchmark/MORTON_VOLUME_PILOT.md)
+        /// </summary>
+        internal const int MortonMinTriangles = 1000;
+
+        internal static bool SortsSamplesByMorton(int inputTriangles, int resultTriangles)
+        {
+            return Math.Max(inputTriangles, resultTriangles) >= MortonMinTriangles;
+        }
+
         internal sealed class VolumeCheckStats
         {
             /// <summary> the cells were used (both meshes winding-closed); otherwise the region of sample_region </summary>
             internal bool Cells;
             /// <summary> the cells were built but sampled more volume than the region, which was used instead </summary>
             internal bool CellsRejected;
+            /// <summary> null: by MortonMinTriangles (the default); true / false: always / never (tests, benchmarks) </summary>
+            internal bool? SortSamplesByMorton;
+            internal int MortonSortedSamples;
             internal int Samples, UnionSamples, SampledCells, ChildTests, Depth, Unclassified, WindingEvaluations;
             /// <summary> volume of the sampled region, and of the cells known to be in the union (exactly) </summary>
             internal double SampledVolume, KnownUnion, KnownBoth;
@@ -476,6 +491,7 @@ namespace gs
                     minIoU, out iou, samples, seed, z, stats, useCells, childBudget);
             var timer = System.Diagnostics.Stopwatch.StartNew();
             bool atLeast;
+            bool sort = stats?.SortSamplesByMorton ?? SortsSamplesByMorton(input.Mesh.TriangleCount, result.Mesh.TriangleCount);
             if (useCells && result.Mesh.TriangleCount > 0 && input.WindingClosed && result.WindingClosed) {
                 AxisAlignedBox3d root = TriangleBounds(input.Mesh);
                 root.Contain(TriangleBounds(result.Mesh));
@@ -490,7 +506,7 @@ namespace gs
                         stats.BuildTicks = timer.ElapsedTicks;
                     }
                     timer.Restart();
-                    atLeast = volume_iou_at_least(input.Inside, region, null, result.Inside, minIoU, out iou, samples, seed, z, stats);
+                    atLeast = volume_iou_at_least(input.Inside, region, null, result.Inside, minIoU, out iou, samples, seed, z, stats, sort);
                     goto done;
                 }
                 if (stats != null) {
@@ -506,13 +522,13 @@ namespace gs
                     stats.BuildTicks = timer.ElapsedTicks;
                 }
                 timer.Restart();
-                atLeast = volume_iou_at_least(input.Inside, null, cells, result.Inside, minIoU, out iou, samples, seed, z, stats);
+                atLeast = volume_iou_at_least(input.Inside, null, cells, result.Inside, minIoU, out iou, samples, seed, z, stats, sort);
             } else {
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
                 if (stats != null)
                     stats.BuildTicks = timer.ElapsedTicks;
                 timer.Restart();
-                atLeast = volume_iou_at_least(input.Inside, region, null, result.Inside, minIoU, out iou, samples, seed, z, stats);
+                atLeast = volume_iou_at_least(input.Inside, region, null, result.Inside, minIoU, out iou, samples, seed, z, stats, sort);
             }
         done:
             if (stats != null)
@@ -528,7 +544,7 @@ namespace gs
         public static bool VolumeIoUAtLeast(Func<Vector3d, bool> referenceInside, AxisAlignedBox3d box, DMesh3 result, double minIoU, out double iou, int samples = 100000, int seed = 1, double z = 4)
         {
             box.Expand(0.01 * box.DiagonalLength);
-            return volume_iou_at_least(referenceInside, new SampleRegion(box), null, SolidInside(result), minIoU, out iou, samples, seed, z, null);
+            return volume_iou_at_least(referenceInside, new SampleRegion(box), null, SolidInside(result), minIoU, out iou, samples, seed, z, null, SortsSamplesByMorton(0, result.TriangleCount));   // (the reference is a function: the result's size decides)
         }
 
         // erfc(x) for x >= 0, fractional error below 1.2e-7 (Chebyshev fit; W. H. Press et al., Numerical Recipes, 6.2)
@@ -600,7 +616,7 @@ namespace gs
         }
 
         static bool volume_iou_at_least(Func<Vector3d, bool> referenceInside, SampleRegion region, VolumeSampleCells cells, Func<Vector3d, bool> resultInside,
-            double minIoU, out double iou, int samples, int seed, double z, VolumeCheckStats stats)
+            double minIoU, out double iou, int samples, int seed, double z, VolumeCheckStats stats, bool sortSamples)
         {
             double K = 0, Ko = 0, Kb = 0, S = 0, knownInput = 0;
             if (cells != null) {
@@ -619,14 +635,23 @@ namespace gs
             double maxShare = 1 - minIoU;
             int round = Math.Max(1, samples / 32);
             double pLow = 0, pHigh = 1;
+            ulong[] packedOrder = null;
             while (samples > 0) {
                 int end = Math.Min(samples, done + round);
                 for (int k = done; k < end; ++k)        // same sequence as VolumeIoU (on the region path)
                     pts[k] = cells != null ? cells.Next(rnd) : region.Next(rnd);
-                gParallel.ForEach(Interval1i.FromToInclusive(done, end - 1), (k) => {
-                    bool a = referenceInside(pts[k]), b = resultInside(pts[k]);
-                    cls[k] = (a ? 1 : 0) | (b ? 2 : 0);
-                });
+                void Classify(int index)
+                {
+                    bool a = referenceInside(pts[index]), b = resultInside(pts[index]);
+                    cls[index] = (a ? 1 : 0) | (b ? 2 : 0);
+                }
+                var range = Interval1i.FromToInclusive(done, end - 1);
+                if (sortSamples) {
+                    MeshBatchQueries.SortPackedPointOrder(pts, done, end - done, ref packedOrder);
+                    gParallel.ForEach(range, k => Classify(done + unchecked((int)(uint)packedOrder[k - done])));
+                } else {
+                    gParallel.ForEach(range, Classify);
+                }
                 for (int k = done; k < end; ++k) {
                     if (cls[k] == 3) both++; else if (cls[k] != 0) onlyOne++;
                     if ((cls[k] & 1) != 0) inputSolid++;
@@ -646,6 +671,7 @@ namespace gs
             }
             if (stats != null) {
                 stats.Samples = done;
+                stats.MortonSortedSamples = sortSamples ? done : 0;
                 stats.UnionSamples = both + onlyOne;
                 stats.IoULow = 1 - pHigh;
                 stats.IoUHigh = 1 - pLow;

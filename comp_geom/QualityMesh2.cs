@@ -30,10 +30,14 @@ namespace g3
     /// tiles), not proven, and the Steiner limit bounds every run. With Conforming the circle is always used (O2).</para>
     /// <para>Terminates: angles up to about 33 degrees converge on ordinary input; any input stops at the Steiner limit
     /// (default 10 x (points + segments) + 100 000, spec Q13). Pieces that are too short to split in doubles stay as they are.</para>
-    /// <para>Locked segments (spec O9) keep their vertices and the mesh stays valid, but the bounds are not guaranteed near them
-    /// yet: a triangle whose circumcentre lies behind a locked segment is left as it is, so its neighbourhood may keep triangles
-    /// below the angle or above the area (listed in <see cref="ConstrainedMesh2.BadTriangles"/> when below the angle). Meeting
-    /// the bounds there is the open work item m3.locks.</para>
+    /// <para>Locked segments and locked rings (<see cref="Mesh2Segment.Locked"/>, <see cref="Mesh2Ring.Locked"/>; spec O8, O9) are
+    /// never split by refinement; crossing constraints are still split at their intersections when <see cref="ResolveCrossings"/> is on.
+    /// When a bad triangle's circumcentre or off-centre walks into or lands on a locked edge, refinement falls back to the triangle's
+    /// centroid (for area or size-function bounds) or to valid interior candidates with a strict insertion-radius floor (for angle bounds),
+    /// leaving only triangles whose circumcentre is genuinely blocked behind a locked edge (listed in
+    /// <see cref="ConstrainedMesh2.BadTriangles"/> when below the angle). Under both <see cref="MinAngle"/> and <see cref="MaxArea"/>,
+    /// triangles incident to a locked edge of length L have an angle-consistent area floor of (L^2 / 4) tan(MinAngle); with
+    /// <see cref="MinAngle"/> = 0 there is no area floor.</para>
     /// </remarks>
     public sealed class QualityMesh2
     {
@@ -69,13 +73,45 @@ namespace g3
         /// </summary>
         public double SnapTolerance;
 
-        /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area).</exception>
+        /// <summary>
+        /// Optional decimal output grid precision (spec O12, F-65): when set to <c>d</c> in <c>0..15</c>, snaps the input and
+        /// every constructed or Steiner vertex onto the decimal grid of spacing <c>10^-d</c> with exact decimal centres
+        /// <c>k / 10^d</c> (bit-identical to <see cref="Math.Round(double, int)"/> to <c>d</c> places, so post-export decimal
+        /// rounding changes no coordinate and flips no triangle). Inherits the snap-grid index limit (<c>|coord| * 10^d &lt; 2^40</c>);
+        /// setting a non-zero <see cref="SnapTolerance"/> that disagrees with <c>10^-d</c> throws <see cref="ArgumentException"/>.
+        /// <c>null</c> (default): disabled (uses <see cref="SnapTolerance"/>).
+        /// </summary>
+        public int? OutputDecimalPlaces;
+
+        /// <summary>
+        /// Remove redundant free interior Steiner points after refinement (spec O14, default <c>false</c>).
+        /// Only free Steiner vertices (created by refinement and not on any constrained segment or hull boundary) are
+        /// candidates; a vertex is removed only when the exact Delaunay retriangulation of its star polygon satisfies
+        /// all active minimum-angle, area, non-encroachment, and Delaunay invariants without increasing the number of
+        /// triangles below <see cref="MinAngle"/>. Disabled when <see cref="SizeFunction"/> is set (spec O14 / O6).
+        /// Deterministic.
+        /// </summary>
+        public bool ReduceSteiner;
+
+        /// <summary>
+        /// Number of post-refinement Steiner-point smoothing passes (spec O15, F-64/c); 0 (default): off.
+        /// Each pass visits every free Steiner vertex (created by refinement and not on any constraint or hull boundary)
+        /// in deterministic vertex-index order and relocates it only if the move strictly improves the smallest angle of
+        /// its incident star while keeping exact orientation, local/conforming Delaunay invariants, active area/size
+        /// bounds, and the snap grid (when set).
+        /// </summary>
+        public int SmoothingPasses;
+
+        /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
             if (double.IsNaN(MinAngle) || MinAngle < 0 || MinAngle >= 60) throw new ArgumentException("MinAngle must be at least 0 and below 60 degrees (decision D12)");
             if (MaxArea != null && !(MaxArea.Value > 0) || MaxArea != null && double.IsInfinity(MaxArea.Value)) throw new ArgumentException("MaxArea must be positive and finite");
             if (SteinerLimit != null && SteinerLimit.Value < 0) throw new ArgumentException("SteinerLimit must not be negative");
+            ConstrainedDelaunayMesh2.ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out double snapTolerance, out int decimalPlaces);
+            if (SmoothingPasses < 0) throw new ArgumentOutOfRangeException(nameof(SmoothingPasses), "SmoothingPasses must not be negative (spec O15)");
             if (input.Regions != null)
                 foreach (var r in input.Regions)
                     if (r != null && r.MaxArea != null && !(r.MaxArea.Value > 0)) throw new ArgumentException("a region's MaxArea must be positive");
@@ -83,7 +119,7 @@ namespace g3
             // MESHING2D_HULL_GRID.md): appended as segments, their chains through hot pixels become the hull sources, so refinement
             // splits them in the envelopes of the true hull edges, as it splits segments
             int hullFrom = -1;
-            if (SnapTolerance > 0 && Refines(input) && !(input.Rings ?? new List<Mesh2Ring>()).Any(r => r != null && !r.Hole)) {
+            if (snapTolerance > 0 && Refines(input) && !(input.Rings ?? new List<Mesh2Ring>()).Any(r => r != null && !r.Hole)) {
                 // (the input checked first, as Snapped does, so that a bad input gets its own message, not one of the hull; review)
                 new ConstrainedDelaunayMesh2.Builder(input, true, cancellationToken).Validate();
                 var hull = ExactHull(input.Points);
@@ -95,14 +131,14 @@ namespace g3
                         Regions = input.Regions, Heights = input.Heights };
                 }
             }
-            return ConstrainedDelaunayMesh2.Snapped(input, SnapTolerance, cancellationToken, (snapped, snap) => {
+            return ConstrainedDelaunayMesh2.Snapped(input, snapTolerance, cancellationToken, (snapped, snap) => {
                 var builder = new ConstrainedDelaunayMesh2.Builder(snapped, ResolveCrossings, cancellationToken) { OuterRingsCollapsed = snap?.OuterRingsCollapsed ?? false, SnapRounded = snap != null };
                 if (hullFrom >= 0) { builder.HullSegmentsFrom = snap.SegmentChainStart[hullFrom]; builder.HullSegmentsTo = snap.SegmentChainStart[input.Segments.Count]; }
                 var refiner = new Refiner(this, builder, snap);
                 builder.refine = refiner.Run;
                 builder.IsBad = refiner.BelowAngle;
                 return builder.Run();
-            });
+            }, decimalPlaces);
         }
 
         /// <summary> refinement runs: an angle, an area, a size, a region area, or conforming (as Refiner.Run decides) </summary>
@@ -141,6 +177,8 @@ namespace g3
             readonly ConstrainedDelaunayMesh2.Builder b;
             DelaunayKernel2 k;
             readonly double sin2Min;
+            /// <summary> tan(theta) of the angle bound theta (0 without an angle bound): minimum area over a locked edge of length L is (L^2 / 4) * tan(theta) </summary>
+            readonly double tanMin;
             /// <summary> encroachment by the diametral lens instead of the circle (Shewchuk 2002, section 6.4) </summary>
             readonly bool lenses;
             /// <summary> cot(theta / 2) of the angle bound theta: an off-centre lies |pq| cot(theta / 2) / 2 from the midpoint of pq </summary>
@@ -277,6 +315,7 @@ namespace g3
                 this.options = options; b = builder; this.snap = snap; grid = snap?.Grid;
                 double s = Math.Sin(options.MinAngle * Math.PI / 180);
                 sin2Min = s * s;
+                tanMin = sin2Min > 0 ? Math.Sqrt(sin2Min / (1 - sin2Min)) : 0;
                 halfCot = HalfCot(sin2Min);
                 offCentres = OffCentresForBenchmarks ?? true;
                 keepChainsApart = KeepChainsApartForTests ?? true;
@@ -512,7 +551,494 @@ namespace g3
                 // the result is a constrained Delaunay triangulation in any case, also when the limit stopped refinement
                 var bad = k.NonDelaunayEdges();
                 if (bad.Count > 0) k.RestoreDelaunay(bad);
+                if (options.ReduceSteiner && options.SizeFunction == null && !b.SteinerLimitReached) ReduceSteiner();
+                if (options.SmoothingPasses > 0) SmoothSteiner();
                 return null;
+            }
+
+            static int Prev(int e) => e % 3 == 0 ? e + 2 : e - 1;
+
+            bool LockedSeg(int segId)
+            {
+                foreach (int s in k.Sources[segId]) if (b.sources[s].Locked) return true;
+                return false;
+            }
+
+            /// <summary>
+            /// Post-refinement Steiner-point reduction (spec O14): deterministically removes redundant free interior
+            /// Steiner vertices when the exact Delaunay retriangulation of their star polygon satisfies every active
+            /// minimum-angle, area, non-encroachment, and Delaunay constraint. Disabled when SizeFunction is set.
+            /// Uses a deterministic dirty-neighbor frontier after the first pass so total work stays O(V).
+            /// </summary>
+            void ReduceSteiner()
+            {
+                const int maxStarDegree = 64;
+                int vc = k.VertexCount;
+                if (firstSteiner >= vc) return;
+
+                var frontier = new List<int>(vc - firstSteiner);
+                for (int v = firstSteiner; v < vc; ++v)
+                    if (v != k.Infinite) frontier.Add(v);
+                var nextFrontier = new List<int>(64);
+                var inNext = new bool[vc];
+                var neighbors = new List<int>(32);
+
+                int checkedCount = 0;
+                while (frontier.Count > 0) {
+                    nextFrontier.Clear();
+                    for (int fi = 0; fi < frontier.Count; ++fi) {
+                        if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                        int v = frontier[fi];
+                        neighbors.Clear();
+
+                        bool deleted = k.DeleteVertexIf(v, (tV, tH, outer, outerSeg, m, tag) => {
+                            if (tag < 0) return false;
+                            double? regionMaxArea = options.MaxArea;
+                            if (tag > 0) {
+                                var ra = b.input.Regions[tag - 1].MaxArea;
+                                if (ra != null) regionMaxArea = regionMaxArea == null ? ra : Math.Min(regionMaxArea.Value, ra.Value);
+                            }
+                            for (int i = 0; i < m; ++i) {
+                                int a = tV[3 * i], c = tV[3 * i + 1], d = tV[3 * i + 2];
+                                var pa = k.Point(a); var pc = k.Point(c); var pd = k.Point(d);
+                                if (ExactPredicates.Orient2d(pa, pc, pd) <= 0) return false;
+                                if (options.MinAngle > 0 && TriMinSin2(pa, pc, pd) < sin2Min) return false;
+                                if (regionMaxArea != null && ExceedsScaledArea(pa, pc, pd, regionMaxArea.Value)) return false;
+
+                                for (int j = 0; j < 3; ++j) {
+                                    int lh = tH[3 * i + j];
+                                    if (lh >= 0) continue;
+                                    int bi = -lh - 1;
+                                    int twin = outer[bi];
+                                    int nt = twin / 3;
+                                    int segId = outerSeg[bi];
+                                    int u = tV[3 * i + j];
+                                    int w = tV[3 * i + (j + 1) % 3];
+                                    int apex = tV[3 * i + (j + 2) % 3];
+                                    var pu = k.Point(u); var pw = k.Point(w); var pApex = k.Point(apex);
+                                    if (segId < 0) {
+                                        if (!k.IsGhost(nt)) {
+                                            int opp = k.V[Prev(twin)];
+                                            if (ExactPredicates.InCircle(pu, pw, pApex, k.Point(opp)) > 0) return false;
+                                        }
+                                    } else {
+                                        if (!LockedSeg(segId) && EncroachesOn(pu, pw, pApex)) return false;
+                                        if (options.Conforming && !k.IsGhost(nt)) {
+                                            int opp = k.V[Prev(twin)];
+                                            if (ExactPredicates.InCircle(pu, pw, pApex, k.Point(opp)) > 0) return false;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Collect boundary ring and immediate opposite vertices whose local neighborhood changed
+                            for (int bi = 0; bi < outer.Length; ++bi) {
+                                int twin = outer[bi];
+                                int nt = twin / 3;
+                                int rv = k.V[twin];
+                                if (rv >= firstSteiner && rv != k.Infinite) neighbors.Add(rv);
+                                if (!k.IsGhost(nt)) {
+                                    int opp = k.V[Prev(twin)];
+                                    if (opp >= firstSteiner && opp != k.Infinite) neighbors.Add(opp);
+                                }
+                            }
+                            return true;
+                        }, maxStarDegree);
+
+                        if (deleted) {
+                            for (int ni = 0; ni < neighbors.Count; ++ni) {
+                                int u = neighbors[ni];
+                                if (!inNext[u]) {
+                                    inNext[u] = true;
+                                    nextFrontier.Add(u);
+                                }
+                            }
+                        }
+                    }
+                    if (nextFrontier.Count == 0) break;
+                    nextFrontier.Sort();
+                    for (int i = 0; i < nextFrontier.Count; ++i) inNext[nextFrontier[i]] = false;
+                    var tmp = frontier; frontier = nextFrontier; nextFrontier = tmp;
+                }
+            }
+
+            /// <summary>
+            /// Post-refinement Steiner-point smoothing (spec O15, F-64/c): moves free interior Steiner vertices
+            /// in deterministic index order using offset coordinates (exact precision at 2^20 and UTM offsets)
+            /// and accepts a move only when it strictly improves the star's minimum angle while preserving exact
+            /// orientation, Delaunay/conforming invariants, area/size bounds, and snap-grid rules.
+            /// </summary>
+            void SmoothSteiner()
+            {
+                const double halfSqrt3 = 0.8660254037844386;
+                var star = new List<int>(16);
+                var targetDx = new double[3];
+                var targetDy = new double[3];
+                double[] alphas = { 1.0, 0.5, 0.25 };
+                int checkedCount = 0;
+
+                for (int pass = 0; pass < options.SmoothingPasses; ++pass) {
+                    b.cancel.ThrowIfCancellationRequested();
+                    int moved = 0;
+                    for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                        if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                        if (v == k.Infinite) continue;
+
+                        star.Clear();
+                        bool free = true;
+                        foreach (int e in k.Star(v)) {
+                            int t = e / 3;
+                            if (k.IsGhost(t) || !InDomain(t) || k.Seg[e] >= 0 || k.Seg[Prev(e)] >= 0) {
+                                free = false;
+                                break;
+                            }
+                            star.Add(e);
+                        }
+                        if (!free || star.Count < 3) continue;
+
+                        var oldPos = k.Point(v);
+                        int deg = star.Count;
+                        double oldMinSin2 = double.MaxValue;
+                        int worstIdx = 0;
+                        int oldBelow = 0;
+                        double sumDx = 0, sumDy = 0;
+                        double sumCcDx = 0, sumCcDy = 0;
+                        int ccCount = 0;
+
+                        for (int i = 0; i < deg; ++i) {
+                            int e = star[i];
+                            int t = e / 3;
+                            var pu = k.Point(k.V[Next(e)]);
+                            var pw = k.Point(k.V[Prev(e)]);
+                            double s2 = TriMinSin2ForTriangle(t, v, oldPos);
+                            if (s2 < oldMinSin2) { oldMinSin2 = s2; worstIdx = i; }
+                            if (options.MinAngle > 0 && s2 < sin2Min) ++oldBelow;
+
+                            double dux = pu.x - oldPos.x, duy = pu.y - oldPos.y;
+                            double dwx = pw.x - oldPos.x, dwy = pw.y - oldPos.y;
+                            sumDx += dux;
+                            sumDy += duy;
+
+                            // Scaled local circumcentre offset (overflow/underflow-free, 2^k scale invariant).
+                            if (TryLocalCircumcentreOffset(dux, duy, dwx, dwy, out double ccDx, out double ccDy)) {
+                                sumCcDx += ccDx;
+                                sumCcDy += ccDy;
+                                ++ccCount;
+                            }
+                        }
+
+                        // Store target offsets directly (no +oldPos/-oldPos round-trip) for full precision at 2^20 / UTM.
+                        int targetCount = 0;
+                        // Target 0: Laplacian link centroid offset
+                        targetDx[targetCount] = sumDx / deg;
+                        targetDy[targetCount] = sumDy / deg;
+                        ++targetCount;
+                        // Target 1: Average circumcentre offset of incident triangles
+                        if (ccCount > 0) {
+                            targetDx[targetCount] = sumCcDx / ccCount;
+                            targetDy[targetCount] = sumCcDy / ccCount;
+                            ++targetCount;
+                        }
+                        // Target 2: Equilateral apex offset across the worst triangle's link edge
+                        {
+                            int we = star[worstIdx];
+                            var pu = k.Point(k.V[Next(we)]);
+                            var pw = k.Point(k.V[Prev(we)]);
+                            double dux = pu.x - oldPos.x, duy = pu.y - oldPos.y;
+                            double dwx = pw.x - oldPos.x, dwy = pw.y - oldPos.y;
+                            double ex = dwx - dux, ey = dwy - duy;
+                            targetDx[targetCount] = 0.5 * (dux + dwx) - halfSqrt3 * ey;
+                            targetDy[targetCount] = 0.5 * (duy + dwy) + halfSqrt3 * ex;
+                            ++targetCount;
+                        }
+
+                        double bestMinSin2 = oldMinSin2 * (1.0 + 1e-12);
+                        Vector2d bestPos = oldPos;
+                        bool hasBest = false;
+
+                        for (int ti = 0; ti < targetCount; ++ti) {
+                            double tdx = targetDx[ti];
+                            double tdy = targetDy[ti];
+                            for (int ai = 0; ai < alphas.Length; ++ai) {
+                                double a = alphas[ai];
+                                var cand = new Vector2d(oldPos.x + a * tdx, oldPos.y + a * tdy);
+                                if (!Usable(cand)) continue;
+                                if (grid != null) {
+                                    if (!RoundableOnGrid(grid, cand)) continue;
+                                    cand = grid.Round(cand);
+                                }
+                                cand = new Vector2d(cand.x == 0 ? 0.0 : cand.x, cand.y == 0 ? 0.0 : cand.y);
+                                if (cand == oldPos) continue;
+                                if (CanMoveSteiner(v, oldPos, cand, star, oldBelow, bestMinSin2, out double candMinSin2)) {
+                                    bestMinSin2 = candMinSin2;
+                                    bestPos = cand;
+                                    hasBest = true;
+                                }
+                            }
+                        }
+
+                        if (hasBest) {
+                            k.X[v] = bestPos.x;
+                            k.Y[v] = bestPos.y;
+                            if (grid != null) {
+                                while (pixels.Count <= v) pixels.Add((long.MinValue, long.MinValue));
+                                pixels[v] = (grid.Pixel(bestPos.x), grid.Pixel(bestPos.y));
+                            }
+                            if (b.heights != null) b.SetHeightOnReference(v);
+                            ++moved;
+                        }
+                    }
+                    if (moved == 0) break;
+                }
+            }
+
+            double TriMinSin2ForTriangle(int t, int v, Vector2d pos)
+            {
+                int v0 = k.V[3 * t], v1 = k.V[3 * t + 1], v2 = k.V[3 * t + 2];
+                return TriMinSin2(v0 == v ? pos : k.Point(v0), v1 == v ? pos : k.Point(v1), v2 == v ? pos : k.Point(v2));
+            }
+
+            bool CanMoveSteiner(int v, Vector2d oldPos, Vector2d cand, List<int> star, int oldBelow, double minRequiredSin2, out double candMinSin2)
+            {
+                candMinSin2 = 0;
+                int deg = star.Count;
+                double minS2 = double.MaxValue;
+                int newBelow = 0;
+
+                // 1. Exact positive orientation, angle improvement, and area/size preservation on every triangle in star
+                double? regionMaxArea = options.MaxArea;
+                int tag = k.Tag[star[0] / 3];
+                if (tag > 0) {
+                    var ra = b.input.Regions[tag - 1].MaxArea;
+                    if (ra != null) regionMaxArea = regionMaxArea == null ? ra : Math.Min(regionMaxArea.Value, ra.Value);
+                }
+
+                long candPx = 0, candPy = 0;
+                if (grid != null) {
+                    candPx = grid.Pixel(cand.x);
+                    candPy = grid.Pixel(cand.y);
+                }
+
+                for (int i = 0; i < deg; ++i) {
+                    int e = star[i];
+                    int t = e / 3;
+                    int u = k.V[Next(e)];
+                    int w = k.V[Prev(e)];
+                    var pu = k.Point(u);
+                    var pw = k.Point(w);
+
+                    if (ExactPredicates.Orient2d(cand, pu, pw) <= 0) return false;
+                    double s2 = TriMinSin2ForTriangle(t, v, cand);
+                    if (s2 <= minRequiredSin2) return false;
+                    if (s2 < minS2) minS2 = s2;
+                    if (options.MinAngle > 0 && s2 < sin2Min) {
+                        if (exempt.Contains(TriangleKey(t))) return false;
+                        ++newBelow;
+                        if (newBelow > oldBelow) return false;
+                        // Preserve oracle small-angle / grid-floor exemptions if a triangle remains below MinAngle.
+                        if (TriMinSin2ForTriangle(t, v, oldPos) >= sin2Min) return false;
+                        if (grid != null && BelowFloor(t) && !PairWithinGridFloor(candPx, candPy, u, w)) return false;
+                        if (ShortestEdgeCorner(cand, pu, pw) != ShortestEdgeCorner(oldPos, pu, pw)) return false;
+                    }
+
+                    if (regionMaxArea != null && ExceedsScaledArea(cand, pu, pw, regionMaxArea.Value)) {
+                        if (!ExceedsScaledArea(oldPos, pu, pw, regionMaxArea.Value)
+                            || CompareScaledTriArea(cand, pu, pw, oldPos, pu, pw) > 0)
+                            return false;
+                    }
+
+                    if (options.SizeFunction != null) {
+                        var gc = new Vector2d(cand.x + ((pu.x - cand.x) + (pw.x - cand.x)) / 3.0, cand.y + ((pu.y - cand.y) + (pw.y - cand.y)) / 3.0);
+                        double hNew = options.SizeFunction(gc.x, gc.y);
+                        if (double.IsNaN(hNew) || hNew <= 0) return false;
+                        if (ExceedsScaledSize(cand, pu, pw, hNew)) {
+                            var oldGc = new Vector2d(oldPos.x + ((pu.x - oldPos.x) + (pw.x - oldPos.x)) / 3.0, oldPos.y + ((pu.y - oldPos.y) + (pw.y - oldPos.y)) / 3.0);
+                            double hOld = options.SizeFunction(oldGc.x, oldGc.y);
+                            if (double.IsNaN(hOld) || hOld <= 0
+                                || !ExceedsScaledSize(oldPos, pu, pw, hOld)
+                                || CompareScaledTriLongestEdge(cand, pu, pw, oldPos, pu, pw) > 0)
+                                return false;
+                        }
+                    }
+                }
+
+                // 2. Grid pixel collision and constraint-crossing checks (snap rounding invariant + Q17).
+                // Seed TrianglesNear from the star triangle containing cand (guaranteed in star since step 1 verified strict star kernel)
+                // and pad by a full pixel width so non-dyadic grids never miss a grazing triangle.
+                if (grid != null) {
+                    int tCand = star[0] / 3;
+                    for (int i = 0; i < deg; ++i) {
+                        int e = star[i];
+                        var pu = k.Point(k.V[Next(e)]);
+                        var pw = k.Point(k.V[Prev(e)]);
+                        if (ExactPredicates.Orient2d(oldPos, pu, cand) >= 0 && ExactPredicates.Orient2d(pw, oldPos, cand) >= 0) {
+                            tCand = e / 3;
+                            break;
+                        }
+                    }
+                    double pad = grid.W;
+                    foreach (int nt in TrianglesNear(tCand, cand.x - pad, cand.y - pad, cand.x + pad, cand.y + pad)) {
+                        for (int j = 0; j < 3; ++j) {
+                            int ne = 3 * nt + j;
+                            int nv = k.V[ne];
+                            if (nv != v && nv != k.Infinite) {
+                                var (px, py) = PixelOf(nv);
+                                if (px == candPx && py == candPy) return false;
+                            }
+                            if (k.Seg[ne] >= 0 && grid.CrossesInterior(k.Point(k.V[ne]), k.Point(k.V[Next(ne)]), candPx, candPy))
+                                return false;
+                        }
+                    }
+                }
+
+                // 3. Exact local Delaunay on every spoke edge and link edge (Lawson's Delaunay Lemma => global Delaunay)
+                for (int i = 0; i < deg; ++i) {
+                    int e = star[i];
+                    int u = k.V[Next(e)];
+                    int w = k.V[Prev(e)];
+                    var pu = k.Point(u);
+                    var pw = k.Point(w);
+
+                    // Spoke edge e (v -> u), twin f (u -> v), opposite vertex w2 = V[Prev(f)]
+                    int f = k.H[e];
+                    int w2 = k.V[Prev(f)];
+                    if (w2 != k.Infinite) {
+                        var pw2 = k.Point(w2);
+                        if (ExactPredicates.InCircle(cand, pu, pw, pw2) > 0) return false;
+                    }
+
+                    // Link edge le (u -> w)
+                    int le = Next(e);
+                    int twin = k.H[le];
+                    int nt = twin / 3;
+                    if (k.Seg[le] < 0) {
+                        if (!k.IsGhost(nt)) {
+                            int opp = k.V[Prev(twin)];
+                            var popp = k.Point(opp);
+                            if (ExactPredicates.InCircle(cand, pu, pw, popp) > 0) return false;
+                        }
+                    } else {
+                        // Constrained link edge: never introduce encroachment on unlocked edges, and preserve conforming Delaunay
+                        // across all constrained edges (unconditionally on unlocked edges so off-segment excuses cannot be amplified).
+                        bool locked = Locked(le);
+                        if (!locked && !EncroachesOn(pu, pw, oldPos) && EncroachesOn(pu, pw, cand)) return false;
+                        if (options.Conforming && !k.IsGhost(nt)) {
+                            int opp = k.V[Prev(twin)];
+                            var popp = k.Point(opp);
+                            if (ExactPredicates.InCircle(cand, pu, pw, popp) > 0
+                                && (!locked || ExactPredicates.InCircle(oldPos, pu, pw, popp) <= 0))
+                                return false;
+                        }
+                    }
+                }
+
+                candMinSin2 = minS2;
+                return true;
+            }
+
+            bool PairWithinGridFloor(long cx, long cy, int u, int w)
+            {
+                double fl = FloorPixelsForBenchmarks ?? 2;
+                double f2 = fl * fl;
+                var (ux, uy) = PixelOf(u);
+                var (wx, wy) = PixelOf(w);
+                double d1x = cx - ux, d1y = cy - uy;
+                if (d1x * d1x + d1y * d1y <= f2) return true;
+                double d2x = cx - wx, d2y = cy - wy;
+                if (d2x * d2x + d2y * d2y <= f2) return true;
+                double d3x = ux - wx, d3y = uy - wy;
+                return d3x * d3x + d3y * d3y <= f2;
+            }
+
+            static double TriMinSin2(Vector2d a, Vector2d b, Vector2d c)
+            {
+                double qx = b.x - a.x, qy = b.y - a.y, rx = c.x - a.x, ry = c.y - a.y;
+                if (qx == 0 && qy == 0 && rx == 0 && ry == 0) return 0;
+                int ex = ScaleOf(qx, qy, rx, ry);
+                var q0 = new Vector2d(ExactPoint3.ScaleB(qx, -ex), ExactPoint3.ScaleB(qy, -ex));
+                var r0 = new Vector2d(ExactPoint3.ScaleB(rx, -ex), ExactPoint3.ScaleB(ry, -ex));
+                double area2 = 2.0 * LocalArea(q0, r0);
+                if (!(area2 > 0)) return 0;
+                double best = double.MaxValue;
+                for (int j = 0; j < 3; ++j) {
+                    var p = Corner(j, q0, r0); var q = Corner(j + 1, q0, r0); var r = Corner(j + 2, q0, r0);
+                    double l1 = (q - p).LengthSquared, l2 = (r - p).LengthSquared;
+                    double s2 = area2 * area2 / (l1 * l2);
+                    if (s2 < best) best = s2;
+                }
+                return best;
+            }
+
+            static bool ExceedsScaledArea(Vector2d a, Vector2d b, Vector2d c, double maxArea)
+            {
+                if (double.IsPositiveInfinity(maxArea)) return false;
+                double qx = b.x - a.x, qy = b.y - a.y, rx = c.x - a.x, ry = c.y - a.y;
+                if (qx == 0 && qy == 0 && rx == 0 && ry == 0) return false;
+                int ex = ScaleOf(qx, qy, rx, ry);
+                qx = ExactPoint3.ScaleB(qx, -ex); qy = ExactPoint3.ScaleB(qy, -ex);
+                rx = ExactPoint3.ScaleB(rx, -ex); ry = ExactPoint3.ScaleB(ry, -ex);
+                double localArea = 0.5 * (qx * ry - qy * rx);
+                double scaledBound = ExactPoint3.ScaleB(maxArea, -2 * ex);
+                if (double.IsPositiveInfinity(scaledBound)) return false;
+                return localArea > scaledBound * (1.0 - 1.0 / (1L << 40));
+            }
+
+            static int CompareScaledTriArea(Vector2d a1, Vector2d b1, Vector2d c1, Vector2d a2, Vector2d b2, Vector2d c2)
+            {
+                double q1x = b1.x - a1.x, q1y = b1.y - a1.y, r1x = c1.x - a1.x, r1y = c1.y - a1.y;
+                double q2x = b2.x - a2.x, q2y = b2.y - a2.y, r2x = c2.x - a2.x, r2y = c2.y - a2.y;
+                int ex = Math.Max(ScaleOf(q1x, q1y, r1x, r1y), ScaleOf(q2x, q2y, r2x, r2y));
+                double s1 = ExactPoint3.ScaleB(q1x, -ex) * ExactPoint3.ScaleB(r1y, -ex) - ExactPoint3.ScaleB(q1y, -ex) * ExactPoint3.ScaleB(r1x, -ex);
+                double s2 = ExactPoint3.ScaleB(q2x, -ex) * ExactPoint3.ScaleB(r2y, -ex) - ExactPoint3.ScaleB(q2y, -ex) * ExactPoint3.ScaleB(r2x, -ex);
+                return s1.CompareTo(s2);
+            }
+
+            static bool ExceedsScaledSize(Vector2d a, Vector2d b, Vector2d c, double h)
+            {
+                if (double.IsPositiveInfinity(h)) return false;
+                double qx = b.x - a.x, qy = b.y - a.y, rx = c.x - a.x, ry = c.y - a.y;
+                if (qx == 0 && qy == 0 && rx == 0 && ry == 0) return false;
+                int ex = ScaleOf(qx, qy, rx, ry);
+                qx = ExactPoint3.ScaleB(qx, -ex); qy = ExactPoint3.ScaleB(qy, -ex);
+                rx = ExactPoint3.ScaleB(rx, -ex); ry = ExactPoint3.ScaleB(ry, -ex);
+                double l0 = (rx - qx) * (rx - qx) + (ry - qy) * (ry - qy);
+                double l1 = rx * rx + ry * ry;
+                double l2 = qx * qx + qy * qy;
+                double localLong2 = Math.Max(l0, Math.Max(l1, l2));
+                double sh = ExactPoint3.ScaleB(h, -ex);
+                if (double.IsPositiveInfinity(sh)) return false;
+                double hBound = sh * sh * (1.0 - 1.0 / (1L << 40));
+                return localLong2 > hBound;
+            }
+
+            static int CompareScaledTriLongestEdge(Vector2d a1, Vector2d b1, Vector2d c1, Vector2d a2, Vector2d b2, Vector2d c2)
+            {
+                double q1x = b1.x - a1.x, q1y = b1.y - a1.y, r1x = c1.x - a1.x, r1y = c1.y - a1.y;
+                double q2x = b2.x - a2.x, q2y = b2.y - a2.y, r2x = c2.x - a2.x, r2y = c2.y - a2.y;
+                int ex = Math.Max(ScaleOf(q1x, q1y, r1x, r1y), ScaleOf(q2x, q2y, r2x, r2y));
+                double sq1x = ExactPoint3.ScaleB(q1x, -ex), sq1y = ExactPoint3.ScaleB(q1y, -ex), sr1x = ExactPoint3.ScaleB(r1x, -ex), sr1y = ExactPoint3.ScaleB(r1y, -ex);
+                double sq2x = ExactPoint3.ScaleB(q2x, -ex), sq2y = ExactPoint3.ScaleB(q2y, -ex), sr2x = ExactPoint3.ScaleB(r2x, -ex), sr2y = ExactPoint3.ScaleB(r2y, -ex);
+                double m1 = Math.Max((sr1x - sq1x) * (sr1x - sq1x) + (sr1y - sq1y) * (sr1y - sq1y), Math.Max(sr1x * sr1x + sr1y * sr1y, sq1x * sq1x + sq1y * sq1y));
+                double m2 = Math.Max((sr2x - sq2x) * (sr2x - sq2x) + (sr2y - sq2y) * (sr2y - sq2y), Math.Max(sr2x * sr2x + sr2y * sr2y, sq2x * sq2x + sq2y * sq2y));
+                return m1.CompareTo(m2);
+            }
+
+            static bool TryLocalCircumcentreOffset(double qx, double qy, double rx, double ry, out double ccDx, out double ccDy)
+            {
+                ccDx = 0; ccDy = 0;
+                if (qx == 0 && qy == 0 && rx == 0 && ry == 0) return false;
+                int ex = ScaleOf(qx, qy, rx, ry);
+                qx = ExactPoint3.ScaleB(qx, -ex); qy = ExactPoint3.ScaleB(qy, -ex);
+                rx = ExactPoint3.ScaleB(rx, -ex); ry = ExactPoint3.ScaleB(ry, -ex);
+                double det = 2.0 * (qx * ry - qy * rx);
+                if (Math.Abs(det) < 1e-12) return false;
+                double q2 = qx * qx + qy * qy, r2 = rx * rx + ry * ry;
+                double cx = (ry * q2 - qy * r2) / det;
+                double cy = (qx * r2 - rx * q2) / det;
+                if (cx * cx + cy * cy > 16.0) return false;
+                ccDx = ExactPoint3.ScaleB(cx, ex);
+                ccDy = ExactPoint3.ScaleB(cy, ex);
+                return !double.IsNaN(ccDx) && !double.IsInfinity(ccDx) && !double.IsNaN(ccDy) && !double.IsInfinity(ccDy);
             }
 
             bool HasRegionArea()
@@ -991,16 +1517,41 @@ namespace g3
                 return best;
             }
 
-            bool Bad(int t)
+            /// <summary> exact check whether any unlocked edge of t is strictly longer than every locked edge of t (BigInteger tie-breaker for BadBySize) </summary>
+            bool UnlockedLongerThanLocked(int t)
             {
-                if (exempt.Contains(TriangleKey(t))) return false;
-                // on the grid: at two pixels or less no better point can be placed, so neither angle nor size is refined (section 3g)
-                if (grid != null && BelowFloor(t)) return false;
-                var a0 = Local(t, out var q0, out var r0, out int ex);
+                var p0 = k.Point(k.V[3 * t]); var p1 = k.Point(k.V[3 * t + 1]); var p2 = k.Point(k.V[3 * t + 2]);
+                double[] v = { p0.x, p0.y, p1.x, p1.y, p2.x, p2.y };
+                var m = new BigInteger[6];
+                var ex = new int[6];
+                int emin = int.MaxValue;
+                for (int i = 0; i < 6; ++i) { ExactPoint3.Decompose(v[i], out m[i], out ex[i]); if (!m[i].IsZero) emin = Math.Min(emin, ex[i]); }
+                if (emin == int.MaxValue) return false;
+                var q = new BigInteger[6];
+                for (int i = 0; i < 6; ++i) q[i] = m[i].IsZero ? BigInteger.Zero : m[i] << (ex[i] - emin);
+                BigInteger maxUnlocked = BigInteger.Zero, maxLocked = BigInteger.Zero;
+                for (int j = 0; j < 3; ++j) {
+                    int a = j, c = (j + 1) % 3;
+                    BigInteger dx = q[2 * c] - q[2 * a], dy = q[2 * c + 1] - q[2 * a + 1];
+                    BigInteger len2 = dx * dx + dy * dy;
+                    int e = 3 * t + j;
+                    if (k.Seg[e] >= 0 && Locked(e)) { if (len2 > maxLocked) maxLocked = len2; }
+                    else { if (len2 > maxUnlocked) maxUnlocked = len2; }
+                }
+                return maxUnlocked > maxLocked;
+            }
+
+            bool BadBySize(int t)
+            {
+                Local(t, out var q0, out var r0, out int ex);
                 double localArea = LocalArea(q0, r0), area = ExactPoint3.ScaleB(localArea, 2 * ex);
-                double localLocked2 = LongestLocked2(t, q0, r0), locked2 = ExactPoint3.ScaleB(localLocked2, 2 * ex);
-                // a triangle over an edge that may not be split need not shrink below a needle (O5, O9)
-                bool areaExempt = localLocked2 > 4 * localArea;
+                double localLocked2 = LongestLocked2(t, q0, r0);
+                // O5, O9: a triangle over a locked edge of length L cannot shrink below (L^2 / 4) * tan(theta) without
+                // violating MinAngle = theta (isosceles with base L and base angles theta). With no angle bound (tanMin == 0)
+                // there is no area floor (F-25). Relative margin on the threshold plus an absolute cancellation bound on 4 * localArea
+                // (2 * (q0.x * r0.y - q0.y * r0.x)) guarantees areaExempt is never true when the oracle's exact rational test is false.
+                double areaErr = (Math.Abs(q0.x * r0.y) + Math.Abs(q0.y * r0.x)) * (1.0 / (1L << 40));
+                bool areaExempt = tanMin > 0 && localLocked2 * tanMin * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
                 double? maxArea = options.MaxArea;
                 if (k.Tag[t] > 0) {
                     var ra = b.input.Regions[k.Tag[t] - 1].MaxArea;
@@ -1012,10 +1563,29 @@ namespace g3
                     var a = k.Point(k.V[3 * t]); var c = k.Point(k.V[3 * t + 1]); var d = k.Point(k.V[3 * t + 2]);
                     var g = (a + c + d) / 3;
                     double h = options.SizeFunction(g.x, g.y);
-                    double longest = ExactPoint3.ScaleB(Math.Max(q0.LengthSquared, Math.Max((r0 - q0).LengthSquared, r0.LengthSquared)), 2 * ex);
-                    if (longest > Math.Max(h * h, locked2) * (1 - 1.0 / (1L << 40))) return true;
+                    var corners = new[] { Vector2d.Zero, q0, r0 };
+                    double localUnlocked2 = 0, localLongest = 0;
+                    for (int j = 0; j < 3; ++j) {
+                        double l2 = (corners[(j + 1) % 3] - corners[j]).LengthSquared;
+                        if (l2 > localLongest) localLongest = l2;
+                        int e = 3 * t + j;
+                        if (!(k.Seg[e] >= 0 && Locked(e)) && l2 > localUnlocked2) localUnlocked2 = l2;
+                    }
+                    double longest = ExactPoint3.ScaleB(localLongest, 2 * ex);
+                    if (longest > h * h * (1 - 1.0 / (1L << 40))) {
+                        if (localLocked2 == 0 || localUnlocked2 > localLocked2 * (1 + 1.0 / (1L << 40))) return true;
+                        if (localUnlocked2 >= localLocked2 * (1 - 1.0 / (1L << 40)) && UnlockedLongerThanLocked(t)) return true;
+                    }
                 }
-                return BadByAngle(t);
+                return false;
+            }
+
+            bool Bad(int t)
+            {
+                if (exempt.Contains(TriangleKey(t))) return false;
+                // on the grid: at two pixels or less no better point can be placed, so neither angle nor size is refined (section 3g)
+                if (grid != null && BelowFloor(t)) return false;
+                return BadBySize(t) || BadByAngle(t);
             }
 
             /// <summary> t is below the angle bound and that is not forced by the input (the angle part of <see cref="Bad"/>) </summary>
@@ -1054,8 +1624,9 @@ namespace g3
                 return false;
             }
 
-            /// <summary> the pixel indices of vertex v, computed once per refiner: the kernel never moves a vertex after inserting it and
-            /// never reuses an id, so the indices stay valid; the exact index is costly (most of the mesher's time on the Herne tiles).
+            /// <summary> the pixel indices of vertex v, cached per refiner: refinement never moves a vertex after inserting it and
+            /// never reuses an id, and SmoothSteiner updates pixels[v] whenever it relocates a free Steiner vertex, so the cache stays
+            /// valid; the exact index is costly (most of the mesher's time on the Herne tiles).
             /// long.MinValue marks an entry not computed yet (an index of -2^63 would only be recomputed each time) </summary>
             (long x, long y) PixelOf(int v)
             {
@@ -1727,13 +2298,13 @@ namespace g3
             static bool Usable(Vector2d p) => !double.IsNaN(p.x) && !double.IsNaN(p.y)
                 && Math.Abs(p.x) <= DelaunayMesh2.CoordinateLimit && Math.Abs(p.y) <= DelaunayMesh2.CoordinateLimit;
 
-            /// <summary> p is finite, within the coordinate limit and, on a grid, at most 2^52 pixels from the origin in each coordinate (the
-            /// bound <see cref="SnapGrid.CircumcentrePixelCentre"/> keeps: the pixel index then fits the grid's integers exactly) </summary>
+            /// <summary> p is finite, within the coordinate limit and, on a grid, within 2^52 pixels (2^51 in decimal mode) of the origin in each coordinate
+            /// (the bound <see cref="SnapGrid.CircumcentrePixelCentre"/> keeps: the pixel index fits the grid's integers and Pixel(Centre(k)) == k holds) </summary>
             internal static bool RoundableOnGrid(SnapGrid grid, Vector2d p)
             {
                 if (!Usable(p)) return false;
                 if (grid == null) return true;
-                const double limit = 4503599627370496.0;   // 2^52
+                double limit = grid.DecimalScale > 0 ? 2251799813685248.0 : 4503599627370496.0;   // 2^51 decimal, 2^52 binary
                 return Math.Abs(p.x) / grid.W < limit && Math.Abs(p.y) / grid.W < limit;
             }
 
@@ -1745,12 +2316,99 @@ namespace g3
                 return false;
             }
 
+            /// <summary> a locked constrained edge of triangle at on whose open segment p lies, or -1 </summary>
+            int LockedEdgeAt(int at, Vector2d p)
+            {
+                for (int e = 3 * at; e < 3 * at + 3; ++e) {
+                    if (k.Seg[e] < 0 || !Locked(e)) continue;
+                    var u = k.Point(k.V[e]); var w = k.Point(k.V[Next(e)]);
+                    if (p != u && p != w && ExactPredicates.Orient2d(u, w, p) == 0) return e;
+                }
+                return -1;
+            }
+
             bool InCircle(int t, Vector2d p) => ExactPredicates.InCircle(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]), p) > 0;
+
+            /// <summary>
+            /// Fallback split point for a bad triangle t whose default split point walked into or landed on a locked constrained edge (spec O8, O9):
+            /// - Bad by area or size function: t's centroid in the scale-free Local frame (strictly inside t, reduces area by 1/3
+            ///   without crossing constraints or splitting locked edges; F-25, F-31).
+            /// - Bad by angle only: if blocked is one of t's own edges and t is strictly obtuse opposite it, no interior point
+            ///   on t's side can improve the angle (inscribed angle theorem), so return false. Otherwise search valid petal candidates
+            ///   and bisector pullback points strictly before blocked, requiring insertion radius at least 1.05 * |pq| (B > 1 packing
+            ///   floor prevents creeping towards locked segments).
+            /// </summary>
+            bool TryLockedFallback(int t, int blocked, Vector2d cc, out Vector2d picked, out int at)
+            {
+                picked = default(Vector2d); at = -1;
+                var a0 = Local(t, out var q0, out var r0, out int ex);
+                if (BadBySize(t)) {
+                    var gLocal = (q0 + r0) * (1.0 / 3.0);
+                    var g = new Vector2d(a0.x + ExactPoint3.ScaleB(gLocal.x, ex), a0.y + ExactPoint3.ScaleB(gLocal.y, ex));
+                    if (RoundableOnGrid(grid, g)) {
+                        if (grid != null) g = grid.Round(g);
+                        int gAt = Walk(t, g, out int blk);
+                        if (blk < 0 && !OnConstrainedEdge(gAt, g)) {
+                            picked = g; at = gAt;
+                            return true;
+                        }
+                    }
+                }
+                if (!BadByAngle(t)) return false;
+                if (blocked / 3 == t && DotSign(k.Point(k.V[blocked]), k.Point(k.V[Next(blocked)]), k.Point(k.V[Next(Next(blocked))])) < 0) return false;
+                var corners = new[] { Vector2d.Zero, q0, r0 };
+                int j = 0; double shortest = double.MaxValue;
+                for (int i = 0; i < 3; ++i) { double l = (corners[(i + 2) % 3] - corners[(i + 1) % 3]).LengthSquared; if (l < shortest) { shortest = l; j = i; } }
+                if (!(shortest > 0)) return false;
+                Vector2d m = (corners[(j + 1) % 3] + corners[(j + 2) % 3]) * 0.5;
+                Vector2d ccLocal = ScaleB(cc - a0, -ex);
+                double dcc = (ccLocal - m).Length;
+                if (!(dcc > 0) || double.IsInfinity(dcc)) return false;
+                Vector2d dir = (ccLocal - m) / dcc;
+                var candidates = candidateBuffer; candidates.Clear();
+                var mWorld = new Vector2d(a0.x + ExactPoint3.ScaleB(m.x, ex), a0.y + ExactPoint3.ScaleB(m.y, ex));
+                var buRaw = k.Point(k.V[blocked]) - mWorld;
+                var edgeRaw = k.Point(k.V[Next(blocked)]) - k.Point(k.V[blocked]);
+                int exBu = ScaleOf(buRaw.x, buRaw.y, 0, 0), exEdge = ScaleOf(edgeRaw.x, edgeRaw.y, 0, 0);
+                Vector2d buUnit = ScaleB(buRaw, -exBu), edgeUnit = ScaleB(edgeRaw, -exEdge);
+                double denom = dir.x * edgeUnit.y - dir.y * edgeUnit.x;
+                if (Math.Abs(denom) > 0) {
+                    double tHit = ExactPoint3.ScaleB((buUnit.x * edgeUnit.y - buUnit.y * edgeUnit.x) / denom, exBu - ex);
+                    if (tHit > 0 && tHit <= dcc * (1 + 1e-12)) {
+                        double tSpan = Math.Min(tHit, dcc);
+                        foreach (double frac in new[] { 0.5, 0.75, 0.875 }) {
+                            var l = m + dir * (tSpan * frac);
+                            candidates.Add(new Vector2d(a0.x + ExactPoint3.ScaleB(l.x, ex), a0.y + ExactPoint3.ScaleB(l.y, ex)));
+                        }
+                    }
+                }
+                if (petal) PetalCandidates(t, a0, ex, m, dir, Math.Sqrt(shortest), candidates);
+                double floor = shortest * (1.05 * 1.05), bestRadius = -1;
+                int bestScore = int.MinValue;
+                bool found = false;
+                var seen = seenBuffer; seen.Clear();
+                EnsureMarks();
+                NextGeneration(ref badGen, badMark);
+                for (int i = 0; i < candidates.Count; ++i) {
+                    var p = candidates[i];
+                    if (!RoundableOnGrid(grid, p)) continue;
+                    if (grid != null) p = grid.Round(p);
+                    if (seen.Contains(p)) continue;
+                    seen.Add(p);
+                    if (!Score(t, p, ex, bestScore, out int candAt, out int score, out double radius)) continue;
+                    if (radius < floor) continue;
+                    if (!(score > bestScore || (score == bestScore && radius > bestRadius))) continue;
+                    if (!Insertable(candAt, p) || OnConstrainedEdge(candAt, p)) continue;
+                    bestScore = score; bestRadius = radius; picked = p; at = candAt; found = true;
+                }
+                return found;
+            }
 
             ConstrainedTriangulation2Result SplitTriangle(int t, bool tryOffCentre = true)
             {
                 if (inserted >= limit) { b.SteinerLimitReached = true; return null; }
-                if (!Circumcentre(t, out var c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
+                if (!Circumcentre(t, out var cc)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
+                var c = cc;
                 // on the grid the point is the centre of the circumcentre's pixel, decided exactly (rounded at insertion, never moved later)
                 Vector2d oc = default(Vector2d);
                 bool off = tryOffCentre && OffCentre(t, out oc);
@@ -1763,14 +2421,24 @@ namespace g3
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
                 // walk from t towards c; a constrained edge on the way is split instead (it is encroached, or c is outside)
                 int at = Walk(t, c, out int blocked);
+                if (blocked < 0) blocked = LockedEdgeAt(at, c);
                 if (blocked >= 0) {
                     if (k.Seg[blocked] < 0) { exempt.Add(TriangleKey(t)); Note(11); return null; }   // (the domain is bounded by constraints: not expected)
-                    if (Locked(blocked) || unsplittable.Contains(Key(k.V[blocked], k.V[Next(blocked)]))) { exempt.Add(TriangleKey(t)); Note(11); return null; }
-                    splitCause = 1;
-                    // t may survive the split (the new vertex can lie outside its circumcircle): look at it again, as after an
-                    // encroachment split (found by lenses on the earcut water corpus input)
-                    triangles.Enqueue(t);
-                    return SplitSegment(blocked);
+                    if (Locked(blocked)) {
+                        if (TryLockedFallback(t, blocked, cc, out var fb, out int fbAt)) {
+                            c = fb; at = fbAt; off = false; chosen = false;
+                        } else {
+                            exempt.Add(TriangleKey(t)); Note(11); return null;
+                        }
+                    } else if (unsplittable.Contains(Key(k.V[blocked], k.V[Next(blocked)]))) {
+                        exempt.Add(TriangleKey(t)); Note(11); return null;
+                    } else {
+                        splitCause = 1;
+                        // t may survive the split (the new vertex can lie outside its circumcircle): look at it again, as after an
+                        // encroachment split (found by lenses on the earcut water corpus input)
+                        triangles.Enqueue(t);
+                        return SplitSegment(blocked);
+                    }
                 }
                 // c would encroach a subsegment of its cavity: split those instead (Ruppert; Shewchuk 2002)
                 var encroached = EncroachedByPoint(at, c);

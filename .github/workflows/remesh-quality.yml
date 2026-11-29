@@ -1,0 +1,122 @@
+name: Remesh quality (Thingi10K)
+
+# benchmarks/RemeshQualityBenchmark on the Thingi10K selection of benchmarks/RemeshBenchmark (fetch_data.py: 20 closed,
+# manifold, single-component meshes, seed 42): the remesher options (MinTriangleQuality, PreventSelfIntersections, sizing),
+# the band guard (band=), the quality post-pass (post=) and the curvature sizing (curv=), as their README sections describe.
+# Manual only (workflow_dispatch, no other trigger): the job fetches the Thingi10K models from huggingface at run time, which
+# a PR-tier test never does, and Thingi10K is measured only here, never in a session container. GitHub-hosted runners only;
+# no mesh is committed. The raw output (JSON per case and the summary tables) is the artifact; the summary goes to the step
+# summary and to the job log. One run at a time: a newer pending dispatch replaces an older pending one (concurrency group). The benchmark arguments are checked against the benchmark's own keys before they reach the command line.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Ref of the library and benchmark to measure (eg master or a PR branch; band= needs the band guard, curv= the curvature sizing)'
+        default: 'master'
+      args:
+        description: 'Benchmark arguments, space-separated key=value (keys: quality qualities base si si_from pin sizing sweep band post post_variant curv runs fidelity), eg "base=0.2 quality=0.2 band=0.005 runs=3"'
+        default: 'quality=0.2 runs=3'
+      timeout_min:
+        description: 'Timeout of the run in minutes (10 to 330)'
+        default: '120'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remesh-quality
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.repository == 'harmengrossedeters/geometry3Sharp'
+    runs-on: ubuntu-latest   # GitHub-hosted only, never self-hosted
+    timeout-minutes: 340
+    permissions:
+      contents: read
+    steps:
+      - name: Check the inputs
+        env:
+          ARGS: ${{ inputs.args }}
+          TIMEOUT_MIN: ${{ inputs.timeout_min }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          keys = "quality qualities base si si_from pin sizing sweep band post post_variant curv runs fidelity".split()
+          args = os.environ["ARGS"].split()
+          if not args or len(args) > 16:
+              sys.exit("args: 1 to 16 key=value tokens")
+          for a in args:
+              m = re.fullmatch(r"([a-z_]+)=([A-Za-z0-9.,_-]{1,40})", a)
+              if not m or m.group(1) not in keys:
+                  sys.exit(f"args: not an allowed key=value token: {a!r}")
+          t = os.environ["TIMEOUT_MIN"]
+          if not re.fullmatch(r"[0-9]{2,3}", t) or not 10 <= int(t) <= 330:
+              sys.exit("timeout_min must be 10 to 330")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: lib
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the benchmark
+        run: |
+          dotnet build lib/benchmarks/RemeshQualityBenchmark/RemeshQualityBenchmark.csproj -c Release
+          { git -C lib rev-parse HEAD; nproc; dotnet --version; } > run_info.txt
+          cat run_info.txt
+      - name: Fetch the Thingi10K selection (at run time, not committed)
+        run: python3 lib/benchmarks/RemeshBenchmark/fetch_data.py
+      - name: Run
+        env:
+          ARGS: ${{ inputs.args }}
+          TIMEOUT_MIN: ${{ inputs.timeout_min }}
+        run: |
+          set -o pipefail
+          read -ra A <<< "$ARGS"
+          echo "# command: RemeshQualityBenchmark thingi=<selection> only=^[0-9]+\$ ${A[*]} (GitHub-hosted, $(nproc) cores, $(git -C lib rev-parse --short HEAD))" > out.txt
+          timeout "$((TIMEOUT_MIN * 60))" dotnet run -c Release --no-build --project lib/benchmarks/RemeshQualityBenchmark -- \
+            thingi=lib/benchmarks/RemeshBenchmark/data/meshes 'only=^[0-9]+$' "${A[@]}" >> out.txt
+      - name: Report
+        if: always()
+        run: |
+          # (the summary tables to the step summary and to the job log, which the API serves without the artifact download)
+          [ -f out.txt ] && grep -v '^{' out.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # The per-case times to the job log (output only, no check): the 20 slowest JSON rows, the case's seconds summed over its
+          # measured remeshes (off / on: Seconds; post: RemeshSeconds and PassSeconds; curv: uniform[2] and adaptive[2]).
+          [ -f out.txt ] && python3 - <<'PY' || true
+          import json
+          rows = []
+          for line in open("out.txt", encoding="utf-8"):
+              if not line.startswith("{"):
+                  continue
+              try:
+                  r = json.loads(line)
+              except ValueError:
+                  continue
+              parts = {}
+              for k, v in r.items():
+                  if isinstance(v, dict):
+                      for f in ("Seconds", "RemeshSeconds", "PassSeconds"):
+                          if isinstance(v.get(f), (int, float)):
+                              parts[k if f == "Seconds" else k + "." + f] = v[f]
+                  elif k in ("uniform", "adaptive") and isinstance(v, list) and len(v) > 2 and isinstance(v[2], (int, float)):
+                      parts[k] = v[2]
+              if parts:
+                  rows.append((sum(parts.values()), r.get("group", ""), r.get("case", ""), parts))
+          rows.sort(key=lambda x: -x[0])
+          print(f"Per-case times, the {min(20, len(rows))} slowest of {len(rows)} cases (seconds):")
+          for total, group, case, parts in rows[:20]:
+              detail = ", ".join(f"{k} {v:.2f}" for k, v in parts.items())
+              print(f"{total:9.2f}  {group}/{case}  ({detail})")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remesh-quality-${{ github.run_id }}
+          path: |
+            out.txt
+            run_info.txt
+          if-no-files-found: warn

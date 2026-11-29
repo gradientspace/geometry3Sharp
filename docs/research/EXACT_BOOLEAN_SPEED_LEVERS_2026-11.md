@@ -1,8 +1,8 @@
 # Speed levers for the exact boolean and the rounding that keep every guarantee (2026-11-22)
 
 Research spike (owner go 2026-11-22 for a study). **Measurement only: no library code is changed, and nothing here is
-scheduled.** The boolean speed work is stopped (owner 2026-11-16) and Exact Boolean 4.0 stages 1b / 1c are on hold; every
-implementation below needs the owner's go.
+scheduled.** The boolean speed work was stopped (owner 2026-11-16; **the stop was lifted completely by the owner on 2026-11-29**) and Exact Boolean 4.0 stages 1b / 1c are on hold; every
+implementation below is its own PR with the usual gates.
 
 The question: what could make `ExactMeshBoolean` / `ExactMeshArrangement` and the rounding (`SafeRounding`,
 `MeshRoundingRepair`) much faster **without weakening a guarantee**: exact on arbitrary double inputs, a clean result

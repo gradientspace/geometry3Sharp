@@ -25,6 +25,139 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void PackedMortonVolumeCheck_MatchesInputOrder(bool useCells)
+        {
+            var input = new MeshRepairMetrics.SolidReference(Box(Vector3d.Zero, Vector3d.One));
+            var result = MeshRepairMetrics.SolidReference.Unoriented(
+                Box(new Vector3d(0.03, 0, 0), new Vector3d(1.03, 1, 1)));
+            var baseline = new MeshRepairMetrics.VolumeCheckStats();
+            var morton = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = true };
+            bool accepted = MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.99, out double iou,
+                samples: 4096, stats: baseline, useCells: useCells);
+            bool sortedAccepted = MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.99, out double sortedIoU,
+                samples: 4096, stats: morton, useCells: useCells);
+
+            Assert.Equal(useCells, morton.Cells);
+            Assert.Equal(accepted, sortedAccepted);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(iou), BitConverter.DoubleToInt64Bits(sortedIoU));
+            Assert.Equal(baseline.Samples, morton.Samples);
+            Assert.Equal(baseline.UnionSamples, morton.UnionSamples);
+            Assert.Equal(baseline.IoULow, morton.IoULow);
+            Assert.Equal(baseline.IoUHigh, morton.IoUHigh);
+            Assert.Equal(0, baseline.MortonSortedSamples);
+            Assert.True(morton.MortonSortedSamples > 0);
+            Assert.Equal(morton.Samples, morton.MortonSortedSamples);
+        }
+
+        [Fact]
+        public void MortonGuard_IsTheLargerOfTheTwoTriangleCounts_AtTheConstant()
+        {
+            Assert.Equal(1000, MeshRepairMetrics.MortonMinTriangles);
+            Assert.False(MeshRepairMetrics.SortsSamplesByMorton(999, 999));
+            Assert.False(MeshRepairMetrics.SortsSamplesByMorton(0, 999));
+            Assert.True(MeshRepairMetrics.SortsSamplesByMorton(1000, 1));
+            Assert.True(MeshRepairMetrics.SortsSamplesByMorton(1, 1000));
+            Assert.True(MeshRepairMetrics.SortsSamplesByMorton(5000, 12));
+        }
+
+        static DMesh3 Bumpy(int edgeVertices)
+        {
+            var m = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = edgeVertices }.Generate().MakeDMesh();
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                m.SetVertex(v, p * (1 + 0.15 * Math.Sin(7 * p.x) * Math.Cos(5 * p.y)));
+            }
+            return m;
+        }
+
+        static DMesh3 Shifted(DMesh3 m)
+        {
+            var c = new DMesh3(m);
+            foreach (int v in c.VertexIndices()) c.SetVertex(v, c.GetVertex(v) + new Vector3d(0.003, 0.002, 0.001));
+            return c;
+        }
+
+        [Theory]
+        [InlineData(10, 972, false)]        // 12 (n - 1)^2 triangles: below the guard
+        [InlineData(11, 1200, true)]        // above it
+        public void MortonGuard_Decides_WithoutTheSwitch(int edgeVertices, int triangles, bool sorted)
+        {
+            DMesh3 a = Bumpy(edgeVertices);
+            Assert.Equal(triangles, a.TriangleCount);
+            var input = new MeshRepairMetrics.SolidReference(a);
+            var result = MeshRepairMetrics.SolidReference.Unoriented(Shifted(a));
+            var auto = new MeshRepairMetrics.VolumeCheckStats();        // SortSamplesByMorton null: by the guard
+            MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.9, out _, samples: 4096, stats: auto);
+            Assert.True(auto.Samples > 0);
+            Assert.Equal(sorted ? auto.Samples : 0, auto.MortonSortedSamples);
+            // the larger of the two decides: a small input against a large result sorts, and the other way round
+            var small = new MeshRepairMetrics.SolidReference(Bumpy(4));
+            var mixed = new MeshRepairMetrics.VolumeCheckStats();
+            MeshRepairMetrics.VolumeIoUAtLeast(small, MeshRepairMetrics.SolidReference.Unoriented(Bumpy(11)), 0.0, out _, samples: 4096, stats: mixed);
+            Assert.Equal(mixed.Samples, mixed.MortonSortedSamples);
+            // the switch overrides the guard both ways
+            var forcedOff = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = false };
+            var forcedOn = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = true };
+            MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.9, out _, samples: 4096, stats: forcedOff);
+            MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.9, out _, samples: 4096, stats: forcedOn);
+            Assert.Equal(0, forcedOff.MortonSortedSamples);
+            Assert.Equal(forcedOn.Samples, forcedOn.MortonSortedSamples);
+        }
+
+        [Theory]
+        [InlineData(0.9, false)]            // decided after the first round
+        [InlineData(1e-3, true)]            // minIoU just below the IoU: every round runs
+        public void MortonOrder_GivesTheSameBits_AboveTheGuard_AndRepeats(double margin, bool full)
+        {
+            DMesh3 a = Bumpy(13);           // 1728 triangles
+            var input = new MeshRepairMetrics.SolidReference(a);
+            var result = MeshRepairMetrics.SolidReference.Unoriented(Shifted(a));
+            MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.0, out double iou0, samples: 20000);
+            double minIoU = full ? iou0 - margin : margin;
+            var runs = new System.Collections.Generic.List<(bool, long, double, double, int, int, int)>();
+            foreach (bool sort in new[] { false, true, true, false })
+                foreach (bool useCells in new[] { true, false }) {
+                    var st = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = sort };
+                    bool ok = MeshRepairMetrics.VolumeIoUAtLeast(input, result, minIoU, out double iou, samples: 20000, stats: st, useCells: useCells);
+                    runs.Add((ok, BitConverter.DoubleToInt64Bits(iou), st.IoULow, st.IoUHigh, st.Samples, st.UnionSamples, st.WindingEvaluations));
+                    Assert.Equal(sort ? st.Samples : 0, st.MortonSortedSamples);
+                    if (full) Assert.True(st.Samples > 20000 / 32, "every round ran");
+                    else Assert.Equal(20000 / 32, st.Samples);
+                }
+            for (int i = 2; i < runs.Count; ++i)       // (cells, region) pairs: the same pair every time, sorted or not, run again or not
+                Assert.Equal(runs[i % 2], runs[i]);
+        }
+
+        [Fact]
+        public void RobustRepair_DefaultVolumeCheck_SortsAboveTheGuard_AndGivesTheSameRepair()
+        {
+            // two overlapping spheres: the repair has work to do and the volume check runs (a clean closed mesh is not checked)
+            DMesh3 a = Bumpy(11);
+            DMesh3 b = Shifted(Bumpy(11));
+            MeshTransforms.Translate(b, new Vector3d(0.6, 0, 0));
+            MeshEditor.Append(a, b);
+            var results = new System.Collections.Generic.List<DMesh3>();
+            var sortedCounts = new System.Collections.Generic.List<int>();
+            foreach (bool? mode in new bool?[] { null, false, true }) {
+                var robust = new MeshRobustRepair(new DMesh3(a)) { BenchmarkSortVolumeSamplesByMorton = mode };
+                Assert.True(robust.Apply());
+                Assert.True(robust.VolumeChecksRun > 0, "the volume check ran");
+                results.Add(robust.Mesh);
+                sortedCounts.Add(robust.VolumeCheckStats.Sum(v => v.MortonSortedSamples));
+                if (mode == false) Assert.Equal(0, sortedCounts.Last());
+                else Assert.True(sortedCounts.Last() > 0, "above the guard the checks sort");
+            }
+            for (int i = 1; i < results.Count; ++i) {
+                Assert.Equal(results[0].VertexCount, results[i].VertexCount);
+                Assert.Equal(results[0].TriangleCount, results[i].TriangleCount);
+                foreach (int v in results[0].VertexIndices()) Assert.Equal(results[0].GetVertex(v), results[i].GetVertex(v));
+                foreach (int t in results[0].TriangleIndices()) Assert.Equal(results[0].GetTriangle(t), results[i].GetTriangle(t));
+            }
+        }
+
         [Fact]
         public void ClosedBox_NoSelfIntersections()
         {

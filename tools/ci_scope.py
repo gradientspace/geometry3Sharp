@@ -80,7 +80,8 @@ def is_shared(path):
 
 
 # workflows that run no library test and that no test reads: a change to them alone runs no library suite
-TOOL_FILES = (".github/workflows/pages.yml",)   # the Pages deploy of the browser demos (demos/G3Demos)
+TOOL_FILES = (".github/workflows/pages.yml",            # the Pages deploy of the browser demos (demos/G3Demos)
+              ".github/workflows/remesh-quality.yml")   # the manual Thingi10K remesh benchmark (no library test)
 
 
 def affects_library_tests(path):

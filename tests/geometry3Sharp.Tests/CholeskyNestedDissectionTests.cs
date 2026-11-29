@@ -7,7 +7,7 @@ using Xunit;
 namespace geometry3Sharp.Tests
 {
     /// <summary>
-    /// Tests for opt-in <see cref="CholeskyOrdering.NestedDissection"/> in <see cref="SparseCholesky"/> and
+    /// Tests for <see cref="CholeskyOrdering.NestedDissection"/> (the default from 5000 blocks, CholeskyDefaultOrderingTests) in <see cref="SparseCholesky"/> and
     /// <see cref="SparseHermitianCholesky"/>: residual accuracy, permutation validity, bit-identical determinism across
     /// thread schedules, reuse/switching, adversarial topologies, scaling/order invariance, and fill reduction.
     /// </summary>
@@ -180,7 +180,7 @@ namespace geometry3Sharp.Tests
             int k = 18, n = k * k * k;
             var entries = RealGrid3Entries(k, 17);
 
-            var amd = new SparseCholesky(n);
+            var amd = new SparseCholesky(n) { Ordering = CholeskyOrdering.MinimumDegree };
             var nd = new SparseCholesky(n) { Ordering = CholeskyOrdering.NestedDissection };
             foreach (var (r, col, v) in entries) { amd.Add(r, col, v); nd.Add(r, col, v); }
 
