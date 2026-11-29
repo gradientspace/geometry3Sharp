@@ -451,7 +451,10 @@ term in exact arithmetic: only kept faces contribute. `BooleanVolumeGradient` ex
   report `0` with `+∞` bounds rather than failing the run.
 - **Memory footprint:** volume-only uses about `100 B` per input vertex; enabling `ComputeSecondMoment = true` allocates
   normalized `IV3` accumulators plus shifted/world gradient arrays totaling about `1.3 KB` per input vertex (e.g.,
-  `~1.3 GB` for a 1M-vertex input).
+  `~1.3 GB` for a 1M-vertex input). The normalized accumulators (about `480 B` per vertex, the cached ones behind
+  `CenterOfMassGradient`, `CentralSecondMomentGradient` and `InertiaTensorGradient`) stay alive after `Compute()` for
+  as long as the `BooleanVolumeGradient` instance does; drop the instance to free them. The helpers are 2^k
+  bit-identical down to about `2^-511`, where the volume accumulator turns subnormal (as the volume gradient does).
 - Command line & MCP: `g3cli boolean ... --moments-gradient out.json [--se3-pivot "x,y,z"]`
   ([mesh commands](../../tools/g3cli/docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot)).
 

@@ -1372,5 +1372,52 @@ namespace geometry3Sharp.Tests
             foreach (Vector3d p in finalMesh.Vertices())
                 Assert.True(p.IsFinite);
         }
+
+        [Theory]
+        [InlineData(123.0, -77.0, 41.0)]
+        [InlineData(1e7, -1e7, 5e6)]
+        public void ShiftedGradients_AtNonzeroMomentOrigin_MatchWorldGradientsWithinBounds(double ox, double oy, double oz)
+        {
+            // Every other value test runs at MomentOrigin = 0, where shifted == world; translated inputs give a nonzero
+            // MomentOrigin, so the Shifted*Gradient values (and their 2^(3 E_vol) / 2^(4 E_vol) exponents) are checked:
+            //   dM1_k  = dM1~_k + O_k dV
+            //   dM2_ab = dM2~_ab + dM1~_a O_b + O_a dM1~_b + dV O_a O_b   (from M2 = M2~ + M1~ O^T + O M1~^T + V O O^T)
+            var t = new Vector3d(ox, oy, oz);
+            DMesh3 a = RigidTransform(Fx.Unit(), Vector3d.Zero, t, Vector3d.Zero);
+            DMesh3 b = RigidTransform(Fx.RotatedBox(), Vector3d.Zero, t, Vector3d.Zero);
+            BooleanVolumeGradient g = RunMoments(a, b, Ops.Union, true, true, false);
+            Vector3d O = g.MomentOrigin;
+            Assert.True(Math.Abs(O.x) > 1 && Math.Abs(O.y) > 1 && Math.Abs(O.z) > 1, "MomentOrigin must be nonzero");
+
+            int[] ca = { 0, 1, 2, 0, 0, 1 }, cb = { 0, 1, 2, 1, 2, 2 };
+            int checkedValues = 0;
+            for (int m = 0; m < 2; ++m)
+                for (int v = 0; v < g.Gradient[m].Length; ++v)
+                    for (int j = 0; j < 3; ++j) {
+                        double dV = g.Gradient[m][v][j], dVb = g.GradientBound[m][v][j];
+                        for (int k = 0; k < 3; ++k) {
+                            double sh = g.ShiftedFirstMomentGradient[k][m][v][j], shB = g.ShiftedFirstMomentGradientBound[k][m][v][j];
+                            double w = g.FirstMomentGradient[k][m][v][j], wB = g.FirstMomentGradientBound[k][m][v][j];
+                            double ov = O[k] * dV;
+                            double slack = wB + shB + Math.Abs(O[k]) * dVb + 1e-14 * (Math.Abs(w) + Math.Abs(sh) + Math.Abs(ov));
+                            Assert.True(Math.Abs(w - (sh + ov)) <= slack, $"M1 grad k={k} m={m} v={v} j={j}: world {w} shifted+O dV {sh + ov} slack {slack}");
+                            ++checkedValues;
+                        }
+                        for (int c = 0; c < 6; ++c) {
+                            int p = ca[c], q = cb[c];
+                            double sh2 = g.ShiftedSecondMomentGradient[c][m][v][j], sh2B = g.ShiftedSecondMomentGradientBound[c][m][v][j];
+                            double sa = g.ShiftedFirstMomentGradient[p][m][v][j], saB = g.ShiftedFirstMomentGradientBound[p][m][v][j];
+                            double sb = g.ShiftedFirstMomentGradient[q][m][v][j], sbB = g.ShiftedFirstMomentGradientBound[q][m][v][j];
+                            double w2 = g.SecondMomentGradient[c][m][v][j], w2B = g.SecondMomentGradientBound[c][m][v][j];
+                            double expect = sh2 + sa * O[q] + O[p] * sb + dV * O[p] * O[q];
+                            double terms = Math.Abs(sh2) + Math.Abs(sa * O[q]) + Math.Abs(O[p] * sb) + Math.Abs(dV * O[p] * O[q]);
+                            double slack = w2B + sh2B + saB * Math.Abs(O[q]) + Math.Abs(O[p]) * sbB + dVb * Math.Abs(O[p] * O[q])
+                                + 1e-14 * (Math.Abs(w2) + terms);
+                            Assert.True(Math.Abs(w2 - expect) <= slack, $"M2 grad c={c} m={m} v={v} j={j}: world {w2} un-shifted {expect} slack {slack}");
+                            ++checkedValues;
+                        }
+                    }
+            Assert.True(checkedValues > 100);
+        }
     }
 }

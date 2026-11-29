@@ -207,7 +207,7 @@ namespace g3
 
         // Cached normalized volume/centroid intervals and O(1) normalized IV3 gradient accumulators from finalize_moments
         // (reset on every Compute()) so CenterOfMassGradient, CentralSecondMomentGradient, and InertiaTensorGradient stay
-        // exact and 2^k bit-identical even at extreme scales (e.g. 2^-400) where world-scaled ShiftedFirstMomentGradient
+        // exact and 2^k bit-identical at extreme scales (e.g. 2^-400, down to about 2^-511 where vAcc turns subnormal) where world-scaled ShiftedFirstMomentGradient
         // (~ 2^(3 E_vol)) underflows to subnormals or zero.
         ExactInterval cachedVolNorm;
         IV3 cachedCTildeNorm;
@@ -231,7 +231,7 @@ namespace g3
         /// <summary>
         /// Computes the per-vertex gradient d(CenterOfMass[axis]) / dx_v and its certified per-component error bound
         /// directly from the normalized O(1) shifted accumulators: (d(ShiftedFirstMoment[axis])/dx - c_tilde[axis] * dV/dx) / V.
-        /// Remains exact and 2^k bit-identical even when world-scaled moments underflow to subnormals (e.g., 2^-400).
+        /// Remains exact and 2^k bit-identical even when world-scaled moments underflow to subnormals (e.g., 2^-400), down to about 2^-511 where the volume accumulator itself turns subnormal.
         /// Requires ComputeFirstMoment (or ComputeSecondMoment / ComputeWeightedIntegral) to have been enabled in Compute().
         /// Returns zero arrays if exact Volume == [0, 0], or zero values with PositiveInfinity bounds on active vertices
         /// when the volume interval straddles 0 (or throws InvalidOperationException if first moment was not computed).
@@ -886,7 +886,8 @@ namespace g3
             finite &= !double.IsInfinity(FirstMomentBound.MaxAbs);
 
             // Cache O(1) normalized accumulators so CenterOfMassGradient / CentralSecondMomentGradient /
-            // InertiaTensorGradient stay bit-identical under 2^k scaling down to 2^-400+.
+            // InertiaTensorGradient stay bit-identical under 2^k scaling as long as the normalized volume accumulator vAcc stays a normal double
+            // (down to about 2^-511; below that it goes subnormal, as the volume gradient already does).
             var vAccNorm = new IV3[nm][];
             for (int m = 0; m < nm; ++m) {
                 int nv = vAcc[m].Length;
