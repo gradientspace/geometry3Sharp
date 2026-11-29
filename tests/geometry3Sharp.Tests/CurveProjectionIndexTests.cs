@@ -123,23 +123,73 @@ namespace geometry3Sharp.Tests
             Assert.True(worst <= 200, $"{worst} of {n} segments evaluated");
         }
 
-        /// <summary> a curve changed after the index was built (vertex, vertex count, Closed, another curve) is scanned again </summary>
+        /// <summary>
+        /// a curve changed after the index was built is scanned again, each change on its own fresh target: a vertex edit
+        /// (Timestamp), Closed alone (its setter does not bump Timestamp), an appended vertex, and another curve with the same
+        /// Timestamp, vertex count and Closed (only the reference differs)
+        /// </summary>
         [Fact]
         public void Project_CurveChanged_ScansAgain()
         {
-            var rnd = new Random(5);
-            DCurve3 c = RandomCurve(rnd, 200, true, 1.0);
-            var indexed = new DCurveProjectionTarget(c, true);
-            var p = c[100] + new Vector3d(0.01, 0.02, 0.03);
-            c[100] = c[100] + new Vector3d(5, 5, 5);           // (Timestamp++)
-            AssertSameBits(new DCurveProjectionTarget(c).Project(p), indexed.Project(p), "after SetVertex");
-            c.Closed = false;
-            var q = Vector3d.Lerp(c[c.VertexCount - 1], c[0], 0.5);
-            AssertSameBits(new DCurveProjectionTarget(c).Project(q), indexed.Project(q), "after Closed = false");
-            c.AppendVertex(new Vector3d(50, 50, 50));
-            AssertSameBits(new DCurveProjectionTarget(c).Project(new Vector3d(49, 49, 49)), indexed.Project(new Vector3d(49, 49, 49)), "after AppendVertex");
-            indexed.Curve = RandomCurve(rnd, 100, false, 1.0);
-            AssertSameBits(new DCurveProjectionTarget(indexed.Curve).Project(p), indexed.Project(p), "another curve");
+            DCurve3 fresh(int seed) => RandomCurve(new Random(seed), 200, true, 1.0);
+            {
+                DCurve3 c = fresh(5);
+                var indexed = new DCurveProjectionTarget(c, true);
+                var p = c[100] + new Vector3d(0.01, 0.02, 0.03);
+                c[100] = c[100] + new Vector3d(5, 5, 5);
+                AssertSameBits(new DCurveProjectionTarget(c).Project(p), indexed.Project(p), "after SetVertex");
+            }
+            {
+                DCurve3 c = fresh(5);
+                var indexed = new DCurveProjectionTarget(c, true);
+                int stamp = c.Timestamp;
+                c.Closed = false;
+                Assert.Equal(stamp, c.Timestamp);       // (precondition: only the Closed check can see this change)
+                var q = Vector3d.Lerp(c[c.VertexCount - 1], c[0], 0.5);
+                Vector3d scan = new DCurveProjectionTarget(c).Project(q);
+                Assert.NotEqual(q, scan);                // (precondition: the closing segment is gone)
+                AssertSameBits(scan, indexed.Project(q), "after Closed = false");
+            }
+            {
+                DCurve3 c = fresh(5);
+                var indexed = new DCurveProjectionTarget(c, true);
+                c.AppendVertex(new Vector3d(50, 50, 50));
+                AssertSameBits(new DCurveProjectionTarget(c).Project(new Vector3d(49, 49, 49)), indexed.Project(new Vector3d(49, 49, 49)), "after AppendVertex");
+            }
+            {
+                DCurve3 c = fresh(5), other = fresh(6);
+                var indexed = new DCurveProjectionTarget(c, true);
+                Assert.Equal(c.Timestamp, other.Timestamp);
+                Assert.Equal(c.VertexCount, other.VertexCount);
+                indexed.Curve = other;
+                var p = other[50] + new Vector3d(0.01, 0, 0);
+                AssertSameBits(new DCurveProjectionTarget(other).Project(p), indexed.Project(p), "another curve");
+            }
+        }
+
+        /// <summary>
+        /// non-finite and huge values give the scan's answer: NaN and infinite queries, a curve with a NaN or an infinite vertex,
+        /// and coordinates near 1e160, where the squared distances overflow
+        /// </summary>
+        [Fact]
+        public void Project_NonFiniteAndHuge_EqualsTheScan()
+        {
+            var rnd = new Random(13);
+            var queries = new List<Vector3d> {
+                new Vector3d(double.NaN, 0, 0), new Vector3d(double.PositiveInfinity, 1, 2),
+                new Vector3d(double.NegativeInfinity, double.NaN, 0), new Vector3d(0.5, 0.5, 0.5), new Vector3d(3, -2, 1) };
+            var curves = new List<DCurve3>();
+            DCurve3 nanVertex = RandomCurve(rnd, 100, true, 1.0); nanVertex[40] = new Vector3d(double.NaN, 0, 0); curves.Add(nanVertex);
+            DCurve3 infVertex = RandomCurve(rnd, 100, false, 1.0); infVertex[60] = new Vector3d(0, double.PositiveInfinity, 0); curves.Add(infVertex);
+            curves.Add(RandomCurve(rnd, 100, true, 1e160));
+            foreach (DCurve3 c in curves) {
+                var scan = new DCurveProjectionTarget(c);
+                var indexed = new DCurveProjectionTarget(c, true);
+                Assert.NotNull(indexed.Index);
+                var qs = new List<Vector3d>(queries) { c[10], 1e160 * new Vector3d(0.3, -0.2, 0.1), Vector3d.Lerp(c[20], c[21], 0.4) };
+                foreach (Vector3d q in qs)
+                    AssertSameBits(scan.Project(q), indexed.Project(q), $"curve {curves.IndexOf(c)} query {q}");
+            }
         }
 
         /// <summary> below 32 segments and through the public constructor there is no index (the scan) </summary>
@@ -231,10 +281,21 @@ namespace geometry3Sharp.Tests
 
         static DMesh3 Remesh(DMesh3 input, double target, int passes, Func<IProjectionTarget, IProjectionTarget> map = null, bool parallel = true)
         {
+            return Remesh(input, target, passes, map, parallel, out _);
+        }
+
+        // indexedTargets: the crease targets with an index after PreserveBoundaryAndFeatures (before map)
+        static DMesh3 Remesh(DMesh3 input, double target, int passes, Func<IProjectionTarget, IProjectionTarget> map, bool parallel, out int indexedTargets)
+        {
             DMesh3 m = new DMesh3(input);
             var r = new Remesher(m) { SmoothSpeedT = 0.5, MinTriangleQuality = 0.2, EnableParallelProjection = parallel, EnableParallelSmooth = parallel };
             r.SetProjectionTarget(MeshProjectionTarget.Auto(input));
             MeshConstraintUtil.PreserveBoundaryAndFeatures(r, 30);
+            var indexed = new HashSet<IProjectionTarget>();
+            foreach (int v in m.VertexIndices())
+                if (r.Constraints.HasVertexConstraint(v) && r.Constraints.GetVertexConstraint(v).Target is DCurveProjectionTarget c && c.Index != null)
+                    indexed.Add(c);
+            indexedTargets = indexed.Count;
             if (map != null)
                 Retarget(r, map);
             r.SetTargetEdgeLength(target);
@@ -256,7 +317,8 @@ namespace geometry3Sharp.Tests
             DMesh3 strip = StripCylinder(400);
             foreach (var (input, target) in new[] { (cyl, 0.03), (strip, 0.05) })
                 foreach (bool parallel in new[] { true, false }) {
-                    DMesh3 a = Remesh(input, target, 6, null, parallel), b = Remesh(input, target, 6, AsScan, parallel);
+                    DMesh3 a = Remesh(input, target, 6, null, parallel, out int indexedTargets), b = Remesh(input, target, 6, AsScan, parallel);
+                    Assert.True(indexedTargets >= 2, $"precondition: {indexedTargets} indexed crease targets (both rims)");
                     Assert.Equal("", Invariance.Difference(a, b));
                     Assert.True(a.CheckValidity(false, FailMode.ReturnOnly));
                     Assert.True(a.IsClosed());

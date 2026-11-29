@@ -15,7 +15,8 @@
 //   rounded boxes, ellipsoids and a torus
 // slivers=<n1,n2,..>: instead of the cases, cylinders of n slices whose caps are zigzag strips (long thin triangles across
 //   the disks, as CAD STL exports; two crease loops of n segments), uniform at the input's mean edge and adaptive
-//   (FromCurvature, curv=<f>, default 0.001): the time, the final and the peak triangle count of the 20 passes (#1796)
+//   (FromCurvature, curv=<f>, default 0.001): the time, the final and the peak triangle count of the 20 passes (the peak's
+//   pass 0-based) and the sum of the pass triangle counts (#1796)
 // spheres=<seeds>: instead of the cases, the jittered spheres of issue #1441 (triangles facing inward; see Spheres)
 // sweep=1: every buffered move pass (smoothing, projection) is also checked with MeshSweepCollision over its motion
 //   (outside the reported time; Sweep* fields of the JSON, a stderr line per pass that starts and ends without a pair)
@@ -415,7 +416,9 @@ static class Program
     static double curvF = 0;
     static bool curvOn;
     // the profile of the timed adaptive run (#1796), one "# curv profile" line per case in the log: the field's build time,
-    // its queries (count, seconds), and per pass the seconds, triangle count and ModifiedEdgesLastPass
+    // its queries (count, seconds), and per pass (0-based) the seconds, triangle count and ModifiedEdgesLastPass. The
+    // wrapper (two timestamps and two interlocked operations per query, against 1.5 - 3.5 us per query) is inside the
+    // timed run, so the adaptive times since #1800 include a few percent of it; with runs > 1 the profile is the last run's
     static bool curvProfile;
     static double profBuild; static long profQueries, profQueryTicks;
     static List<(double s, int tris, int modified)> profPasses = new List<(double, int, int)>();
@@ -452,7 +455,7 @@ static class Program
             double lf = lv.Count > 0 ? Math.Min(c.target, Math.Max(c.target / 8, lv[(int)(0.01 * (lv.Count - 1))])) : c.target;
             var f = run(lf, false);
             {
-                double[] el = c.input.EdgeIndices().Select(e => { var ev = c.input.GetEdgeV(e); return c.input.GetVertex(ev.a).Distance(c.input.GetVertex(ev.b)); }).OrderBy(x => x).ToArray();
+                double[] el = c.input.EdgeIndices().Select(e => { var ev = c.input.GetEdgeV(e); return c.input.GetVertex(ev.a).Distance(c.input.GetVertex(ev.b)); }).OrderBy(x => x).DefaultIfEmpty(double.NaN).ToArray();
                 double lmin = lv.Count > 0 ? lv[0] : double.NaN, lmed = lv.Count > 0 ? lv[lv.Count / 2] : double.NaN;
                 double p01 = lv.Count > 0 ? lv[(int)(0.01 * (lv.Count - 1))] : double.NaN;
                 Console.WriteLine($"# curv profile {c.group}/{c.name}: input {c.input.TriangleCount} tris, edge median / max {F(el[el.Length / 2] / diag)} / {F(el[^1] / diag)} diag, " +

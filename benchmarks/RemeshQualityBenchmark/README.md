@@ -554,25 +554,27 @@ dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- slivers=200
 4 cores, net10.0, 2026-11-29, session container. Before: the library's crease targets scan every segment of their loop
 (`DCurveProjectionTarget`). After: they search a box hierarchy over the segments, with the same point bit for bit:
 
-| slices | input tris | uniform s before / after | adaptive s before / after | tris uniform / adaptive | adaptive peak tris (pass) | adaptive triangle-passes |
+| slices | input tris | uniform s before / after | adaptive s before / after | tris uniform / adaptive | adaptive peak tris (pass, 0-based) | adaptive triangle-passes |
 |---:|---:|---:|---:|---:|---:|---:|
 | 2000 | 7996 | 0.42 / 0.14 | 2.79 / 1.99 | 36 / 2306 | 42208 (3) | 202726 |
 | 8000 | 31996 | 2.35 / 0.40 | 14.80 / 9.06 | 36 / 2304 | 176746 (3) | 732630 |
 | 32000 | 127996 | 34.83 / 1.42 | 114.14 / 48.95 | 36 / 2306 | 668406 (3) | 2737838 |
 
-- **The scan was quadratic:** 4x the loop length cost 15x the uniform time before and costs 3.5x now. The results are the
+- **The scan was quadratic:** from 8000 to 32000 slices, 4x the loop length cost 15x the uniform time before and costs
+  3.5x now (from 2000 to 8000: 5.6x before, 2.9x now). The results are the
   same before and after (the triangle counts here; bit for bit in `CurveProjectionIndexTests`).
 - **What remains in the adaptive runs is the overshoot.** The field is shorter than the slivers' long edges, so the
   first passes split those edges along their whole length. The count peaks at 18-290x the result, then collapses back.
   The time follows the triangle-passes, at 10-18 us per triangle and pass (the field query included; it gets slower on
-  sliver inputs).
+  sliver inputs). The results' validity is not printed here; `CurveProjectionIndexTests` checks the remeshes bit for bit.
 - **On Thingi10K** (`remesh-quality.yml` run 46263704774, the `# curv profile` lines): 93370 peaks at 714536 triangles in
-  pass 9 for a result of 67170, about 5.2M triangle-passes in 54.3 s (10.4 us each). 104582 peaks at 427294 for 39062,
+  pass 8 (0-based) for a result of 67170, about 5.2M triangle-passes in 54.3 s (10.4 us each). 104582 peaks at 427294 for 39062,
   in 23.5 s. Both inputs have a longest edge about 100x their median one. The field build takes 0.05-0.06 s, and the
   passes converge.
-- **A mitigation, measured on one procedural case only:** 3 uniform passes at the global target before the field is set
-  collapse the slivers first. On the 8000-slice cylinder that takes the adaptive remesh from 10.6 to 1.3 s, with 2340
-  against 2304 triangles. It is not built into anything; its fidelity on Thingi10K is not measured.
+- **A mitigation, measured with a scratch probe only** (with the index; its timing differs from this table's run): 3
+  uniform passes at the global target before the field is set collapse the slivers first. On the 8000-slice cylinder that
+  takes the adaptive remesh from 10.1 to 0.8 s, with 2340 against 2304 triangles. It is not built into anything; its
+  fidelity on Thingi10K is not measured yet.
 
 ## On GitHub (`remesh-quality.yml`, Thingi10K)
 
