@@ -151,11 +151,81 @@ R2's Hausdorff distance is up to 12 % higher on the rounded boxes and lower on t
 - **R1's speed comes from discarding detail;** the sliver cylinders of section 3 have none to lose.
 - **R2 has no such loss:** it never coarsens below the input, it only collapses and flips before the first split.
 
-## 4. Proposal (revised after section 3a)
+## 3b. Thingi10K: R2 fails; a remesher-level spike (S1, S2)
+
+**R2 on Thingi10K** (`remesh-quality.yml` run 46283119731, `curv_nosplit=3`, against run 46263704774). The times are
+normalized by each run's uniform time, because this runner was about 1.55x slower.
+
+| measure | base | R2 |
+|---|---:|---:|
+| adaptive triangles, mean | 19160 | 19042 |
+| adaptive Hausdorff / eps, mean | 4.03 | 5.59 (+39 %) |
+| adaptive clean | 11 of 20 | 9 of 20 |
+| adaptive better than the same-count uniform remesh | 16 | 13 |
+| adaptive time / uniform time, all 20 | 15.2x | 7.6x |
+| 93370 | 51x, peak 714536 | 22x, peak 319898 |
+
+- **R2 fails the bar:** the fidelity and the certificates do not hold.
+- **The cause:** its no-split passes collapse detail where the field is longer than the input's edges. 93370 drops from
+  45694 to 14930 triangles in the first pass. It is R1's mechanism in a milder form.
+- **R1 on Thingi10K** (run 46286411401, `curv_pre=3`) fails much worse:
+  - Hausdorff / eps 16.40 against 4.03 (4x);
+  - 7 of 20 clean, against 11;
+  - better than the same-count uniform remesh in 11 cases, against 16;
+  - the time falls to 9.4x the uniform time, against 15.2x (93370: 24x).
+  - It loses detail as on the thin procedural shapes of section 3a.
+
+**A spike in the remesher's pass, off by default.** Both variants were prototyped in a scratch worktree and measured with
+the benchmark's `slivers=` and `curv=` modes:
+- **S1, a collapse guard** (as in Botsch and Kobbelt 2004): no collapse whose merged one-ring would get an edge longer than
+  its local split length.
+- **S2, longest edges first:** each pass visits its edges longest first, ties by id, instead of the remesher's modulo
+  order. It is a `Remesher` subclass over the protected virtual `start_edges` and `next_edge`, and it needs no library
+  edit. The benchmark runs it with `curv_order=longest`.
+
+Sliver cylinders, adaptive run, base / S1 / S2:
+
+| slices | time s | peak tris | triangle-passes | final tris |
+|---:|---|---|---|---|
+| 2000 | 2.30 / 4.92 / 0.67 | 42208 / 85948 / 4156 | 202726 / 370470 / 47572 | 2306 / 2420 / 2380 |
+| 8000 | 9.71 / 30.74 / 1.28 | 176746 / 372466 / 16136 | 732630 / 1597130 / 59016 | 2304 / 2412 / 2336 |
+| 32000 | 45.65 / 149.41 / 5.55 | 668406 / 1393516 / 64116 | 2737838 / 5579406 / 107408 | 2306 / 2410 / 2382 |
+
+- **S1 is out:** blocking collapses keeps the split slivers longer, so it doubles the peak and triples the time.
+- **S2 cuts the 32000-slice case 8.2x** and keeps the peak below the input's count.
+- **S2 is also more accurate on the sliver cylinders:**
+  - Hausdorff / eps 1.36 -> 1.16 at 2000 slices and 1.83 -> 1.23 at 8000;
+  - both clean;
+  - the 1 % angle 34.9 -> 38.9 and 36.6 -> 40.9.
+
+**S2 on the thin cases of section 3a,** Hausdorff / eps from base to S2, all clean:
+- the thin ellipsoid 1.71 -> 1.65 and the thick one 1.60 -> 1.30;
+- the r 0.1 box 2.20 -> 2.10 and the r 0.3 box 2.42 -> 2.32;
+- the 64 tube 1.32 -> 1.37 and the 16 tube 4.89 -> 5.01.
+
+**S2 on all 198 procedural `curv=` cases** (group means, base -> S2):
+
+| group | Hausdorff / eps | better than same count | clean adaptive | time s |
+|---|---|---|---|---|
+| primitives (150) | 17.22 -> 14.96 | 38 -> 95 | 150 -> 150 | 11.5 -> 9.9 |
+| gears (18) | 0.10 -> 0.10 | 0 -> 10 | 18 -> 18 | 0.9 -> 0.8 |
+| tubes (24) | 4.07 -> 2.93 | 15 -> 14 | 24 -> 24 | 4.5 -> 4.3 |
+| curved (6) | 2.14 -> 1.96 | 5 -> 6 | 6 -> 6 | 1.8 -> 1.9 |
+
+- **No certificate is lost.** The adaptive time falls by 10 % in all (18.7 -> 16.9 s), and the triangles rise by 1.6 %.
+- **Per-case outliers:** 3 of 198 cases exceed +15 % Hausdorff:
+  - taper16_x0.3: 3.90 -> 4.49 (+15 %);
+  - taper16_x0.6: 3.81 -> 4.50 (+18 %);
+  - cone24_x0.1: 51.0 -> 69.1 (+35 %; the base is already far from the input there).
+- **The cost on tiny inputs:** S2 sorts the edges each pass, O(E log E). On 4 inputs of a few hundred triangles that makes
+  the adaptive run more than 25 % slower in relative terms, 0.03-0.06 s against 0.03-0.04 s.
+
+## 4. Proposal (revised after sections 3a and 3b)
 
 1. **R1 is not a safe calling pattern.** It loses thin features whenever the global target is coarser than they are,
    which is the usual case for an adaptive remesh, so it is not documented as a recommendation.
-2. **R2 is the candidate:** the first k passes with `EnableSplits = false`, then the normal passes. It needs no API.
+2. **R2 fails on Thingi10K (section 3b) and is dropped.** S2 is the candidate. The text below about R2 was the plan before
+   that run. R2 was the first k passes with `EnableSplits = false`, then the normal passes; it needs no API.
    Measure it on Thingi10K against the plain adaptive run, for time, triangle count, certificates and Hausdorff, with
    `curv_nosplit=3`, and R1 with `curv_pre=3` for the record. Adopt it as a documented pattern only if:
    - no case gets slower;
@@ -164,3 +234,7 @@ R2's Hausdorff distance is up to 12 % higher on the rounded boxes and lower on t
 3. **A thin-fin regression test** goes with an adopted pattern: a procedural thin ellipsoid or tube, for which R1 fails.
 4. **Only if the owner wants it built in:** a new public helper that runs the schedule, its name the owner's to approve.
    `Remesher` itself, its defaults and its off path stay untouched in every option above.
+5. **S2 (section 3b) is the candidate now.** It is measured on Thingi10K with `quality=0.2 curv=0.001 runs=1
+   curv_order=longest` against the same bar. If it holds, the coordinator proposes it internal to the curvature-sizing
+   path: off by default, with the default path bit-identical. A public opt-in member would come only for a caller outside
+   the library, as the owner's call.
