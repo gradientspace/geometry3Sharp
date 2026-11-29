@@ -104,7 +104,7 @@ namespace g3
         int[] hid = new int[64]; double[] hkey = new double[64]; int hn;
         int[] vpos;
 
-        double[] dist, xiV, emitted; int[] root; byte[] kind; bool[] flat, convexBand;
+        double[] dist, xiV, emitted; int[] root; byte[] kind; bool[] flat;
         double[] vx, vy, vz;
         double[] elen;
         double extent, cEps, delta, xiCap;
@@ -179,13 +179,13 @@ namespace g3
             dist = new double[n]; xiV = new double[n]; emitted = new double[n]; root = new int[n]; kind = new byte[n]; vpos = new int[n];
             for (int v = 0; v < n; ++v) { dist[v] = emitted[v] = double.PositiveInfinity; root[v] = -1; vpos[v] = -1; }
             var oracle = new ExactMeshGeodesicDistance(Mesh);
-            flat = new bool[n]; convexBand = new bool[n];
+            flat = new bool[n];
             foreach (int v in Mesh.VertexIndices()) {
                 int tc = Mesh.GetVtxTriangleCount(v);
                 if (tc == 0) { kind[v] = 0; flat[v] = false; continue; }
                 if (Mesh.IsBoundaryVertex(v)) { kind[v] = 1; flat[v] = false; continue; }
                 if (TryFastAngleSumKind(v, tc, out byte fk)) {
-                    kind[v] = fk; flat[v] = false; convexBand[v] = fk == 0; ++FastClassifiedCount;
+                    kind[v] = fk; flat[v] = false; ++FastClassifiedCount;
                 } else if (oracle.IsFlatVertex(v)) {
                     kind[v] = 0; flat[v] = true;
                 } else {
@@ -603,15 +603,14 @@ namespace g3
             // edge's vertices are the face's edges)
             bool emission = sideOpp[side ^ 1] == w.Origin;
             int vb = edgeB[e];
-            // (a convex pin is covered by the other side's rays only at a split with both children: split)
-            bool hasLeft = flat[c] ? w.B0 <= xc + Es : w.B0 < xc, hasRight = flat[c] ? w.B1 >= xc - Es : w.B1 > xc, split = hasLeft && hasRight;
-            if (hasLeft) MakeChild(in w, L, sideLeftE[side], sideLeftS[side], va, 0, 0, cx, cy, xc, true, Es, emission && w.B0 == 0 ? va : -1, c, split);
-            if (hasRight) MakeChild(in w, L, sideRightE[side], sideRightS[side], c, cx, cy, L, 0, xc, false, Es, c, emission && w.B1 == L ? vb : -1, split);
+            bool hasLeft = flat[c] ? w.B0 <= xc + Es : w.B0 < xc, hasRight = flat[c] ? w.B1 >= xc - Es : w.B1 > xc;
+            if (hasLeft) MakeChild(in w, L, sideLeftE[side], sideLeftS[side], va, 0, 0, cx, cy, xc, true, Es, emission && w.B0 == 0 ? va : -1, c);
+            if (hasRight) MakeChild(in w, L, sideRightE[side], sideRightS[side], c, cx, cy, L, 0, xc, false, Es, c, emission && w.B1 == L ? vb : -1);
         }
 
         // the child on the edge e2 (target side s2, or -1 for a boundary edge) starting at vertex pv, p to q as met in the frame of the parent edge;
         // left: the clip is [B0, xc] and its end at xc maps to q = c exactly (snapping); right: the clip is [xc, B1], xc maps to p = c
-        void MakeChild(in Window w, double L, int e2, int s2, int pv, double Px, double Py, double Qx, double Qy, double xc, bool left, double Es, int pin0, int pin1, bool split)
+        void MakeChild(in Window w, double L, int e2, int s2, int pv, double Px, double Py, double Qx, double Qy, double xc, bool left, double Es, int pin0, int pin1)
         {
             double len = Hyp(Qx - Px, Qy - Py);
             double sx = w.Sx, sy = Math.Min(w.Sy, 0);
@@ -634,8 +633,7 @@ namespace g3
             // differences and the dot and cross products add 4 Eps (|S| + |A| + |B|). For a short child edge next to long ones (a sliver) the
             // first term is far above the 4 cEps that rule 2 (c) assumed; that value stays the floor.
             // (L1 norms: they bound the Euclidean ones from above and cost no root)
-            double nA = Math.Abs(Ax) + Math.Abs(Ay), nB = Math.Abs(Bx) + Math.Abs(By);
-            double dHop = Math.Max(4 * cEps, 8 * Eps * ((Math.Abs(rx) + Math.Abs(ry)) * (nA + nB) / len + Math.Abs(sx) + Math.Abs(sy) + nA + nB));
+            double dHop = HopError(Ax, Ay, Bx, By, rx, ry, sx, sy, len, cEps);
             double Pc = w.P + Math.Max(w.Sy, 0) + dHop;
             double tolS = Pc + 4 * cEps, h = Math.Abs(csy);
             // rule 4': within the distance error Xi (but beyond the position error) the window may still be collapsed to the ray along
@@ -647,7 +645,9 @@ namespace g3
             bool collapse = h <= tolS;
             if (!collapse && h <= w.Xi + 8 * cEps && h + 2 * Pc <= PinSlack * cEps && double.IsPositiveInfinity(maxDistU)) {
                 int q = csx <= 0 ? edgeA[e2] : (csx >= len ? edgeB[e2] : -1);
-                collapse = q >= 0 && kind[q] == 1;
+                // (and w reaches q: the proof needs q's distance within sigma + |Sq| + xi, which a q outside w's clip does not have from w)
+                double tq = (q == pv) ? (left ? 0 : xc) : (left ? xc : L), Etq = EP(w, tq, L);
+                collapse = q >= 0 && kind[q] == 1 && tq >= t0 - Etq && tq <= t1 + Etq;
             }
             double u0, u1, errU;
             if (collapse) {
@@ -672,28 +672,20 @@ namespace g3
                 double t = k == 0 ? t0 : t1; bool snapped = k == 0 ? snap0 : snap1;
                 double uk = 0, dk = 0; bool okk = true;
                 if (snapped) uk = left ? len : 0;
-                else {
-                    double rrx = t - sx, rry = -sy;
-                    double N = dx * rry - dy * rrx, D = ex * rry - ey * rrx;
-                    double dscale = Math.Abs(ex * rry) + Math.Abs(ey * rrx);
-                    dk = D;
-                    // D uncertain: within the rounding of D (a ray parallel to the edge, the conditioning of the opening is the angular E x R^2 / h below)
-                    if (Math.Abs(D) <= 64 * Eps * dscale || dscale == 0) okk = false;
-                    else uk = N / D * len;
-                }
+                else okk = EndCrossing(sx, sy, t, dx, dy, ex, ey, len, out uk, out dk);
                 if (k == 0) { us0 = uk; ds0 = dk; ok0 = okk; } else { us1 = uk; ds1 = dk; ok1 = okk; }
             }
             // the angular error of the child: the parent's, the rounding of the hop (a position error of 4 cEps seen from the clip's nearest point)
             // the position error Pc of the origin turns an end ray pinned at a point R from it by up to Pc / R: the angle term below, at the
             // nearer end. At an end pinned at a vertex p (snapped to the split vertex, or an emission window's edge vertex), the wedge between
             // the stored and the true end ray behind p (angle <= 2 Pc / (R - Pc), the siblings' origins rounded apart) is covered without it
-            // (#1792, derivation in GEODESICS.md A.7 rule 2 (d)): by p's pseudo-source if p is a saddle or a boundary vertex (its windows' Xi
-            // carry PinSlack cEps, at least the distance excess 4 Pc of a path through p inside the wedge), or by the rays on
-            // the other side of p if p is convex by more than the wedge (a deficit above AngleBand, certified by the fast angle sum). Then that
-            // end adds no angle term, and the child's Xi carries the excess 4 Pc of a path through p. Flat and nearly flat vertices keep the term.
+            // (#1792, derivation in GEODESICS.md A.7 rule 2 (d)): by p's pseudo-source if p is a saddle, a boundary vertex or a source
+            // (kind 1; its windows' Xi carry PinSlack cEps, at least the distance excess 4 Pc of a path through p inside the wedge). Then that
+            // end adds no angle term, and the child's Xi carries the excess 4 Pc of a path through p. Every other vertex (convex, flat, nearly
+            // flat) keeps the term: a convex vertex's wedge would need the other side's rays to reach across it, which nothing guarantees.
             double Rt0 = Hyp(t0 - sx, sy), Rt1 = Hyp(t1 - sx, sy);
             int p0 = snap0 ? (left ? -1 : pin0) : (left ? pin0 : -1), p1 = snap1 ? (left ? pin1 : -1) : (left ? -1 : pin1);
-            bool d0 = PinCovered(p0, Rt0, Pc, snap0 && split), d1 = PinCovered(p1, Rt1, Pc, snap1 && split);
+            bool d0 = PinCovered(p0, Rt0, Pc), d1 = PinCovered(p1, Rt1, Pc);
             double Rp = Math.Min(d0 ? double.PositiveInfinity : Rt0, d1 ? double.PositiveInfinity : Rt1);
             // the excess 4 Pc goes to every child with a pin at a vertex that may cover a wedge (also where this child kept its term: it may be
             // the side that covers its sibling's or its neighbour's wedge)
@@ -708,10 +700,7 @@ namespace g3
                 // gets its own (#1850): with the larger of the two on both, a short end next to a long one opened by the long end's error
                 // and reached a vertex its rays do not reach (an 18.7 % too short distance on a MarchingCubes torus). errU, the larger, is
                 // the bound of the charge below.
-                double hc = Math.Max(Math.Abs(csy), cEps);
-                double R0 = Hyp(Math.Min(Math.Max(us0, 0), len) - csx, csy), R1 = Hyp(Math.Min(Math.Max(us1, 0), len) - csx, csy);
-                double eU0 = Math.Min(len, Ec * R0 * R0 / hc + 4 * cEps), eU1 = Math.Min(len, Ec * R1 * R1 / hc + 4 * cEps);
-                errU = Math.Max(eU0, eU1);
+                errU = EndOpenings(us0, us1, aIsP, csx, csy, len, Ec, cEps, out double eU0, out double eU1);
                 double a0 = snap0 ? us0 : us0 - eU0, a1 = snap0 ? us0 : us0 + eU0, b0 = snap1 ? us1 : us1 - eU1, b1 = snap1 ? us1 : us1 + eU1;
 
                 lo = Math.Min(Math.Min(a0, a1), Math.Min(b0, b1)); hi = Math.Max(Math.Max(a0, a1), Math.Max(b0, b1));
@@ -733,23 +722,8 @@ namespace g3
                 // ray may not cross the line at all and E_k may be monotone either way, so only max(E_k(u0), E_k(u1)) does. The charge is the
                 // larger of the low and the high bound, each the smaller over the two pivots, never more than rule 2's Lipschitz 2 errU, plus
                 // the rounding of E and of the frame (in EndE). A ray nearly parallel to the edge has a large errU but a small E.
-                // E_k(u) = |S Xp_k| + |Xp_k x(u)| - |S x(u)| in the child's frame (S at (csx, csy), csy <= 0), with the rounding of E and the frame:
-                // the first and the last length are shared by both ends and both pivots
                 double sgn = (ux * ry - uy * rx) > 0 ? -1 : 1;          // the orientation that puts S at y = csy <= 0
-                double p0x = ux * (t0 - Ax) - uy * Ay, p0y = sgn * (-ux * Ay - uy * (t0 - Ax));
-                double p1x = ux * (t1 - Ax) - uy * Ay, p1y = sgn * (-ux * Ay - uy * (t1 - Ax));
-                double a0 = Hyp(p0x - csx, p0y - csy), a1 = Hyp(p1x - csx, p1y - csy);
-                double x0 = aIsP ? u0 : len - u0, x1 = aIsP ? u1 : len - u1;
-                double c0 = Hyp(x0 - csx, csy), c1 = Hyp(x1 - csx, csy);
-                double e00 = EndE(a0, Hyp(x0 - p0x, p0y), c0, dHop), e01 = EndE(a0, Hyp(x1 - p0x, p0y), c1, dHop);
-                double e10 = EndE(a1, Hyp(x0 - p1x, p1y), c0, dHop), e11 = EndE(a1, Hyp(x1 - p1x, p1y), c1, dHop);
-                // a snapped pivot at a flat c may lie up to Es beyond the parent's interval (the closed clips): the real path then turns at the
-                // interval's end, which costs at most twice that gap more
-                double g0 = snap0 ? 2 * Math.Max(0, w.B0 - xc) : 0, g1 = snap1 ? 2 * Math.Max(0, xc - w.B1) : 0;
-                e00 += g0; e01 += g0; e10 += g1; e11 += g1;
-                double lo0 = ok0 ? e00 : Math.Max(e00, e01), hi0 = ok0 ? e01 : Math.Max(e00, e01);
-                double lo1 = ok1 ? e10 : Math.Max(e10, e11), hi1 = ok1 ? e11 : Math.Max(e10, e11);
-                open = Math.Min(open, Math.Max(Math.Min(lo0, lo1), Math.Min(hi0, hi1)));
+                open = OpeningCharge(open, u0, u1, t0, t1, Ax, Ay, ux, uy, sgn, csx, csy, len, aIsP, dHop, snap0, snap1, ok0, ok1, w.B0, w.B1, xc);
             }
             double o0, o1;
             if (aIsP) { o0 = u0; o1 = u1; } else { o0 = len - u1; o1 = len - u0; }
@@ -757,24 +731,85 @@ namespace g3
             Finish(ref cw2, e2, s2);
         }
 
+        // the charge of an opening (GEODESICS.md A.7 rule 2 (e)): the smaller of rule 2's Lipschitz bound open = 2 errU and the larger of the low
+        // and the high range's bound, each the smaller over the two pivots Xp_k = (t_k, 0) of the parent's frame (the clip ends, in the child's
+        // frame through the direction (ux, uy) from A, sgn the orientation that puts S at y = csy <= 0); u0, u1 the child's interval from P
+        internal static double OpeningCharge(double open, double u0, double u1, double t0, double t1, double Ax, double Ay, double ux, double uy, double sgn,
+            double csx, double csy, double len, bool aIsP, double dHop, bool snap0, bool snap1, bool ok0, bool ok1, double B0, double B1, double xc)
+        {
+            // E_k(u) = |S Xp_k| + |Xp_k x(u)| - |S x(u)| in the child's frame (S at (csx, csy), csy <= 0), with the rounding of E and the frame:
+            // the first and the last length are shared by both ends and both pivots
+            double p0x = ux * (t0 - Ax) - uy * Ay, p0y = sgn * (-ux * Ay - uy * (t0 - Ax));
+            double p1x = ux * (t1 - Ax) - uy * Ay, p1y = sgn * (-ux * Ay - uy * (t1 - Ax));
+            double a0 = Hyp(p0x - csx, p0y - csy), a1 = Hyp(p1x - csx, p1y - csy);
+            double x0 = aIsP ? u0 : len - u0, x1 = aIsP ? u1 : len - u1;
+            double c0 = Hyp(x0 - csx, csy), c1 = Hyp(x1 - csx, csy);
+            double e00 = EndE(a0, Hyp(x0 - p0x, p0y), c0, dHop), e01 = EndE(a0, Hyp(x1 - p0x, p0y), c1, dHop);
+            double e10 = EndE(a1, Hyp(x0 - p1x, p1y), c0, dHop), e11 = EndE(a1, Hyp(x1 - p1x, p1y), c1, dHop);
+            // a snapped pivot at a flat c may lie up to Es beyond the parent's interval (the closed clips): the real path then turns at the
+            // interval's end, which costs at most twice that gap more
+            double g0 = snap0 ? 2 * Math.Max(0, B0 - xc) : 0, g1 = snap1 ? 2 * Math.Max(0, xc - B1) : 0;
+            e00 += g0; e01 += g0; e10 += g1; e11 += g1;
+            double lo0 = ok0 ? e00 : Math.Max(e00, e01), hi0 = ok0 ? e01 : Math.Max(e00, e01);
+            double lo1 = ok1 ? e10 : Math.Max(e10, e11), hi1 = ok1 ? e11 : Math.Max(e10, e11);
+            return Math.Min(open, Math.Max(Math.Min(lo0, lo1), Math.Min(hi0, hi1)));
+        }
+
+        // the position error of one hop (GEODESICS.md A.7 (P)): the rounding of the child's direction (B - A) / len, |r| times it, and of the
+        // differences and products; L1 norms (they bound the Euclidean ones from above and cost no root); at least rule 2 (c)'s 4 cEps
+        internal static double HopError(double Ax, double Ay, double Bx, double By, double rx, double ry, double sx, double sy, double len, double cEps)
+        {
+            double nA = Math.Abs(Ax) + Math.Abs(Ay), nB = Math.Abs(Bx) + Math.Abs(By);
+            return Math.Max(4 * cEps, 8 * Eps * ((Math.Abs(rx) + Math.Abs(ry)) * (nA + nB) / len + Math.Abs(sx) + Math.Abs(sy) + nA + nB));
+        }
+
+        // the crossing of the end ray from the origin S = (sx, sy) through the parent's clip end (t, 0) with the line of the child's edge (P, the
+        // direction (ex, ey), length len; (dx, dy) = S - P), as a parameter u from P; false when the denominator D is within its rounding (a ray
+        // parallel to the edge: the conditioning of the opening is the angular E x R^2 / h)
+        internal static bool EndCrossing(double sx, double sy, double t, double dx, double dy, double ex, double ey, double len, out double u, out double D)
+        {
+            double rrx = t - sx, rry = -sy;
+            double N = dx * rry - dy * rrx;
+            D = ex * rry - ey * rrx;
+            double dscale = Math.Abs(ex * rry) + Math.Abs(ey * rrx);
+            u = 0;
+            if (Math.Abs(D) <= 64 * Eps * dscale || dscale == 0) return false;
+            u = N / D * len;
+            return true;
+        }
+
+        // the openings of the two ends of a child (GEODESICS.md A.7 rule 2; each end its own, #1850): the angular error Ec of the child times
+        // R_k^2 / h at the end k, R_k the origin's distance from the crossing u_k, h its distance from the edge's line, plus the frame's 4 cEps.
+        // us0, us1 are measured from the child's P end; the origin (csx, csy) is in the child's canonical frame (A at 0), so the crossing is
+        // mirrored first when P is B (aIsP false; before the review of 2026-11-29 it was not: an end then got the other end's R)
+        // Returns the larger, errU: the Lipschitz bound 2 errU of the charge
+        internal static double EndOpenings(double us0, double us1, bool aIsP, double csx, double csy, double len, double Ec, double cEps, out double eU0, out double eU1)
+        {
+            double hc = Math.Max(Math.Abs(csy), cEps);
+            double x0 = Math.Min(Math.Max(us0, 0), len), x1 = Math.Min(Math.Max(us1, 0), len);
+            if (!aIsP) { x0 = len - x0; x1 = len - x1; }
+            double R0 = Hyp(x0 - csx, csy), R1 = Hyp(x1 - csx, csy);
+            eU0 = Math.Min(len, Ec * R0 * R0 / hc + 4 * cEps);
+            eU1 = Math.Min(len, Ec * R1 * R1 / hc + 4 * cEps);
+            return Math.Max(eU0, eU1);
+        }
+
         // E = a + b - c (see MakeChild) with the rounding of the three lengths (each a Hyp of rounded differences: 4 Eps relative, doubled) and
         // of the frame (S and Xp each within the hop error dHop: a moves by 2 dHop, b and c by dHop)
-        static double EndE(double a, double b, double c, double dHop) => Math.Max(a + b - c, 0) + 8 * Eps * (a + b + c) + 4 * dHop;
+        static double EndE(double a, double b, double c, double dHop) => Math.Max(a + b - c, 0) + 8 * Eps * (a + b + c) + 8 * dHop;
 
         // the largest position error (in cEps) at which a pin may drop its angle term: the slack every pseudo-source window carries
         internal const double PinSlack = 64;
 
-        // the wedge behind the pin vertex p (-1: no pin) is covered by others, see MakeChild
-        // (pseudo-sources only cover with MaxDistance infinite: with a finite one the pin vertex may lie beyond it and never emit; the other
-        // side's rays cover at a convex vertex only at a split with both children, convexOk)
-        bool PinCovered(int p, double R, double Pc, bool convexOk)
+        // the wedge behind the pin vertex p (-1: no pin) is covered by p's pseudo-source, see MakeChild (kind 1: a saddle, a boundary vertex or
+        // a source, convex or not: Compute sets kind 1 for every source; only with MaxDistance infinite: with a finite one the pin vertex may lie beyond it and never emit)
+        bool PinCovered(int p, double R, double Pc)
         {
             if (p < 0 || !(R > 2 * Pc) || 4 * Pc > PinSlack * cEps) return false;
-            if (kind[p] == 1) return double.IsPositiveInfinity(maxDistU);  // saddle, boundary or source: a pseudo-source
-            return convexOk && convexBand[p] && 2 * Pc / (R - Pc) <= 0.5 * AngleBand;   // convex by more than AngleBand (fast angle sum, error far below it)
+            return kind[p] == 1 && double.IsPositiveInfinity(maxDistU);
         }
 
-        bool PinMayCover(int p) => p >= 0 && (kind[p] == 1 || convexBand[p]);
+        bool PinMayCover(int p) => p >= 0 && kind[p] == 1;
 
         void Finish(ref Window cw, int e2, int s2)
         {

@@ -1244,7 +1244,7 @@ Xi is a distance error that also holds the openings, not a position error. Four 
   - The unit direction (B - A) / len carries the rounding of A and B (their placement and the difference), up to 4 Eps (|A| + |B|) / len. That turns into an error of |r| times it in the child's coordinates of S.
   - The differences and the dot and cross products add up to 4 Eps (|S| + |A| + |B|). The factor 8 doubles both.
   - Rule 2 (c) assumed 4 cEps, which is too small for a short child edge next to long ones (a sliver: 1e-7 against 1) and for an origin far beyond the extent (long unfoldings). That value stays the floor.
-  - The same delta_hop replaces the 4 cEps of the angle term (delta_hop / Rp) and of the frame margin of the opening charge (4 delta_hop).
+  - The same delta_hop replaces the 4 cEps of the angle term (delta_hop / Rp) and of the frame margin of the opening charge (8 delta_hop, see the rounding margins of (e)).
 - Along-the-edge child: P = cEps, because its origin is the vertex q, at 0 or len.
 - Merge: P_b = max(P_b, P_w + dp), because b keeps its position and the merged rays come from an origin dp away.
 - The child's xi grows by the same max(Sy, 0) + delta_hop (plus cEps), so the realisability chain below holds through the stored origins.
@@ -1254,6 +1254,7 @@ Xi is a distance error that also holds the openings, not a position error. Four 
 which was the intent of rule 4, with the right quantity. Collapse also when h <= xi + 8 cEps and all of the following hold:
 - the origin projects outside the edge, on the side of its end vertex q (csx <= 0 or csx >= len);
 - q is a pseudo-source (saddle, boundary or source);
+- w reaches q: q's coordinate on the parent edge lies in the child's clip [t0, t1], widened by EP there. The proof below needs q's recorded distance to be at most sigma + |S q| + xi, which w gives only for a q its rays reach (review of 2026-11-29: with EP(0) < B0 < xc the collapse dropped the fan of [B0, xc] while q got its distance from another window, up to about 2 h longer);
 - h + 2 P_c <= PinSlack cEps;
 - MaxDistance is infinite. With a finite one, q may lie beyond it and never emit, while points of the dropped fan up to h closer are within it.
 
@@ -1262,7 +1263,7 @@ which was the intent of rule 4, with the right quantity. Collapse also when h <=
 - The path q -> X_u (along the edge) -> x (along the ray) is a surface path from q. Its excess over the straight |S* x| is
   g(u) = |S* q| + u - |S* X_u| = sqrt(d^2 + h*^2) + u - sqrt((d + u)^2 + h*^2).
 - g(0) = 0 and g'(u) = 1 - (d + u) / sqrt((d + u)^2 + h*^2) >= 0, so g grows towards its limit sqrt(d^2 + h*^2) - d <= h*.
-- So q's windows, which exist because q is a pseudo-source, reach every point of the dropped fan within h* + |S - S*| <= h + 2 P_c of its distance.
+- So q's windows, which exist because q is a pseudo-source, reach every point of the dropped fan within h* + |S - S*| <= h + 2 P_c of its distance. They start from q's recorded distance, at most sigma + |S q| + xi because w reaches q.
 - Every emission window carries PinSlack cEps (64 cEps) in its xi, which covers this.
 
 *Realisability.* Unchanged: rule 4' collapses in a subset of the cases rule 4 did.
@@ -1275,14 +1276,11 @@ which was the intent of rule 4, with the right quantity. Collapse also when h <=
 
 *The wedge.* The children each round their origin, S_L and S_R, within P_c of S*. So their end rays through p differ from the true one by an angle psi <= asin(P_c / (R - P_c)) <= 2 P_c / R (R = |S* p| >= 2 P_c). A point x in the wedge behind p therefore lies within psi of the continuation of S* -> p, and dist(p, segment S* x) <= min(|S* p|, |p x|) sin psi <= 2 P_c. The path through p is longer than |S* x| by at most twice that, 4 P_c.
 
-*Who covers the wedge*:
-- p is a saddle, boundary or source vertex: p's pseudo-source covers it within 4 P_c. Required: 4 P_c <= PinSlack cEps, the slack of its windows.
-- p is convex by more than AngleBand (1e-6, certified by the fast angle sum, whose error is far below it): the true rays of the two sides overlap behind p by the deficit. Each side's stored set misses at most its own wedge, so with 2 P_c / (R - P_c) <= AngleBand / 2 per side the union covers it, within 4 P_c.
-  - Only at a split whose two children both exist; there they decide alike, from the same R and P_c. An emission pin at a convex vertex keeps the term: its other side is another window, in another frame, and may not exist.
-- A pseudo-source covers only with MaxDistance infinite (as in rule 4').
-- p is flat or nearly flat: nothing covers the wedge, so the term stays.
+*Who covers the wedge.* Only p's pseudo-source: p is a saddle, a boundary vertex or a source (kind 1; `Compute` sets kind 1 for every source, convex or not). It covers the wedge within 4 P_c. Required: 4 P_c <= PinSlack cEps, the slack of its windows, and MaxDistance infinite (as in rule 4'). Every other vertex keeps the term.
 
-*The charge.* Every child with a pin end at a saddle, boundary, source or certified convex vertex gets xi += 4 P_c, whether it dropped the term or not, since it may be the side that covers the wedge of its sibling or neighbour.
+A first version also dropped the term at a vertex convex by more than AngleBand, at a split with both children, on the argument that the two sides' true rays overlap behind p. The review of 2026-11-29 found that unproven: covering the dropped wedge at distance r needs the sibling's rays out to about theta r / (a + r) from p's ray, and a narrow sibling fan (bounded by a saddle or boundary shadow, collapsed by rule 4 or 4', or trimmed) need not supply them. It was removed. It changed nothing measured: every pinned count, the 300-seed sliver sweep (1,051,573 windows) and the UTM, pyramid and torus criteria were the same with and without it.
+
+*The charge.* Every child with a pin end at a pseudo-source vertex gets xi += 4 P_c, whether it dropped the term or not, since it may be the side that covers the wedge of its sibling or neighbour.
 
 *(e) The cost of an opening (rule 2, xi charge).* Rule 2 opened an end by e = errU and charged xi += 2 errU (the Lipschitz argument above). That is still sound, but a ray nearly parallel to the child edge has errU of order E R^2 / h while its real cost is small. The charge is now computed:
 - Take a point x of the child's interval beyond the crossing X of an end ray, the ray from S through the parent's clip end Xp.
@@ -1294,13 +1292,13 @@ which was the intent of rule 4, with the right quantity. Collapse also when h <=
 *The rule.* The points that need a charge lie outside both true crossings: [u0, min(c0, c1)] and [max(c0, c1), u1]. Between the crossings are the window's true rays.
 
 Both clip ends are pivots of real paths. A snapped end counts too: its pivot is the point xc of the parent edge on the ray through the split vertex c. At a flat c the clips are closed, and xc may lie up to Es beyond the parent's interval, where realisability is not known. The real path then turns at the interval's end, which costs at most 2 x the gap more, so that pivot's E is raised by it. So for x on the low range:
-- d(x) - f_child(x) <= xi_parent + E_k(x) + 5 cEps + max(Sy, 0) for either k;
+- d(x) - f_child(x) <= xi_parent + E_k(x) + delta_hop + cEps + max(Sy, 0) for either k (5 cEps before delta_hop);
 - for an end whose D is certain, E_k is decreasing there (the range lies below c_k), so E_k(x) <= E_k(u0);
 - for an end whose D is uncertain (rule 3) the ray may not cross the line at all, so E_k may be monotone in either direction; then only max(E_k(u0), E_k(u1)) bounds it.
 
 The high range is symmetric. The child's xi grows by
 
-  min(2 errU, max(min_k lo_k, min_k hi_k)) + 5 cEps + max(Sy, 0)
+  min(2 errU, max(min_k lo_k, min_k hi_k)) + delta_hop + cEps + max(Sy, 0) + the pin charge 4 P_c of (d)
 
 where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_k(u0), E_k(u1)) for an uncertain one. Each E is evaluated with its rounding margin. Rule 2's Lipschitz bound 2 errU stays an upper limit.
 
@@ -1309,9 +1307,12 @@ where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_
 - Taking min_k E_k(u0) for an uncertain end as well is wrong when its E is increasing.
 - The rule above avoids both. Charging max(E_k(u0), E_k(u1)) for every end is also sound, but costs the sliver gain: the pyramid fan at 32 x 32 went back to more than 20 s.
 
-*Rounding margins of E (8 Eps (a + b + c) + 16 cEps).*
+*Rounding margins of E (8 Eps (a + b + c) + 8 delta_hop).*
 - Each of the lengths a = |S Xp|, b = |Xp x|, c = |S x| is a `Hyp` of two rounded differences. Its relative error is at most 4 Eps (1 per difference, at most 2 for the root of the sum of squares), so the computed a + b - c is within 4 Eps (a + b + c) of the exact value. The margin doubles that.
-- S and Xp are expressed in the child's frame by the frame change, each within 4 cEps. a moves by at most 8 cEps, b and c by at most 4 cEps each: 16 cEps.
+- The frame change. x is a point of the child's edge, exact in the child's frame. S and Xp are carried over from the parent's frame by the child's direction u = (B - A) / len, whose rounding is up to 4 Eps (|A| + |B|) / len (norms L1, as in (P)):
+  - S: |r| times that, plus 4 Eps (|S| + |A| + |B|) for the differences and products: at most delta_hop / 2.
+  - Xp: the same with Xp - A in place of r. This holds only because Xp lies between S and the child edge's crossing: Xp is a clip end on the parent's edge, and the clip lies between the parent's end vertex or the split vertex and the crossing of the ray through it, so |Xp - A| <= 2 |r| + len (it does not hold for an arbitrary point). With |Xp| <= |A| + |Xp - A|, len <= |A| + |B| and |r| <= |S| + |A|, the error is at most 8 Eps |r| (|A| + |B|) / len + 8 Eps |S| + 24 Eps (|A| + |B|) <= 3 delta_hop.
+  - a moves by at most e_S + e_Xp, b by e_Xp and c by e_S: E by at most 2 e_S + 2 e_Xp <= 7 delta_hop. The margin is 8 delta_hop (it was 4 delta_hop, and 16 cEps before delta_hop, which this bound does not justify; review of 2026-11-29).
 
 *Small openings.* The charge is computed only when 2 errU > 1e-10 of the extent. Below that the old charge 2 errU stays: it is an upper bound of the new one, so the shortcut is sound, and it keeps the cost of the charge off the many windows with tiny openings (plane and ridge grids: +22 % time without it, -3 % / +4 % with it).
 
@@ -1327,7 +1328,7 @@ where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_
 
 *Limits.* A thin strip with an aspect ratio beyond about 1e5 now ends in `WindowLimit` instead of `PartiallyReached`: its near-parallel windows survive and neither merge nor prune. Master reached `PartiallyReached` there through the unsound collapse (owner's coordinator decision 2026-11-29; follow-up #1825). A source inside a ring of flat vertices 1e-7 from it keeps the angle term at the pins, so it still grows quickly (#1825).
 
-*Each end opens by its own error (#1850).* The child's ends opened by the larger of the two end errors, E R_k^2 / h for k = 0, 1. The model of the implementation notes (1) gives each end its own R_k, and the code now does. On a MarchingCubes torus through grid nodes the larger one had opened the short end of a child, next to the sliver, by 0.113 (unit scale): the vertex two 1e-7 edges from the source then got the window's straight unfolding, 1.992e-7. That is below the straight distance 2e-7 and 18.7 % below the true distance sqrt(6) 1e-7 (the certified oracle on the source's 2-ring), inside the window's xi of 1.34e-6. Master got this vertex right with enough budget; with each end's own error it is exact, and the torus needs 29.6 windows per vertex instead of 41.7. The charge (e) keeps errU = the larger as its Lipschitz bound, which only grows it.
+*Each end opens by its own error (#1850).* The child's ends opened by the larger of the two end errors, E R_k^2 / h for k = 0, 1. The model of the implementation notes (1) gives each end its own R_k, and the code now does. On a MarchingCubes torus through grid nodes the larger one had opened the short end of a child, next to the sliver, by 0.113 (unit scale): the vertex two 1e-7 edges from the source then got the window's straight unfolding, 1.992e-7. That is below the straight distance 2e-7 and 18.7 % below the true distance sqrt(6) 1e-7 (the certified oracle on the source's 2-ring), inside the window's xi of 1.34e-6. Master got this vertex right with enough budget; with each end's own error it is exact, and the torus needs 29.6 windows per vertex instead of 41.7 (25.3 after the fixes of the review of 2026-11-29). The charge (e) keeps errU = the larger as its Lipschitz bound, which only grows it. R_k is the origin's distance from the crossing u_k, which is measured from the child's P end while the origin is in the child's canonical frame (A at 0): the crossing is mirrored to len - u_k when P is B. The first version of the per-end opening did not mirror it, so an end could get the other end's R and open too little (found while writing the bound tests of the review of 2026-11-29; master took the larger of the two R for both ends, where the mix could not shrink the opening below the larger). `EndOpenings`, `EndCrossing`, `OpeningCharge` and `HopError` are the internal functions of these bounds; `PolyhedralGeodesicBoundTests` checks them against a 2^-400 fixed-point reference: the true crossing for the worst displacement of the origin by the hop error lies within each end's opening, and on both ranges outside the true crossings one pivot's excess is at most the charge (ordinary, uncertain and snapped-with-gap ends, and origins up to 1e6 away).
 
 *Below the true distance, within xi (#1850, open).* A window whose two end crossings both lie at one vertex (both clamped to the end of the edge) still opens by its error there, and its descendants hand on an origin that is not realised. On the torus's 2-ring that leaves a boundary vertex 1.9e-8 short (1.3e-7 relative), within the xi of 1.68e-6 of the window that sets it, as on master. Realisability holds, but `Distance` reports f, not a bound.
 
