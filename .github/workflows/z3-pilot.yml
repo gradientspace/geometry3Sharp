@@ -8,6 +8,7 @@ on:
       - 'mesh_ops/ExactMeshGeodesicDistance.cs'
       - 'math/ExactDoubleWord.cs'
       - 'math/ExactIntervals.cs'
+      - 'mesh_ops/AlphaWrapOracle.cs'
       - 'math/AxisAlignedBox3d.cs'
       - 'comp_geom/SnapRounding2.cs'
       - 'mesh_generators/MarchingCubes.cs'
@@ -126,6 +127,7 @@ jobs:
           Z3_ALPHA_WRAP_CARVING_REPORT: z3-alpha-wrap-carving-report.json
           Z3_DRIFT_APEX_REPORT: z3-drift-apex-report.json
           Z3_CLIPPER_FRAME_REPORT: z3-clipper-frame-report.json
+          Z3_ALPHA_WRAP_ORACLE_REPORT: z3-alpha-wrap-oracle-report.json
           Z3_DRIFT_REFERENCE_REPORT: z3-drift-reference-report.json
           Z3_STEP_LOOPS_REPORT: z3-step-loops-report.json
           Z3_ALPHA_WRAP_FIX_STAR_REPORT: z3-alpha-wrap-fix-star-report.json
@@ -167,6 +169,7 @@ jobs:
             z3-alpha-wrap-carving-report.json
             z3-drift-apex-report.json
             z3-clipper-frame-report.json
+            z3-alpha-wrap-oracle-report.json
             z3-drift-reference-report.json
             z3-step-loops-report.json
             z3-alpha-wrap-fix-star-report.json
