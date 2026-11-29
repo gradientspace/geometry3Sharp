@@ -127,7 +127,8 @@ over small cells (cells are 2 x the mean crease length, at least 1 / 256 of the 
 
 `benchmarks/RemeshQualityBenchmark`, `post=0.005 runs=3 fidelity=0` on the 20 Thingi10K meshes of `benchmarks/RemeshBenchmark`
 (`fetch_data.py`, nothing committed): g3cli remesh settings with `MinTriangleQuality = 0.2`, then the pass with a band of 0.5 % of the input's
-diagonal. 4 cores, net10.0, Release, run in a session container (a GitHub-hosted re-run is to come); the raw output, summaries only, is `benchmarks/RemeshQualityBenchmark/perf/post_pass_2026-11-28.txt`. The metric is the min angle at the 1 % rank
+diagonal. 4 cores, net10.0, Release, run in a session container; the default row re-run **GitHub-hosted** (`remesh-quality.yml` run 46251280345,
+master `cb6b294`, 4 cores, 2026-11-29) gives the same quality numbers, at 9.4 / 10.2 s. The raw output, summaries only, is `benchmarks/RemeshQualityBenchmark/perf/post_pass_2026-11-28.txt`. The metric is the min angle at the 1 % rank
 (`TriangleQualityStatistics`), mean / median over the 20. The sector bound (last but one column) is the angle at the 1 % rank of the sectors between two
 crease edges at one vertex of the result, the most any triangulation that keeps those creases can reach there.
 
