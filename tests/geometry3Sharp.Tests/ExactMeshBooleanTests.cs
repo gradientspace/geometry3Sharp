@@ -280,6 +280,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2, comps.Count);
             long prediction = boolean.Counts["predicted_pieces"];
             boolean.EnableEarlyPieceBudgetCheck = true;
+            boolean.RegionClipping = false;     // the early check runs only while region clipping is off
             boolean.ArrangementPreDecideCoplanar = false;
             boolean.MaxPieces = prediction;
             Assert.True(boolean.Compute(), boolean.Error);

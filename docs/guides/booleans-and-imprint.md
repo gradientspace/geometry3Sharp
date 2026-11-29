@@ -272,7 +272,7 @@ if (!op.Compute())
     Console.WriteLine($"{op.Status}: {op.Error} (predicted pieces: {op.Counts["predicted_pieces"]})");
 ```
 
-`MaxPieces` aborts early with `Status = BudgetExceeded` once exact intersection counts exceed the limit. Cancelled runs return `Status = Cancelled` and the instance can be reused.
+`MaxPieces` aborts early with `Status = BudgetExceeded` once exact intersection counts exceed the limit. `EnableEarlyPieceBudgetCheck` (refusal with `Counts["piece_lower_bound"]` before crossing preparation) runs only while region clipping is off; region clipping is on by default, so by default the budget is enforced by the exact prediction (`predicted_pieces`). Cancelled runs return `Status = Cancelled` and the instance can be reused.
 
 ### Volume Gradient (`BooleanVolumeGradient`)
 

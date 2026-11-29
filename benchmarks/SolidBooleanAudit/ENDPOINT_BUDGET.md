@@ -6,6 +6,8 @@ The [input preparation and verification recipe](WEIGHTED_ENDPOINT_TRIAL.md#repro
 
 The `endpoint-budget` mode compares the public `ExactMeshBoolean.Compute` with `EnableEarlyPieceBudgetCheck` off and on. It warms both modes, alternates their run order, and measures complete calls, including input validation and output construction when they occur. File loading, hashing, and result checks are outside the timer. Each refused call must agree with the baseline status and, when certified early, expose a lower bound above the budget and at most the exact baseline prediction. Each accepted call must produce the same indexed mesh.
 
+The early check runs only while `RegionClipping` is off, and the audit leaves `RegionClipping` at its default, which is now on (the numbers in this file and the studies below were measured when the default was off). With the current default the `on` mode takes the exact-prediction path like the `off` mode, so the early-refusal measurements need `RegionClipping = false` to reproduce; the audit code is unchanged.
+
 The budget argument accepts a number, `tight` (half the exact prediction), `near` (one below the exact prediction), or `exact`. The three derived modes use a separate reference call to get that prediction before timing. Caps derived from the prediction are stress controls. They do not describe the budget distribution of a production workload.
 
 ```sh

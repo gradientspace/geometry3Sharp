@@ -236,7 +236,8 @@ namespace geometry3Sharp.Tests
             ExactMeshBoolean free = Computed(a, b, Ops.Union);
             Assert.Equal(Status.Success, free.Status);
             long prediction = free.Counts["predicted_pieces"];
-            var limited = new ExactMeshBoolean(a, b, Ops.Union) { MaxPieces = 24 };
+            // the early check runs only while region clipping is off (the default is on): these cases pin the early path
+            var limited = new ExactMeshBoolean(a, b, Ops.Union) { MaxPieces = 24, RegionClipping = false };
             Assert.False(limited.Compute());
             Assert.Equal(prediction, limited.Counts["predicted_pieces"]);
             Assert.False(limited.PhaseMilliseconds.ContainsKey("merge.endpoint_budget"));
@@ -263,6 +264,32 @@ namespace geometry3Sharp.Tests
             Assert.False(limited.PhaseMilliseconds.ContainsKey("merge.endpoint_budget"));
             Assert.Equal(prediction, limited.Counts["predicted_pieces"]);
             Assert.Equal("", Invariance.Difference(free.Result, limited.Result));
+        }
+
+        [Fact]
+        public void EarlyEndpointBudget_WithRegionClipping_IsEnforcedByTheExactPrediction()
+        {
+            // RegionClipping is on by default and the early check runs only while it is off (region clipping can discard
+            // endpoints of embedded regions' flat-edge clips, so an endpoint lower bound would not be sound): with the flag
+            // set the budget is enforced by the exact prediction, with the same outcome as without the flag
+            DMesh3 a = Box(Vector3d.Zero, Vector3d.One);
+            DMesh3 b = Box(new Vector3d(0.25, 0.25, 0.25), new Vector3d(1.25, 1.25, 1.25));
+            var defaults = new ExactMeshBoolean(a, b, Ops.Union);
+            Assert.True(defaults.RegionClipping);
+            ExactMeshBoolean off = new ExactMeshBoolean(a, b, Ops.Union) { MaxPieces = 24 };
+            Assert.False(off.Compute());
+            var on = new ExactMeshBoolean(a, b, Ops.Union) { MaxPieces = 24, EnableEarlyPieceBudgetCheck = true };
+            Assert.False(on.Compute());
+            Assert.Equal(Status.BudgetExceeded, on.Status);
+            Assert.Equal(off.Status, on.Status);
+            Assert.Null(on.Result);
+            Assert.True(on.Counts.ContainsKey("predicted_pieces"));
+            Assert.Equal(off.Counts["predicted_pieces"], on.Counts["predicted_pieces"]);
+            Assert.False(on.Counts.ContainsKey("piece_lower_bound"));
+            Assert.Contains("would have", on.Error);
+            Assert.Equal(off.Error, on.Error);
+            Assert.True(on.PhaseMilliseconds.ContainsKey("merge.crossings"));
+            Assert.False(on.PhaseMilliseconds.ContainsKey("merge.endpoint_budget"));
         }
 
         [Fact]
@@ -334,7 +361,7 @@ namespace geometry3Sharp.Tests
             Similarity s = Similarity.ByName(name);
             long Run(DMesh3 x, DMesh3 y)
             {
-                var limited = new ExactMeshBoolean(x, y, Ops.Union) { EnableEarlyPieceBudgetCheck = true, MaxPieces = 24 };
+                var limited = new ExactMeshBoolean(x, y, Ops.Union) { EnableEarlyPieceBudgetCheck = true, MaxPieces = 24, RegionClipping = false };
                 Assert.False(limited.Compute());
                 Assert.Equal(Status.BudgetExceeded, limited.Status);
                 return limited.Counts["piece_lower_bound"];

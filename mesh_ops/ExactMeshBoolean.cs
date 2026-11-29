@@ -264,7 +264,10 @@ namespace g3
         /// For a positive MaxPieces, allow refusal before crossing preparation when distinct known vertices already
         /// certify that the arrangement exceeds the budget. On early refusal Counts["piece_lower_bound"] is a lower
         /// bound and Counts["predicted_pieces"] is absent. With this option and a positive budget, predicted_pieces
-        /// is reported only after a complete prediction. Region clipping uses the full prediction path.
+        /// is reported only after a complete prediction. The check runs only while RegionClipping is off (region clipping
+        /// can discard endpoints of embedded regions' flat-edge clips, so an endpoint lower bound would not be sound), and
+        /// RegionClipping is on by default: with it on, the budget is enforced by the exact prediction, the same as
+        /// without this option (Counts["predicted_pieces"] is present, Counts["piece_lower_bound"] is not).
         /// Defaults to false.
         /// </summary>
         public bool EnableEarlyPieceBudgetCheck;
