@@ -128,7 +128,7 @@ namespace geometry3Sharp.Tests
 
         [Theory]
         [MemberData(nameof(Rotated))]
-        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 4.3 s (see RotatedFrames)
+        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 2 s on the reduced chain, more on a loaded runner (see RotatedFrames)
         public void ExactChain_MeetsTheContract_RotatedFrames(string name) => ExactChain(name);
 
         static void ExactChain(string name)
@@ -151,7 +151,7 @@ namespace geometry3Sharp.Tests
 
         [Theory]
         [MemberData(nameof(Rotated))]
-        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 5.9 s (see RotatedFrames)
+        [Trait("Category", "Slow")]     // a rotated frame: 3x the triangles, about 3 s on the reduced chain, more on a loaded runner (see RotatedFrames)
         public void PipelineChain_MeetsTheContract_RotatedFrames(string name) => PipelineChain(name);
 
         static void PipelineChain(string name)
