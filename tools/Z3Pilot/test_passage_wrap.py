@@ -11,6 +11,18 @@ class PassageWrapTests(TestCase):
     def test_passage_wrap_obligations(self):
         run_test(self, passage_wrap.run, 'Z3_PASSAGE_WRAP_REPORT')
 
+    def test_every_unsat_row_is_a_lemma_or_has_a_sat_control(self):
+        rows = passage_wrap.run()['obligations']
+        names = {row['name'] for row in rows}
+        for row in rows:
+            if row['expected'] != 'unsat' or row['name'].startswith(('lemma_', 'design_doc_lemma_')):
+                continue
+            controls = [n for n in names if n.startswith(row['name'] + '_control')]
+            with self.subTest(row=row['name']):
+                self.assertTrue(controls, 'an unsat row of the code needs a mutated rerun')
+                for control in controls:
+                    self.assertEqual('sat', next(r['result'] for r in rows if r['name'] == control))
+
     def test_source_drift_invalidates_the_model(self):
         for source, anchors, before, after in (
             (passage_wrap.SOURCE, passage_wrap.ANCHORS,
@@ -28,6 +40,21 @@ class PassageWrapTests(TestCase):
             (passage_wrap.SOURCE, passage_wrap.ANCHORS,
              'if (m == it.a || m == it.b) {',
              'if (false && (m == it.a || m == it.b)) {'),
+            (passage_wrap.SOURCE, passage_wrap.ANCHORS,
+             'r - p >= NearBlockedFraction * r',
+             'r - p > NearBlockedFraction * r'),
+            (passage_wrap.SOURCE, passage_wrap.ANCHORS,
+             'NearBlockedFraction = 9.5367431640625e-07;',
+             'NearBlockedFraction = 9.765625e-04;'),
+            (passage_wrap.SOURCE, passage_wrap.ANCHORS,
+             'OrdinaryMax = 1.2676506002282294e30;',
+             'OrdinaryMax = 1e300;'),
+            (passage_wrap.SOURCE, passage_wrap.ANCHORS,
+             'double disc = k * k + (1.0 - k) * (1.0 + k) * diffSq;',
+             'double disc = k * k + (1.0 - k) * (1.0 - k) * diffSq;'),
+            (passage_wrap.SOURCE, passage_wrap.ANCHORS,
+             'double halfSum = ExactInterval.Down(ExactInterval.Down(0.5 * fa) + ExactInterval.Down(0.5 * fb));',
+             'double halfSum = ExactInterval.Down(0.5 * fa) + ExactInterval.Down(0.5 * fb);'),
             (passage_wrap.SOURCE, passage_wrap.ANCHORS,
              'return MeshAlphaWrap.EstimateDensity * ((total / alpha) / alpha);',
              'return MeshAlphaWrap.EstimateDensity * total / alpha / alpha;'),

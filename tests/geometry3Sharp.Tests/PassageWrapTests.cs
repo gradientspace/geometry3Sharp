@@ -171,28 +171,91 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // invariance over Similarity.All() and the 2^k frames beyond it: in the frames the result is the closed form or the scaled form, each
+        // scaled bit for bit. The ordinary range (|k| <= 90 here) away from the blocked limit gives the closed form's bits of scale 1; every other
+        // sample (outside 2^+-100, or within 2^-20 of the blocked limit) gives the bits of MaxAlphaScaled at scale 1.
         [Fact]
         public void MaxAlpha_Invariance_OverSimilarityAll()
         {
             var rnd = new Random(99);
-            var frames = Similarity.All().Concat(new[] { -350, 300, 600, -600 }.Select(e =>
+            var frames = Similarity.All().Where(f => f.IsExact).Concat(new[] { -350, 300, 600, -600, 105, -105 }.Select(e =>
                 new Similarity("2^" + e, ExactPoint3.ScaleB(1.0, e), Matrix3d.Identity, Vector3d.Zero))).ToList();
-            for (int i = 0; i < 200; ++i) {
-                double r = 1.0 + 4 * rnd.NextDouble(), p = r * rnd.NextDouble(), ratio = 3.0 + 100.0 * rnd.NextDouble();
+            Func<double, long> bits = BitConverter.DoubleToInt64Bits;
+            for (int i = 0; i < 400; ++i) {
+                double r = 1.0 + 4 * rnd.NextDouble(), ratio = 3.0 + 100.0 * rnd.NextDouble();
+                // a third of the samples near the blocked limit (relative gap 2^-45 .. 2^-21), the others anywhere below r
+                double p = i % 3 == 0 ? r * (1 - ExactPoint3.ScaleB(1.0 + rnd.NextDouble(), -45 + rnd.Next(24))) : r * rnd.NextDouble();
                 foreach (bool pull in new[] { false, true }) {
+                    double k = (pull ? 2.0 : 1.0) / ratio;
                     double a0 = PassageWrap.MaxAlpha(r, p, ratio, pull);
+                    double scaled0 = PassageWrap.MaxAlphaScaled(r, p, k);
+                    bool nearBlocked = !(r - p >= 9.5367431640625e-07 * r);
+                    if (nearBlocked) Assert.Equal(bits(scaled0), bits(a0));
                     foreach (var sim in frames) {
-                        if (!sim.IsExact) continue;
                         double a = PassageWrap.MaxAlpha(sim.ApplyLength(r), sim.ApplyLength(p), ratio, pull);
                         double back = a / sim.Scale;
-                        // the original closed form inside 2^+-100, the scaled form outside: equal up to rounding, so 1e-12 relative
-                        if (Math.Abs(Math.Log(sim.Scale, 2)) <= 90)
-                            Assert.Equal(BitConverter.DoubleToInt64Bits(a0), BitConverter.DoubleToInt64Bits(back));   // bit for bit in the ordinary range
-                        else
-                            Assert.True(Math.Abs(back - a0) <= 1e-12 * a0, $"{sim.Name}: {back} vs {a0}");
+                        bool ordinary = Math.Abs(Math.Log(sim.Scale, 2)) <= 90;
+                        double expected = ordinary && !nearBlocked ? a0 : scaled0;
+                        Assert.True(bits(expected) == bits(back), $"{sim.Name} r={r} p={p}: {back:R} vs {expected:R}");
                     }
                 }
             }
+        }
+
+        // the closed form and the scaled form agree to the rounding of the closed form's cancellation, 4 eps / ((1 - k^2) delta), at the threshold
+        // 2^-20 of the relative gap (the jump of MaxAlpha across the threshold is at most that, about 1e-9)
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void MaxAlpha_JumpAtTheNearBlockedThreshold_IsBelowTheBoundSafetyMargin(bool pull)
+        {
+            var rnd = new Random(5);
+            double worst = 0;
+            for (int i = 0; i < 2000; ++i) {
+                double r = 1.0 + 4 * rnd.NextDouble(), ratio = 3.0 + 100.0 * rnd.NextDouble();
+                double k = (pull ? 2.0 : 1.0) / ratio;
+                double p = r * (1 - 9.5367431640625e-07 * (1 + 1e-9));   // just on the closed form's side
+                Assert.True(r - p >= 9.5367431640625e-07 * r);
+                double closed = PassageWrap.MaxAlpha(r, p, ratio, pull);
+                double scaled = PassageWrap.MaxAlphaScaled(r, p, k);
+                worst = Math.Max(worst, Math.Abs(closed - scaled) / scaled);
+            }
+            Assert.True(worst < 1e-8, $"worst relative jump {worst}");
+        }
+
+        // near the blocked limit at ordinary scale (#1777): against the alpha of the defining equation (r - k a)^2 - a^2 = p^2 in decimal arithmetic (28
+        // digits; the rationalized form there has no cancellation, and the equation's residual is checked independently of any formula)
+        [Theory]
+        [InlineData(3.0, -50, false)]
+        [InlineData(3.0, -45, true)]
+        [InlineData(3.0, -40, false)]
+        [InlineData(1.0, -30, false)]
+        [InlineData(5.0, -22, true)]
+        [InlineData(5.0, -19, false)]    // closed form side of the threshold: error well below 1e-3
+        public void MaxAlpha_NearBlocked_OrdinaryScale_MatchesTheDefiningEquation(double r, int gapExp, bool pull)
+        {
+            double gap = ExactPoint3.ScaleB(1.0, gapExp);
+            double p = r - gap;
+            const double ratio = 30.0;
+            double a = PassageWrap.MaxAlpha(r, p, ratio, pull);
+            decimal rd = (decimal)r, pd = rd - 1m / (decimal)(1L << -gapExp), kd = (pull ? 2m : 1m) / (decimal)ratio;
+            decimal exact = ReferenceMaxAlpha(rd, pd, kd);
+            Assert.True(exact > 0m);
+            decimal rel = Math.Abs((decimal)a - exact) / exact;
+            Assert.True(rel < 1e-9m, $"a={a:R} exact={exact} rel={rel}");
+            // the residual of the defining equation at the exact root is 0: (r - k a)^2 - a^2 - p^2
+            decimal t = rd - kd * exact;
+            Assert.True(Math.Abs(t * t - exact * exact - pd * pd) < 1e-20m);
+        }
+
+        // the root a = r (1 - u^2) / (k + sqrt(k^2 + (1 - k^2)(1 - u^2))) in decimal arithmetic, u = p / r, 1 - u^2 = (r - p)(r + p) / r^2: no cancellation
+        static decimal ReferenceMaxAlpha(decimal r, decimal p, decimal k)
+        {
+            decimal d = (r - p) * (r + p) / (r * r);
+            decimal x = k * k + (1m - k * k) * d;
+            decimal root = (decimal)Math.Sqrt((double)x);
+            for (int i = 0; i < 6; ++i) root = (root + x / root) / 2m;     // Newton to 28 digits
+            return r * d / (k + root);
         }
 
         [Theory]
@@ -479,6 +542,34 @@ namespace geometry3Sharp.Tests
                     Assert.True(w0.Result.VertexIndices().All(v => w.Result.GetVertex(v) == s.Apply(w0.Result.GetVertex(v))), s.Name);
                 }
             }
+        }
+
+        // invariance of the certified clearance over scales up to 2^510, where the squared extents of the box overflow: the margin and the tolerance
+        // come from the box diagonal, which must not be Infinity there (PolylineClearance is internal; Compute refuses input beyond 2^128, where
+        // Vector3d.Length of the box is the same number as SafeLength, so the bound cap in Compute is not observable and stays DiagonalLength)
+        [Theory]
+        [InlineData(500)]
+        [InlineData(508)]
+        [InlineData(510)]
+        [InlineData(-510)]
+        public void PolylineClearance_Invariance_AtExtremeScales(int exp)
+        {
+            (double lo, double hi) Run(double s)
+            {
+                var m = new DMesh3();
+                m.AppendTriangle(m.AppendVertex(new Vector3d(-50 * s, -50 * s, 20 * s)), m.AppendVertex(new Vector3d(50 * s, -50 * s, 20 * s)), m.AppendVertex(new Vector3d(0, 50 * s, 20 * s)));
+                m.AppendTriangle(m.AppendVertex(new Vector3d(37.29 * s, -0.003 * s, 0.5 * s)), m.AppendVertex(new Vector3d(37.31 * s, -0.003 * s, 0.5 * s)), m.AppendVertex(new Vector3d(37.30 * s, 0.004 * s, 0.5 * s)));
+                var tree = new DMeshAABBTree3(m, true);
+                var axis = new List<Vector3d> { new Vector3d(-40 * s, 0, 0), new Vector3d(40 * s, 0, 0) };
+                PassageWrap.PolylineClearance(tree, axis, 1e-3 * s, double.MaxValue, out double l, out double h);
+                return (l, h);
+            }
+            double scale = ExactPoint3.ScaleB(1.0, exp);
+            var r0 = Run(1.0);
+            var r = Run(scale);
+            Assert.True(r0.hi < 0.51 && r0.lo > 0.48, $"[{r0.lo}, {r0.hi}]");
+            Assert.Equal(BitConverter.DoubleToInt64Bits(r0.lo), BitConverter.DoubleToInt64Bits(r.lo / scale));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(r0.hi), BitConverter.DoubleToInt64Bits(r.hi / scale));
         }
 
         // PolylineClearance brackets the true minimum, also where the distance dips in a short stretch (a small triangle near a long axis:
