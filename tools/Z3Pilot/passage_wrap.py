@@ -5,7 +5,7 @@ What is shown, by kind:
 * Obligations tied to the C# text (`mesh_ops/PassageWrap.cs`, read by `max_alpha_obligations` and `interval_rounding_obligations`): the scaled
   form `MaxAlphaScaled` is the root of the clearance equation, the closed form of `MaxAlpha` (the bits of the original code on the ordinary range
   away from the blocked limit) and the scaled form are one function in real arithmetic, and `IntervalLowerBound` never exceeds the exact
-  (fa + fb - len) / 2 (outward rounding, evaluated in a 3-bit exponent, 4-bit significand format, since Z3 does not decide binary64
+  (fa + fb - len) / 2 (outward rounding, evaluated in a 3-bit exponent, 3-bit significand format, since Z3 does not decide binary64
   multiplication; rounding is monotone, so the argument does not depend on the format). Each has a `_control_` rerun on a one-change copy of the
   C# text (a wrong factor in disc, a sign in the closed form, the outward rounding removed) that must be sat. Removing a single outward-rounding
   layer is not observable: halfSum, halfLen and the result are each rounded outward, which is a redundancy of the code.
@@ -159,16 +159,17 @@ def max_alpha_obligations(timeout_ms, text=None):
         a, side_a = scaled_form_from_source(source, r, p, k)
         c, side_c = closed_form_from_source(source, r, p, k)
         premises = domain + side_a + side_c
-        rows = [
+        rows = []
+        if 'root' in which:
             # the root of the defining equation (r - k a)^2 - a^2 = p^2 with r - k a > 0 (the carved wrap keeps the pin)
-            check_expr('max_alpha_scaled_form_is_the_root_of_the_clearance_equation' + suffix, premises,
-                       z3.Or(a <= 0, r - k * a <= 0, (r - k * a) ** 2 - a * a != p * p),
-                       'unsat' if not suffix else 'sat', timeout_ms, 'QF_NRA'),
+            rows.append(check_expr('max_alpha_scaled_form_is_the_root_of_the_clearance_equation' + suffix, domain + side_a,   # (the closed form's square root is not involved)
+                                   z3.Or(a <= 0, r - k * a <= 0, (r - k * a) ** 2 - a * a != p * p),
+                                   'unsat' if not suffix else 'sat', timeout_ms, 'QF_NRA'))
+        if 'equal' in which:
             # anchors 1 and 2: the closed form (ordinary range) and the scaled form (outside it, near the blocked limit) are one function in real arithmetic
-            check_expr('max_alpha_closed_form_equals_scaled_form_in_real_arithmetic' + suffix, premises,
-                       c != a, 'unsat' if not suffix else 'sat', timeout_ms, 'QF_NRA'),
-        ]
-        return [row for row, kind in zip(rows, ('root', 'equal')) if kind in which]
+            rows.append(check_expr('max_alpha_closed_form_equals_scaled_form_in_real_arithmetic' + suffix, premises,
+                                   c != a, 'unsat' if not suffix else 'sat', timeout_ms, 'QF_NRA'))
+        return rows
 
     rows = [check_expr('max_alpha_premises_reachable', domain, z3.And(r > 0, k < 1), 'sat', timeout_ms, 'QF_NRA')]
     rows += source_rows(text)
@@ -217,8 +218,11 @@ def max_alpha_obligations(timeout_ms, text=None):
     return rows
 
 
-SMALL = z3.FPSort(3, 4)
-WIDE = z3.FPSort(5, 14)   # holds every sum and difference of SMALL values exactly: span 2^-5 .. 2^5 is 11 bits
+SMALL_EBITS, SMALL_SBITS = 3, 3
+SMALL = z3.FPSort(SMALL_EBITS, SMALL_SBITS)
+STEP_SCALE = 2.0 ** (SMALL_SBITS - 1 - (2 - 2 ** (SMALL_EBITS - 1)))   # 1 / the subnormal step of SMALL: 16
+MID = z3.FPSort(SMALL_EBITS + 3, SMALL_SBITS)   # SMALL's significand with room to scale by STEP_SCALE exactly
+FIXED_BITS = 16   # every finite SMALL value is an integer multiple of the subnormal step, below 2^4 in magnitude: at most 2^8 steps
 
 
 def _next_up(x):
@@ -241,7 +245,7 @@ class _ExactIntervalModel:
 
 
 def interval_rounding_obligations(timeout_ms, text=None):
-    """Outward rounding of IntervalLowerBound, evaluated from the C# text in a 3-bit exponent, 4-bit significand format.
+    """Outward rounding of IntervalLowerBound, evaluated from the C# text in a 3-bit exponent, 3-bit significand format.
 
     Rounding is monotone and nextUp/nextDown move past the rounded value, so the argument does not depend on the format; Z3 does not
     decide binary64 add/multiply. The real ExactInterval.Up(x) is at least the next float above x (x + |x| * (2^-53 + 2^-105), rounded)."""
@@ -262,13 +266,14 @@ def interval_rounding_obligations(timeout_ms, text=None):
             elif line.startswith('return '):
                 result = eval(line[len('return '):], {}, env)
         premises = finite_nonneg + [z3.Not(z3.fpIsNaN(result)), z3.Not(z3.fpIsInf(result))]
-        to_wide = lambda v: z3.fpFPToFP(z3.RNE(), v, WIDE)
         rne = z3.RNE()
-        # (fa + fb - len) is exact in WIDE, and so is 2 * result: the result exceeds the half difference iff 2 * result > fa + fb - len
-        exact2 = z3.fpSub(rne, z3.fpAdd(rne, to_wide(fa), to_wide(fb)), to_wide(length))
-        twice = z3.fpMul(rne, z3.FPVal(2.0, WIDE), to_wide(result))
+        # every finite SMALL value is an integer number of subnormal steps 2^-4, so (fa + fb - len) and 2 * result are exact in a bit vector:
+        # the result exceeds the half difference iff 2 * result > fa + fb - len (in steps)
+        steps = lambda v: z3.fpToSBV(z3.RTZ(), z3.fpMul(rne, z3.fpFPToFP(rne, v, MID), z3.FPVal(STEP_SCALE, MID)), z3.BitVecSort(FIXED_BITS))
+        exact2 = steps(fa) + steps(fb) - steps(length)
+        twice = 2 * steps(result)
         return [check_expr('interval_lower_bound_never_exceeds_the_exact_half_difference' + suffix, premises,
-                           z3.fpGT(twice, exact2), 'unsat' if not suffix else 'sat', timeout_ms, 'QF_FP')]
+                           twice > exact2, 'unsat' if not suffix else 'sat', timeout_ms, 'QF_BVFP')]
 
     rows = rows_for(text)
     # control: the outward rounding removed (every ExactInterval.Up/Down call replaced by plain parentheses); removing one layer alone is

@@ -1,4 +1,5 @@
 """Check the PassageWrap model and reject source drift."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,12 +8,23 @@ import passage_wrap
 from check_pilot_obligations import ROOT, run_test, source_contract
 
 
+_REPORT = {}
+
+
+def _cached_run(timeout_ms=None):
+    """passage_wrap.run, computed once per module run (the solver queries are the cost of the tests)."""
+    timeout_ms = timeout_ms or int(os.environ.get('Z3_PILOT_TIMEOUT_MS', '120000'))
+    if timeout_ms not in _REPORT:
+        _REPORT[timeout_ms] = passage_wrap.run(timeout_ms)
+    return _REPORT[timeout_ms]
+
+
 class PassageWrapTests(TestCase):
     def test_passage_wrap_obligations(self):
-        run_test(self, passage_wrap.run, 'Z3_PASSAGE_WRAP_REPORT')
+        run_test(self, _cached_run, 'Z3_PASSAGE_WRAP_REPORT')
 
     def test_every_unsat_row_is_a_lemma_or_has_a_sat_control(self):
-        rows = passage_wrap.run()['obligations']
+        rows = _cached_run()['obligations']
         names = {row['name'] for row in rows}
         for row in rows:
             if row['expected'] != 'unsat' or row['name'].startswith(('lemma_', 'design_doc_lemma_')):
