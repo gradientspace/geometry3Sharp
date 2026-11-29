@@ -450,6 +450,28 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void CurvatureSizingExample_FinerOnTheRoundEdges_Clean()
+        {
+            // a box with rounded edges: cube grid points p -> clamp(p, -a, a) + r normalize(p - clamp(p, -a, a))
+            Vector3d a = new Vector3d(0.8, 0.5, 0.25);
+            double r = 0.25;
+            DMesh3 m = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, a + new Vector3d(r, r, r)), EdgeVertices = 11, NoSharedVertices = false }.Generate().MakeDMesh();
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                var c = new Vector3d(Math.Max(-a.x, Math.Min(a.x, p.x)), Math.Max(-a.y, Math.Min(a.y, p.y)), Math.Max(-a.z, Math.Min(a.z, p.z)));
+                if ((p - c).Length > 0) m.SetVertex(v, c + r * (p - c).Normalized);
+            }
+            DMesh3 input = new DMesh3(m), plain = new DMesh3(m);
+            double target = 0.08 * input.CachedBounds.DiagonalLength;
+            CurvatureSizingExample.Run(m, target, 1e-3, walls: true);
+            RemeshExample.Run(plain, target);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            Assert.True(RemeshCertificate.Compute(input, m).Passed);
+            // finer than the plain remesh at the same global target (the round edges), coarser where flat
+            Assert.True(m.TriangleCount > plain.TriangleCount, $"{m.TriangleCount} {plain.TriangleCount}");
+        }
+
+        [Fact]
         public void RemeshQualityExample_NeverLowersTheMinAngle_StaysInBand()
         {
             DMesh3 box = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 0.6, 0.3)), NoSharedVertices = false }.Generate().MakeDMesh();
