@@ -89,19 +89,31 @@ namespace g3cli
             };
         }
 
+        /// <summary>
+        /// copies an existing target to a hidden backup next to it and leaves the target itself in place, so the write that
+        /// follows goes through the original path (a symlink stays a symlink, permissions, ACLs and the file identity are
+        /// kept, and a process killed in between leaves the old content at the target path)
+        /// </summary>
         static string BackupIfExists(string target)
         {
             if (string.IsNullOrEmpty(target) || !File.Exists(target))
                 return null;
             string backup = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)), "." + Path.GetFileName(target) + "." + Path.GetRandomFileName() + ".g3bak");
-            File.Move(target, backup, false);
+            File.Copy(target, backup, false);
             return backup;
         }
 
+        /// <summary>
+        /// puts the backup content back into the target in place (the target file keeps its identity) and removes the
+        /// backup; without a backup the target is deleted. If the copy fails the backup stays on disk.
+        /// </summary>
         static void RestoreOrDelete(string target, string backup)
         {
             if (backup != null) {
-                try { File.Move(backup, target, true); } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+                try {
+                    File.Copy(backup, target, true);
+                    TryDelete(backup);
+                } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
             } else {
                 TryDelete(target);
             }

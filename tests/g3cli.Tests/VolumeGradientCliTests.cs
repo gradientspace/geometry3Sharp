@@ -178,6 +178,48 @@ namespace g3cli.Tests
         }
 
         [Fact]
+        public void ExistingOutput_IsWrittenThroughInPlace_AndRestoredInPlace()
+        {
+            // master writes the mesh through the output path; the backup the gradient files need must not change the file's
+            // identity: a symlinked output stays a symlink (here), else (no symlink privilege, eg Windows CI) the creation time stays
+            string real = m.Path_("inplace_real.obj"), output = m.Path_("inplace_link.obj"), grad = m.Path_("inplace_grad.json"), temp = m.Path_(".inplace.tmp.g3tmp");
+            File.WriteAllText(real, "OLD_MESH");
+            bool linked = false;
+            try { File.CreateSymbolicLink(output, real); linked = true; } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is PlatformNotSupportedException) { }
+            DateTime stamp = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+            if (linked == false) {
+                if (OperatingSystem.IsWindows() == false)
+                    return; // no symlink and no reliable creation time: nothing to check here
+                output = real;
+                File.SetCreationTimeUtc(output, stamp);
+            }
+            void CheckIdentity()
+            {
+                if (linked)
+                    Assert.NotNull(new FileInfo(output).LinkTarget);
+                else
+                    Assert.Equal(stamp, File.GetCreationTimeUtc(output));
+            }
+
+            // 1. failed gradient move: the old mesh is back in the same file
+            string dirGrad = m.Path_("inplace_dir.json");
+            Directory.CreateDirectory(dirGrad);
+            File.WriteAllText(temp, "{}");
+            var e1 = Assert.Throws<CommandException>(() => Commands.WriteMeshAndGradient(output, CubeMesh(Vector3d.Zero), true, temp, dirGrad));
+            Assert.Contains("was restored", e1.Message);
+            Assert.Equal("OLD_MESH", File.ReadAllText(real));
+            CheckIdentity();
+
+            // 2. success: the new mesh went through the same path, no backup is left
+            File.WriteAllText(temp, "{}");
+            Commands.WriteMeshAndGradient(output, CubeMesh(Vector3d.Zero), true, temp, grad);
+            Assert.NotEqual("OLD_MESH", File.ReadAllText(real));
+            Assert.True(new FileInfo(real).Length > 0);
+            CheckIdentity();
+            Assert.Empty(Directory.GetFiles(m.Dir, "*.g3bak"));
+        }
+
+        [Fact]
         public void ExistingTempLikeFile_IsNotTouched()
         {
             // the temporary file has a name of its own: a file named like the old path + ".g3tmp" survives
