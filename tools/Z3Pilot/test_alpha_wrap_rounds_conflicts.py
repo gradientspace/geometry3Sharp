@@ -11,6 +11,20 @@ class AlphaWrapRoundsConflictsZ3Tests(unittest.TestCase):
     def test_obligations_and_replays(self):
         run_test(self, pilot.run, 'Z3_ALPHA_WRAP_ROUNDS_CONFLICTS_REPORT')
 
+    def test_every_unsat_row_is_a_lemma_or_has_a_sat_control(self):
+        rows = (pilot.current_reservation_obligations() + pilot.deferral_and_progress_obligations()
+                + pilot.conflict_tightness_obligations())
+        expected = {name: exp for name, _, _, exp, _ in rows}
+        for name, exp in expected.items():
+            if exp == 'unsat' and not name.startswith('lemma_'):
+                with self.subTest(row=name):
+                    control = pilot.UNSAT_CONTROLS.get(name)
+                    self.assertIsNotNone(control)
+                    self.assertEqual('sat', expected.get(control))
+        for name in ('kept_writes_pairwise_disjoint', 'kept_later_read_misses_earlier_write',
+                     'carve_then_insert_cannot_replace_shared_outside'):
+            self.assertNotIn(name, expected)   # covered by alpha_wrap_carving.py
+
     def test_replay_mutation_is_caught(self):
         # Mutating Relaxation A1 so both cavities share slot (2, 0) must break slot disjointness
         cn = {0: [2, 3, -1, -1], 1: [2, 4, -1, -1], 2: [0, 1, -1, -1], 3: [0, -1, -1, -1], 4: [1, -1, -1, -1]}

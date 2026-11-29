@@ -5,19 +5,29 @@ and candidate conflict-set relaxations of carve_rounds_loop (mesh_ops/MeshAlphaW
 and PlanInsert / AssignInsertIds / ApplyInsert (comp_geom/Delaunay3.cs; see also
 docs/design/ALPHA_WRAP_ROUNDS.md):
 
+Scope of this file (what is shown and what is not): the reservation sets R and W of the four gate
+classes are a hand-written model (_select_expressions), not parsed from the C#; the pinned anchors
+below only detect drift of the transcribed spans, they do not prove the model equals the code. The
+rows named lemma_* hold by construction of that model (accounting identities, first gate of a round)
+and are lemmas, not checks of the code. Every other unsat row has a sat control row that mutates the
+policy flags of the model (see UNSAT_CONTROLS; test_alpha_wrap_rounds_conflicts.py enforces it).
+Write-write disjointness of kept gates, read-after-write disjointness (serialization lemma) and the
+cavity-closure argument (a later insertion cannot delete an earlier carving's outside cell) are NOT
+repeated here: they are obligations of alpha_wrap_carving.py (round_disjointness_obligations), which also
+holds their mutated reruns (dropping the g.C / g.N / carve mark / Plan.Reads check or the closure).
+The PlanInsert anchors skip the TooClose separation check (a plain early return, not part of the read set).
+
 1. Current reservation soundness & serialization (carve_rounds_loop lines 989-1031):
    - Models all four selection-relevant gate classes: NOOP (Drop / Requeue / Rejected,
      R = {C, N}, W = empty), INSERT_REJECTED (R = {C, N} U Cav U Outer(Cav), W = empty),
      INSERT (non-empty Cav, R = W = {C, N} U Cav U Outer(Cav)), and CARVE (R = {C, N},
      W = {C}).
-   - Greedy heap-order selection guarantees pairwise disjoint write sets AND no
-     read-after-write R(g_k) cap W(g_j) == empty for all kept j < k (Serialization Lemma).
+   - (Pairwise disjoint writes and no read-after-write: see alpha_wrap_carving.py, not repeated.)
    - Even without pop-time roundInner[c] dedup, Step 3's round_marked(g.C) alone prevents
      two kept carvings from colliding on C (UNSAT; dropping round_marked(g.C) is SAT).
-   - Carve (g0) followed by kept Insert (g1): g0's outside cell N0 CANNOT lie in g1's
-     Cavity (UNSAT, because adj(C0, N0) puts C0 in Outer(Cav1) <= R1, clashing with W0={C0});
-     N0 CAN lie in Outer(Cav1) (SAT witness), where ApplyInsert writes cn[4*N0 + slot] and
-     Carve writes label[C0].
+   - Carve (g0) followed by kept Insert (g1): N0 CAN lie in Outer(Cav1) (SAT witness), where
+     ApplyInsert writes cn[4*N0 + slot] and Carve writes label[C0] (N0 in Cav1 is excluded in
+     alpha_wrap_carving.py).
 2. Livelock-freedom, real outcome accounting & worst-case hub deferrals:
    - Modeled directly from a 4-gate round selection (not circular integer assumptions):
      a round partitions live gates into kept (Insert/Carve/Requeue), consumed without
@@ -72,8 +82,12 @@ WRAP_ANCHORS = [
 ]
 
 DT_ANCHORS = [
-    ('// the read set: the cavity and every cell adjacent to it', 'internal void AssignInsertIds(InsertPlan plan)',
-     'b9f41903ebb534824b3ab766d5629171f2d8ee612686e45dd75687c7a0033bb6'),
+    ('// the read set: the cavity and every cell adjacent to it',
+     'if (!vset.Contains(cv[4 * c + i])) return InsertResult.Failed;',
+     'a1a78b9c2c102f8ffc88196ec0d62a664cf1488988a88425130d41088623be04'),
+    ('foreach (var (c, i) in boundary) {',
+     'internal void AssignInsertIds(InsertPlan plan)',
+     '32abd864a881e75142869073fc64288ad40df4dd71a3ba5f6f7bd6a5140e8033'),
     ('internal void AssignInsertIds(InsertPlan plan)', 'internal void ApplyInsert(InsertPlan plan)',
      'e35eb1673995bb5e3923e73a8261d4d2525f330b993e826dd7f613bcbdc0d19e'),
     ('internal void ApplyInsert(InsertPlan plan)', 'public string Validate(bool checkDelaunay)',
@@ -85,6 +99,16 @@ KIND_NOOP = 0             # Drop / Requeue / GateRejected: R = {C, N}, W = empty
 KIND_INSERT = 1           # GateInsert (succeeded):        R = W = {C, N} U Cav U Outer(Cav)
 KIND_CARVE = 2            # GateCarve:                     R = {C, N}, W = {C}
 KIND_INSERT_REJECTED = 3  # GateInsert (plan rejected):    R = {C, N} U Cav U Outer(Cav), W = empty
+
+
+# unsat obligation -> sat control row that reruns it with one policy flag of the model mutated
+UNSAT_CONTROLS = {
+    'step3_mark_prevents_same_cell_carves_without_pop_dedup': 'dropping_c_mark_allows_same_cell_carves_negative_control',
+    'relaxation_a_insert_insert_outer_slots_always_disjoint': 'relaxation_a_overlapping_cavities_collide_slot_negative_control',
+    'current_policy_prevents_insert_carve_outer_duplicate_push': 'relaxation_a_insert_plus_carve_outer_duplicates_push_witness',
+    'current_policy_prevents_adjacent_cavities': 'relaxation_b_adjacent_cavities_corrupts_outer_refuted',
+    'relaxation_c_alone_still_blocks_carve_into_cavity': 'relaxation_ac_combined_allows_stale_carve_refuted',
+}
 
 
 def _build_round_model(prefix, n_cells, n_gates, enforce_pop_dedup=True):
@@ -193,29 +217,13 @@ def current_reservation_obligations():
         'QF_LIA',
     ))
 
-    # 1b. Pairwise disjoint write sets across all kept gates
-    write_overlap = z3.Or(*[
-        z3.And(kept[g1], kept[g2], W[g1][u], W[g2][u])
-        for g1 in range(n_gates) for g2 in range(g1 + 1, n_gates) for u in range(n_cells)
-    ])
-    rows.append(('kept_writes_pairwise_disjoint', prem, write_overlap, 'unsat', 'QF_LIA'))
-
-    # 1c. Serialization Lemma hypothesis: no kept gate (including INSERT_REJECTED) reads an earlier kept write
-    read_after_write = z3.Or(*[
-        z3.And(kept[g1], kept[g2], W[g1][u], R[g2][u])
-        for g1 in range(n_gates) for g2 in range(g1 + 1, n_gates) for u in range(n_cells)
-    ])
-    rows.append(('kept_later_read_misses_earlier_write', prem, read_after_write, 'unsat', 'QF_LIA'))
-
-    # 1d. Carve (g0) followed by kept Insert (g1): N0 CANNOT lie in Cav1 (UNSAT); N0 CAN lie in Outer(Cav1) (SAT)
+    # 1d. Carve (g0) followed by kept Insert (g1): N0 CAN lie in Outer(Cav1) (SAT witness; N0 in Cav1 is covered by alpha_wrap_carving.py)
     carve_ins_prem = prem + [kind[0] == KIND_CARVE, kind[1] == KIND_INSERT, kept[0], kept[1]]
-    n0_in_cav1 = z3.Or(*[z3.And(n_cell[0] == u, in_cav[1][u]) for u in range(n_cells)])
     n0_in_outer1 = z3.Or(*[z3.And(n_cell[0] == u, in_outer[1][u]) for u in range(n_cells)])
     rows.append(('carve_then_insert_shared_outer_witness', carve_ins_prem, n0_in_outer1, 'sat', 'QF_LIA'))
-    rows.append(('carve_then_insert_cannot_replace_shared_outside', carve_ins_prem, n0_in_cav1, 'unsat', 'QF_LIA'))
 
     # 1e. First gate of any non-empty round is ALWAYS kept/processed (never deferred)
-    rows.append(('first_gate_never_deferred', prem, z3.Not(kept[0]), 'unsat', 'QF_LIA'))
+    rows.append(('lemma_first_gate_never_deferred', prem, z3.Not(kept[0]), 'unsat', 'QF_LIA'))
 
     # 1f. Step 3 round_marked(g.C) prevents same-cell carve collisions even WITHOUT pop-time dedup
     _, nd_kind, nd_c, nd_n, nd_cav, nd_out, _, nd_prem = _build_round_model('nd', 4, 2, enforce_pop_dedup=False)
@@ -237,17 +245,6 @@ def current_reservation_obligations():
         'QF_LIA',
     ))
 
-    # 1g. Negative control: checking only {C, N} (dropping Plan.Reads clash check on Insert) causes write-write race
-    clash1_cn_only = z3.Or(*[
-        z3.And(z3.Or(c_cell[1] == u, n_cell[1] == u), W[0][u]) for u in range(n_cells)
-    ])
-    rows.append((
-        'dropping_plan_reads_clash_causes_write_race_negative_control',
-        prem + [kind[0] == KIND_INSERT, kind[1] == KIND_INSERT, z3.Not(clash1_cn_only)],
-        z3.Or(*[z3.And(in_cav[0][u], in_cav[1][u]) for u in range(n_cells)]),
-        'sat',
-        'QF_LIA',
-    ))
     return rows
 
 
@@ -293,7 +290,7 @@ def deferral_and_progress_obligations():
         'QF_LIA',
     ))
     rows.append((
-        'round_strict_progress_and_accounting',
+        'lemma_round_strict_progress_and_accounting',
         prem,
         z3.Or(kept_cnt + consumed_cnt + def_cnt != n_gates, kept_cnt + consumed_cnt < 1, def_cnt >= n_gates),
         'unsat',
