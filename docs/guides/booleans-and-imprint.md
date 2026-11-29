@@ -523,10 +523,10 @@ It flags self-overlapping or inside-out inputs, **not wrong results**: the resul
 
 | Step | Taken when | What it changes |
 |---|---|---|
-| `SheetRole` | An input of a Difference is not closed (`IsWindingClosed`; this includes a closed surface with flipped triangles, which the sheet role then refuses), is not the first, and `InputRoles` has no entry for it. | The input is handed to the boolean with the role `Sheet`: not repaired, the first input is cut along it. |
+| `SheetRole` | An input of a Difference is not closed (`IsWindingClosed`; this includes a closed surface with flipped triangles, which the sheet role then refuses), is not the first, `InputRoles` has no entry for it, and `InputRepair` is not `ThickenOpenSheet`. | The input is handed to the boolean with the role `Sheet`: not repaired, the first input is cut along it. |
 | `Grid` | By default: the sheet role refused an open tool it had routed itself with `RimInsideWorkpiece`, or a run ended with `RoundingNotClean` (the failure is in `Reason`); with `AutomaticSteps = Grid` also a sheet stated in `InputRoles` that refused. | The inputs are snapped to the cell in `Grid` and the run is done again; see [the Grid step](#the-grid-step-automaticsteps). |
 | `Fallback` | The sheet role refused (`SheetReason`, the boolean's text in `Reason`), eg `RimInsideWorkpiece`, `NotSurface`, `OrientationInconsistent`, `SidesInconsistent`, `UncutComponents`, `FloatingComponent`, or `WorkpieceNotClosed` for an open first input. | The run is done again with the inputs as solids, as without the route. |
-| `InputRepair` | An open input was closed on a copy (`InputRepair` is `AutoRepair` or `AutoRepairThenRobust`). | The repair method and the triangle counts, as in `Report.RepairedInputs`. |
+| `InputRepair` | An open input was closed on a copy (`InputRepair` is `AutoRepair`, `AutoRepairThenRobust`, or `ThickenOpenSheet`). | The repair method and the triangle counts, as in `Report.RepairedInputs`. |
 | `Verification` | `Verification` is not `None` and a result exists. | Nothing: it says which checks ran with their numbers, and "refused" when a limit was exceeded; see [Verification](#verification-of-the-result-verification). |
 | `Refused` | An open input is left: `InputRepair` is `Refuse`, or no allowed repair closed it (also `MeshRobustRepair` did not repair it: `Apply()` false), or `MeshAutoRepair` closed it into a self-intersecting copy (the input as given has none). | No result, status `OpenInput`. |
 

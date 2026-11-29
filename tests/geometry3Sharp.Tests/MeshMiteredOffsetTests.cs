@@ -1412,5 +1412,299 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(MeshMiteredOffset.OffsetStatus.Cancelled, op.Status);
             }
         }
+
+        [Fact]
+        public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
+        {
+            // Strictly convex 5-sided pyramid whose apex has two unequal oblique dual apices
+            // (|p1| ~= 1.8336, |p2| ~= 1.5988) both exceeding MiterLimit = 1.50 while all 5 incident edges
+            // have miterRatio <= 1.4628 < 1.50, min(n_i . nAvg) ~= 0.0656 > 0, and max(nAvg . p) ~= 1.4145 <= 1.50.
+            // Both spikes must be clamped simultaneously so no secondary spike protrudes beyond MiterLimit * d.
+            Vector3d apex = new Vector3d(0.0, 0.0, 1.84);
+            Vector3d[] basePts = new[] {
+                new Vector3d(-0.49, 1.62, 0.0),
+                new Vector3d(-0.60, 1.52, 0.0),
+                new Vector3d(-1.01, -0.58, 0.0),
+                new Vector3d(-1.15, -1.80, 0.0),
+                new Vector3d(1.42, -0.86, 0.0)
+            };
+            var pyr = new DMesh3();
+            int vApex = pyr.AppendVertex(apex);
+            int[] vBase = new int[basePts.Length];
+            for (int i = 0; i < basePts.Length; ++i)
+                vBase[i] = pyr.AppendVertex(basePts[i]);
+            for (int i = 0; i < basePts.Length; ++i)
+                pyr.AppendTriangle(vApex, vBase[i], vBase[(i + 1) % basePts.Length]);
+            for (int i = 1; i < basePts.Length - 1; ++i)
+                pyr.AppendTriangle(vBase[0], vBase[i + 1], vBase[i]);
+            Assert.True(Volume(pyr) > 0, "pyramid must be positively oriented");
+
+            double d = 0.05;
+            double ml = 1.50;
+            var op = new MeshMiteredOffset {
+                Mesh = pyr,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = d,
+                MiterLimit = ml
+            };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "asymmetric two-spike pyramid");
+
+            // Compute the exact directions of both oblique dual apices p1, p2 (|p| > MiterLimit)
+            // and verify EVERY apex-cap vertex satisfies u . (v - apex) <= MiterLimit * d for both spikes.
+            Vector3d[] sideNormals = new Vector3d[basePts.Length];
+            for (int i = 0; i < basePts.Length; ++i) {
+                Vector3d n = (basePts[i] - apex).Cross(basePts[(i + 1) % basePts.Length] - apex).Normalized;
+                if (n.z < 0) n = -n;
+                sideNormals[i] = n;
+            }
+            var spikeDirs = new List<Vector3d>();
+            for (int i = 0; i < sideNormals.Length; ++i) {
+                for (int j = i + 1; j < sideNormals.Length; ++j) {
+                    for (int k = j + 1; k < sideNormals.Length; ++k) {
+                        Vector3d c23 = sideNormals[j].Cross(sideNormals[k]);
+                        double det = sideNormals[i].Dot(c23);
+                        if (Math.Abs(det) < 1e-12) continue;
+                        Vector3d p = (c23 + sideNormals[k].Cross(sideNormals[i]) + sideNormals[i].Cross(sideNormals[j])) / det;
+                        bool feasible = true;
+                        for (int q = 0; q < sideNormals.Length; ++q) {
+                            double dp = sideNormals[q].Dot(p);
+                            if (dp > 1.0 + 1e-9 || dp <= 1e-6) { feasible = false; break; }
+                        }
+                        if (feasible && p.Length > ml)
+                            spikeDirs.Add(p.Normalized);
+                    }
+                }
+            }
+            Assert.Equal(2, spikeDirs.Count);
+
+            foreach (Vector3d u in spikeDirs) {
+                double maxProj = double.NegativeInfinity;
+                foreach (int vid in op.Result.VertexIndices()) {
+                    Vector3d v = op.Result.GetVertex(vid);
+                    if (v.z > apex.z)
+                        maxProj = Math.Max(maxProj, u.Dot(v - apex));
+                }
+                Assert.True(maxProj <= ml * d * (1.0 + 1e-4),
+                    $"oblique spike along ({u.x:F3},{u.y:F3},{u.z:F3}) exceeded MiterLimit: proj/d = {maxProj / d:F6} > {ml}");
+            }
+
+            // Permutation invariance on the multi-spike corner.
+            var permOp = new MeshMiteredOffset {
+                Mesh = Invariance.Permuted(pyr, seed: 7),
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = d,
+                MiterLimit = ml
+            };
+            Assert.True(permOp.Compute(), permOp.Error);
+            AssertClean(permOp.Result, "permuted asymmetric two-spike pyramid");
+            Assert.Equal(Volume(op.Result), Volume(permOp.Result), 7);
+            double permDist = MaxSurfaceDistance(op.Result, permOp.Result);
+            Assert.True(permDist < 1e-6, $"perm surface drift = {permDist:E3}");
+        }
+
+        [Fact]
+        public void LargeMiterLimit_And_TinyDistanceBevelCollapse_PreservesEdgeWedge()
+        {
+            // Construct a sharp symmetric triangular prism along Z in [0, 1] whose acute apex edge at (0, 0, z)
+            // has half-angle alpha with cos(alpha) = (1 - s * sin(alpha)) / MiterLimit.
+            // (a) Large MiterLimit = 1e4 with s = 5e-4 in (1e-6, 1e-7 * MiterLimit = 1e-3):
+            //     must emit a two-point flat bevel strip (non-zero area on x = -MiterLimit * d across z in [0, 1]),
+            //     not collapse to a single-vertex ridge; and SafeRounding = true must stay clean and reach -MiterLimit * d.
+            // (b) Tiny distance d = 1e-11 with MiterLimit = 1e4 and s = 5e-6:
+            //     d * s = 5e-17 < ulp(0.5) collapses pa + b1 == pa + b2 in double; emit_edge_wedge must fall back
+            //     to the single-vertex bevel apex (d * MiterLimit) * u instead of silently dropping the edge wedge.
+            static DMesh3 MakeSharpPrism(double halfTan)
+            {
+                var m = new DMesh3();
+                int a0 = m.AppendVertex(new Vector3d(0.0, 0.0, 0.0));
+                int b0 = m.AppendVertex(new Vector3d(1.0, -halfTan, 0.0));
+                int c0 = m.AppendVertex(new Vector3d(1.0, halfTan, 0.0));
+                int a1 = m.AppendVertex(new Vector3d(0.0, 0.0, 1.0));
+                int b1 = m.AppendVertex(new Vector3d(1.0, -halfTan, 1.0));
+                int c1 = m.AppendVertex(new Vector3d(1.0, halfTan, 1.0));
+                // Bottom (z=0, normal -Z) and top (z=1, normal +Z)
+                m.AppendTriangle(a0, c0, b0);
+                m.AppendTriangle(a1, b1, c1);
+                // Side AB (y < 0, outward normal (-sin, -cos, 0))
+                m.AppendTriangle(a0, b0, b1);
+                m.AppendTriangle(a0, b1, a1);
+                // Side BC (x = 1, outward normal (+1, 0, 0))
+                m.AppendTriangle(b0, c0, c1);
+                m.AppendTriangle(b0, c1, b1);
+                // Side CA (y > 0, outward normal (-sin, +cos, 0))
+                m.AppendTriangle(c0, a0, a1);
+                m.AppendTriangle(c0, a1, c1);
+                return m;
+            }
+
+            // (a) Large MiterLimit = 1e4, s ~= 5e-4 (inside (1e-6, 1e-7 * MiterLimit = 1e-3)).
+            // Outward normal of sides AB/CA has x-component -sin(halfAngle) where halfAngle = atan(halfTan).
+            // So cosAlpha = sin(halfAngle) = halfTan / sqrt(1 + halfTan^2).
+            double ml = 1e4;
+            double cosA = (1.0 - 5e-4) / ml;
+            double halfTanA = cosA / Math.Sqrt(1.0 - cosA * cosA);
+            DMesh3 prismA = MakeSharpPrism(halfTanA);
+            double dA = 1e-3;
+            double bevelX = -ml * dA;
+
+            // Exact boolean output (SafeRounding = false) verifies the 1.0 x 1e-6 flat bevel strip is emitted
+            // by emit_edge_wedge (before MeshRoundingRepair collapses sub-bound 1e-7-aspect strips).
+            var opAExact = new MeshMiteredOffset {
+                Mesh = prismA,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = dA,
+                MiterLimit = ml,
+                SafeRounding = false
+            };
+            Assert.True(opAExact.Compute(), "large MiterLimit exact bevel: " + opAExact.Error);
+            double bevelArea = 0.0;
+            foreach (int tid in opAExact.Result.TriangleIndices()) {
+                Index3i t = opAExact.Result.GetTriangle(tid);
+                Vector3d va = opAExact.Result.GetVertex(t.a), vb = opAExact.Result.GetVertex(t.b), vc = opAExact.Result.GetVertex(t.c);
+                if (Math.Abs(va.x - bevelX) < 1e-6 && Math.Abs(vb.x - bevelX) < 1e-6 && Math.Abs(vc.x - bevelX) < 1e-6)
+                    bevelArea += 0.5 * (vb - va).Cross(vc - va).Length;
+            }
+            Assert.True(bevelArea > 5e-7,
+                $"expected flat bevel strip area > 5e-7 on x={bevelX}, got {bevelArea:E3}");
+
+            // Default SafeRounding = true must still produce a clean closed manifold offset reaching -ml * dA.
+            var opA = new MeshMiteredOffset {
+                Mesh = prismA,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = dA,
+                MiterLimit = ml
+            };
+            Assert.True(opA.Compute(), "large MiterLimit bevel: " + opA.Error);
+            AssertClean(opA.Result, "large MiterLimit bevel");
+            Assert.InRange(opA.Result.CachedBounds.Min.x, bevelX - 1e-7, bevelX + 1e-7);
+
+            // (b) Tiny d = 1e-11, MiterLimit = 1e4, s ~= 2e-6 on prismB paired with a disjoint cube at y in [0.5, 0.99]:
+            //     scale = 1.0 and work origin.y ~= 0.495 so work pa.y ~= -0.495 (ulp ~= 5.55e-17), while d * s = 2e-17
+            //     rounds pa + b1 == pa + b2 bit-for-bit in binary64. emit_edge_wedge must fall back to the
+            //     single-vertex bevel apex (d * MiterLimit) * u instead of silently dropping the edge wedge.
+            double cosB = (1.0 - 2e-6) / ml;
+            double halfTanB = cosB / Math.Sqrt(1.0 - cosB * cosB);
+            DMesh3 prismB = MakeSharpPrism(halfTanB);
+            DMesh3 yShiftBox = Box(new Vector3d(0.5, 0.5, 0.0), new Vector3d(1.0, 0.99, 1.0));
+            var bmap = new Dictionary<int, int>();
+            foreach (int vid in yShiftBox.VertexIndices()) bmap[vid] = prismB.AppendVertex(yShiftBox.GetVertex(vid));
+            foreach (int tid in yShiftBox.TriangleIndices()) {
+                Index3i t = yShiftBox.GetTriangle(tid);
+                prismB.AppendTriangle(bmap[t.a], bmap[t.b], bmap[t.c]);
+            }
+            double dB = 1e-11;
+            var opB = new MeshMiteredOffset {
+                Mesh = prismB,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = dB,
+                MiterLimit = ml
+            };
+            Assert.True(opB.Compute(), "tiny-d bevel collapse fallback: " + opB.Error);
+            AssertClean(opB.Result, "tiny-d bevel collapse fallback");
+            // Check specifically at the mid-edge slice z = 0.5 (away from the z = 0 / z = 1 corner polyhedra):
+            // if emit_edge_wedge dropped the edge wedge on pa + b1 == pa + b2 collapse, min.x at z = 0.5 stops at ~-dB = -1e-12
+            // instead of reaching -ml * dB = -1e-8.
+            double minMidX = double.PositiveInfinity;
+            foreach (int eid in opB.Result.EdgeIndices()) {
+                Index2i ev = opB.Result.GetEdgeV(eid);
+                Vector3d p0 = opB.Result.GetVertex(ev.a), p1 = opB.Result.GetVertex(ev.b);
+                if ((p0.z <= 0.5 && p1.z >= 0.5) || (p1.z <= 0.5 && p0.z >= 0.5)) {
+                    double dz = p1.z - p0.z;
+                    Vector3d mid = Math.Abs(dz) > 1e-12 ? p0 + ((0.5 - p0.z) / dz) * (p1 - p0) : 0.5 * (p0 + p1);
+                    minMidX = Math.Min(minMidX, mid.x);
+                }
+            }
+            Assert.True(minMidX < -0.5 * ml * dB,
+                $"edge wedge was dropped on bevel collapse at z=0.5: min x = {minMidX:E3}, expected ~= {-ml * dB:E3}");
+        }
+
+        [Fact]
+        public void ClosedSliverShellSharingNonManifoldEdge_Rejected_WhileCancelingInvalidPair_Accepted()
+        {
+            // 1. A closed degenerate sliver tetrahedron sharing an entire non-manifold edge (1,0,0)-(1,1,0)
+            //    with a valid unit cube must be rejected as InvalidInput (cannot silently drop the sliver shell).
+            DMesh3 edgeSliver = Box(Vector3d.Zero, Vector3d.One);
+            int sa = edgeSliver.AppendVertex(new Vector3d(1.0, 0.0, 0.0));
+            int sb = edgeSliver.AppendVertex(new Vector3d(1.0, 1.0, 0.0));
+            int sc = edgeSliver.AppendVertex(new Vector3d(1.0 + 1e-13, 0.5, 0.0));
+            int sd = edgeSliver.AppendVertex(new Vector3d(1.0 + 1e-13, 0.5, 1e-13));
+            // Outwardly oriented closed tetrahedron (all 4 faces have aspect ratio < 1e-12 -> invalid)
+            edgeSliver.AppendTriangle(sa, sb, sc);
+            edgeSliver.AppendTriangle(sa, sd, sb);
+            edgeSliver.AppendTriangle(sb, sd, sc);
+            edgeSliver.AppendTriangle(sa, sc, sd);
+
+            var rejectOp = new MeshMiteredOffset {
+                Mesh = edgeSliver,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = 0.1
+            };
+            Assert.False(rejectOp.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, rejectOp.Status);
+
+            // 2. Exact opposite-winding canceling invalid triangle pair on identical vertices is still accepted cleanly.
+            DMesh3 canceledPair = Box(Vector3d.Zero, Vector3d.One);
+            int p0 = canceledPair.AppendVertex(new Vector3d(0.0, 0.0, 0.0));
+            int p1 = canceledPair.AppendVertex(new Vector3d(0.5, 0.0, 0.0));
+            int p2 = canceledPair.AppendVertex(new Vector3d(1.0, 0.0, 0.0));
+            canceledPair.AppendTriangle(p0, p1, p2);
+            canceledPair.AppendTriangle(p0, p2, p1);
+
+            var acceptOp = new MeshMiteredOffset {
+                Mesh = canceledPair,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = 0.1
+            };
+            Assert.True(acceptOp.Compute(), acceptOp.Error);
+            AssertClean(acceptOp.Result, "canceled invalid pair");
+            Assert.Equal(Math.Pow(1.2, 3), Volume(acceptOp.Result), 6);
+        }
+
+        [Fact]
+        public void ExtremeWorldShift_NonOriginShiftedSolid_MatchesOriginBitForBitAfterShift()
+        {
+            // Exercise origin != Vector3d.Zero combined with extreme_world_shift != 0 (both +500 and -500)
+            // so the non-mutating checkMesh copy path is verified on shifted world coordinates.
+            foreach (int shiftExp in new[] { 500, -500 }) {
+                double shift = ExactPoint3.ScaleB(1.0, shiftExp);
+                double size = ExactPoint3.ScaleB(1.0, shiftExp - 20);
+                double d = ExactPoint3.ScaleB(1.0, shiftExp - 22);
+                Vector3d originShift = new Vector3d(shift, shift, shift);
+
+                DMesh3 shiftedBox = Box(originShift, originShift + new Vector3d(size, size, size));
+                var op = new MeshMiteredOffset {
+                    Mesh = shiftedBox,
+                    Mode = MeshMiteredOffset.OffsetModes.Outward,
+                    Distance = d
+                };
+                Assert.True(op.Compute(), $"shiftExp={shiftExp}: {op.Error}");
+                Assert.True(op.RoundingClean, $"shiftExp={shiftExp}: RoundingClean");
+                Assert.True(op.Result.TriangleCount > 0);
+                foreach (int vid in op.Result.VertexIndices()) {
+                    Vector3d p = op.Result.GetVertex(vid);
+                    Assert.True(MathUtil.IsFinite(p.x) && MathUtil.IsFinite(p.y) && MathUtil.IsFinite(p.z));
+                }
+                // Check exact scaled bounds and cleanliness on a normalized copy.
+                var b = op.Result.CachedBounds;
+                double expectedMin = shift - d;
+                double expectedMax = shift + size + d;
+                Assert.Equal(expectedMin, b.Min.x);
+                Assert.Equal(expectedMax, b.Max.x);
+                Assert.Equal(expectedMin, b.Min.y);
+                Assert.Equal(expectedMax, b.Max.y);
+                Assert.Equal(expectedMin, b.Min.z);
+                Assert.Equal(expectedMax, b.Max.z);
+
+                DMesh3 norm = new DMesh3(op.Result);
+                foreach (int vid in norm.VertexIndices()) {
+                    Vector3d p = norm.GetVertex(vid) - originShift;
+                    norm.SetVertex(vid, new Vector3d(ExactPoint3.ScaleB(p.x, -(shiftExp - 20)),
+                        ExactPoint3.ScaleB(p.y, -(shiftExp - 20)), ExactPoint3.ScaleB(p.z, -(shiftExp - 20))));
+                }
+                AssertClean(norm, $"normalized shiftExp={shiftExp}");
+                Assert.Equal(Math.Pow(1.5, 3), Volume(norm), 6);
+            }
+        }
     }
 }

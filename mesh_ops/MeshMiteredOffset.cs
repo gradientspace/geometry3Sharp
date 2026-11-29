@@ -296,9 +296,9 @@ namespace gs
 
             // In Outward/Inward modes, if degenerate/sliver triangles were filtered out, verify that:
             //   (a) remaining valid faces are still winding-balanced (no broken edge adjacency), AND
-            //   (b) no entire disconnected closed component was silently dropped by faceValid filtering.
+            //   (b) all filtered invalid faces cancel in exact opposite-winding pairs (no broken crease or closed sliver shell).
             if ((Mode == OffsetModes.Outward || Mode == OffsetModes.Inward) && validFaces < nt) {
-                if (!edges_are_winding_balanced(edgeKeys, edgeInc) || any_component_has_no_valid_faces(tris, faceValid)) {
+                if (!edges_are_winding_balanced(edgeKeys, edgeInc) || has_uncancelled_invalid_faces(tris, faceValid)) {
                     fail(OffsetStatus.InvalidInput, "closed mesh contains degenerate or sliver triangles that break surface adjacency or drop a component");
                     return false;
                 }
@@ -574,10 +574,12 @@ namespace gs
                     // so clean meshes are never mutated in-place (avoiding subnormal underflow on near-zero orthogonal axes).
                     int checkShift = extreme_world_shift(res);
                     DMesh3 checkMesh = checkShift != 0 ? new DMesh3(res) : res;
-                    if (checkShift != 0)
-                        scale_mesh_inplace(checkMesh, -checkShift);
+                    if (checkShift != 0 && !scale_mesh_inplace(checkMesh, -checkShift)) {
+                        fail(OffsetStatus.Failed, "world-coordinate cleanliness check shift overflowed double range");
+                        return false;
+                    }
 
-                    bool hasNewFalseContact = has_new_false_contact(checkMesh, prePointIds);
+                    bool hasNewFalseContact = has_new_false_contact(res, prePointIds);
                     string reason = MeshRobustRepair.NotCleanReason(checkMesh, checkSelfIntersections: true);
                     bool pureContacts = !hasNewFalseContact && is_pure_contacts_only(checkMesh, reason);
                     bool worldRepairOk = true;
@@ -606,7 +608,10 @@ namespace gs
                     }
 
                     if (didWorldRepair && checkShift != 0) {
-                        scale_mesh_inplace(checkMesh, checkShift);
+                        if (!scale_mesh_inplace(checkMesh, checkShift)) {
+                            fail(OffsetStatus.Failed, "world-coordinate rounding repair overflowed double range");
+                            return false;
+                        }
                         res = checkMesh;
                     }
 
@@ -683,10 +688,15 @@ namespace gs
             return Math.Abs(e) > 100 ? e : 0;
         }
 
-        static void scale_mesh_inplace(DMesh3 mesh, int exp)
+        static bool scale_mesh_inplace(DMesh3 mesh, int exp)
         {
-            foreach (int vid in mesh.VertexIndices())
-                mesh.SetVertex(vid, scale_vec(mesh.GetVertex(vid), exp));
+            foreach (int vid in mesh.VertexIndices()) {
+                Vector3d p = scale_vec(mesh.GetVertex(vid), exp);
+                if (!MathUtil.IsFinite(p.x) || !MathUtil.IsFinite(p.y) || !MathUtil.IsFinite(p.z))
+                    return false;
+                mesh.SetVertex(vid, p);
+            }
+            return true;
         }
 
         static Dictionary<int, int> build_point_ids(DMesh3 mesh)
@@ -803,7 +813,7 @@ namespace gs
             return true;
         }
 
-        static bool any_component_has_no_valid_faces(List<Index3i> tris, bool[] faceValid)
+        static bool has_uncancelled_invalid_faces(List<Index3i> tris, bool[] faceValid)
         {
             // Check whether invalid triangles are purely exact opposite-winding canceling pairs on identical vertex triples;
             // any uncancelled invalid triangle in a winding-closed solid belongs to a broken crease or closed sliver shell
@@ -1319,9 +1329,21 @@ namespace gs
                         w /= wLen;
                         Vector3d b1 = d * (miterLimit * u + s * w);
                         Vector3d b2 = d * (miterLimit * u - s * w);
+                        // Guard against double-precision rounding collapse of (pa + b1) == (pa + b2) or
+                        // (pb + b1) == (pb + b2) when d is near MinRelativeDistance: fall back to the
+                        // single-vertex bevel apex (d * miterLimit) * u instead of dropping the wedge.
+                        Vector3d a0Chk = pa + profile[0], b0Chk = pb + profile[0];
+                        int s0 = ExactPredicates.Orient3d(a0Chk, pa + profile[1], pa + b1, b0Chk);
+                        int s1 = ExactPredicates.Orient3d(a0Chk, pa + b1, pa + b2, b0Chk);
+                        int s2 = ExactPredicates.Orient3d(a0Chk, pa + b2, pa + d * n2, b0Chk);
+                        int s1b = ExactPredicates.Orient3d(b0Chk, pb + b2, pb + b1, a0Chk);
                         bevelPlane = (u, miterLimit * d);
-                        profile.Add(b1);
-                        profile.Add(b2);
+                        if (s0 != 0 && s1 == s0 && s2 == s0 && s1b == s0) {
+                            profile.Add(b1);
+                            profile.Add(b2);
+                        } else {
+                            profile.Add((d * miterLimit) * u);
+                        }
                     } else {
                         bevelPlane = (u, miterLimit * d);
                         profile.Add((d * miterLimit) * u);
@@ -1598,7 +1620,7 @@ namespace gs
             //        When the symmetric nAvg bevel cap is applied, do NOT apply an asymmetric single-vertex oblique cut
             //        to its tied rim corners (preserving exact symmetry and permutation/rotation invariance).
             //    (b) Otherwise, if oblique true outer apices exceed MiterLimit (e.g. asymmetric hip roof with
-            //        nAvg . p <= MiterLimit < |p|), clip ALL tied maxima simultaneously.
+            //        nAvg . p <= MiterLimit < |p|), clip ALL oblique true outer apices exceeding MiterLimit simultaneously.
             //    (c) Relax edgePlanes ONLY for true outer shifted-face / bevel-cap apices (strictly in the positive
             //        dual cone n_i . p > 0 for all face normals, with >= 3 active planes), never for sideways pancakes.
             bool appliedBevelCap = false;
