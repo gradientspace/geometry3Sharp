@@ -237,7 +237,13 @@ namespace g3
                     Vector3f nbr_pos = PositionF(nbr_id);
                     Frame3f nbr_frame = new Frame3f(nbr_pos, NormalF(nbr_id));
                     Vector2f nbr_uv = propagate_uv(pos, nbr_node.uv, ref nbr_frame, ref SeedFrame);
-                    float fWeight = 1.0f / (pos.DistanceSquared(nbr_pos) + MathUtil.ZeroTolerancef);
+                    // inverse squared distance; an absolute constant added to it made the UV depend on the scale of the mesh (#1841)
+                    float fDistSqr = pos.DistanceSquared(nbr_pos);
+                    if (fDistSqr <= 0) {            // at the neighbour: its UV (the limit of the weighted average)
+                        node.uv = nbr_uv;
+                        return;
+                    }
+                    float fWeight = 1.0f / fDistSqr;
                     avg_uv += fWeight * nbr_uv;
                     fWeightSum += fWeight;
                     nbr_count++;
