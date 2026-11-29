@@ -218,6 +218,20 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void ComputeExactQuantities_TheFastPathShiftsToTheFirstKeptPointOfAClosedSurface_MinimalBitPin()
+        {
+            // The only bit pin that is left. Which point a closed surface is shifted to (the first kept one, not none and not the last) changes only the
+            // rounding of a sound enclosure (the widths are 4.4e-13, 5.0e-13 and 6.3e-13 for no shift, the first and the last point: all valid, all tight), so
+            // no containment or width bound can tell them apart; the shift is part of the documented fast path, and this is its fingerprint. If the arrangement or
+            // the interval arithmetic is changed on purpose, take the two numbers from the new run.
+            DMesh3 a, b;
+            ExactMeshBoolean.Operations op;
+            double[] f = Quantities(Run("unionBoxes", out a, out b, out op), false);
+            Assert.Equal(22.791999999999742, f[0]);
+            Assert.Equal(22.792000000000247, f[1]);
+        }
+
+        [Fact]
         public void ComputeExactQuantities_TheValuesThatTheCodeDefines_AreExact()
         {
             // a box of 1e-200: the volume (1e-600) and area (1e-400) lie below the smallest double: the enclosures are the neighbours of 0 and the smallest positive
