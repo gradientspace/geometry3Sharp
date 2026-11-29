@@ -265,6 +265,39 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the terms themselves (the function the frame normalization changes) over Similarity.All(): lengths scale with the frame, areas with its
+        // square, bit for bit in the 2^k frames (the normalization is by powers of two), within 1e-5 in the others (not the widest opening there: a
+        // hole turned by 45 degrees changes it by up to 1.4, see Terms)
+        [Theory]
+        [InlineData("sheet")]
+        [InlineData("plate")]
+        [InlineData("two cubes")]
+        [InlineData("cube")]
+        public void Terms_Invariance_OverSimilarityAll(string shape)
+        {
+            DMesh3 input = shape == "sheet" ? Sheet(8) : shape == "plate" ? Plate(1e-4) : shape == "cube" ? Box(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5), 4) : TwoCubes(1e-2);
+            double alpha = input.CachedBounds.DiagonalLength / 40;
+            AlphaWrapEstimate.EstimateTerms t0 = AlphaWrapEstimate.Terms(Corners(input), alpha);
+            double open0 = AlphaWrapEstimate.OpenArea(Corners(input), alpha), widest0 = AlphaWrapEstimate.LargestOpening(Corners(input), alpha);
+            Assert.True(t0.OpenArea + t0.ThinArea + t0.ThickSharp > 0, shape);
+            // (and the frames 2^350 and 2^-350, where the estimate works on a normalized copy: the common frames of All() stay on the plain path)
+            var frames = Similarity.All().Concat(new[] {
+                new Similarity("scale 2^350", ExactPoint3.ScaleB(1.0, 350), Matrix3d.Identity, Vector3d.Zero),
+                new Similarity("scale 2^-350", ExactPoint3.ScaleB(1.0, -350), Matrix3d.Identity, Vector3d.Zero) });
+            foreach (Similarity s in frames) {
+                List<Vector3d> tris = Corners(Invariance.Transformed(input, s));
+                AlphaWrapEstimate.EstimateTerms t = AlphaWrapEstimate.Terms(tris, alpha * s.Scale);
+                double area = s.Scale * s.Scale, len = s.Scale;
+                double[] want = { t0.OpenArea * area, t0.OpenBoundary * len, t0.ThinArea * area, t0.ThinRim * len, t0.ThickSharp * len, open0 * area, widest0 * len };
+                double[] got = { t.OpenArea, t.OpenBoundary, t.ThinArea, t.ThinRim, t.ThickSharp,
+                    AlphaWrapEstimate.OpenArea(tris, alpha * s.Scale), AlphaWrapEstimate.LargestOpening(tris, alpha * s.Scale) };
+                for (int i = 0; i < want.Length; ++i) {
+                    if (s.IsExact) Assert.Equal(BitConverter.DoubleToInt64Bits(want[i]), BitConverter.DoubleToInt64Bits(got[i]));
+                    else if (i < 6) Assert.True(Math.Abs(got[i] - want[i]) <= 1e-5 * Math.Max(Math.Abs(want[i]), 1e-3 * len), $"{shape} {s.Name} term {i}: {got[i]} vs {want[i]}");
+                }
+            }
+        }
+
         // the analysis is deterministic: the same terms on repeated calls (sums in a fixed order)
         [Fact]
         public void Terms_Repeated_AreTheSame()
