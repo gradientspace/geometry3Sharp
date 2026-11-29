@@ -96,6 +96,18 @@ g3cli boolean a.stl b.stl u.stl --op union --more c.stl --volume-gradient grad.j
 - **Smaller option than a new command:** it reuses the inputs, the operations (n-ary, `at_least`, `xor`), the orientation
   and the rounding options of `boolean` (and of its MCP tool, `volume_gradient`), and needs no second arrangement.
 
+### Volumetric Moments & SE(3) Gradients (`--moments-gradient`, `--se3-pivot`)
+
+`boolean ... --moments-gradient <out.json> [--se3-pivot "x,y,z"]` computes exact volumetric moments ($V$, first moment $M_1$, center of mass, second moment $M_2$, central second moment, unit-density inertia tensor about center of mass), per-mesh $SE(3)$ rigid-body translation and rotation gradients about `se3_pivot` (default `0,0,0`), flush contact regions, and per-vertex gradients of $V$, $M_1$, and $M_2$ (`BooleanVolumeGradient` with `ComputeFirstMoment = true`, `ComputeSecondMoment = true`). Available on both CLI (`--moments-gradient`, `--se3-pivot`) and the MCP `boolean` tool (`moments_gradient`, `se3_pivot`).
+
+```bash
+g3cli boolean housing.stl cutout.stl out.stl --op difference --moments-gradient moments.json --se3-pivot "1,0.5,0.5"
+```
+
+- **`.json` file:** `{se3_pivot, volume, volume_bound, moment_origin, first_moment, first_moment_bound, center_of_mass, center_of_mass_bound, second_moment, second_moment_bound, central_second_moment, central_second_moment_bound, inertia_tensor, inertia_tensor_bound, se3_gradients: [{mesh, volume, first_moment, center_of_mass, second_moment, inertia_tensor}, ...], contacts, vertices: [{mesh, vertex, position, volume_gradient, volume_bound, first_moment_gradient, second_moment_gradient}, ...]}`.
+- **Result field `moments_gradient`:** `output`, `format`, `rows`, `se3_pivot`, all scalar/vector/tensor values and certified bounds, `se3_gradients`, and `contacts`.
+- **Errors & atomicity:** non-`.json` extension (`unknown_format`), invalid `--se3-pivot` (`invalid_arguments`), missing directory or directory target (`write_error`) all fail before the boolean runs; open inputs fail with `operation_failed` (`moments_gradient_error`) and leave neither mesh nor JSON file behind.
+
 ---
 
 ## `remesh`

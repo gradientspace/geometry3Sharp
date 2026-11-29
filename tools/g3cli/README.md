@@ -19,6 +19,7 @@ Detailed flags, input schemas, additive JSON fields, and worked examples are org
 | `repair` | Robust (`--method robust`, default) or auto mesh repair into a clean solid | `MeshRobustRepair`, `MeshAutoRepair` | [Mesh](docs/mesh-commands.md#repair) |
 | `boolean` | Exact binary/n-ary union, intersection, difference, `at_least`, `xor` + SafeRounding | `ExactMeshBoolean`, `MeshRoundingRepair` | [Mesh](docs/mesh-commands.md#boolean--resolve) |
 | `boolean --volume-gradient` | Gradient of the exact result's volume per input vertex, with bounds and flush contacts (.csv / .json) | `BooleanVolumeGradient` | [Mesh](docs/mesh-commands.md#volume-gradient---volume-gradient) |
+| `boolean --moments-gradient` | Volumetric moments (`V`, `M1`/CoM, `M2`/inertia), per-mesh $SE(3)$ rigid-body gradients about `--se3-pivot`, and per-vertex gradients (.json) | `BooleanVolumeGradient`, `PullbackSE3` | [Mesh](docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot) |
 | `resolve` | Resolve self-intersections, nested shells, and duplicate faces in one mesh | `ExactMeshBoolean.Resolve` | [Mesh](docs/mesh-commands.md#boolean--resolve) |
 | `remesh` | Isotropic remeshing preserving boundaries, creases, sharp vertices (`--safe`) | `Remesher`, `MeshConstraintUtil` | [Mesh](docs/mesh-commands.md#remesh) |
 | `simplify` | QEM simplification by count, ratio, error, or edge length (`--partitioned`) | `Reducer`, `PartitionedReducer` | [Mesh](docs/mesh-commands.md#simplify) |

@@ -421,6 +421,31 @@ The area of the result is not covered:
 - it grows like 1/sin θ at nearly tangential seams;
 - it also has kinks at edge-on-face contacts.
 
+**Volumetric moments and pullbacks (opt-in).**
+By the Reynolds transport theorem, any smooth volumetric integral $\int_\Omega f(x)\,dx$ also has no intersection-curve
+term in exact arithmetic: only kept faces contribute. `BooleanVolumeGradient` exposes additive opt-in switches (all
+`false` by default; with all off, the volume-only path is unchanged and bit-identical):
+
+- `ComputeFirstMoment = true`: computes `FirstMoment` ($M_1 = \int_\Omega x\,dx$), `ShiftedFirstMoment` (relative to
+  `MomentOrigin`, UTM-cancellation-free), `CenterOfMass` ($M_1 / V$), their certified `*Bound` fields, per-vertex
+  gradients `FirstMomentGradient[0..2]` and `ShiftedFirstMomentGradient[0..2]`, and the UTM-safe helper
+  `CenterOfMassGradient(axis, out bound)`.
+- `ComputeSecondMoment = true`: also enables first-moment outputs and computes `SecondMoment`
+  ($M_2 = \int_\Omega x x^T\,dx$, `Symmetric3`), `ShiftedSecondMoment`, `CentralSecondMoment` (about `CenterOfMass`),
+  `InertiaTensor` (unit density about `CenterOfMass`, $I = \mathrm{tr}(M_{2,\mathrm{cm}}) I_3 - M_{2,\mathrm{cm}}$),
+  their certified `*Bound` fields, per-vertex gradients `SecondMomentGradient[0..5]` / `ShiftedSecondMomentGradient[0..5]`,
+  and UTM-safe helpers `CentralSecondMomentGradient(component, out bound)` and `InertiaTensorGradient(component, out bound)`.
+- `ComputeWeightedIntegral = true` with `WeightConstant` ($c_0$) and `WeightLinear` ($c_1$): evaluates
+  `WeightedIntegral` $= \int_\Omega (c_0 + c_1 \cdot x)\,dx$ and `WeightedGradient` (e.g., hydrostatic buoyancy or
+  cut-fill volume weighted by depth). Non-finite weights fail `Compute()` with `Error`.
+- `BooleanVolumeGradient.PullbackSE3(vertexGradients, inputMesh, pivot, vertexBounds = null)`: exact $SE(3)$ rigid-body
+  pullback (`RigidBodyGradient`: `Translation` $= \sum_v g_v$, `Rotation` $= \sum_v (x_v - \mathrm{pivot}) \times g_v$,
+  plus certified `TranslationBound` / `RotationBound` via Knuth's `TwoDiff` + `ExactInterval`).
+- `BooleanVolumeGradient.PullbackParameters(vertexGradients, dVertex_dParams, paramCount)`: chain-rule pullback
+  (plain `double` accumulation, no interval bounds) to arbitrary parameter vectors $\theta$.
+- Command line & MCP: `g3cli boolean ... --moments-gradient out.json [--se3-pivot "x,y,z"]`
+  ([mesh commands](../../tools/g3cli/docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot)).
+
 See the research note for details.
 
 ### Coplanar Clusters: One Region, Fewer Cuts (Release Note, #1630)

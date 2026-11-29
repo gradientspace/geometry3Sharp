@@ -249,5 +249,162 @@ namespace g3cli.Tests
             Assert.Equal(12.0, D(res["result"]["structuredContent"]["volume_gradient"]["volume"]), 12);
             Assert.Equal(16, JsonNode.Parse(File.ReadAllText(grad))["vertices"].AsArray().Count);
         }
+
+        [Fact]
+        public void MomentsGradient_JsonSchema_MomentsAndSe3PivotAreExact()
+        {
+            // Union of [-1,1]^3 and [0,2]x[-1,1]^2 is [-1,2]x[-1,1]^2:
+            // V = 12, CoM = (0.5, 0, 0), M1 = (6, 0, 0)
+            // M2_cm: dx=3, dy=2, dz=2 -> M2_cm_xx = 12 * 3^2 / 12 = 9, M2_cm_yy = 12 * 2^2 / 12 = 4, M2_cm_zz = 4
+            // Inertia: I_xx = 4 + 4 = 8, I_yy = 9 + 4 = 13, I_zz = 9 + 4 = 13, off-diagonals = 0
+            // With off-axis pivot (1, 2, 0):
+            //   mesh 0 moving face x=-1 (centroid (-1,0,0)), sum g = (-4,0,0) -> r x g = (-2,-2,0) x (-4,0,0) = (0,0,-8)
+            //   mesh 1 moving face x=+2 (centroid (2,0,0)),  sum g = (+4,0,0) -> r x g = (1,-2,0)  x (+4,0,0) = (0,0,+8)
+            string mom = m.Path_("union_moments.json");
+            string outMesh = m.Path_("union_mom.stl");
+            var (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union",
+                "--moments-gradient", mom, "--se3-pivot", "1.0, 2.0, 0.0", "--compact");
+            Assert.Equal(0, exit);
+            JsonNode mg = r["moments_gradient"];
+            Assert.NotNull(mg);
+            Assert.Equal(mom, S(mg["output"]));
+            Assert.Equal("json", S(mg["format"]));
+            Assert.Equal(16, I(mg["rows"]));
+            Assert.Equal(12.0, D(mg["volume"]), 12);
+            Assert.Equal(6.0, D(mg["first_moment"][0]), 12);
+            Assert.Equal(0.5, D(mg["center_of_mass"][0]), 12);
+            Assert.Equal(0.0, D(mg["center_of_mass"][1]), 12);
+            Assert.Equal(9.0, D(mg["central_second_moment"]["xx"]), 12);
+            Assert.Equal(4.0, D(mg["central_second_moment"]["yy"]), 12);
+            Assert.Equal(8.0, D(mg["inertia_tensor"]["xx"]), 12);
+            Assert.Equal(13.0, D(mg["inertia_tensor"]["yy"]), 12);
+            Assert.Equal(13.0, D(mg["inertia_tensor"]["zz"]), 12);
+            Assert.Equal(0.0, D(mg["inertia_tensor"]["xy"]), 12);
+            Assert.Equal(1.0, D(mg["se3_pivot"][0]), 12);
+            Assert.Equal(2.0, D(mg["se3_pivot"][1]), 12);
+            Assert.InRange(D(mg["volume_bound"]), 0, 1e-12);
+            Assert.All(mg["center_of_mass_bound"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
+            Assert.InRange(D(mg["inertia_tensor_bound"]["xx"]), 0, 1e-12);
+
+            JsonNode file = JsonNode.Parse(File.ReadAllText(mom));
+            Assert.Equal(16, file["vertices"].AsArray().Count);
+            Assert.Equal(2, file["se3_gradients"].AsArray().Count);
+            // Translation AND off-axis rotation torque (verifies --se3-pivot is actually passed to PullbackSE3)
+            Assert.Equal(-4.0, D(file["se3_gradients"][0]["volume"]["translation"][0]), 12);
+            Assert.Equal(4.0, D(file["se3_gradients"][1]["volume"]["translation"][0]), 12);
+            Assert.Equal(-8.0, D(file["se3_gradients"][0]["volume"]["rotation"][2]), 12);
+            Assert.Equal(8.0, D(file["se3_gradients"][1]["volume"]["rotation"][2]), 12);
+            Assert.All(file["se3_gradients"][0]["volume"]["rotation_bound"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
+            Assert.All(file["se3_gradients"][1]["volume"]["rotation_bound"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
+            // Every vertex entry carries volume, first_moment (x,y,z), and second_moment (xx..yz) gradients
+            JsonNode v0 = file["vertices"][0];
+            Assert.Equal(3, v0["volume_gradient"].AsArray().Count);
+            Assert.Equal(3, v0["first_moment_gradient"]["x"].AsArray().Count);
+            Assert.Equal(3, v0["second_moment_gradient"]["xy"].AsArray().Count);
+
+            // Simultaneous --volume-gradient + --moments-gradient writes both cleanly
+            string bothVol = m.Path_("both_vol.csv"), bothMom = m.Path_("both_mom.json"), bothOut = m.Path_("both.stl");
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, bothOut, "--op", "union",
+                "--volume-gradient", bothVol, "--moments-gradient", bothMom, "--compact");
+            Assert.Equal(0, exit);
+            Assert.True(File.Exists(bothVol));
+            Assert.True(File.Exists(bothMom));
+            Assert.NotNull(r["volume_gradient"]);
+            Assert.NotNull(r["moments_gradient"]);
+        }
+
+        [Fact]
+        public void MomentsGradient_ErrorPaths_AndAtomicCleanup()
+        {
+            string outMesh = m.Path_("mom_err.stl");
+            // 1. Non-.json extension rejected before boolean
+            var (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", m.Path_("bad.csv"), "--compact");
+            Assert.Equal(ResultCodes.UnknownFormat, S(r["code"]));
+            Assert.Equal(ResultCodes.ExitCode(ResultCodes.UnknownFormat), exit);
+            Assert.False(File.Exists(outMesh));
+
+            // 2. --se3-pivot without --moments-gradient, malformed pivot, and non-finite pivots rejected before boolean
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--se3-pivot", "1,0,0", "--compact");
+            Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", m.Path_("p.json"), "--se3-pivot", "1,2", "--compact");
+            Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", m.Path_("p.json"), "--se3-pivot", "NaN,0,0", "--compact");
+            Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", m.Path_("p.json"), "--se3-pivot", "1e400,0,0", "--compact");
+            Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
+
+            // 3. Missing directory, directory target, and colliding paths rejected before boolean
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", Path.Combine(m.Dir, "no_such_dir", "m.json"), "--compact");
+            Assert.Equal(ResultCodes.WriteError, S(r["code"]));
+            string momDir = m.Path_("mom_dir.json");
+            Directory.CreateDirectory(momDir);
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", momDir, "--compact");
+            Assert.Equal(ResultCodes.WriteError, S(r["code"]));
+            string samePath = m.Path_("same.json");
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--volume-gradient", samePath, "--moments-gradient", samePath, "--compact");
+            Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
+            Assert.False(File.Exists(outMesh));
+
+            // 4. Open input fails cleanly with no files left behind
+            string openMom = m.Path_("open_mom.json");
+            (exit, r) = Run("boolean", m.Cube, m.Open, outMesh, "--op", "union", "--allow-open", "--moments-gradient", openMom, "--compact");
+            Assert.Equal(ResultCodes.OperationFailed, S(r["code"]));
+            Assert.Contains("not closed", S(r["moments_gradient_error"]));
+            Assert.False(File.Exists(openMom));
+            Assert.False(File.Exists(outMesh));
+            Assert.Empty(Directory.GetFiles(m.Dir, "*.g3tmp"));
+
+            // 5. WriteMeshAndGradient move failure on momentsTemp alone AND alongside temp: names momentsPath and removes all files
+            string moveOut = m.Path_("mom_move_fail.stl");
+            string momTemp1 = m.Path_(".mom_move_1.g3tmp");
+            File.WriteAllText(momTemp1, "{}");
+            var ex1 = Assert.Throws<CommandException>(() => Commands.WriteMeshAndGradient(moveOut, CubeMesh(Vector3d.Zero), true, null, null, momTemp1, momDir));
+            Assert.Equal(ResultCodes.WriteError, ex1.Code);
+            Assert.Contains(momDir, ex1.Message);
+            Assert.Contains("was removed", ex1.Message);
+            Assert.False(File.Exists(moveOut));
+            Assert.False(File.Exists(momTemp1));
+
+            string gradOk = m.Path_("grad_rolled_back.json");
+            string gradTemp2 = m.Path_(".grad_move_2.g3tmp"), momTemp2 = m.Path_(".mom_move_2.g3tmp");
+            File.WriteAllText(gradTemp2, "{}");
+            File.WriteAllText(momTemp2, "{}");
+            var ex2 = Assert.Throws<CommandException>(() => Commands.WriteMeshAndGradient(moveOut, CubeMesh(Vector3d.Zero), true, gradTemp2, gradOk, momTemp2, momDir));
+            Assert.Equal(ResultCodes.WriteError, ex2.Code);
+            Assert.Contains(momDir, ex2.Message);
+            Assert.False(File.Exists(moveOut));
+            Assert.False(File.Exists(gradOk));
+            Assert.False(File.Exists(gradTemp2));
+            Assert.False(File.Exists(momTemp2));
+        }
+
+        [Fact]
+        public void Mcp_BooleanTakesMomentsGradientAndSe3Pivot()
+        {
+            var server = new McpServer(TextReader.Null, TextWriter.Null);
+            JsonNode list = server.Handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
+            JsonNode boolean = list["result"]["tools"].AsArray().First(t => S(t["name"]) == "boolean");
+            Assert.Equal("string", S(boolean["inputSchema"]["properties"]["moments_gradient"]["type"]));
+            Assert.Equal("string", S(boolean["inputSchema"]["properties"]["se3_pivot"]["type"]));
+            Assert.DoesNotContain("moments_gradient", boolean["inputSchema"]["required"].AsArray().Select(S));
+
+            string mom = m.Path_("mcp_moments.json");
+            var call = new JsonObject() {
+                ["jsonrpc"] = "2.0", ["id"] = 3, ["method"] = "tools/call",
+                ["params"] = new JsonObject() {
+                    ["name"] = "boolean",
+                    ["arguments"] = new JsonObject() {
+                        ["a"] = m.Cube, ["b"] = m.Shifted, ["output"] = m.Path_("mcp_mom_union.stl"),
+                        ["op"] = "union", ["moments_gradient"] = mom, ["se3_pivot"] = "0.5,0,0"
+                    }
+                }
+            };
+            JsonNode res = server.Handle(call.ToJsonString());
+            Assert.False(B(res["result"]["isError"]));
+            Assert.Equal(0.5, D(res["result"]["structuredContent"]["moments_gradient"]["center_of_mass"][0]), 12);
+            Assert.Equal(8.0, D(res["result"]["structuredContent"]["moments_gradient"]["inertia_tensor"]["xx"]), 12);
+            Assert.Equal(16, JsonNode.Parse(File.ReadAllText(mom))["vertices"].AsArray().Count);
+        }
     }
 }
+
