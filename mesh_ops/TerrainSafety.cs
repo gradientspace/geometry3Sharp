@@ -409,7 +409,8 @@ namespace gs
         /// <summary>
         /// AlongSurface: the band around the sources, remeshed to EdgeLength, on which Geodesic is computed. The remesh refuses collapses that
         /// leave a flat triangle (#1898), so it has no triangle of zero area on the inputs tested (PolyhedralGeodesicDistance accepts it); a model
-        /// of millimetre cells far from the origin (coordinates of 5.7e6) can still get a split midpoint that rounds onto a vertex
+        /// of millimetre cells far from the origin (coordinates of 5.7e6) can still keep a zero-length interior edge with two zero-area
+        /// triangles on it (#1921)
         /// </summary>
         public DMesh3 RemeshedTerrain;
         public MeshGeodesicDistance Geodesic;

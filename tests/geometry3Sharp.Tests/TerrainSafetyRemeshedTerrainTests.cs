@@ -14,10 +14,11 @@ namespace geometry3Sharp.Tests
     /// only with PreventNormalFlips or MinTriangleQuality). PolyhedralGeodesicDistance refused the mesh (DegenerateTriangles), and the heat
     /// method had no cotangent weights there. The rough terrain of #1833 (81 x 81 grid of 1 m cells), one source at its middle.
     /// </summary>
-    public class TerrainSafetyRemeshedTerrainTests
+    public class TerrainSafetyRemeshedTerrainTests : IClassFixture<TerrainSafetyRemeshedTerrainTests.IdentityRun>
     {
         readonly ITestOutputHelper output;
-        public TerrainSafetyRemeshedTerrainTests(ITestOutputHelper output) { this.output = output; }
+        readonly IdentityRun identity;
+        public TerrainSafetyRemeshedTerrainTests(ITestOutputHelper output, IdentityRun identity) { this.output = output; this.identity = identity; }
 
         static DMesh3 Terrain(Func<Vector3d, Vector3d> f = null, int n = 81)
         {
@@ -94,12 +95,13 @@ namespace geometry3Sharp.Tests
         }
 
         // the frame tests use a 31 x 31 part of the terrain (the time rule; the same rough surface), the source at its middle; the run of the
-        // identity at SD 5 is shared by the frames (computed once)
+        // identity at SD 5 is shared by the frames: computed once, in the class fixture (outside the time of every test)
         const int SmallN = 31, SmallSource = 15 * SmallN + 15;
-        static readonly Lazy<TerrainSafetyLines> identity = new Lazy<TerrainSafetyLines>(() => {
-            DMesh3 unit = Terrain(null, SmallN);
-            return Run(unit, unit.GetVertex(SmallSource), 5);
-        });
+        public sealed class IdentityRun
+        {
+            public readonly TerrainSafetyLines Value;
+            public IdentityRun() { DMesh3 unit = Terrain(null, SmallN); Value = Run(unit, unit.GetVertex(SmallSource), 5); }
+        }
 
         // terrain is z-up (the band is cut by horizontal distance): a rotated frame is rotated about z only
         static Similarity ZUp(Similarity s) =>
@@ -108,8 +110,7 @@ namespace geometry3Sharp.Tests
         // over Similarity.All() (rotations about z), on the 31 x 31 part: no zero-area triangle in any frame (PolyhedralGeodesicDistance, exact and
         // slow at UTM coordinates, is run at the identity and in the repro test above), the band and the line of the identity bit for bit (scaled)
         // under 2^k, and otherwise the same line to rounding (length within 1 %, points within h / 2). Without "rotated, scale 1e-3, utm": there
-        // a model of 1e-3 m cells lies at 5.7e6 m, the band's shortest edges come within a few rounding units of the coordinates and a split's
-        // midpoint can round onto an existing vertex (two coincident corners: a resolution limit of that frame, not the collapse of #1898)
+        // (1e-3 m cells at 5.7e6 m) the remesh keeps a zero-length interior edge with two zero-area triangles on it, on master too (#1921)
         [Theory]
         [MemberData(nameof(Similarity.NamesExceptExtremeFrame), MemberType = typeof(Similarity))]
         public void RemeshedTerrain_IsCleanInEveryFrame(string name)
