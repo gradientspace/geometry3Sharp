@@ -149,6 +149,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.25, hard.GradationFirst); Assert.Equal(0.125, hard.GradationRetry);
         }
 
+        // Slow: two complete tetrahedralizations of the comb (the first run, then the retry that is cancelled), 2.5 s alone but 8.5 s under load (#1773)
+        [Trait("Category", "Slow")]
         [Fact]
         public void CancelledDuringTheRetry_IsCancelled_NotTheFirstResult()
         {

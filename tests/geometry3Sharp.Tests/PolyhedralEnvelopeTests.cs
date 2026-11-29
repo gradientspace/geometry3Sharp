@@ -928,6 +928,8 @@ namespace geometry3Sharp.Tests
                 }
         }
 
+        // Slow: the exact BigInteger oracle on the first query mesh, 1.6 s alone but 16 s in the full run (it competes with the other classes for the cores, #1773)
+        [Trait("Category", "Slow")]
         public class ContainsTriangleMesh0 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(0); }
 
         // Slow: ~1200 exact BigInteger oracle verdicts on the 300-triangle sphere (7 s; 110 s before the box pre-filter of the oracle)
@@ -1047,6 +1049,8 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> the triangle oracle at scales 1e-150, 1e150 and at UTM coordinates (no exceptions, same answers) </summary>
+        // Slow: 3 x 150 exact oracle verdicts, 3 s alone but 13.5 s in the full run (#1773)
+        [Trait("Category", "Slow")]
         [Fact]
         public void ContainsTriangle_MatchesOracle_ExtremeScales()
         {
