@@ -68,7 +68,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static List<DMesh3> Layers()
+        internal static List<DMesh3> Layers()
         {
             return new List<DMesh3> { FromArrays(Layer0Vertices, Layer0Triangles), FromArrays(Layer1Vertices, Layer1Triangles) };
         }
