@@ -572,7 +572,7 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// with the corners free (internal PinCreaseCorners = false, a crease vertex anywhere may be removed along its
+        /// with the corners free (PinCreaseCorners = false, a crease vertex anywhere may be removed along its
         /// creases) every crease edge of the result still lies within the band of the box's edges: the collapses' new crease
         /// edges went through the crease band
         /// </summary>
@@ -1201,6 +1201,90 @@ namespace geometry3Sharp.Tests
             var have = new HashSet<Vector3d>(wide.VertexIndices().Select(v => wide.GetVertex(v)));
             foreach (int v in reference.VertexIndices())
                 Assert.Contains(reference.GetVertex(v), have);
+        }
+
+        // a box with one edge chamfered by a strip of width w (two creases w apart), as an extruded profile with fan caps
+        static DMesh3 ChamferedBox(double w)
+        {
+            var prof = new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 0.4 - w / Math.Sqrt(2)), new Vector2d(1 - w / Math.Sqrt(2), 0.4), new Vector2d(0, 0.4) };
+            double depth = 0.6;
+            var m = new DMesh3();
+            int n = prof.Length;
+            int[] f = prof.Select(p => m.AppendVertex(new Vector3d(p.x, 0, p.y))).ToArray();
+            int[] b = prof.Select(p => m.AppendVertex(new Vector3d(p.x, depth, p.y))).ToArray();
+            for (int i = 1; i < n - 1; ++i) { m.AppendTriangle(f[0], f[i], f[i + 1]); m.AppendTriangle(b[0], b[i + 1], b[i]); }
+            for (int i = 0; i < n; ++i) { int j = (i + 1) % n; m.AppendTriangle(f[i], b[i], b[j]); m.AppendTriangle(f[i], b[j], f[j]); }
+            if (MeshMeasurements.VolumeArea(m, m.TriangleIndices(), m.GetVertex).x < 0) m.ReverseOrientation(false);
+            return m;
+        }
+
+        // the chamfered box (a strip of 0.001 between two creases, narrower than the band) remeshed at 0.05: needles across it
+        static readonly Lazy<DMesh3> ChamferedRemeshed = new Lazy<DMesh3>(() => Remeshed(ChamferedBox(0.001), 0.05));
+
+        /// <summary>
+        /// the public crease options on a strip narrower than the band (a chamfer of 0.001, the band 2e-3 of the diagonal):
+        /// the default pins the strip's ends and leaves its needles (the 1 % worst angle stays at 1.5 degrees); free corners
+        /// raise it, and merging the strip's creases raises it further. Every result is clean, within the band, its smallest
+        /// angle not lower, and every crease edge within the band of the reference's creases; the default equals the explicit
+        /// defaults bit for bit
+        /// </summary>
+        [Fact]
+        public void CreaseOptions_FreeCornersAndMerge_OnANarrowStrip()
+        {
+            DMesh3 reference = ChamferedBox(0.001);
+            DMesh3 start = ChamferedRemeshed.Value;
+            double delta = 2e-3 * reference.CachedBounds.DiagonalLength;
+            (DMesh3 m, RemeshQualityResult r) run(bool? pin, bool? merge)
+            {
+                DMesh3 m = new DMesh3(start);
+                var pass = new RemeshQualityPass(m, reference) { MaxDeviation = delta };
+                if (pin.HasValue) pass.PinCreaseCorners = pin.Value;
+                if (merge.HasValue) pass.MergeCreases = merge.Value;
+                var r = pass.Compute();
+                AssertCleanResult(start, m, reference, r, delta);
+                var creases = m.EdgeIndices().Select(e => m.GetEdgeV(e)).Where(ev => pass.IsCrease(ev.a, ev.b))
+                    .Select(ev => new Segment3d(m.GetVertex(ev.a), m.GetVertex(ev.b))).ToList();
+                Assert.True(CurveDistance(creases, SharpEdges(reference)) <= delta, $"pin {pin} merge {merge}: {CurveDistance(creases, SharpEdges(reference)) / delta} delta");
+                return (m, r);
+            }
+            var def = run(null, null);
+            Assert.Equal("", Invariance.Difference(def.m, run(true, false).m));
+            Assert.True(new RemeshQualityPass(new DMesh3(start), reference).PinCreaseCorners);
+            Assert.False(new RemeshQualityPass(new DMesh3(start), reference).MergeCreases);
+            var free = run(false, false);
+            var both = run(false, true);
+            Assert.True(free.r.Worst1PercentAfter > def.r.Worst1PercentAfter + 1, $"{def.r.Worst1PercentAfter} -> {free.r.Worst1PercentAfter}");
+            Assert.True(both.r.Worst1PercentAfter > free.r.Worst1PercentAfter + 1, $"{free.r.Worst1PercentAfter} -> {both.r.Worst1PercentAfter}");
+            Assert.True(both.r.CreaseRemovals > free.r.CreaseRemovals);
+        }
+
+        /// <summary>
+        /// invariance over Similarity.All() of the non-default crease options (PinCreaseCorners false, MergeCreases true): at
+        /// the 2^k scales the result maps back bit for bit; in every frame it is clean, within the band, its smallest angle not
+        /// lower and its 1 % worst angle raised
+        /// </summary>
+        [Fact]
+        public void CreaseOptions_Invariance_OverSimilarities()
+        {
+            DMesh3 reference = ChamferedBox(0.001);
+            DMesh3 start = ChamferedRemeshed.Value;
+            double delta = 2e-3 * reference.CachedBounds.DiagonalLength;
+            DMesh3 m0 = new DMesh3(start);
+            var r0 = new RemeshQualityPass(m0, reference) { MaxDeviation = delta, PinCreaseCorners = false, MergeCreases = true }.Compute();
+            foreach (Similarity s in Similarity.All()) {
+                DMesh3 ref1 = Invariance.Transformed(reference, s), start1 = Invariance.Transformed(start, s);
+                DMesh3 m = new DMesh3(start1);
+                var r = new RemeshQualityPass(m, ref1) { MaxDeviation = s.ApplyLength(delta), PinCreaseCorners = false, MergeCreases = true }.Compute();
+                if (s.IsExact) {
+                    Assert.Equal("", Invariance.Difference(m0, Invariance.MappedBack(m, s)));
+                    Assert.Equal(r0.Worst1PercentAfter, r.Worst1PercentAfter);
+                    Assert.Equal(r0.CreaseRemovals, r.CreaseRemovals);
+                }
+                Assert.True(r.Status == RemeshQualityStatus.Improved && r.ResultWithinBand && r.StartWithinBand, s.Name);
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+                Assert.True(MeshMinAngle(m) >= MeshMinAngle(start1), s.Name);
+                Assert.True(r.Worst1PercentAfter > r.Worst1PercentBefore + 3, $"{s.Name}: {r.Worst1PercentBefore} -> {r.Worst1PercentAfter}");
+            }
         }
     }
 }

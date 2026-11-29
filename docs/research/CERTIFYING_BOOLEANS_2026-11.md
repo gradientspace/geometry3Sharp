@@ -326,10 +326,10 @@ Test and benchmark code only; no library change, no public API. Files: `tests/ge
 talks to the boolean, split out), `CertificateFileTests.cs`, a case in `ReaderFuzzTests`, and the benchmark mode `certify file`
 (`perf/certify_file_step_b.txt`).
 
-**Format R, version 1.** Little-endian, deterministic, integers only: varints (zigzag for signed), BigInteger as a length and its
+**Format R, version 2** (written since the verification v2 work of 2026-11-28; version 1 is still read, with `RegionClipping = false`). Little-endian, deterministic, integers only: varints (zigzag for signed), BigInteger as a length and its
 minimal two's complement bytes, the rounding's `MaxLength` as the 64 raw bits of the double (the rounding settings are not in the file) (no number text anywhere; the culture
 cannot change a byte, tested under de-DE and en-US). Layout: magic `G3BC`, version, format; operation (built-in only: a custom
-winding predicate has no file format and `Write` refuses it); culling mesh; whether the result was rounded, `MaxLength` and the removed components; the grid
+winding predicate has no file format and `Write` refuses it); culling mesh; a flags byte (bit 0: the result was rounded; bit 1: `RegionClipping`, so that the stand-alone checker applies the region rule to a region-clipped result), `MaxLength` and the removed components; the grid
 (`ScaleExp`, `Center`); the input triangles the boolean reversed (the reader rebuilds the arrangement's meshes from the caller's
 meshes, so the claim "these were reversed" is checked by C0's orientation test); per input triangle its mesh, id and culled flag;
 the corner points (each once); the pieces (mesh, source, three point ids, keep and flip bits, front winding numbers); the result

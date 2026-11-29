@@ -36,7 +36,7 @@ Each pass runs, in this order (every list sorted by the smallest angle, ties by 
      reference's crease.
 
 Creases are mesh edges above `CreaseAngleDegrees` that lie within the band of a reference crease (section 3.2), or the constrained edges of
-`Constraints`. Corners, junctions, span ends and `Fixed` vertices keep their position. Two variants that free them are internal (section 5).
+`Constraints`. Corners, junctions, span ends and `Fixed` vertices keep their position. Two opt-in variants free them: `PinCreaseCorners = false` and `MergeCreases = true` (public since 2026-11-29, section 5).
 
 ## 3. Guards and certificates
 
@@ -53,7 +53,7 @@ the mesh. Hence
     min angle(mesh after) = min(min over unchanged, min over new) >= min(min over unchanged, min over R) = min angle(mesh before)
 
 bit for bit, by induction over the operations. The first benchmark run, with an order-dependent acos measure, showed one case 1e-10 relative below
-(5.40386976337e-05 to 5.40386976253e-05 degrees, Thingi10K 39460). With the canonical measure the count is 0
+(5.40386976337e-05 to 5.40386976253e-05 degrees, on one Thingi10K mesh). With the canonical measure the count is 0
 (`MinAngle_IndependentOfTheCornerOrder`). Normals may not turn by more than 30 degrees, and no new triangle may be degenerate. An old triangle of zero
 area has no normal: its replacement is held to the area-weighted normal of the triangles the operation replaces (a collapse or relocation), to the
 other old triangle (a flip, a split); two flat old triangles refuse. So exactly flat needles are repaired (`ZeroAreaTriangle_IsRepaired`); before,
@@ -90,7 +90,7 @@ Every covered reference triangle T keeps a set D(T) of current mesh triangle ids
   operation.
 
 The certificate is the cascade of `ReducerReverseCoverage.Within`. It runs breadth first, with the same answer, and with at most 256 sub-triangles per
-certificate, refused beyond. That bound sets the cost: on 104582 and 93370 the depth-first, unbounded cascade took 148 and 88 s, mostly in certificates
+certificate, refused beyond. That bound sets the cost: on two of the meshes the depth-first, unbounded cascade took 148 and 88 s, mostly in certificates
 that end refused at depth 10. With the bound they take 3.5 and 8.5 s, and 6739 instead of 6087 of the two meshes' reference triangles are uncovered.
 Tests: `Coverage_RefusesCuttingASpike_AcceptsAFlatChange`, `TwoSided_AcceptRefusesFlatteningASpike` (accepted one-sided, refused two-sided),
 `CoverageWithin_CornersNearButInteriorFar_NotCovered`, and `TwoSided` in `Invariance_OverSimilarities`.
@@ -127,7 +127,7 @@ over small cells (cells are 2 x the mean crease length, at least 1 / 256 of the 
 
 `benchmarks/RemeshQualityBenchmark`, `post=0.005 runs=3 fidelity=0` on the 20 Thingi10K meshes of `benchmarks/RemeshBenchmark`
 (`fetch_data.py`, nothing committed): g3cli remesh settings with `MinTriangleQuality = 0.2`, then the pass with a band of 0.5 % of the input's
-diagonal. 4 cores, net10.0, Release; the raw output is `benchmarks/RemeshQualityBenchmark/perf/post_pass_2026-11-28.txt`. The metric is the min angle at the 1 % rank
+diagonal. 4 cores, net10.0, Release, run in a session container (a GitHub-hosted re-run is to come); the raw output, summaries only, is `benchmarks/RemeshQualityBenchmark/perf/post_pass_2026-11-28.txt`. The metric is the min angle at the 1 % rank
 (`TriangleQualityStatistics`), mean / median over the 20. The sector bound (last but one column) is the angle at the 1 % rank of the sectors between two
 crease edges at one vertex of the result, the most any triangulation that keeps those creases can reach there.
 
@@ -137,8 +137,8 @@ crease edges at one vertex of the result, the most any triangulation that keeps 
 | band 0.2 % | 9.67 / 11.31 | 5.66 / 5.90 | 0 | 0 | 0 | 4; 11.35 / 13.27 | 9.1 / 10.6 |
 | band 2 % | 9.67 / 12.45 | 5.66 / 7.32 | 0 | 0 | 15 | 8; 14.44 / 18.64 | 9.9 / 7.3 |
 | `TwoSided` | 9.67 / 11.72 | 5.66 / 6.87 | 0 | 0 | 1 | 5; 11.99 / 14.55 | 9.0 / 20.1 (2.2x) |
-| corners free (internal `PinCreaseCorners = false`) | 9.67 / 13.18 | 5.66 / 7.53 | 0 | 0 | 3 | 7; 13.51 / 18.22 | 9.6 / 15.1 |
-| corners free + strips merged (internal `MergeCreases`) | 9.67 / 13.82 | 5.66 / 7.55 | 0 | 0 | 3 | 7; 13.51 / 19.13 | 9.4 / 16.7 |
+| corners free (`PinCreaseCorners = false`) | 9.67 / 13.18 | 5.66 / 7.53 | 0 | 0 | 3 | 7; 13.51 / 18.22 | 9.6 / 15.1 |
+| corners free + strips merged (`MergeCreases = true`) | 9.67 / 13.82 | 5.66 / 7.55 | 0 | 0 | 3 | 7; 13.51 / 19.13 | 9.4 / 16.7 |
 | creases only above 60 degrees (`CreaseAngleDegrees = 60`, pass only) | 9.67 / 15.61 | 5.66 / 7.38 | 0 | 0 | 3 | 2; 10.46 / 17.03 | 9.1 / 10.2 |
 | no creases (`CreaseAngleDegrees = 180`, pass only) | 9.67 / 17.60 | 5.66 / 12.72 | 0 | 0 | 3 | 0; 9.67 / 17.60 | 8.7 / 20.2 |
 
@@ -158,11 +158,11 @@ certificates (a profile with stopwatches, not committed; large flat faces triang
 coordinator (2026-11-28, opt-in, at most 0.4 s per case); no speed-up is built. On the Thingi10K set it is 1.07x.
 
 Reading:
-1. **Crease-angle limit.** 5 of the 20 have crease sectors below 20 degrees at the 1 % rank (104582, 196126, 39460, 93370, 63709; sectors 0 to 11
+1. **Crease-angle limit.** 5 of the 20 have crease sectors below 20 degrees at the 1 % rank (sectors 0 to 11
    degrees). Any triangulation that keeps those creases keeps those angles. This is the surface analogue of small input angles, which Delaunay
    refinement cannot remove, only isolate (Shewchuk 2002). The other 15 are in the column after it (11.99 to 14.55 for the default).
 2. **Noisy crease networks.** Most of the remaining worst triangles are needles whose short edge is a crease edge between junctions, or crosses a narrow
-   strip between two creases (299291: 129 of 171). Fixing them needs merging or dropping crease fragments, a fidelity decision
+   strip between two creases (on one mesh: 129 of 171). Fixing them needs merging or dropping crease fragments, a fidelity decision
    ([REMESHER_CREASE_SLIVERS.md](REMESHER_CREASE_SLIVERS.md)), or graded refinement of both creases (triangle count about strip length over width).
 3. **The band.** 8 of the 20 remesh outputs are 1 to 25 % of the diagonal off the input, and 14 already self-intersect, so a band of 0.5 % refuses most
    operations there. Without any creases the pass reaches 17.6 at this band (table), and 23.5 without creases and band (the plan's upper bound, a scratch probe).
@@ -177,8 +177,11 @@ short feature removal, sharp edge detection noise).
    left outside the band back into it is not in this PR.
 2. **Crease-graph cleanup** (dropping or merging short crease spans before the remesh and the pass) changes fidelity. It is parked as an owner
    decision, with REMESHER_CREASE_SLIVERS.md.
-3. **Internal variants**, public names to be proposed. `PinCreaseCorners = false` moves corners, junctions and ends along the creases, each crease edge
-   within the band. `MergeCreases = true` collapses strip edges between two creases. Measured in section 4.
+3. **The crease variants are public** (owner 2026-11-29; defaults unchanged, so the default path is the same bit for bit).
+   `PinCreaseCorners = false` moves corners, junctions and ends along the creases, each crease edge within the band. `MergeCreases = true`
+   collapses strip edges between two creases. Measured in section 4. Tests: on a chamfer strip narrower than the band (0.001, band 2e-3 of
+   the diagonal) the 1 % worst angle goes 1.5 -> 1.5 (default), 4.5 (free corners) and 8.5 degrees (both), clean and within the band and
+   the crease band, and invariant over `Similarity.All()` with both options on.
 4. **`TwoSided` against a coarse reference** (3.3): a certificate for pieces covered by several coplanar candidates.
 5. **Z3** (owner 2026-11-27, only if cheap). The monotonicity is the one-line induction of 3.1 once the measure is canonical, and the canonical measure
    is tested directly, so a solver adds nothing there. The crease-collapse implication suggested for a check does not hold in general (3.2, the L

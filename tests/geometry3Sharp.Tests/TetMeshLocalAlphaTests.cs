@@ -421,6 +421,96 @@ namespace geometry3Sharp.Tests
             Assert.True(vis2 <= 2);
         }
 
+        [Theory]
+        [InlineData(1)]
+        [InlineData(-1)]
+        public void SizeField_WideAxis_PreservesDistinctSamplesAndQueries(int sign)
+        {
+            // x / (alphaMin / 2) = +-2^63 overflows long on the old code, dropping the second sample and breaking At()
+            double x = sign * ExactPoint3.ScaleB(1.0, 58);
+            var pos = new[] { new Vector3d(x, 0, 0), new Vector3d(x + sign * 128, 0, 0) };
+            var aj = new[] { 0.0625, 0.0625 };
+            var f = new AlphaSizeField(pos, aj, 1.0, 0.0625, 0.25);
+            Assert.Equal(2, f.FineSamples);
+            Assert.Equal(0.0625, f.At(pos[0]));
+            Assert.Equal(0.0625, f.At(pos[1]));
+            Assert.Equal(1.0, f.At(new Vector3d(x + sign * 64, 0, 0)));
+            Assert.Equal(1.0, f.At(new Vector3d(double.NaN, 0, 0)));
+            // Signed zero on a wide/non-finite-index axis (h = double.Epsilon / 2 == 0) welds with +0.0 via WideThinKey.
+            double negZero = BitConverter.Int64BitsToDouble(long.MinValue);
+            var posNeg = new[] { new Vector3d(0, 0, 0), new Vector3d(negZero, 0, 0) };
+            var fNeg = new AlphaSizeField(posNeg, new[] { double.Epsilon, double.Epsilon }, 1.0, double.Epsilon, 0.25);
+            Assert.Equal(1, fNeg.FineSamples);
+            // A NaN-coordinate sample in wideItems must never pretend to be at distance 0 from a finite query.
+            var fNan = new AlphaSizeField(new[] { new Vector3d(x, 0, 0), new Vector3d(double.NaN, 0, 0) }, new[] { 0.75, 0.0625 }, 1.0, 0.0625, 0.25);
+            Assert.Equal(1.0, fNan.At(new Vector3d(x, 2, 0), out int nanVisited));
+            Assert.Equal(2, nanVisited);
+        }
+
+        [Fact]
+        public void SizeField_SubnormalRadiusSquared_DoesNotSkipInsideSample()
+        {
+            // r = sqrt(1.499) * 2^-537: r^2 rounds down to 2^-1074 while dx^2 + dy^2 = 2 * 2^-1074 on the old code
+            double r = Math.Sqrt(1.499) * ExactPoint3.ScaleB(1.0, -537);
+            Assert.True(r * r > 0 && r * r < ExactPoint3.ScaleB(1.0, -1022));
+            double aMin = r, a0 = 2 * r, L = 1.0;
+            var f = new AlphaSizeField(new[] { Vector3d.Zero }, new[] { aMin }, a0, aMin, L);
+            Vector3d q = new Vector3d(0.6 * r, 0.6 * r, 0);
+            double expected = aMin + L * (0.6 * r * Math.Sqrt(2.0));
+            Assert.True(expected < a0);
+            Assert.True(Math.Abs(f.At(q) - expected) <= 1e-12 * expected, $"{f.At(q)} vs {expected}");
+        }
+
+        [Fact]
+        public void SizeField_HugeRadius_DoesNotOverflowDistanceSquared()
+        {
+            double r = ExactPoint3.ScaleB(1.0, 600);
+            Assert.True(double.IsPositiveInfinity(r * r));
+            double aMin = 1.0, a0 = 2.0, L = 1.0 / r;
+            var f = new AlphaSizeField(new[] { Vector3d.Zero }, new[] { aMin }, a0, aMin, L);
+            Vector3d q = new Vector3d(0.5 * r, 0, 0);
+            Assert.Equal(1.5, f.At(q), 12);
+            Assert.Equal(2.0, f.At(new Vector3d(2 * r, 0, 0)));
+        }
+
+        [Fact]
+        public void SizeField_RadiusUnderflowAndGridClampFallback_ReturnsExactHits()
+        {
+            // Reach underflows to 0.0, yet a query exactly on a sample has distance 0 and must see alphaMin.
+            Assert.Equal(0.0, (2e-300 - 1e-300) / 1e30);
+            Vector3d p1 = new Vector3d(-1e-290, 0, 0);
+            var fUnder = new AlphaSizeField(new[] { Vector3d.Zero, p1 }, new[] { 1e-300, 1e-300 }, 2e-300, 1e-300, 1e30);
+            Assert.Equal(2, fUnder.FineSamples);
+            Assert.Equal(1e-300, fUnder.At(Vector3d.Zero));
+            Assert.Equal(1e-300, fUnder.At(p1));
+            Assert.Equal(2e-300, fUnder.At(new Vector3d(-1e-300, 0, 0)));
+            // (the >16-cell full-scan fallback is tested, with a time guard, in AlphaSizeFieldBoundsTests)
+        }
+
+        [Fact]
+        public void SizeField_Invariance_OverSimilarityAll()
+        {
+            var basePos = new[] { new Vector3d(0, 0, 0), new Vector3d(0.4, 0.2, 0.1), new Vector3d(2.5, 1.0, 0.5) };
+            var baseAj = new[] { 0.25, 0.4, 0.5 };
+            var baseQueries = new[] { new Vector3d(0.1, 0.05, 0), new Vector3d(1.0, 0.5, 0.2), new Vector3d(5.0, 5.0, 5.0) };
+            var f0 = new AlphaSizeField(basePos, baseAj, 1.0, 0.25, 0.25);
+            double[] refVals = baseQueries.Select(q => f0.At(q)).ToArray();
+            foreach (Similarity s in Similarity.All()) {
+                var pos = basePos.Select(s.Apply).ToArray();
+                var aj = baseAj.Select(s.ApplyLength).ToArray();
+                var f = new AlphaSizeField(pos, aj, s.ApplyLength(1.0), s.ApplyLength(0.25), 0.25);
+                for (int i = 0; i < baseQueries.Length; ++i) {
+                    double v = f.At(s.Apply(baseQueries[i]));
+                    if (s.IsExact)
+                        Assert.Equal(s.ApplyLength(refVals[i]), v);
+                    else {
+                        double tol = Math.Max(1e-9 * refVals[i], 4 * s.Resolution(5.0));
+                        Assert.True(Math.Abs(v / s.Scale - refVals[i]) <= tol, $"{s.Name}: {v / s.Scale} vs {refVals[i]} (tol {tol})");
+                    }
+                }
+            }
+        }
+
         [Fact]
         public void NextAlpha_RefinesWhereTheDistanceIsAboveTheTolerance_AndNeverRelaxes()
         {
