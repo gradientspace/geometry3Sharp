@@ -87,7 +87,10 @@ namespace gs
         /// Real-Time Mesh Deformation" (Eurographics 2013, short papers): L = sqrt(6 maxDeviation / k - 3 maxDeviation^2), with k the
         /// largest absolute principal curvature (MeshPrincipalCurvature, Rusinkiewicz 2004). An equilateral triangle of edge L on a
         /// sphere of radius 1 / k is then at most maxDeviation from it (the sagitta of its circumcircle); k is the largest curvature,
-        /// so the bound holds in the worst direction. maxDeviation: finite, &gt; 0, else ArgumentOutOfRangeException.
+        /// so the bound holds in the worst direction. maxDeviation: finite, &gt; 0, else ArgumentOutOfRangeException. It is the
+        /// formula's target, not a bound on the result: the remesher splits only above 4/3 of the target and the curvature of a
+        /// faceted input is an estimate, so the measured Hausdorff distance of a remesh is about 1.6 to 3 times maxDeviation on
+        /// smooth inputs and up to about 5 times on coarse ones (docs/design/REMESH_SIZING.md); check it with RemeshCertificate.
         ///   - Creases (a dihedral angle above 30 degrees) and boundaries split the input into smooth patches; the curvature is
         ///     computed on each patch on its own, so a crease does not count as curvature (it would refine every feature line to
         ///     minEdgeLength) and a vertex on a crease gets the smallest length of its patches (a cylinder's rim: its side).

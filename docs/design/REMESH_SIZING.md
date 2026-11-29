@@ -94,8 +94,9 @@ Reading:
    (0.98). The thin walls are `FromWallThickness`'s job.
 4. **Time:** the field costs one nearest-triangle query per processed edge, the same as `FromWallThickness`; the adaptive remesh
    time is mostly the larger triangle count.
-5. **`maxDeviation` is not a bound:** the measured Hausdorff is 1.6 to 3 eps on the curved group (up to about 5 in the tests on
-   coarser inputs). The remesher splits only above 4/3 of the target ((4/3)^2 = 1.8 alone), and the curvature of a faceted input
+5. **`maxDeviation` is the formula's target, not a bound** (coordinator 2026-11-29: kept faithful to the paper, L is not divided by
+   4/3): the measured Hausdorff distance is about 1.6 to 3 eps on smooth inputs (the curved group) and up to about 5 eps on coarse
+   ones (the tests' inputs). The remesher splits only above 4/3 of the target ((4/3)^2 = 1.8 alone), and the curvature of a faceted input
    is an estimate. The certificate checks the result.
 
 **Thingi10K:** not run here (the rule: only on GitHub-hosted runners). The manual workflow `remesh-quality.yml` (its own PR) will
