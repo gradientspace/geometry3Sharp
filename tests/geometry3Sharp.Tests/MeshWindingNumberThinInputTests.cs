@@ -27,7 +27,7 @@ namespace geometry3Sharp.Tests
             var solid = new MeshWindingNumberSolidify(foil);
             bool ok = solid.Compute();
             if (s.IsExact || ok == false) {
-                // (a rotated grid can catch the foil: then the result is a solid, not an empty success)
+                // (measured: in the rotated frames the grid happens to catch the 0.5 foil and the result is a solid; only the axis-aligned 2^k frames lose it)
                 Assert.False(ok);
                 Assert.Equal(MeshWindingNumberSolidify.EmptyResult, solid.ResultReason);
                 Assert.Null(solid.Result);
@@ -63,6 +63,27 @@ namespace geometry3Sharp.Tests
             var solid = new MeshWindingNumberSolidify(Foil(0.5)) { CellSize = 0.1 };
             Assert.True(solid.Compute());
             Assert.True(solid.Result.TriangleCount > 0);
+        }
+
+        static DMesh3 Cube(Vector3d center, double half)
+        {
+            var g = new TrivialBox3Generator { Box = new Box3d(center, new Vector3d(half, half, half)) };
+            g.Generate();
+            return g.MakeDMesh();
+        }
+
+        // MeshWindingNumberBoolean cannot tell a too coarse grid from an empty operation, so an empty Result stays a success (documented in the class remarks)
+        [Theory]
+        [MemberData(nameof(Frames))]
+        public void Boolean_IntersectionOfDisjointSolids_IsAnEmptySuccess(string similarity)
+        {
+            Similarity s = Similarity.ByName(similarity);
+            var op = new MeshWindingNumberBoolean(Invariance.Transformed(Cube(Vector3d.Zero, 1), s), Invariance.Transformed(Cube(new Vector3d(5, 0, 0), 1), s), MeshWindingNumberBoolean.Operations.Intersection) {
+                GridResolution = 16
+            };
+            Assert.True(op.Compute());
+            Assert.Equal(0, op.Result.TriangleCount);
+            Assert.Equal("", op.ResultReason);
         }
     }
 }
