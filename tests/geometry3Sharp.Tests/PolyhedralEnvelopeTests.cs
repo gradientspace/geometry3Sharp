@@ -1705,6 +1705,19 @@ namespace geometry3Sharp.Tests
             Assert.True(checks > 2000, $"{checks} checks");
         }
 
+        // apex: a point strictly off the triangle's plane (any one gives the same side tests); no normal, no such point
+        [Fact]
+        public void Apex_IsOffThePlane_AndThrowsWhereNoPointCanBeFound()
+        {
+            Vector3d a = new Vector3d(1, 2, 3), b = new Vector3d(4, 2, 3.5), c = new Vector3d(1.5, 6, -1);
+            Vector3d N = (b - a).Cross(c - a);
+            Vector3d top = PolyhedralEnvelope.apex(a, b, c, N);
+            Assert.NotEqual(0, ExactPredicates.Orient3d(a, b, c, top));
+            // a zero normal: the offset is zero for every k, the loop ends in the exception after about a thousand doublings
+            var ex = Assert.Throws<InvalidOperationException>(() => PolyhedralEnvelope.apex(a, b, c, Vector3d.Zero));
+            Assert.Contains("no point off the triangle's plane", ex.Message);
+        }
+
         [Fact]
         public void Envelope4Helpers_ExactSignBoxExtremaPlaneAndFacetFilters()
         {

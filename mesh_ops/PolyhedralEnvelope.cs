@@ -433,6 +433,7 @@ namespace gs
             for (int ci = 0; ci < n; ++ci) {
                 int p = cand[ci];
                 AxisAlignedBox3d bp = boxes[p];
+                // Stryker disable once Statement: pre-filter: a polyhedron strictly on one side of the triangle's plane has no point of the triangle, so no crossing of an edge lies in its closure and no inside test of it succeeds
                 if (plane_misses_box(a, b, c, tSigns, bp.Min.x, bp.Min.y, bp.Min.z, bp.Max.x, bp.Max.y, bp.Max.z)) continue;
                 bool disjoint = classify_triangle_facets(facets, p * MaxFacets * 3, facetCount[p], a, b, c,
                     out byte tm, out byte cAB, out byte eAB, out byte cBC, out byte eBC, out byte cCA, out byte eCA,
@@ -478,8 +479,8 @@ namespace gs
                     int p2 = active[i2];
                     AxisAlignedBox3d b2 = boxes[p2];
                     // every point of closure(p1) n closure(p2) n T lies in the closed intersection box B
+                    // Stryker disable once Statement: pre-filter: closure(p1) n closure(p2) n T lies in the box B (boxes contain the polyhedra), so if B is empty or misses the triangle's plane no pair passes the exact closure tests below, which decide
                     if (pair_box_meets_plane(tbox, b1, b2, a, b, c, tSigns,
-                        // Stryker disable once Statement: pre-filter: closure(p1) n closure(p2) n T lies in the box B (boxes contain the polyhedra), so if B is empty or misses the triangle's plane no pair passes the exact closure tests below, which decide
                         out double x0, out double y0, out double z0, out double x1, out double y1, out double z1) == false) continue;
                     int pm1 = filter_pair_facets(p1, tm1, fSigns, i1 * MaxFacets, x0, y0, z0, x1, y1, z1);
                     // Stryker disable once Statement: pm1 == 0 leaves the loop over its bits without an iteration
@@ -508,17 +509,15 @@ namespace gs
                                 || IndirectPredicates.Orient3dTPI(ref tpi, a, b, top) != ec) continue;
                             // only a vertex of the arrangement of the polyhedra's boundaries in the triangle matters:
                             // the point on the closure of both polyhedra (ENVELOPE.md 4.5)
-                            // Stryker disable once Bitwise: the point lies on the plane of f1, where the value is 0 and not > 0, so f1 may stay in the mask
+                            // Stryker disable once Bitwise: the point lies on the plane of f1 (of f2), where the value is 0 and not > 0, so the facet may stay in the mask
                             if (in_closure_tpi(p1, tm1 & ~(1 << f1), ref tpi) == false
-                                // Stryker disable once Bitwise: the point lies on the plane of f2, where the value is 0 and not > 0, so f2 may stay in the mask
-                                || in_closure_tpi(p2, tm2 & ~(1 << f2), ref tpi) == false) continue;
+                                    || in_closure_tpi(p2, tm2 & ~(1 << f2), ref tpi) == false) continue;
                             // (the point is on a facet plane of p1 and of p2, so in neither); the cover set first
                             bool covered = false;
                             foreach (int j in cover) {
                                 int p = active[j];
-                                // Stryker disable once Logical,Equality: the cover list is only tried first, the full loop below decides
+                                // Stryker disable once Logical,Equality,Boolean,Statement: the cover list is only tried first, the full loop below decides
                                 if (p != p1 && p != p2 && boxes_meet(boxes[p], interBox)
-                                    // Stryker disable once Boolean,Statement: the cover list is only tried first, the full loop below decides
                                     && inside_tpi(p, triMask[j], ref tpi)) { covered = true; break; }
                             }
                             if (covered == false) {
@@ -660,14 +659,17 @@ namespace gs
 
         // a point strictly off the plane of the (non-degenerate) triangle. (a + k L n stays finite: C1 passed, so the
         // vertices lie in polyhedra, which the construction keeps well inside the double range)
-        static Vector3d apex(Vector3d a, Vector3d b, Vector3d c, Vector3d N)
+        internal static Vector3d apex(Vector3d a, Vector3d b, Vector3d c, Vector3d N)
         {
             Vector3d n;
             unit(N, out n);
+            // Stryker disable once Linq,Arithmetic: L only scales the first try, the loop doubles k until the point is off the plane, and every point off the plane gives the same side tests (the plane through an edge and top meets the triangle's plane in that edge's line)
             double L = Math.Max(length(b - a), Math.Max(length(c - b), length(a - c)));
             for (double k = 1; ; k *= 2) {
+                // Stryker disable once Arithmetic: a point on either side of the plane gives the same side tests (see L above)
                 Vector3d top = a + (k * L) * n;
                 if (ExactPredicates.Orient3d(a, b, c, top) != 0) return top;
+                // Stryker disable once Equality,Boolean: the bound only decides after how many doublings the exception is thrown
                 if (k > 1e300) throw new InvalidOperationException("PolyhedralEnvelope: no point off the triangle's plane");
             }
         }
