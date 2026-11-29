@@ -155,6 +155,60 @@ namespace geometry3Sharp.Tests
             Assert.True(mirrored > 30, $"{mirrored} mirrored cases with unequal ends");
         }
 
+        // ---- the openings for a large inherited angle and grazing rays (#1936): the end ray turned by up to Ec about the origin crosses the
+        // child's line within the opening of the computed crossing. The first-order Ec R^2 / h fell short by about eU^2 / R on the side away
+        // from the foot (1 % for Ec = 1e-7 and |d| / h = 1e5), and the clamp of the crossing to the edge shortened R further. In the child's
+        // frame: the origin (csx, csy), the computed crossing x (inside or outside the edge), the ray turned by atan(0.999 Ec) < Ec either way
+        [Fact]
+        public void EndOpenings_ContainTheCrossingOfTheTurnedRay_ForAnInheritedAngleAndGrazingRays()
+        {
+            var rnd = new Random(1936);
+            int checkedEnds = 0, beyondFirstOrder = 0, outside = 0;
+            int backOnTheEdge = 0;
+            for (int s = 0; s < 4000; ++s) {
+                double len = Math.Pow(10, rnd.Next(-3, 3)) * (0.5 + rnd.NextDouble());
+                double Ec = Math.Pow(10, -16 + 10 * rnd.NextDouble());                       // 1e-16 .. 1e-6: up to the sliver regime
+                double h = len * Math.Pow(10, -6 * rnd.NextDouble());                          // grazing: |d| / h up to 1e6
+                double csx = len * (rnd.NextDouble() * 1.4 - 0.2), csy = -h;
+                double x = len * (rnd.NextDouble() * 1.6 - 0.3);                               // the crossing, also outside [0, len]
+                if (s % 2 == 1) {
+                    // a crossing beyond the far end whose turned ray comes back onto the edge: R0 = |x - csx| with Ec R0 / h in (0.3, 0.9) (close to
+                    // grazing), x = len + delta with delta = 0.7 Ec R0^2 / h; the clamp to the edge shortened R there to R0 - delta. (With the exact
+                    // shift the clamp is harmless: for k = Ec R0 / h, a turned ray reaches the edge only for delta <= k R0 / (1 + k), and there the
+                    // away-side shift at the clamped R is exactly that; it hurt together with the first-order formula)
+                    Ec = Math.Pow(10, -9 + 3 * rnd.NextDouble()); double R0 = len * (0.5 + rnd.NextDouble());
+                    h = Ec * R0 / (0.3 + 0.6 * rnd.NextDouble()); csy = -h;
+                    double delta = 0.7 * Ec * (R0 * R0 + h * h) / h;
+                    x = len + delta; csx = x - R0;
+                    ++backOnTheEdge;
+                }
+                double cEps = 16 * Eps * 4 * (len + Math.Abs(csx));
+                PolyhedralGeodesicDistance.EndOpenings(x, x, true, csx, csy, len, Ec, cEps, out double eU, out _);
+                if (Math.Abs(x - csx) * Ec * 1.01 >= h) continue;                              // (the ray may turn parallel: the opening is the whole edge)
+                double d = x - csx, R = Math.Sqrt(d * d + h * h);
+                foreach (int sign in new[] { -1, 1 }) {
+                    // the direction S -> (x, 0) turned by atan(0.999 Ec): v + 0.999 Ec |v| n, n the unit normal; the exact crossing with y = 0
+                    double nx = -h / R, ny = d / R;          // a unit normal of v = (d, h)
+                    X vx = X.Of(d) + X.Of(sign * 0.999 * Ec * R * nx), vy = X.Of(h) + X.Of(sign * 0.999 * Ec * R * ny);
+                    if (vy.CompareTo(X.Of(0)) <= 0) continue;
+                    X xt = X.Of(csx) + X.Of(h) * vx / vy;
+                    // (the child's interval is clamped to the edge: a turned ray that misses the edge needs nothing; one that meets it must meet it
+                    // inside the opened range)
+                    if (xt.CompareTo(X.Of(0)) < 0 || xt.CompareTo(X.Of(len)) > 0) continue;
+                    double dev = (xt - X.Of(x)).Abs().ToDouble();
+                    Assert.True(dev <= eU, $"case {s}: Ec {Ec:E2} h {h:E2} d {d:E2} x {x:E3} len {len:E3}: the turned ray crosses {dev:E6} away, the opening {eU:E6}");
+                    double xcl = Math.Min(Math.Max(x, 0), len), Rc = Math.Sqrt((xcl - csx) * (xcl - csx) + h * h);
+                    double firstOrder = Math.Min(len, Ec * Rc * Rc / h + 4 * cEps);         // (the formula before #1936)
+                    if (dev > firstOrder) ++beyondFirstOrder;
+                    ++checkedEnds;
+                }
+                if (x < 0 || x > len) ++outside;
+            }
+            Assert.True(checkedEnds > 2000, $"{checkedEnds} ends");
+            Assert.True(beyondFirstOrder > 100, $"{beyondFirstOrder} turned rays beyond the first-order opening: the cases do not reach the regime of #1936");
+            Assert.True(outside > 1500 && backOnTheEdge > 1500, $"{outside} crossings outside the edge, {backOnTheEdge} constructed to come back onto it");
+        }
+
         // ---- the charge (rule 2 (e)): on each range of the child's interval outside both true crossings, one pivot's E is at most the charge
         // everywhere on it; E is V-shaped along the edge (zero at the pivot's crossing), so its largest value on a range that does not contain
         // the crossing is at an end of the range, and both ends are checked. The cases: ordinary ends, an end whose D is uncertain (a ray

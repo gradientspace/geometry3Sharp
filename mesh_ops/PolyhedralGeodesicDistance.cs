@@ -319,8 +319,8 @@ namespace g3
         // the point t, h its distance from the edge's line (rays nearly along the edge are badly conditioned: a large error, which only widens the clips)
         double EP(in Window w, double t, double cap)
         {
-            double h = Math.Max(Math.Abs(w.Sy), cEps), rx = t - w.Sx, rr = rx * rx + w.Sy * w.Sy;
-            return Math.Min(cap, w.E * rr / h + cEps);
+            double h = Math.Max(Math.Abs(w.Sy), cEps);
+            return Math.Min(cap, TurnShift(w.E, t - w.Sx, h, cap) + cEps);
         }
 
         // ------------------------------------------------------------------ distances and the queue
@@ -786,12 +786,27 @@ namespace g3
         internal static double EndOpenings(double us0, double us1, bool aIsP, double csx, double csy, double len, double Ec, double cEps, out double eU0, out double eU1)
         {
             double hc = Math.Max(Math.Abs(csy), cEps);
-            double x0 = Math.Min(Math.Max(us0, 0), len), x1 = Math.Min(Math.Max(us1, 0), len);
-            if (!aIsP) { x0 = len - x0; x1 = len - x1; }
-            double R0 = Hyp(x0 - csx, csy), R1 = Hyp(x1 - csx, csy);
-            eU0 = Math.Min(len, Ec * R0 * R0 / hc + 4 * cEps);
-            eU1 = Math.Min(len, Ec * R1 * R1 / hc + 4 * cEps);
+            // (the crossing as computed, not clamped to the edge: the shift depends on the ray's angle there, #1936)
+            // (capped where the opened end covers the whole edge: len plus the crossing's distance from the edge)
+            double x0 = aIsP ? us0 : len - us0, x1 = aIsP ? us1 : len - us1;
+            double cap0 = len + Math.Max(0, Math.Max(-x0, x0 - len)), cap1 = len + Math.Max(0, Math.Max(-x1, x1 - len));
+            eU0 = Math.Min(cap0, TurnShift(Ec, x0 - csx, hc, cap0) + 4 * cEps);
+            eU1 = Math.Min(cap1, TurnShift(Ec, x1 - csx, hc, cap1) + 4 * cEps);
             return Math.Max(eU0, eU1);
+        }
+
+        // How far the crossing of a ray with a line moves when the ray turns by up to E about its origin (#1936). The origin is h from the
+        // line, the crossing d from the origin's foot: d = h tan(phi), and a turn by eps moves it to h tan(phi +- eps). The larger shift, on
+        // the side away from the foot, is h tau (1 + t^2) / (1 - |t| tau) with t = d / h and tau = tan(E) <= E (1 + E^2) (E <= 1): that is
+        // tau R^2 / h / (1 - |d| tau / h), R^2 = d^2 + h^2. The first-order E R^2 / h of rule 2 lacked the denominator, which next to slivers
+        // (E about 1e-7) and for grazing rays (|d| / h about 1e5) is 1 % and more. When |d| tau >= h the ray can turn parallel to the line: the
+        // shift is unbounded, cap is returned
+        internal static double TurnShift(double E, double d, double h, double cap)
+        {
+            if (!(E < 1)) return cap;
+            double tau = E * (1 + E * E), g = Math.Abs(d) * tau;
+            if (!(g < h)) return cap;
+            return Math.Min(cap, tau * (d * d + h * h) / h / (1 - g / h));
         }
 
         // E = a + b - c (see MakeChild) with the rounding of the three lengths (each a Hyp of rounded differences: 4 Eps relative, doubled) and
