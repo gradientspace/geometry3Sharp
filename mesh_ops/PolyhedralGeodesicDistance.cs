@@ -671,7 +671,7 @@ namespace g3
             // the angular error of the child: the parent's, the rounding of the hop (a position error of 4 cEps seen from the clip's nearest point)
             double Rp = Math.Min(Hyp(t0 - sx, sy), Hyp(t1 - sx, sy));
             double Ec = w.E + 16 * Eps + 4 * cEps / Math.Max(Rp, 8 * cEps);
-            double lo, hi;
+            double lo, hi, open;
             if (!ok0 && !ok1) { lo = 0; hi = len; errU = Ec * len; }
             else {
                 if (!ok0) { double rrx = t0 - sx, rry = -sy; double N = dx * rry - dy * rrx; us0 = (N * ds1 > 0) ? double.MaxValue : -double.MaxValue; }
@@ -687,10 +687,44 @@ namespace g3
             if (hi < 0 || lo > len) return;
             u0 = Math.Max(0, lo); u1 = Math.Min(len, hi);
             if (!(u1 > u0)) return;
+            open = 2 * errU;
+            {
+                // what the opening costs in Xi (realisability, GEODESICS.md A.7 rule 2 (e), #1792). A point x of the child's interval beyond
+                // the crossing X of an end ray, the ray through the parent's clip end Xp, has the real path origin -> Xp -> x (Xp is in the
+                // parent's interval, so d(Xp) <= f(Xp) + Xi by realisability, and Xp and x lie on one face). So d(x) - f(x) <= Xi +
+                // E(x) with E(x) = |S Xp| + |Xp x| - |S x|. Along the edge E is 0 at X and monotone on either side (the difference of the
+                // distances to two points changes direction only where x, S and Xp are collinear, as in Dominated), so its largest value
+                // on a range that lies on one side of X is at the range's end. The points that need a charge lie outside both true crossings
+                // c0, c1 (between them are the window's true rays): [u0, min(c0, c1)] and [max(c0, c1), u1]. Both clip ends are pivots of
+                // real paths (a snapped one too: its pivot is the point xc on the ray through the vertex c). On the low range a pivot k whose
+                // D is certain has E_k decreasing (the range is below its zero c_k), so E_k(u0) bounds it; for an end whose D is uncertain the
+                // ray may not cross the line at all and E_k may be monotone either way, so only max(E_k(u0), E_k(u1)) does. The charge is the
+                // larger of the low and the high bound, each the smaller over the two pivots, never more than rule 2's Lipschitz 2 errU, plus
+                // the rounding of E and of the frame (in EndCharge). A ray nearly parallel to the edge has a large errU but a small E.
+                double e00 = EndCharge(t0, u0, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy), e01 = EndCharge(t0, u1, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy);
+                double e10 = EndCharge(t1, u0, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy), e11 = EndCharge(t1, u1, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy);
+                double lo0 = ok0 ? e00 : Math.Max(e00, e01), hi0 = ok0 ? e01 : Math.Max(e00, e01);
+                double lo1 = ok1 ? e10 : Math.Max(e10, e11), hi1 = ok1 ? e11 : Math.Max(e10, e11);
+                open = Math.Min(open, Math.Max(Math.Min(lo0, lo1), Math.Min(hi0, hi1)));
+            }
             double o0, o1;
             if (aIsP) { o0 = u0; o1 = u1; } else { o0 = len - u1; o1 = len - u0; }
-            var cw2 = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, B0 = o0, B1 = o1, Sx = csx, Sy = csy, Sigma = w.Sigma, Xi = w.Xi + 2 * errU + 5 * cEps + Math.Max(w.Sy, 0), E = Ec, P = Pc };
+            var cw2 = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, B0 = o0, B1 = o1, Sx = csx, Sy = csy, Sigma = w.Sigma, Xi = w.Xi + open + 5 * cEps + Math.Max(w.Sy, 0), E = Ec, P = Pc };
             Finish(ref cw2, e2, s2);
+        }
+
+        // the realisability cost E(x) of the child's interval end u (parameter along P -> Q) against the pivot Xp = (t, 0) of the parent
+        // edge (see MakeChild), in the child's canonical frame (S at (csx, csy), csy <= 0), with the rounding of E and the frame
+        double EndCharge(double t, double u, bool aIsP, double len, double Ax, double Ay, double ux, double uy,
+            double rx, double ry, double csx, double csy)
+        {
+            double sgn = (ux * ry - uy * rx) > 0 ? -1 : 1;          // the orientation that puts S at y = csy <= 0
+            double px = t - Ax, py = -Ay;
+            double xpx = ux * px + uy * py, xpy = sgn * (ux * py - uy * px);
+            double xc = aIsP ? u : len - u;
+            double a = Hyp(xpx - csx, xpy - csy), b = Hyp(xc - xpx, xpy), c = Hyp(xc - csx, csy);
+            double e = a + b - c;
+            return Math.Max(e, 0) + 8 * Eps * (a + b + c) + 16 * cEps;
         }
 
         // the slack (in cEps) every pseudo-source window carries in its Xi: it covers the fan that rule 4' drops (see MakeChild)
