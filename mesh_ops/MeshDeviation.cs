@@ -16,7 +16,12 @@ namespace gs
     ///     pseudonormal" (IEEE TVCG 2005). Correct for any point when the reference is closed, manifold and
     ///     consistently oriented; for open references it is the side of the nearest patch. Closed parts that
     ///     are inside out for their nesting, and an inside-out reference as a whole, are taken with flipped
-    ///     normals (OrientInvertedParts, see MeshWallThickness.InvertedTriangles).
+    ///     normals (OrientInvertedParts, see MeshWallThickness.InvertedTriangles). The nesting is read by
+    ///     parity: a closed shell inside an odd number of others is a cavity, so an outward shell inside
+    ///     another, eg an insert in a housing, is taken as a cavity too and its normals are reversed (a point
+    ///     between the insert and the housing is "inside" the insert's surface, one inside the insert is
+    ///     "outside" it). Both readings are legitimate; with OrientInvertedParts false every shell keeps its
+    ///     stored orientation (#1661).
     ///   - WindingNumber: inside where the absolute generalized winding number of the reference is > 0.5
     ///     (Jacobson et al. 2013, via FastWindingNumber; absolute, so that inside-out parts count as solid).
     ///     Robust to holes, self-intersections and inconsistent orientation of a (nearly) closed reference,
