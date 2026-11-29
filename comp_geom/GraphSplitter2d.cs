@@ -20,9 +20,12 @@ namespace g3
         public DGraph2 Graph;
 
         /// <summary>
-        /// tolerance for WhichSide(vtx) tests
+        /// tolerance for WhichSide(vtx) tests: a vertex within it of the line counts as on the line. NaN (the default, #1847): relative to the
+        /// graph, MathUtil.Epsilonf times 2^e with e the binary exponent of the larger side of the graph's bounding box (so a graph whose larger
+        /// side is in [1, 2) gets Epsilonf, the absolute default of 1.0.324, and a graph scaled by a power of two gets the same splits, scaled),
+        /// but at least 16 rounding units of the largest coordinate. A finite value is an absolute distance, as in 1.0.324.
         /// </summary>
-        public double OnVertexTol = MathUtil.Epsilonf;
+        public double OnVertexTol = double.NaN;
 
         /// <summary>
         /// default ID for new edges, can override in specific functions
@@ -68,12 +71,34 @@ namespace g3
 
         List<edge_hit> hits = new List<edge_hit>();
 
+        /// <summary>
+        /// e for the graph (see OnVertexTol): the binary exponent of the larger side of the bounding box of the vertices, 0 for an empty or
+        /// a one-point graph or one without a finite size; and the largest coordinate magnitude
+        /// </summary>
+        static int ExtentExponent(DGraph2 graph, out double magnitude)
+        {
+            magnitude = 0;
+            if (graph.VertexCount == 0) return 0;
+            AxisAlignedBox2d box = graph.GetBounds();
+            double side = Math.Max(box.Width, box.Height);
+            magnitude = Math.Max(Math.Max(Math.Abs(box.Min.x), Math.Abs(box.Min.y)), Math.Max(Math.Abs(box.Max.x), Math.Abs(box.Max.y)));
+            if (!(side > 0) || double.IsInfinity(side) || double.IsNaN(magnitude) || double.IsInfinity(magnitude)) { magnitude = 0; return 0; }
+            return (int)((BitConverter.DoubleToInt64Bits(side) >> 52) & 0x7FF) - 1023;      // (side is a positive normal double: floor(log2 side))
+        }
+
         protected virtual void do_split(Line2d line, bool insert_edges, int insert_gid)
         {
             if (EdgeSigns.Length < Graph.MaxVertexID)
                 EdgeSigns.resize(Graph.MaxVertexID);
+            // the tolerance: OnVertexTol as given, or relative to the graph (NaN)
+            double onVertexTol = OnVertexTol;
+            if (double.IsNaN(onVertexTol)) {
+                double magnitude;
+                int e = ExtentExponent(Graph, out magnitude);
+                onVertexTol = Math.Max(ExactPoint3.ScaleB(MathUtil.Epsilonf, e), 16 * MathUtil.Epsilon * magnitude);
+            }
             foreach ( int vid in Graph.VertexIndices()) {
-                EdgeSigns[vid] = line.WhichSide(Graph.GetVertex(vid), OnVertexTol);
+                EdgeSigns[vid] = line.WhichSide(Graph.GetVertex(vid), onVertexTol);
             }
 
 
