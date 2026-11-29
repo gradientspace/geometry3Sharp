@@ -173,8 +173,14 @@ namespace g3
         }
 
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
-        const double FastScaleMin = 6.223015277861142e-61; // 2^-200: (2^-200)^4 = 2^-800 >> MinNormal
-        const double FastScaleMax = 1.6069380442589903e60; // 2^200:  (2^200)^4 = 2^800 << double.MaxValue
+        // The plain formulas run while the largest component of every edge lies in [FastScaleMin, FastScaleMax] (2^-200 .. 2^200).
+        // Overflow is excluded: the largest term of Circumcenter, |u|^2 (v x w), is at most about 18 * 2^800 < 2^805. Underflow is NOT
+        // excluded: the bound is on the largest component of each edge, not on single components or on the value after cancellation, and
+        // Circumcenter has no column guard. A tetrahedron with a tiny coordinate column, eg a = 0, b = (t, 0, 1), c = (0, t, 0.5),
+        // d = (-t, -t, 0.25) with t = 2^-540, takes this path at every power-of-two scale and gives Inf / NaN for some of them (as on
+        // upstream and in the rescaled path, which also normalizes per edge only). CellVolume has a column guard (loCol).
+        const double FastScaleMin = 6.223015277861142e-61; // 2^-200
+        const double FastScaleMax = 1.6069380442589903e60; // 2^200
 
         static int Pow2Exp(double v)
         {

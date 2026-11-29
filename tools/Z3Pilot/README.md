@@ -1148,21 +1148,28 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-* `delaunay3_cospherical.py` checks cospherical cavity properties, star-shape growth, Portaneri
-  et al.'s ball-center breaker guarantee boundary, and extreme-scale `Circumcenter` / `CellVolume` /
-  `WithinSeparation` arithmetic in `comp_geom/Delaunay3.cs`: proves in `QF_NRA` that an exact
-  Delaunay strict cavity is always star-shaped (`Delaunay3.cs:615-616` & `879-881`) and cospherical
-  adjacent tetrahedra share identical strict cavity membership (with a non-Delaunay negative control),
-  proves the 3-ball cavity Euler identity `F = 2T + 2 - 2 E_i` (`ALPHA_WRAP_ROUNDS.md:159`, with a
-  `V_i >= 1` negative control), derives `2*T = V_b^2 - 5*V_b + 6` and quadratic `T = Theta(V_b^2)`
-  cospherical blow-up directly in `QF_NIA`, establishes the `QF_LRA` separation and triangle-inequality
-  open-offset-ball clearance boundary for inserting a cospherical ball center
-  (`ALPHA_WRAP_PAPER_NOTES.md` §1, with `R <= alpha` and unguarded `d_c == 0` counterexamples), proves
-  3-axis per-edge `Circumcenter` and combined row+column `CellVolume` scaling (`QF_NRA`) plus
-  `FastScaleMin`/`FastScaleMax` degree-4 exponent bounds (`QF_LIA`), and runs 6 `binary64` replays
-  (`2^±270`/`2^±600`, mixed-exponent anisotropic axes, `pre == 1`, `|cc - a| > DBL_MAX` rescaled
-  frame, anisotropic/rotated sliver `CellVolume`, and `WithinSeparation` underflow/overflow). Full
-  3D Delaunay walk performance remains outside this pilot.
+* `delaunay3_cospherical.py` (`comp_geom/Delaunay3.cs`). Three kinds of rows; the claims below are what they show.
+  * **Code-tied obligations** (constants and operators are read from the C# text; each has a `_control_` row that reruns it on a
+    one-change copy of the source and must be sat): `fast_scale_degree4_no_overflow` (the largest `Circumcenter` term, at most
+    `18 M^4` with `M = FastScaleMax`, stays below `DBL_MAX`; the control uses `FastScaleMax = 2^260`) and
+    `cavity_membership_is_strictly_inside` (the cavity test of `Insert` is `InCircumsphere(...) > 0`: a cospherical cell is not
+    taken; the control uses `>= 0`). Overflow only: **underflow of the plain path is not excluded** (the bound is on the largest
+    component of each edge, not on single components or cancellation, and `Circumcenter` has no column guard); replay 7 exhibits
+    it (`a = 0, b = (t,0,1), c = (0,t,.5), d = (-t,-t,.25)`, `t = 2^-540`, also on upstream).
+  * **`lemma_*` rows** are generic facts that do not read the C#: exact Delaunay strict cavity is star-shaped and cospherical
+    adjacent tetrahedra share their membership (`QF_NRA`, with a non-Delaunay control); the 3-ball cavity Euler identity
+    `F = 2T + 2 - 2 E_i` and, under the *assumption* that every pair of boundary vertices is an interior edge (the cospherical
+    scenario, not derived from the code), `2T = V_b^2 - 5 V_b + 6` and `T > c F` for `V_b >= 4c + 5`; the Portaneri et al.
+    ball-centre separation / open-offset clearance facts (`QF_LRA`; no `MeshAlphaWrap` code is pinned for them);
+    per-edge `Circumcenter` scaling and row + column `CellVolume` scaling (`det(R M C) = prod(r) prod(c) det(M)`). Their
+    controls drop one premise or one scale factor.
+  * **binary64 replays** run Python mirrors of the C# helpers (not the C#), with `FastScaleMin/Max` read from the source:
+    `2^±270`/`2^±600`, mixed-exponent anisotropic axes, `pre == 1`, `|cc - a| > DBL_MAX` rescaled frame, anisotropic/rotated
+    sliver `CellVolume`, `WithinSeparation` underflow/overflow, and the column-underflow hole (7).
+
+  The spans pinned in `DT_ANCHORS` but not modelled (the weighted in-sphere test of `SymbolicPerturbation`, the star-shape growth
+  loop, `AssignInsertIds`, `ApplyInsert`, the `Locate` walk) are pinned for drift detection only. Full 3D Delaunay walk
+  performance is outside this pilot.
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_delaunay3_cospherical.py -v

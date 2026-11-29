@@ -321,11 +321,24 @@ namespace geometry3Sharp.Tests
                         Assert.True(BitConverter.DoubleToInt64Bits(want.x) == BitConverter.DoubleToInt64Bits(c.x) && BitConverter.DoubleToInt64Bits(want.y) == BitConverter.DoubleToInt64Bits(c.y)
                             && BitConverter.DoubleToInt64Bits(want.z) == BitConverter.DoubleToInt64Bits(c.z), $"{f.Name}: circumcenter {c} vs {want}");
                         Assert.Equal(BitConverter.DoubleToInt64Bits(vWant), BitConverter.DoubleToInt64Bits(v));
+                    } else if (f.IsExact) {
+                        // the rescaled path (2^+-300) rounds in another order than the plain path, but every 2^k frame inside it gives the same bits:
+                        // compare with the 2^300 frame, scaled by the exact power of two
+                        int e = (int)Math.Round(Math.Log(f.Scale, 2));
+                        Vector3d[] r = t.Select(p => ScaleVecT(p, 300)).ToArray();
+                        Vector3d cRef = Delaunay3.Circumcenter(r[0], r[1], r[2], r[3]);
+                        double vRef = Delaunay3.CellVolume(r[0], r[1], r[2], r[3]);
+                        Assert.True(BitConverter.DoubleToInt64Bits(ExactPoint3.ScaleB(cRef.x, e - 300)) == BitConverter.DoubleToInt64Bits(c.x)
+                            && BitConverter.DoubleToInt64Bits(ExactPoint3.ScaleB(cRef.y, e - 300)) == BitConverter.DoubleToInt64Bits(c.y)
+                            && BitConverter.DoubleToInt64Bits(ExactPoint3.ScaleB(cRef.z, e - 300)) == BitConverter.DoubleToInt64Bits(c.z), $"{f.Name}: circumcenter {c}");
+                        Assert.Equal(BitConverter.DoubleToInt64Bits(ExactPoint3.ScaleB(vRef, 3 * (e - 300))), BitConverter.DoubleToInt64Bits(v));
+                        // and it is the plain path's value up to rounding
+                        Assert.True((c - want).Length <= 1e-9 * c0.Length * f.Scale, $"{f.Name}: circumcenter {c} vs {want}");
+                        Assert.True(Math.Abs(v - vWant) <= 1e-9 * Math.Abs(vWant), $"{f.Name}: volume {v} vs {vWant}");
                     } else {
-                        // (the rescaled path of 2^+-300 rounds in another order, and the other frames round their coordinates: 1e-9 of the size)
-                        double rel = f.IsExact ? 1e-9 : 1e-6;
-                        Assert.True((c - want).Length <= rel * c0.Length * f.Scale + 64 * f.Resolution(4), $"{f.Name}: circumcenter {c} vs {want}");
-                        Assert.True(Math.Abs(v - vWant) <= rel * Math.Abs(vWant) + 64 * f.Resolution(4) * f.Scale * f.Scale, $"{f.Name}: volume {v} vs {vWant}");
+                        // (the other frames round their coordinates: 1e-6 of the size)
+                        Assert.True((c - want).Length <= 1e-6 * c0.Length * f.Scale + 64 * f.Resolution(4), $"{f.Name}: circumcenter {c} vs {want}");
+                        Assert.True(Math.Abs(v - vWant) <= 1e-6 * Math.Abs(vWant) + 64 * f.Resolution(4) * f.Scale * f.Scale, $"{f.Name}: volume {v} vs {vWant}");
                     }
                 }
             // the separation decision for a pair at 1.5 and 0.5 of the distance, in these frames and in 2^+-600 (the squared separation under- and
@@ -344,6 +357,40 @@ namespace geometry3Sharp.Tests
                     Assert.True(w1 == Delaunay3.WithinSeparation(f.Apply(p), f.Apply(q), f.ApplyLength(1.5 * d)), f.Name + " 1.5");
                     Assert.True(w2 == Delaunay3.WithinSeparation(f.Apply(p), f.Apply(q), f.ApplyLength(0.5 * d)), f.Name + " 0.5");
                 }
+        }
+
+        // the plain path runs while every edge's MaxAbs lies in [2^-200, 2^200]; outside it the rescaled path runs. Edges of 1..1.4 at the scale s:
+        // 2^+-199 plain, 2^+-201 rescaled. Each path gives the same bits in every 2^k frame; a bound at 2^+-100 sends 2^+-199 to the rescaled path
+        // (other rounding order), a bound at 2^+-260 sends 2^+-257 to the plain path, where the degree-4 terms overflow (and 2^-257 underflow).
+        static Vector3d ScaleVecT(Vector3d v, int n) => new Vector3d(ExactPoint3.ScaleB(v.x, n), ExactPoint3.ScaleB(v.y, n), ExactPoint3.ScaleB(v.z, n));
+
+        [Fact]
+        public void CellFunctions_PathBoundaries_PlainAndRescaledPathsAreBitIdenticalInTheirFrames()
+        {
+            var t = new[] { new Vector3d(0.045, 0.09, 0.135), new Vector3d(1.145, 0.27, 0.045), new Vector3d(0.36, 1.44, 0.315), new Vector3d(0.54, 0.405, 1.17) };
+            Vector3d[] At(int e) => t.Select(p => ScaleVecT(p, e)).ToArray();
+            Vector3d CcAt(int e) { var m = At(e); return Delaunay3.Circumcenter(m[0], m[1], m[2], m[3]); }
+            double VolAt(int e) { var m = At(e); return Delaunay3.CellVolume(m[0], m[1], m[2], m[3]); }
+            long Bits(double x) => BitConverter.DoubleToInt64Bits(x);
+            void SameBits(Vector3d want, Vector3d got, string what) =>
+                Assert.True(Bits(want.x) == Bits(got.x) && Bits(want.y) == Bits(got.y) && Bits(want.z) == Bits(got.z), $"{what}: {got} vs {want}");
+
+            Vector3d cPlain = CcAt(0);
+            double vPlain = VolAt(0);
+            foreach (int e in new[] { -199, -100, 100, 199 }) {
+                SameBits(ScaleVecT(cPlain, e), CcAt(e), "plain path 2^" + e);
+                Assert.Equal(Bits(ExactPoint3.ScaleB(vPlain, 3 * e)), Bits(VolAt(e)));
+            }
+            Vector3d cResc = CcAt(300);
+            double vResc = VolAt(300);
+            foreach (int e in new[] { -300, -257, -201, 201, 257 }) {
+                Vector3d c = CcAt(e);
+                Assert.True(c.IsFinite, $"2^{e}: {c}");
+                SameBits(ScaleVecT(cResc, e - 300), c, "rescaled path 2^" + e);
+                Assert.Equal(Bits(ExactPoint3.ScaleB(vResc, 3 * (e - 300))), Bits(VolAt(e)));
+            }
+            // both paths agree up to rounding
+            Assert.True((ScaleVecT(cResc, -300) - cPlain).Length <= 1e-12 * cPlain.Length);
         }
 
         [Fact]

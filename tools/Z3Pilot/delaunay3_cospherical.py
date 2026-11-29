@@ -1,11 +1,24 @@
 """Local Z3 obligations, cospherical complexity witnesses, and binary64 replays for Delaunay3.
 
+What is shown (the claims below match the rows):
+- code-tied obligations read their constants / operators from comp_geom/Delaunay3.cs and each has a
+  `_control_` row that reruns it on a one-change copy of the source text and must be sat:
+  `fast_scale_degree4_no_overflow` (FastScaleMin/FastScaleMax, factor 18) and
+  `cavity_membership_is_strictly_inside` (the `> 0` of the cavity test of Insert).
+- `lemma_*` rows are generic real-arithmetic / graph facts (star shape, Euler, ball-centre, scaling identities).
+  They do not read the C#; their controls drop one premise.
+- the binary64 replays run Python mirrors of the C# helpers (not the C#), constants read from the source.
+- spans pinned in DT_ANCHORS but not modelled (SymbolicPerturbation's weighted in-sphere test, the Locate walk,
+  AssignInsertIds, ApplyInsert, the star-shape growth loop) are pinned for drift detection only.
+- NOT shown: that Circumcenter cannot underflow on the plain path. The guard bounds each edge's largest component, not single
+  components or cancellation; replay 7 exhibits the hole (also on upstream).
+
 Formally verifies the star-shape cavity theorem, cospherical cavity blow-up bounds,
 Portaneri et al.'s cospherical ball-center breaker guarantee boundary, and extreme-scale
 Circumcenter / CellVolume / WithinSeparation invariants of comp_geom/Delaunay3.cs
 (docs/design/ALPHA_WRAP_PAPER_NOTES.md §1, docs/design/ALPHA_WRAP_ROUNDS.md §4.3 & §6):
 
-1. Exact Delaunay strict cavity is ALWAYS star-shaped (Delaunay3.cs:615-616 & 879-881):
+1. Exact Delaunay strict cavity is ALWAYS star-shaped (the growth loops of Delaunay3.Insert and PlanInsert):
    - WLOG by rigid motion + positive scaling, place a boundary facet (a, b, c) in z = 0 with
      unit circumcircle centered at (0, 0, 0). Adjacent tetrahedra T1 (z < 0, sphere center
      (0, 0, h1)) and T2 (z > 0, sphere center (0, 0, h2)) satisfy the local Delaunay condition
@@ -15,7 +28,7 @@ Circumcenter / CellVolume / WithinSeparation invariants of comp_geom/Delaunay3.c
    - Proves (QF_NRA, 4 vars): [h2 >= h1, Pi1 < 0, Pi2 >= 0] => pz < 0 ALWAYS (pz >= 0 is UNSAT),
      so p sees every boundary facet strictly from inside and the star-shape growth loop never
      adds a cell in an exact Delaunay triangulation (box-boundary facets are already excluded by
-     the strict Box.Min < p < Box.Max guard at Delaunay3.cs:587 & 851).
+     the strict Box.Min < p < Box.Max guard at the top of Insert and PlanInsert).
    - Proves (QF_NRA): when T1 and T2 are cospherical (h1 == h2), they always have identical
      strict cavity membership (Xor(Pi1 < 0, Pi2 < 0) is UNSAT) — explaining why cospherical domes
      collapse all at once.
@@ -45,27 +58,31 @@ Circumcenter / CellVolume / WithinSeparation invariants of comp_geom/Delaunay3.c
    - Proves (QF_NRA, 6 vars) on a 3-axis tetrahedron with independent scales (su, sv, sw > 0)
      that per-edge scaling cancels su*sv*sw in dens and preserves both Circumcenter and CellVolume
      identically, while single-axis scaling fails when su != sv (SAT negative control).
-   - Proves (QF_LIA) that FastScaleMin = 2^-200 and FastScaleMax = 2^200 keep degree-4 products
-     strictly inside binary64 normal range (-1022 < 4*lo_e <= 4*hi_e < 1023), with SAT negative
-     controls at +-270.
-   - 6 binary64 replays mirroring comp_geom/Delaunay3.cs 1-to-1: isotropic 2^±270 & 2^±600,
+   - Proves (QF_NRA), with the bounds read from the C# constants, that the largest Circumcenter term
+     (<= 18 * M^4, M = FastScaleMax) stays below DBL_MAX (overflow only; underflow is not excluded, see replay 7);
+     the control reruns on a source with FastScaleMax = 2^260 and is sat.
+   - 7 binary64 replays mirroring comp_geom/Delaunay3.cs 1-to-1: isotropic 2^±270 & 2^±600,
      mixed-exponent H1 ((1, 2^-600, 2^-600) and (2^520, 2^520, 2^-1000)), pre == 1 ([-9e307, 9e307]),
      large-offset H2 (|cc - a| > DBL_MAX while |cc| <= DBL_MAX), anisotropic CellVolume (corner,
      diagonal Kuhn cell, fast-path column-thin cell, and rotated anisotropic sliver via shortest-edge
-     anchor + combined row+column scaling), and WithinSeparation underflow/overflow.
+     anchor + combined row+column scaling), and WithinSeparation underflow/overflow; replay 7 shows the column-underflow hole of the plain Circumcenter path.
 """
+from fractions import Fraction
 import math
+import re
 import struct
 import sys
 import z3
 
-from check_pilot_obligations import check_expr, main, report, source_contract
+from check_pilot_obligations import ROOT, check_expr, main, report, source_contract
 
 DT_SOURCE = 'comp_geom/Delaunay3.cs'
 
 DT_ANCHORS = [
     ('const double MinNormal = 2.2250738585072014e-308;', 'int new_cell(',
      'fcceb032e8d398e66d5c07346eb158644eee1d5da423e51f5ab70960cc07309c'),
+    ('if (InCircumsphere(c0, p, vertices.Count) <= 0)', '// grow the cavity until p sees every boundary facet strictly from inside (star-shaped);',
+     '888dae4cc09fc7c2cd21a83b6eb2488dc2581fda72b98318851327c64b746639'),
     ('// grow the cavity until p sees every boundary facet strictly from inside (star-shaped);', '// every vertex of the cavity must stay',
      '8ecd35b7343fdac08cec2327da39309bafabc68947a7e19287dfab1978dfbfc3'),
     ('// the nearest vertex of p is a vertex of its conflict region', 'if (support) {',
@@ -91,7 +108,7 @@ def star_shape_and_cospherical_obligations():
     del_prem = [r2 >= 0, h2 >= h1, pi1 < 0, pi2 >= 0]
     rows.append(('star_shape_assumptions_sat', del_prem, pz == -1, 'sat', 'QF_NRA'))
     rows.append((
-        'exact_delaunay_cavity_always_star_shaped',
+        'lemma_exact_delaunay_cavity_always_star_shaped',
         del_prem,
         pz >= 0,
         'unsat',
@@ -102,7 +119,7 @@ def star_shape_and_cospherical_obligations():
     cosph_prem = [r2 >= 0, h1 == h2]
     rows.append(('cospherical_assumptions_sat', cosph_prem, z3.And(pi1 < 0, pi2 < 0), 'sat', 'QF_NRA'))
     rows.append((
-        'cospherical_adjacent_tets_same_cavity_membership',
+        'lemma_cospherical_adjacent_tets_same_cavity_membership',
         cosph_prem,
         z3.Xor(pi1 < 0, pi2 < 0),
         'unsat',
@@ -134,7 +151,7 @@ def cavity_euler_and_blowup_obligations():
     euler_prem = base_euler + [V_i == 0]
     rows.append(('cavity_euler_assumptions_sat', euler_prem, z3.And(V_b == 14, F < T), 'sat', 'QF_LIA'))
     rows.append((
-        'cavity_euler_formula_exact',
+        'lemma_cavity_euler_formula_exact',
         euler_prem,
         F != 2 * T + 2 - 2 * E_i,
         'unsat',
@@ -152,7 +169,7 @@ def cavity_euler_and_blowup_obligations():
     # Derive 2*T == V_b^2 - 5*V_b + 6 directly from Euler + complete interior chord count 2*E_i == V_b*(V_b - 1) - 2*E_b
     chord_prem = euler_prem + [2 * E_i == V_b * (V_b - 1) - 2 * E_b]
     rows.append((
-        'cospherical_complete_chords_derive_quadratic_tet_count',
+        'lemma_cospherical_complete_chords_derive_quadratic_tet_count',
         chord_prem,
         2 * T != V_b * V_b - 5 * V_b + 6,
         'unsat',
@@ -164,7 +181,7 @@ def cavity_euler_and_blowup_obligations():
     quad_prem = chord_prem + [c >= 1, V_b >= 4 * c + 5]
     rows.append(('cospherical_blowup_assumptions_sat', quad_prem, z3.And(c == 5, V_b == 25), 'sat', 'QF_NIA'))
     rows.append((
-        'cospherical_cavity_beats_any_linear_boundary_bound',
+        'lemma_cospherical_cavity_beats_any_linear_boundary_bound',
         quad_prem,
         T <= c * F,
         'unsat',
@@ -191,7 +208,7 @@ def ball_center_breaker_obligations():
     sep_prem = [alpha > 0, delta > 0, R > alpha, dv >= R]
     rows.append(('ball_center_sep_assumptions_sat', sep_prem, delta < alpha, 'sat', 'QF_LRA'))
     rows.append((
-        'ball_center_preserves_separation',
+        'lemma_ball_center_preserves_separation',
         sep_prem,
         dv < sep,
         'unsat',
@@ -213,7 +230,7 @@ def ball_center_breaker_obligations():
     guard_prem = tri_base + [dc >= delta]
     rows.append(('ball_center_guarded_off_surface_witness', guard_prem, dc > delta, 'sat', 'QF_LRA'))
     rows.append((
-        'ball_center_guarded_clears_open_offset_ball',
+        'lemma_ball_center_guarded_clears_open_offset_ball',
         guard_prem,
         d_cx <= 0,
         'unsat',
@@ -251,7 +268,7 @@ def circumcenter_scale_obligations():
         'QF_NRA',
     ))
     rows.append((
-        'circumcenter_per_edge_pow2_scaling_exact',
+        'lemma_circumcenter_per_edge_pow2_scaling_exact',
         scale_prem,
         z3.Or(
             su * nums_x * den != num_x * dens,
@@ -261,11 +278,26 @@ def circumcenter_scale_obligations():
         'unsat',
         'QF_NRA',
     ))
+    # row + column scaling of the 3x3 matrix of edge vectors: det(R M C) = r1 r2 r3 c1 c2 c3 det(M) (the CellVolume rescaled path)
+    m = z3.Reals('m00 m01 m02 m10 m11 m12 m20 m21 m22')
+    r1, r2, r3, c1, c2, c3 = z3.Reals('r1 r2 r3 c1 c2 c3')
+    rs, cs = (r1, r2, r3), (c1, c2, c3)
+    def det3(a):
+        return (a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6]))
+    scaled = [rs[i] * cs[j] * m[3 * i + j] for i in range(3) for j in range(3)]
     rows.append((
-        'cell_volume_per_edge_pow2_scaling_exact',
-        scale_prem,
-        su * sv * sw * (uhat * vhat * what) != ux * vy * wz,
+        'lemma_cell_volume_row_and_column_scaling_exact',
+        [r1 > 0, r2 > 0, r3 > 0, c1 > 0, c2 > 0, c3 > 0],
+        det3(scaled) != r1 * r2 * r3 * c1 * c2 * c3 * det3(m),
         'unsat',
+        'QF_NRA',
+    ))
+    scaled_two_cols = [rs[i] * (cs[j] if j < 2 else 1) * m[3 * i + j] for i in range(3) for j in range(3)]
+    rows.append((
+        'cell_volume_column_scale_dropped_negative_control',
+        [r1 > 0, r2 > 0, r3 > 0, c1 > 0, c2 > 0, c3 > 0],
+        det3(scaled_two_cols) != r1 * r2 * r3 * c1 * c2 * c3 * det3(m),
+        'sat',
         'QF_NRA',
     ))
     # Negative control: scaling all three components back by a single su fails on anisotropic axes (su != sv)
@@ -277,32 +309,73 @@ def circumcenter_scale_obligations():
         'QF_NRA',
     ))
 
-    # FastScaleMin = 2^-200, FastScaleMax = 2^200 keep degree-4 exponents strictly in (-1022, 1023)
-    lo_e, hi_e = z3.Ints('lo_e hi_e')
-    fast_prem = [lo_e >= -200, hi_e <= 200, lo_e <= hi_e]
-    rows.append(('fast_scale_bounds_assumptions_sat', fast_prem, z3.And(lo_e == -200, hi_e == 200), 'sat', 'QF_LIA'))
+    return rows
+
+
+def _source_text(root=ROOT):
+    return (root / DT_SOURCE).read_text(encoding='utf-8-sig')
+
+
+def _fast_bounds(text):
+    lo = float(re.search(r'const double FastScaleMin = ([0-9.e+-]+);', text).group(1))
+    hi = float(re.search(r'const double FastScaleMax = ([0-9.e+-]+);', text).group(1))
+    return lo, hi
+
+
+def _membership_operator(text):
+    """The comparison of the cavity test in Insert: InCircumsphere(n, p, vertices.Count) <op> 0 (strictly inside = '>')."""
+    start = text.index('public InsertResult Insert(')
+    m = re.search(r'InCircumsphere\(n, p, vertices\.Count\) (>=|>|<=|<) 0', text[start:])
+    if m is None:
+        raise ValueError('Delaunay3.Insert: cavity membership test not found')
+    return m.group(1)
+
+
+def code_tied_obligations(text):
+    """Obligations whose constants / operators are read from the C# text; the controls rerun them on a mutated text."""
+    rows = []
+    lo, hi = _fast_bounds(text)
+    M = z3.Real('M')
+    dbl_max = Fraction(sys.float_info.max)
+    # |u|^2 <= 3 M^2 and a component of v x w is at most 2 M^2 in modulus: each of the three terms of a numerator component is
+    # at most 6 M^4, so a component of the numerator is at most 18 M^4 (the denominator and CellVolume have degree 3)
     rows.append((
-        'fast_scale_degree4_stays_normal_and_finite',
-        fast_prem,
-        z3.Or(4 * lo_e <= -1022, 4 * hi_e >= 1023),
+        'fast_scale_degree4_no_overflow',
+        [M >= 0, M <= z3.RealVal(Fraction(hi))],
+        18 * M * M * M * M >= z3.RealVal(dbl_max),
         'unsat',
-        'QF_LIA',
+        'QF_NRA',
     ))
+    op = _membership_operator(text)
+    s_sign = z3.Int('in_sphere_sign')   # InCircumsphere of the unperturbed test: 1 inside, 0 cospherical, -1 outside
+    in_cavity = s_sign > 0 if op == '>' else (s_sign >= 0 if op == '>=' else z3.BoolVal(False))
     rows.append((
-        'fast_scale_2p270_overflows_degree4_negative_control',
-        [lo_e <= hi_e, hi_e == 270],
-        4 * hi_e >= 1023,
-        'sat',
+        'cavity_membership_is_strictly_inside',
+        [s_sign >= -1, s_sign <= 1],
+        z3.And(in_cavity, s_sign == 0),
+        'unsat',
         'QF_LIA',
     ))
     return rows
 
 
+def code_tied_controls():
+    """One-change copies of the source text; every control must be sat (the obligation stops holding)."""
+    text = _source_text()
+    rows = []
+    hi_mut = text.replace('FastScaleMax = 1.6069380442589903e60;', 'FastScaleMax = 1.8526734277970591e78;', 1)
+    assert hi_mut != text
+    rows.append(('fast_scale_degree4_no_overflow_control_2p260', code_tied_obligations(hi_mut)[0], 'sat'))
+    ge_mut = text.replace('InCircumsphere(n, p, vertices.Count) > 0) {\n                        mark[n]', 'InCircumsphere(n, p, vertices.Count) >= 0) {\n                        mark[n]', 1)
+    assert ge_mut != text
+    rows.append(('cavity_membership_is_strictly_inside_control_ge', code_tied_obligations(ge_mut)[1], 'sat'))
+    return [(name, prem, goal, expected, logic) for name, (_n, prem, goal, _e, logic), expected in rows]
+
+
 # ---- Python binary64 mirrors of Delaunay3 helpers for replay_fp() ----
 
 _MIN_NORMAL = 2.2250738585072014e-308
-_FAST_MIN = 6.223015277861142e-61
-_FAST_MAX = 1.6069380442589903e60
+_FAST_MIN, _FAST_MAX = _fast_bounds(_source_text())
 
 
 def _pow2_exp(v):
@@ -640,6 +713,19 @@ def replay_fp():
         new_huge_reject=new_huge_reject,
         passed=old_tiny_reject and (not new_tiny_reject) and old_huge_reject and (not new_huge_reject),
     ))
+    # 7. Known hole (also on upstream): every edge has a largest component near 1, so the plain path runs at every power-of-two scale,
+    # but the tiny columns (t = 2^-540) underflow in the degree-4 terms: Inf / NaN for k = -150..0, finite for k = 50..150
+    t = math.ldexp(1.0, -540)
+    hole = ((0.0, 0.0, 0.0), (t, 0.0, 1.0), (0.0, t, 0.5), (-t, -t, 0.25))
+    def hole_at(k):
+        return _new_circumcenter(*[_vscale(p, k) for p in hole])
+    bad = [k for k in range(-150, 1, 10) if not _vfinite(hole_at(k))]
+    good = [k for k in range(50, 151, 10) if _vfinite(hole_at(k))]
+    replays.append(dict(
+        name='circumcenter_column_underflow_known_hole_replay',
+        nonfinite_scales=len(bad), finite_scales=len(good),
+        passed=len(bad) == len(range(-150, 1, 10)) and len(good) == len(range(50, 151, 10)),
+    ))
     return replays
 
 
@@ -650,6 +736,8 @@ def run(timeout_ms=120000):
         + cavity_euler_and_blowup_obligations()
         + ball_center_breaker_obligations()
         + circumcenter_scale_obligations()
+        + code_tied_obligations(_source_text())
+        + code_tied_controls()
     )
     rows = [
         check_expr(name, prem, goal, expected, timeout_ms, logic)
