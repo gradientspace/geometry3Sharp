@@ -1,18 +1,4 @@
-# 2D meshing: the failure catalogue
-
-The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 114 covered, 4 pending, 8 deferred by the owner's scope, 3 blocked.
-The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue`; a test keeps it in sync.
-
-- **covered**: runs now through the oracle (or the named test), on the registered production mesher.
-- **pending**: the fixture exists and its input is checked now, including its area against the specification's value. `Meshing2CatalogueTests.Row_IsInItsState`
-  fails as soon as the row's feature is registered in `Candidates/CandidateRegistry.cs` while the row still says pending, and another test fails when the production type
-  appears without its feature. So nothing stays silently skipped.
-- **deferred**: out of the first version by a numbered decision of the owner (section 5 of the specification).
-- **blocked**: cannot run here, for the stated reason.
-
-Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. Rows marked
-as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, which #200's stage list calls M4 and nobody has approved yet.
-
+oracle self-check: 496 checks passed
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
 | F-1/a | Three crossing segments | covered | f-1/a |  |
@@ -114,7 +100,7 @@ as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, 
 | F-48/b | Degenerate hole ring, back and forth | covered | f-48/b |  |
 | F-48/c | Degenerate hole ring, folded | covered | f-48/c |  |
 | F-49 | Triangular hole at UTM scale | covered | f-49 | with ring semantics there is no seed to misplace; the helper of I4 is F-50 |
-| F-50 | Interior point of thin or small contours | blocked |  | needs the API of the helper of I4 (decision D10); session 2 writes the fixture with it. Feature m2.ring-interior |
+| F-50 | Interior point of thin or small contours | covered | RingInterior2Tests.F50_ThinObtuseAndStarContours_FindStrictInterior | I4 / D10: ConstrainedDelaunayMesh2.TryGetInteriorPoint |
 | F-51/a | Tiny coordinates | covered | m1/tiny-64 |  |
 | F-51/b | Huge coordinates | covered | m1/huge-64 |  |
 | F-51/c | Mixed magnitudes | covered | m1/mixed-48 |  |
