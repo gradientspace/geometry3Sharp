@@ -1413,6 +1413,77 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void ValidationMessages_DegenerateAndOutOfRangeInputs_And_RoundingCleanFlag()
+        {
+            // Each refusal names its reason (mutation shard mitered-offset-1: the messages were unchecked).
+            void refused(MeshMiteredOffset o, MeshMiteredOffset.OffsetStatus status, string phrase)
+            {
+                Assert.False(o.Compute());
+                Assert.Equal(status, o.Status);
+                Assert.Null(o.Result);
+                Assert.Contains(phrase, o.Error);
+            }
+            var op = new MeshMiteredOffset { Mesh = null, Distance = 0.1 };
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidInput, "null or empty");
+            op.Mesh = Box(Vector3d.Zero, Vector3d.One);
+            op.Mode = (MeshMiteredOffset.OffsetModes)99;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidParameters, "Mode");
+            op.Mode = MeshMiteredOffset.OffsetModes.Outward;
+            op.Distance = 0;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidParameters, "Distance must be finite and positive");
+            op.Distance = 0.1;
+            op.MiterLimit = 0.5;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidParameters, "MiterLimit");
+            op.MiterLimit = 4.0;
+            DMesh3 bad = Box(Vector3d.Zero, Vector3d.One);
+            bad.SetVertex(0, new Vector3d(0, double.PositiveInfinity, 0));
+            op.Mesh = bad;
+            refused(op, MeshMiteredOffset.OffsetStatus.InvalidInput, "non-finite");
+            using (var cts = new CancellationTokenSource()) {
+                cts.Cancel();
+                var c = new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, Vector3d.One), Distance = 0.1, Cancellation = cts.Token };
+                refused(c, MeshMiteredOffset.OffsetStatus.Cancelled, "cancelled");
+            }
+
+            // Only degenerate triangles (coincident vertices): nothing to offset
+            var degen = new DMesh3();
+            int v0 = degen.AppendVertex(Vector3d.Zero), v1 = degen.AppendVertex(Vector3d.AxisX), v2 = degen.AppendVertex(Vector3d.AxisX);
+            degen.AppendTriangle(v0, v1, v2);
+            refused(new MeshMiteredOffset { Mesh = degen, Distance = 0.1 }, MeshMiteredOffset.OffsetStatus.InvalidInput, "no non-degenerate triangles");
+
+            // Extent below 2^-900 and above 2^900
+            double tiny = Math.Pow(2, -950), huge = Math.Pow(2, 950);
+            refused(new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, new Vector3d(tiny, tiny, tiny)), Distance = tiny * 0.1 },
+                MeshMiteredOffset.OffsetStatus.InvalidInput, "extent");
+            refused(new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, new Vector3d(huge, huge, huge)), Distance = huge * 0.1 },
+                MeshMiteredOffset.OffsetStatus.InvalidInput, "extent");
+
+            // A Distance below the resolution of the world coordinates (unit cube at 2^20)
+            double w = Math.Pow(2, 20);
+            refused(new MeshMiteredOffset { Mesh = Box(new Vector3d(w, w, w), new Vector3d(w + 1, w + 1, w + 1)), Distance = Math.Pow(2, -30) },
+                MeshMiteredOffset.OffsetStatus.InvalidParameters, "below floating-point resolution");
+
+            // RoundingClean: true after the strict check, false without it; both on a cube centred at the origin
+            // (the verification in normalized coordinates) and off it (the world-coordinate verification), and for the
+            // empty result of a deep inset
+            foreach (Vector3d lo in new[] { new Vector3d(-0.5, -0.5, -0.5), Vector3d.Zero }) {
+                foreach (bool safe in new[] { true, false }) {
+                    var r = new MeshMiteredOffset { Mesh = Box(lo, lo + Vector3d.One), Distance = 0.1, SafeRounding = safe };
+                    Assert.True(r.Compute(), r.Error);
+                    Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, r.Status);
+                    Assert.Equal(safe, r.RoundingClean);
+                    Assert.Equal(0, r.Contacts);
+                    Assert.Equal(1.2 * 1.2 * 1.2, Volume(r.Result), 8);
+                    r.Mode = MeshMiteredOffset.OffsetModes.Inward;
+                    r.Distance = 0.6;
+                    Assert.True(r.Compute(), r.Error);
+                    Assert.Equal(MeshMiteredOffset.OffsetStatus.Empty, r.Status);
+                    Assert.Equal(safe, r.RoundingClean);
+                }
+            }
+        }
+
+        [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
             // Strictly convex 5-sided pyramid whose apex has two unequal oblique dual apices
