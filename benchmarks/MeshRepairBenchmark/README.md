@@ -1881,3 +1881,35 @@ leaf size 2 or 16 and a smaller margin or other stall rule change the rounds too
 318843 is now below 20 s on this machine with room (13.1 s; 20.5 s in the table above, which was measured on another machine). 498456 stays above (29.6 s): its 54
 rounds each judge about 14k faces again, 77 % of whose stored points lie within the 0.2 margin of a decision boundary, and its
 outputs change under any perturbation of the winding values (the options that do are owner decisions on #1009).
+
+## Morton order of the volume check samples (default, `MeshRepairMetrics.MortonMinTriangles`)
+
+`MeshRobustRepair`'s volume check (`MeshRepairMetrics.VolumeIoUAtLeast`) evaluates the samples of a round in Morton order from 1000 triangles (the larger of
+input and result) on, and in input order below; the votes are written at the sample's own index, so the result is the same bit for bit
+(`MeshRepairMetricsTests`). Before: input order always (the order of #1765's benchmark switch, off). `BENCH_IOU_PACKED_MORTON=1|0` forces it on or off,
+unset takes the guard. The guard comes from this sweep (procedural bumpy spheres and box grids, the result shifted by 0.3 % of the size, 2 logical CPUs,
+`DOTNET_TieredPGO=0`, median of 9 to 21 interleaved runs, ms, 29 November 2026):
+
+    DOTNET_PROCESSOR_COUNT=2 DOTNET_TieredPGO=0 dotnet run -c Release --project benchmarks/MeshRepairBenchmark -- --morton-sweep [samples]
+
+`first round`: minIoU 0.9, decided after samples / 32 points; `full`: minIoU just below the IoU, so every round runs. "Morton" is the forced switch, so
+the rows below 1000 triangles show what the guard avoids (the default takes input order there).
+
+| shape | triangles | check | samples used | input order (before) | Morton | saving |
+|---|---:|---|---:|---:|---:|---:|
+| bumpy sphere | 48 | first round | 3125 | 12.6 | 11.2 | 11 % (noise: the sort costs 1 to 2 ms here, 10 to 18 % in other runs) |
+| bumpy sphere | 48 | full | 100000 | 237.5 | 235.9 | 1 % |
+| box grid | 48 | full | 100000 | 189.3 | 194.5 | -3 % |
+| bumpy sphere | 972 | full | 100000 | 527.8 | 462.9 | 12 % |
+| box grid | 972 | full | 100000 | 536.2 | 479.6 | 11 % |
+| bumpy sphere | 4332 | full | 100000 | 704.8 | 559.2 | 21 % |
+| box grid | 4332 | full | 100000 | 859.9 | 649.6 | 24 % |
+| bumpy sphere | 74892 | full | 25000 | 400.9 | 254.3 | 37 % |
+| box grid | 74892 | full | 100000 | 2084.0 | 1094.6 | 47 % |
+| bumpy sphere | 4332 | first round | 3125 | 28.8 | 25.9 | 10 % |
+| box grid | 74892 | first round | 3125 | 113.9 | 85.2 | 25 % |
+
+At 12 to 108 triangles a check that is decided in the first round (5 to 17 ms) loses 1 to 2 ms to the sort (10 to 20 % of the check, 1 to 2 % of a 120 ms repair:
+the pilot's B01 -3 %); the full-sample checks lose at most 3 % (noise). Between 300 and 2000 triangles the sign of the first-round rows flips with the noise (about ±10 %),
+which is why the constant is 1000. Not measured here: the corpus split (Thingi10K, ABC, Objaverse) of the pilot, which needs a runner; the result does not depend on it
+(bit-identical), only the speed does.
