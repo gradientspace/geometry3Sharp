@@ -103,7 +103,7 @@ namespace gs
         /// <summary> "" or NestingAmbiguous after the last Compute(); the other failures (see Compute()) leave it empty </summary>
         public string ResultReason { get; private set; } = "";
 
-        /// <summary> return true to cancel; Compute() then returns false </summary>
+        /// <summary> return true to cancel; Compute() then returns false and Result is null (also when the cancel is first seen after the post-processing, #1818) </summary>
         public Func<bool> CancelF = () => { return false; };
 
         // outputs
@@ -328,6 +328,11 @@ namespace gs
                 return false;
 
             Result = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, CancelF, end_phase);
+            // a cancel first seen during the post-processing skipped (part of) it: the mesh is not the result (#1818)
+            if (CancelF()) {
+                Result = null;
+                return false;
+            }
             return true;
         }
 
