@@ -763,7 +763,9 @@ namespace geometry3Sharp.Tests
                 Assert.True(s != null, "no symbol for " + e.Id);
                 // (the library's own members carry the hash of their reviewed declaration, the assumed ones of a later stage the tag
                 // [assumed] instead, and the implicit constructors of a class neither; the build checks it)
-                bool own = e.Id.Substring(2).StartsWith("g3.", StringComparison.Ordinal);
+                // (own: declared in geometry3Sharp, the namespaces g3 and gs)
+                bool own = s.ContainingAssembly?.Name == "geometry3Sharp";
+                Assert.Equal(e.Id.Substring(2).StartsWith("g3.", StringComparison.Ordinal) || e.Id.Substring(2).StartsWith("gs.", StringComparison.Ordinal), own);
                 Assert.True(!(e.Assumed && e.Body != null), e.Id);
                 Assert.True(!own || e.Body != null || e.Assumed || e.Id.Contains(".#ctor"), e.Id);
                 Assert.True(own || (e.Body == null && !e.Assumed), e.Id);

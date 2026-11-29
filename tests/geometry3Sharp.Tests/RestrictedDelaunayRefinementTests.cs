@@ -215,7 +215,7 @@ namespace geometry3Sharp.Tests
                 foreach (var pc in rvd.Cell(i)) {
                     double a = 0;
                     for (int k = 1; k + 1 < pc.V.Length; ++k) a += 0.5 * (pc.V[k].P - pc.V[0].P).Cross(pc.V[k + 1].P - pc.V[0].P).Length;
-                    area[pc.T] = Get(area, pc.T) + a;
+                    area[pc.T] = Get(area, pc.T) + a;   // (in the frame of the scaled surface, rvd.Surface)
                     foreach (var q in pc.V)
                         if (q.Kind == 3) {
                             int[] s = new[] { i, q.A, q.B }.OrderBy(x => x).ToArray();
@@ -224,8 +224,9 @@ namespace geometry3Sharp.Tests
                         }
                 }
             for (int i = 0; i < rvd.SiteCount; ++i) Assert.All(rvd.Cell(i), pc => Assert.True(pc.V.Length >= 3));
-            foreach (int t in input.TriangleIndices())
-                Assert.True(Math.Abs(Get(area, t) - input.GetTriArea(t)) <= 1e-9 * input.GetTriArea(t) + 1e-15, $"triangle {t}: {Get(area, t)} of {input.GetTriArea(t)}");
+            DMesh3 S = rvd.Surface;
+            foreach (int t in S.TriangleIndices())
+                Assert.True(Math.Abs(Get(area, t) - S.GetTriArea(t)) <= 1e-9 * S.GetTriArea(t) + 1e-15, $"triangle {t}: {Get(area, t)} of {S.GetTriArea(t)}");
             Assert.NotEmpty(keys);
             Assert.All(keys.Values, n => Assert.Equal(3, n));
         }
@@ -404,6 +405,11 @@ namespace geometry3Sharp.Tests
             double tiny = 1e-160;
             Assert.False(ExactRestrictedVoronoi.SkipRadius(tiny * t0, tiny * t1, tiny * t2, pi, new Vector3d(1, 0, 0)));
             Assert.False(ExactRestrictedVoronoi.SkipRadius(t0, t1, t2, pi, new Vector3d(1e300, 0, 0)));
+            // review finding: a NaN squared distance of the second or third vertex was ignored by the maximum (a too small R)
+            var nan = new Vector3d(double.NaN, 0, 0);
+            Assert.False(ExactRestrictedVoronoi.SkipRadius(t0, nan, t2, pi, new Vector3d(2.5, 0, 0)));
+            Assert.False(ExactRestrictedVoronoi.SkipRadius(t0, t1, nan, pi, new Vector3d(2.5, 0, 0)));
+            Assert.False(ExactRestrictedVoronoi.SkipRadius(t0, new Vector3d(1e300, 0, 0), t2, pi, new Vector3d(2.5, 0, 0)));
             // the 2^k scales give the same answers
             foreach (double k in new[] { 1.0 / 1024, 1024.0 })
                 Assert.True(ExactRestrictedVoronoi.SkipRadius(k * t0, k * t1, k * t2, pi, new Vector3d(2.001 * k, 0, 0)));
@@ -636,7 +642,8 @@ namespace geometry3Sharp.Tests
                 var s = rvd.Summary(i);
                 if (!s.Disk) badCells++;
                 if (s.AnyFar) farCells++;
-                var labels = cell.SelectMany(pc => pc.V).Where(q => q.Label > i).Select(q => q.Label).Distinct();
+                // each pair once: from its smaller site, and from i for a box corner (whose cell is not summarised)
+                var labels = cell.SelectMany(pc => pc.V).Where(q => q.Label > i || (q.Label >= 0 && q.Label < 8)).Select(q => q.Label).Distinct();
                 badArcs += labels.Count(q => !rvd.IsArc(i, q));
                 foreach (var pc in cell)
                     foreach (var q in pc.V)
@@ -688,6 +695,153 @@ namespace geometry3Sharp.Tests
             var rdr = new RestrictedDelaunayRefinement { RMax = input.CachedBounds.Diagonal.Length / 20, MaxSamples = 40 };
             rdr.Compute(input);
             Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.LimitReached, rdr.Status);
+        }
+        static RestrictedDelaunayRefinement.ResultStatus StatusOf(DMesh3 m, double rmax = 0.2)
+        {
+            var r = new RestrictedDelaunayRefinement { RMax = rmax };
+            r.Compute(m);
+            Assert.Null(r.Output);
+            return r.Status;
+        }
+
+        [Fact]
+        public void UncleanInputs_AreRefused_NotCertified()
+        {
+            // review finding: closed and manifold, but one triangle flipped / all flipped / one degenerate: each was certified
+            const RestrictedDelaunayRefinement.ResultStatus invalid = RestrictedDelaunayRefinement.ResultStatus.InvalidInput;
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, Run(Rotated(Sphere(6, p => p)), 0.1).Status);
+            DMesh3 one = Rotated(Sphere(6, p => p));
+            int t0 = one.TriangleIndices().First();
+            Index3i tv = one.GetTriangle(t0);
+            one.SetTriangle(t0, new Index3i(tv.a, tv.c, tv.b));
+            Assert.Equal(invalid, StatusOf(one));
+            DMesh3 all = Rotated(Sphere(6, p => p));
+            all.ReverseOrientation();
+            Assert.Equal(invalid, StatusOf(all));
+            DMesh3 flat = Rotated(Sphere(6, p => p));
+            Index3i ft = flat.GetTriangle(flat.TriangleIndices().First());
+            flat.SetVertex(ft.c, 0.5 * (flat.GetVertex(ft.a) + flat.GetVertex(ft.b)));
+            Assert.Equal(invalid, StatusOf(flat));
+            // self-intersecting: two overlapping spheres as one mesh
+            DMesh3 two = Rotated(Sphere(6, p => p));
+            new MeshEditor(two).AppendMesh(Rotated(Sphere(6, p => p + new Vector3d(0.5, 0, 0))));
+            Assert.Equal(invalid, StatusOf(two));
+        }
+
+        [Fact]
+        public void NonFiniteAndHugeInputs_AreRefused_WithoutAnException()
+        {
+            const RestrictedDelaunayRefinement.ResultStatus invalid = RestrictedDelaunayRefinement.ResultStatus.InvalidInput;
+            DMesh3 nan = Rotated(Sphere(6, p => p));
+            nan.SetVertex(nan.VertexIndices().First(), new Vector3d(double.NaN, 0, 0));
+            Assert.Equal(invalid, StatusOf(nan));
+            DMesh3 inf = Rotated(Sphere(6, p => p));
+            inf.SetVertex(inf.VertexIndices().First(), new Vector3d(double.PositiveInfinity, 0, 0));
+            Assert.Equal(invalid, StatusOf(inf));
+            // the largest coordinate at 2^1020 and above: the scaled-back sites could overflow
+            double big = Math.Pow(2, 1021);
+            Assert.Equal(invalid, StatusOf(Rotated(Sphere(6, p => p * big)), 0.2 * big));
+            DMesh3 good = Rotated(Sphere(6, p => p));
+            foreach (var bad in new[] {
+                new RestrictedDelaunayRefinement { RMax = double.PositiveInfinity },
+                new RestrictedDelaunayRefinement { RMax = double.NaN },
+                new RestrictedDelaunayRefinement { RMax = 0.2, Rho = double.PositiveInfinity },
+                new RestrictedDelaunayRefinement { RMax = 0.2, HMin = -1 },
+                new RestrictedDelaunayRefinement { RMax = 0.2, HMin = double.NaN },
+                new RestrictedDelaunayRefinement { RMax = 0.2, HMin = Math.Pow(2, 1020) },  // 8 h_min overflows (scaled by 2: the largest coordinate is in [0.5, 1))
+                new RestrictedDelaunayRefinement { RMax = 1e160 },                  // 16 r_max^2 overflows
+                new RestrictedDelaunayRefinement { RMax = 0.2, HMin = Math.Pow(2, -103) },  // below 2^-100 of the extent (the largest coordinate is in [0.5, 1))
+                new RestrictedDelaunayRefinement { RMax = Math.Pow(2, -99) },       // h_min = r_max / 16 below 2^-100
+                new RestrictedDelaunayRefinement { RMax = 0.2, MaxSamples = 8 } }) {
+                bad.Compute(good);
+                Assert.Equal(invalid, bad.Status);
+            }
+        }
+
+        [Fact]
+        public void IsolatedVertices_AreNotOnS_AndIgnored()
+        {
+            // review finding: a vertex without triangles crashed the initial sample
+            DMesh3 a = Rotated(Sphere(6, p => p));
+            DMesh3 b = Rotated(Sphere(6, p => p));
+            b.AppendVertex(new Vector3d(0.25, 0.5, 0.125));
+            var ra = Run(a, 0.1);
+            var rb = new RestrictedDelaunayRefinement { RMax = ra.RMax };
+            rb.Compute(b);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, rb.Status);
+            Assert.Equal(Fingerprint(ra), Fingerprint(rb));
+        }
+
+        [Theory]
+        [InlineData(-900)]
+        [InlineData(-300)]
+        [InlineData(250)]
+        [InlineData(1000)]
+        public void ExtremePowerOfTwoScales_GiveTheSameBits(int k)
+        {
+            // review finding: the float construction of the kind-3 points overflowed above about 2^204 and underflowed below
+            // 2^-204, so the insertion order changed with the scale; the input is now scaled exactly by a power of two
+            DMesh3 input = Make("sphere");
+            var baseRun = Run(input, 1.0 / 10);
+            double s = Math.Pow(2, k);
+            DMesh3 moved = new DMesh3(input);
+            foreach (int v in moved.VertexIndices()) moved.SetVertex(v, moved.GetVertex(v) * s);
+            var rdr = new RestrictedDelaunayRefinement { RMax = baseRun.RMax * s };
+            rdr.Compute(moved);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, rdr.Status);
+            var (bv, bt) = Bits(baseRun.Output);
+            var (mv, mt) = Bits(rdr.Output);
+            Assert.Equal(bt, mt);
+            Assert.Equal(bv.Select(p => p * s).ToArray(), mv);
+            Assert.Equal(baseRun.ScaleExponent + k, rdr.ScaleExponent);
+        }
+
+        [Fact]
+        public void SampleLimit_HoldsInTheInitialSample()
+        {
+            // review finding: the initial sample was not checked against MaxSamples (nor the 2^21 range of the triple keys)
+            DMesh3 input = Make("bumpy");
+            var rdr = new RestrictedDelaunayRefinement { RMax = input.CachedBounds.Diagonal.Length / 400, MaxSamples = 30 };
+            rdr.Compute(input);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.LimitReached, rdr.Status);
+            Assert.Equal(30, rdr.Diagram.SiteCount);
+            Assert.Equal(22, rdr.Inserted);
+            // a limit beyond 2^21 is clamped to it, not an exception later (the run itself ends long before)
+            var big = new RestrictedDelaunayRefinement { RMax = input.CachedBounds.Diagonal.Length / 10, MaxSamples = int.MaxValue };
+            big.Compute(input);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, big.Status);
+            Assert.Equal(1 << 21, big.SampleLimit);
+            Assert.Equal(1 << 21, new RestrictedDelaunayRefinement { MaxSamples = 1 << 21 }.SampleLimit);
+            Assert.Equal((1 << 21) - 1, new RestrictedDelaunayRefinement { MaxSamples = (1 << 21) - 1 }.SampleLimit);
+            Assert.Throws<InvalidOperationException>(() => ExactRestrictedVoronoi.TripleKey(0, 1, 1 << 21));
+            Assert.Equal(((long)((1 << 21) - 1)) << 42, ExactRestrictedVoronoi.TripleKey(0, 0, (1 << 21) - 1));
+        }
+
+        [Fact]
+        public void BadArcs_WithABoxCorner_AreCountedOnce()
+        {
+            // review finding: BadArcs /= 2 rounded a pair (i, corner) away, seen only from i. BadArcsOnce counts each pair
+            // once: from its smaller site, and from i for a corner (whose cell is not summarised)
+            DMesh3 S = Rotated(Sphere(6, p => p));
+            int odd = 0;
+            foreach (var sites in new[] {
+                new[] { new Vector3d(0.9, 0, 0), new Vector3d(-0.9, 0, 0) },
+                // (a site near a box corner: its cell meets the other corners' cells in an odd number of bad arcs)
+                new[] { new Vector3d(-3.8451463951939466, -3.8204776718376565, -2.948968007671166) },
+                new[] { new Vector3d(-3.723310906311176, 3.952029895015075, -3.2164513502346592) } }) {
+                var rvd = Diagram(S, sites);
+                int once = 0, oracle = 0, corner = 0, summaries = 0;
+                for (int i = 8; i < rvd.SiteCount; ++i) {
+                    once += rvd.BadArcsOnce(i);
+                    summaries += rvd.Summary(i).BadArcs;
+                    var labels = rvd.Cell(i).SelectMany(pc => pc.V).Select(q => q.Label).Where(q => q >= 0).Distinct().ToList();
+                    oracle += labels.Count(q => (q > i || q < 8) && !rvd.IsArc(i, q));
+                    corner += labels.Count(q => q < 8 && !rvd.IsArc(i, q));
+                }
+                Assert.Equal(oracle, once);
+                if (corner % 2 == 1) { odd++; Assert.NotEqual(once, summaries / 2); }
+            }
+            Assert.True(odd > 0, "no configuration with an odd number of bad corner arcs");
         }
     }
 }

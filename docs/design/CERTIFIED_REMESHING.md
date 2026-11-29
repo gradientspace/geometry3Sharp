@@ -858,7 +858,9 @@ orthogonal to the weighted spheres of p, q and r, not of surface Delaunay balls 
 route (a) (the moves from S2 to D) does not transfer: its tetrahedra would depend on ε. Stage 1b claims no isotopy
 (decision 2 of section 13), consistent with this.
 
-**Theorem D, perturbed (band ≤ r_max).** Assume (TBP) and (R0) at the end, decided as above, no refused R2 insertion,
+**Theorem D, perturbed (band ≤ r_max).** Assume (TBP) and (R0) at the end, decided as above, R2 at the end (no restricted
+facet's ball and no point of a restricted cell beyond r_max; the driver checks this on the final state, `FarBalls` =
+`FarCells` = 0, so a refused R2 insertion leaves its violation counted instead of being assumed away),
 and distinct sites (the h_min separation of Theorem C). Then
 every point of D is within r_max of S, and every point of S within r_max of D.
 
@@ -968,10 +970,14 @@ which is banned in the file).
 u = 2^-53 (Higham, Accuracy and Stability of Numerical Algorithms, Lemma 3.1 and section 3.1: a difference, a product and
 two additions of nonnegative terms). A term below the normal range adds an absolute error of at most 2^-1074, so at most
 3 · 2^-1074 for the sum. Against R̂² ≥ 2^-960 that is a relative 2^-112. The maximum of three values, each within these
-bounds of its exact value, is within them of the exact maximum. So the exact values satisfy
-R² ≤ R̂² (1 + γ5 + 2^-112), and d² ≥ d̂² (1 − γ5 − 2^-112), since d̂² > 4 R̂² is normal too. The test gives
-d² > 4 R² (1 + 2^-40)(1 − γ5 − 2^-112) / (1 + γ5 + 2^-112) > 4 R², since 2^-40 > 3 (γ5 + 2^-112). A test that fails
-(underflow, overflow, or a margin it cannot prove) only clips, which is always correct. ∎
+bounds of its exact value, is within them of the exact maximum. So with η = γ5 + 2^-112 the exact values satisfy
+R̂² ≥ R² (1 − η) and d² ≥ d̂² (1 − η), since d̂² > 4 R̂² is normal too. The right side of the test, 4 R̂² (1 + 2^-40), is
+one rounded product (the factor 4 is exact), at least 4 R̂² (1 + 2^-40)(1 − u). So a passed test gives
+d² ≥ d̂² (1 − η) > 4 R̂² (1 + 2^-40)(1 − u)(1 − η) ≥ 4 R² (1 + 2^-40)(1 − u)(1 − η)² > 4 R²,
+since 2^-40 > u + 2η + 2^-80 covers the product's second-order terms. A non-finite or NaN value (R̂² beyond the
+range, or a NaN or infinite squared distance of a vertex, which only a non-finite input coordinate gives and which the
+driver refuses) fails the test. A test that fails (underflow, overflow, or a margin it cannot prove) only clips, which
+is always correct. ∎
 
 **Lemma F (restricted facets from the clipping).** A facet pqr of the regular triangulation of P is restricted (its dual
 power edge e_pqr meets S) iff some piece t ∩ V(p) has a kind-3 vertex with the key (t, {q, r}). The number of such
@@ -1016,4 +1022,27 @@ end is an end of the curve. So S ∩ F_pq is one arc iff these edges form one co
   trying `Insert` on every vertex, which cost two thirds of the run on the sphere (refused insertions of nearly
   cospherical points reach the BigInteger in-sphere test). Theorem C needs only an h-separated set of input vertices.
 - **Output orientation.** Each facet pqr takes the orientation of the triangle t of its point, by `DetSitesNormal(p, q, r;
-  t)`. Its sign is that of det ≠ 0 (Lemma Z).
+  t)`. Its sign is that of det ≠ 0 (Lemma Z). A facet the output mesh refuses (a duplicate or non-manifold edge, which a
+  valid certificate excludes) is counted (`OutputErrors`) and makes the status Uncertified.
+- **Input gate.** The proofs are for a clean S: closed, manifold, consistently oriented (the output takes its orientation
+  from S), not inside out, without self-intersections (S embedded, Theorem A), and with every plane(t) defined (Lemma Z,
+  (G3), Lemma F). `Compute` returns InvalidInput unless `MeshRobustRepair.FindDefects` is `None` with self-intersections
+  checked. Its degenerate-triangle check (area below 1e-12 of the squared triangle-box diagonal) is stricter than exact
+  collinearity: the float area of an exactly collinear triangle is below 1e-15 of that. Non-finite coordinates or
+  parameters are refused first; vertices without triangles are not on S and are ignored.
+- **Exact pre-scaling.** S is the input times 2^-e, with e = floor(log2) of the largest coordinate's magnitude, so its
+  coordinates are below 2 (InvalidInput if a coordinate, r_max or h_min does not scale back exactly, or e > 1019, which
+  keeps the scaled-back sites finite; a non-finite output coordinate is an `OutputErrors` count). Every predicate is a
+  homogeneous sign, so scaling by a power of two changes no decision. The float constructions (the kind-2 and kind-3
+  points, the queue keys) then see the same bits at every scale 2^k: the output is the same bits times 2^k
+  (`ExtremePowerOfTwoScales_GiveTheSameBits` at 2^-900 to 2^1000). A floor h_min ≥ 2^-100 (in the frame of S) and the
+  area bound of the gate keep every length the degree-5 kind-3 construction and `Delaunay3`'s in-sphere filter see far
+  from under- and overflow.
+- **What the constructions guarantee.** The inserted points (kind-2 points on their mesh edge, kind-3 points from the
+  float formula) carry no computed error bound. The certificate does not depend on them: `final_check` decides every
+  clause exactly on the final state. Termination holds by the h_min separation (Theorem C (i)) and `MaxSamples` (at most
+  2^21, the range of the triple keys; also checked in the initial sample). The size bound of Theorem C (ii), which needs
+  each inserted point within ε0 of S, is not claimed for this implementation: a kind-3 point lies in plane(t) only up to
+  rounding.
+- **Counts.** `BadArcs` counts each pair once: from its smaller site, or from the site when the other one is a box corner
+  (a corner's cell is not summarised; `BadArcsOnce`).

@@ -193,7 +193,7 @@ namespace g3
             if (rc > R2) R2 = rc;
             double d2 = D2(pj, pi);
             const double minNormal = 1.0261342003245941e-289;   // 2^-960
-            if (!(R2 >= minNormal) || !(d2 <= double.MaxValue)) return false;
+            if (!(R2 >= minNormal) || !(R2 <= double.MaxValue) || !(rb <= double.MaxValue) || !(rc <= double.MaxValue) || !(d2 <= double.MaxValue)) return false;
             return d2 > 4 * R2 * (1 + 1.0 / (1L << 40));
         }
 
@@ -238,6 +238,10 @@ namespace g3
             Index3i tv = S.GetTriangle(t);
             Vector3d t0 = S.GetVertex(tv.a), t1 = S.GetVertex(tv.b), t2 = S.GetVertex(tv.c);
             Vector3d pa = dt.GetVertex(a), bp = dt.GetVertex(b) - pa, cp = dt.GetVertex(c) - pa;
+            // N is of degree 5 in the lengths: in the driver S is scaled to [1, 2), its triangles have areas of at least 1e-12
+            // of the squared diagonal and the sites are at least h_min >= 2^-100 apart (RestrictedDelaunayRefinement.scaled_input),
+            // so no term under- or overflows. A heuristic point either way: the decisions are made by the exact predicates on the
+            // symbolic point, and final_check re-decides everything (CERTIFIED_REMESHING.md 14.9).
             Vector3d n = (t1 - t0).Cross(t2 - t0);
             double h = n.Dot(t0 - pa);
             double det = bp.Dot(cp.Cross(n));
@@ -446,6 +450,13 @@ namespace g3
                 foreach (Piece pc in x.Cell(i))
                     foreach (Point q in pc.V)
                         if (q.Kind == 3 && q.A > i && x.FacetPointCount(i, q.A, q.B) != y.FacetPointCount(i, q.A, q.B)) diff++;
+            // the triples of y's cells too, and the number of counted triples: with y a full recompute (a count exactly for
+            // each triple in its cells) x then has no stale count of a triple that is gone
+            for (int i = 0; i < n; ++i)
+                foreach (Piece pc in y.Cell(i))
+                    foreach (Point q in pc.V)
+                        if (q.Kind == 3 && q.A > i && x.FacetPointCount(i, q.A, q.B) != y.FacetPointCount(i, q.A, q.B)) diff++;
+            if (x.facetPoints.Count != y.facetPoints.Count) diff++;
             return diff;
         }
 
@@ -537,17 +548,25 @@ namespace g3
         readonly List<int> pairs = new List<int>();
         readonly List<int> arcPar = new List<int>();
 
-        // the number of pairs (i, q) whose restricted facet is not one arc
-        int bad_arcs(int i, List<Piece> list)
+        // the number of pairs (i, q) whose restricted facet is not one arc (all q; or, once, only q > i and the corners q < 8)
+        int bad_arcs(int i, List<Piece> list, bool once = false)
         {
             pairs.Clear();
             for (int k = 0; k < list.Count; ++k)
-                foreach (Point q in list[k].V) if (q.Label >= 0 && !pairs.Contains(q.Label)) pairs.Add(q.Label);
+                foreach (Point q in list[k].V) {
+                    if (q.Label < 0 || pairs.Contains(q.Label)) continue;
+                    if (once && q.Label < i && q.Label >= 8) continue;
+                    pairs.Add(q.Label);
+                }
             int bad = 0;
             for (int x = 0; x < pairs.Count; ++x)
                 if (!is_arc(i, pairs[x], list)) bad++;
             return bad;
         }
+
+        /// <summary> the bad arcs of site i counted once over all sites: the pairs (i, q) with q &gt; i, and those with a box
+        /// corner q &lt; 8 (a corner's cell is not summarised) </summary>
+        internal int BadArcsOnce(int i) { List<Piece> list = Cell(i); return list.Count == 0 ? 0 : bad_arcs(i, list, true); }
 
         /// <summary> (F') for the pair (i, q), from i's pieces: one component and nodes - segments = 1 </summary>
         internal bool IsArc(int i, int q) { return is_arc(i, q, Cell(i)); }

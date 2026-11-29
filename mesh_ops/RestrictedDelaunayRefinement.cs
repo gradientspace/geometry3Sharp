@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using gs;
 
 namespace g3
 {
@@ -31,8 +32,11 @@ namespace g3
         internal double Rho = 1;
         /// <summary> the separation floor (0: r_max / 16) </summary>
         internal double HMin;
-        /// <summary> the largest number of samples (the result is LimitReached beyond) </summary>
+        /// <summary> the largest number of samples, box corners included (the result is LimitReached beyond; at most 2^21, the
+        /// range of the site triple keys; more than 8) </summary>
         internal int MaxSamples = 1 << 20;
+        /// <summary> the limit in force: MaxSamples, at most 2^21 </summary>
+        internal int SampleLimit => MaxSamples < 1 << 21 ? MaxSamples : 1 << 21;
         /// <summary> tests: after every accepted insertion, compare the updated cells with a full exact recompute (slow) </summary>
         internal bool CheckEachInsertion;
         /// <summary> tests: only the facet rules (R0, (E'), R2 of the balls, R3), no rounds of the cell rules </summary>
@@ -44,10 +48,17 @@ namespace g3
         internal int Inserted, Refused, CheckedInsertions, CheckMismatches;
         /// <summary> the violations left at the end </summary>
         internal int BadEdges, BadArcs, BadCells, CornerCells, FarBalls, FarCells, ExemptFacets, RestrictedFacets;
+        /// <summary> restricted facets the output mesh refused (non-manifold or duplicate): 0 unless the code is wrong; the
+        /// status is then Uncertified </summary>
+        internal int OutputErrors;
+        /// <summary> the power of two the input was scaled by (S = input * 2^-ScaleExponent, exactly): every computation runs on
+        /// S, the output is scaled back; Diagram is in the frame of S </summary>
+        internal int ScaleExponent;
 
         Delaunay3 dt;
         ExactRestrictedVoronoi rvd;
-        double hmin;
+        double hmin, rmax;
+        int limitCount;
         readonly List<int> removed = new List<int>(), added = new List<int>();
         readonly Heap facetQueue = new Heap();
         Dictionary<long, int> facetVersion = new Dictionary<long, int>(EdgeKeyComparer.Instance);
@@ -55,20 +66,29 @@ namespace g3
         int[] siteVersion = new int[0], refusedSite = new int[0];
         int hint = -1;
 
-        /// <summary> refines the closed, manifold mesh S (the caller guarantees it is clean: MeshRobustRepair.NotCleanReason empty) </summary>
-        internal void Compute(DMesh3 S)
+        /// <summary>
+        /// refines the mesh. InvalidInput unless the parameters are finite (RMax &gt; 0, Rho &gt; 0, HMin &gt;= 0, 8 &lt;
+        /// MaxSamples), the coordinates finite and the mesh clean (MeshRobustRepair.NotCleanReason empty, self-intersections
+        /// included: closed, no bowties, consistently oriented, not inside out, no triangle whose area is below 1e-12 of the
+        /// squared diagonal, so none is exactly degenerate: the planes of Lemma Z exist), and unless the exact scaling by a power
+        /// of two (largest coordinate in [1, 2)) keeps every coordinate, RMax and HMin (no subnormal loss; 16 r_max^2 and
+        /// 8 h_min finite, h_min at least 2^-100 of it; the largest coordinate below 2^1020). Vertices without triangles are not
+        /// on S and are ignored.
+        /// </summary>
+        internal void Compute(DMesh3 input)
         {
             Status = ResultStatus.NotComputed; Output = null; Diagram = null;
-            Inserted = Refused = CheckedInsertions = CheckMismatches = 0;
+            Inserted = Refused = CheckedInsertions = CheckMismatches = OutputErrors = ScaleExponent = 0;
             BadEdges = BadArcs = BadCells = CornerCells = FarBalls = FarCells = ExemptFacets = RestrictedFacets = 0;
             facetQueue.Clear(); facetVersion = new Dictionary<long, int>(EdgeKeyComparer.Instance); refusedFacet = new Dictionary<long, int>(EdgeKeyComparer.Instance);
             siteVersion = new int[0]; refusedSite = new int[0]; hint = -1;
-            if (!(RMax > 0) || !(Rho > 0) || S.TriangleCount == 0 || !closed_manifold(S)) { Status = ResultStatus.InvalidInput; return; }
-            hmin = HMin > 0 ? HMin : RMax / 16;
+            DMesh3 S = scaled_input(input);
+            if (S == null) { Status = ResultStatus.InvalidInput; return; }
+            limitCount = SampleLimit;
 
             AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
             foreach (int v in S.VertexIndices()) box.Contain(S.GetVertex(v));
-            double margin = box.Diagonal.Length;
+            double margin = box.Diagonal.Length;   // at most 4 sqrt(3): the coordinates of S are below 2 in magnitude
             if (!(margin >= 8 * hmin)) margin = 8 * hmin;
             box = new AxisAlignedBox3d(box.Min - new Vector3d(margin, margin, margin), box.Max + new Vector3d(margin, margin, margin));
             dt = new Delaunay3(box);
@@ -91,10 +111,11 @@ namespace g3
                     (nbrs[b] ?? (nbrs[b] = new List<int>())).Add(a);
                 }
             }
-            double sep2 = 16 * RMax * RMax;
+            double sep2 = 16 * rmax * rmax;
+            bool limit = false;
             for (int x = 0; x < verts.Count; ++x) {
                 int v = verts[x];
-                if (marked[v]) continue;
+                if (marked[v] || nbrs[v] == null) continue;   // (a vertex without triangles is not on S)
                 Vector3d pv = S.GetVertex(v);
                 bfs.Clear(); bfs.Add(v); marked[v] = true;
                 for (int k = 0; k < bfs.Count; ++k) {
@@ -104,16 +125,16 @@ namespace g3
                         if (!marked[u] && ExactRestrictedVoronoi.D2(S.GetVertex(u), pv) < sep2) { marked[u] = true; bfs.Add(u); }
                     }
                 }
-                if (dt.Insert(pv, hint, 4 * RMax, out int nv) == Delaunay3.InsertResult.Inserted) Inserted++;
+                if (dt.Insert(pv, hint, 4 * rmax, out int nv) == Delaunay3.InsertResult.Inserted) Inserted++;
+                if (dt.VertexCount >= limitCount) { limit = true; break; }
             }
-            rvd = new ExactRestrictedVoronoi(S, dt, RMax);
+            rvd = new ExactRestrictedVoronoi(S, dt, rmax);
             Diagram = rvd;
             rvd.ComputeAll();
-            bool limit = false;
             var sites = new List<int>();
             var fixes = new Heap();
             var fixPoint = new Vector3d[0];
-            while (true) {
+            while (!limit) {
                 if (!drain_facets()) { limit = true; break; }
                 if (FacetRulesOnly) break;
                 sites.Clear();
@@ -135,7 +156,7 @@ namespace g3
                     if (siteVersion[i] != ver) continue;          // changed by an earlier fix: re-evaluated next round
                     if (insert(fixPoint[i])) accepted++;
                     else refusedSite[i] = siteVersion[i] + 1;
-                    if (dt.VertexCount >= MaxSamples) { limit = true; break; }
+                    if (dt.VertexCount >= limitCount) { limit = true; break; }
                 }
                 if (limit) break;
                 if (accepted == 0) break;
@@ -143,14 +164,43 @@ namespace g3
             final_check();
             Output = build_output();
             Status = limit ? ResultStatus.LimitReached
-                : BadEdges + BadArcs + BadCells + CornerCells + FarBalls + FarCells == 0 ? ResultStatus.Certified : ResultStatus.Uncertified;
+                : BadEdges + BadArcs + BadCells + CornerCells + FarBalls + FarCells + OutputErrors == 0 ? ResultStatus.Certified : ResultStatus.Uncertified;
         }
 
-        static bool closed_manifold(DMesh3 S)
+        // the input scaled exactly by 2^-e (its largest coordinate in [1, 2)), with rmax and hmin; null if invalid (see Compute)
+        DMesh3 scaled_input(DMesh3 input)
         {
-            foreach (int e in S.EdgeIndices()) if (S.IsBoundaryEdge(e)) return false;
-            foreach (int v in S.VertexIndices()) if (S.IsBowtieVertex(v)) return false;
-            return true;
+            if (!(RMax > 0) || !(RMax <= double.MaxValue) || !(Rho > 0) || !(Rho <= double.MaxValue) || !(HMin >= 0)
+                || !(HMin <= double.MaxValue) || MaxSamples <= 8 || input.TriangleCount == 0) return null;
+            double big = 0;
+            int nv = input.MaxVertexID;
+            for (int v = 0; v < nv; ++v) {
+                if (!input.IsVertex(v)) continue;
+                Vector3d p = input.GetVertex(v);
+                for (int k = 0; k < 3; ++k) { double a = Math.Abs(p[k]); if (!(a <= double.MaxValue)) return null; if (a > big) big = a; }
+            }
+            if (!(big > 0)) return null;
+            if (MeshRobustRepair.FindDefects(input, true) != MeshRobustRepair.Defects.None) return null;
+            int e = MathUtil.FloorLog2(big);
+            // the sites lie on S (coordinates below 2) apart from heuristic points of btpi, which Delaunay3 refuses outside the
+            // box: scaled back by 2^e &lt;= 2^1019 the sites of S stay finite; a non-finite output coordinate is an OutputError
+            if (e > 1019) return null;
+            var S = new DMesh3(input, false, MeshComponents.None);
+            for (int v = 0; v < nv; ++v) {
+                if (!S.IsVertex(v)) continue;
+                Vector3d p = S.GetVertex(v), q = new Vector3d(ExactPoint3.ScaleB(p.x, -e), ExactPoint3.ScaleB(p.y, -e), ExactPoint3.ScaleB(p.z, -e));
+                if (ExactPoint3.ScaleB(q.x, e) != p.x || ExactPoint3.ScaleB(q.y, e) != p.y || ExactPoint3.ScaleB(q.z, e) != p.z) return null;
+                S.SetVertex(v, q);
+            }
+            rmax = ExactPoint3.ScaleB(RMax, -e);
+            double h = HMin > 0 ? HMin : RMax / 16;
+            hmin = ExactPoint3.ScaleB(h, -e);
+            // h_min >= 2^-100 (of the largest coordinate's power of two): with the triangle areas of the clean gate no length
+            // that the float constructions (btpi, of degree 5) or Delaunay3's in-sphere filter see underflows
+            if (ExactPoint3.ScaleB(rmax, e) != RMax || ExactPoint3.ScaleB(hmin, e) != h || !(hmin >= 7.8886090522101181e-31)) return null;   // 2^-100
+            if (!(16 * rmax * rmax <= double.MaxValue) || !(8 * hmin <= double.MaxValue)) return null;
+            ScaleExponent = e;
+            return S;
         }
 
         void grow(int i)
@@ -169,7 +219,7 @@ namespace g3
             hint = -1;
             rvd.Update(nv, added);
             if (CheckEachInsertion) {
-                var full = new ExactRestrictedVoronoi(rvd.Surface, dt, RMax);
+                var full = new ExactRestrictedVoronoi(rvd.Surface, dt, rmax);
                 full.ComputeAll();
                 CheckedInsertions++;
                 CheckMismatches += ExactRestrictedVoronoi.Differences(rvd, full);
@@ -232,7 +282,7 @@ namespace g3
                 ExactRestrictedVoronoi.TripleOf(key, out int a, out _, out _);
                 farthest(a, out int w);
                 if (!insert(pts[w].P)) refusedFacet[key] = ver;
-                if (dt.VertexCount >= MaxSamples) return false;
+                if (dt.VertexCount >= limitCount) return false;
             }
             return true;
         }
@@ -287,7 +337,7 @@ namespace g3
                 if (i < 8) { CornerCells++; continue; }
                 var s = rvd.Summary(i);
                 if (!s.Disk) BadCells++;
-                BadArcs += s.BadArcs;
+                BadArcs += rvd.BadArcsOnce(i);   // each pair once: from its smaller site, or from i if the other one is a corner
                 if (s.AnyFar) FarCells++;
                 for (int k = 0; k < cell.Count; ++k)
                     foreach (var q in cell[k].V) {
@@ -302,8 +352,6 @@ namespace g3
                         if (radius_edge_above(i, q.A, q.B)) ExemptFacets++;
                     }
             }
-            // each bad arc is seen from both of its sites
-            BadArcs /= 2;
         }
 
         // the restricted facets, oriented like the triangle of S whose clipping made their point (DetSitesNormal, never 0 there)
@@ -334,14 +382,20 @@ namespace g3
                 if (!map.ContainsKey(c)) { map[c] = -1; used.Add(c); }
             }
             used.Sort();
-            foreach (int v in used) map[v] = m.AppendVertex(dt.GetVertex(v));
+            int e = ScaleExponent;
+            foreach (int v in used) {
+                Vector3d p = dt.GetVertex(v);   // exact unless it overflows (scaled_input); a subnormal scales up exactly
+                var q = new Vector3d(ExactPoint3.ScaleB(p.x, e), ExactPoint3.ScaleB(p.y, e), ExactPoint3.ScaleB(p.z, e));
+                if (!(Math.Abs(q.x) <= double.MaxValue && Math.Abs(q.y) <= double.MaxValue && Math.Abs(q.z) <= double.MaxValue)) OutputErrors++;
+                map[v] = m.AppendVertex(q);
+            }
             DMesh3 S = rvd.Surface;
             foreach (long key in tris) {
                 ExactRestrictedVoronoi.TripleOf(key, out int a, out int b, out int c);
                 Index3i tv = S.GetTriangle(triOf[key]);
                 int sgn = BisectorPredicates.DetSitesNormal(dt.GetVertex(a), dt.GetVertex(b), dt.GetVertex(c), S.GetVertex(tv.a), S.GetVertex(tv.b), S.GetVertex(tv.c));
-                if (sgn > 0) m.AppendTriangle(map[a], map[b], map[c]);
-                else m.AppendTriangle(map[a], map[c], map[b]);
+                int tid = sgn > 0 ? m.AppendTriangle(map[a], map[b], map[c]) : m.AppendTriangle(map[a], map[c], map[b]);
+                if (tid < 0) OutputErrors++;
             }
             return m;
         }
