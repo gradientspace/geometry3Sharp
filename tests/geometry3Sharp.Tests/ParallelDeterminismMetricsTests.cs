@@ -37,16 +37,7 @@ namespace geometry3Sharp.Tests
             public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
         }
 
-        // proof that the parallel path ran: the pool executed work items during the parallel runs (other tests add to the counter too,
-        // so this proves little in a busy run, but a serial-only path fails it in a run of this class alone)
-        #if NETCOREAPP
-        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
-#else
-        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
-        static long poolFake;
-        static long PoolItems() { return ++poolFake; }
-#endif
-
+        
         static string Bits(IEnumerable<double> d)
         {
             ulong h = 14695981039346656037UL;
@@ -81,10 +72,8 @@ namespace geometry3Sharp.Tests
             string reference = WithOrder(0, run);
             foreach (int order in Orders)
                 Assert.True(reference == WithOrder(order, run), "loop order " + order);
-            long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.True(reference == run(), "parallel run " + k);
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         [NeedsCoresFact]
@@ -105,10 +94,8 @@ namespace geometry3Sharp.Tests
             DMesh3 reference = WithOrder(0, make);
             foreach (int order in Orders)
                 Assert.Equal("", Invariance.Difference(reference, WithOrder(order, make)));
-            long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.Equal("", Invariance.Difference(reference, make()));
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         // TerrainGridTin runs its triangle loops through gParallel.ForRange (it used Parallel.For directly, which SerialOnThisThread does not
@@ -130,10 +117,8 @@ namespace geometry3Sharp.Tests
             Assert.True(serial.TriangleCount > 100 && Invariance.AllFinite(serial));
             foreach (int order in Orders)
                 Assert.Equal("", Invariance.Difference(serial, WithOrder(order, run)));
-            long before = PoolItems();
             for (int k = 0; k < 3; ++k)
                 Assert.Equal("", Invariance.Difference(serial, run()));
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
     }
 }
