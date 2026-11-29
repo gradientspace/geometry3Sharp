@@ -2,6 +2,19 @@
 
 The input terms are frozen at the originally requested alpha and offset.
 The real model is the budget algebra, not a bound on wrap output size.
+
+Scope of the claims. Only `mixed_quadratic_branch_can_miss_exact_budget` transcribes code: the
+quadratic branch of MeshAlphaWrap.cs (`4 * budget`, the `2 * budget` denominator); mutating either
+turns it sat. The monotonicity and weld-cell obligations and the ratio clamp follow from their own
+premises (written here, `2^62` is not read from `CellIndexLimit`; the clamp is true by the meaning of
+`If`, NaN from `Math.Min` is not modelled), and the range obligations link to `RangeMin`/`RangeMax`
+by the README prose only: they document the reasoning. The `replay_fp` checks are Python / Z3
+ground re-derivations of the arithmetic (some through `fractions`, one through a Python copy of the
+legacy weld clamp); none of them runs the C#. The `mutant_*` rows rerun an obligation's goal with
+one premise or term mutated and expect sat. Not modelled: the branch choice and the square-root
+branch, the cap comparison and `Math.Max(1.0, MaxAlphaCoarsening)`, the `ExactPoint3` fallback,
+`outside_range` and the extent rule, the finite-box check, `pos`/`Terms()`/`OpeningFactor`, and the
+`(long)` cast with its signed-zero key.
 """
 from fractions import Fraction
 import math
@@ -28,6 +41,8 @@ def real_obligations(timeout_ms):
                             2*budget*a == r+radical]
     # Sign of the estimate minus budget, multiplied by a positive square.
     excess = lambda k: p+r*k-budget*k*k
+    # Mutant of the branch above: the rim term dropped from the discriminant and from the numerator.
+    mutant_branch = assumptions + [radical >= 0, radical*radical == 4*budget*p, 2*budget*a == radical]
     return [
         check_expr('positive_mixed_terms_and_order_reachable', assumptions, z3.And(p > 0, r > 0, b > a), 'sat', timeout_ms, 'QF_NRA'),
         check_expr('mixed_quadratic_branch_reachable', branch, z3.And(p > 0, r > 0), 'sat', timeout_ms, 'QF_NRA'),
@@ -39,8 +54,8 @@ def real_obligations(timeout_ms):
                    excess(a) <= 0, 'unsat', timeout_ms, 'QF_NRA'),
         check_expr('larger_scale_can_violate_budget_after_root', assumptions + [excess(a) == 0],
                    excess(b) > 0, 'unsat', timeout_ms, 'QF_NRA'),
-        check_expr('omitting_rims_can_choose_an_insufficient_scale', assumptions + [p == budget*a*a],
-                   excess(a) > 0, 'sat', timeout_ms, 'QF_NRA'),
+        check_expr('mutant_without_rim_term_can_miss_exact_budget', mutant_branch,
+                   excess(a) != 0, 'sat', timeout_ms, 'QF_NRA'),
     ]
 
 
@@ -193,12 +208,13 @@ def run(timeout_ms=8000):
     zero = z3.FPVal(0, f64)
     assumptions = [z3.fpGEQ(ratio, zero)]
     capped = z3.If(z3.fpGT(ratio, maximum), maximum, ratio)
+    bad = lambda v: z3.Or(z3.fpIsInf(v), z3.fpIsNaN(v), z3.fpGT(v, maximum))
     rows += [
         check_expr('ratio_cap_can_leave_nonfinite_or_out_of_range_value', assumptions,
-                   z3.Or(z3.fpIsInf(capped), z3.fpIsNaN(capped), z3.fpGT(capped, maximum)),
-                   'unsat', timeout_ms, 'QF_FP'),
-        check_expr('omitting_ratio_cap_can_leave_infinity', assumptions, z3.fpIsInf(ratio),
-                   'sat', timeout_ms, 'QF_FP'),
+                   bad(capped), 'unsat', timeout_ms, 'QF_FP'),
+        # Mutant: the same goal on the value without the cap.
+        check_expr('mutant_without_ratio_cap_can_leave_nonfinite_or_out_of_range_value', assumptions,
+                   bad(ratio), 'sat', timeout_ms, 'QF_FP'),
     ]
     replays, witnesses = replay_fp()
     result = report(rows, replays=replays, witnesses=witnesses)

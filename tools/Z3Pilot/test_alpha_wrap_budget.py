@@ -11,6 +11,18 @@ class AlphaWrapBudgetTests(TestCase):
     def test_wrap_budget_obligations(self):
         run_test(self, alpha_wrap_budget.run, 'Z3_ALPHA_WRAP_BUDGET_REPORT')
 
+    def test_mutated_reruns_flip_the_result_of_their_obligation(self):
+        # each mutant keeps the goal of its obligation and mutates one premise or term: unsat becomes sat
+        rows = {row['name']: row['result'] for row in alpha_wrap_budget.run(120000)['obligations']}
+        for original, mutant in (
+            ('mixed_quadratic_branch_can_miss_exact_budget', 'mutant_without_rim_term_can_miss_exact_budget'),
+            ('ratio_cap_can_leave_nonfinite_or_out_of_range_value',
+             'mutant_without_ratio_cap_can_leave_nonfinite_or_out_of_range_value'),
+        ):
+            with self.subTest(original=original):
+                self.assertEqual('unsat', rows[original])
+                self.assertEqual('sat', rows[mutant])
+
     def test_source_drift_invalidates_the_model(self):
         for path, anchors, before, after in (
             (alpha_wrap_budget.SOURCE, alpha_wrap_budget.ANCHORS, 'if (coarse / alpha > cap)', 'if (coarse / alpha >= cap)'),

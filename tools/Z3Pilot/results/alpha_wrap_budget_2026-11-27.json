@@ -33,7 +33,7 @@
       "expected": "unsat"
     },
     {
-      "name": "omitting_rims_can_choose_an_insufficient_scale",
+      "name": "mutant_without_rim_term_can_miss_exact_budget",
       "result": "sat",
       "expected": "sat"
     },
@@ -83,7 +83,7 @@
       "expected": "unsat"
     },
     {
-      "name": "omitting_ratio_cap_can_leave_infinity",
+      "name": "mutant_without_ratio_cap_can_leave_nonfinite_or_out_of_range_value",
       "result": "sat",
       "expected": "sat"
     }

@@ -1154,8 +1154,15 @@ Run `python3 tools/Z3Pilot/alpha_wrap_budget.py` for the local obligations and b
 
 For frozen nonnegative bulk/band and rim coefficients, the real model checks
 the positive quadratic root, strict decrease of `P/k² + R/k` for positive scales, and
-infeasibility below a cap where the estimate still exceeds the budget. The floating-point
-model proves the final ratio clamp given a nonnegative input ratio. Binary64 replays record
+infeasibility below a cap where the estimate still exceeds the budget. Only the quadratic-root
+obligation (`mixed_quadratic_branch_can_miss_exact_budget`) is tied to the C#
+(`MeshAlphaWrap.cs`, the `4 * budget` term and the `2 * budget` denominator; mutating either turns it
+sat). The other obligations follow from their own premises and document the reasoning; they do
+not read the code. The floating-point model checks the final ratio clamp given a nonnegative input
+ratio, which holds by the meaning of `If` (NaN from `Math.Min` and an infinite alpha plus offset are
+not modelled). The `mutant_*` rows rerun an obligation's goal with one premise or term mutated and
+must be satisfiable. The binary64 replays are Python and Z3 ground re-derivations of the
+arithmetic, not runs of the C#. They record
 the rounded square root just below the exact budget root, a division rounded to cap equality
 despite an exact ratio above the cap, square-first underflow, and overflow of the mixed
 discriminant despite a representable root. The extreme arithmetic witnesses concern the
@@ -1191,8 +1198,8 @@ merged distinct corners before computing the estimator's area and rim terms.
 A ground replay exhibits the collision and another exhibits cell width
 underflow. The real arithmetic check starts from the binary64 spacing bound
 `gap >= |coordinate| / 2^53` and the conservative wide-index bound
-`|coordinate| >= 2^62 * cell_width`. It rules out a distinct representable
-coordinate in the same cell on that axis. The production key uses the exact
+`|coordinate| >= 2^62 * cell_width` (written in the model; it is not read from `CellIndexLimit`).
+Under these premises it rules out a distinct representable coordinate in the same cell on that axis. The production key uses the exact
 coordinate there and the ordinary grid index on each unsaturated axis.
 
 The frame audit adds three ground binary64 replays. The ordinary box
