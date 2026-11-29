@@ -436,6 +436,7 @@ namespace g3cli
                 area = Math.ScaleB(area, 2 * exp);
                 maxArea = Math.ScaleB(maxArea, 2 * exp);
                 JsonArray files = null;
+                var stlWarnings = new List<string>();
                 if (outputBase != null) {
                     // the Triangle files, of the written vertices (numbered from 1, as Triangle does by default)
                     var vertices = mesh.VertexIndices().Select(v => mesh.GetVertex(v).xy).ToList();
@@ -455,7 +456,7 @@ namespace g3cli
                         files.Add(path);
                     }
                 } else {
-                    MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"), groups: true);
+                    MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"), groups: true, warnings: stlWarnings);
                 }
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output") };
@@ -489,7 +490,7 @@ namespace g3cli
                 o["diagnostics_count"] = diagnostics.Count;
                 o["labels"] = new JsonObject(labels.Select(kv => new KeyValuePair<string, JsonNode>(kv.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), kv.Value)));
                 o["mesh"] = MeshReport.Metrics(mesh, false);
-                var warnings = notes.Concat(diagnostics).ToList();
+                var warnings = notes.Concat(diagnostics).Concat(stlWarnings).ToList();
                 if (m2.SteinerLimitReached)
                     warnings.Add("the Steiner point limit was reached: some triangles may miss the quality bounds (bad_triangles)");
                 o["warnings"] = Warnings(warnings);
