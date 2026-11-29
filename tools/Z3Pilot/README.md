@@ -1180,6 +1180,39 @@ arithmetic steps. The benchmark separately exercises the full carving.
 [Solver output](results/alpha_wrap_budget_2026-11-27.json)
 
 
+## Mesh topology, winding decisions and batch ordering
+
+`topology_winding_morton.py` holds three pilots. Each `unsat` row is an obligation on a hand-written model of the C#; the
+model is tied to the code by source anchors (hash of a span, so a change fails the pilot until reviewed) and, for the
+Spread3/Spread2 masks and the block size, by reading the constants from the C# text. Every `unsat` row that is not a
+`lemma_*` has `<name>__mutant_*` rows: the same obligation on a model with one change of the code, which must be `sat`
+(the unit test enforces the pairing and a generated `premises_satisfiable__<name>` row for every `unsat` obligation with premises). The flip rows `lemma_vertex_edge_lists_match_new_diagonal` and `lemma_stored_diagonal_endpoints_are_sorted` follow from the model's own definition of the new diagonal, so they are lemmas.
+
+* **Successful DMesh3 edge flip.** In an already valid oriented two-triangle neighborhood: ordered edge slots,
+  reciprocal triangle owners, outside-face owners, diagonal vertex lists, the sorted stored diagonal, reference count
+  changes and boundary orientation. Mutants: slot order `(0, 1, 4)`, a dropped owner update of `eca`, an outside owner
+  overwritten, stale vertex lists, an unsorted diagonal, a wrong reference count sign and a reversed second face.
+  Not modelled: geometric flip suitability, the rejected operations (including the `Failed_HitValenceLimit` refusal of
+  #1684, which returns before any change) and the capacity of the reference counters.
+* **Sparse winding decisions.** The per-index first-touch and reset invariants (winding numbers are assumed not to wrap
+  int32: a premise), the equality of sparse and dense positive contributions, the built-in union, intersection and
+  difference decisions on five operands, and the logical cull of the built-in Difference and Intersection with the
+  `against` loop of `ExactMeshBoolean.cs` (`m == 0 || Intersection`). Mutants: a flag that is not set, no reset to zero,
+  `count >= len - 1` for the intersection, `count >= 1` for the difference, and a Difference that culls against every
+  closed mesh. Assumed, not modelled: `cull_outside` drops only points that the exact ray certifies as outside a closed
+  mesh of `against`.
+* **Batch Morton keys and block scheduling.** Both spread masks and the six-axis key against direct bit placement, the
+  absence of bits above bit 59, `Unit` in binary64 (free quotient: the branches, not the division) and `Q10` for any x in [0, 1] (`fpToSBV` truncation of `x * 1024`, in a (5, 6) float format; the row is `lemma_q10_...`: that the result does not depend on the significand width is a hand argument, so it does not prove the binary64 conversion, and `MathUtil.ToIntSaturating` is not pinned) and the integer
+  partition of every legal query count into blocks, with no int32 overflow of `b * BlockSize`. Mutants: a dropped mask
+  bit, a z coordinate shifted by 3, a `Unit` without the NaN branch or without the lower clamp, a `Q10` without the `Math.Min(1023, ...)`, a floored block count, a
+  block count rounded up twice and an inclusive block end. `Array.Sort(keys, order)` returning a permutation (so that
+  results are written to the original slots) is assumed, not modelled. The spans of `IntersectBatch` and `RunRays`
+  are not pinned.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_topology_winding_morton.py -v
+```
+
 ## Saturating floor conversions
 
 The pilot compares the guarded and .NET 9 definitions for 32- and 64-bit results using the specified cast semantics. It also checks the grid neighbor guard and reproduces the old unchecked-wrap condition at int.MaxValue.
