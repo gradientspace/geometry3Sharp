@@ -15,7 +15,7 @@ namespace g3
     ///
     /// Only union is supported (there is no operation setting). Compute() then welds the two parts along the cut curve (the
     /// vertices that the cuts made coincide within MatchTol = 2 * VertexSnapTol are merged with MergeCoincidentEdges, tiny seam edges
-    /// are collapsed, a single missing triangle is added) and returns whether the welded Result is closed. Result is always the
+    /// are collapsed, every hole of three edges is filled with a triangle) and returns whether the welded Result is closed. Result is always the
     /// mesh after the weld attempt: when Compute() is false it is a partial result with open boundaries where the cut curves could not
     /// be matched (not a solid: do not use it as a union; repair it, for example with MeshAutoRepair, or use ExactMeshBoolean).
     /// A closed Result is not a certified solid union either: the method is not robust for coplanar or touching faces (for example

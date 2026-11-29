@@ -174,7 +174,7 @@ namespace gs
             var inner = new MeshWindingNumberBoolean(a, b, Operation) {
                 CellSize = scaledCell, GridResolution = GridResolution, CleanupResult = CleanupResult, ReduceTolerance = ReduceTolerance,
                 FastWindingBeta = FastWindingBeta, UseExactWinding = UseExactWinding, MaxRefineLevels = MaxRefineLevels,
-                MinRefineEdges = MinRefineEdges, LocalRefinement = LocalRefinement, CancelF = CancelF, MinVolumeIoU = MinVolumeIoU, NestingCheck = NestingCheck
+                MinRefineEdges = MinRefineEdges, LocalRefinement = LocalRefinement, CancelF = Cancelled, MinVolumeIoU = MinVolumeIoU, NestingCheck = NestingCheck
             };
             bool ok = inner.compute_unit();
             ComponentsFlippedByNestingA = inner.ComponentsFlippedByNestingA; ComponentsFlippedByNestingB = inner.ComponentsFlippedByNestingB;
@@ -227,8 +227,18 @@ namespace gs
             return s;
         }
 
+        // CancelF read through a latch: true from the first time it was true until the next Compute() (a one-shot CancelF is consumed by whoever polls it first)
+        bool cancelSeen;
+        bool Cancelled()
+        {
+            if (cancelSeen == false && CancelF != null && CancelF())
+                cancelSeen = true;
+            return cancelSeen;
+        }
+
         void reset_outputs()
         {
+            cancelSeen = false;
             Result = null;      // set only on success, below
             UsedCellSize = 0;
             NonManifoldTriangles = 0;
@@ -292,7 +302,7 @@ namespace gs
                     nested = checkedNested;         // (the same instance as both inputs: its result is reused)
                 else {
                     ++NestingChecksRun;
-                    if (MeshRepairMetrics.NestingAmbiguous(input, MinVolumeIoU, out nested, CancelF))
+                    if (MeshRepairMetrics.NestingAmbiguous(input, MinVolumeIoU, out nested, Cancelled))
                         ambiguous = true;
                     checkedInput = input; checkedNested = nested;
                 }
@@ -304,14 +314,14 @@ namespace gs
                 end_phase("nesting");
             else
                 timer.Restart();        // (the check's time is not the next phase's: a real cavity runs the check with count 0)
-            if (CancelF())
+            if (Cancelled())
                 return false;
             if (ambiguous) {
                 ResultReason = NestingAmbiguous;
                 return false;
             }
             WindingContouring wc = new WindingContouring(inputs, combine, FastWindingBeta, UseExactWinding) {
-                CancelF = CancelF, LocalRefinement = LocalRefinement
+                CancelF = Cancelled, LocalRefinement = LocalRefinement
             };
             DMesh3 contour = wc.ContourRefined(ref cellSize, MaxRefineLevels, MinRefineEdges);
             WindingEvaluations = wc.WindingEvaluations;
@@ -324,12 +334,13 @@ namespace gs
             foreach (var kv in wc.PhaseMilliseconds) PhaseMilliseconds["contour." + kv.Key] = kv.Value;
             UsedCellSize = cellSize;
             end_phase("contour");
-            if (CancelF() || contour == null)
+            if (Cancelled() || contour == null)
                 return false;
 
-            Result = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, CancelF, end_phase);
-            // a cancel first seen during the post-processing skipped (part of) it: the mesh is not the result (#1818)
-            if (CancelF()) {
+            Result = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, Cancelled, end_phase);
+            // a cancel first seen during the post-processing skipped (part of) it: the mesh is not the result (#1818); the latch keeps a
+            // cancel that CancelF reports once (and that the post-processing consumed) seen
+            if (Cancelled()) {
                 Result = null;
                 return false;
             }

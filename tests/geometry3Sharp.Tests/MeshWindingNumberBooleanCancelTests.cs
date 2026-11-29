@@ -54,5 +54,26 @@ namespace geometry3Sharp.Tests
             Assert.True(op.Compute());
             Assert.Equal("", Invariance.Difference(first, op.Result));
         }
+
+        // CancelF that is true once (a flag reset when read): the post-processing may consume it, Compute() must still report it
+        [Theory]
+        [InlineData("cleanup")]
+        [InlineData("reduce")]
+        public void OneShotCancelFirstSeenInPostProcessing_IsFalse_WithoutResult(string phase)
+        {
+            var op = Op();
+            bool fired = false;
+            op.CancelF = () => {
+                if (fired || !op.PhaseMilliseconds.ContainsKey(phase)) return false;
+                fired = true;
+                return true;
+            };
+            Assert.False(op.Compute());
+            Assert.True(fired);
+            Assert.Null(op.Result);
+            // the next Compute() starts without the old cancel
+            Assert.True(op.Compute());
+            Assert.True(op.Result.TriangleCount > 0);
+        }
     }
 }
