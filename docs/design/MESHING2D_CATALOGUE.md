@@ -1,6 +1,6 @@
 # 2D meshing: the failure catalogue
 
-The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 118 covered, 1 pending, 8 deferred by the owner's scope, 2 blocked.
+The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 119 covered, 0 pending, 8 deferred by the owner's scope, 2 blocked.
 The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue` (it prints the table only: replace the table below the legend with it, never redirect over this file); a test keeps it in sync.
 
 - **covered**: runs now through the oracle (or the named test), on the registered production mesher.
@@ -11,7 +11,7 @@ The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` b
 - **blocked**: cannot run here, for the stated reason.
 
 Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. The
-`m4.*` rows (grid, wedge and Steiner post-processing, which #200's stage list calls M4) are covered; the one pending row waits for `m3.refine-again`.
+`m4.*` rows (grid, wedge and Steiner post-processing, which #200's stage list calls M4) are covered, and so is `m3.refine-again`; no row is pending.
 
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@ Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic 
 | F-31/a | Min angle and area with locked outer boundary | covered | f-31/a |  |
 | F-31/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
 | F-32 | Extreme edge lengths in refinement | covered | f-32 |  |
-| F-33 | Per-triangle area limits on a point-set mesh | pending | m3.refine-again | I8. The input to refine again is the mesh of this point set; session 2 adds the area map to the fixture when the API exists |
+| F-33 | Per-triangle area limits on a point-set mesh | covered | f-33 | I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh |
 | F-34 | Area-only refinement (performance row) | covered | f-34 | time target about 14 ms; the time is measured by the benchmark |
 | F-35 | Refining a point-set mesh keeps the hull | covered | f-35 |  |
 | F-36 | Crossing locked breaklines: no vertex outside | covered | f-36 |  |

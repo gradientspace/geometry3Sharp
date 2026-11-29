@@ -109,8 +109,22 @@ Reading:
    ones (the tests' inputs). The remesher splits only above 4/3 of the target ((4/3)^2 = 1.8 alone), and the curvature of a faceted input
    is an estimate. The certificate checks the result.
 
-**Thingi10K:** not run here (the rule: only on GitHub-hosted runners). The manual workflow `remesh-quality.yml` (its own PR) will
-run `curv=` on the selection; the numbers go here then.
+**Thingi10K, GitHub-hosted** (the rule: only there; `remesh-quality.yml` with `quality=0.2 curv=0.001 runs=1`, run 46252290088,
+master `cb6b294`, 4 cores, 2026-11-29; the selection of `benchmarks/RemeshBenchmark/fetch_data.py`, 20 meshes):
+
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 7378 / 19160 / 78138 | 0.274 | 41.53 / 4.03 / 7.59 / 2.52 | 16 | 5 / 11 / 10 / 12 | 9.1 / 125.7 |
+
+Reading:
+6. **Gain:** the adaptive remesh has a quarter (median 0.274) of the fine uniform's triangles, at 4.03 against 2.52 eps (mean), and
+   beats the same-count uniform remesh in 16 of 20 cases (4.03 against 7.59 eps). The uniform remesh at the target is far off
+   (41.53 eps): eps = 1e-3 of the diagonal is much finer than the case's target.
+7. **Clean:** the adaptive result is clean in 11 of 20, the uniform one in 5, the same-count one in 10 and the fine one in 12; the
+   inputs of the selection already self-intersect in part (the band guard's section of the benchmark README).
+8. **Time, the honest cost:** the adaptive remesh takes 13.8x the uniform time (125.7 against 9.1 s for the 20), 6.3 s per mesh on
+   average, for 2.6x the triangles. So the time grows faster than the count here, unlike on the procedural cases (reading 4): the
+   per-case times are printed by the workflow's Report step since this run, and a case above 20 s gets an issue with a diagnosis.
 
 ## 4. Tests (`RemeshCurvatureSizingTests`)
 
