@@ -75,7 +75,13 @@ namespace gs
         public const string NestingAmbiguous = "nesting ambiguous: inner shells taken as cavities";
 
         /// <summary>
-        /// "" or NestingAmbiguous after the last Compute(): the reason of a refusal because of the nesting of the input; the other failures (see Compute()) leave it empty
+        /// ResultReason of a Compute() that is false because the input is a closed mesh with a volume (its enclosed volume is above 1e-9 of the volume of its bounding box)
+        /// but the result is empty: the input is thinner than CellSize (a foil, a thin wall) and was lost (#1831). Use a smaller CellSize / a larger GridResolution
+        /// </summary>
+        public const string EmptyResult = "result empty: input thinner than the cell size";
+
+        /// <summary>
+        /// "" or NestingAmbiguous or EmptyResult after the last Compute(): the reason of a refusal because of the nesting of the input, or of an empty result of an input with volume; the other failures (see Compute()) leave it empty
         /// </summary>
         public string ResultReason { get; private set; } = "";
 
@@ -298,6 +304,23 @@ namespace gs
             return ok;
         }
 
+        // a closed mesh with |signed volume| (about the centre of the bounds) above 1e-9 of the volume of the bounds (an open sheet has
+        // no solid: an empty result is right for it)
+        static bool has_volume(DMesh3 mesh, AxisAlignedBox3d bounds)
+        {
+            if (mesh.IsClosed() == false)
+                return false;
+            Vector3d c = bounds.Center;
+            double sum = 0;
+            foreach (int tid in mesh.TriangleIndices()) {
+                Vector3d a = Vector3d.Zero, b = Vector3d.Zero, d = Vector3d.Zero;
+                mesh.GetTriVertices(tid, ref a, ref b, ref d);
+                sum += (a - c).Dot((b - c).Cross(d - c));
+            }
+            double boxVolume = bounds.Width * bounds.Height * bounds.Depth;
+            return Math.Abs(sum) / 6 > 1e-9 * boxVolume;
+        }
+
         bool compute_unit()
         {
             gridFillIntersections = 0;
@@ -403,6 +426,12 @@ namespace gs
                 }
             }
             Result = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, CancelF, end_phase);
+            // an input with volume that gives nothing is thinner than the cells (#1831): not a success
+            if ((Result == null || Result.TriangleCount == 0) && has_volume(Mesh, bounds)) {
+                Result = null;
+                ResultReason = EmptyResult;
+                return false;
+            }
             // the result is the certified contour only without the cleanup and the reduction
             bool postProcessed = CleanupResult || ReduceTolerance > 0;
             TopologyCertified = ContourTopologyCertified && !postProcessed;

@@ -1,0 +1,68 @@
+using System;
+using System.Linq;
+using g3;
+using gs;
+using Xunit;
+
+namespace geometry3Sharp.Tests
+{
+    /// <summary>#1831: an input with volume that gives an empty result (thinner than the cell size) is not a success.</summary>
+    public class MeshWindingNumberThinInputTests
+    {
+        static DMesh3 Foil(double thickness)
+        {
+            var g = new TrivialBox3Generator { Box = new Box3d(new Vector3d(50, 50, thickness / 2), new Vector3d(50, 50, thickness / 2)) };
+            g.Generate();
+            return g.MakeDMesh();
+        }
+
+        public static System.Collections.Generic.IEnumerable<object[]> Frames() => Similarity.All().Select(s => new object[] { s.Name });
+
+        [Theory]
+        [MemberData(nameof(Frames))]
+        public void ThinFoil_IsNotASuccess_InEveryFrame(string similarity)
+        {
+            Similarity s = Similarity.ByName(similarity);
+            DMesh3 foil = Invariance.Transformed(Foil(0.5), s);
+            var solid = new MeshWindingNumberSolidify(foil);
+            bool ok = solid.Compute();
+            if (s.IsExact || ok == false) {
+                // (a rotated grid can catch the foil: then the result is a solid, not an empty success)
+                Assert.False(ok);
+                Assert.Equal(MeshWindingNumberSolidify.EmptyResult, solid.ResultReason);
+                Assert.Null(solid.Result);
+            } else
+                Assert.True(solid.Result.TriangleCount > 0);
+            // (a thick one in the same frame is a success)
+            var thick = new MeshWindingNumberSolidify(Invariance.Transformed(Foil(20), s));
+            Assert.True(thick.Compute());
+            Assert.Equal("", thick.ResultReason);
+            Assert.True(thick.Result.TriangleCount > 0 && Invariance.AllFinite(thick.Result));
+            Assert.Equal("", MeshRobustRepair.NotCleanReasons(thick.Result));
+        }
+
+        [Fact]
+        public void Compute_Twice_SameOutcome_AndAfterAThickOne()
+        {
+            var solid = new MeshWindingNumberSolidify(Foil(0.5));
+            Assert.False(solid.Compute());
+            Assert.False(solid.Compute());
+            Assert.Equal(MeshWindingNumberSolidify.EmptyResult, solid.ResultReason);
+            solid.Mesh = Foil(20);
+            Assert.True(solid.Compute());
+            Assert.Equal("", solid.ResultReason);
+            Assert.True(solid.Result.TriangleCount > 0);
+            solid.Mesh = Foil(0.5);
+            Assert.False(solid.Compute());
+            Assert.Null(solid.Result);
+        }
+
+        [Fact]
+        public void ThinFoil_WithAFinerCell_IsASuccess()
+        {
+            var solid = new MeshWindingNumberSolidify(Foil(0.5)) { CellSize = 0.1 };
+            Assert.True(solid.Compute());
+            Assert.True(solid.Result.TriangleCount > 0);
+        }
+    }
+}
