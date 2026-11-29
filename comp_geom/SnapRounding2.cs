@@ -70,6 +70,7 @@ namespace g3
         readonly System.Threading.CancellationToken cancel;
         readonly int emin;                  // the common exponent: coordinates and pixel width are integers times 2^emin
         readonly double w;
+        readonly int decimalPlaces;         // -1: binary64 k * w; 0..15: exact decimal k / 10^decimalPlaces (spec O12)
         readonly SnapGrid grid;
         readonly BigInteger W;              // the pixel width in units
         readonly BigInteger[] X, Y;         // twice the input coordinates, in units
@@ -80,11 +81,12 @@ namespace g3
         readonly long bucket;                // side of the spatial buckets, in pixels
         List<List<(long, long)>> chains;
 
-        SnapRounding2(ConstrainedMesh2Input input, double tolerance, System.Threading.CancellationToken cancel)
+        SnapRounding2(ConstrainedMesh2Input input, double tolerance, System.Threading.CancellationToken cancel, int decimalPlaces)
         {
             this.input = input; this.cancel = cancel;
             w = tolerance;
-            grid = new SnapGrid(w);
+            this.decimalPlaces = decimalPlaces;
+            grid = new SnapGrid(w, decimalPlaces);
             int n = input.Points.Count;
             // the common exponent of all coordinates and the pixel width
             var mant = new BigInteger[2 * n + 1];
@@ -144,10 +146,10 @@ namespace g3
         }
 
         /// <summary> Snap-rounds the input; throws ArgumentException for a tolerance that is not positive and finite or too small </summary>
-        public static SnapRounding2 Apply(ConstrainedMesh2Input input, double tolerance, System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken))
+        public static SnapRounding2 Apply(ConstrainedMesh2Input input, double tolerance, System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken), int decimalPlaces = -1)
         {
             if (!(tolerance > 0) || double.IsInfinity(tolerance)) throw new ArgumentException("SnapTolerance must be positive and finite");
-            var s = new SnapRounding2(input, tolerance, cancel);
+            var s = new SnapRounding2(input, tolerance, cancel, decimalPlaces);
             s.Compute();
             return s;
         }
@@ -322,10 +324,10 @@ namespace g3
             if (!(OkFilter(l0) && OkFilter(l1) && OkFilter(r0) && OkFilter(r1))) return 0;
             double aex0 = Math.Abs(ex0) + Math.Abs(x0), aex1 = Math.Abs(ex1) + Math.Abs(x1);
             double aey0 = Math.Abs(ey0) + Math.Abs(y0), aey1 = Math.Abs(ey1) + Math.Abs(y1);
-            double b0 = 1e-14 * (adx * aey0 + ady * aex0);
-            double b1 = 1e-14 * (adx * aey0 + ady * aex1);
-            double b2 = 1e-14 * (adx * aey1 + ady * aex1);
-            double b3 = 1e-14 * (adx * aey1 + ady * aex0);
+            double b0 = 6e-16 * (adx * aey0 + ady * aex0);
+            double b1 = 6e-16 * (adx * aey0 + ady * aex1);
+            double b2 = 6e-16 * (adx * aey1 + ady * aex1);
+            double b3 = 6e-16 * (adx * aey1 + ady * aex0);
             if (!(OkFilter(b0) && OkFilter(b1) && OkFilter(b2) && OkFilter(b3))) return 0;
             int pos = 0, neg = 0;
             double o0 = l0 - r0; if (o0 > b0) ++pos; else if (o0 < -b0) ++neg; else return 0;
@@ -1045,12 +1047,13 @@ namespace g3
 
         void Build()
         {
+            Grid = grid;
             int n = input.Points.Count;
             var points = new List<Vector2d>(n);
             var rep = new Dictionary<(long, long), int>();
             for (int i = 0; i < n; ++i) {
                 var p = input.Points[i];
-                var c = new Vector2d(KX[i] * w, KY[i] * w);
+                var c = new Vector2d(Grid.Centre(KX[i]), Grid.Centre(KY[i]));
                 points.Add(c);
                 MaxDisplacement = Math.Max(MaxDisplacement, Math.Max(Math.Abs(c.x - p.x), Math.Abs(c.y - p.y)));
                 if (!rep.ContainsKey((KX[i], KY[i]))) rep.Add((KX[i], KY[i]), i);
@@ -1064,7 +1067,7 @@ namespace g3
                     if (!source.ContainsKey(p) && !rep.ContainsKey(p)) source.Add(p, c);
                 }
             }
-            foreach (var p in source.Keys.OrderBy(p => p.Item2).ThenBy(p => p.Item1)) { rep.Add(p, points.Count); points.Add(new Vector2d(p.Item1 * w, p.Item2 * w)); }
+            foreach (var p in source.Keys.OrderBy(p => p.Item2).ThenBy(p => p.Item1)) { rep.Add(p, points.Count); points.Add(new Vector2d(Grid.Centre(p.Item1), Grid.Centre(p.Item2))); }
 
             var chainVerts = new int[chains.Count][];
             for (int c = 0; c < chains.Count; ++c) {
@@ -1129,7 +1132,6 @@ namespace g3
                     }
                 }
             }
-            Grid = grid;
             var result = new ConstrainedMesh2Input { Points = points, HoleSeeds = new List<Vector2d>(), Regions = new List<Mesh2Region>() };
             SegmentChainStart = new int[input.Segments.Count + 1];
             int estSegs = 0;
@@ -1169,12 +1171,12 @@ namespace g3
             for (int r = 0; r < input.Rings.Count; ++r) {
                 var ring = input.Rings[r];
                 var list = Expand(ring.Vertices);
-                if (!Collapsed(list)) { result.Rings.Add(new Mesh2Ring(list.ToArray(), ring.Hole, ring.Marker)); continue; }
+                if (!Collapsed(list)) { result.Rings.Add(new Mesh2Ring(list.ToArray(), ring.Hole, ring.Marker, ring.Locked)); continue; }
                 // a ring that collapsed to a line or a point removes and adds nothing; its pieces stay as segments
                 ++CollapsedRings;
                 Diagnostics.Add("snap: ring " + I(r) + " collapsed below the tolerance" + (list.Distinct().Count() >= 2 ? "; its edges stay as segments" : ""));
                 for (int i = 0; i < list.Count && list.Count >= 2; ++i)
-                    if (list[i] != list[(i + 1) % list.Count]) result.Segments.Add(new Mesh2Segment(list[i], list[(i + 1) % list.Count], ring.Marker, false));
+                    if (list[i] != list[(i + 1) % list.Count]) result.Segments.Add(new Mesh2Segment(list[i], list[(i + 1) % list.Count], ring.Marker, ring.Locked));
             }
             OuterRingsCollapsed = input.Rings.Any(r => !r.Hole) && !result.Rings.Any(r => !r.Hole);
             if (OuterRingsCollapsed) Diagnostics.Add("snap: every outer ring collapsed below the tolerance; the domain is empty (not the convex hull: D13 is for input without outer rings)");
@@ -1201,7 +1203,7 @@ namespace g3
                 foreach (var p in source.Keys.OrderBy(p => p.Item2).ThenBy(p => p.Item1)) {
                     var (a, b) = routed[source[p]];
                     double ax = input.Points[a].x, ay = input.Points[a].y, dx = input.Points[b].x - ax, dy = input.Points[b].y - ay;
-                    double t = MathUtil.MaxExact(0, MathUtil.MinExact(1, ((p.Item1 * w - ax) * dx + (p.Item2 * w - ay) * dy) / (dx * dx + dy * dy)));
+                    double t = MathUtil.MaxExact(0, MathUtil.MinExact(1, ((Grid.Centre(p.Item1) - ax) * dx + (Grid.Centre(p.Item2) - ay) * dy) / (dx * dx + dy * dy)));
                     heights.Add(input.Heights[a] + t * (input.Heights[b] - input.Heights[a]));
                 }
                 result.Heights = heights;
@@ -1273,7 +1275,7 @@ namespace g3
         public List<Vector2d> ChainPoints(int a, int b)
         {
             var key = a < b ? (a, b) : (b, a);
-            var chain = chains[routedIndex[key]].Select(p => new Vector2d(p.Item1 * w, p.Item2 * w)).ToList();
+            var chain = chains[routedIndex[key]].Select(p => new Vector2d(Grid.Centre(p.Item1), Grid.Centre(p.Item2))).ToList();
             if (key.Item1 != a) chain.Reverse();
             return chain;
         }
@@ -1281,13 +1283,31 @@ namespace g3
     }
 
     /// <summary>
-    /// The pixel grid of a snap tolerance (D14): pixels of width w centred on the points k w, half-open (closed left and bottom), anchored
-    /// at the origin. Every decision is exact: the coordinates and w as integers on their common power of two.
+    /// The pixel grid of a snap tolerance (D14, O12): pixels of width w centred on the points k w, half-open (closed left and bottom),
+    /// anchored at the origin. Every decision is exact: the coordinates and w as integers on their common power of two.
+    /// When <c>decimalPlaces</c> is in 0..15 (opt-in <c>OutputDecimalPlaces</c>, where 10^d &lt; 2^53 is exact in binary64),
+    /// <see cref="Centre"/> computes k / 10^d instead of k * w so every grid centre is the exact binary64 value of decimal rounding
+    /// to d places (no 1-ULP drift on export), while keeping <c>SnapTolerance</c> power-of-two scale invariant when disabled.
     /// </summary>
     internal sealed class SnapGrid
     {
         public readonly double W;
-        public SnapGrid(double w) { W = w; }
+        internal readonly double DecimalScale;
+        internal readonly int DecimalPlaces;
+
+        public SnapGrid(double w, int decimalPlaces = -1)
+        {
+            W = w;
+            DecimalPlaces = decimalPlaces;
+            DecimalScale = decimalPlaces >= 0 ? Pow10(decimalPlaces) : 0;
+        }
+
+        internal static double Pow10(int decimalPlaces)
+        {
+            double p = 1.0;
+            for (int i = 0; i < decimalPlaces; ++i) p *= 10.0;
+            return p;
+        }
 
         /// <summary>
         /// the pixel index of x: floor(x / w + 1/2), exactly. A filter first, else the exact quotient (<see cref="PixelExact"/>).
@@ -1321,9 +1341,10 @@ namespace g3
             return (long)q;
         }
 
-        public double Centre(long k) => k * W;
+        public double Centre(long k) => DecimalScale > 0 ? k / DecimalScale : k * W;
 
-        /// <summary> the centre of the pixel holding the circumcentre of triangle abc, exactly (false for a degenerate triangle) </summary>
+        /// <summary> the centre of the pixel holding the circumcentre of triangle abc, exactly (false for a degenerate triangle;
+        /// requires |k| &lt; 2^52 in binary mode, or |k| &lt; 2^51 in decimal mode so Pixel(Centre(k)) == k holds everywhere) </summary>
         public bool CircumcentrePixelCentre(Vector2d a, Vector2d b, Vector2d c, out Vector2d centre)
         {
             centre = default(Vector2d);
@@ -1341,7 +1362,8 @@ namespace g3
             if (d.Sign < 0) { d = -d; ux = -ux; uy = -uy; }
             BigInteger Floor(BigInteger n, BigInteger q) { var f = BigInteger.DivRem(n, q, out var r); if (!r.IsZero && r.Sign < 0) f -= 1; return f; }
             BigInteger kx = Floor(2 * (ax * d + ux) + w * d, 2 * w * d), ky = Floor(2 * (ay * d + uy) + w * d, 2 * w * d);
-            if (BigInteger.Abs(kx) >= (BigInteger.One << 52) || BigInteger.Abs(ky) >= (BigInteger.One << 52)) return false;
+            BigInteger maxIndex = BigInteger.One << (DecimalScale > 0 ? 51 : 52);
+            if (BigInteger.Abs(kx) >= maxIndex || BigInteger.Abs(ky) >= maxIndex) return false;
             centre = new Vector2d(Centre((long)kx), Centre((long)ky));
             return true;
         }
@@ -1368,7 +1390,9 @@ namespace g3
         ///   doubles: dx = DX (1 + d1); ey = (CY (1 + d0) - ay)(1 + d2) = EY (1 + d2) + CY d0 (1 + d2); l = dx ey (1 + d3), and r
         ///   alike; o = (l - r)(1 + d4). With |di| &lt;= u: |o - O| &lt;= (3u + O(u^2)) (|DX| |EY| + |DY| |EX|) + (u + O(u^2)) (|DX| |CY|
         ///   + |DY| |CX|) + u (|l| + |r|) &lt;= 5u (1 + 4u) (|dx| (|ey| + |cy|) + |dy| (|ex| + |cx|)), the computed values standing in
-        ///   for the true ones within (1 + 2u). The bound used is 1e-14 times that sum, more than 17 times 5u (1 + 4u): an orientation
+        ///   for the true ones within (1 + 2u). That 5u (1 + 4u) ≈ 5.551e-16 is a coarser majorant (bounding |o - O|); for a sign
+        ///   test only, the final rounding of o drops out and tools/ErrorBoundAudit/bounds.py (SN-5) proves the sharper 3u
+        ///   requirement (~3.331e-16). The bound used is 6e-16 times that sum (~5.4 u, 1.80x margin over the proved 3u requirement): an orientation
         ///   beyond it has its true sign; within it, undecided. Valid where no rounding is absolute: every input, side, product and the
         ///   bound normal and far from overflow, in [1e-140, 1e140] or zero (Ok; else undecided), and a difference of doubles that is
         ///   subnormal is exact.
@@ -1391,7 +1415,7 @@ namespace g3
             int pos = 0, neg = 0;
             foreach (var (cx, cy) in new[] { (x0, y0), (x1, y0), (x1, y1), (x0, y1) }) {
                 double ex = cx - a.x, ey = cy - a.y, l = dx * ey, r = dy * ex, o = l - r;
-                double bound = 1e-14 * (Math.Abs(dx) * (Math.Abs(ey) + Math.Abs(cy)) + Math.Abs(dy) * (Math.Abs(ex) + Math.Abs(cx)));
+                double bound = 6e-16 * (Math.Abs(dx) * (Math.Abs(ey) + Math.Abs(cy)) + Math.Abs(dy) * (Math.Abs(ex) + Math.Abs(cx)));
                 if (!(Ok(l) && Ok(r) && Ok(bound))) return 0;
                 if (o > bound) ++pos; else if (o < -bound) ++neg;
                 else return 0;

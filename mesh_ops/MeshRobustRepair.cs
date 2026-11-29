@@ -434,7 +434,8 @@ namespace gs
         public int AlphaWrapTriangles;
         /// <summary>
         /// alpha wrap fallback: the factor by which WrapMaxEstimatedTriangles coarsened the wrap's alpha and offset (1: not coarsened, or
-        /// the wrap did not run); AlphaWrap.EstimatedTriangles is the estimate it was judged on (the two-sided one if WrapMaxEstimatedTriangles > 0, else the one-sided one)
+        /// the wrap did not run; can overflow to positive infinity even when AlphaWrap.UsedAlpha and AlphaWrap.UsedOffset are finite);
+        /// AlphaWrap.EstimatedTriangles is the estimate it was judged on
         /// </summary>
         public double AlphaWrapCoarsening = 1;
         /// <summary> alpha wrap fallback: the target triangle count that was asked for (WrapTargetTriangles or WrapTargetFactor; 0 = none) </summary>
@@ -1498,6 +1499,8 @@ namespace gs
         /// MeshRepairMetrics.sample_region always
         /// </summary>
         internal bool SampleCellsInVolumeCheck = true;
+        /// <summary> the volume check's samples in Morton order: null by MeshRepairMetrics.MortonMinTriangles (the default), true / false always / never (tests, benchmarks) </summary>
+        internal bool? BenchmarkSortVolumeSamplesByMorton;
         /// <summary> for the benchmark: the child budget of those cells (VolumeSampleCells) </summary>
         internal int SampleCellsChildBudget = gs.VolumeSampleCells.DefaultChildBudget;
         /// <summary> for tests and the benchmark: what each volume IoU check of the last Apply() did </summary>
@@ -1528,7 +1531,7 @@ namespace gs
                 inputSolidOf = input;
             }
             var resultSolid = MeshRepairMetrics.SolidReference.Unoriented(res);
-            var stats = new MeshRepairMetrics.VolumeCheckStats();
+            var stats = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = BenchmarkSortVolumeSamplesByMorton };
             VolumeCheckStats.Add(stats);
             if (MinVolumeIoU > 0 && MeshRepairMetrics.VolumeIoUAtLeast(inputSolid, resultSolid, MinVolumeIoU, out iou, stats: stats, useCells: SampleCellsInVolumeCheck, childBudget: SampleCellsChildBudget) == false)
                 return VolumeDiffers;

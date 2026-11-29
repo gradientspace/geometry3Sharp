@@ -79,7 +79,7 @@ namespace gs
     {
         /// <summary> index of the input </summary>
         public int Index;
-        /// <summary> "MeshAutoRepair" or "MeshRobustRepair" (the repair that made the input closed) </summary>
+        /// <summary> "MeshAutoRepair", "MeshRobustRepair", or "MeshMiteredOffset" (the repair that made the input closed) </summary>
         public string Method;
         /// <summary> triangles of the input and of its repaired copy </summary>
         public int TrianglesBefore, TrianglesAfter;
@@ -93,7 +93,9 @@ namespace gs
     /// input's volume that the Difference removed), "Fallback" (the sheet role refused: the inputs are used as
     /// solids), "InputRepair" (an open input was closed on a copy), "Refused" (an open input is left and the run fails with OpenInput) and
     /// "Grid" (with AutomaticSteps: the run failed and is done once more with the inputs snapped to the cell in Grid; the steps after it are
-    /// those of that run, or, where it failed too, those of the run that goes on without the grid).
+    /// those of that run, or, where it failed too, those of the run that goes on without the grid). "SheetExtension" (with SheetExtension on: the sheet role
+    /// refused a sheet with RimInsideWorkpiece and the rim of that sheet was continued up to the workpiece's surface by MeshSheetExtension, or the extension
+    /// was tried and refused; Reason says which sheet and why it refused, Change what the extension did, or the helper's refusal and that the run goes on without it).
     /// </summary>
     public sealed class SolidBooleanRouteStep
     {
@@ -109,6 +111,36 @@ namespace gs
         public ExactMeshBoolean.SheetRefusal SheetReason = ExactMeshBoolean.SheetRefusal.None;
         /// <summary> for the step Grid: the cell the inputs were snapped to (a power of two); 0 otherwise </summary>
         public double Grid;
+    }
+
+    /// <summary>
+    /// One try of the sheet extension (SolidBooleanPipeline.SheetExtension) for a sheet that the sheet role refused with RimInsideWorkpiece: what
+    /// MeshSheetExtension did with it (Report.SheetExtensions, in the order of the tries; each sheet at most once per Compute). The strip is not an input
+    /// the caller passed: what it adds is reported here, and NoInventedSurface counts the extended sheet as a reference surface of the result.
+    /// </summary>
+    public sealed class SolidBooleanSheetExtension
+    {
+        /// <summary> the index of the sheet in Inputs </summary>
+        public int Input;
+        /// <summary> true: the caller stated the sheet in InputRoles; false: the pipeline routed the open tool to the sheet role by itself </summary>
+        public bool Stated;
+        /// <summary> the helper's status: Success (the strip was built, or nothing was to add: see Applied) or its refusal </summary>
+        public MeshSheetExtension.ExtensionStatus Status;
+        /// <summary> the helper's witness where it refused, else empty </summary>
+        public string Reason = "";
+        /// <summary> true: the strip was added and the extended sheet was handed to a run of the pipeline </summary>
+        public bool Applied;
+        /// <summary> true: the extended sheet is in the run that is the result (false if the cut with it failed and the run went on without the extension) </summary>
+        public bool InResult;
+        /// <summary>
+        /// Diagonal: the diagonal of the bounding box of the sheet as given, in the input's own frame (not rotation invariant: a rotated copy has another box). Depth: the largest depth of the
+        /// sheet's rim inside the workpiece as the helper measured it (sampled: a lower bound), absolute. DepthRelative: Depth / Diagonal, the number that the helper's limit of 5 % is
+        /// compared with, so a rim near the limit can be extended in one frame and refused in another. Also set for a refusal
+        /// </summary>
+        public double Diagonal, Depth, DepthRelative;
+        /// <summary> the triangles of the strip, and the area of the strip inside the workpiece (the surface the extension adds to the cut; 0 if not applied) </summary>
+        public int AddedTriangles;
+        public double AddedArea;
     }
 
     /// <summary> one solid of the boolean result that MinThickness removed (an outer shell with the cavities inside it) </summary>
@@ -196,6 +228,13 @@ namespace gs
         /// and no Grid step ran
         /// </summary>
         public List<SolidBooleanRouteStep> Route = new List<SolidBooleanRouteStep>();
+        /// <summary>
+        /// with SheetExtension: one entry per sheet that the extension was tried for (also one that the helper refused), in the order of the tries; empty
+        /// without the option and where no sheet was refused with RimInsideWorkpiece. Of the whole Compute, not only of the run that is the result
+        /// </summary>
+        public List<SolidBooleanSheetExtension> SheetExtensions = new List<SolidBooleanSheetExtension>();
+        /// <summary> the time of the helper runs of SheetExtension (the diagnosis, the strip, its checks and its own cut), in milliseconds; 0 without them. The runs of the pipeline after it are in BooleanMilliseconds </summary>
+        public long SheetExtensionMilliseconds;
         /// <summary> triangles of the exact boolean result (before the reduction) </summary>
         public int BooleanTriangles;
         /// <summary> the boolean's InsideOutCells: the components of the closed inputs that are inside-out (see ExactMeshBoolean.InsideOutCells) </summary>
@@ -237,6 +276,16 @@ namespace gs
         public int InventedTriangles;
         /// <summary> Verification RoundingVolume: |RoundingVolumeAfter - RoundingVolumeBefore| / |RoundingVolumeBefore| (0 when that is 0, or no rounding repair ran), the value MaxRoundingVolumeChange is compared with </summary>
         public double RoundingVolumeChange;
+        /// <summary> Verification ExactQuantities: certified interval [ExactVolumeMin, ExactVolumeMax] enclosing the exact unrounded boolean result's signed volume in input units (0 when ExactQuantities is off or empty) </summary>
+        public double ExactVolumeMin, ExactVolumeMax;
+        /// <summary> Verification ExactQuantities: certified interval [ExactAreaMin, ExactAreaMax] enclosing the exact unrounded boolean result's surface area in input units (0 when ExactQuantities is off or empty) </summary>
+        public double ExactAreaMin, ExactAreaMax;
+        /// <summary> Verification TopologyPreservation: connected-component count and Euler characteristic (V - E + F) of the exact unrounded result E_s (0 when TopologyPreservation is off) </summary>
+        public int ExactComponents, ExactEulerCharacteristic;
+        /// <summary> Verification TopologyPreservation: connected-component count and Euler characteristic (V - E + F) after rounding, before MinThickness and reduction (0 when TopologyPreservation is off) </summary>
+        public int RoundedComponents, RoundedEulerCharacteristic;
+        /// <summary> Verification TopologyPreservation: connected-component count and Euler characteristic (V - E + F) of the final post-reduction result (0 when TopologyPreservation is off) </summary>
+        public int ReducedComponents, ReducedEulerCharacteristic;
         /// <summary> the time of the Verification checks (0 without them) </summary>
         public long VerificationMilliseconds;
         /// <summary> the solids of the boolean result that MinThickness removed (empty without it) </summary>
@@ -374,7 +423,8 @@ namespace gs
     /// flipped triangles agree is not open: the boolean refuses it with InconsistentOrientation by default (see
     /// Orientation). Only on request is an open input repaired, on a copy: with InputRepair = AutoRepair by MeshAutoRepair,
     /// with AutoRepairThenRobust also by MeshRobustRepair (which can resolve, solidify or wrap, so it changes the geometry
-    /// more) as the fallback. RepairedInputs of the report names each repaired input and the method.</description></item>
+    /// more) as the fallback, or with ThickenOpenSheet by MeshMiteredOffset (DoubleSided thickening into a closed mitered
+    /// shell). RepairedInputs of the report names each repaired input and the method.</description></item>
     /// <item><description>ExactMeshBoolean of all inputs (Union, Intersection or Difference: first minus the others), with AllowOpenMeshes = false and
     /// StrictRounding = true (ConfigureBoolean runs before these two are forced): the result is exact up to the
     /// rounding of the new vertices, within the relative bound of StrictRounding, or the run fails with BooleanFailed. One
@@ -424,7 +474,17 @@ namespace gs
             /// MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections), and the pipeline still uses such a winding-closed result: a known gap, a candidate follow-up. A MeshAutoRepair copy that self-intersects where the input does not is refused as with AutoRepair
             /// (Status OpenInput), without falling back to MeshRobustRepair
             /// </summary>
-            AutoRepairThenRobust = 2
+            AutoRepairThenRobust = 2,
+            /// <summary>
+            /// Thicken open inputs into closed mitered solids of thickness 2 * halfThickness using <see cref="MeshMiteredOffset"/>
+            /// (<see cref="MeshMiteredOffset.OffsetModes.DoubleSided"/>, Cao et al. SIGGRAPH 2026) instead of hole-filling or alpha wrapping.
+            /// Designed for intentionally open CAD / sheet-metal shells in Union, Intersection, or Difference where planar faces and
+            /// sharp creases should stay crisp with low triangle count. Closed inputs and inputs with explicit role
+            /// <see cref="ExactMeshBoolean.InputRole.Sheet"/> are left untouched.
+            /// Note: <see cref="MinThickness"/> evaluates unthickened inputs before repair (open sheets have thickness 0), and
+            /// <see cref="VerificationModes.NoInventedSurface"/> compares against the original unthickened inputs (so offset faces count as invented surface).
+            /// </summary>
+            ThickenOpenSheet = 3
         }
 
         /// <summary> when the reduction collapses the edges of a contact line together with their twin edges (PairContactsMode) </summary>
@@ -470,8 +530,8 @@ namespace gs
             /// </summary>
             InsideOutInput = 8,
             /// <summary>
-            /// Verification measured a result that exceeds a limit (MaxInventedSurfaceShare or MaxRoundingVolumeChange); Result is null, Error names the check,
-            /// the measured value and the limit, and Report keeps the run (the route with its Verification step, the measurements)
+            /// Verification refused the result (NoInventedSurface, RoundingVolume, ExactQuantities, TopologyPreservation, or InputIntentGuard);
+            /// Result is null, Error names the check(s), measured values and limits, and Report keeps the run (the route with its Verification step and measurements)
             /// </summary>
             VerificationFailed = 9
         }
@@ -493,7 +553,27 @@ namespace gs
             /// the volume that the rounding repair moved (Report.RoundingVolumeBefore, RoundingVolumeAfter) stays within MaxRoundingVolumeChange of the
             /// volume before it, unless the change is below a floor for slivers (see Verification)
             /// </summary>
-            RoundingVolume = 2
+            RoundingVolume = 2,
+            /// <summary>
+            /// computes certified double interval enclosures [Report.ExactVolumeMin, ExactVolumeMax] and [ExactAreaMin, ExactAreaMax]
+            /// directly from the exact unrounded surface E_s (before rounding and before reduction), and checks the per-component shifted
+            /// post-rounding volume against that interval plus MaxRoundingVolumeChange (immune to UTM / distant-component cancellation)
+            /// </summary>
+            ExactQuantities = 4,
+            /// <summary>
+            /// compares connected-component counts, Euler characteristics (V - E + F), closedness, and per-component ExactPredicates.VolumeSign
+            /// between the pre-rounding assembled mesh E_s (exact topology, double-rounded coordinates for VolumeSign), the post-rounding result
+            /// (accounting for documented RoundingRemoved drops), and the post-reduction result (accounting for MinThickness removed shells).
+            /// Reports topological invariants honestly; does not claim ambient isotopy below the rounding bound
+            /// </summary>
+            TopologyPreservation = 8,
+            /// <summary>
+            /// fails closed (VerificationFailed) when any closed input has winding number outside {0, 1} (Report.InputsWithWindingOutsideZeroOne,
+            /// eg an outward-pointing cavity wall or self-overlapping input) or when a non-empty exact result becomes EmptyAfterRounding
+            /// </summary>
+            InputIntentGuard = 16,
+            /// <summary> convenience preset combining NoInventedSurface, RoundingVolume, ExactQuantities, and TopologyPreservation </summary>
+            Standard = NoInventedSurface | RoundingVolume | ExactQuantities | TopologyPreservation
         }
 
         /// <summary>
@@ -546,6 +626,19 @@ namespace gs
 
         /// <summary> what to do with an input that is not closed (default Refuse: Status OpenInput; see InputRepairModes.AutoRepair before choosing a repair) </summary>
         public InputRepairModes InputRepair = InputRepairModes.Refuse;
+        /// <summary>
+        /// Half-thickness (offset distance on each side; total wall thickness 2 * OpenSheetHalfThickness) used when
+        /// <see cref="InputRepair"/> is <see cref="InputRepairModes.ThickenOpenSheet"/>. Must be finite and &gt;= 0.
+        /// When 0 (default), <see cref="RelativeOpenSheetHalfThickness"/> times the open input's bounding-box diagonal is used.
+        /// </summary>
+        public double OpenSheetHalfThickness = 0;
+        /// <summary>
+        /// Half-thickness as a fraction of the open input's bounding-box diagonal when <see cref="InputRepair"/> is
+        /// <see cref="InputRepairModes.ThickenOpenSheet"/> and <see cref="OpenSheetHalfThickness"/> == 0 (default 0.01, i.e., 2% wall thickness; must be finite and &gt; 0).
+        /// </summary>
+        public double RelativeOpenSheetHalfThickness = 0.01;
+        /// <summary> Miter limit forwarded to <see cref="MeshMiteredOffset.MiterLimit"/> when <see cref="InputRepair"/> is <see cref="InputRepairModes.ThickenOpenSheet"/> (default 4.0; must be finite and in [1, 1e4]). </summary>
+        public double OpenSheetMiterLimit = 4.0;
         /// <summary>
         /// the role of each input (entry i for Inputs[i]; null or a shorter list: the others are Solid). An input with the role Sheet
         /// (<see cref="ExactMeshBoolean.InputRole.Sheet"/>) is an open, oriented cutting surface, the tool of a Difference: it is handed to the boolean
@@ -645,6 +738,44 @@ namespace gs
         /// other bits than those of AutomaticStepModes: InvalidInput
         /// </summary>
         public AutomaticStepModes AutomaticSteps = AutomaticStepModes.GridBeforeFallback | AutomaticStepModes.GridAfterRoundingNotClean;
+
+        /// <summary> which sheets SheetExtension continues up to the workpiece's surface when the sheet role refuses them with RimInsideWorkpiece </summary>
+        public enum SheetExtensionModes
+        {
+            /// <summary> no extension: the run is the run without this option, bit for bit (the default) </summary>
+            Off = 0,
+            /// <summary> only a sheet the caller stated in InputRoles (the caller's word that the tool is a cutting surface) </summary>
+            StatedSheets = 1,
+            /// <summary>
+            /// also an open tool that the pipeline routed to the sheet role by itself (no entry in InputRoles). Such a tool may be a closed body that lost a face near
+            /// the surface, which shape cannot tell from a sheet, and it is then continued and cut as an open surface, with Success, instead of being repaired by InputRepair
+            /// (eg a box tool [3,7]^2 x [2,9.95] without its lid in the cube [0,10]^3: AutoRepair without the option gives a closed cavity of volume 872.8; with this mode the
+            /// walls are continued to the surface and the cut is an open pocket of volume 872.0, a clean Solid, and nothing in Status or ResultKind says so). The only signals are
+            /// Report.SheetExtensions: Stated == false and AddedArea. Use StatedSheets where a tool may be such a body
+            /// </summary>
+            AlsoAutoRoutedTools = 2
+        }
+
+        /// <summary>
+        /// Default Off (nothing changes, nothing extra is computed: bit for bit the run without this option). A sheet meant as a through cut can end a
+        /// little short of the workpiece's surface (by about 0.1 % to 1 % of its size): the sheet role then refuses it with RimInsideWorkpiece. With
+        /// StatedSheets (or AlsoAutoRoutedTools) the pipeline continues the rim of the refused sheet straight up to the first input's surface with
+        /// <see cref="MeshSheetExtension"/> (limit: 5 % of the sheet's bounding box diagonal, the helper's default; its refusals are respected, among them a strip
+        /// that meets another tool, CutNotClean and GapBelowResolution) and cuts again. The order of a run: the direct sheet cut, the grid retry
+        /// (AutomaticSteps; it answers a rim that is meant to lie in a face, exactly and without a convention), then the extension, then the fallback
+        /// to solids. The extension works on the inputs as given (not the snapped copies of the grid retry; with InputGrid the extended sheet is snapped like
+        /// the other inputs, which can spoil the strip, and the cut is then refused as before). The sheet role names one refused sheet at a time: that sheet is
+        /// continued and the cut tried again, each sheet at most once per Compute (n sheets: at most n + 1 cuts). MinThickness and ThinInputs measure the inputs as given,
+        /// before the strip is added; UncutSide is passed through. If the helper refuses, or the run with the extended sheet fails, the run goes on exactly as without
+        /// the option (the fallback to solids runs); the helper's reason is in the route step "SheetExtension" and in Report.SheetExtensions. A result with an
+        /// extended sheet is a cut along a surface that the caller did not give: Report.SheetExtensions says where, how deep and how much area the strip adds inside the
+        /// workpiece, and NoInventedSurface counts the extended sheet as a reference surface (the strip is not invented surface of a repair). The outcome near the depth limit
+        /// can depend on the frame (the limit is a share of the sheet's bounding box diagonal, which a rotation changes by up to a factor of sqrt(3)): a rim between
+        /// about 3 % and 9 % of the diagonal can be continued in one orientation of the inputs and refused in another; scalings by powers of two give the same result bit for bit.
+        /// A run with an extended sheet that fails (the boolean refuses it, RoundingNotClean: no grid retry on extended inputs) is dropped and the run goes on as without the option; a
+        /// result that the Verification then refuses stays that refusal (no fallback). Only Difference. Not a defined value: InvalidInput
+        /// </summary>
+        public SheetExtensionModes SheetExtension = SheetExtensionModes.Off;
         /// <summary>
         /// Default 0 (off). Otherwise a length: every solid of the boolean result (an outer shell with the cavities inside it)
         /// whose thickness 2 Volume / Area is below it is removed before the reduction and listed in Report.RemovedThinSolids.
@@ -690,7 +821,13 @@ namespace gs
         /// the volume of a component of area A by at most length * A, so a slab thinner than the length may lose or gain all of its volume legitimately (the
         /// repair removes such a component), which a purely relative rule would refuse. The parts that are thicker are judged by their own change alone, so a
         /// thin part never hides a loss of a thick one. A volume or floor that is not finite fails. Report.RoundingVolumeChange is
-        /// dV / |RoundingVolumeBefore| of the whole result (0 when that is 0, or when no rounding repair ran)
+        /// dV / |RoundingVolumeBefore| of the whole result (0 when that is 0, or when no rounding repair ran).
+        /// ExactQuantities: encloses the exact unrounded surface E_s in certified intervals [ExactVolumeMin, ExactVolumeMax] and
+        /// [ExactAreaMin, ExactAreaMax] and checks the per-component shifted post-rounding volume against MaxRoundingVolumeChange and the floor.
+        /// TopologyPreservation: verifies connected components, Euler characteristic (V - E + F), closedness, and per-component VolumeSign across
+        /// exact E_s, post-rounding (accounting for RoundingRemoved), post-MinThickness (accounting for RemovedThinSolids shells), and post-reduction.
+        /// InputIntentGuard: refuses (VerificationFailed) when InputsWithWindingOutsideZeroOne is non-empty or ResultKind would be EmptyAfterRounding.
+        /// Standard combines NoInventedSurface | RoundingVolume | ExactQuantities | TopologyPreservation
         /// </summary>
         public VerificationModes Verification = VerificationModes.None;
         /// <summary> NoInventedSurface: the share of the result's area that may be invented (default 0: a tolerance that is a real bound makes the share of a correct result exactly 0, so any invented triangle is evidence); PositiveInfinity measures and reports only. Negative or NaN: InvalidInput </summary>
@@ -717,6 +854,29 @@ namespace gs
         /// step (AutomaticSteps; a refused rim that the grid does not cure runs the boolean three times: the sheet, the grid, the fallback) (Report.Route)
         /// </summary>
         public Action<ExactMeshBoolean> ConfigureBoolean;
+        /// <summary>
+        /// When true (default false), forwarded to <see cref="ExactMeshBoolean.PreserveTriangleGroups"/> and group
+        /// boundaries are pinned during optional reduction (<see cref="MeshConstraints"/>) so material/CAD face seams
+        /// survive both the exact boolean and the reducer (note: Reducer does not combine PairCoincidentVertices with
+        /// MeshConstraints, so PairCoincidentVertices is disabled whenever group boundary edges exist).
+        /// Bit-identical to the default path when false.
+        /// </summary>
+        public bool PreserveTriangleGroups = false;
+        /// <summary> optional per-input group id offsets forwarded to <see cref="ExactMeshBoolean.GroupOffsets"/> (indexed by Inputs) </summary>
+        public int[] GroupOffsets;
+        /// <summary>
+        /// When true (default false), forwarded to <see cref="ExactMeshBoolean.TrackFaceProvenance"/> and exposed in
+        /// <see cref="ResultProvenance"/> (with MeshIndex mapped back to the caller's <see cref="Inputs"/> index).
+        /// Triangles originating from an input that required <see cref="SolidBooleanReport.RepairedInputs"/> (which
+        /// remeshes its copy) report <see cref="TriangleProvenance.None"/>; left null when reduction runs.
+        /// </summary>
+        public bool TrackFaceProvenance = false;
+        /// <summary>
+        /// Per-triangle provenance of Result, indexed by Result triangle id (compacted), or null unless
+        /// <see cref="TrackFaceProvenance"/> is true, Compute() succeeded, and no reduction ran.
+        /// Triangles from inputs repaired by InputRepair carry <see cref="TriangleProvenance.None"/>.
+        /// </summary>
+        public TriangleProvenance[] ResultProvenance { get; private set; }
         // (tests) runs before the reduction
         internal Action BeforeReduction;
         // (tests) runs before the second reduction of PairContactsMode Auto
@@ -821,6 +981,7 @@ namespace gs
         bool fail(PipelineStatus status, string error, Stopwatch total)
         {
             Result = null;
+            ResultProvenance = null;
             Status = status;
             Error = error;
             Report.TotalMilliseconds = total.ElapsedMilliseconds;
@@ -834,6 +995,14 @@ namespace gs
         string autoRefusalText;
         // the refused sheet is one that this run routed (the boolean's witness mesh is an auto-routed tool), not one the caller stated
         bool autoRefusalRouted;
+        // the sheet that the boolean named when it refused (the pipeline's index of the boolean's SheetWitnessMesh), -1 if it did not refuse a sheet
+        int refusedInput;
+        // SheetExtension: the extended sheets that the current run uses in place of the inputs (by the input's index; null: none), the tries of this Compute and their time
+        SortedDictionary<int, DMesh3> extended;
+        List<SolidBooleanSheetExtension> sheetExt = new List<SolidBooleanSheetExtension>();
+        long sheetExtMs;
+        // the sheets whose own rim is inside the workpiece, by input (the probe of ExtendSheet), for this Compute
+        Dictionary<int, bool> pendingProbe = new Dictionary<int, bool>();
         // the steps of the run so far (they outlive the report of a refused sheet route)
         List<SolidBooleanRouteStep> route;
         // the first step of the current run in route (the steps before it belong to an earlier run of this Compute)
@@ -848,7 +1017,7 @@ namespace gs
 
         /// <summary>
         /// runs the pipeline; true if Result is set (Status Success). An open input of a Difference that is not the first and has no entry in InputRoles
-        /// goes to the sheet role first (the first input is cut along it exactly, nothing is repaired). If the sheet role refuses with RimInsideWorkpiece, the run is done once more on a
+        /// goes to the sheet role first (unless InputRepair is ThickenOpenSheet; the first input is cut along it exactly, nothing is repaired). If the sheet role refuses with RimInsideWorkpiece, the run is done once more on a
         /// grid taken from the data first (AutomaticSteps, default GridBeforeFallback | GridAfterRoundingNotClean; see there for what the snap can change). If the sheet role refuses
         /// otherwise, or the grid does not help, the run is done again with the inputs as solids, as without this route: InputRepair decides
         /// (Refuse: Status OpenInput, with the sheet's refusal in Error).
@@ -859,6 +1028,8 @@ namespace gs
         /// a strict rounding refusal) is the result. With MinThickness a tool without a stated role is measured as before, and one that is
         /// left out as thin is not routed. ConfigureBoolean runs once more for the run after a refused sheet. With AutomaticSteps = Grid a run
         /// that fails with RoundingNotClean or a stated sheet's refusal RimInsideWorkpiece is done once more on a grid taken from the data too (see there).
+        /// With SheetExtension (default Off) a sheet that the sheet role still refuses with RimInsideWorkpiece after the grid step is continued up to the first input's
+        /// surface (MeshSheetExtension) and the run is done again, before the fallback; Report.SheetExtensions and the route step SheetExtension say what was added.
         /// </summary>
         public bool Compute()
         {
@@ -904,13 +1075,27 @@ namespace gs
         // the run with its steps (sheet route, Grid step, fallback); the result is checked by Compute (Verification)
         bool computeRoute(Stopwatch total)
         {
+            bool result = computeRoute0(total);
+            // (the helper ran in the run that is not the result too, eg before the fallback)
+            Report.SheetExtensionMilliseconds = sheetExtMs;
+            return result;
+        }
+
+        bool computeRoute0(Stopwatch total)
+        {
             route = new List<SolidBooleanRouteStep>();
             grid = InputGrid;
+            extended = null;
+            sheetExt = new List<SolidBooleanSheetExtension>();
+            sheetExtMs = 0;
+            pendingProbe = new Dictionary<int, bool>();
             bool gridTried = false;
             bool done = compute(total, true);
             if (autoRefusal != ExactMeshBoolean.SheetRefusal.None) {
                 ExactMeshBoolean.SheetRefusal refusal = autoRefusal;
                 string text = autoRefusalText;
+                int refused = refusedInput;
+                bool routed = autoRefusalRouted;
                 // the Grid step answers a refused sheet before the tool is given up as a sheet (one try: not again after the fallback)
                 if (refusal == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece) {
                     int stepsBefore = route.Count;
@@ -918,6 +1103,13 @@ namespace gs
                     // (one try: a step that was made, also a failed one, is the try; an option that does not answer a sheet leaves it for the failure after the fallback)
                     gridTried = route.Count > stepsBefore || retried;
                     if (retried)
+                        return true;
+                    if (Status == PipelineStatus.Cancelled)
+                        return false;
+                }
+                // the sheet extension answers the sheet that is still refused, after the grid and before the tool is given up as a sheet
+                if (refusal == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece && ExtensionWanted(refused, routed)) {
+                    if (extensionRetry(total, refused, routed))
                         return true;
                     if (Status == PipelineStatus.Cancelled)
                         return false;
@@ -932,9 +1124,246 @@ namespace gs
                     Error += " (the open tool was tried as a sheet first, which refused: " + refusal + ": " + text + ")";
                 if (!gridTried && gridFailure())
                     done = gridRetry(total, false, Error, SheetReason);
-            } else if (gridFailure())
+            } else if (gridFailure()) {
+                // (a stated sheet: the run has no sheet that the pipeline routed, so the refusal is the stated sheet's)
+                bool rim = BooleanStatus == ExactMeshBoolean.BooleanStatus.SheetRefused && SheetReason == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece;
+                int refused = refusedInput;
                 done = gridRetry(total, true, Error, SheetReason);
+                if (!done && rim && Status != PipelineStatus.Cancelled && ExtensionWanted(refused, false))
+                    done = extensionRetry(total, refused, false);
+            }
             return done;
+        }
+
+        // ---- the sheet extension (SheetExtension) ----
+
+        // Whether SheetExtension answers a refusal RimInsideWorkpiece of the sheet that is input `input` (routed: the pipeline routed it, the caller did not state it)
+        bool ExtensionWanted(int input, bool routed)
+        {
+            if (SheetExtension == SheetExtensionModes.Off || Operation != ExactMeshBoolean.Operations.Difference || input <= 0 || input >= Inputs.Count)
+                return false;
+            return !routed || SheetExtension == SheetExtensionModes.AlsoAutoRoutedTools;
+        }
+
+        // the refusal RimInsideWorkpiece that the run has now, as the sheet it names (the pipeline's index) and whether the pipeline routed that sheet
+        bool RimRefusal(out int input, out bool routed)
+        {
+            input = refusedInput;
+            routed = false;
+            if (autoRefusal == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece) {
+                routed = autoRefusalRouted;
+                return input >= 0;
+            }
+            return autoRefusal == ExactMeshBoolean.SheetRefusal.None && Status == PipelineStatus.BooleanFailed
+                && BooleanStatus == ExactMeshBoolean.BooleanStatus.SheetRefused && SheetReason == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece && input >= 0;
+        }
+
+        // The SheetExtension step: the run has failed with the refusal RimInsideWorkpiece of the sheet `input`. The rim of that sheet is continued up to the first
+        // input's surface (MeshSheetExtension, on the inputs as given) and the run is done again with the extended sheet; if that run names another sheet with the same
+        // refusal that was not tried, the same for it (each sheet once). True: the run is the result. False: the helper refused, or the run with the extended sheets
+        // failed too; then the first failure is the result again (with the steps of the extension, but not those of its runs), except for a cancelled run
+        // (Status Cancelled). The stage times of the runs that are not the result are added to those of the one that is
+        bool extensionRetry(Stopwatch total, int input, bool routed)
+        {
+            SolidBooleanReport firstReport = Report;
+            PipelineStatus firstStatus = Status;
+            string firstError = Error;
+            ExactMeshBoolean.BooleanStatus firstBoolean = BooleanStatus;
+            ExactMeshBoolean.SheetRefusal firstSheet = SheetReason;
+            int mine = route.Count;
+            var kept = new List<SolidBooleanRouteStep>();
+            var failedRuns = new SolidBooleanReport();
+            var tried = new HashSet<int>();
+            var used = new SortedDictionary<int, DMesh3>();
+            var attempts = new List<SolidBooleanSheetExtension>();
+            bool again = true;
+            while (again && ExtensionWanted(input, routed) && tried.Add(input)) {
+                if (Cancellation.IsCancellationRequested) {
+                    fail(PipelineStatus.Cancelled, "cancelled", total);
+                    return false;
+                }
+                SolidBooleanSheetExtension entry = ExtendSheet(input, routed, used);
+                attempts.Add(entry);
+                kept.Add(route[route.Count - 1]);
+                if (!entry.Applied)
+                    break;
+                extended = used;
+                bool done = compute(total, true);
+                string meets = null;
+                if (done && StripsMeetOthers(used, out meets)) {
+                    // (a strip is checked by the helper against the tools as they were then: another short sheet was left out, or not yet extended; the whole is checked here)
+                    var s = new SolidBooleanRouteStep { Name = "SheetExtension", Reason = "the extended sheets of the run are checked against each other and the other tools", Change = "refused: " + meets + "; the run goes on without the extension", SheetReason = ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece };
+                    route.Add(s);
+                    kept.Add(s);
+                    addStageTimes(failedRuns, Report);
+                    break;
+                }
+                if (done || Status == PipelineStatus.Cancelled) {
+                    // (the retry is the result, also where it was cancelled: the time of the failed runs is time of this run)
+                    addStageTimes(Report, failedRuns);
+                    addStageTimes(Report, firstReport);
+                    if (done)
+                        foreach (SolidBooleanSheetExtension e in attempts)
+                            e.InResult = e.Applied;
+                    Report.SheetExtensionMilliseconds = sheetExtMs;
+                    return done;
+                }
+                addStageTimes(failedRuns, Report);
+                again = RimRefusal(out input, out routed);
+            }
+            // the first failure is the result: the runs with an extended sheet are dropped, their steps too (the steps of the extension stay)
+            extended = null;
+            Result = null;
+            for (int k = route.Count - 1; k >= mine; --k)
+                if (!kept.Contains(route[k]))
+                    route.RemoveAt(k);
+            addStageTimes(firstReport, failedRuns);
+            firstReport.TotalMilliseconds = total.ElapsedMilliseconds;
+            firstReport.SheetExtensionMilliseconds = sheetExtMs;
+            Report = firstReport;
+            Status = firstStatus;
+            Error = firstError;
+            BooleanStatus = firstBoolean;
+            SheetReason = firstSheet;
+            return false;
+        }
+
+        // The new triangles of each extended sheet against every other tool as the run had it (an extended sheet in full, with its strip, or the input), exact, as the helper's
+        // MeetsOtherTool does. The helper checked each strip against the tools it was given then; a short sheet that was left out of them, or extended later, is covered here
+        // the mesh as the run's boolean got it from the inputs: with InputGrid snapped to it (the snap moves a vertex by up to half a cell, which can make or remove a contact; ids are kept).
+        // The check does not see what the run does to the inputs before that (the thin inside-out components that DropThinInsideOut removes from closed inputs), nor the repair of a solid input
+        static DMesh3 FedOnce(DMesh3 m, double cell, Dictionary<int, DMesh3> cache, int index)
+        {
+            DMesh3 c;
+            if (cell <= 0)
+                return m;
+            if (!cache.TryGetValue(index, out c)) {
+                int moved;
+                cache[index] = c = Snapped(m, cell, out moved);
+            }
+            return c;
+        }
+
+        DMesh3 Fed(Dictionary<int, DMesh3> cache, int index, DMesh3 m)
+        {
+            return FedOnce(m, grid, cache, index);
+        }
+
+        bool StripsMeetOthers(SortedDictionary<int, DMesh3> used, out string text)
+        {
+            var trees = new Dictionary<int, DMeshAABBTree3>();
+            var fed = new Dictionary<int, DMesh3>();
+            foreach (KeyValuePair<int, DMesh3> kv in used) {
+                DMesh3 ext = Fed(fed, kv.Key, kv.Value);
+                DMesh3 original = Inputs[kv.Key];     // (a strip triangle is one that the input does not have at that id: AppendTriangle reuses freed ids, so ids above MaxTriangleID are not the test; a snap keeps the ids)
+                for (int j = 1; j < Inputs.Count; ++j) {
+                    if (j == kv.Key || Inputs[j].TriangleCount == 0 || (ThinInputs == ThinInputModes.TreatAsEmpty && Report.ThinInputs.Exists(x => x.Index == j)))
+                        continue;
+                    DMesh3 other;
+                    if (!used.TryGetValue(j, out other))
+                        other = Inputs[j];
+                    other = Fed(fed, j, other);
+                    DMeshAABBTree3 tree;
+                    if (!trees.TryGetValue(j, out tree))
+                        trees[j] = tree = new DMeshAABBTree3(other, true);
+                    foreach (int t in ext.TriangleIndices()) {
+                        if (original.IsTriangle(t))
+                            continue;
+                        var a = new Triangle3d();
+                        ext.GetTriVertices(t, ref a.V0, ref a.V1, ref a.V2);
+                        var box = new AxisAlignedBox3d(a.V0);
+                        box.Contain(a.V1); box.Contain(a.V2);
+                        bool hit = false;
+                        tree.DoTraversal(new DMeshAABBTree3.TreeTraversal {
+                            NextBoxDF = (bx, depth) => !hit && bx.Intersects(box),
+                            NextTriangleF = tid => {
+                                if (hit)
+                                    return;
+                                var b = new Triangle3d();
+                                other.GetTriVertices(tid, ref b.V0, ref b.V1, ref b.V2);
+                                if (ExactTriangleIntersection.Intersects(ref a, ref b))
+                                    hit = true;
+                            }
+                        });
+                        if (hit) {
+                            text = "the strip of input " + kv.Key + " meets input " + j + " (the other tools were not all there when the helper checked it)";
+                            return true;
+                        }
+                    }
+                }
+            }
+            text = null;
+            return false;
+        }
+
+        // The helper for the sheet `input` against the first input, both as given; the tools of the Difference that the strip must not meet are the other inputs
+        // (as the boolean gets them: an extended sheet of an earlier try instead of the input, an open tool without a stated role as a sheet; a tool that was left
+        // out as thin is not one). On success the extended sheet is put into used. The entry is in sheetExt and the step "SheetExtension" is the last of the route
+        SolidBooleanSheetExtension ExtendSheet(int input, bool routed, SortedDictionary<int, DMesh3> used)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var tools = new List<DMesh3>();
+            var roles = new List<ExactMeshBoolean.InputRole>();
+            for (int i = 1; i < Inputs.Count; ++i) {
+                if (i == input || Inputs[i].TriangleCount == 0)
+                    continue;
+                if (ThinInputs == ThinInputModes.TreatAsEmpty && Report.ThinInputs.Exists(t => t.Index == i))
+                    continue;
+                DMesh3 tool;
+                bool extendedAlready = used.TryGetValue(i, out tool);
+                bool open = Report.InputClosed != null && i < Report.InputClosed.Length && !Report.InputClosed[i];
+                bool stated = InputRoles != null && i < InputRoles.Count;
+                ExactMeshBoolean.InputRole role = stated ? InputRoles[i] : (open ? ExactMeshBoolean.InputRole.Sheet : ExactMeshBoolean.InputRole.Solid);
+                // A sheet of the Difference whose own rim is inside the workpiece (so the sheet role refuses it too) is left out of the helper's tools: the helper's last
+                // check is the sheet role's cut of the extended sheet with the tools, which would refuse that other sheet's rim and so refuse this extension. It is
+                // extended in its turn (the sheet role names one refused sheet at a time), and by then this sheet's extension is one of its tools, so the strips are checked
+                // against each other; and the run with all extended sheets is the check of the whole
+                if (!extendedAlready && role == ExactMeshBoolean.InputRole.Sheet) {
+                    // (the probe is of the input as given: once per input in a Compute)
+                    bool pending;
+                    if (!pendingProbe.TryGetValue(i, out pending)) {
+                        var probe = new MeshSheetExtension { Sheet = Inputs[i], Workpiece = Inputs[0] };
+                        var probeClock = Stopwatch.StartNew();
+                        bool diagnosed = probe.Diagnose();
+                        sheetExtMs += probeClock.ElapsedMilliseconds;
+                        pendingProbe[i] = pending = diagnosed && probe.Report.ChosenEdges > 0;
+                    }
+                    if (pending)
+                        continue;
+                }
+                tools.Add(extendedAlready ? tool : Inputs[i]);
+                roles.Add(role);
+            }
+            var op = new MeshSheetExtension { Sheet = Inputs[input], Workpiece = Inputs[0], OtherTools = tools, OtherRoles = roles, UncutSide = UncutSide };
+            var clock = Stopwatch.StartNew();
+            op.Compute();
+            sheetExtMs += clock.ElapsedMilliseconds;
+            SheetExtensionReport hr = op.Report;
+            var e = new SolidBooleanSheetExtension {
+                Input = input, Stated = !routed, Status = op.Status, Reason = op.Status == MeshSheetExtension.ExtensionStatus.Success ? "" : (op.Error ?? op.Status.ToString()),
+                Diagonal = hr.Diagonal, Depth = hr.MaxDepth, DepthRelative = hr.MaxDepthRelative
+            };
+            string which = "input " + input + (routed ? ", an open tool that the pipeline routed to the sheet role," : ", a sheet stated in InputRoles,");
+            string reason = which + " is refused by the sheet role with RimInsideWorkpiece (a free edge of the sheet lies inside the workpiece)";
+            string change;
+            if (op.Status != MeshSheetExtension.ExtensionStatus.Success)
+                change = "the extension is refused: " + op.Status + ": " + e.Reason + "; the run goes on without it";
+            else if (!hr.Extended)
+                change = "the extension found no rim edge inside the workpiece to continue (the sheet is unchanged); the run goes on without it";
+            else {
+                e.Applied = true;
+                e.AddedTriangles = hr.NewTriangles;
+                foreach (SheetExtensionRun r in hr.Runs)
+                    if (!double.IsNaN(r.StripAreaInside))
+                        e.AddedArea += r.StripAreaInside;
+                used[input] = op.Result;
+                change = "the rim is continued up to the workpiece's surface by a strip of " + hr.NewTriangles + " triangles (the rim is at most " + e.Depth.ToString("R", inv)
+                    + " inside, " + (100 * e.DepthRelative).ToString("0.###", inv) + " % of the sheet's diagonal; the strip adds " + e.AddedArea.ToString("R", inv)
+                    + " of area inside the workpiece), and the run is done again with the extended sheet";
+            }
+            sheetExt.Add(e);
+            route.Add(new SolidBooleanRouteStep { Name = "SheetExtension", Input = input, Reason = reason, Change = change, SheetReason = ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece });
+            return e;
         }
 
         // the failures of a run that the Grid step answers: the boolean's RoundingNotClean, and a stated sheet refused with its rim inside the workpiece
@@ -1001,6 +1430,7 @@ namespace gs
             s.Change += destroyed ? "; its result is empty although the first input is not, so it is rejected and the first failure is the result"
                 : "; it failed too (" + Status + ": " + Error + "), so the first failure is the result";
             Result = null;
+            ResultProvenance = null;
             route.RemoveRange(mine, route.Count - mine);
             addStageTimes(firstReport, Report);
             firstReport.TotalMilliseconds = total.ElapsedMilliseconds;
@@ -1163,13 +1593,16 @@ namespace gs
         bool compute(Stopwatch total, bool sheetRoute)
         {
             Result = null;
+            ResultProvenance = null;
             Error = null;
             Status = PipelineStatus.NotComputed;
             BooleanStatus = ExactMeshBoolean.BooleanStatus.NotComputed;
             SheetReason = ExactMeshBoolean.SheetRefusal.None;
             Report = new SolidBooleanReport();
             Report.Route = route;
+            Report.SheetExtensions = sheetExt;
             runStart = route.Count;
+            refusedInput = -1;
             autoSheet = null;
             autoRefusal = ExactMeshBoolean.SheetRefusal.None;
             autoRefusalRouted = false;
@@ -1178,6 +1611,15 @@ namespace gs
             roundingThinParts = 0;
             roundingMeasureMs = 0;
             roundingBound = 0;
+            exactQtyMeasured = false;
+            exactRoundedVolume = 0;
+            exactQtyMeasureMs = 0;
+            topoMeasured = false;
+            topoMeasureMs = 0;
+            exactTopo = default(TopologySnapshot);
+            roundedTopo = default(TopologySnapshot);
+            preReduceTopo = default(TopologySnapshot);
+            reducedTopo = default(TopologySnapshot);
             VerificationSamples = 0;
             VerificationFallbacks = 0;
 
@@ -1196,8 +1638,12 @@ namespace gs
                 return fail(PipelineStatus.InvalidInput, "InputGrid must be 0 or a positive power of two", total);
             if ((AutomaticSteps & ~(AutomaticStepModes.Grid | AutomaticStepModes.GridBeforeFallback | AutomaticStepModes.GridAfterRoundingNotClean)) != 0)
                 return fail(PipelineStatus.InvalidInput, "AutomaticSteps is not a defined value", total);
-            if ((Verification & ~(VerificationModes.NoInventedSurface | VerificationModes.RoundingVolume)) != 0)
+            const VerificationModes allVerification = VerificationModes.NoInventedSurface | VerificationModes.RoundingVolume
+                | VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation | VerificationModes.InputIntentGuard;
+            if ((Verification & ~allVerification) != 0)
                 return fail(PipelineStatus.InvalidInput, "Verification is not a defined value", total);
+            if (SheetExtension < SheetExtensionModes.Off || SheetExtension > SheetExtensionModes.AlsoAutoRoutedTools)
+                return fail(PipelineStatus.InvalidInput, "SheetExtension is not a defined value", total);
             if (!(MaxInventedSurfaceShare >= 0) || !(MaxRoundingVolumeChange >= 0))
                 return fail(PipelineStatus.InvalidInput, "MaxInventedSurfaceShare and MaxRoundingVolumeChange must not be negative or NaN", total);
             if (!(MinThickness >= 0) || double.IsInfinity(MinThickness))
@@ -1215,6 +1661,16 @@ namespace gs
                 return fail(PipelineStatus.InvalidInput, "more InputRoles than inputs", total);
             if (UncutSide < ExactMeshBoolean.SheetUncutSides.Refuse || UncutSide > ExactMeshBoolean.SheetUncutSides.Inside)
                 return fail(PipelineStatus.InvalidInput, "UncutSide is not a defined value", total);
+            if (InputRepair < InputRepairModes.Refuse || InputRepair > InputRepairModes.ThickenOpenSheet)
+                return fail(PipelineStatus.InvalidInput, "InputRepair is not a defined value", total);
+            if (InputRepair == InputRepairModes.ThickenOpenSheet) {
+                if (!MathUtil.IsFinite(OpenSheetHalfThickness) || OpenSheetHalfThickness < 0)
+                    return fail(PipelineStatus.InvalidInput, "OpenSheetHalfThickness must be finite and >= 0", total);
+                if (OpenSheetHalfThickness == 0 && (!MathUtil.IsFinite(RelativeOpenSheetHalfThickness) || !(RelativeOpenSheetHalfThickness > 0)))
+                    return fail(PipelineStatus.InvalidInput, "RelativeOpenSheetHalfThickness must be finite and > 0", total);
+                if (!MathUtil.IsFinite(OpenSheetMiterLimit) || !(OpenSheetMiterLimit >= 1.0) || OpenSheetMiterLimit > 1e4)
+                    return fail(PipelineStatus.InvalidInput, "OpenSheetMiterLimit must be finite and in [1, 1e4]", total);
+            }
 
             // 1. the snap to InputGrid (on copies), then the cheap check per input
             var clock = Stopwatch.StartNew();
@@ -1234,8 +1690,8 @@ namespace gs
             for (int i = 0; i < n; ++i) {
                 Report.InputTriangles[i] = Inputs[i].TriangleCount;
                 Report.InputClosed[i] = ExactMeshBoolean.IsWindingClosed(given[i]);
-                // the sheet route: an open tool of a Difference whose role is not stated
-                if (sheetRoute && Operation == ExactMeshBoolean.Operations.Difference && i > 0 && !Report.InputClosed[i] && (InputRoles == null || i >= InputRoles.Count)) {
+                // the sheet route: an open tool of a Difference whose role is not stated (not when ThickenOpenSheet is explicitly requested)
+                if (sheetRoute && InputRepair != InputRepairModes.ThickenOpenSheet && Operation == ExactMeshBoolean.Operations.Difference && i > 0 && !Report.InputClosed[i] && (InputRoles == null || i >= InputRoles.Count)) {
                     if (autoSheet == null)
                         autoSheet = new bool[n];
                     autoSheet[i] = true;
@@ -1285,11 +1741,20 @@ namespace gs
 
             // 2. the boolean; an input that fails the check is tried as it is first (with Orientation = AreaMajority the boolean reorients flipped triangles, which the
             // check counts as open), and repaired only if the boolean refuses it
-            List<DMesh3> used = given;
+            // (SheetExtension: the extended sheets stand in for the sheets, after the measures above, which are those of the inputs as given; on the grid of InputGrid like the others)
+            List<DMesh3> src = given;
+            if (extended != null && extended.Count > 0) {
+                src = new List<DMesh3>(given);
+                foreach (KeyValuePair<int, DMesh3> e in extended) {
+                    int moved;
+                    src[e.Key] = grid > 0 ? Snapped(e.Value, grid, out moved) : e.Value;
+                }
+            }
+            List<DMesh3> used = src;
             if (active.Count < n) {
                 used = new List<DMesh3>(active.Count);
                 foreach (int i in active)
-                    used.Add(given[i]);
+                    used.Add(src[i]);
                 anyOpen = false;
                 foreach (int i in active)
                     anyOpen |= !Report.InputClosed[i] && !isSheet(i);
@@ -1317,6 +1782,7 @@ namespace gs
                 autoRefusalText = op.Error;
                 // (the witness is the refused sheet's index among the inputs the boolean got: active maps it to the pipeline's index)
                 autoRefusalRouted = op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count && autoSheet[active[op.SheetWitnessMesh]];
+                refusedInput = op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count ? active[op.SheetWitnessMesh] : -1;
                 return fail(PipelineStatus.BooleanFailed, op.Status + ": " + op.Error, total);
             }
             if (anyOpen && op.Status == ExactMeshBoolean.BooleanStatus.OpenInput) {
@@ -1397,6 +1863,8 @@ namespace gs
             if (op.Status != ExactMeshBoolean.BooleanStatus.Success && !thinOnly) {
                 BooleanStatus = op.Status;
                 SheetReason = op.SheetReason;
+                if (op.Status == ExactMeshBoolean.BooleanStatus.SheetRefused && op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count)
+                    refusedInput = active[op.SheetWitnessMesh];
                 return fail(op.Status == ExactMeshBoolean.BooleanStatus.OpenInput ? PipelineStatus.OpenInput : PipelineStatus.BooleanFailed, op.Status + ": " + op.Error, total);
             }
             Report.InsideOutCells = op.InsideOutCells;
@@ -1413,15 +1881,37 @@ namespace gs
             DMesh3 mesh = thinOnly ? op.Rounding.Mesh : op.Result;
             BooleanStatus = op.Status;
             Report.BooleanTriangles = mesh.TriangleCount;
-            // Verification RoundingVolume: the change of the parts that the rounding may move without a relative reading (RoundingVolumeThinChangeOf), of this
+            // Verification RoundingVolume / ExactQuantities: the change of the parts that the rounding may move without a relative reading (RoundingVolumeThinChangeOf), of this
             // run's boolean result (a later run, the retry or the fallback, replaces it; its time is counted only if it is the run that is the result)
             roundingExplained = 0;
             roundingThinParts = 0;
             roundingMeasureMs = 0;
-            if ((Verification & VerificationModes.RoundingVolume) != 0 && roundingRan && op.Rounding != null) {
+            if ((Verification & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0 && roundingRan && op.Rounding != null) {
                 var partsClock = Stopwatch.StartNew();
                 roundingExplained = RoundingVolumeThinChangeOf(op.Rounding, mesh, out roundingThinParts);
                 roundingMeasureMs = partsClock.ElapsedMilliseconds;
+            }
+            if ((Verification & VerificationModes.ExactQuantities) != 0) {
+                var qtyClock = Stopwatch.StartNew();
+                double vMin, vMax, aMin, aMax;
+                exactQtyMeasured = ComputeExactQuantities(op, out vMin, out vMax, out aMin, out aMax);
+                Report.ExactVolumeMin = vMin;
+                Report.ExactVolumeMax = vMax;
+                Report.ExactAreaMin = aMin;
+                Report.ExactAreaMax = aMax;
+                exactRoundedVolume = ComponentShiftedVolume(mesh);
+                exactQtyMeasureMs = qtyClock.ElapsedMilliseconds;
+            }
+            if ((Verification & VerificationModes.TopologyPreservation) != 0) {
+                var topoClock = Stopwatch.StartNew();
+                exactTopo = MeasureTopology(op.CertificateAssembled);
+                roundedTopo = MeasureTopology(mesh);
+                Report.ExactComponents = exactTopo.Components;
+                Report.ExactEulerCharacteristic = exactTopo.Euler;
+                Report.RoundedComponents = roundedTopo.Components;
+                Report.RoundedEulerCharacteristic = roundedTopo.Euler;
+                topoMeasured = true;
+                topoMeasureMs = topoClock.ElapsedMilliseconds;
             }
             // the sheet route followed the orientation of the sheets as given: the share of the first input that the Difference removed goes
             // into the steps, so that a sheet oriented the other way than meant shows (the volumes in doubles: a number for the reader)
@@ -1446,6 +1936,14 @@ namespace gs
                 if (Report.RemovedThinSolids.Count > 0)
                     Report.ContactsBoolean = countContacts(mesh, null);
             }
+            if ((Verification & VerificationModes.TopologyPreservation) != 0) {
+                if (Report.RemovedThinSolids.Count > 0) {
+                    var topoClock = Stopwatch.StartNew();
+                    preReduceTopo = MeasureTopology(mesh);
+                    topoMeasureMs += topoClock.ElapsedMilliseconds;
+                } else
+                    preReduceTopo = roundedTopo;
+            }
 
             // Verification NoInventedSurface: the boolean's result against the inputs as passed (before the reduction, see Verification)
             if ((Verification & VerificationModes.NoInventedSurface) != 0) {
@@ -1460,6 +1958,7 @@ namespace gs
             bool pairAlways = PairContacts || PairContactsMode == PairContactsModes.On;
             DMesh3 spare = null;
             if (!pairAlways && PairContactsMode == PairContactsModes.Auto && Report.ContactsBoolean > 0 && !(MaxDeviation > 0 && MaxDeviationTwoSided)
+                && !(PreserveTriangleGroups && hasGroupBoundaries(mesh))
                 && (TargetTriangleCount > 0 || TargetFraction > 0 || MinEdgeLength > 0 || MaxQuadricError > 0))
                 spare = new DMesh3(mesh);      // (not compacted: the same ids as the mesh of the first reduction, so the second reduction is the one of On)
             clock.Restart();
@@ -1470,6 +1969,31 @@ namespace gs
             if (Cancellation.IsCancellationRequested)
                 return fail(PipelineStatus.Cancelled, "cancelled", total);
             DMesh3 result = new DMesh3(mesh, true);
+            TriangleProvenance[] opProv = thinOnly ? op.RoundingProvenance : op.ResultProvenance;
+            if (TrackFaceProvenance && Report.StopReason == SolidBooleanStopReason.NotReduced && opProv != null) {
+                HashSet<int> repairedSet = null;
+                if (Report.RepairedInputs.Count > 0) {
+                    repairedSet = new HashSet<int>();
+                    foreach (SolidBooleanInputRepair r in Report.RepairedInputs)
+                        repairedSet.Add(r.Index);
+                }
+                var prov = new TriangleProvenance[result.MaxTriangleID];
+                for (int i = 0; i < prov.Length; ++i)
+                    prov[i] = TriangleProvenance.None;
+                int newTid = 0;
+                foreach (int oldTid in mesh.TriangleIndices()) {
+                    if (oldTid < opProv.Length && opProv[oldTid].IsValid) {
+                        TriangleProvenance p = opProv[oldTid];
+                        int mappedMesh = p.MeshIndex < active.Count ? active[p.MeshIndex] : p.MeshIndex;
+                        if (repairedSet == null || repairedSet.Contains(mappedMesh) == false)
+                            prov[newTid] = new TriangleProvenance { MeshIndex = mappedMesh, SourceTriangle = p.SourceTriangle, Reversed = p.Reversed };
+                    }
+                    newTid++;
+                }
+                ResultProvenance = prov;
+            } else if (TrackFaceProvenance && Report.StopReason == SolidBooleanStopReason.EmptyResult && result.TriangleCount == 0) {
+                ResultProvenance = new TriangleProvenance[0];
+            }
 
             // 4. the final check
             clock.Restart();
@@ -1510,6 +2034,14 @@ namespace gs
                 if (Cancellation.IsCancellationRequested)
                     return fail(PipelineStatus.Cancelled, "cancelled", total);
                 Report.FinalCheckMilliseconds += clock.ElapsedMilliseconds;
+            }
+
+            if ((Verification & VerificationModes.TopologyPreservation) != 0) {
+                var topoClock = Stopwatch.StartNew();
+                reducedTopo = MeasureTopology(result);
+                Report.ReducedComponents = reducedTopo.Components;
+                Report.ReducedEulerCharacteristic = reducedTopo.Euler;
+                topoMeasureMs += topoClock.ElapsedMilliseconds;
             }
 
             Result = result;
@@ -1847,6 +2379,9 @@ namespace gs
         bool emptyResult(string detail, Stopwatch total)
         {
             Result = new DMesh3();
+            if (PreserveTriangleGroups)
+                Result.EnableTriangleGroups(0);
+            ResultProvenance = TrackFaceProvenance ? new TriangleProvenance[0] : null;
             Status = PipelineStatus.Success;
             BooleanStatus = ExactMeshBoolean.BooleanStatus.NotComputed;
             Report.StopReason = SolidBooleanStopReason.EmptyResult;
@@ -2467,6 +3002,14 @@ namespace gs
             var op = new ExactMeshBoolean(meshes, Operation);
             op.Orientation = Orientation;
             op.CountInsideOutCells = true;      // (the InsideOutInput refusal and Report.InsideOutCells)
+            op.PreserveTriangleGroups = PreserveTriangleGroups;
+            op.TrackFaceProvenance = TrackFaceProvenance;
+            if (GroupOffsets != null) {
+                var offsets = new int[active.Count];
+                for (int k = 0; k < active.Count; ++k)
+                    offsets[k] = active[k] < GroupOffsets.Length ? GroupOffsets[active[k]] : 0;
+                op.GroupOffsets = offsets;
+            }
             if (ConfigureBoolean != null)
                 ConfigureBoolean(op);
             // (the roles of the inputs the boolean gets, in its order)
@@ -2480,8 +3023,9 @@ namespace gs
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
             op.Cancellation = Cancellation;
-            // (the rounding repair that this boolean creates records the components it found, for RoundingVolume)
-            MeshRoundingRepair.RecordComponentsOfNewRepairs = (Verification & VerificationModes.RoundingVolume) != 0;
+            op.RecordCertificate = (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
+            // (the rounding repair that this boolean creates records the components it found, for RoundingVolume / ExactQuantities)
+            MeshRoundingRepair.RecordComponentsOfNewRepairs = (Verification & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0;
             try {
                 op.Compute();
             } finally {
@@ -2500,6 +3044,14 @@ namespace gs
         double roundingExplained;
         int roundingThinParts;
         long roundingMeasureMs;
+        // ExactQuantities: whether the exact surface E_s was measured, the local-shifted rounded volume before MinThickness/reduction, and time taken
+        bool exactQtyMeasured;
+        double exactRoundedVolume;
+        long exactQtyMeasureMs;
+        // TopologyPreservation: snapshots of exact E_s, post-rounding, pre-reduction (post-MinThickness), and final post-reduction meshes
+        bool topoMeasured;
+        long topoMeasureMs;
+        TopologySnapshot exactTopo, roundedTopo, preReduceTopo, reducedTopo;
         // the bound that the rounding repair of the run's last boolean applied (MeshRoundingRepair.MaxLength: the largest over the components of the mesh before
         // the repair), 0 if it did not run
         double roundingBound;
@@ -2570,9 +3122,17 @@ namespace gs
             if (mesh.TriangleCount == 0)
                 return true;
             double largest = Math.Max(LargestUsedCoordinate(new[] { mesh }), LargestUsedCoordinate(Inputs));
+            // (the references are the inputs as passed: Inputs is never changed by the run, the repair and the snap work on copies. With SheetExtension the
+            // extended sheets are references too: the strip is a surface that the caller's sheet was continued by, not one that a repair made up)
+            IList<DMesh3> references = Inputs;
+            if (extended != null && extended.Count > 0) {
+                var all = new List<DMesh3>(Inputs);
+                all.AddRange(extended.Values);
+                references = all;
+                largest = Math.Max(largest, LargestUsedCoordinate(extended.Values));
+            }
             Report.InventedSurfaceTolerance = InventedSurfaceToleranceOf(roundingBound, largest, grid);
-            // (the references are the inputs as passed: Inputs is never changed by the run, the repair and the snap work on copies)
-            InventedSurfaceMeasure m = InventedSurfaceOf(mesh, Inputs, Report.InventedSurfaceTolerance, Cancellation);
+            InventedSurfaceMeasure m = InventedSurfaceOf(mesh, references, Report.InventedSurfaceTolerance, Cancellation);
             if (m == null)
                 return false;
             Report.InventedSurfaceShare = m.Share;
@@ -2756,6 +3316,76 @@ namespace gs
                             + r(MaxRoundingVolumeChange) + " and the floor " + r(floor));
                 }
             }
+            if ((Verification & VerificationModes.ExactQuantities) != 0) {
+                Report.VerificationMilliseconds += exactQtyMeasureMs;
+                if ((Verification & VerificationModes.RoundingVolume) == 0)
+                    Report.VerificationMilliseconds += roundingMeasureMs;
+                if (!exactQtyMeasured) {
+                    if (Result.TriangleCount > 0)
+                        failures.Add("ExactQuantities: exact boolean surface was not recorded for a non-empty result");
+                    else
+                        text.Add("ExactQuantities: no boolean surface, volume [0, 0], area [0, 0]");
+                } else {
+                    double vLo = Report.ExactVolumeMin, vHi = Report.ExactVolumeMax;
+                    double aLo = Report.ExactAreaMin, aHi = Report.ExactAreaMax;
+                    double floor = RoundingVolumeFloor();
+                    double adjusted = exactRoundedVolume - roundingExplained;
+                    double dV = adjusted < vLo ? vLo - adjusted : (adjusted > vHi ? adjusted - vHi : 0.0);
+                    double basis = Math.Max(Math.Abs(vLo), Math.Abs(vHi));
+                    text.Add("ExactQuantities: exact volume [" + r(vLo) + ", " + r(vHi) + "], exact area [" + r(aLo) + ", " + r(aHi)
+                        + "], rounded volume " + r(exactRoundedVolume) + ", distance to interval " + r(dV) + " (limit " + r(MaxRoundingVolumeChange) + ", floor " + r(floor) + ")");
+                    if (!IsFinite(vLo) || !IsFinite(vHi) || !IsFinite(aLo) || !IsFinite(aHi) || !IsFinite(exactRoundedVolume) || !IsFinite(roundingExplained) || !IsFinite(dV) || !IsFinite(floor))
+                        failures.Add("ExactQuantities: exact or rounded quantity is not finite (volume [" + r(vLo) + ", " + r(vHi) + "], area [" + r(aLo) + ", " + r(aHi) + "], rounded " + r(exactRoundedVolume) + ")");
+                    else if (!double.IsPositiveInfinity(MaxRoundingVolumeChange) && (basis > 0 ? dV > MaxRoundingVolumeChange * basis : dV > 0) && dV > floor)
+                        failures.Add("ExactQuantities: rounded volume " + r(exactRoundedVolume) + " (adjusted " + r(adjusted) + ") differs from exact volume interval [" + r(vLo) + ", " + r(vHi)
+                            + "] by " + r(dV) + ", more than MaxRoundingVolumeChange " + r(MaxRoundingVolumeChange) + " and floor " + r(floor));
+                }
+            }
+            if ((Verification & VerificationModes.TopologyPreservation) != 0) {
+                Report.VerificationMilliseconds += topoMeasureMs;
+                if (!topoMeasured) {
+                    if (Result.TriangleCount > 0)
+                        failures.Add("TopologyPreservation: exact boolean surface was not recorded for a non-empty result");
+                    else
+                        text.Add("TopologyPreservation: no boolean surface (0 components, Euler 0)");
+                } else {
+                    text.Add("TopologyPreservation: exact (" + Report.ExactComponents + " comp, Euler " + Report.ExactEulerCharacteristic
+                        + ") -> rounded (" + Report.RoundedComponents + " comp, Euler " + Report.RoundedEulerCharacteristic
+                        + ") -> reduced (" + Report.ReducedComponents + " comp, Euler " + Report.ReducedEulerCharacteristic + ")");
+                    string why;
+                    if (!TopologyMatches(exactTopo, roundedTopo, Report.RoundingRemoved.Count, out why))
+                        failures.Add("TopologyPreservation (exact -> rounded): " + why);
+                    if (Report.RemovedThinSolids.Count > 0) {
+                        int removedShells = 0;
+                        foreach (SolidBooleanThinSolid s in Report.RemovedThinSolids)
+                            removedShells += s.Shells;
+                        if (!TopologyMatches(roundedTopo, preReduceTopo, removedShells, out why))
+                            failures.Add("TopologyPreservation (rounded -> post-MinThickness): " + why);
+                    }
+                    if (!TopologyMatches(preReduceTopo, reducedTopo, 0, out why))
+                        failures.Add("TopologyPreservation (pre-reduction -> reduced): " + why);
+                }
+            }
+            if ((Verification & VerificationModes.InputIntentGuard) != 0) {
+                bool intentFail = false;
+                if (Report.InputsWithWindingOutsideZeroOne.Count > 0) {
+                    intentFail = true;
+                    failures.Add("InputIntentGuard: closed input(s) [" + string.Join(", ", Report.InputsWithWindingOutsideZeroOne)
+                        + "] have winding number outside {0, 1} (outward cavity wall or self-overlapping input)");
+                }
+                if (KindOf(Status, Result, Report, ThinInputs, Operation) == SolidBooleanResultKind.EmptyAfterRounding) {
+                    intentFail = true;
+                    failures.Add("InputIntentGuard: result is EmptyAfterRounding (non-empty exact boolean result was emptied by rounding, thin-solid removal, or ThinInputs.TreatAsEmpty)");
+                }
+                text.Add(intentFail ? "InputIntentGuard: refused" : "InputIntentGuard: ok");
+            }
+            if (Report.SheetExtensions.Exists(x => x.InResult) && (Verification & VerificationModes.NoInventedSurface) != 0) {
+                double added = 0;
+                foreach (SolidBooleanSheetExtension x in Report.SheetExtensions)
+                    if (x.InResult)
+                        added += x.AddedArea;
+                text.Add("SheetExtension: the strip of the extended sheet(s) is a reference surface of NoInventedSurface; it adds " + r(added) + " of area inside the workpiece (Report.SheetExtensions)");
+            }
             step("Verification", -1, "Verification = " + Verification, string.Join("; ", text) + (failures.Count > 0 ? "; refused" : "; passed"));
             Report.VerificationMilliseconds += clock.ElapsedMilliseconds;
             if (failures.Count == 0) {
@@ -2763,6 +3393,476 @@ namespace gs
                 return true;
             }
             return fail(PipelineStatus.VerificationFailed, string.Join("; ", failures), total);
+        }
+
+        // ---- ExactQuantities (sound ExactInterval volume & area enclosure on exact E_s) ----
+
+        struct ExactInterval3
+        {
+            public readonly ExactInterval X, Y, Z;
+            public ExactInterval3(ExactInterval x, ExactInterval y, ExactInterval z) { X = x; Y = y; Z = z; }
+            public static ExactInterval3 operator -(ExactInterval3 a, ExactInterval3 b) => new ExactInterval3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+            public ExactInterval3 Cross(ExactInterval3 b) => new ExactInterval3(Y * b.Z - Z * b.Y, Z * b.X - X * b.Z, X * b.Y - Y * b.X);
+            public ExactInterval Dot(ExactInterval3 b) => X * b.X + Y * b.Y + Z * b.Z;
+        }
+
+        // Power-of-two exponent S with 2^S >= x for strictly positive finite double x (so ScaleB(x, -S) lies in [0.5, 1) for normal x)
+        internal static int CeilLog2(double x)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(x);
+            int rawExp = (int)((bits >> 52) & 0x7FF);
+            if (rawExp == 0) {
+                // subnormal: scale up by 2^54 into the normal range
+                double scaled = ExactPoint3.ScaleB(x, 54);
+                int sExp = (int)((BitConverter.DoubleToInt64Bits(scaled) >> 52) & 0x7FF) - 1023;
+                return sExp - 54 + 1;
+            }
+            return rawExp - 1023 + 1;
+        }
+
+        internal static int ClampExp(long exp) => exp < -4096 ? -4096 : (exp > 4096 ? 4096 : (int)exp);
+
+        /// <summary>
+        /// Signed volume of a mesh computed per connected component shifted to each component's first triangle-referenced vertex
+        /// using (p - o) . ((q - p) x (r - p)) / 6. Ignores unreferenced vertices and avoids catastrophic cancellation on
+        /// UTM / distant multi-component results.
+        /// </summary>
+        internal static double ComponentShiftedVolume(DMesh3 mesh)
+        {
+            if (mesh == null || mesh.TriangleCount == 0)
+                return 0;
+            var visited = new bool[mesh.MaxTriangleID];
+            var queue = new Queue<int>();
+            double total = 0;
+            foreach (int seed in mesh.TriangleIndices()) {
+                if (visited[seed]) continue;
+                visited[seed] = true;
+                queue.Enqueue(seed);
+                Vector3d o = mesh.GetVertex(mesh.GetTriangle(seed).a);
+                double compV6 = 0;
+                while (queue.Count > 0) {
+                    int t = queue.Dequeue();
+                    Index3i tv = mesh.GetTriangle(t);
+                    Vector3d p = mesh.GetVertex(tv.a), q = mesh.GetVertex(tv.b), r = mesh.GetVertex(tv.c);
+                    compV6 += (p - o).Dot((q - p).Cross(r - p));
+                    Index3i nbrs = mesh.GetTriNeighbourTris(t);
+                    for (int k = 0; k < 3; ++k) {
+                        int nt = nbrs[k];
+                        if (nt != DMesh3.InvalidID && !visited[nt]) {
+                            visited[nt] = true;
+                            queue.Enqueue(nt);
+                        }
+                    }
+                }
+                total += compV6 / 6.0;
+            }
+            return total;
+        }
+
+        static bool isClosedMesh(DMesh3 m)
+        {
+            if (m == null || m.TriangleCount == 0)
+                return false;
+            foreach (int eid in m.EdgeIndices())
+                if (m.GetEdgeT(eid).b == DMesh3.InvalidID)
+                    return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Computes sound double interval enclosures [volMin, volMax] and [areaMin, areaMax] of the exact unrounded surface E_s
+        /// (op.Arrangement kept pieces, before rounding and before reduction), in caller input units. Arrangement grid points are
+        /// already relative to arr.Center; for closed surfaces an additional local shift is applied (per component in the exact
+        /// fallback). Input vertices use deterministic Approx ± ApproxError (zero BigInteger work); implicit seam vertices use
+        /// deterministic ExactPoint3 enclosures so interval endpoints are independent of parallel thread schedules. Falls back to
+        /// per-component exact BigInteger enclosures whenever any point overflows double range or relative width exceeds 1e-11.
+        /// Serial, deterministic, scales bit-for-bit under exact 2^k coordinate scaling.
+        /// </summary>
+        internal static bool ComputeExactQuantities(ExactMeshBoolean op, out double volMin, out double volMax, out double areaMin, out double areaMax, bool forceExactFallback = false)
+        {
+            volMin = volMax = areaMin = areaMax = 0;
+            ExactMeshArrangement arr = op != null ? op.Arrangement : null;
+            bool[] keep = op != null ? op.CertificateKeep : null;
+            bool[] flip = op != null ? op.CertificateFlip : null;
+            if (arr == null || keep == null || flip == null || keep.Length != arr.Output.Count)
+                return false;
+            List<ExactMeshArrangement.OutputTriangle> output = arr.Output;
+            int firstKeptPoint = -1;
+            for (int i = 0; i < output.Count; ++i)
+                if (keep[i]) { firstKeptPoint = output[i].A; break; }
+            if (firstKeptPoint < 0)
+                return true;
+            bool canShift = isClosedMesh(op.CertificateAssembled);
+            if (!forceExactFallback && tryFastExactQuantities(arr, keep, flip, firstKeptPoint, canShift, out volMin, out volMax, out areaMin, out areaMax)) {
+                double vMag = Math.Max(Math.Abs(volMin), Math.Abs(volMax));
+                double aMag = Math.Max(Math.Abs(areaMin), Math.Abs(areaMax));
+                bool tightV = IsFinite(volMin) && IsFinite(volMax) && (vMag == 0 ? (volMax - volMin) == 0 : (volMax - volMin) <= 1e-11 * vMag);
+                bool tightA = IsFinite(areaMin) && IsFinite(areaMax) && (aMag == 0 ? (areaMax - areaMin) == 0 : (areaMax - areaMin) <= 1e-11 * aMag);
+                if (tightV && tightA)
+                    return true;
+            }
+            exactFallbackQuantities(arr, keep, flip, canShift, out volMin, out volMax, out areaMin, out areaMax);
+            return true;
+        }
+
+        static bool tryFastExactQuantities(ExactMeshArrangement arr, bool[] keep, bool[] flip, int firstKeptPoint, bool canShift,
+            out double volMin, out double volMax, out double areaMin, out double areaMax)
+        {
+            volMin = volMax = areaMin = areaMax = 0;
+            List<ExactMeshArrangement.OutputTriangle> output = arr.Output;
+            var exactImpl = new Dictionary<int, ExactPoint3>();
+            double maxAbs = 0;
+            for (int i = 0; i < output.Count; ++i) {
+                if (!keep[i]) continue;
+                var ot = output[i];
+                for (int k = 0; k < 3; ++k) {
+                    int id = k == 0 ? ot.A : k == 1 ? ot.B : ot.C;
+                    if (arr.KindOf(id) == ExactMeshArrangement.PointKind.Input) {
+                        Vector3d a = arr.Approx(id);
+                        double err = arr.ApproxError(id);
+                        if (!IsFinite(a.x) || !IsFinite(a.y) || !IsFinite(a.z) || !IsFinite(err) || err < 0)
+                            return false;
+                        // include err so maxAbs == 0 strictly implies exact (0,0,0) with zero error
+                        double m = Math.Max(err, Math.Max(Math.Abs(a.x), Math.Max(Math.Abs(a.y), Math.Abs(a.z))));
+                        if (m > maxAbs) maxAbs = m;
+                    } else {
+                        ExactPoint3 ep;
+                        if (!exactImpl.TryGetValue(id, out ep))
+                            exactImpl[id] = ep = arr.Exact(id);
+                        double dx = ExactPoint3.ToDouble(ep.X, ep.W, 0);
+                        double dy = ExactPoint3.ToDouble(ep.Y, ep.W, 0);
+                        double dz = ExactPoint3.ToDouble(ep.Z, ep.W, 0);
+                        if (!IsFinite(dx) || !IsFinite(dy) || !IsFinite(dz))
+                            return false;
+                        double m = Math.Max(Math.Abs(dx), Math.Max(Math.Abs(dy), Math.Abs(dz)));
+                        if (m == 0 && (!ep.X.IsZero || !ep.Y.IsZero || !ep.Z.IsZero))
+                            return false; // sub-double non-zero rational: use exact fallback
+                        if (m > maxAbs) maxAbs = m;
+                    }
+                }
+            }
+            if (maxAbs == 0)
+                return true;
+            int S = CeilLog2(maxAbs);
+            Vector3d shift = Vector3d.Zero;
+            if (canShift) {
+                if (arr.KindOf(firstKeptPoint) == ExactMeshArrangement.PointKind.Input) {
+                    Vector3d a0 = arr.Approx(firstKeptPoint);
+                    shift = new Vector3d(ExactPoint3.ScaleB(a0.x, -S), ExactPoint3.ScaleB(a0.y, -S), ExactPoint3.ScaleB(a0.z, -S));
+                } else {
+                    ExactPoint3 ep0 = exactImpl[firstKeptPoint];
+                    shift = new Vector3d(ExactPoint3.ToDouble(ep0.X, ep0.W, -S), ExactPoint3.ToDouble(ep0.Y, ep0.W, -S), ExactPoint3.ToDouble(ep0.Z, ep0.W, -S));
+                }
+            }
+            var cache = new ExactInterval3[arr.PointCount];
+            var hasCache = new bool[arr.PointCount];
+            ExactInterval v6 = ExactInterval.Of(0), a2 = ExactInterval.Of(0);
+            for (int i = 0; i < output.Count; ++i) {
+                if (!keep[i]) continue;
+                var ot = output[i];
+                int i0 = ot.A, i1 = flip[i] ? ot.C : ot.B, i2 = flip[i] ? ot.B : ot.C;
+                if (!hasCache[i0]) { cache[i0] = makeFastInterval3(arr, exactImpl, i0, S, canShift, shift); hasCache[i0] = true; }
+                if (!hasCache[i1]) { cache[i1] = makeFastInterval3(arr, exactImpl, i1, S, canShift, shift); hasCache[i1] = true; }
+                if (!hasCache[i2]) { cache[i2] = makeFastInterval3(arr, exactImpl, i2, S, canShift, shift); hasCache[i2] = true; }
+                ExactInterval3 p0 = cache[i0], p1 = cache[i1], p2 = cache[i2];
+                ExactInterval3 cross = (p1 - p0).Cross(p2 - p0);
+                v6 = v6 + p0.Dot(cross);
+                a2 = a2 + ExactInterval.Sqrt(ExactInterval.Square(cross.X) + ExactInterval.Square(cross.Y) + ExactInterval.Square(cross.Z));
+            }
+            ExactInterval vol = BooleanVolumeGradient.scale(v6 / ExactInterval.Of(6.0), ClampExp(3L * ((long)S + arr.ScaleExp)));
+            ExactInterval area = BooleanVolumeGradient.scale(a2 * ExactInterval.Of(0.5), ClampExp(2L * ((long)S + arr.ScaleExp)));
+            volMin = vol.Lo;
+            volMax = vol.Hi;
+            areaMin = Math.Max(0.0, area.Lo);
+            areaMax = area.Hi;
+            return true;
+        }
+
+        static ExactInterval3 makeFastInterval3(ExactMeshArrangement arr, Dictionary<int, ExactPoint3> exactImpl, int id, int S, bool canShift, Vector3d shift)
+        {
+            ExactInterval sx, sy, sz;
+            ExactPoint3 ep;
+            if (exactImpl.TryGetValue(id, out ep)) {
+                sx = BooleanVolumeGradient.enclose(ep.X, ep.W, -S);
+                sy = BooleanVolumeGradient.enclose(ep.Y, ep.W, -S);
+                sz = BooleanVolumeGradient.enclose(ep.Z, ep.W, -S);
+            } else {
+                Vector3d a = arr.Approx(id);
+                double err = arr.ApproxError(id);
+                sx = BooleanVolumeGradient.scale(ExactInterval.Of(a.x), -S);
+                sy = BooleanVolumeGradient.scale(ExactInterval.Of(a.y), -S);
+                sz = BooleanVolumeGradient.scale(ExactInterval.Of(a.z), -S);
+                if (err > 0) {
+                    ExactInterval se = BooleanVolumeGradient.scale(ExactInterval.Of(err), -S);
+                    ExactInterval eIv = new ExactInterval(-se.Hi, se.Hi);
+                    sx = sx + eIv; sy = sy + eIv; sz = sz + eIv;
+                }
+            }
+            if (canShift) {
+                sx = sx - ExactInterval.Of(shift.x);
+                sy = sy - ExactInterval.Of(shift.y);
+                sz = sz - ExactInterval.Of(shift.z);
+            }
+            return new ExactInterval3(sx, sy, sz);
+        }
+
+        static int ufFind(int[] parent, int x)
+        {
+            while (parent[x] != x) x = parent[x] = parent[parent[x]];
+            return x;
+        }
+
+        static void ufUnion(int[] parent, int a, int b)
+        {
+            a = ufFind(parent, a); b = ufFind(parent, b);
+            if (a < b) parent[b] = a;
+            else if (b < a) parent[a] = b;
+        }
+
+        static void exactFallbackQuantities(ExactMeshArrangement arr, bool[] keep, bool[] flip, bool canShift,
+            out double volMin, out double volMax, out double areaMin, out double areaMax)
+        {
+            List<ExactMeshArrangement.OutputTriangle> output = arr.Output;
+            // Group kept pieces by shared arrangement points so distant disconnected closed components each get their own exact local origin
+            var parent = new int[arr.PointCount];
+            for (int p = 0; p < parent.Length; ++p) parent[p] = p;
+            if (canShift) {
+                for (int i = 0; i < output.Count; ++i) {
+                    if (!keep[i]) continue;
+                    var ot = output[i];
+                    ufUnion(parent, ot.A, ot.B);
+                    ufUnion(parent, ot.A, ot.C);
+                }
+            }
+            var compIndices = new Dictionary<int, List<int>>();
+            var compOrder = new List<int>();
+            for (int i = 0; i < output.Count; ++i) {
+                if (!keep[i]) continue;
+                int root = canShift ? ufFind(parent, output[i].A) : 0;
+                List<int> list;
+                if (!compIndices.TryGetValue(root, out list)) {
+                    compIndices[root] = list = new List<int>();
+                    compOrder.Add(root);
+                }
+                list.Add(i);
+            }
+            var exactPts = new Dictionary<int, ExactPoint3>();
+            Func<int, ExactPoint3> getExact = id => {
+                ExactPoint3 p;
+                if (!exactPts.TryGetValue(id, out p))
+                    exactPts[id] = p = arr.Exact(id);
+                return p;
+            };
+            ExactPoint3 zeroPt = ExactPoint3.FromInteger(BigInteger.Zero, BigInteger.Zero, BigInteger.Zero);
+            ExactInterval totalVol = ExactInterval.Of(0), totalArea = ExactInterval.Of(0);
+            for (int c = 0; c < compOrder.Count; ++c) {
+                List<int> tris = compIndices[compOrder[c]];
+                ExactPoint3 origin = canShift ? getExact(output[tris[0]].A) : zeroPt;
+                long top = long.MinValue;
+                for (int ti = 0; ti < tris.Count; ++ti) {
+                    var ot = output[tris[ti]];
+                    for (int k = 0; k < 3; ++k) {
+                        ExactPoint3 p = getExact(k == 0 ? ot.A : k == 1 ? ot.B : ot.C);
+                        BigInteger dx = p.X * origin.W - origin.X * p.W;
+                        BigInteger dy = p.Y * origin.W - origin.Y * p.W;
+                        BigInteger dz = p.Z * origin.W - origin.Z * p.W;
+                        if (!dx.IsZero || !dy.IsZero || !dz.IsZero) {
+                            long mag = Math.Max(ExactPoint3.BitLength(BigInteger.Abs(dx)),
+                                Math.Max(ExactPoint3.BitLength(BigInteger.Abs(dy)), ExactPoint3.BitLength(BigInteger.Abs(dz))))
+                                - ExactPoint3.BitLength(BigInteger.Abs(p.W * origin.W)) + 1;
+                            if (mag > top) top = mag;
+                        }
+                    }
+                }
+                if (top == long.MinValue)
+                    continue;
+                int S = (int)Math.Max(int.MinValue / 4, Math.Min(int.MaxValue / 4, top));
+                var cache = new Dictionary<int, ExactInterval3>();
+                Func<int, ExactInterval3> getPt = id => {
+                    ExactInterval3 iv;
+                    if (cache.TryGetValue(id, out iv)) return iv;
+                    ExactPoint3 p = getExact(id);
+                    BigInteger den = p.W * origin.W;
+                    iv = new ExactInterval3(
+                        BooleanVolumeGradient.enclose(p.X * origin.W - origin.X * p.W, den, -S),
+                        BooleanVolumeGradient.enclose(p.Y * origin.W - origin.Y * p.W, den, -S),
+                        BooleanVolumeGradient.enclose(p.Z * origin.W - origin.Z * p.W, den, -S));
+                    cache[id] = iv;
+                    return iv;
+                };
+                ExactInterval v6 = ExactInterval.Of(0), a2 = ExactInterval.Of(0);
+                for (int ti = 0; ti < tris.Count; ++ti) {
+                    int i = tris[ti];
+                    var ot = output[i];
+                    ExactInterval3 p0 = getPt(ot.A);
+                    ExactInterval3 p1 = getPt(flip[i] ? ot.C : ot.B);
+                    ExactInterval3 p2 = getPt(flip[i] ? ot.B : ot.C);
+                    ExactInterval3 cross = (p1 - p0).Cross(p2 - p0);
+                    v6 = v6 + p0.Dot(cross);
+                    a2 = a2 + ExactInterval.Sqrt(ExactInterval.Square(cross.X) + ExactInterval.Square(cross.Y) + ExactInterval.Square(cross.Z));
+                }
+                totalVol = totalVol + BooleanVolumeGradient.scale(v6 / ExactInterval.Of(6.0), ClampExp(3L * ((long)S + arr.ScaleExp)));
+                totalArea = totalArea + BooleanVolumeGradient.scale(a2 * ExactInterval.Of(0.5), ClampExp(2L * ((long)S + arr.ScaleExp)));
+            }
+            volMin = totalVol.Lo;
+            volMax = totalVol.Hi;
+            areaMin = Math.Max(0.0, totalArea.Lo);
+            areaMax = totalArea.Hi;
+        }
+
+        // ---- TopologyPreservation (components, Euler characteristic V - E + F, per-component exact VolumeSign) ----
+
+        internal struct TopologyComponent : IComparable<TopologyComponent>
+        {
+            public int Vertices, Edges, Triangles, Euler, VolumeSign;
+            public bool Closed;
+
+            public int CompareTo(TopologyComponent other)
+            {
+                int c = Closed.CompareTo(other.Closed); if (c != 0) return c;
+                c = Euler.CompareTo(other.Euler); if (c != 0) return c;
+                return VolumeSign.CompareTo(other.VolumeSign);
+            }
+        }
+
+        internal struct TopologySnapshot
+        {
+            public int Components, Euler;
+            public TopologyComponent[] Parts;
+        }
+
+        /// <summary>
+        /// Connected components (triangle edge adjacency), per-component Euler characteristic (V - E + F), closedness, and
+        /// exact VolumeSign (ExactPredicates.VolumeSign). Serial and deterministic.
+        /// </summary>
+        internal static TopologySnapshot MeasureTopology(DMesh3 mesh)
+        {
+            if (mesh == null || mesh.TriangleCount == 0)
+                return new TopologySnapshot { Components = 0, Euler = 0, Parts = new TopologyComponent[0] };
+            var visited = new bool[mesh.MaxTriangleID];
+            var vertStamp = new int[mesh.MaxVertexID];
+            var vertLocal = new int[mesh.MaxVertexID];
+            var edgeStamp = new int[mesh.MaxEdgeID];
+            var queue = new Queue<int>();
+            var compTris = new List<int>();
+            var compVerts = new List<int>();
+            var parts = new List<TopologyComponent>();
+            int totalEuler = 0, stamp = 0;
+            foreach (int seed in mesh.TriangleIndices()) {
+                if (visited[seed]) continue;
+                stamp++;
+                visited[seed] = true;
+                queue.Enqueue(seed);
+                compTris.Clear();
+                while (queue.Count > 0) {
+                    int t = queue.Dequeue();
+                    compTris.Add(t);
+                    Index3i nbrs = mesh.GetTriNeighbourTris(t);
+                    for (int k = 0; k < 3; ++k) {
+                        int nt = nbrs[k];
+                        if (nt != DMesh3.InvalidID && !visited[nt]) {
+                            visited[nt] = true;
+                            queue.Enqueue(nt);
+                        }
+                    }
+                }
+                compVerts.Clear();
+                int edgeCount = 0;
+                bool closed = true;
+                bool allFinite = true;
+                var corners = new int[3 * compTris.Count];
+                for (int i = 0; i < compTris.Count; ++i) {
+                    int t = compTris[i];
+                    Index3i tv = mesh.GetTriangle(t);
+                    for (int k = 0; k < 3; ++k) {
+                        int v = tv[k];
+                        if (vertStamp[v] != stamp) {
+                            vertStamp[v] = stamp;
+                            vertLocal[v] = compVerts.Count;
+                            compVerts.Add(v);
+                            Vector3d p = mesh.GetVertex(v);
+                            if (!IsFinite(p.x) || !IsFinite(p.y) || !IsFinite(p.z))
+                                allFinite = false;
+                        }
+                        corners[3 * i + k] = vertLocal[v];
+                    }
+                    Index3i te = mesh.GetTriEdges(t);
+                    for (int k = 0; k < 3; ++k) {
+                        int eid = te[k];
+                        if (edgeStamp[eid] != stamp) {
+                            edgeStamp[eid] = stamp;
+                            edgeCount++;
+                            if (mesh.GetEdgeT(eid).b == DMesh3.InvalidID)
+                                closed = false;
+                        }
+                    }
+                }
+                int volSign = 0;
+                if (closed && allFinite) {
+                    var xyz = new double[3 * compVerts.Count];
+                    for (int i = 0; i < compVerts.Count; ++i) {
+                        Vector3d p = mesh.GetVertex(compVerts[i]);
+                        int o = 3 * i;
+                        xyz[o] = p.x; xyz[o + 1] = p.y; xyz[o + 2] = p.z;
+                    }
+                    volSign = ExactPredicates.VolumeSign(xyz, corners);
+                }
+                int euler = compVerts.Count - edgeCount + compTris.Count;
+                totalEuler += euler;
+                parts.Add(new TopologyComponent {
+                    Vertices = compVerts.Count, Edges = edgeCount, Triangles = compTris.Count,
+                    Euler = euler, VolumeSign = volSign, Closed = closed
+                });
+            }
+            return new TopologySnapshot { Components = parts.Count, Euler = totalEuler, Parts = parts.ToArray() };
+        }
+
+        /// <summary>
+        /// Checks whether topology snapshot <paramref name="after"/> preserves <paramref name="before"/> up to
+        /// <paramref name="allowedRemoved"/> documented removed components: exact component count, Euler characteristic,
+        /// closedness, and per-component exact VolumeSign multiset (or sub-multiset when allowedRemoved > 0).
+        /// </summary>
+        internal static bool TopologyMatches(TopologySnapshot before, TopologySnapshot after, int allowedRemoved, out string reason)
+        {
+            reason = "";
+            int expectedCount = before.Components - allowedRemoved;
+            if (after.Components != expectedCount) {
+                reason = "component count changed from " + before.Components + " to " + after.Components
+                    + (allowedRemoved > 0 ? " (expected " + expectedCount + " after " + allowedRemoved + " documented removal(s))" : "");
+                return false;
+            }
+            if (allowedRemoved == 0 && before.Euler != after.Euler) {
+                reason = "Euler characteristic changed from " + before.Euler + " to " + after.Euler;
+                return false;
+            }
+            var bSorted = before.Parts != null ? (TopologyComponent[])before.Parts.Clone() : new TopologyComponent[0];
+            var aSorted = after.Parts != null ? (TopologyComponent[])after.Parts.Clone() : new TopologyComponent[0];
+            Array.Sort(bSorted);
+            Array.Sort(aSorted);
+            if (allowedRemoved == 0) {
+                for (int i = 0; i < bSorted.Length; ++i) {
+                    if (bSorted[i].CompareTo(aSorted[i]) != 0) {
+                        reason = "component topology changed: expected (closed=" + bSorted[i].Closed + ", Euler=" + bSorted[i].Euler
+                            + ", volumeSign=" + bSorted[i].VolumeSign + "), got (closed=" + aSorted[i].Closed + ", Euler=" + aSorted[i].Euler
+                            + ", volumeSign=" + aSorted[i].VolumeSign + ")";
+                        return false;
+                    }
+                }
+                return true;
+            }
+            // sub-multiset check: every surviving component in aSorted must match an unmatched component in bSorted
+            int bi = 0;
+            for (int ai = 0; ai < aSorted.Length; ++ai) {
+                while (bi < bSorted.Length && bSorted[bi].CompareTo(aSorted[ai]) < 0)
+                    bi++;
+                if (bi >= bSorted.Length || bSorted[bi].CompareTo(aSorted[ai]) != 0) {
+                    reason = "surviving component (closed=" + aSorted[ai].Closed + ", Euler=" + aSorted[ai].Euler
+                        + ", volumeSign=" + aSorted[ai].VolumeSign + ") does not match any pre-removal component";
+                    return false;
+                }
+                bi++;
+            }
+            return true;
         }
 
         /// <summary>
@@ -2919,6 +4019,53 @@ namespace gs
             repaired = null;
             robustRefusal = null;
             var clock = Stopwatch.StartNew();
+            if (InputRepair == InputRepairModes.ThickenOpenSheet) {
+                MeshMiteredOffset.SplitClosedAndOpenComponents(input, out DMesh3 closedPart, out DMesh3 openPart);
+                DMesh3 sheetInput = openPart.TriangleCount > 0 ? openPart : input;
+                double halfThick = OpenSheetHalfThickness;
+                if (halfThick == 0) {
+                    AxisAlignedBox3d b = AxisAlignedBox3d.Empty;
+                    bool hasTri = false;
+                    foreach (int tid in sheetInput.TriangleIndices()) {
+                        Index3i t = sheetInput.GetTriangle(tid);
+                        Vector3d va = sheetInput.GetVertex(t.a);
+                        Vector3d vb = sheetInput.GetVertex(t.b);
+                        Vector3d vc = sheetInput.GetVertex(t.c);
+                        if (va == vb || vb == vc || vc == va)
+                            continue;
+                        b.Contain(va);
+                        b.Contain(vb);
+                        b.Contain(vc);
+                        hasTri = true;
+                    }
+                    double diag = 0;
+                    if (hasTri) {
+                        double wx = b.Width, wy = b.Height, wz = b.Depth;
+                        double m = Math.Max(wx, Math.Max(wy, wz));
+                        if (m > 0 && MathUtil.IsFinite(m)) {
+                            double rx = wx / m, ry = wy / m, rz = wz / m;
+                            diag = m * Math.Sqrt(rx * rx + ry * ry + rz * rz);
+                        }
+                    }
+                    halfThick = RelativeOpenSheetHalfThickness * diag;
+                }
+                var miter = new MeshMiteredOffset {
+                    Mesh = sheetInput,
+                    Mode = MeshMiteredOffset.OffsetModes.DoubleSided,
+                    Distance = halfThick,
+                    MiterLimit = OpenSheetMiterLimit,
+                    SafeRounding = true,
+                    Cancellation = Cancellation
+                };
+                if (!miter.Compute() || miter.Result == null || miter.Result.TriangleCount == 0 || !ExactMeshBoolean.IsWindingClosed(miter.Result)) {
+                    robustRefusal = "MeshMiteredOffset " + miter.Status + (string.IsNullOrEmpty(miter.Error) ? "" : ": " + miter.Error);
+                    return null;
+                }
+                repaired = (openPart.TriangleCount > 0 && closedPart.TriangleCount > 0)
+                    ? MeshMiteredOffset.CombinePreservingAll(closedPart, miter.Result)
+                    : miter.Result;
+                return new SolidBooleanInputRepair { Index = i, Method = "MeshMiteredOffset", TrianglesBefore = input.TriangleCount, TrianglesAfter = repaired.TriangleCount, Milliseconds = clock.ElapsedMilliseconds };
+            }
             var auto = new MeshAutoRepair(new DMesh3(input));
             if (SkipAutoRepairForTests == false)
                 auto.Apply();
@@ -2945,7 +4092,7 @@ namespace gs
             return null;
         }
 
-        // why MeshRobustRepair was refused by the last repair() (its Apply() was false: the ResultReason), else null
+        // why MeshRobustRepair or MeshMiteredOffset was refused by the last repair(), else null
         string robustRefusal;
         // tests: skip MeshAutoRepair so that an input reaches MeshRobustRepair (MeshAutoRepair closes nearly every open surface)
         internal bool SkipAutoRepairForTests;
@@ -2954,7 +4101,11 @@ namespace gs
 
         string refusalSuffix()
         {
-            return robustRefusal == null ? "" : ": MeshRobustRepair did not repair it (Apply() was false, ResultReason: " + robustRefusal + ")";
+            if (robustRefusal == null)
+                return "";
+            if (InputRepair == InputRepairModes.ThickenOpenSheet)
+                return ": " + robustRefusal;
+            return ": MeshRobustRepair did not repair it (Apply() was false, ResultReason: " + robustRefusal + ")";
         }
 
         // Reducer that keeps the last refusal of each edge (ProcessResult is the Reducer's protected enum): the edges left at the
@@ -2999,6 +4150,16 @@ namespace gs
             }
         }
 
+        static bool hasGroupBoundaries(DMesh3 mesh)
+        {
+            if (!mesh.HasTriangleGroups)
+                return false;
+            foreach (int eid in mesh.EdgeIndices())
+                if (mesh.IsGroupBoundaryEdge(eid))
+                    return true;
+            return false;
+        }
+
         void reduce(DMesh3 mesh, bool pair)
         {
             bool byCount = TargetTriangleCount > 0 || TargetFraction > 0;
@@ -3013,14 +4174,29 @@ namespace gs
                 Report.StopDetail = "no reduction criterion set";
                 return;
             }
+            MeshConstraints groupCons = null;
+            if (PreserveTriangleGroups && mesh.HasTriangleGroups) {
+                foreach (int eid in mesh.EdgeIndices()) {
+                    if (mesh.IsGroupBoundaryEdge(eid)) {
+                        if (groupCons == null)
+                            groupCons = new MeshConstraints();
+                        groupCons.SetOrUpdateEdgeConstraint(eid, EdgeConstraint.FullyConstrained);
+                        Index2i ev = mesh.GetEdgeV(eid);
+                        groupCons.SetOrUpdateVertexConstraint(ev.a, VertexConstraint.Pinned);
+                        groupCons.SetOrUpdateVertexConstraint(ev.b, VertexConstraint.Pinned);
+                    }
+                }
+            }
             var reducer = new CountingReducer(mesh) {
                 PreventSelfIntersections = PreventSelfIntersections,
                 MaxDeviation = MaxDeviation,
                 MaxDeviationTwoSided = MaxDeviation > 0 && MaxDeviationTwoSided,
                 MinCollapseTriangleQuality = MinTriangleQuality,
-                PairCoincidentVertices = pair,
+                PairCoincidentVertices = pair && groupCons == null,
                 Progress = new ProgressCancel(() => Cancellation.IsCancellationRequested)
             };
+            if (groupCons != null)
+                reducer.SetExternalConstraints(groupCons);
             int target = 0;
             if (TargetTriangleCount > 0)
                 target = TargetTriangleCount;

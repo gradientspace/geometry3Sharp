@@ -45,7 +45,9 @@ namespace Meshing2Acceptance
         public B Square(double s = 10) => Outer(0, 0, s, 0, s, s, 0, s);
         public B Rect(double x0, double y0, double x1, double y1) => Outer(x0, y0, x1, y0, x1, y1, x0, y1);
         public B Outer(params double[] xy) { input.Rings.Add(new RingInput(Ps(xy), false)); text.Add("outer(" + List(xy) + ")"); return this; }
+        public B OuterLocked(params double[] xy) { input.Rings.Add(new RingInput(Ps(xy), false, 0, true)); text.Add("outer_locked(" + List(xy) + ")"); return this; }
         public B Hole(params double[] xy) { input.Rings.Add(new RingInput(Ps(xy), true)); text.Add("hole(" + List(xy) + ")"); return this; }
+        public B HoleLocked(params double[] xy) { input.Rings.Add(new RingInput(Ps(xy), true, 0, true)); text.Add("hole_locked(" + List(xy) + ")"); return this; }
         public B HoleSeed(double x, double y) { input.HoleSeeds.Add(new[] { x, y }); text.Add("hole_seed(" + Num(x) + " " + Num(y) + ")"); return this; }
         public B Seg(double x0, double y0, double x1, double y1, int marker = 0, bool locked = false)
         {
@@ -94,11 +96,20 @@ namespace Meshing2Acceptance
         }
         public B Min(double degrees) { input.MinAngleDeg = degrees; text.Add("min_angle(" + Num(degrees) + ")"); return this; }
         public B Area(double v) { input.MaxArea = v; text.Add("max_area(" + Num(v) + ")"); return this; }
+        public B TriangleArea(int a, int b, int c, double maxArea)
+        {
+            input.TriangleAreas.Add(new TriangleAreaInput(a, b, c, maxArea));
+            text.Add("triangle_area(" + a.ToString(CultureInfo.InvariantCulture) + " " + b.ToString(CultureInfo.InvariantCulture) + " " + c.ToString(CultureInfo.InvariantCulture) + " " + Num(maxArea) + ")");
+            return this;
+        }
         public B Limit(int n) { input.SteinerLimit = n; text.Add("steiner_limit(" + n + ")"); return this; }
         public B Snap(double t) { input.SnapTolerance = t; text.Add("snap(" + Num(t) + ")"); return this; }
+        public B Wedge(double t) { input.WedgeTolerance = t; text.Add("wedge(" + Num(t) + ")"); return this; }
         public B NoNoding() { input.ResolveCrossings = false; text.Add("no_noding"); return this; }
         public B Conforming() { input.Conforming = true; text.Add("conforming"); return this; }
         public B ConstrainedQuality() { input.ConstrainedQuality = true; text.Add("mode(constrained)"); return this; }
+        public B ReduceSteiner() { input.ReduceSteiner = true; text.Add("reduce_steiner"); return this; }
+        public B Smooth(int passes) { input.SmoothingPasses = passes; text.Add("smooth(" + passes.ToString(CultureInfo.InvariantCulture) + ")"); return this; }
 
         public string Text => string.Join(" ", text);
         public Mesh2Input Build()

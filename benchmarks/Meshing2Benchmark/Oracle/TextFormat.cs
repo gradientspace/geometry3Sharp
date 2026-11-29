@@ -33,7 +33,7 @@ namespace Meshing2Acceptance
             sb.Append("segments ").Append(input.Segments.Count).Append('\n');
             foreach (var s in input.Segments) sb.Append(s.A).Append(' ').Append(s.B).Append(' ').Append(s.Marker.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(s.Locked ? 1 : 0).Append('\n');
             sb.Append("rings ").Append(input.Rings.Count).Append('\n');
-            foreach (var r in input.Rings) sb.Append(r.Hole ? "hole " : "outer ").Append(r.Marker.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(r.Vertices.Length).Append(' ').Append(string.Join(" ", r.Vertices)).Append('\n');
+            foreach (var r in input.Rings) sb.Append(r.Hole ? (r.Locked ? "hole-locked " : "hole ") : (r.Locked ? "outer-locked " : "outer ")).Append(r.Marker.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(r.Vertices.Length).Append(' ').Append(string.Join(" ", r.Vertices)).Append('\n');
             sb.Append("holeseeds ").Append(input.HoleSeeds.Count).Append('\n');
             foreach (var h in input.HoleSeeds) sb.Append(Token(h[0])).Append(' ').Append(Token(h[1])).Append('\n');
             sb.Append("regions ").Append(input.Regions.Count).Append('\n');
@@ -54,6 +54,19 @@ namespace Meshing2Acceptance
                 // the reader rejects the pair, so the writer does too (review)
                 if (input.Conforming) throw new InvalidOperationException("the constrained quality mode contradicts conforming");
                 sb.Append("mode constrained\n");
+            }
+            if (input.WedgeTolerance != 0) {
+                if (double.IsNaN(input.WedgeTolerance) || !(input.WedgeTolerance > 0) || double.IsInfinity(input.WedgeTolerance))
+                    throw new InvalidOperationException("wedge_tolerance must be non-negative and finite");
+                sb.Append("wedge_tolerance ").Append(Token(input.WedgeTolerance)).Append('\n');
+            }
+            if (input.ReduceSteiner) sb.Append("reduce_steiner 1\n");
+            if (input.SmoothingPasses < 0) throw new InvalidOperationException("smoothing_passes is negative");
+            if (input.SmoothingPasses > 0) sb.Append("smoothing_passes ").Append(input.SmoothingPasses.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (input.TriangleAreas.Count > 0) {
+                sb.Append("triangle_areas ").Append(input.TriangleAreas.Count).Append('\n');
+                foreach (var ta in input.TriangleAreas)
+                    sb.Append(ta.A.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(ta.B.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(ta.C.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(Token(ta.MaxArea)).Append('\n');
             }
             sb.Append("end\n");
             return sb.ToString();
@@ -125,10 +138,13 @@ namespace Meshing2Acceptance
             }
             for (int i = 0, c = r.Count("rings"); i < c; ++i) {
                 var f = r.Next();
-                if (f.Length < 3 || (f[0] != "outer" && f[0] != "hole")) throw new FormatException("ring: expected outer|hole marker count indices, got: " + string.Join(" ", f));
+                bool isOuter = f.Length >= 3 && (f[0] == "outer" || f[0] == "outer-locked");
+                bool isHole = f.Length >= 3 && (f[0] == "hole" || f[0] == "hole-locked");
+                if (!isOuter && !isHole) throw new FormatException("ring: expected outer|hole|outer-locked|hole-locked marker count indices, got: " + string.Join(" ", f));
                 int k = Int(f[2]);
                 if (k < 0 || f.Length != 3 + k) throw new FormatException("ring: the count does not match");
-                input.Rings.Add(new RingInput(f.Skip(3).Take(k).Select(Int).ToArray(), f[0] == "hole", Int(f[1])));
+                bool locked = f[0] == "outer-locked" || f[0] == "hole-locked";
+                input.Rings.Add(new RingInput(f.Skip(3).Take(k).Select(Int).ToArray(), isHole, Int(f[1]), locked));
             }
             for (int i = 0, c = r.Count("holeseeds"); i < c; ++i) { var f = r.Fields(2, "hole seed"); input.HoleSeeds.Add(new[] { ParseCoordinate(f[0]), ParseCoordinate(f[1]) }); }
             for (int i = 0, c = r.Count("regions"); i < c; ++i) {
@@ -157,6 +173,31 @@ namespace Meshing2Acceptance
                 if (mode.Length != 2 || mode[1] != "constrained") throw new FormatException("mode: expected \"mode constrained\", got: " + string.Join(" ", mode));
                 if (input.Conforming) throw new FormatException("mode constrained contradicts conforming 1");
                 input.ConstrainedQuality = true;
+            }
+            if (r.TryOptional("wedge_tolerance", out var wt)) {
+                if (wt.Length != 2) throw new FormatException("wedge_tolerance: expected 1 value, got: " + string.Join(" ", wt));
+                double w = ParseCoordinate(wt[1]);
+                if (double.IsNaN(w) || w < 0 || double.IsInfinity(w)) throw new FormatException("wedge_tolerance must be non-negative and finite");
+                input.WedgeTolerance = w;
+            }
+            if (r.TryOptional("reduce_steiner", out var red)) {
+                if (red.Length != 2 || (red[1] != "0" && red[1] != "1")) throw new FormatException("reduce_steiner: expected 0 or 1, got: " + string.Join(" ", red));
+                input.ReduceSteiner = red[1] == "1";
+            }
+            if (r.TryOptional("smoothing_passes", out var sp)) {
+                if (sp.Length != 2) throw new FormatException("smoothing_passes: expected 1 value, got: " + string.Join(" ", sp));
+                int passes = Int(sp[1]);
+                if (passes < 0) throw new FormatException("smoothing_passes is negative");
+                input.SmoothingPasses = passes;
+            }
+            if (r.TryOptional("triangle_areas", out var taHead)) {
+                if (taHead.Length != 2) throw new FormatException("triangle_areas: expected count, got: " + string.Join(" ", taHead));
+                int c = Int(taHead[1]);
+                if (c < 0) throw new FormatException("triangle_areas is negative");
+                for (int i = 0; i < c; ++i) {
+                    var f = r.Fields(4, "triangle_area");
+                    input.TriangleAreas.Add(new TriangleAreaInput(Int(f[0]), Int(f[1]), Int(f[2]), ParseCoordinate(f[3])));
+                }
             }
             r.Named("end", 1);
             return input;

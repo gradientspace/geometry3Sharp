@@ -425,7 +425,9 @@ python3 benchmarks/RemeshBenchmark/fetch_data.py
 dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- thingi=benchmarks/RemeshBenchmark/data/meshes 'only=^[0-9]+$' post=0.005 runs=3 fidelity=0
 ```
 
-4 cores, net10.0, 2026-11-28 (after the review fixes); raw output [perf/post_pass_2026-11-28.txt](perf/post_pass_2026-11-28.txt):
+4 cores, net10.0, 2026-11-28 (after the review fixes), run in a session container; raw output, summaries only, [perf/post_pass_2026-11-28.txt](perf/post_pass_2026-11-28.txt).
+**GitHub-hosted** (`remesh-quality.yml` run 46251280345, master `cb6b294`, 4 cores, 2026-11-29): the default row re-run gives the same
+quality numbers (9.67 / 11.72, 5.66 / 6.87, 0, 0, 3 in band, 5; 11.99 / 14.55), at 9.4 / 10.2 s:
 
 | variant (Thingi10K, 20) | p01 mean before / after | p01 median before / after | min angle lower | new self-int. pairs | result in band | sector bound < 20: cases; p01 mean of the others before / after | remesh s / pass s |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -452,6 +454,106 @@ Procedural groups, default, band 0.5 % (`post=0.005 runs=3 fidelity=0` without `
 On the gears (200 - 1000 triangles) the pass costs 6-7 times the remesh: half of it is `IsWithin` of the new triangles and a quarter the start
 certificates (a profile with stopwatches, not committed; large flat faces triangulated as fans make the cascade subdivide). Accepted by the
 coordinator (2026-11-28, opt-in, at most 0.4 s per case); no speed-up is built. On the Thingi10K set it is 1.07x.
+
+## Remesher.MaxDeviation, the band guard (`band=<f>`)
+
+`band=<f>` sets `Remesher.MaxDeviation = f x the input's diagonal` in the "on" runs (docs/design/CERTIFIED_REMESHING.md section 10, item 1) and
+adds the `RemeshCertificate` of every result to the JSON (`CertFwd` / `CertBwd`: the certified Hausdorff upper bounds over the diagonal, `CertPassed`,
+`CertWithinBand`, `CertNesting`, `CertTopology`, `DeviationRejected`). Both runs at `MinTriangleQuality = 0.2` (`base=0.2`), so the difference
+is the band alone.
+
+```
+dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- thingi=benchmarks/RemeshBenchmark/data/meshes 'only=^[0-9]+$' base=0.2 quality=0.2 band=0.005 runs=3
+```
+
+4 cores, net10.0, 2026-11-28, run in a session container; raw output, summaries only, [perf/band_guard_2026-11-28.txt](perf/band_guard_2026-11-28.txt). Thingi10K (20), off = `MinTriangleQuality 0.2`,
+on = the same with the band at 0.5 % of the diagonal. **GitHub-hosted** (`remesh-quality.yml` run 46250267111, master `cb6b294`, 4 cores,
+2026-11-29): every quality number of this table is the same (the main table and the fidelity table, and the same 3 cases worse), at
+8.6 / 79.0 s (9.2x):
+
+| measure | off | on |
+|---|---:|---:|
+| result to input, certified upper bound / diagonal, max over the 20 | 0.1154 | 0.0050 (all 20 within the band) |
+| input to result, certified upper bound / diagonal, mean | 0.0413 | 0.0064 |
+| cases within the band both ways / certificate passed | 2 / 1 | 8 / 5 |
+| mean Hausdorff / target (the benchmark's own measure) | 0.945 | 0.267 |
+| F-score 0.1 % / 0.5 % | 0.723 / 0.912 | 0.765 / 0.998 |
+| normal consistency | 0.946 | 0.981 |
+| edge recall 0.5 % | 0.929 | 0.986 |
+| self-intersecting pairs (cases) | 1962 (15) | 878 (8) |
+| q < 0.1 / q < 1e-3 | 1530 / 210 | 1456 / 207 |
+| min angle, 1 % worst | 9.67 | 10.32 |
+| band refusals (operations and moves) | - | 169765 |
+| time s | 9.9 | 81.7 (8.3x) |
+
+Re-run after the review fixes (projection and smoothing always buffered with the band, the default reference taken before the first change):
+the same quality numbers, 9.5 / 80.3 s (raw output appended to the same file).
+
+With `si=1` (the safe preset and the band) the pairs fall to 1173 in 5 cases (the inputs' own intersections stay), at 168.2 s; the band is held
+the same way. The procedural groups (`runs=1`): primitives 129 -> 0 pairs, Hausdorff / target 0.348 -> 0.044, 5.0 -> 22.0 s; tubes (thin walls far
+below the edge length) 5324 -> 0 pairs, F 0.5 % 0.267 -> 0.958, 0.2 -> 9.4 s; gears unchanged in quality at 0.3 -> 14.1 s.
+
+Cost: the band test of every new and moved triangle (TriangleDeviationBounds.IsWithin; profile: 45 s in the edge operations' tests, 27 s in the
+moves', of 85 s). Measured and dropped: the patch bound (111 s), a cache of the answers by corner positions (3 % hits, 99 s); a split is not tested
+(its halves lie in the old triangles; 85 -> 82 s). The certificate with the band fails on 15 of 20:
+- **7 on the band alone:** input to result is 1.02-1.6 x the band. The guard is one-sided: a thin part of the input can be cut off.
+- **5 on the band and self-intersections.**
+- **3 on self-intersections alone:** all 3 inputs already self-intersect (148, 32 and 1298 pairs).
+
+The reverse direction is what the stage 1 coverage (`RemeshQualityPass.TwoSided`) would guard inside the remesher, an open item.
+
+## RemeshSizing.FromCurvature (`curv=<f>`)
+
+`curv=<f>` measures `RemeshSizing.FromCurvature(input, f x diagonal)` per case against uniform remeshes: at the case's target, with
+the adaptive triangle count, and "fine" (at the 1 % rank of the field's vertex lengths, at least target / 8). It adds a "curved"
+group (rounded boxes, ellipsoids, a torus as the no-gain control). The Hausdorff distance is certified (`RemeshCertificate`), the
+larger direction, over eps.
+
+```
+dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- quality=0.2 curv=0.001 runs=1
+```
+
+4 cores, net10.0, 2026-11-29, procedural cases only, run in a session container; raw output
+[perf/curvature_sizing_2026-11-29.txt](perf/curvature_sizing_2026-11-29.txt):
+
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| curved | 6 | 1059 / 3896 / 12280 | 0.464 | 50.94 / 2.14 / 9.27 / 1.93 | 5 | 6 / 6 / 6 / 6 | 0.5 / 1.6 |
+| primitives | 150 | 1265 / 1530 / 1642 | 1.000 | 34.58 / 17.22 / 17.00 / 16.59 | 38 | 148 / 150 / 150 / 150 | 5.6 / 10.3 |
+| tubes | 24 | 193 / 3841 / 3602 | 0.984 | 82.88 / 4.07 / 4.42 / 4.22 | 15 | 1 / 24 / 21 / 24 | 0.2 / 4.2 |
+| gears | 18 | 585 / 585 / 585 | 1.000 | 0.10 / 0.10 / 0.10 / 0.10 | 0 | 18 / 18 / 18 / 18 | 0.4 / 0.9 |
+
+The gain is on mixed curvature only (the curved group without the torus: 0.12 - 0.54 of the fine uniform's triangles, whose Hausdorff
+distance is slightly smaller: 1.3 - 2.5 eps against 1.6 - 2.9). Shapes whose largest curvature is constant per smooth patch (the primitives, the torus) or zero (gears)
+gain nothing. The reading and the per-case table: [docs/design/REMESH_SIZING.md](../../docs/design/REMESH_SIZING.md) section 3.
+
+**Thingi10K, GitHub-hosted** (`remesh-quality.yml` with `quality=0.2 curv=0.001 runs=1`, run 46252290088, master `cb6b294`, 4 cores,
+2026-11-29), the same columns:
+
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 7378 / 19160 / 78138 | 0.274 | 41.53 / 4.03 / 7.59 / 2.52 | 16 | 5 / 11 / 10 / 12 | 9.1 / 125.7 |
+
+On the scanned and modelled meshes the adaptive remesh has 2.6x the uniform triangles and about a quarter (median 0.274) of the fine
+uniform's, with 4.03 eps against 2.52 (mean); at the same count it is better in 16 of 20 cases (7.59 eps). **The time is the cost:**
+the adaptive remesh takes 13.8x the uniform time, 6.3 s per mesh on average (125.7 s for the 20), against 2.6x the triangles. The
+per-case times are in the job log since the Report step prints them (the slowest 20); whether a single case is above 20 s is open
+until the next run.
+
+## On GitHub (`remesh-quality.yml`, Thingi10K)
+
+Thingi10K runs only on GitHub-hosted runners, never in a session container. The manual workflow `.github/workflows/remesh-quality.yml`
+(`workflow_dispatch` only) builds this benchmark at a given `ref`, fetches the selection of `benchmarks/RemeshBenchmark/fetch_data.py`
+at run time (nothing is committed) and runs `thingi=<selection> only=^[0-9]+$` with the given `args` (space-separated `key=value` of
+this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv runs
+fidelity`). The summary tables go to the step summary and to the job log, the 20 slowest cases with their seconds (summed over
+the case's timed remeshes) to the job log, the raw output (JSON per case) to the artifact
+`remesh-quality-<run id>`. **Dispatch one run at a time:** the workflow's concurrency group keeps one run going and one pending,
+and a newer dispatch replaces the pending one (it is cancelled before it starts).
+Examples:
+- the band guard: `base=0.2 quality=0.2 band=0.005 runs=3`;
+- the quality post-pass: `post=0.005 runs=3 fidelity=0`;
+- the curvature sizing: `quality=0.2 curv=0.001 runs=1`.
 
 ## Decision
 - `g3cli remesh` turns the option on: `min_quality` defaults to 0.2 (`--min-quality 0` for the old behaviour). On the

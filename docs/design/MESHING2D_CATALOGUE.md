@@ -1,7 +1,7 @@
 # 2D meshing: the failure catalogue
 
-The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 110 covered, 8 pending, 8 deferred by the owner's scope, 3 blocked.
-The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue`; a test keeps it in sync.
+The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 119 covered, 0 pending, 8 deferred by the owner's scope, 2 blocked.
+The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue` (it prints the table only: replace the table below the legend with it, never redirect over this file); a test keeps it in sync.
 
 - **covered**: runs now through the oracle (or the named test), on the registered production mesher.
 - **pending**: the fixture exists and its input is checked now, including its area against the specification's value. `Meshing2CatalogueTests.Row_IsInItsState`
@@ -10,8 +10,8 @@ The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` b
 - **deferred**: out of the first version by a numbered decision of the owner (section 5 of the specification).
 - **blocked**: cannot run here, for the stated reason.
 
-Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. Rows marked
-as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, which #200's stage list calls M4 and nobody has approved yet.
+Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. The
+`m4.*` rows (grid, wedge and Steiner post-processing, which #200's stage list calls M4) are covered, and so is `m3.refine-again`; no row is pending.
 
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|
@@ -60,7 +60,7 @@ as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, 
 | F-17/b | A hole marker inside a hole smaller than the tolerance | covered | f-17/b | the contour collapses into one pixel; its marker must not empty the domain (area 100, at most 5 vertices); from the clean-room Q&A, MESHING2D_SNAP_QA.md answer 6 |
 | F-18/a | Building wall 4 mm along a parcel border, tolerance merges it | covered | f-18/a | dyadic analog: 2^-8 instead of 5 mm; band case (D14, w = tol): the wall at exactly tol/2, merged or not both pass |
 | F-18/b | Wall 62 mm away is kept | covered | f-18/b |  |
-| F-19 | Thin wedges, wedge tolerance | pending | m4.wedge | O13: beyond this brief; the fixture is the first of the spec's five |
+| F-19 | Thin wedges, wedge tolerance | covered | f-19 | O13: dyadic analog (o=1/32, snap=1/128, wedge=5/128); the fixture is the first of the spec's five |
 | F-20 | Long edges cross a dense polyline at tiny angles, procedural analog | covered | f-20 | the public input CDT issue-211 is not fetched here; this is an analog built from its description |
 | F-21 | Long parallel stripes: scaling check | covered | f-21 | the time target needs 20 000 stripes, run by the benchmark, not in the oracle's quadratic segment check |
 | F-22/a | Back-and-forth border, no snapping: limit stops it | covered | f-22/a |  |
@@ -70,21 +70,21 @@ as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, 
 | F-23/angle-30 | Max area 1/2, min angle 30 | covered | f-23/angle-30 |  |
 | F-24/a | Region area limits on two sides of a diagonal | covered | f-24/a |  |
 | F-24/b | Inner square as a second region | covered | f-24/b |  |
-| F-25/a | No segment splitting: rectangle 10 x 20 | pending | m3.locks |  |
-| F-25/b | No segment splitting: rectangle 10 x 30 | pending | m3.locks |  |
+| F-25/a | No segment splitting: rectangle 10 x 20 | covered | f-25/a |  |
+| F-25/b | No segment splitting: rectangle 10 x 30 | covered | f-25/b |  |
 | F-26 | Precision limit at needle regions | covered | f-26 |  |
 | F-27 | Needle refinement scaling (performance row) | covered | f-27 | time target: over 50 000 vertices in about 2 s; the time is measured by the benchmark |
 | F-28 | A max angle alone is ignored | deferred |  | Q3: no maximum angle bound in scope |
 | F-29 | Refining again with a max angle crashes | deferred |  | Q3: no maximum angle bound in scope |
 | F-30/a | Invalid minimum angle next to a max area | covered | QualityMesh2Tests.InvalidMinAngle_IsAnArgumentError | D12: an angle below 0 or at 60 and above is an argument error, so it cannot disable the area limit (until M3 this row expected a mesh) |
 | F-30/b | Invalid maximum angle | deferred |  | Q3: no maximum angle bound in scope |
-| F-31/a | Min angle and area with locked outer boundary | pending | m3.locks |  |
+| F-31/a | Min angle and area with locked outer boundary | covered | f-31/a |  |
 | F-31/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
 | F-32 | Extreme edge lengths in refinement | covered | f-32 |  |
-| F-33 | Per-triangle area limits on a point-set mesh | pending | m3.refine-again | I8. The input to refine again is the mesh of this point set; session 2 adds the area map to the fixture when the API exists |
+| F-33 | Per-triangle area limits on a point-set mesh | covered | f-33 | I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh |
 | F-34 | Area-only refinement (performance row) | covered | f-34 | time target about 14 ms; the time is measured by the benchmark |
 | F-35 | Refining a point-set mesh keeps the hull | covered | f-35 |  |
-| F-36 | Crossing locked breaklines: no vertex outside | pending | m3.locks |  |
+| F-36 | Crossing locked breaklines: no vertex outside | covered | f-36 |  |
 | F-37 | Parallel breaklines 2^-13 apart must terminate | covered | f-37 |  |
 | F-38/a | Triangle with a small input angle, 30 degrees | covered | f-38/a | the spec asks for termination and validity here |
 | F-38/b | Triangle with a small input angle, 30 degrees | covered | f-38/b | the spec asks for termination and validity here |
@@ -114,7 +114,7 @@ as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, 
 | F-48/b | Degenerate hole ring, back and forth | covered | f-48/b |  |
 | F-48/c | Degenerate hole ring, folded | covered | f-48/c |  |
 | F-49 | Triangular hole at UTM scale | covered | f-49 | with ring semantics there is no seed to misplace; the helper of I4 is F-50 |
-| F-50 | Interior point of thin or small contours | blocked |  | needs the API of the helper of I4 (decision D10); session 2 writes the fixture with it. Feature m2.ring-interior |
+| F-50 | Interior point of thin or small contours | covered | RingInterior2Tests.F50_ThinObtuseAndStarContours_FindStrictInterior | I4 / D10: ConstrainedDelaunayMesh2.TryGetInteriorPoint |
 | F-51/a | Tiny coordinates | covered | m1/tiny-64 |  |
 | F-51/b | Huge coordinates | covered | m1/huge-64 |  |
 | F-51/c | Mixed magnitudes | covered | m1/mixed-48 |  |
@@ -141,6 +141,6 @@ as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, 
 | F-63 | Terrain simplification bound | deferred |  | Q5: it belongs to TerrainGreedyTIN (roadmap C2(D)) |
 | F-64/a | Smoothing a finished mesh | deferred |  | Q4: O16 is out of the first version |
 | F-64/b | Bounded Voronoi after smoothing | deferred |  | Q1: Voronoi output is out of the first version |
-| F-64/c | Steiner point smoothing stays valid at 2^20 | pending | m4.steiner-postprocess | O15: beyond this brief |
-| F-65 | Grid: rounding flips nothing | pending | m4.grid | O12: beyond this brief |
+| F-64/c | Steiner point smoothing stays valid at 2^20 | covered | f-64/c | O15: 5 smoothing passes at 2^20 offset |
+| F-65 | Grid: rounding flips nothing | covered | f-65 | O12: dyadic analog (grid 1/128) of the spec's 0.01 decimal grid; SnapRounding2TestsDecimalGrid checks the exact decimal 0.01 case |
 | F-66 | Public polygon fixtures (earcut, delaunator, poly2tri) | blocked |  | no mesh files in the repository; needs a fetch script pinned by URL and hash and a licence check per fixture. GOLDEN_FORMAT section 2 has the slot for them |

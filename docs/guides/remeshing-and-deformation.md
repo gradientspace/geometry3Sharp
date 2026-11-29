@@ -1,6 +1,6 @@
 # Remeshing, Simplification, Smoothing, Deformation & Cutting
 
-This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), QEM simplification (`Reducer`, `PartitionedReducer`, `MeshEnvelope`), quad-dominant and pure-quad remeshing (`QuadRemesher`), smoothing, handle-based deformation (`ArapMeshDeformer`, `BiharmonicMeshDeformer`), and plane cutting (`MeshPlaneCut`).
+This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), certified remeshing (`CertifiedRemesher`), QEM simplification (`Reducer`, `PartitionedReducer`, `MeshEnvelope`), quad-dominant and pure-quad remeshing (`QuadRemesher`), smoothing, handle-based deformation (`ArapMeshDeformer`, `BiharmonicMeshDeformer`), and plane cutting (`MeshPlaneCut`).
 
 ---
 
@@ -9,6 +9,7 @@ This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), QEM 
 | Task | Classes | Mutability | Example |
 |---|---|---|---|
 | Isotropic triangle remeshing | `g3.Remesher`, `gs.RemesherPro`, `g3.RegionRemesher`, `g3.EdgeLoopRemesher` | In-place | [RemeshExample.cs](../examples/RemeshExample.cs) |
+| Certified remeshing (homeomorphic, two-sided distance bound) | `g3.CertifiedRemesher` | New mesh | [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs) |
 | QEM simplification & certified deviation | `g3.Reducer`, `gs.PartitionedReducer`, `gs.MeshEnvelope` | In-place (`PartitionedReducer`: new mesh) | [SimplificationExample.cs](../examples/SimplificationExample.cs) |
 | Quad-dominant & pure-quad remeshing | `gs.QuadRemesher`, `g3.DPolyMesh`, `g3.PolyMeshIO` | New `DPolyMesh` | [QuadRemeshExample.cs](../examples/QuadRemeshExample.cs) |
 | Surface smoothing | `g3.MeshIterativeSmooth`, `g3.LaplacianMeshSmoother` | In-place | [SmoothingExample.cs](../examples/SmoothingExample.cs) |
@@ -52,7 +53,24 @@ for (int i = 0; i < 50; ++i) {
 - **Convergence and what the options do not guarantee (issue #1578):** `ModifiedEdgesLastPass` (edges split, collapsed or flipped in the last pass) divided by the edge count is the convergence signal; there is no other counter. A box of 12 triangles refined to 4 % of its diagonal modifies 32 to 42 % of its edges in passes 3 to 7 and 14 % at pass 13 (`RemesherConvergenceReportTests`). Before the guards of issue #1578, `PreventNormalFlips` held 1 to 11 triangles facing against the input surface and self-intersections in passes 3 to 7 (the same box at a 1 % target and 10 passes: 807 inverted triangles of 103946), from flat triangles that collapses left and from smoothing and projection moves; now it holds none at any pass (`RemesherPreventNormalFlipsTests`), also on a 1 % target. On a coarse curved input (a sphere of 96 triangles, a cylinder) a few triangles can still face against the input during the refinement, up to about 25 of some thousand in the cases measured (splits and the projection of their new vertices are not guarded). `MinTriangleQuality` (also in `ApplySafePreset()`) guards the edge operations and the smoothing and projection moves, not a floor under the result: splits and the projection of their new vertices are not guarded, so after the loop above 8 to 10 triangles of that box stay below 0.2 (11013 of 73274 below 0.1 after the 1 % box's 10 passes). Count them if a bound matters. The safe preset costs about 6 to 17 times the default on these boxes (the exact intersection tests of the new triangles with their neighbours, about 40 % of it in `TriangleHashGrid.Query` and its tests, linear in the triangle count), so a 30 pass 1 % target takes 25 s natively.
 - **`PreventSelfIntersections` (opt-in):** Rejects any edit that introduces a new self-intersection; inputs without self-intersections remain self-intersection-free (higher runtime cost).
 - **`ApplySafePreset()` (opt-in):** Sets `MinTriangleQuality = 0.2` and `PreventSelfIntersections = true`.
+- **`MaxDeviation` (opt-in band, default 0 = off):** Every triangle a collapse or flip creates, the triangles of a split's projected vertex, and every triangle a smoothing or projection move changes are checked to lie within `MaxDeviation` of the deviation reference. The check is `TriangleDeviationBounds.IsWithin`, as in `Reducer.MaxDeviation`: floating point, without a rounding term. A split's halves are not checked (they lie in the old triangles, up to the rounding of the midpoint). Otherwise the operation is refused or the move reverted, and `DeviationRejected` counts it. With the band set, smoothing and projection are buffered so every move is checked (`EnableSmoothInPlace` is ignored). The reference is the mesh before the first pass or edge operation, or the one given to `SetDeviationReference`. With the default reference the whole result is checked to lie within the band of the input; with a reference of your own, the input triangles the remesher never touches are not checked and can stay outside it. **The guard is one-sided** (result to input): every point of the result is within the band of the input, but not every point of the input is within the band of the result. A feature thinner than the band can still be cut off, so check the other direction with `RemeshCertificate`. On 20 Thingi10K meshes at 0.5 % of the diagonal (a run in a session container; a GitHub-hosted re-run is to come), with `MinTriangleQuality = 0.2`, the band cut the mean Hausdorff distance from 0.95 to 0.27 target edge lengths and the self-intersecting pairs from 1962 to 878, at 8.4 times the time of `MinTriangleQuality` alone. The numbers are in the benchmark README section "Remesher.MaxDeviation".
+- **`RemeshCertificate.Compute(input, result, maxDeviation)` (a check, changes nothing):** Reports:
+  - closed and manifold;
+  - exact self-intersecting pairs;
+  - certified upper bounds of the Hausdorff distance in both directions (`MeshHausdorffDistance.CertifiedUpper`);
+  - components, genus and boundary loops before and after, plus `TopologyChanges`;
+  - whether the nesting of closed components is preserved (read by winding numbers: checked, not exact);
+  - `Defects` and `NotCleanReason` of the result (`MeshRobustRepair.FindDefects`; `NotClosed` is masked when the input is open);
+  - `WithinBand` and `Passed`. `Passed` also needs both Hausdorff computations converged; an empty input or result fails. Boundary loops are compared as totals.
+
+  See [RemeshCertificateExample.cs](../examples/RemeshCertificateExample.cs).
 - **Spatially varying edge length (`TargetEdgeLengthF`):** Provide a custom sizing function, or use `RemeshSizing.FromWallThickness` to refine thin walls so opposite faces do not fold through each other.
+- **`RemeshSizing.FromCurvature(input, maxDeviation, minEdgeLength)`:** Edges shorter where the surface curves, after Dunyach et al. 2013: L = sqrt(6 eps / k - 3 eps^2), k the largest absolute principal curvature, eps = `maxDeviation`.
+  - Creases (above 30 degrees) and boundaries split the input into smooth patches, so a crease is not read as curvature; flat patches get no length of their own (the global target).
+  - The lengths are graded (at most 0.3 longer per unit of distance) and at least `minEdgeLength` (default 1e-3 of the diagonal). The global target is the longest edge.
+  - **Gain only on mixed curvature:** flat or gently curved parts next to tight curvature (fillets, rounded edges). A surface whose largest curvature is the same everywhere (sphere, cylinder, torus, capsule) gets one length, the uniform target's.
+  - **`maxDeviation` is the formula's target, not a bound:** the measured Hausdorff distance of a remesh is about 1.6 to 3 times it on smooth inputs and up to about 5 times on coarse ones (the remesher splits only above 4/3 of the target, (4/3)^2 = 1.8 alone, and the curvature of a faceted input is estimated). Check the result with `RemeshCertificate`.
+  - Measured on procedural shapes: rounded boxes and ellipsoids need 0.12 - 0.54 of the triangles of a fine uniform remesh (whose error is slightly smaller), and are better than a uniform remesh with the same count; cylinders, cones, gears and the torus gain nothing ([design/REMESH_SIZING.md](../design/REMESH_SIZING.md)). Combine with `FromWallThickness` as the smaller of the two: [CurvatureSizingExample.cs](../examples/CurvatureSizingExample.cs).
 - **`RemesherPro`:** Extends `Remesher` with active-set `FastestRemesh()`, `SharpEdgeReprojectionRemesh()`, and `FastSplitIteration()`. Queued passes are deterministic across thread counts.
 
 ### Quality Post-Pass (`RemeshQualityPass`, opt-in)
@@ -61,6 +79,10 @@ for (int i = 0; i < 50; ++i) {
 - **What it does:** Visits the triangles below `TargetMinAngleDegrees` (30) worst first and tries needle collapses, cap splits, needle splits, edge flips and vertex relocations. Crease vertices move, are inserted (crease edge split) and removed (crease edge collapsed) along the reference's creases (Hu et al. 2017; Wang et al. 2019). Crease corners, junctions and span ends keep their position.
 - **Guarantees:** The smallest angle never drops: an operation is made only if the smallest angle of its triangles rises. The measure is order-independent, so this holds bit for bit. Every triangle the pass makes is certified within `MaxDeviation` of the reference (`TriangleDeviationBounds.IsWithin`, as `Reducer.MaxDeviation`), and every crease edge it makes is certified within it of the reference's crease edges. With `TwoSided`, every reference triangle that was within the band at the start stays within it of the result. With `PreventSelfIntersections` (default), no new triangle intersects another (exact test). Serial and deterministic; scale invariant (2^k scales give the same result bit for bit).
 - **Limits:** No quality floor is promised. The pass certifies only the triangles it makes: `StartWithinBand` / `ResultWithinBand` report whether the whole mesh is in the band. A remesh that left triangles outside it stays outside there, and the pass does not pull them back. `TwoSided` needs a reference of about the mesh's resolution: the triangles of a much coarser reference (a CAD input's few large faces) cannot be certified within the piece budget and are reported as uncovered (`StartWithinBand` false). Acute crease sectors keep their angle: two crease edges meeting at a vertex at angle a bound every triangle between them by a. On the 20 Thingi10K meshes of `benchmarks/RemeshQualityBenchmark` (band 0.5 % of the diagonal) the angle at the 1 % rank rises from 9.7 to 11.7 degrees mean (median 5.7 to 6.9), at 1.07 times the remesh's time (`TwoSided` 2.2 times; small CAD-like gears up to 7 times); see [REMESH_QUALITY_PASS.md](../design/REMESH_QUALITY_PASS.md) for the measurements and the reasons it stays below 20.
+- **Crease options (opt-in, defaults unchanged):**
+  - `PinCreaseCorners` (default true): corners, junctions and ends of crease spans keep their position. False lets them move along the reference's creases, each crease edge kept within `MaxDeviation` of them. The crease band is one-sided, so a cut L-shaped corner can end up to sqrt(2) times farther from the new crease than the crease is from the reference's; that is why the default pins them.
+  - `MergeCreases` (default false): collapses an edge between two creases (a needle across a strip narrower than the band), joining the creases. It changes the crease graph, so it is opt-in. Most useful with `PinCreaseCorners = false`.
+  - On 20 Thingi10K meshes (1 % worst angle, 9.67 before the pass; a session-container run): default 11.72, free corners 13.18, free corners and merged strips 13.82 ([design/REMESH_QUALITY_PASS.md](../design/REMESH_QUALITY_PASS.md) section 4).
 - **Example:** [RemeshQualityExample.cs](../examples/RemeshQualityExample.cs)
 
 ```csharp
@@ -69,6 +91,37 @@ using gs;
 var pass = new RemeshQualityPass(remeshed, input) { MaxDeviation = 0.005 * input.CachedBounds.DiagonalLength };
 RemeshQualityResult r = pass.Compute();   // r.MinAngleAfter >= r.MinAngleBefore; r.ResultWithinBand
 ```
+
+---
+
+## Certified Remeshing (`CertifiedRemesher`)
+
+- **Namespace & classes:** `g3.CertifiedRemesher` (`ResultStatus`, `ViolationCounts`)
+- **Input / mutability:** a clean closed mesh (`MeshRobustRepair.NotCleanReason` empty, self-intersections included); the input is not modified, `Result` is a new mesh of samples on the input surface (the input's vertices are not kept).
+- **Guarantees & limits:** `Certified` means every check of the certificate held, decided with exact predicates on the final samples: the result is homeomorphic to the input, within `MaxBallRadius` of it both ways, closed, manifold, oriented like the input. `RadiusEdgeBound` is a goal, not part of the certificate: `Certified` does not guarantee it on every triangle when `MinSeparation` blocks a split. Sharp creases below about 45 degrees end `Uncertified` (the method needs a smooth or mildly creased surface). Only a `Certified` result is guaranteed; for `Uncertified` and `LimitReached` `Result` is the mesh as it stands. Deterministic, single-threaded; a power-of-two scale of the input scales the result exactly, unless a nonzero result coordinate falls below 2^-970 in magnitude (then `Uncertified`). The input is scaled internally by the power of two 2^e of its largest absolute coordinate, and the limits of the settings are relative to it.
+- **Example:** [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs)
+- **Further reading:** [CERTIFIED_REMESHING.md](../design/CERTIFIED_REMESHING.md) (sections 4, 14.8, 14.9)
+
+```csharp
+using g3;
+
+var remesher = new CertifiedRemesher { MaxBallRadius = 0.1 };
+remesher.Compute(mesh);
+DMesh3 result = remesher.Status == CertifiedRemesher.ResultStatus.Certified ? remesher.Result : null;
+```
+
+### Settings, Statuses and Violations
+
+| Member | Meaning |
+|---|---|
+| `MaxBallRadius` | Required, > 0, at most about 2^509 times 2^e: the largest surface Delaunay ball radius, which is also the distance bound of the result both ways. |
+| `RadiusEdgeBound` | Default 1 (angles of at least 30 degrees): the goal for circumradius / shortest edge; its square finite and normal (about 1.5e-154 to 1.3e154). |
+| `MinSeparation` | Default 0, meaning `MaxBallRadius / 16`: no sample closer than this to another one; at least 2^-100 times 2^e (not the extent: a mesh far from the origin needs a larger value). |
+| `MaxSamples` | Default 2^20, more than 8, at most 2^21 used: the sample budget (8 internal box corners included). |
+| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left; or with `Violations.Total` 0 a nonzero result coordinate below 2^-970), `InvalidInput` (unclean input or a setting out of range; `Result` null), `LimitReached`. Reset at the start of `Compute`. |
+| `Violations` | Counts left at the end: `EdgeClause`, `ArcClause`, `CellClause` (the topological ball property), `CornerClause` (too few samples), `FarClause` (beyond `MaxBallRadius`); `Total`. |
+
+Cost: about 160-210 us per output vertex on smooth inputs of about 10k output vertices, plus about 0.25 s per run (`benchmarks/RestrictedDelaunaySpike`, `exact` mode).
 
 ---
 

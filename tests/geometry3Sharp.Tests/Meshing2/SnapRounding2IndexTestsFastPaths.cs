@@ -144,7 +144,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(-1, SnapRounding2.MeetsFilter(new Vector2d(-3, 0), new Vector2d(-1, 0), 0, 0, 1.0));
             Assert.Equal(-1, SnapRounding2.MeetsFilter(new Vector2d(-1, 0.8), new Vector2d(0.8, 2.6), 0, 0, 1.0));
 
-            // Near-corner orientation within the 1e-14 SN-5 bound on all 4 corners (o0..o3) -> each must return 0.
+            // Near-corner orientation within the 6e-16 SN-5 bound on all 4 corners (o0..o3) -> each must return 0.
             double epsUlp = ExactInterval.Up(-0.5) - (-0.5);
             Assert.Equal(0, SnapRounding2.MeetsFilter(new Vector2d(-1.0, 0.0), new Vector2d(0.0, -1.0 + 2 * epsUlp), 0, 0, 1.0)); // o0 (-0.5,-0.5)
             Assert.Equal(0, SnapRounding2.MeetsFilter(new Vector2d(1.0, 0.0), new Vector2d(0.0, -1.0 + 2 * epsUlp), 0, 0, 1.0));  // o1 ( 0.5,-0.5)

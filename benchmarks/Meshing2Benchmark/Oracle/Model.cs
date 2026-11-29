@@ -16,7 +16,9 @@ namespace Meshing2Acceptance
         public int[] Vertices; // a closing vertex equal to the first is allowed (GIS convention), either orientation
         public bool Hole;
         public int Marker;
+        public bool Locked;
         public RingInput(int[] vertices, bool hole, int marker = 0) { Vertices = vertices; Hole = hole; Marker = marker; }
+        public RingInput(int[] vertices, bool hole, int marker, bool locked) { Vertices = vertices; Hole = hole; Marker = marker; Locked = locked; }
     }
 
     public sealed class RegionInput
@@ -27,6 +29,14 @@ namespace Meshing2Acceptance
         public double? MaxArea;
     }
 
+    /// <summary> Per-triangle area limit on an existing triangulation (spec I8, F-33): the triangle of input points (A, B, C) must be refined to at most MaxArea. </summary>
+    public sealed class TriangleAreaInput
+    {
+        public int A, B, C;
+        public double MaxArea;
+        public TriangleAreaInput(int a, int b, int c, double maxArea) { A = a; B = b; C = c; MaxArea = maxArea; }
+    }
+
     /// <summary>What goes into a mesher: plain data, one type for all milestones.</summary>
     public sealed class Mesh2Input
     {
@@ -35,9 +45,11 @@ namespace Meshing2Acceptance
         public List<RingInput> Rings = new List<RingInput>();
         public List<double[]> HoleSeeds = new List<double[]>();
         public List<RegionInput> Regions = new List<RegionInput>();
+        public List<TriangleAreaInput> TriangleAreas = new List<TriangleAreaInput>();
         public double? MinAngleDeg, MaxArea;
         public int? SteinerLimit;
         public double SnapTolerance;     // 0 = automatic
+        public double WedgeTolerance;    // O13: 0 = off; written to text format only when positive
         public bool ResolveCrossings = true;
         public bool Conforming;          // O2: empty circumcircles against all vertices, also across segments
         /// <summary>
@@ -50,6 +62,10 @@ namespace Meshing2Acceptance
         public Func<Q, Q, Q> SizeFunction;
         /// <summary>The size function in the text format, which has only constants so far; a function without it cannot be written.</summary>
         public double? SizeConstant;
+        /// <summary>O14: post-refinement Steiner-point reduction; written to the text format only when true.</summary>
+        public bool ReduceSteiner;
+        /// <summary>O15: post-refinement Steiner-point smoothing passes; written to the text format only when positive.</summary>
+        public int SmoothingPasses;
 
         public int Count => X.Length;
     }
@@ -67,6 +83,8 @@ namespace Meshing2Acceptance
     {
         public Mesh2Status Status;
         public string FailureKind;
+        /// <summary> the mesher's own text for a Failed status (a report, no rule) </summary>
+        public string FailureDetail;
         public double[] VX = new double[0], VY = new double[0];
         /// <summary>Optional exact vertices: when a producer has them, the oracle judges these, not the doubles.</summary>
         public Pt[] ExactVertices;
@@ -115,7 +133,7 @@ namespace Meshing2Acceptance
         SubsegmentMarker, LockedSplit, BoundaryNotConstrained, TriangleOutsideDomain, RemovedPointCovered, KeptPointMissing,
         RegionLabelWrong, AngleBelowBound, BadListWrong, AreaAboveBound, SizeAboveBound, SteinerLimitExceeded, SteinerFlagWrong,
         LocateWrong, SnapTooFar, MissingReport, InputInvalid, CountOutOfRange, DoublesNotRounded, CannotJudge, OffGrid,
-        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube
+        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube, WedgeNotOnHost
     }
 
     public sealed class ViolationRecord
@@ -270,6 +288,11 @@ namespace Meshing2Acceptance
         /// <summary> the input points (indices) and the sources (segment indices first, then ring edges, as the oracle numbers them) that
         /// VanishedPoints and VanishedSegments counted </summary>
         public readonly HashSet<int> VanishedPointIds = new HashSet<int>(), VanishedSourceIds = new HashSet<int>();
+        /// <summary>
+        /// Triangles below the angle whose circumcentre lies behind a locked subsegment (spec O8, O9): the locked segment may not be
+        /// split to refine them.
+        /// </summary>
+        public int LockedAngleExcused;
         public string ExcusedSummary()
         {
             var parts = new List<string>();
@@ -281,6 +304,7 @@ namespace Meshing2Acceptance
             if (MergeZoneExcused > 0) parts.Add(MergeZoneExcused + " excused in merge zones");
             if (O11LocalExcused + O11GlobalExcused + O11AngleExcused > 0)
                 parts.Add("excused at O11-unsplittable pieces: " + O11LocalExcused + " local, " + O11GlobalExcused + " global, " + O11AngleExcused + " angle");
+            if (LockedAngleExcused > 0) parts.Add(LockedAngleExcused + " excused behind locked subsegments");
             if (NearMeetAngleExcused > 0) parts.Add(NearMeetAngleExcused + " excused at a small angle of constraints that meet in the tube");
             if (BelowMpwFloorExcused > 0) parts.Add(BelowMpwFloorExcused + " of the small-angle excuses are below the floor of Miller, Pav and Walkington");
             return string.Join(", ", parts);

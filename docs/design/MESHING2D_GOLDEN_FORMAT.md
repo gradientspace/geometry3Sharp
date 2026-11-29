@@ -79,8 +79,11 @@ A description is a list of steps, read from the left. A point is numbered at its
 | `region_seed(x y label [max_area])` | a region by seed. If two regions cover a place, the last one wins |
 | `region_ring(label max_area x y ...)` | a region by ring; `-` for no area limit |
 | `min_angle(d)`, `max_area(a)`, `steiner_limit(n)`, `snap(t)` | options: minimum angle in degrees, largest triangle area, cap on inserted points, snap tolerance in coordinate units (default 0, automatic); an explicit tolerance is the pixel width of the snap grid, anchored at the origin with half-open pixels (decision D14) |
+| `triangle_area(a b c max_area)` | per-triangle area limit on an existing triangulation (spec I8, F-33): triangles whose centroid lies inside the closed input triangle `(a, b, c)` must have area at most `max_area` |
 | `no_noding`, `conforming` | options: crossing segments must fail with a status; empty circumcircles also across segments |
 | `mode(constrained)` | M3 constrained-quality mode (`Conforming = false`); canonical input text adds `mode constrained`. These inputs have separate hashes and golden rows. |
+| `wedge(t)` | thin-wedge collapse tolerance in coordinate units (O13); canonical input text adds `wedge_tolerance <value>` only when positive. |
+| `reduce_steiner`, `smooth(n)` | post-refinement Steiner-point reduction (O14) and `n` Steiner-point smoothing passes (O15); canonical input text adds `reduce_steiner 1` / `smoothing_passes <n>` only when active. |
 
 Without an outer ring the domain is the convex hull of the points. A hole does not fill back what another hole removed, and overlapping
 outer rings unite. Decisions on these semantics are open ([MESHING2D_DECISIONS.md](MESHING2D_DECISIONS.md)); the
@@ -106,7 +109,7 @@ points <n>
 segments <m>
 <a> <b> <marker> <locked 0|1>                     # m lines; a and b are input indices
 rings <k>
-<outer|hole> <marker> <count> <i0> <i1> ...       # k lines; the closing edge is implied
+<outer|hole|outer-locked|hole-locked> <marker> <count> <i0> <i1> ...   # k lines; the closing edge is implied; -locked only when locked
 holeseeds <h>
 <x> <y>                                           # h lines
 regions <q>
@@ -120,12 +123,18 @@ size_constant <value|->                           # the largest edge; a size tha
 resolve_crossings <0|1>
 conforming <0|1>
 mode constrained                                  # optional: only when set
+wedge_tolerance <value>                           # optional: only when positive (O13)
+reduce_steiner 1                                  # optional: only when set (O14)
+smoothing_passes <n>                              # optional: only when positive (O15)
+triangle_areas <r>                                # optional: only when non-empty
+<a> <b> <c> <max_area>                            # r lines; a, b, c are input point indices
 end
 ```
 
 The line `mode constrained` marks the constrained quality mode (owner decision 2026-11-02): quality without O2, judged as
 constrained Delaunay. It is written only when set, so every other input keeps its text and its `input_sha256`; it contradicts
-`conforming 1`, which a reader rejects. In a generator the mode is `mode(constrained)`.
+`conforming 1`, which a reader rejects. In a generator the mode is `mode(constrained)`. The optional `wedge_tolerance <value>`, `reduce_steiner 1`,
+`smoothing_passes <n>`, and `triangle_areas <r>` lines follow the same rule (omitted when 0/off/empty so existing input hashes are unchanged).
 
 Worked example: the input `literal(0 0, 1 0, 0 1)` has this canonical text, with a final line end,
 
