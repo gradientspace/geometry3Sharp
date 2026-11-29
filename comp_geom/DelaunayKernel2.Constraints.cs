@@ -230,7 +230,11 @@ namespace g3
 
         int CopyConstraint(int seg)
         {
-            Sources.Add(new List<int>(Sources[seg]));
+            var src = Sources[seg];
+            int count = src.Count;
+            var copy = new List<int>(count);
+            for (int i = 0; i < count; ++i) copy.Add(src[i]);
+            Sources.Add(copy);
             return Sources.Count - 1;
         }
 
@@ -293,16 +297,59 @@ namespace g3
             return -1;
         }
 
-        /// <summary> the half-edges leaving u, counter-clockwise </summary>
-        internal IEnumerable<int> Star(int u)
+        /// <summary> the half-edges leaving u, counter-clockwise (struct enumerator: zero allocation in foreach) </summary>
+        internal StarEnumerable Star(int u) => new StarEnumerable(H, leaving[u]);
+
+        internal readonly struct StarEnumerable : IEnumerable<int>
         {
-            int start = leaving[u];
-            if (start < 0) yield break;
-            int e = start;
-            do {
-                yield return e;
-                e = H[Prev(e)];
-            } while (e != start);
+            readonly int[] h;
+            readonly int start;
+            internal StarEnumerable(int[] h, int start) { this.h = h; this.start = start; }
+            public StarEnumerator GetEnumerator() => new StarEnumerator(h, start);
+            IEnumerator<int> IEnumerable<int>.GetEnumerator() => GetEnumerator();
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        internal struct StarEnumerator : IEnumerator<int>
+        {
+            readonly int[] h;
+            readonly int start;
+            int current;
+            int state;   // 0 = before first, 1 = active, 2 = done
+
+            internal StarEnumerator(int[] h, int start)
+            {
+                this.h = h;
+                this.start = start;
+                current = -1;
+                state = start < 0 ? 2 : 0;
+            }
+
+            public int Current => current;
+            object System.Collections.IEnumerator.Current => current;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool MoveNext()
+            {
+                if (state == 0) {
+                    current = start;
+                    state = 1;
+                    return true;
+                }
+                if (state == 1) {
+                    int next = h[Prev(current)];
+                    if (next == start) {
+                        state = 2;
+                        return false;
+                    }
+                    current = next;
+                    return true;
+                }
+                return false;
+            }
+
+            public void Reset() { current = -1; state = start < 0 ? 2 : 0; }
+            public void Dispose() { }
         }
 
         internal Vector2d Point(int v) => new Vector2d(X[v], Y[v]);
@@ -665,6 +712,13 @@ namespace g3
         internal void SetConstraint(int e, int seg) { Seg[e] = seg; Seg[H[e]] = seg; }
 
         internal int NewConstraint(List<int> sources) { Sources.Add(sources); return Sources.Count - 1; }
+
+        internal int NewConstraint(int singleSource)
+        {
+            var list = new List<int>(1) { singleSource };
+            Sources.Add(list);
+            return Sources.Count - 1;
+        }
 
         /// <summary> removes the constraint of an edge (before a crossing splits it), returning its sources </summary>
         internal List<int> Unconstrain(int e)

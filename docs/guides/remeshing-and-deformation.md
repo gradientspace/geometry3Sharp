@@ -1,6 +1,6 @@
 # Remeshing, Simplification, Smoothing, Deformation & Cutting
 
-This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), QEM simplification (`Reducer`, `PartitionedReducer`, `MeshEnvelope`), quad-dominant and pure-quad remeshing (`QuadRemesher`), smoothing, handle-based deformation (`ArapMeshDeformer`, `BiharmonicMeshDeformer`), and plane cutting (`MeshPlaneCut`).
+This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), certified remeshing (`CertifiedRemesher`), QEM simplification (`Reducer`, `PartitionedReducer`, `MeshEnvelope`), quad-dominant and pure-quad remeshing (`QuadRemesher`), smoothing, handle-based deformation (`ArapMeshDeformer`, `BiharmonicMeshDeformer`), and plane cutting (`MeshPlaneCut`).
 
 ---
 
@@ -9,6 +9,7 @@ This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), QEM 
 | Task | Classes | Mutability | Example |
 |---|---|---|---|
 | Isotropic triangle remeshing | `g3.Remesher`, `gs.RemesherPro`, `g3.RegionRemesher`, `g3.EdgeLoopRemesher` | In-place | [RemeshExample.cs](../examples/RemeshExample.cs) |
+| Certified remeshing (homeomorphic, two-sided distance bound) | `g3.CertifiedRemesher` | New mesh | [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs) |
 | QEM simplification & certified deviation | `g3.Reducer`, `gs.PartitionedReducer`, `gs.MeshEnvelope` | In-place (`PartitionedReducer`: new mesh) | [SimplificationExample.cs](../examples/SimplificationExample.cs) |
 | Quad-dominant & pure-quad remeshing | `gs.QuadRemesher`, `g3.DPolyMesh`, `g3.PolyMeshIO` | New `DPolyMesh` | [QuadRemeshExample.cs](../examples/QuadRemeshExample.cs) |
 | Surface smoothing | `g3.MeshIterativeSmooth`, `g3.LaplacianMeshSmoother` | In-place | [SmoothingExample.cs](../examples/SmoothingExample.cs) |
@@ -69,6 +70,7 @@ for (int i = 0; i < 50; ++i) {
   - The lengths are graded (at most 0.3 longer per unit of distance) and at least `minEdgeLength` (default 1e-3 of the diagonal). The global target is the longest edge.
   - **Gain only on mixed curvature:** flat or gently curved parts next to tight curvature (fillets, rounded edges). A surface whose largest curvature is the same everywhere (sphere, cylinder, torus, capsule) gets one length, the uniform target's.
   - **`maxDeviation` is the formula's target, not a bound:** the measured Hausdorff distance of a remesh is about 1.6 to 3 times it on smooth inputs and up to about 5 times on coarse ones (the remesher splits only above 4/3 of the target, (4/3)^2 = 1.8 alone, and the curvature of a faceted input is estimated). Check the result with `RemeshCertificate`.
+  - **Cost:** the time follows the triangle count of the passes. On CAD-like inputs with long thin triangles, the first passes split those edges at the field's length and peak at many times the result's count: 10-11x on two Thingi10K meshes (54 s and 23 s in one GitHub-hosted run), up to 290x on procedural sliver cylinders ([design/REMESH_SIZING.md](../design/REMESH_SIZING.md) section 5).
   - Measured on procedural shapes: rounded boxes and ellipsoids need 0.12 - 0.54 of the triangles of a fine uniform remesh (whose error is slightly smaller), and are better than a uniform remesh with the same count; cylinders, cones, gears and the torus gain nothing ([design/REMESH_SIZING.md](../design/REMESH_SIZING.md)). Combine with `FromWallThickness` as the smaller of the two: [CurvatureSizingExample.cs](../examples/CurvatureSizingExample.cs).
 - **`RemesherPro`:** Extends `Remesher` with active-set `FastestRemesh()`, `SharpEdgeReprojectionRemesh()`, and `FastSplitIteration()`. Queued passes are deterministic across thread counts.
 
@@ -90,6 +92,37 @@ using gs;
 var pass = new RemeshQualityPass(remeshed, input) { MaxDeviation = 0.005 * input.CachedBounds.DiagonalLength };
 RemeshQualityResult r = pass.Compute();   // r.MinAngleAfter >= r.MinAngleBefore; r.ResultWithinBand
 ```
+
+---
+
+## Certified Remeshing (`CertifiedRemesher`)
+
+- **Namespace & classes:** `g3.CertifiedRemesher` (`ResultStatus`, `ViolationCounts`)
+- **Input / mutability:** a clean closed mesh (`MeshRobustRepair.NotCleanReason` empty, self-intersections included); the input is not modified, `Result` is a new mesh of samples on the input surface (the input's vertices are not kept).
+- **Guarantees & limits:** `Certified` means every check of the certificate held, decided with exact predicates on the final samples: the result is homeomorphic to the input, within `MaxBallRadius` of it both ways, closed, manifold, oriented like the input. `RadiusEdgeBound` is a goal, not part of the certificate: `Certified` does not guarantee it on every triangle when `MinSeparation` blocks a split. Sharp creases below about 45 degrees end `Uncertified` (the method needs a smooth or mildly creased surface). Only a `Certified` result is guaranteed; for `Uncertified` and `LimitReached` `Result` is the mesh as it stands. Deterministic, single-threaded; a power-of-two scale of the input scales the result exactly, unless a nonzero result coordinate falls below 2^-970 in magnitude (then `Uncertified`). The input is scaled internally by the power of two 2^e of its largest absolute coordinate, and the limits of the settings are relative to it.
+- **Example:** [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs)
+- **Further reading:** [CERTIFIED_REMESHING.md](../design/CERTIFIED_REMESHING.md) (sections 4, 14.8, 14.9)
+
+```csharp
+using g3;
+
+var remesher = new CertifiedRemesher { MaxBallRadius = 0.1 };
+remesher.Compute(mesh);
+DMesh3 result = remesher.Status == CertifiedRemesher.ResultStatus.Certified ? remesher.Result : null;
+```
+
+### Settings, Statuses and Violations
+
+| Member | Meaning |
+|---|---|
+| `MaxBallRadius` | Required, > 0, at most about 2^509 times 2^e: the largest surface Delaunay ball radius, which is also the distance bound of the result both ways. |
+| `RadiusEdgeBound` | Default 1 (angles of at least 30 degrees): the goal for circumradius / shortest edge; its square finite and normal (about 1.5e-154 to 1.3e154). |
+| `MinSeparation` | Default 0, meaning `MaxBallRadius / 16`: no sample closer than this to another one; at least 2^-100 times 2^e (not the extent: a mesh far from the origin needs a larger value). |
+| `MaxSamples` | Default 2^20, more than 8, at most 2^21 used: the sample budget (8 internal box corners included). |
+| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left; or with `Violations.Total` 0 a nonzero result coordinate below 2^-970), `InvalidInput` (unclean input or a setting out of range; `Result` null), `LimitReached`. Reset at the start of `Compute`. |
+| `Violations` | Counts left at the end: `EdgeClause`, `ArcClause`, `CellClause` (the topological ball property), `CornerClause` (too few samples), `FarClause` (beyond `MaxBallRadius`); `Total`. |
+
+Cost: about 160-210 us per output vertex on smooth inputs of about 10k output vertices, plus about 0.25 s per run (`benchmarks/RestrictedDelaunaySpike`, `exact` mode).
 
 ---
 
@@ -137,7 +170,7 @@ bool inside = envelope.Status == MeshEnvelope.EnvelopeStatus.Ready
 
 - **Namespace & classes:** `gs.QuadRemesher`, `gs.CrossField`, `gs.PositionField`, `gs.IntegrableFrames`, `g3.DPolyMesh`, `g3.PolyMeshIO`, `gs.PolyMeshMetrics`
 - **Input / mutability:** Read-only manifold triangle mesh (`DMesh3`); outputs a new `DPolyMesh` (with whole quad/polygon faces).
-- **Guarantees & limits:** Computes a smooth cross field (or principal-curvature-aligned / crease-aligned via `CurvatureAlignment`, `AlignCreases`, `CreaseAngleDegrees` when `Field == null`), integrates an integer-lattice position field (boundary corners pinned above `CornerAngleDegrees`), and extracts a quad-dominant polygon mesh (mostly quads with a few triangles/pentagons/hexagons near singularities). Requires an explicit `TargetEdgeLength`.
+- **Guarantees & limits:** Computes a smooth cross field (or principal-curvature-aligned / crease-aligned via `CurvatureAlignment`, `AlignCreases`, `CreaseAngleDegrees` when `Field == null`), integrates an integer-lattice position field (boundary corners pinned above `CornerAngleDegrees`), and extracts a quad-dominant polygon mesh (mostly quads with a few triangles/pentagons/hexagons near singularities). Requires an explicit `TargetEdgeLength`. Status `Success` on a closed input means a closed result: a closed input whose run gives no face or a result with a boundary (input edges about the target or longer, eg the cap fans and slivers of a raw Boolean result) is run again on a copy refined by midpoint splits to edges of at most `TargetEdgeLength / 2`; if the result still has a boundary, the status is `NoFaces` with the open mesh in `Result` (#1797). See the coarse-input subsection.
 - **Opt-in size adaptation (`SizeAdaptation`):** `Off` (default, uniform spacing), `Scale`, or `ScaleAndRotation` runs `IntegrableFrames` to reduce lattice curl on closed smooth shapes (applied only if curl drops by at least `SizeAdaptationMinGain`, default 20 %; can be combined with `PureQuads`).
 - **Same bits on every platform (#1713):** the cross field, the position field, the extraction, the size adaptation and the principal curvature directions call the correctly rounded `CoreMath` sine, cosine, atan2, exp and log, not the platform libm, and so does their crease threshold, so the same input gives the same output bits on Windows and Linux (the libm rule G3E0004 makes a platform call there a build error). This matters because the extraction is sensitive: on a gear at 18 remesh passes a 1-ulp change of an input point decides whether a face is dropped. Not covered: an input built with `Math.Sin / Cos`, a `SizeFunction` you pass. `MeshTopology` used directly keeps `Math.Cos` for its crease threshold, as in 1.0.324.
 - **Example:** [QuadRemeshExample.cs](../examples/QuadRemeshExample.cs)
@@ -149,6 +182,7 @@ bool inside = envelope.Status == MeshEnvelope.EnvelopeStatus.Ready
 - **`SizeFunction` (opt-in, default `null`):** Supplies a desired local edge length in mesh units (`Func<Vector3d, double>`, compatible with `RemeshSizing.FromWallThickness`). Solved through `IntegrableFrames` with weight `SizeWeight` (default `1.0`); when active, omits the mean-log-spacing = 0 gauge so absolute sizes are preserved and skips the `SizeAdaptationMinGain` curl gate. Invalid samples (`NaN`, `<= 0`, infinity) are ignored and counted in `IntegrableFrames.InvalidSizeSamples`. Targets more than `MaxSpacingRatio` (default 2.5) times larger or smaller than `TargetEdgeLength` are clamped, so the requested size is not reached there; `IntegrableFrames.ClampedSizeSamples` counts them (a subset of `ValidSizeSamples`). Can be combined with `PureQuads` (local spacing in the repair).
 - **`PreserveCreases` (opt-in, default `false`):** Treats interior sharp creases (dihedral angle above `CreaseAngleDegrees`, default `30°`) as lattice lines and crease corners/junctions as fixed lattice points in `PositionField` (and enables `CrossField.AlignCreases` automatically when `Field` is `null`), preserving sharp CAD edges and corners. Not combined with `PureQuads` (`InvalidInput`: the pure-quad repair does not keep feature curves). After the extraction, crease and corner vertices are moved onto the input's creases and corners (within 0.25 and 0.35 edge lengths; on a shape thinner than that a vertex can snap to the crease of the other side), the links along each crease join consecutive vertices only, and a rim edge whose middle is more than 0.08 edge lengths from a curved crease is split at it (at most 3 % of the faces; each split turns two quads into pentagons, so up to 6 % of the faces become pentagons and a result with 90 % quads keeps 84 %). Each step is kept only if it drops no more faces than the one before it (a dropped face is a hole in a closed input). Issue #1452: of 18 fixture triangulations of four test shapes (10 to 60 remesh passes) the stage 4 gates hold at 11 with this repair (5 on master); an input with a triangle whose three edges are all creases (a fin left at a rim by the remesher) can still miss the 0.1 s feature Hausdorff gate, and the cylinder at 60 passes keeps a hole that the extraction leaves with and without the repair.
 - **`PureQuads` (opt-in, closed meshes only):** Runs the pure-quad topology repair stage after extraction (can be combined with `SizeAdaptation` for local spacing and frame rotation). Inspect `PureQuadStatus` (and, as a diagnostic that is not a check, `PureQuadAreaRatio`: the lattice area of the integer map over the surface area, about 1 when the map covers the surface once, NaN when the attempt ended before or in the flow; `PureQuadAreaRatioAfterFlow` is the value right after the flow) (`Success` means quads only; otherwise names the first failed check and falls back to the quad-dominant mesh rather than failing; open meshes report `FlowInfeasible`). A failed attempt on a closed mesh is repeated once internally with the fixed variables of its flow freed (no option; a result that succeeds on the first attempt is unchanged); if both fail, the status and counters are those of the first attempt.
+- **Coarse and Boolean inputs (#1797):** The extraction needs input edges well below `TargetEdgeLength`. The refinement above applies only to closed inputs, without a given `Field` or `Frames` (they belong to the mesh), and only when the first run fails, so an input whose first run is closed gives the same result bit for bit as before. An edge whose triangles are all degenerate is not split; the copy is capped at 4 times the input's triangles plus 250000 (a target far below the mesh size returns the fast `NoFaces` of the first run). The second run is used only if it succeeds with a closed result; otherwise the first run's result stays (a hole there gives `NoFaces`), and the stage times count both runs. "Closed" is judged per mesh: a mesh with any open component is not guarded, and the result is judged by its boundary edges only. Open inputs are not refined and can still drop a face: check `DroppedFaces`. To remesh a Boolean result first (scenario S4 of #1786), use `Remesher` with `ApplySafePreset()`: its defaults leave slivers and self-intersections on such inputs (`MeshRobustRepair.NotCleanReason` reports them), and the safe preset keeps the solid clean before the quad step.
 - **Saving quad meshes:** Use `PolyMeshIO` to write `.obj` (4-vertex `f` lines) or `.ply` (ASCII/binary). Triangle-only formats (STL, OFF, 3MF, glTF) cannot store quads.
 
 ---

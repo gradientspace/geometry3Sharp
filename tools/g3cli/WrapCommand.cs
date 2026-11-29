@@ -94,7 +94,7 @@ namespace g3cli
                         new JsonObject() { ["wrap_status"] = status });
                 if (wrapper.Status == MeshAlphaWrap.WrapStatus.PointLimitReached)
                     warnings.Add("max_steiner_points reached: the wrap is closed, manifold and encloses the input, but has less detail than requested");
-                MeshFiles.Write(args.String("output"), wrapper.Result, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), wrapper.Result, args.Bool("binary"), warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output") };
                 o["wrap_status"] = status;

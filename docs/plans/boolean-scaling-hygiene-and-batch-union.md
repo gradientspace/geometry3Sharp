@@ -3,7 +3,7 @@
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 4)
 - **Kind:** Phase 1 (`4B-0`, **done by #1758**, merged 2026-11-29) → Phase 2 (`4A-2`); Spikes `4C-0` & `4A-2-0` **completed 2026-11-28**, **`4C-1` dropped (NO-GO)**; `4A-1` cell-graph DFS is bundled with Phase 3 ([boolean-multimaterial-partition-spike-2b0.md](boolean-multimaterial-partition-spike-2b0.md)); `4B-1` linear coplanar BVH is parked.
 - **Tier:** S/L (`4B-0`, done: a small hygiene change that touched `mesh_ops/ExactMeshArrangementRegions.cs` and `mesh_ops/ExactMeshArrangement.cs` under `mesh_ops/ExactMesh*`, so it triggered the incremental mutation gate and exact-code review per `AGENTS.md`) + S/M (`4A-2`: the `SolidBooleanPipeline.BatchUnion` field)
-- **Plan status:** (the boolean speed stop of 2026-11-16, under which `4A-2` as a speed lever was not scheduled, was lifted completely by the owner on 2026-11-29) `4B-0` done (#1758); `4A-2` spike-verified, interface approved (owner 2026-11-29), ready for implementation. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+- **Plan status:** (the boolean speed stop of 2026-11-16, under which `4A-2` as a speed lever was not scheduled, was lifted completely by the owner on 2026-11-29) `4B-0` done (#1758); `4A-2` implemented with committed 24-case benchmark ([SolidBooleanBatchUnion](../../benchmarks/SolidBooleanBatchUnion/README.md)) and cross-TFM parity tests (`net10.0`, `netstandard2.0`, `net48`), in draft PR for gate review. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
 
 ## Current state (Post-Spike `4C-0` & `4A-2-0`)
 

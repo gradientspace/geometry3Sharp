@@ -763,7 +763,9 @@ namespace geometry3Sharp.Tests
                 Assert.True(s != null, "no symbol for " + e.Id);
                 // (the library's own members carry the hash of their reviewed declaration, the assumed ones of a later stage the tag
                 // [assumed] instead, and the implicit constructors of a class neither; the build checks it)
-                bool own = e.Id.Substring(2).StartsWith("g3.", StringComparison.Ordinal);
+                // (own: declared in geometry3Sharp, the namespaces g3 and gs)
+                bool own = s.ContainingAssembly?.Name == "geometry3Sharp";
+                Assert.Equal(e.Id.Substring(2).StartsWith("g3.", StringComparison.Ordinal) || e.Id.Substring(2).StartsWith("gs.", StringComparison.Ordinal), own);
                 Assert.True(!(e.Assumed && e.Body != null), e.Id);
                 Assert.True(!own || e.Body != null || e.Assumed || e.Id.Contains(".#ctor"), e.Id);
                 Assert.True(own || (e.Body == null && !e.Assumed), e.Id);
@@ -816,7 +818,8 @@ namespace geometry3Sharp.Tests
             "intersection/ExactTriangleIntersection.cs", "intersection/TriangleTriangleFilter.cs" };
 
         /// <summary> the files of stages 1 and 2 (the exact building blocks, then the arrangement and the Boolean as a whole) </summary>
-        public static readonly string[] Stage1 = { "mesh_ops/ExactTriangulation2.cs", "mesh_ops/ExactPlanarSimplify.cs", "comp_geom/SnapRounding2.cs", "mesh_ops/ExactMeshArrangement.cs", "mesh_ops/ExactMeshArrangementRegions.cs", "mesh_ops/ExactMeshBoolean.cs" };
+        public static readonly string[] Stage1 = { "mesh_ops/ExactTriangulation2.cs", "mesh_ops/ExactPlanarSimplify.cs", "comp_geom/SnapRounding2.cs", "mesh_ops/ExactMeshArrangement.cs", "mesh_ops/ExactMeshArrangementRegions.cs", "mesh_ops/ExactMeshBoolean.cs",
+            "mesh_ops/ExactRestrictedVoronoi.cs", "mesh_ops/RestrictedDelaunayRefinement.cs" };
 
         static readonly string[] ScopeRules = { DeterminismScopeAnalyzer.ApiId, DeterminismScopeAnalyzer.RestrictedId, DeterminismScopeAnalyzer.ConditionalId,
             DeterminismScopeAnalyzer.CastId, DeterminismScopeAnalyzer.DirectiveId, DeterminismScopeAnalyzer.SkipLocalsInitId, DeterminismScopeAnalyzer.UnusedId };
