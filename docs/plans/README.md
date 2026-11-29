@@ -11,7 +11,7 @@ to [archive](../archive/README.md) when the item is done or dropped.
 | [alphawrap-remove-cgal-wrap-and-second-ref.md](alphawrap-remove-cgal-wrap-and-second-ref.md) | remove `external/cgal_wrap.cpp` and evaluate a second alpha-wrap reference | #1260 |
 | [boolean-40-stages-1b-1c.md](boolean-40-stages-1b-1c.md) | Exact Boolean 4.0 stages 1b and 1c | #1254 |
 | [boolean-certifying-checker-stage-3.md](boolean-certifying-checker-stage-3.md) | certifying boolean checker stage 3, certified user mode, exact coplanar clip coordinates | #1256 |
-| [boolean-differentiable-volumetric-csg.md](boolean-differentiable-volumetric-csg.md) | exact differentiable volumetric CSG (Phase 2 — Spike 3-0 passed; step 1 partly done by #1755; steps 2–5 wait for name approval) | — |
+| [boolean-differentiable-volumetric-csg.md](boolean-differentiable-volumetric-csg.md) | exact differentiable volumetric CSG (Phase 2 — Spike 3-0 passed; step 1 partly done by #1755; names decided 2026-11-29, steps 2–5 can start) | — |
 | [boolean-ember-lever-2.md](boolean-ember-lever-2.md) | EMBER lever 2 — skip self-pairs of certified operands in chained booleans | #1255 |
 | [boolean-multimaterial-partition-spike-2b0.md](boolean-multimaterial-partition-spike-2b0.md) | multi-material cellular complexes (2B) & patch cell-graph DFS (4A-1) — Spike 2B-0 passed (Phase 3; needs the sign-off of the not yet written design spec) | — |
 | [boolean-provenance-and-attributes.md](boolean-provenance-and-attributes.md) | opt-in attribute & provenance propagation for `ExactMeshBoolean` (Phase 1 — 2A, done by #1764) | — |

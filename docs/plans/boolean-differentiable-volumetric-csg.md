@@ -2,9 +2,9 @@
 
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 3)
 - **Prior prototype:** [EXACT_BOOLEAN_GRADIENTS_2026-11.md](../research/EXACT_BOOLEAN_GRADIENTS_2026-11.md), `mesh_ops/BooleanVolumeGradient.cs`, `benchmarks/BooleanVolumeGradient/README.md`
-- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); steps 2–5 wait for the owner's approval of the public names (#1774 item 7)
+- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); steps 2–5 are unblocked by the owner's naming decision of 2026-11-29 (#1774): `ExactMeshBoolean.SkipMeshOutput`, and moments and pullbacks as additive members of `BooleanVolumeGradient`, no new class
 - **Tier:** M (builds on `ExactMeshBoolean.RetainClassification` + exact Hadamard integral formulas; no new geometric predicates or error bounds; $\nabla A$ explicitly excluded)
-- **Plan status:** spike-verified; step 1 partly done (#1755); steps 2–5 blocked on name approval. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+- **Plan status:** spike-verified; step 1 partly done (#1755); names decided 2026-11-29 (see Interface); steps 2–5 can start. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
 
 ## Current state after #1755 (step 1 partly done)
 
@@ -25,7 +25,7 @@
   - **Probe (Spike `3-0`):** it accumulated the uncut triangles in raw double, **with no error bounds**, on spheres of about 49k triangles each (`n = 64`, `95.8 %` uncut); the probe is an uncommitted scratch measurement, so this description of it comes from the planning session and cannot be re-checked in the repository.
   - **#1755 (checked in `mesh_ops/BooleanVolumeGradient.cs`):** it computes **certified `ExactInterval` enclosures** (`TwoDiff` for the input differences, directed outward rounding per operation) and runs **serially**, measured on `spheres n=32` (`85–92 %` uncut in the benchmark README; `91.7 %` in the planning session's count).
   - **Consequence:** the two figures measure different things (unbounded raw sums against sound bounds), so the gap to `1.9–2.4 %` is **not a defect of #1755**. Reaching `< 5 %` **with sound bounds** would need a running-error-bound accumulation (one bound for the whole sum instead of an interval per operation) or a deterministic parallel block reduction. Until one of them is built, the target `< 5 %` is not reachable by the current design and the acceptance line below stays open.
-- **Naming:** the mode that skips the rounded mesh output is called **`SkipMeshOutput`** here and in the interface below; the spike note's older name `SkipRounding` is the same thing.
+- **Naming (decided by the owner 2026-11-29):** the mode that skips the rounded mesh output is **`ExactMeshBoolean.SkipMeshOutput`** (a member of `ExactMeshBoolean`, not of a new class); the spike note's older name `SkipRounding` is the same thing.
 
 ## Spike `3-0` results (before #1755)
 
@@ -41,12 +41,12 @@
 
 ## Goal
 
-- Ship a fast, exact, public differentiable volumetric CSG engine (`BooleanVolumetricDifferentiator`) supporting `Volume`, `CenterOfMass` ($M_1$), `InertiaTensor` ($M_2$), linear/polynomial depth integrals (buoyancy, cut-fill), **$SE(3)$ rigid-body pose pullbacks** (`PullbackSE3`: $\partial L / \partial t$, $\partial L / \partial \omega$ via exact skew-symmetric cross product), generic **parametric pullback** (`PullbackParameters`), the spike-verified **untouched-triangle fast path** (spike figures `1.9%–2.4%` for $V$ and `13.5%–16.4%` for $V + M_1 + M_2$; the shipped path is at `19–21 %` for $V$, see Current state), deterministic parallel block reduction, and unrounded optimization loop mode (`SkipMeshOutput`).
+- Extend `BooleanVolumeGradient` (additive members; no new class, owner 2026-11-29) into a fast, exact, public differentiable volumetric CSG engine supporting `Volume`, `CenterOfMass` ($M_1$), `InertiaTensor` ($M_2$), linear/polynomial depth integrals (buoyancy, cut-fill), **$SE(3)$ rigid-body pose pullbacks** (`PullbackSE3`: $\partial L / \partial t$, $\partial L / \partial \omega$ via exact skew-symmetric cross product), generic **parametric pullback** (`PullbackParameters`), the spike-verified **untouched-triangle fast path** (spike figures `1.9%–2.4%` for $V$ and `13.5%–16.4%` for $V + M_1 + M_2$; the shipped path is at `19–21 %` for $V$, see Current state), deterministic parallel block reduction, and unrounded optimization loop mode (`SkipMeshOutput`).
 
 ## Scope
 
 - `mesh_ops/BooleanVolumeGradient.cs`: untouched-triangle fast path using original double coordinates + local origin shift, deterministic parallel block accumulation, $M_1$ & $M_2$ exact integrators, `SkipMeshOutput` evaluation mode.
-- `mesh_ops/BooleanVolumetricDifferentiator.cs` (new public facade): `BooleanVolumetricDifferentiator`, `RigidBodyGradient`, `PullbackSE3`, `PullbackParameters`, weighted polynomial integral support.
+- Additive public members of `BooleanVolumeGradient` (no new facade class, owner 2026-11-29): the moment outputs, `PullbackSE3`, `PullbackParameters`, a result type for the rigid-body gradient (`RigidBodyGradient`, name as proposed), weighted polynomial integral support; and `ExactMeshBoolean.SkipMeshOutput`. Exact member names and signatures are fixed in the PR (the sketch below is the shape).
 - `tools/g3cli/VolumeGradientOutput.cs` & `Commands.cs`: optional `--moments-gradient` / `se3_gradient` JSON output.
 - `benchmarks/BooleanVolumeGradient/`: add committed `moments-fd` & `fast-path` benchmark modes to record formal before/after numbers.
 - `tests/geometry3Sharp.Tests/BooleanVolumetricGradientTests.cs`.
@@ -59,15 +59,15 @@
 
 ## Interface
 
-*(names wait for owner approval, #1774 item 7)*
+*(decided by the owner 2026-11-29, #1774: additive members of `BooleanVolumeGradient`, and `ExactMeshBoolean.SkipMeshOutput`; the member names in the sketch are proposals to be fixed in the PR)*
 
 ```csharp
-public sealed class BooleanVolumetricDifferentiator
+// members added to the existing BooleanVolumeGradient (no new class):
+public sealed partial class BooleanVolumeGradient
 {
     public bool ComputeVolume = true;
     public bool ComputeFirstMoment = false;   // M1 -> CenterOfMass
     public bool ComputeSecondMoment = false;  // M2 -> InertiaTensor
-    public bool SkipMeshOutput = false;       // unrounded optimization loop mode (skips SafeRounding & DMesh3 build)
     // Optional linear/quadratic weight w(x) = c0 + c1·x for cut-fill / hydrostatic buoyancy:
     public bool ComputeWeightedIntegral = false;
 
@@ -75,6 +75,10 @@ public sealed class BooleanVolumetricDifferentiator
     public static RigidBodyGradient PullbackSE3(IReadOnlyList<Vector3d> vertexGradients, DMesh3 inputMesh, Vector3d pivot);
     public static double[] PullbackParameters(IReadOnlyList<Vector3d> vertexGradients, Func<int, Vector3d[]> dVertex_dParams, int paramCount);
 }
+```
+```csharp
+// on ExactMeshBoolean (decided 2026-11-29):
+public bool SkipMeshOutput = false;           // unrounded optimization loop mode (skips SafeRounding & DMesh3 build)
 ```
 Outputs include exact `Value`, sound `ErrorBound`, `FlushContacts` (kink indicator), and per-input-mesh vertex gradients (plus `SE(3)` translation/rotation torque gradients).
 
@@ -86,7 +90,7 @@ Outputs include exact `Value`, sound `ErrorBound`, `FlushContacts` (kink indicat
 ## Steps
 
 1. **Partly done (#1755):** the untouched-triangle fast path (uncut kept pieces compute exact gradients directly from input vertex triples with `TwoDiff` and a result-vertex origin, without `BigInteger` point materialization). **Open:** bring the cost from `19–21 %` to the target `< 5 %` of the Boolean for $V$ (first find why the shipped path is slower than the spike probe), and, only if a parallel path is added, a deterministic parallel block reduction (bit-identical across thread counts).
-2. Implement `ComputeFirstMoment`, `ComputeSecondMoment`, weighted linear depth integral, `SkipMeshOutput`, and `BooleanVolumetricDifferentiator` (`PullbackSE3` / `PullbackParameters`), adding C# source contracts to `tools/Z3Pilot/boolean_next_phase_spikes.py` for the moment formulas.
+2. Implement `ComputeFirstMoment`, `ComputeSecondMoment`, weighted linear depth integral, `ExactMeshBoolean.SkipMeshOutput`, and the additive `BooleanVolumeGradient` members (`PullbackSE3` / `PullbackParameters`), adding C# source contracts to `tools/Z3Pilot/boolean_next_phase_spikes.py` for the moment formulas.
 3. Add committed `benchmarks/BooleanVolumeGradient/` modes to produce formal reproducible before/after timings.
 4. Add an end-to-end procedural inverse-design test (e.g., optimize $SE(3)$ pose of a ballast/cutout solid via L-BFGS / gradient descent to hit target volume + CoM + principal inertia alignment — proving zero-noise convergence across topology-changing cuts!).
 5. Add `Similarity.All()` invariance (see Acceptance for the tolerance rule), reuse, determinism, flush-contact kink reporting, and hand-mutant tests.
@@ -105,4 +109,4 @@ Mirtich (J. Graphics Tools 1996, polyhedral mass properties) and Hadamard shape 
 
 ## Budget and stop rule
 
-Spike `3-0` complete (2026-11-28). Step 1 partly done (#1755). Steps 2–5 start only after the owner approves the public names (#1774 item 7). Implementation budget: 1–2 M sessions.
+Spike `3-0` complete (2026-11-28). Step 1 partly done (#1755). Steps 2–5 can start (names decided 2026-11-29, #1774). Implementation budget: 1–2 M sessions.
