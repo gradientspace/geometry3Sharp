@@ -1,7 +1,7 @@
 # Plan: open-operand boolean speed & Lévy-style propagation (HP 8 — research study)
 
 - **Board row:** OPEN_TOPICS.md §5 "Research / hard open problems (no known solution; a study first)", row "Boolean: open-operand speed, Lévy-style propagation (HP 8)"
-- **Kind:** research study (correctness fixed in #528; speed parked under 2026-11-16 boolean speed stop; study / design review first)
+- **Kind:** research study (correctness fixed in #528; speed was parked under the 2026-11-16 boolean speed stop, which the owner lifted on 2026-11-29; study / design review first)
 - **Tier:** L (`mesh_ops/ExactMeshBoolean.cs`, `ExactMeshArrangement.cs`, Antipodal/GWN classification: exact review + mutation gate)
 - **Plan status:** draft, 2026-11-20 (Berlin). Plan only.
 
@@ -19,7 +19,7 @@
 
 ## Trigger / decision needed
 
-Owner lifts the boolean speed stop AND identifies an open-operand boolean workload where per-patch GWN / Antipodal
+The boolean speed stop was lifted by the owner on 2026-11-29; what remains is to identify an open-operand boolean workload where per-patch GWN / Antipodal
 classification dominates wall time (> 20 % of boolean time after #813).
 
 ## Goal
