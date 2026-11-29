@@ -92,6 +92,30 @@ namespace geometry3Sharp.Tests
             Assert.Empty(routed.Report.SheetExtensions);
         }
 
+        // ---- the extension together with the verification v2 checks (ExactQuantities, TopologyPreservation, InputIntentGuard) ----
+
+        [Theory]
+        [InlineData(0.001)]
+        [InlineData(0.02)]
+        public void StatedSheets_WithTheStandardChecksAndInputIntentGuard_CutsAndIsVerified(double share)
+        {
+            var p = Make(new[] { Cube(), Short(share) }, Modes.StatedSheets, true,
+                x => x.Verification = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard);
+            Assert.True(p.Compute(), p.Status + " " + p.Error);
+            AssertCut(p, Kept);
+            Assert.Equal("SheetExtension,Verification", Names(p));
+            Assert.True(p.Report.SheetExtensions[0].InResult);
+            // the exact volume of the extended cut brackets the analytic one, and the topology is one solid before and after the rounding
+            Assert.True(p.Report.ExactVolumeMin <= Kept + 1e-6 && Kept - 1e-6 <= p.Report.ExactVolumeMax, $"[{p.Report.ExactVolumeMin:R}, {p.Report.ExactVolumeMax:R}]");
+            Assert.True(p.Report.ExactVolumeMax - p.Report.ExactVolumeMin < 1e-9 * Kept);
+            Assert.Equal(1, p.Report.ExactComponents);
+            Assert.Equal(p.Report.ExactComponents, p.Report.RoundedComponents);
+            Assert.Equal(p.Report.ExactEulerCharacteristic, p.Report.RoundedEulerCharacteristic);
+            // the extension's strip is a reference surface of NoInventedSurface, and says so in the route
+            Assert.Equal(0.0, p.Report.InventedSurfaceShare);
+            Assert.Contains("SheetExtension: the strip", p.Report.Route.Last().Change);
+        }
+
         // ---- StatedSheets: a stated short sheet is continued and cuts ----
 
         [Theory]
