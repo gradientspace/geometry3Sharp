@@ -13,7 +13,7 @@ namespace g3
     /// Reads the vertex element (x,y,z and optionally normals nx,ny,nz, colors red/green/blue and
     /// UVs s,t or u,v) and the face element (vertex_indices or vertex_index list) into one mesh.
     /// Polygons are fan-triangulated (unless the builder is an <see cref="IPolygonMeshBuilder"/>, which gets them whole, with the optional
-    /// int face property "face_group"); faces with fewer than 3 or out-of-range indices are skipped with a warning.
+    /// int face property "face_group"); a face with fewer than 3 or an out-of-range index is a FileParsingError naming the face (nothing is appended to the builder then).
     /// uchar/ushort colors are scaled to [0,1]. Files without faces are read as point sets (a mesh with only vertices).
     /// Other elements (edges, materials, ...) and other properties are skipped.
     /// Use the BinaryReader overload (as <see cref="PLYFormatReader"/> does), which handles all PLY variants.
@@ -311,15 +311,10 @@ namespace g3
                                     polygon.Add(index_value(value));
                             }
                         }
-                        // a face with fewer than 3 vertices or a vertex index the file does not have (yet) is an error: dropping it
-                        // would return a mesh that lacks a face with status Ok
+                        // a face with fewer than 3 vertices is an error: dropping it would return a mesh that lacks a face with status Ok
+                        // (the indices are checked against the vertices after the whole file: the face element may come first)
                         if (polygon.Count < 3)
                             return new IOReadResult(IOCode.FileParsingError, string.Format("PLY face {0} has {1} vertices, a face needs at least 3", fi, polygon.Count));
-                        foreach (int idx in polygon) {
-                            if (idx < 0 || idx >= vertexInfos.Count)
-                                return new IOReadResult(IOCode.FileParsingError, string.Format(
-                                    "PLY face {0} uses vertex {1}, the file has {2} vertices before it", fi, idx, vertexInfos.Count));
-                        }
                         faces.Add(new KeyValuePair<int[], int>(polygon.ToArray(), group));
                     }
 
@@ -342,6 +337,14 @@ namespace g3
                 }
             }
 
+            // a face that uses a vertex the file does not have (or a non-integer index, read as -1) is an error, as above
+            for (int fi = 0; fi < faces.Count; ++fi) {
+                foreach (int idx in faces[fi].Key) {
+                    if (idx < 0 || idx >= vertexInfos.Count)
+                        return new IOReadResult(IOCode.FileParsingError, string.Format(
+                            "PLY face {0} uses vertex {1}, the file has {2} vertices", fi, idx, vertexInfos.Count));
+                }
+            }
             builder.AppendNewMesh(bNormals, bColors, bUVs, false);
             List<int> vertexMap = new List<int>(vertexInfos.Count);
             foreach (NewVertexInfo info in vertexInfos)

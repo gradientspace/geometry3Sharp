@@ -73,6 +73,26 @@ namespace geometry3Sharp.Tests
             Assert.Equal(4, builder.Meshes[0].TriangleCount);       // (the quad is 2 triangles; v/vt/vn faces split vertices, so no vertex count)
         }
 
+        [Theory]
+        [InlineData("f 1 2 3 # note\nf 1 3 4\n")]             // a comment after a face
+        [InlineData("f 1 2 3#note\nf 1 3 4 # 5 6\n")]         // attached to the last index, and holding numbers
+        [InlineData("f 1 2 3\n  f 1 3 4   # x\n")]            // indented line
+        public void OBJ_TrailingComment_OnAFaceLine_IsNotPartOfTheLine(string faces)
+        {
+            IOReadResult r = Read(ObjVertices + faces, "obj", out DMesh3Builder builder);
+            Assert.Equal(IOCode.Ok, r.code);
+            Assert.Equal(2, builder.Meshes[0].TriangleCount);
+        }
+
+        [Fact]
+        public void OBJ_TrailingComment_OnAVertexLine_IsNotPartOfTheLine()
+        {
+            IOReadResult r = Read("v 0 0 0 # origin\nv 1 0 0 # x\nv 0 1 0\nv 0 0 1 # 7 8 9\nf 1 2 3\nf 1 3 4\n", "obj", out DMesh3Builder builder);
+            Assert.Equal(IOCode.Ok, r.code);
+            Assert.Equal(4, builder.Meshes[0].VertexCount);
+            Assert.Equal(2, builder.Meshes[0].TriangleCount);
+        }
+
         // ---- OFF ----
 
         const string OffVertices = "OFF\n4 2 0\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n";
@@ -130,6 +150,25 @@ namespace geometry3Sharp.Tests
         {
             // the vertices were read and appended before the data ended: the builder kept the partial mesh (1 mesh, vertices)
             AssertRefused(PlyHeader + "3 0 1 2\n", "ply", "unexpected end");
+        }
+
+        // a legal PLY may list the face element before the vertex element: the indices refer to the vertices of the whole file
+        const string PlyFaceFirst = "ply\nformat ascii 1.0\nelement face 2\nproperty list uchar int vertex_indices\n" +
+                                    "element vertex 4\nproperty float x\nproperty float y\nproperty float z\nend_header\n";
+
+        [Fact]
+        public void PLY_FaceElementBeforeTheVertexElement_Reads()
+        {
+            IOReadResult r = Read(PlyFaceFirst + "3 0 1 2\n3 1 2 3\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n", "ply", out DMesh3Builder builder);
+            Assert.Equal(IOCode.Ok, r.code);
+            Assert.Equal(4, builder.Meshes[0].VertexCount);
+            Assert.Equal(2, builder.Meshes[0].TriangleCount);
+        }
+
+        [Fact]
+        public void PLY_FaceElementBeforeTheVertexElement_BadIndexIsStillAnError()
+        {
+            AssertRefused(PlyFaceFirst + "3 0 1 2\n3 1 2 4\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n", "ply", "face 1 uses vertex 4");
         }
 
         [Fact]

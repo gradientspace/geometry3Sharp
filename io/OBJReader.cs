@@ -71,7 +71,9 @@ namespace g3
 	/// Reads v (optionally with r g b vertex colors), vn, vt and f lines (polygons are fan-triangulated,
 	/// negative indices are supported), "g" groups as triangle groups, and with ReadOptions.ReadMaterials
 	/// mtllib/usemtl materials (set <see cref="MTLFileSearchPaths"/>). "o" objects are ignored, so all objects
-	/// become one mesh. Lines that fail to parse are skipped with a warning. A file without vertices or
+	/// become one mesh. A v, vn, vt or f line that fails to parse, a face with fewer than 3 vertices or with a vertex index the file
+	/// does not have, and a v or vn line with too few coordinates return <see cref="IOCode.FileParsingError"/> naming the line (nothing is
+	/// appended to the builder); other lines that fail to parse are skipped with a warning. A file without vertices or
 	/// triangles returns <see cref="IOCode.GarbageDataError"/> (point clouds are not read).
 	/// Only the TextReader overload is implemented.
 	/// 
@@ -366,7 +368,8 @@ namespace g3
 
         /// <summary>
         /// Parse OBJ text into the internal buffers without building meshes (used by Read()).
-        /// Always returns Ok; unparseable lines produce warnings.
+        /// Returns FileParsingError, naming the line, for a v, vn, vt or f line that does not parse, a short v / vn / f line, and a face
+        /// that uses a vertex the file does not have; other unparseable lines produce warnings. Otherwise Ok.
         /// </summary>
         public IOReadResult ParseInput(TextReader reader, ReadOptions options)
         {
@@ -390,6 +393,15 @@ namespace g3
                 string line = reader.ReadLine();
                 nLines++;
                 curLine = nLines;
+                // a comment at the end of a vertex or face line ("f 1 2 3 # note") is not part of the line
+                int iFirst = 0;
+                while (iFirst < line.Length && char.IsWhiteSpace(line[iFirst]))
+                    iFirst++;
+                if (iFirst < line.Length && (line[iFirst] == 'v' || line[iFirst] == 'f')) {
+                    int iComment = line.IndexOf('#');
+                    if (iComment >= 0)
+                        line = line.Substring(0, iComment);
+                }
                 string[] tokens = line.Split( (char[])null , StringSplitOptions.RemoveEmptyEntries);
                 if (tokens.Length == 0)
                     continue;
