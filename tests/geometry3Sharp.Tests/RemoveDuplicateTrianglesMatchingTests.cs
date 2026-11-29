@@ -10,8 +10,9 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class RemoveDuplicateTrianglesMatchingTests
     {
-        // 0 ~ 0.4, -1.2 ~ -0.5, (0,4) ~ (0,4): distances 0.4, 0.7, 0; but a is also within 1 of (-0.5, 0)... the first partner found for a
-        // (x = (-0.5,0)) leaves b = (-1.2,0) without a partner, the matching a-y, b-x, c-z works
+        // Corners (0,0) and (0,4) of the first triangle; the second has (-0.5,0), (0.4,0), (0,4). Both (-0.5,0) and (0.4,0) are within 1 of
+        // (0,0). The old code took the first partner found, (-0.5,0), after which b = (-1.2,0) is too far (1.6) from the remaining
+        // (0.4,0): the matching a-(0.4,0), b-(-0.5,0), c-c (distances 0.4, 0.7, 0) was never tried
         static DMesh3 Wedges(double extra = 0)
         {
             var mesh = new DMesh3();
@@ -30,6 +31,21 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1, op.Removed);
             Assert.Equal(1, mesh.TriangleCount);
             Assert.True(mesh.IsTriangle(0));          // the lowest id remains
+        }
+
+        [Fact]
+        public void ShadowedMatching_InTheOrderOfTheIssue_KeepsTheLowestId()
+        {
+            // the order of #1816: the old code deleted triangle 0 here (the matching was found only from the other triangle)
+            var mesh = new DMesh3();
+            int V(double x, double y) => mesh.AppendVertex(new Vector3d(x, y, 0));
+            mesh.AppendTriangle(V(0, 0), V(-1.2, 0), V(0, 4));
+            mesh.AppendTriangle(V(0, 4), V(-0.5, 0), V(0.4, 0));
+            var op = new RemoveDuplicateTriangles(mesh) { VertexTolerance = 1, CheckOrientation = false };
+            Assert.True(op.Apply());
+            Assert.Equal(1, op.Removed);
+            Assert.True(mesh.IsTriangle(0));
+            Assert.False(mesh.IsTriangle(1));
         }
 
         [Fact]
