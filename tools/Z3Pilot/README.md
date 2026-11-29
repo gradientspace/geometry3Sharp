@@ -726,6 +726,30 @@ comparison of ends, and the lemma both ways. SAT: the assumptions, both decision
 four mutants. `test_tritri_prefilter.py` runs it and checks a source contract on `apart_on_the_line` (the lines
 that the model describes). All 14 queries take well under a second.
 
+* `alpha_wrap_fix_star.py` (issue `#1607`) checks small bounded models (N = 4 to 5 cells, so no int32 or star-size
+  bound is proved; the replays enforce the 3-star-facet bound of a 3D Delaunay vertex star) of the one-pass manifold
+  step in `mesh_ops/MeshAlphaWrap.cs`:
+  * **Tied to the code (constants and expressions read from or transcribed from the C#):** `before` is a strict total order
+    on distinct `K` and equals the reference scan order (`preferred_flip`, then `a.K < b.K`); bounded-graph exactness of
+    `join_flip`'s `nIn = nIn + 1 - distinct` across out-of-order `deadCells`; the spanning-forest cut-off (BFS
+    reattachment to a fixpoint) equals the exact set of outside cells disconnected from the boundary; the graph criterion
+    behind `outside_stays_connected` (degree-1 removal, neighbour reachability).
+  * **Lemmas (follow from the model alone, not from the code):** `lemma_dead_cells_isolated_from_surviving_outside`,
+    `lemma_non_neighbour_joins_never_improves`, `lemma_degree_one_removal_keeps_connectivity`,
+    `lemma_neighbour_reachability_equals_global_connectivity`, `lemma_reattached_forest_given_layered_parent` (the strictly lower BFS layer
+    of the new parent is an assumption about the C# BFS order, not derived from it).
+  * **Controls** (`*_control_*`) are mutated reruns of the matching obligation and must be sat: reversed `K`, `preferred_flip`
+    alone, one-hop reattachment, non-root boundary, dropped `+ 1`, an unfinished reachability, no layer decrease, `<=` on K (irreflexivity), a volume tolerance (transitivity).
+  * **Pinned for drift detection only (not modelled):** `fix_star` itself, `heap_push`, `heap_pop`, `uf_find`,
+    `join_candidate`, `build_outside_tree` and `star_components`. Dropped as premise arithmetic: the non-fallback progress
+    step and the comb-star work bound (the exact comb work W = 570 stays as a Python replay).
+  Three Python replays mirror `fix_star` (stale-key demotion, a degree-3 comb star, a non-exterior cycle with early exit).
+  Full 3D Delaunay star geometry, floating-point `NaN` volumes and benchmark timings are outside this pilot.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_fix_star.py -v
+```
+
 ## Pilot 7: the separating-axis prefilter (a candidate rule, not library code)
 
 `separating_axis.py` checks the lemma of docs/design/SNAP_ROUNDING_3D.md section 5.3: two triangles whose projections

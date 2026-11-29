@@ -127,6 +127,7 @@ jobs:
           Z3_CLIPPER_FRAME_REPORT: z3-clipper-frame-report.json
           Z3_DRIFT_REFERENCE_REPORT: z3-drift-reference-report.json
           Z3_STEP_LOOPS_REPORT: z3-step-loops-report.json
+          Z3_ALPHA_WRAP_FIX_STAR_REPORT: z3-alpha-wrap-fix-star-report.json
           Z3_TRITRI_REPORT: z3-tritri-report.json
           Z3_SPLIT_TERMINATION_REPORT: z3-split-termination-report.json
           Z3_PILOT_FOLLOWUPS_REPORT: z3-pilot-followups-report.json
@@ -166,6 +167,7 @@ jobs:
             z3-clipper-frame-report.json
             z3-drift-reference-report.json
             z3-step-loops-report.json
+            z3-alpha-wrap-fix-star-report.json
             z3-tritri-report.json
             z3-split-termination-report.json
             z3-pilot-followups-report.json
