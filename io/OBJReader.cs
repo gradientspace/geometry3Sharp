@@ -68,7 +68,9 @@ namespace g3
 	/// 
 	/// Reads v (optionally with r g b vertex colors), vn, vt and f lines (polygons are fan-triangulated,
 	/// negative indices are supported), "g" groups as triangle groups, and with ReadOptions.ReadMaterials
-	/// mtllib/usemtl materials (set <see cref="MTLFileSearchPaths"/>). "o" objects are ignored, so all objects
+	/// mtllib/usemtl materials (set <see cref="MTLFileSearchPaths"/>; an mtllib name is read only from inside a search
+	/// path: rooted names and names that leave it with ../ are refused with a warning, symbolic links are not resolved, a link
+	/// inside the directory is followed). "o" objects are ignored, so all objects
 	/// become one mesh. Lines that fail to parse are skipped with a warning. A file without vertices or
 	/// triangles returns <see cref="IOCode.GarbageDataError"/> (point clouds are not read).
 	/// Only the TextReader overload is implemented.
