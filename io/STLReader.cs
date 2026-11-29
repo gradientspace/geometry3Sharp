@@ -21,6 +21,11 @@ namespace g3
     /// Vertices of binary STL are float by the format; vertices of ascii STL are read as double (correctly rounded, invariant
     /// culture), and the welding strategies compare them in double, so a file written with more digits than a float holds
     /// (eg STLWriter's RealPrecisionDigits at large coordinates) keeps them (#1803; before, ascii was read as float too).
+    /// What changed with that for ascii files: a coordinate beyond the float range (eg 1e39) is finite now (before: infinity,
+    /// refused unless ReadOptions.AllowNonFiniteCoordinates), one below it (eg 1e-46) is no longer 0, and two copies of a
+    /// vertex that were written with different digits but round to the same float are two points now (welded only by the
+    /// tolerant weld, within WeldTolerance). STLSolid.Vertices still holds the float copy for subclasses; if a subclass
+    /// changes it, the build uses the floats. The ascii vertices are held in float and in double until the next Read.
     /// STL has no units. A truncated binary file is read up to the last complete
     /// triangle without error; an ascii file without solids reads Ok with no meshes.
     /// Use the BinaryReader overload for binary STL and the TextReader overload for ascii
@@ -137,10 +142,21 @@ namespace g3
             d.Append(x, y, z);
         }
 
+        // the double vertices of solid, or null: none (binary, or a solid made by a subclass), or the float copy no longer
+        // matches them (a subclass changed solid.Vertices before building: its floats are used, as before #1803)
         DVectorArray3d double_vertices(STLSolid solid)
         {
             DVectorArray3d d;
-            return (solid != null && doubleVertices.TryGetValue(solid, out d) && d.Count == solid.Vertices.Count) ? d : null;
+            if (solid == null || doubleVertices.TryGetValue(solid, out d) == false || d.Count != solid.Vertices.Count)
+                return null;
+            DVectorArray3f f = solid.Vertices;
+            for (int i = 0; i < d.Count; ++i) {
+                Vector3d v = d[i];
+                Vector3f w = f[i];
+                if (((float)v.x).Equals(w.x) == false || ((float)v.y).Equals(w.y) == false || ((float)v.z).Equals(w.z) == false)
+                    return null;
+            }
+            return d;
         }
 
 

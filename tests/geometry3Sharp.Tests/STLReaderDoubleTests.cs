@@ -102,6 +102,7 @@ namespace geometry3Sharp.Tests
             AssertSameVertices(sphere, read);
         }
 
+        // a large mesh at the origin: closed before too, but its vertices were float (2e-6 off at radius 40); now exact
         [Fact]
         public void Ascii_LargeClosedMeshAtTheOrigin_RoundTripIsClosedAndExact()
         {
@@ -113,36 +114,76 @@ namespace geometry3Sharp.Tests
             AssertSameVertices(sphere, read);
         }
 
+        // ascii text with the shortest round-trip digits of every coordinate ("R"), as a double-precision tool writes it
+        static string AsciiShortest(DMesh3 mesh)
+        {
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            var sb = new System.Text.StringBuilder("solid shortest\n");
+            foreach (int t in mesh.TriangleIndices()) {
+                sb.Append("facet normal 0 0 0\nouter loop\n");
+                Index3i tri = mesh.GetTriangle(t);
+                for (int j = 0; j < 3; ++j) {
+                    Vector3d p = mesh.GetVertex(tri[j]);
+                    sb.Append("vertex ").Append(p.x.ToString("R", ic)).Append(' ').Append(p.y.ToString("R", ic)).Append(' ').Append(p.z.ToString("R", ic)).Append('\n');
+                }
+                sb.Append("endloop\nendfacet\n");
+            }
+            return sb.Append("endsolid shortest\n").ToString();
+        }
+
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Ascii_RoundTrip_UnderSimilarity(string name)
         {
             Similarity s = Similarity.ByName(name);
-            DMesh3 input = Invariance.Transformed(Sphere(new Vector3d(1, 2, 3), 0.5, 12), s);
+            DMesh3 sphere = Sphere(new Vector3d(1, 2, 3), 0.5, 12);
+            DMesh3 input = Invariance.Transformed(sphere, s);
             DMesh3 read = ReadAscii(WriteAscii(input));
             Assert.True(read.IsClosed(), s.Name);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(read));
             AssertSameVertices(input, read);
+            // from the shortest digits the read is the input bit for bit (vertex ids in the order of first use), so for
+            // 2^k the read of the scaled input mapped back is the read of the input, bit for bit
+            DMesh3 exact = ReadAscii(AsciiShortest(input));
+            Assert.Equal(input.VertexCount, exact.VertexCount);
+            var inputVertices = new HashSet<Vector3d>(input.Vertices());
+            foreach (Vector3d p in exact.Vertices())
+                Assert.Contains(p, inputVertices);
+            if (s.IsExact)
+                Assert.Equal("", Invariance.Difference(ReadAscii(AsciiShortest(sphere)), Invariance.MappedBack(exact, s)));
         }
 
         // binary STL is float by the format: the read mesh is the input with its coordinates rounded to float and identical
         // floats welded, exactly as before (the float path is unchanged)
-        [Fact]
-        public void Binary_RoundTrip_IsTheFloatRoundedInput()
+        [Theory]
+        [InlineData(STLReader.Strategy.AutoBestResult)]
+        [InlineData(STLReader.Strategy.IdenticalVertexWeld)]
+        [InlineData(STLReader.Strategy.TolerantVertexWeld)]
+        [InlineData(STLReader.Strategy.NoProcessing)]
+        public void Binary_RoundTrip_IsTheFloatRoundedInput(STLReader.Strategy strategy)
         {
             DMesh3 sphere = Sphere(new Vector3d(5000, -3000, 700), 0.5, 24);
-            DMesh3 read = ReadBinary(WriteBinary(sphere));
+            byte[] bytes = WriteBinary(sphere);
+            var builder = new DMesh3Builder();
+            IOReadResult r = new STLReader() { RebuildStrategy = strategy }.Read(new BinaryReader(new MemoryStream(bytes)), ReadOptions.Defaults, builder);
+            Assert.Equal(IOCode.Ok, r.code);
+            DMesh3 read = builder.Meshes[0];
             var expected = new HashSet<Vector3d>(sphere.Vertices().Select(v => new Vector3d((float)v.x, (float)v.y, (float)v.z)));
-            Assert.Equal(expected.Count, read.VertexCount);
             foreach (Vector3d p in read.Vertices())
                 Assert.Contains(p, expected);
             Assert.Equal(sphere.TriangleCount, read.TriangleCount);
-            Assert.True(read.IsClosed());
-            // the same read twice is bit-identical (no state of the double path leaks into the binary one)
-            var reader = new STLReader();
+            if (strategy == STLReader.Strategy.NoProcessing) {
+                Assert.Equal(3 * sphere.TriangleCount, read.VertexCount);
+            } else {
+                Assert.Equal(expected.Count, read.VertexCount);
+                Assert.True(read.IsClosed());
+            }
+            // the same reader after an ascii read gives the same binary result, bit for bit (no state of the double path
+            // leaks into the binary one)
+            var reader = new STLReader() { RebuildStrategy = strategy };
             var b1 = new DMesh3Builder(); var b2 = new DMesh3Builder();
-            reader.Read(new StringReader(WriteAscii(sphere)), ReadOptions.Defaults, b1);
-            reader.Read(new BinaryReader(new MemoryStream(WriteBinary(sphere))), ReadOptions.Defaults, b2);
+            Assert.Equal(IOCode.Ok, reader.Read(new StringReader(WriteAscii(sphere)), ReadOptions.Defaults, b1).code);
+            Assert.Equal(IOCode.Ok, reader.Read(new BinaryReader(new MemoryStream(bytes)), ReadOptions.Defaults, b2).code);
             Assert.Equal("", Invariance.Difference(read, b2.Meshes[0]));
         }
 
@@ -185,6 +226,95 @@ namespace geometry3Sharp.Tests
             DMesh3 soup = ReadAscii(stl, STLReader.Strategy.NoProcessing);
             Assert.Equal(6, soup.VertexCount);
             Assert.Equal(x + 1e-9, soup.Vertices().Max(p => p.x == x + 0.1 ? double.MinValue : p.x));
+        }
+    
+        const string Facet = "facet normal 0 0 1\nouter loop\nvertex {0}\nvertex {1}\nvertex {2}\nendloop\nendfacet\n";
+        static string Tri(string a, string b, string c) => string.Format(Facet, a, b, c);
+
+        // a coordinate beyond the float range was infinity (refused by default); it is a finite double now. One below the
+        // float range was 0; now it is kept
+        [Fact]
+        public void Ascii_BeyondTheFloatRange_IsFinite()
+        {
+            string stl = "solid t\n" + Tri("1e39 0 0", "0 1 0", "0 0 1e-46") + "endsolid t\n";
+            DMesh3 m = ReadAscii(stl, STLReader.Strategy.NoProcessing);
+            Assert.Equal(1e39, m.Vertices().Max(p => p.x));
+            Assert.Equal(1e-46, m.Vertices().Max(p => p.z));
+            Assert.True(Invariance.AllFinite(m));
+            // a double overflow is still refused
+            var builder = new DMesh3Builder();
+            IOReadResult r = new STLReader().Read(new StringReader("solid t\n" + Tri("1e400 0 0", "0 1 0", "0 0 1") + "endsolid t\n"), ReadOptions.Defaults, builder);
+            Assert.Equal(IOCode.FileParsingError, r.code);
+        }
+
+        // several solids, a vertex line before any solid, and one reader used twice: each solid is its own mesh in double
+        [Fact]
+        public void Ascii_SeveralSolids_VertexBeforeAnySolid_ReaderUsedTwice()
+        {
+            double u = 632117.123456789;
+            string a = u.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            string first = "outer loop\nvertex " + a + " 0 0\nvertex 0 1 0\nvertex 0 0 1\nendloop\n";
+            string two = "solid a\n" + Tri(a + " 1 1", "1 2 1", "1 1 2") + "endsolid a\nsolid b\n" + Tri(a + " 5 5", "5 6 5", "5 5 6") + "endsolid b\n";
+            var reader = new STLReader();
+            for (int k = 0; k < 2; ++k) {
+                var b0 = new DMesh3Builder();
+                Assert.Equal(IOCode.Ok, reader.Read(new StringReader(first), ReadOptions.Defaults, b0).code);
+                Assert.Single(b0.Meshes);
+                Assert.Equal(u, b0.Meshes[0].Vertices().Max(p => p.x));
+                var b2 = new DMesh3Builder();
+                Assert.Equal(IOCode.Ok, reader.Read(new StringReader(two), ReadOptions.Defaults, b2).code);
+                Assert.Equal(2, b2.Meshes.Count);
+                Assert.Equal(u, b2.Meshes[0].Vertices().Max(p => p.x));
+                Assert.Equal(u, b2.Meshes[1].Vertices().Max(p => p.x));
+                Assert.Equal(5, b2.Meshes[1].Vertices().Min(p => p.y));
+            }
+        }
+
+        // Auto on double data: a corner written with two sets of digits 1e-9 apart at UTM (two points for the identical weld,
+        // so the mesh has a crack) falls back to the tolerant weld, which joins them in double: the mesh is closed
+        [Fact]
+        public void Ascii_Auto_FallsBackToTheTolerantWeldInDouble()
+        {
+            var lo = new Vector3d(632117.25, 5712043.5, 113.75);
+            DMesh3 box = Box(lo, lo + new Vector3d(0.3, 0.2, 0.1));
+            string text = AsciiShortest(box);
+            string corner = lo.x.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            string moved = (lo.x + 1e-9).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            int at = text.IndexOf("vertex " + corner + " ", StringComparison.Ordinal);
+            Assert.True(at >= 0);
+            text = text.Substring(0, at) + "vertex " + moved + " " + text.Substring(at + ("vertex " + corner + " ").Length);
+            Assert.False(ReadAscii(text, STLReader.Strategy.IdenticalVertexWeld).IsClosed());
+            DMesh3 auto = ReadAscii(text);
+            Assert.True(auto.IsClosed());
+            Assert.Equal(8, auto.VertexCount);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(auto));
+        }
+
+        // a subclass that changes the float copy of the vertices before the build: the build uses its floats (as before)
+        sealed class ScalingReader : STLReader
+        {
+            protected override void BuildMesh(STLSolid solid, IMeshBuilder builder)
+            {
+                for (int i = 0; i < solid.Vertices.Count; ++i) {
+                    Vector3f v = solid.Vertices[i];
+                    solid.Vertices[i] = new Vector3f(2 * v.x, 2 * v.y, 2 * v.z);
+                }
+                base.BuildMesh(solid, builder);
+            }
+        }
+
+        [Fact]
+        public void Ascii_SubclassThatChangesTheFloatVertices_IsBuiltFromThem()
+        {
+            DMesh3 sphere = Sphere(new Vector3d(1, 2, 3), 0.5, 8);
+            var builder = new DMesh3Builder();
+            Assert.Equal(IOCode.Ok, new ScalingReader().Read(new StringReader(WriteAscii(sphere)), ReadOptions.Defaults, builder).code);
+            DMesh3 read = builder.Meshes[0];
+            Assert.Equal(sphere.VertexCount, read.VertexCount);
+            Assert.True(read.IsClosed());
+            var expected = new HashSet<Vector3d>(sphere.Vertices().Select(v => new Vector3d(2 * (float)v.x, 2 * (float)v.y, 2 * (float)v.z)));
+            foreach (Vector3d p in read.Vertices())
+                Assert.Contains(p, expected);
         }
     }
 }
