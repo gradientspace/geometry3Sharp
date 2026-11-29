@@ -425,7 +425,8 @@ static class Program
     static double curvF = 0;
     static bool curvOn;
     // the profile of the timed adaptive run (#1796), one "# curv profile" line per case in the log: the field's build time,
-    // its queries (count, seconds), and per pass (0-based) the seconds, triangle count and ModifiedEdgesLastPass. The
+    // its queries (count, seconds), per pass (0-based) the seconds, triangle count and ModifiedEdgesLastPass, and the
+    // uniform and adaptive results' certified Hausdorff distance over eps and certificate (the JSON's, for the log). The
     // wrapper (two timestamps and two interlocked operations per query, against 1.5 - 3.5 us per query) is inside the
     // timed run, so the adaptive times since #1800 include a few percent of it; with runs > 1 the profile is the last run's
     static bool curvProfile;
@@ -472,7 +473,7 @@ static class Program
                 double p01 = lv.Count > 0 ? lv[(int)(0.01 * (lv.Count - 1))] : double.NaN;
                 Console.WriteLine($"# curv profile {c.group}/{c.name}: input {c.input.TriangleCount} tris, edge median / max {F(el[el.Length / 2] / diag)} / {F(el[^1] / diag)} diag, " +
                     $"target {F(c.target / diag)} diag; field vertex lengths min / 1 % / median {F(lmin / c.target)} / {F(p01 / c.target)} / {F(lmed / c.target)} target ({lv.Count} of {c.input.VertexCount} with a length); " +
-                    $"uniform {u.n} tris {F(u.t)} s; adaptive {a.n} tris {F(a.t)} s: field build {F(profBuild)} s, {profQueries} queries {F((double)profQueryTicks / Stopwatch.Frequency)} s; " +
+                    $"uniform {u.n} tris {F(u.t)} s, Hausdorff {F(u.h)} eps, {(u.clean ? "clean" : "not clean")}; adaptive {a.n} tris {F(a.t)} s, Hausdorff {F(a.h)} eps, {(a.clean ? "clean" : "not clean")}: field build {F(profBuild)} s, {profQueries} queries {F((double)profQueryTicks / Stopwatch.Frequency)} s; " +
                     "passes s/tris/modified: " + string.Join(" ", profPasses.Select(x => $"{x.s:F2}/{x.tris}/{x.modified}")));
             }
             rows.Add((c.group, c.name, u.n, a.n, s.n, f.n, u.h, a.h, s.h, f.h, u.t, a.t, u.clean, a.clean, s.clean, f.clean));
