@@ -45,7 +45,7 @@ Circumcenter / CellVolume / WithinSeparation invariants of comp_geom/Delaunay3.c
    - Proves (QF_NRA, 6 vars) on a 3-axis tetrahedron with independent scales (su, sv, sw > 0)
      that per-edge scaling cancels su*sv*sw in dens and preserves both Circumcenter and CellVolume
      identically, while single-axis scaling fails when su != sv (SAT negative control).
-   - Proves (QF_LIA) that FastScaleMin = 2^-100 and FastScaleMax = 2^100 keep degree-4 products
+   - Proves (QF_LIA) that FastScaleMin = 2^-200 and FastScaleMax = 2^200 keep degree-4 products
      strictly inside binary64 normal range (-1022 < 4*lo_e <= 4*hi_e < 1023), with SAT negative
      controls at +-270.
    - 6 binary64 replays mirroring comp_geom/Delaunay3.cs 1-to-1: isotropic 2^±270 & 2^±600,
@@ -65,7 +65,7 @@ DT_SOURCE = 'comp_geom/Delaunay3.cs'
 
 DT_ANCHORS = [
     ('const double MinNormal = 2.2250738585072014e-308;', 'int new_cell(',
-     '968b2fd9f9c457dc7a9e66c6c433643af04c866681dd58c3767f61cd8f1c384a'),
+     'fcceb032e8d398e66d5c07346eb158644eee1d5da423e51f5ab70960cc07309c'),
     ('// grow the cavity until p sees every boundary facet strictly from inside (star-shaped);', '// every vertex of the cavity must stay',
      '8ecd35b7343fdac08cec2327da39309bafabc68947a7e19287dfab1978dfbfc3'),
     ('// the nearest vertex of p is a vertex of its conflict region', 'if (support) {',
@@ -277,10 +277,10 @@ def circumcenter_scale_obligations():
         'QF_NRA',
     ))
 
-    # FastScaleMin = 2^-100, FastScaleMax = 2^100 keep degree-4 exponents strictly in (-1022, 1023)
+    # FastScaleMin = 2^-200, FastScaleMax = 2^200 keep degree-4 exponents strictly in (-1022, 1023)
     lo_e, hi_e = z3.Ints('lo_e hi_e')
-    fast_prem = [lo_e >= -100, hi_e <= 100, lo_e <= hi_e]
-    rows.append(('fast_scale_bounds_assumptions_sat', fast_prem, z3.And(lo_e == -100, hi_e == 100), 'sat', 'QF_LIA'))
+    fast_prem = [lo_e >= -200, hi_e <= 200, lo_e <= hi_e]
+    rows.append(('fast_scale_bounds_assumptions_sat', fast_prem, z3.And(lo_e == -200, hi_e == 200), 'sat', 'QF_LIA'))
     rows.append((
         'fast_scale_degree4_stays_normal_and_finite',
         fast_prem,
@@ -301,8 +301,8 @@ def circumcenter_scale_obligations():
 # ---- Python binary64 mirrors of Delaunay3 helpers for replay_fp() ----
 
 _MIN_NORMAL = 2.2250738585072014e-308
-_FAST_MIN = 7.888609052210118e-31
-_FAST_MAX = 1.2676506002282294e30
+_FAST_MIN = 6.223015277861142e-61
+_FAST_MAX = 1.6069380442589903e60
 
 
 def _pow2_exp(v):

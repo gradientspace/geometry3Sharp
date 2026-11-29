@@ -287,6 +287,65 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Circumcenter, CellVolume and WithinSeparation over Similarity.All() and the frames 2^300 and 2^-300 (where the rescaling paths run; the
+        // frames of All() stay on the plain path): the circumcenter times the frame, the volume times its cube, the separation decision the same,
+        // bit for bit in the 2^k frames and within the frame's rounding in the others
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void CellFunctions_Invariance_OverSimilarityAll(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            var frames = new List<Similarity> { s };
+            if (s.IsExact && s.Scale == 1) {
+                frames.Add(new Similarity("scale 2^300", ExactPoint3.ScaleB(1.0, 300), Matrix3d.Identity, Vector3d.Zero));
+                frames.Add(new Similarity("scale 2^-300", ExactPoint3.ScaleB(1.0, -300), Matrix3d.Identity, Vector3d.Zero));
+            }
+            var tets = new[] {
+                new[] { new Vector3d(0, 0, 0), new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, 0, 1) },
+                new[] { new Vector3d(0.1, 0.2, 0.3), new Vector3d(2.5, 0.4, 0.1), new Vector3d(0.7, 3.1, 0.6), new Vector3d(1.1, 0.9, 2.7) },
+                // a thin sliver and a tetrahedron with edges of very different lengths
+                new[] { new Vector3d(0, 0, 0), new Vector3d(1, 0, 0), new Vector3d(0.5, 1e-3, 0), new Vector3d(0.5, 5e-4, 1e-3) },
+                new[] { new Vector3d(0, 0, 0), new Vector3d(1e-6, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, 0, 1e3) },
+            };
+            foreach (Similarity f in frames)
+                foreach (Vector3d[] t in f.IsExact ? tets : tets.Take(2).ToArray()) {      // (the rounded frames only for the well-shaped tetrahedra: a sliver loses its digits there)
+                    Vector3d c0 = Delaunay3.Circumcenter(t[0], t[1], t[2], t[3]);
+                    double v0 = Delaunay3.CellVolume(t[0], t[1], t[2], t[3]);
+                    Vector3d[] m = t.Select(f.Apply).ToArray();
+                    Vector3d c = Delaunay3.Circumcenter(m[0], m[1], m[2], m[3]);
+                    double v = Delaunay3.CellVolume(m[0], m[1], m[2], m[3]);
+                    Vector3d want = f.Apply(c0);
+                    double vWant = v0 * f.Scale * f.Scale * f.Scale;
+                    if (f.IsExact && Math.Abs(Math.Log(f.Scale, 2)) < 100) {
+                        // (the plain path: the formula is homogeneous, so the power-of-two frames reproduce the identity's bits)
+                        Assert.True(BitConverter.DoubleToInt64Bits(want.x) == BitConverter.DoubleToInt64Bits(c.x) && BitConverter.DoubleToInt64Bits(want.y) == BitConverter.DoubleToInt64Bits(c.y)
+                            && BitConverter.DoubleToInt64Bits(want.z) == BitConverter.DoubleToInt64Bits(c.z), $"{f.Name}: circumcenter {c} vs {want}");
+                        Assert.Equal(BitConverter.DoubleToInt64Bits(vWant), BitConverter.DoubleToInt64Bits(v));
+                    } else {
+                        // (the rescaled path of 2^+-300 rounds in another order, and the other frames round their coordinates: 1e-9 of the size)
+                        double rel = f.IsExact ? 1e-9 : 1e-6;
+                        Assert.True((c - want).Length <= rel * c0.Length * f.Scale + 64 * f.Resolution(4), $"{f.Name}: circumcenter {c} vs {want}");
+                        Assert.True(Math.Abs(v - vWant) <= rel * Math.Abs(vWant) + 64 * f.Resolution(4) * f.Scale * f.Scale, $"{f.Name}: volume {v} vs {vWant}");
+                    }
+                }
+            // the separation decision for a pair at 1.5 and 0.5 of the distance, in these frames and in 2^+-600 (the squared separation under- and
+            // overflows there: the rescaled distance)
+            var sepFrames = new List<Similarity>(frames);
+            if (s.IsExact && s.Scale == 1) {
+                sepFrames.Add(new Similarity("scale 2^600", ExactPoint3.ScaleB(1.0, 600), Matrix3d.Identity, Vector3d.Zero));
+                sepFrames.Add(new Similarity("scale 2^-600", ExactPoint3.ScaleB(1.0, -600), Matrix3d.Identity, Vector3d.Zero));
+            }
+            foreach (Similarity f in sepFrames)
+                foreach (Vector3d[] t in tets.Take(2)) {
+                    Vector3d p = t[0], q = t[1];
+                    double d = (q - p).Length;
+                    bool w1 = Delaunay3.WithinSeparation(p, q, 1.5 * d), w2 = Delaunay3.WithinSeparation(p, q, 0.5 * d);
+                    Assert.True(w1 && !w2);
+                    Assert.True(w1 == Delaunay3.WithinSeparation(f.Apply(p), f.Apply(q), f.ApplyLength(1.5 * d)), f.Name + " 1.5");
+                    Assert.True(w2 == Delaunay3.WithinSeparation(f.Apply(p), f.Apply(q), f.ApplyLength(0.5 * d)), f.Name + " 0.5");
+                }
+        }
+
         [Fact]
         public void Circumcenter_And_CellVolume_ExtremeScales_StaysFiniteAndScaled()
         {
