@@ -164,15 +164,15 @@ namespace g3
             }
             final_check();
             Output = build_output();
-            Status = limit ? ResultStatus.LimitReached
-                : BadEdges + BadArcs + BadCells + CornerCells + FarBalls + FarCells + OutputErrors == 0 ? ResultStatus.Certified : ResultStatus.Uncertified;
+            bool clean = BadEdges == 0 && BadArcs == 0 && BadCells == 0 && CornerCells == 0 && FarBalls == 0 && FarCells == 0 && OutputErrors == 0;
+            Status = limit ? ResultStatus.LimitReached : clean ? ResultStatus.Certified : ResultStatus.Uncertified;
         }
 
         // the input scaled exactly by 2^-e (its largest coordinate in [1, 2)), with rmax and hmin; null if invalid (see Compute)
         DMesh3 scaled_input(DMesh3 input)
         {
-            if (!(RMax > 0) || !(RMax <= double.MaxValue) || !(Rho > 0) || !(Rho <= double.MaxValue) || !(HMin >= 0)
-                || !(HMin <= double.MaxValue) || MaxSamples <= 8 || input.TriangleCount == 0) return null;
+            // (an infinite RMax, Rho or HMin fails the checks of 16 r_max^2, rho^2 and 8 h_min below)
+            if (!(RMax > 0) || !(Rho > 0) || !(HMin >= 0) || MaxSamples <= 8 || input.TriangleCount == 0) return null;
             // e from the vertices on S (with triangles) only; every coordinate must be finite
             int nv = input.MaxVertexID, nt = input.MaxTriangleID;
             var onS = new bool[nv];

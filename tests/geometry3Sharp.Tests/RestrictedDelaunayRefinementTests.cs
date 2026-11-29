@@ -789,6 +789,7 @@ namespace geometry3Sharp.Tests
         [InlineData(-300)]
         [InlineData(250)]
         [InlineData(1000)]
+        [InlineData(1020)]   // the largest exponent accepted: e = 1019
         public void ExtremePowerOfTwoScales_GiveTheSameBits(int k)
         {
             // review finding: the float construction of the kind-3 points overflowed above about 2^204 and underflowed below
@@ -908,6 +909,105 @@ namespace geometry3Sharp.Tests
                 if (corner % 2 == 1) { odd++; Assert.NotEqual(once, summaries / 2); }
             }
             Assert.True(odd > 0, "no configuration with an odd number of bad corner arcs");
+        }
+        // ---- the gaps of the incremental mutation run (gate review) ----
+
+        [Fact]
+        public void Cell_BeyondTheSites_IsEmpty()
+        {
+            var rdr = Run(Rotated(Sphere(6, p => p)), 0.1);
+            var rvd = rdr.Diagram;
+            for (int i = rvd.SiteCount; i < 4 * rvd.SiteCount + 64; ++i) Assert.Empty(rvd.Cell(i));
+            Assert.NotSame(rvd.Cell(rvd.SiteCount + 1), rvd.Cell(rvd.SiteCount + 2));   // no shared list
+        }
+
+        [Fact]
+        public void SkipRadius_AtTheFloor_Skips()
+        {
+            // R^2 exactly 2^-960 (the smallest radius the bound covers): d^2 = 9 R^2 skips
+            double h = Math.Pow(2, -480);
+            Vector3d t0 = new Vector3d(h, 0, 0), t1 = new Vector3d(0, h, 0), t2 = new Vector3d(0, 0, h / 2);
+            Assert.True(ExactRestrictedVoronoi.SkipRadius(t0, t1, t2, Vector3d.Zero, new Vector3d(3 * h, 0, 0)));
+            Assert.False(ExactRestrictedVoronoi.SkipRadius(t0 / 2, t1 / 2, t2 / 2, Vector3d.Zero, new Vector3d(3 * h, 0, 0)));
+        }
+
+        [Fact]
+        public void Differences_CountsCellsAndTriples_OfBothDiagrams()
+        {
+            // x: the cell of one site only, without (E') counts; y: the full diagram. Differences counts the cells that differ,
+            // the kind-3 points of x's cells and of y's cells whose counts differ, and a different number of counted triples
+            var rdr = Run(Rotated(Sphere(6, p => p)), 0.1);
+            ExactRestrictedVoronoi y = rdr.Diagram;
+            int i = 8;
+            ExactRestrictedVoronoi x = y.OnlySite(i);
+            Assert.Equal(0, x.CountedTriples);
+            Assert.True(y.CountedTriples > 0);
+            int cells = Enumerable.Range(0, y.SiteCount).Count(j => j != i && y.Cell(j).Count > 0);
+            int ofX = x.Cell(i).SelectMany(pc => pc.V).Count(q => q.Kind == 3 && q.A > i && y.FacetPointCount(i, q.A, q.B) != 0);
+            int ofY = Enumerable.Range(0, y.SiteCount).Sum(k => y.Cell(k).SelectMany(pc => pc.V).Count(q => q.Kind == 3 && q.A > k && y.FacetPointCount(k, q.A, q.B) != 0));
+            Assert.True(ofY > ofX && ofX > 0);
+            Assert.Equal(cells + ofX + ofY + 1, ExactRestrictedVoronoi.Differences(x, y));
+            Assert.Equal(0, ExactRestrictedVoronoi.Differences(y, y));
+        }
+
+        [Fact]
+        public void Reuse_AfterLimitReached_SameBitsAsAFreshRun()
+        {
+            DMesh3 input = Make("sphere");
+            double rmax = input.CachedBounds.Diagonal.Length / 20;
+            var rdr = new RestrictedDelaunayRefinement { RMax = rmax, MaxSamples = 40 };
+            rdr.Compute(input);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.LimitReached, rdr.Status);
+            rdr.MaxSamples = 1 << 20;
+            rdr.Compute(input);
+            var fresh = new RestrictedDelaunayRefinement { RMax = rmax };
+            fresh.Compute(input);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, rdr.Status);
+            Assert.Equal(Fingerprint(fresh), Fingerprint(rdr));
+        }
+
+        [Fact]
+        public void ScaledCopy_KeepsTheIds_AndIgnoresVerticesOffS()
+        {
+            // an id gap (vertex 0 removed): the scaled copy keeps the ids, so the vertices on S are found by their ids
+            DMesh3 sphere = Rotated(Sphere(6, p => p));
+            var gap = new DMesh3();
+            gap.AppendVertex(new Vector3d(5, 5, 5));
+            foreach (int v in sphere.VertexIndices()) gap.AppendVertex(sphere.GetVertex(v));
+            foreach (int t in sphere.TriangleIndices()) { Index3i tv = sphere.GetTriangle(t); gap.AppendTriangle(tv.a + 1, tv.b + 1, tv.c + 1); }
+            gap.RemoveVertex(0);
+            var a = Run(sphere, 0.1);
+            var b = new RestrictedDelaunayRefinement { RMax = a.RMax };
+            b.Compute(gap);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, b.Status);
+            Assert.Equal(Fingerprint(a), Fingerprint(b));
+            // a vertex off S is not scaled (here its scale-down would lose bits)
+            double big = Math.Pow(2, 600);
+            DMesh3 bigSphere = Rotated(Sphere(6, p => p * big));
+            bigSphere.AppendVertex(new Vector3d(1e-310, 0, 0));
+            var c = new RestrictedDelaunayRefinement { RMax = 0.1 * big * 3.4 };
+            c.Compute(bigSphere);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, c.Status);
+            // a vertex on S with one coordinate that the scaling loses: InvalidInput (each coordinate is checked)
+            DMesh3 axis = Sphere(7, p => p * big);
+            int w = axis.VertexIndices().First(v => axis.GetVertex(v).z == 0 && axis.GetVertex(v).y != 0);
+            Vector3d pw = axis.GetVertex(w);
+            axis.SetVertex(w, new Vector3d(pw.x, pw.y, Math.Pow(2, -500)));
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(axis));
+            var d = new RestrictedDelaunayRefinement { RMax = 0.1 * big * 3.4 };
+            d.Compute(axis);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, d.Status);
+        }
+
+        [Fact]
+        public void RhoSquared_AtTheSmallestNormal_IsAccepted()
+        {
+            var r = new RestrictedDelaunayRefinement { RMax = 0.2, Rho = Math.Pow(2, -511), MaxSamples = 200 };
+            r.Compute(Rotated(Sphere(6, p => p)));
+            Assert.NotEqual(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, r.Status);
+            var u = new RestrictedDelaunayRefinement { RMax = 0.2, Rho = Math.Pow(2, -512), MaxSamples = 200 };
+            u.Compute(Rotated(Sphere(6, p => p)));
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.InvalidInput, u.Status);
         }
     }
 }

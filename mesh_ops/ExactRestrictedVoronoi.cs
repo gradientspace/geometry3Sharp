@@ -125,6 +125,8 @@ namespace g3
         }
 
         /// <summary> the number of kind-3 points of the site triple a &lt; b &lt; c (0: the facet is not restricted) </summary>
+        /// <summary> tests: the number of site triples with an (E') count </summary>
+        internal int CountedTriples => facetPoints.Count;
         internal int FacetPointCount(int a, int b, int c) { return facetPoints.TryGetValue(TripleKey(a, b, c), out int n) ? n : 0; }
 
         internal static long TripleKey(int a, int b, int c)
