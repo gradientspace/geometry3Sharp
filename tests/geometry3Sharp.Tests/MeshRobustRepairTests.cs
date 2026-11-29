@@ -1118,6 +1118,28 @@ namespace geometry3Sharp.Tests
             Assert.False(again.StoppedOnSelfIntersections);
         }
 
+        // FinishPostProcess: a cancel first seen there (also one that is true only once and consumed by the post-processing) leaves no result
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Solidify_FinishPostProcess_CancelLeavesNoResult(bool oneShot)
+        {
+            var s = new MeshWindingNumberSolidify(ThinPlates(6)) { GridResolution = SolidifyResolution692, Adaptive = true, StopIfSelfIntersecting = true };
+            Assert.True(WithUnrepairedContour(() => s.Compute()));
+            Assert.True(s.StoppedOnSelfIntersections);
+            bool fired = false;
+            s.CancelF = () => {
+                if (!s.PhaseMilliseconds.ContainsKey("cleanup")) return false;
+                if (oneShot && fired) return false;
+                fired = true;
+                return true;
+            };
+            s.FinishPostProcess();
+            Assert.True(fired);
+            Assert.Null(s.Result);
+            Assert.False(s.StoppedOnSelfIntersections);
+        }
+
         [Fact]
         public void Solidify_CleanContour_NotStoppedAndNotRechecked()
         {

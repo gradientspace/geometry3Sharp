@@ -13,12 +13,14 @@ namespace g3
     /// the other (<see cref="MeshMeshCut"/>), the triangles inside the other mesh (winding number above 0.9 at
     /// the triangle centroid) are removed, and the two remaining parts are appended into Result.
     ///
-    /// Only union is supported (there is no operation setting). The parts are not welded: Result has open
-    /// boundaries along the intersection curve, with duplicate vertices on both sides (missing cut vertices
-    /// are inserted by edge splits within VertexSnapTol, so they can be merged afterwards, for example with
-    /// MergeCoincidentEdges). Not robust for coplanar or touching faces. Both inputs must be closed: this is
-    /// checked with Util.gDevAssert, which throws (or breaks into the debugger) otherwise. Compute() always
-    /// returns true; the inputs are not modified (copies are cut).
+    /// Only union is supported (there is no operation setting). Compute() then welds the two parts along the cut curve (the
+    /// vertices that the cuts made coincide within MatchTol = 2 * VertexSnapTol are merged with MergeCoincidentEdges, tiny seam edges
+    /// are collapsed, holes of three edges are filled with a triangle where possible: a fill that fails, or boundary loops that cannot be extracted (eg a bowtie), leave the hole open and Compute() false) and returns whether the welded Result is closed. Result is always the
+    /// mesh after the weld attempt: when Compute() is false it is a partial result with open boundaries where the cut curves could not
+    /// be matched (not a solid: do not use it as a union; repair it, for example with MeshAutoRepair, or use ExactMeshBoolean).
+    /// A closed Result is not a certified solid union either: the method is not robust for coplanar or touching faces (for example
+    /// two coincident boxes give true with two coincident shells, 24 triangles for two boxes of 12). Both inputs must be closed: this
+    /// is checked with Util.gDevAssert, which throws (or breaks into the debugger) otherwise. The inputs are not modified (copies are cut).
     ///
     /// Not robust across scales: VertexSnapTol (and the MergeCoincidentEdges tolerance, twice that) is an absolute 1e-5,
     /// so at millimetre scale it throws ("unsortable vertex") and at UTM coordinates it can hang or give a different
@@ -37,7 +39,7 @@ namespace g3
         /// <summary> points within this tolerance are merged </summary>
         public double VertexSnapTol = 0.00001;
 
-        /// <summary> the union computed by Compute(): a new mesh, the two cut parts appended (not welded) </summary>
+        /// <summary> the union computed by Compute(): a new mesh, the two cut parts appended and welded along the cut curve (open where the weld failed, then Compute() is false) </summary>
         public DMesh3 Result;
 
         // Each MeshMeshCut snaps its cut points to nearby vertices of its own mesh, by up to VertexSnapTol,
@@ -50,7 +52,7 @@ namespace g3
         DMesh3 cutTargetMesh;
         DMesh3 cutToolMesh;
 
-        /// <summary> compute the union into Result; always returns true </summary>
+        /// <summary> compute the union into Result (see the class remarks); true if the welded Result is closed, false if the cut curves could not be matched everywhere (Result is then an open partial result). A closed Result is not a certified solid: coplanar or touching input is not handled. </summary>
         public bool Compute()
         {
             // Alternate strategy:
