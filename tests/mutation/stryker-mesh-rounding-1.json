@@ -6,9 +6,9 @@
     ],
     "target-framework": "net10.0",
     "mutate": [
-      "**/mesh_ops/MeshRoundingRepair.cs{0..66977}"
+      "**/mesh_ops/MeshRoundingRepair.cs{0..69720}"
     ],
-    "test-case-filter": "(FullyQualifiedName~MeshRoundingRepairTests&FullyQualifiedName!~MeshRoundingRepairTestsPositionSearch)|FullyQualifiedName~ExactMeshBooleanTests.|FullyQualifiedName~MeshRoundingRepairStrategyTests|FullyQualifiedName~ExactBooleanSurvivorTests|FullyQualifiedName~ExactBooleanIssueCasesTests|FullyQualifiedName~ExactBooleanByDesignTests|FullyQualifiedName~SafeRoundingBoundTests|FullyQualifiedName~ExactBooleanPropertyFindings|FullyQualifiedName~RoundingSerialWorkTests.NotFiniteInOneTriangle|FullyQualifiedName~RoundingSerialWorkTests.OutsideRangeInOneTriangle|FullyQualifiedName~RoundingSerialWorkTests.LargestMagnitudeInsideTheRange|FullyQualifiedName~RoundingSerialWorkTests.NoPasses_OneBlock|FullyQualifiedName~SafeRoundingLastComponentTests|FullyQualifiedName~ExactMeshImprintSliverStageTests|FullyQualifiedName~ExactMeshImprintSliverTests.StageEvaluationLimit",
+    "test-case-filter": "(FullyQualifiedName~MeshRoundingRepairTests&FullyQualifiedName!~MeshRoundingRepairTestsPositionSearch)|FullyQualifiedName~ExactMeshBooleanTests.|FullyQualifiedName~MeshRoundingRepairStrategyTests|FullyQualifiedName~ExactBooleanSurvivorTests|FullyQualifiedName~ExactBooleanIssueCasesTests|FullyQualifiedName~ExactBooleanByDesignTests|FullyQualifiedName~SafeRoundingBoundTests|FullyQualifiedName~ExactBooleanPropertyFindings|FullyQualifiedName~RoundingSerialWorkTests.NotFiniteInOneTriangle|FullyQualifiedName~RoundingSerialWorkTests.OutsideRangeInOneTriangle|FullyQualifiedName~RoundingSerialWorkTests.LargestMagnitudeInsideTheRange|FullyQualifiedName~RoundingSerialWorkTests.NoPasses_OneBlock|FullyQualifiedName~SafeRoundingLastComponentTests|FullyQualifiedName~ExactMeshImprintSliverStageTests|FullyQualifiedName~ExactMeshImprintSliverTests.StageEvaluationLimit|FullyQualifiedName~RoundingNotCleanMessageTests",
     "ignore-methods": [
       "*PredicateStats.*"
     ],

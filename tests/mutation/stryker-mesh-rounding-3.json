@@ -6,7 +6,7 @@
     ],
     "target-framework": "net10.0",
     "mutate": [
-      "**/mesh_ops/MeshRoundingRepair.cs{111844..131484}"
+      "**/mesh_ops/MeshRoundingRepair.cs{115277..134917}"
     ],
     "test-case-filter": "(FullyQualifiedName~MeshRoundingRepairTests&FullyQualifiedName!~MeshRoundingRepairTestsPositionSearch)|FullyQualifiedName~ExactMeshBooleanTests.|FullyQualifiedName~MeshRoundingRepairStrategyTests|FullyQualifiedName~ExactBooleanSurvivorTests|FullyQualifiedName~ExactBooleanIssueCasesTests|FullyQualifiedName~ExactBooleanByDesignTests|FullyQualifiedName~SafeRoundingBoundTests|FullyQualifiedName~ExactBooleanPropertyFindings|FullyQualifiedName~RoundingSerialWorkTests.NoPasses_OneBlock|FullyQualifiedName~RoundingSerialWorkTests.NoPasses_TinyDegenerate|FullyQualifiedName~RoundingSerialWorkTests.Field_Clean|FullyQualifiedName~SafeRoundingBudgetTests|FullyQualifiedName~ExactMeshImprintSliverStageTests",
     "ignore-methods": [
