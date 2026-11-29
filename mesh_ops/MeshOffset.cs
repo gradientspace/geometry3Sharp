@@ -126,6 +126,11 @@ namespace gs
         /// does not depend on the position. 16: inputs near their own size from the origin keep the computation of before, bit for bit
         /// </summary>
         internal const double RecentreExtents = 16;
+        /// <summary>
+        /// (tests) a limit used instead of RecentreExtents on this thread if positive (+infinity: never recentre, the computation
+        /// of before #1802), so that a test can compare both paths in one process. Thread-local: other threads are not affected
+        /// </summary>
+        [ThreadStatic] internal static double RecentreExtentsForTests;
         public Func<bool> CancelF = () => false;
 
         /// <summary> the offset surface (a new mesh), null unless Success or Failed </summary>
@@ -213,7 +218,7 @@ namespace gs
             // translation of the input is exact (Sterbenz), and the result is translated back with one rounding per coordinate
             Vector3d refPt = Vector3d.Zero;
             if (h >= Pow2(-1000)) {
-                double q = Pow2(Exponent(h)), limit = RecentreExtents * (s * extent);
+                double q = Pow2(Exponent(h)), limit = (RecentreExtentsForTests > 0 ? RecentreExtentsForTests : RecentreExtents) * (s * extent);
                 Vector3d c = 0.5 * (s * box0.Min) + 0.5 * (s * box0.Max);     // (halves first: no overflow near the double range)
                 for (int i = 0; i < 3; ++i) {
                     double r = Math.Round(c[i] / q) * q;

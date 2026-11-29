@@ -144,39 +144,39 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(Offset(Cylinder(), -1.5).Result, o.Result));
         }
 
-        // inputs within 16 extents of the origin are not recentred: the result is master's, bit for bit (hashes of the results of
-        // master 089d4a92); "edge" is just inside the limit (centre 270 against 16 x 17 = 272)
-        [Theory]
-        [InlineData(0, 0, 0, -1.5, 0x86CDB8A64DA906E4UL)]
-        [InlineData(0, 0, 0, 1.5, 0xBADB09C7BD1AFABDUL)]
-        [InlineData(150, -200, 100, -1.5, 0xE6CC0E555407CEB6UL)]
-        [InlineData(150, -200, 100, 1.5, 0x67FA3E5073ACF2EFUL)]
-        [InlineData(270, 270, -270, -1.5, 0xBF9CD9793DB076C3UL)]
-        [InlineData(270, 270, -270, 1.5, 0xF5C12D7847401177UL)]
-        public void NearTheOrigin_BitIdenticalToBefore(double x, double y, double z, double d, ulong expected)
+        // inputs within 16 extents of the origin are not recentred: the result is the one of the path before #1802, bit for bit.
+        // Compared in this process with that path forced (RecentreExtentsForTests = +infinity), not with recorded hashes: the
+        // input's coordinates (cos, sin) and so the result's bits are not the same on every platform (Windows differed). "edge" is
+        // just inside the limit (centre 270 against 16 x 17 = 272); beyond it (274) the two paths differ, which shows that the
+        // comparison sees the recentring
+        static MeshOffset OffsetWithoutRecentring(DMesh3 m, double d)
         {
-            MeshOffset o = Offset(Translated(Cylinder(), new Vector3d(x, y, z)), d);
-            Assert.Equal(expected, Hash(o.Result));
+            try {
+                MeshOffset.RecentreExtentsForTests = double.PositiveInfinity;
+                return Offset(m, d);
+            } finally {
+                MeshOffset.RecentreExtentsForTests = 0;
+            }
         }
 
-        static ulong Hash(DMesh3 m)
+        [Theory]
+        [InlineData(0, 0, 0, -1.5)]
+        [InlineData(0, 0, 0, 1.5)]
+        [InlineData(150, -200, 100, -1.5)]
+        [InlineData(150, -200, 100, 1.5)]
+        [InlineData(270, 270, -270, -1.5)]
+        [InlineData(270, 270, -270, 1.5)]
+        public void NearTheOrigin_BitIdenticalToThePathBefore(double x, double y, double z, double d)
         {
-            ulong h = 14695981039346656037UL;
-            foreach (int v in m.VertexIndices()) {
-                Vector3d p = m.GetVertex(v);
-                foreach (double c in new[] { p.x, p.y, p.z }) {
-                    h ^= (ulong)BitConverter.DoubleToInt64Bits(c);
-                    h *= 1099511628211UL;
-                }
-            }
-            foreach (int t in m.TriangleIndices()) {
-                Index3i tr = m.GetTriangle(t);
-                foreach (int c in new[] { tr.a, tr.b, tr.c }) {
-                    h ^= (ulong)c;
-                    h *= 1099511628211UL;
-                }
-            }
-            return h;
+            DMesh3 m = Translated(Cylinder(), new Vector3d(x, y, z));
+            Assert.Equal("", Invariance.Difference(OffsetWithoutRecentring(m, d).Result, Offset(m, d).Result));
+        }
+
+        [Fact]
+        public void BeyondTheLimit_ThePathsDiffer()
+        {
+            DMesh3 m = Translated(Cylinder(), new Vector3d(1000, 9030, 0));
+            Assert.NotEqual("", Invariance.Difference(OffsetWithoutRecentring(m, -1.5).Result, Offset(m, -1.5).Result));
         }
 
         // the inset of #1802 as the domain of TpmsLattice at UTM, the S1 step that failed (InvalidDomain)
