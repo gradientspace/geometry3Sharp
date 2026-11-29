@@ -54,6 +54,8 @@ namespace geometry3Sharp.Tests
             var route = new List<SolidBooleanRouteStep>();
             SetField(p, "route", route);
             p.Report.Route = route;
+            // (Compute sets -1: the run is not a batched union, so the rounding of the run is the one that verify() reads; the field of a pipeline that did not run is 0)
+            SetField(p, "batchRootRoundingRemoved", -1);
             return p;
         }
 
@@ -302,6 +304,23 @@ namespace geometry3Sharp.Tests
             SolidBooleanPipeline r = Topo(one, one, one, Snap(C(true, 0, 1)));
             Assert.False(Verify(r));
             Assert.Equal("TopologyPreservation (pre-reduction -> reduced): Euler characteristic changed from 2 to 0", r.Error);
+        }
+
+        [Fact]
+        public void ABatchedUnion_ChecksTheRootMergesRounding_NotTheRunsOwn()
+        {
+            // the removed and explained volume of the root merge of a batched union replace those of the run (ExactQuantities and TopologyPreservation inspect the root merge)
+            SolidBooleanPipeline q = Quant(7, 9, 23, 25, 10.75, 99, 0.25);          // the explained volume of the run (99) is not used
+            SetField(q, "batchRootRoundingRemoved", 0);
+            SetField(q, "batchRootRoundingExplained", 0.25);
+            Assert.True(Verify(q), q.Error);
+            Assert.Equal(QText(7, 9, 23, 25, 10.75, 1.5, 0.25) + "; passed", Step(q));
+            Snapshot two = Snap(C(), C()), one = Snap(C());
+            SolidBooleanPipeline t = Topo(two, one, one, one);                       // no removed component: 2 -> 1 fails
+            Assert.False(Verify(t));
+            SolidBooleanPipeline b = Topo(two, one, one, one);
+            SetField(b, "batchRootRoundingRemoved", 1);                              // the root merge removed one: 2 -> 1 is allowed
+            Assert.True(Verify(b), b.Error);
         }
 
         // ---- InputIntentGuard ----
