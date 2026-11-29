@@ -20,7 +20,7 @@ ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3
                                                 "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2",
                                                 "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells",
                                                 "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "snaprounding", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
-                                                "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5"}
+                                                "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5", "mitered-offset-6"}
 
 
 def run(*changed):
