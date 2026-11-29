@@ -386,6 +386,10 @@ namespace g3
         // embedded, so nesting oriented it; > 0: not embedded, the given orientation stayed; -1: not closed modulo 2, not tested);
         // null in the other modes
         internal int[] InsideOutCellsOfInput;
+        // (internal, for SolidBooleanReport.InputsWithWindingOutsideZeroOne) per input of Compute(): the winding number of the closed (not sheet) input
+        // is outside {0, 1} on a side of some classified piece (it overlaps itself: 2 or more, or it is inside out: -1); null before the classification
+        // ran (also after a failure before it)
+        internal bool[] WindingOutsideZeroOneOfInput;
         internal int[] NestingSelfIntersectingPairsOfInput;
         // tests: called with the input triangle of each component's ray before it is shot (it may throw InvalidOperationException,
         // as a ray that finds no direction does)
@@ -820,7 +824,7 @@ namespace g3
         /// meshes. A piece is output from the stack's first triangle as before: the members of a stack are triangles of other meshes, so the region of the lowest rank is that of the lowest mesh.
         /// The result is the same surface; the triangulation of coplanar clusters differs. The stack walk is not used with it.
         /// </summary>
-        internal bool RegionClipping;
+        internal bool RegionClipping = true;
 
         // the arrangement of Compute() with this instance's settings (also the one-mesh arrangement of nest_input)
         ExactMeshArrangement new_arrangement(List<DMesh3> inputs)
@@ -853,6 +857,7 @@ namespace g3
             SplitBowtieVertices = 0;
             ReorientedTriangles = Contacts = InsideOutCells = InsideOutUndecided = 0;
             InsideOutCellsOfInput = null;
+            WindingOutsideZeroOneOfInput = null;
             NestingSelfIntersectingPairsOfInput = null;
             ExactWindingA = ExactWindingB = false;
             ExactWinding = null;
@@ -2137,6 +2142,8 @@ namespace g3
             }
 
             int[] winding = new int[nm];
+            // (the closed inputs whose winding number leaves {0, 1} on a side of a piece, read from the numbers the classification has anyway)
+            bool[] outsideZeroOne = new bool[nm];
             // (RetainClassification: only the pieces with a coplanar stack, for the contact regions of BooleanVolumeGradient)
             int[][] front = (RecordCertificate || RetainClassification) ? new int[n][] : null;
             bool[] isTouched = new bool[nm];
@@ -2185,6 +2192,9 @@ namespace g3
                             add(m, sheetFront[m][i]);
                 if (front != null && (RecordCertificate || stack[i] != null))
                     front[i] = (int[])winding.Clone();
+                foreach (int m in touched)
+                    if (ExactWinding[m] && (winding[m] < 0 || winding[m] > 1))
+                        outsideZeroOne[m] = true;
                 bool inFront = inside(winding, touched);
                 foreach (int m in openInputs) {
                     mine[m] = ot.Mesh == m;
@@ -2217,6 +2227,9 @@ namespace g3
                     for (int m = 0; m < nm; ++m)
                         if (sheetFront[m] != null && sheetFront[m][i] != sheetBack[m][i])
                             add(m, sheetBack[m][i] - sheetFront[m][i]);
+                foreach (int m in touched)
+                    if (ExactWinding[m] && (winding[m] < 0 || winding[m] > 1))
+                        outsideZeroOne[m] = true;
                 bool inBack = inside(winding, touched);
                 keep[i] = inFront != inBack;
                 flip[i] = inFront;
@@ -2242,6 +2255,7 @@ namespace g3
                 if (matters[m] && effect[m] == false)
                     classifiedWithoutEffect.Add(m);
             CertificateFront = front;
+            WindingOutsideZeroOneOfInput = outsideZeroOne;
             steps.LapMicroseconds("classification.decisions");
         }
 
@@ -5347,6 +5361,10 @@ namespace g3
                     continue;
                 Index3i t = m.GetTriangle(U.Tid);
                 w -= MathUtil.TriSolidAngle(m.GetVertex(t.a), m.GetVertex(t.b), m.GetVertex(t.c), ref pv) / MathUtil.FourPI;
+                // (RegionClipping: a centroid on a flat edge of a region lies in two of its triangles: one sheet, one -1/2 or +1/2; the solid angles
+                // above stay per triangle, the tree evaluates each of them)
+                if (stack != null && RegionClipping && region_listed_before(stack, ti))
+                    continue;
                 int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                 w -= (dot > 0) ? 0.5 : -0.5;
             }

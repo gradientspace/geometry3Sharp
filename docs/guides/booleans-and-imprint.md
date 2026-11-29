@@ -375,6 +375,18 @@ The area of the result is not covered:
 
 See the research note for details.
 
+### Coplanar Clusters: One Region, Fewer Cuts (Release Note, #1630)
+
+Since the switch of `RegionClipping` to on (default), the pieces of a mesh that lie in one exact plane and join along flat edges are one *region*, and another
+triangle's clip against a region no longer cuts along the flat edges inside it. **The triangulation of coplanar clusters differs; the surface is the same**:
+the result has the same exact surface (the same oriented faces and outlines, on the whole corpus run of #1742: every differing row `[exact equal]`), and
+the same `Status` and `NotCleanReason`; the vertices of the rounded result inside a coplanar face can be other points, and the triangle count differs (two fine boxes with
+flush faces and grids that do not line up: 312 triangles with regions, 324 without; fine boxes offset by (0.3, 0.1) with 7 vertices per edge: 596 against 676 for the union; none of the
+measured cases has more triangles with regions, but the coplanar walk that merged pieces is off with them, so a case with more is not excluded). A caller that compares results triangle by triangle against a result from an earlier version must compare the surface instead (the exact
+oriented faces, or `NotCleanReason`, volume, area). Regions whose triangles overlap inside one mesh (the same triangle twice, or two triangles of one mesh that
+meet in one plane without being neighbours) and regions with a culled triangle keep the old clips. The switch can be turned off per instance
+(`RegionClipping = false`, internal) for a comparison.
+
 ### By-Design Behavior (Not Defects)
 
 - **Open inputs yield open results:** The region where generalized winding number `> 0.5` is generally not closed; boundary edges remain where pieces of the open input survive. Open inputs are refused by default; this applies with `AllowOpenMeshes = true`. Close inputs first (`MeshRobustRepair`, `MeshAlphaWrap`) if a closed solid is required.
@@ -449,21 +461,60 @@ var pipeline = new SolidBooleanPipeline(new[] { soupA, soupB }, ExactMeshBoolean
     TargetFraction = 0.25
 };
 if (pipeline.Compute()) {
-    DMesh3 solid = pipeline.Result;
     SolidBooleanReport report = pipeline.Report;   // stage timings, NotCleanReason, StopReason
+    switch (report.ResultKind) {
+        case SolidBooleanResultKind.Solid:                // non-empty and clean
+        case SolidBooleanResultKind.SolidWithContacts:    // the solids touch: valid, with duplicated vertices (report.OnlyContacts)
+            DMesh3 solid = pipeline.Result;
+            break;
+        case SolidBooleanResultKind.SolidNotClean:        // another defect: report.NotCleanReason says which
+            break;
+        case SolidBooleanResultKind.EmptyExact:           // the exact result is empty: the solids do not overlap (after an InputGrid snap: see InputSnappedVertices)
+            break;
+        case SolidBooleanResultKind.EmptyAfterRounding:   // they overlap, but too thinly to keep: report.RoundingRemoved lists what was removed
+            foreach (var removed in report.RoundingRemoved)
+                Console.WriteLine($"removed {removed.Volume} of volume, thickness {removed.Thickness}");
+            break;
+    }
+    if (report.InputsWithWindingOutsideZeroOne.Count > 0)
+        Console.WriteLine("an input overlaps itself or is inside out: " + string.Join(", ", report.InputsWithWindingOutsideZeroOne));
 } else {
-    Console.WriteLine($"{pipeline.Status}: {pipeline.Error}");
+    Console.WriteLine($"{pipeline.Status}: {pipeline.Error}");   // report.ResultKind is None
 }
 ```
+
+Do not read `Compute() && Report.Clean` as "the answer is right": an empty result and a result with contacts are `Success` with `Clean` false, and both can be correct. Read `Report.ResultKind` first. A compiled version of this check: `SolidBooleanPipelineExample.ReadTheResultKind`.
+
+### The Kind of the Result (`Report.ResultKind`)
+
+`SolidBooleanReport.ResultKind` (#1576) says what the last `Compute()` returned, as a fact next to `Status`. It judges nothing: `Status`, `Report.Clean`, `NotCleanReason` and `OnlyContacts` keep their meaning, and the kind is derived from them and from what the run removed.
+
+| `ResultKind` | Meaning |
+|---|---|
+| `None` | no result: `Compute()` is false (`Status` says why), or it has not run |
+| `Solid` | non-empty and clean (`Report.Clean`). A clean result from which the rounding removed some parts stays `Solid`: `Report.RoundingRemoved` (`Rounding.RemovedComponents`) lists them |
+| `SolidWithContacts` | non-empty, and the only defects are contacts of the exact solid (`Report.OnlyContacts`; `NotCleanReason` says "self-intersections" at the touching points). A result whose crossings were not counted because the final check hit its pair cap (`SelfIntersectingTriangles` -1) is `SolidNotClean` even if its only defects are contacts (existing `OnlyContacts` behaviour) |
+| `SolidNotClean` | non-empty with another defect: `NotCleanReason` says which, and with "self-intersections" `OnlyContacts` is false (a real crossing) |
+| `EmptyExact` | empty, and nothing was removed: the exact result is empty (disjoint solids, or two boxes that touch in a plane, whose intersection has no volume). "Exact" means exact for the inputs as fed to the exact stage: with an `InputGrid` snap (or the Grid step) a thin overlap may have been closed by the snap, and the snapped solids only touch; `Report.InputSnappedVertices > 0` is the hint. `NotCleanReason` is "empty" as for any empty mesh |
+| `EmptyAfterRounding` | empty, but the exact result had volume (or, for `ThinInputs = TreatAsEmpty`, possibly had volume) and the pipeline removed all of it: the rounding repair removed a component that its coordinates cannot resolve (`RoundingRemoved`: eg a 1e-12 thick overlap at coordinates of 0.5), or `MinThickness` removed it (`RemovedThinSolids`), or a thin input was treated as empty (`ThinInputs`; see below) |
+
+Per route: the kind is read from the result that `Compute()` returns and from the report of that run. The Grid step (a retry that is the result), the fallback of the sheet role and an input repair give the kind of their own final result; a retry that was rejected leaves the first failure (`None`). An empty result of a Difference with a sheet is `EmptyExact` (nothing was removed). The rounding repair lists every closed component it removed (`RoundingRemoved`); an inside-out residue (`RemovalReasons.InsideOutResidue`, not a solid) does not make an empty result `EmptyAfterRounding`. With `ThinInputs = TreatAsEmpty` the exact stage never sees an input that is left out, so it cannot tell whether the result would have been empty: an empty result there is `EmptyAfterRounding` (the pipeline removed an input) if the result can shrink without that input (any operand of a Union, the first operand of a Difference, any input of an Intersection). The exact result may then have been empty too (an Intersection of a thin plate with a disjoint box is `EmptyAfterRounding`). A thin tool of a Difference cannot shrink the result when left out, so the exact result is a subset of the empty one: `EmptyExact`.
+
+### Inputs With a Winding Number Outside {0, 1} (`Report.InputsWithWindingOutsideZeroOne`)
+
+`Report.InputsWithWindingOutsideZeroOne` (#1576) lists the indices, as passed and ascending, of the closed inputs whose winding number is outside {0, 1} on some side of a piece of the exact arrangement: 2 or more where the input overlaps itself (two overlapping copies of a box in one input, a cavity wall given outward: the winding number inside the cavity is 2), -1 where it is inside out. It is read from the winding numbers that the classification computes anyway, so it costs nothing, and it is empty if none, for an open input or a sheet, if the exact stage did not run, and for pieces that the early-out of an Intersection or a Difference culled (outside the first input, or outside an input of an Intersection). It is also set for a run that fails after the classification (`InsideOutInput`, a `Verification` refusal, a `Cancelled` after the boolean), where `ResultKind` is `None`; it is empty for a failure of the boolean itself (`RoundingNotClean`, `OpenInput`, `BudgetExceeded`, `Cancelled` during the boolean). It is computed on the pieces the exact stage classified, with the early-out cull on (a stale winding value of an input could, in theory, flag a well-formed one with 3 or more inputs; no case found, and the results are not affected).
+
+It flags self-overlapping or inside-out inputs, **not wrong results**: the result is the exact result for the inputs as given, in winding number semantics, and a flagged input is one whose meaning may differ from what the caller meant (an outward cavity wall is a union, not a cavity). Two overlapping boxes given on purpose in one input are flagged too. In the certification spike (research note `PIPELINE_CERTIFICATE_SPIKE_2026-11`, branch `research/pipeline-certificate-spike`) the same signal, measured with the spike's own witness (early-out cull off, before the drop of thin inside-out components), flagged all 20 silently wrong runs of its procedural corpus (a cavity wall given outward, a self-overlapping operand with a cavity given outward) and 31 correct ones, a precision of 39 %. A part that the pipeline drops before the boolean (eg the plate of #1567, see `DroppedInsideOutComponents`) is not flagged. `Status`, `Clean`, `NotCleanReason` and `OnlyContacts` are not changed by it.
 
 ### Key Options
 
 - **Open tool of a Difference (sheet route, the default):** an open input of a Difference that is not the first and has no entry in `InputRoles` is tried as a sheet first (the [sheet role](#open-cutting-surface-sheet-role)): the first input is cut along it exactly and nothing is repaired. If the sheet role refuses, the run is done again with the inputs as solids, so `InputRepair` decides as before; with `Refuse` the status is `OpenInput` and `Error` ends with the sheet's refusal. Details: [the route and its report](#the-route-of-an-open-input-reportroute).
-- **`InputRepair`:** Default `Refuse` fails with `OpenInput` if an input fails `ExactMeshBoolean.IsWindingClosed` and is not used as a sheet. Opt-in `AutoRepair` repairs small holes on a copy (use only for solids, not open cutting sheets); `AutoRepairThenRobust` adds `MeshRobustRepair` as fallback (`Report.RepairedInputs`). A `MeshAutoRepair` copy that self-intersects where the input as given does not (its fill crosses the input, eg the fill of an open sheet's rim) is refused with `OpenInput`, also with `AutoRepairThenRobust` (no fallback to `MeshRobustRepair`); an input that self-intersects as given is used as before.
+- **`InputRepair`:** Default `Refuse` fails with `OpenInput` if an input fails `ExactMeshBoolean.IsWindingClosed` and is not used as a sheet. Opt-in `AutoRepair` repairs small holes on a copy (use only for solids, not open cutting sheets); `AutoRepairThenRobust` adds `MeshRobustRepair` as fallback (`Report.RepairedInputs`); its result is used only if `Apply()` is true: a refused one (false: eg `ThinShellWrap`, `NestingAmbiguous`, `ScaleDisparity` (components far apart compared with their size, a mesh clean but for the degenerate-area diagnostic), a lost part, even if the mesh is closed) is not a repair of the input and is not used, the run fails with `OpenInput` and `Error` names the `ResultReason`. MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections), and the pipeline still uses such a winding-closed result: a known gap, a candidate follow-up. A `MeshAutoRepair` copy that self-intersects where the input as given does not (its fill crosses the input, eg the fill of an open sheet's rim) is refused with `OpenInput`, also with `AutoRepairThenRobust` (no fallback to `MeshRobustRepair`); an input that self-intersects as given is used as before.
 - **The volume the rounding moved (`Report.RoundingVolumeBefore`, `RoundingVolumeAfter`):** the signed volume of the boolean's result before and after its rounding repair (`MeshRoundingRepair.VolumeBefore`, `VolumeAfter`, also on `ExactMeshBoolean.Rounding`). Equal when the repair changed nothing; both 0 when no rounding repair ran. The repair bounds the distance the surface moves, not the volume: on a thin solid the difference can be of the order of 1 % while the run is a clean success, see [ROUNDING_THIN_VOLUME_2026-11.md](../research/ROUNDING_THIN_VOLUME_2026-11.md). Compare the difference with the volume that matters to you (the result's, or the thin part's).
 - **Verification of the result (`Verification`, opt-in):** `NoInventedSurface` refuses a result with surface that lies on none of the inputs as passed (a repair made it up), `RoundingVolume` refuses a rounding that moved the volume of a thin result; status `VerificationFailed`. Off by default, and then it costs nothing. See [Verification](#verification-of-the-result-verification).
 - **Reduction targets:** Set one of `TargetTriangleCount`, `TargetFraction`, `MinEdgeLength`, or `MaxQuadricError`. `Report.StopReason` and `StopDetail` explain why reduction stopped if the target was not reached.
 - **Contact-line pairing (`PairContacts` / `PairContactsMode`):** Touching solids limit reduction along contact lines. Opt-in `PairContacts = true` (`PairContactsMode.On`) collapses twin edges along contact lines together (`Reducer.PairCoincidentVertices`) while preserving all guards (`Report.PairedCollapses`; cannot combine with `MaxDeviationTwoSided`). `PairContactsMode.Auto` retries with pairing only when the first pass leaves contacts and is not clean (`Report.PairPassRan`, `PairPassKept`).
+- **Self-contacts of one solid (`SeparateSelfContacts`, opt-in, a length; default 0 = off, the result is then bit for bit the one without it):** where one solid of the result touches itself at coincident vertices (two or more vertices of one solid at one position; a solid is an outer shell with the cavities inside it, so a cavity that touches its outer shell or another cavity counts; eg a difference whose tools touch each other at an edge or corner inside the body), every vertex there moves back into its own fan of triangles by up to the distance (at most a quarter of its shortest edge; a move at or below 16 ulp of its largest coordinate is skipped). The result is still a closed, manifold mesh, but a boundary representation that merges coincident vertices (a mesh-to-solid conversion of a CAD system) no longer sees a non-manifold vertex there. A move is put back if a triangle of the vertex then crosses another beyond what they share (exact), is degenerate (exact) or turns over (floating point), repeated until a check finds nothing; a vertex put back stays put back, so a contact can be left (`Report.SelfContactsLeft`). A contact of another solid at the same position is separated as well (this solid moves away from it); contacts elsewhere between different solids are not touched. `Verification` does not see the moves (they are bounded by the distance). Only contacts at coincident vertices are found (a vertex on an edge or face of the same solid is not). The volume changes by about the distance times the area around the moved vertices. The final check is made again if a vertex moved: a result whose self-contacts are all separated and that is otherwise clean is `Solid`, one with contacts left stays `SolidWithContacts`. If the check made again after the moves is worse than before (`Solid` > `SolidWithContacts` > `SolidNotClean`, eg a triangle that a move shrank below the tolerance of `NotCleanReason`), all moves are put back and the result is the one without the option (`Report.SelfContactMovesRevertedAsWorse`). Report: `SelfContactsFound`, `SelfContactsLeft`, `SelfContactVerticesMoved`, `SelfContactMaxMove`, `SelfContactVerticesSkipped`, `SelfContactMovesUndoneCrossing`, `SelfContactMovesUndoneFlipped`. Negative or not finite: `InvalidInput`.
 
 
 ### The Route of an Open Input (`Report.Route`)
@@ -477,7 +528,7 @@ if (pipeline.Compute()) {
 | `Fallback` | The sheet role refused (`SheetReason`, the boolean's text in `Reason`), eg `RimInsideWorkpiece`, `NotSurface`, `OrientationInconsistent`, `SidesInconsistent`, `UncutComponents`, `FloatingComponent`, or `WorkpieceNotClosed` for an open first input. | The run is done again with the inputs as solids, as without the route. |
 | `InputRepair` | An open input was closed on a copy (`InputRepair` is `AutoRepair` or `AutoRepairThenRobust`). | The repair method and the triangle counts, as in `Report.RepairedInputs`. |
 | `Verification` | `Verification` is not `None` and a result exists. | Nothing: it says which checks ran with their numbers, and "refused" when a limit was exceeded; see [Verification](#verification-of-the-result-verification). |
-| `Refused` | An open input is left: `InputRepair` is `Refuse`, or no allowed repair closed it, or `MeshAutoRepair` closed it into a self-intersecting copy (the input as given has none). | No result, status `OpenInput`. |
+| `Refused` | An open input is left: `InputRepair` is `Refuse`, or no allowed repair closed it (also `MeshRobustRepair` did not repair it: `Apply()` false), or `MeshAutoRepair` closed it into a self-intersecting copy (the input as given has none). | No result, status `OpenInput`. |
 
 - **Stated roles are used as stated.** An entry in `InputRoles` (`Solid` or `Sheet`) switches the route off for that input: `Solid` gives the behaviour without the route (refused or repaired as an open input), `Sheet` gives the sheet role with its own refusal (`BooleanFailed`, `SheetReason`) and no fallback.
 - **Several open tools** are all tried as sheets; one refusal sends the run to the fallback for all of them.
