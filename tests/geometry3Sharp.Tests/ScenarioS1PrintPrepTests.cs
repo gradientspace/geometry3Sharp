@@ -31,7 +31,7 @@ namespace geometry3Sharp.Tests
         sealed class Chain
         {
             public DMesh3 Union, Repaired, Inset, LatticeDomain, Shell, Lattice, Part;
-            public double ShellVolume, InsetVolume, UnionVolume, LatticeVolume, PartVolume;
+            public double ShellVolume, InsetVolume, UnionVolume, RepairedVolume, LatticeVolume, PartVolume;
             public IEnumerable<(string, DMesh3)> Steps() => new[] {
                 ("union", Union), ("repair", Repaired), ("inset", Inset), ("lattice domain", LatticeDomain), ("shell", Shell), ("lattice", Lattice), ("part", Part) };
         }
@@ -112,7 +112,7 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(IOCode.Ok, StandardMeshReader.ReadFile(f, ReadOptions.Defaults, builder).code);
                 back = builder.Meshes[0];
             } finally {
-                Directory.Delete(dir, true);
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }   // keep the test's own failure
             }
             Assert.Equal(part.VertexCount, back.VertexCount);
             Assert.Equal(part.TriangleCount, back.TriangleCount);
@@ -133,6 +133,7 @@ namespace geometry3Sharp.Tests
             c.Part = Part(c.Shell, c.Lattice);
             double s3 = s.Scale * s.Scale * s.Scale;
             c.UnionVolume = Invariance.Volume(c.Union) / s3;
+            c.RepairedVolume = Invariance.Volume(c.Repaired) / s3;
             c.InsetVolume = Invariance.Volume(c.Inset) / s3;
             c.ShellVolume = Invariance.Volume(c.Shell) / s3;
             c.LatticeVolume = Invariance.Volume(c.Lattice) / s3;
@@ -156,15 +157,18 @@ namespace geometry3Sharp.Tests
             Chain c = Run(s);
             // the volumes add up: shell = solid - inset (an exact boolean of nested solids); the part has the shell and the
             // lattice in the cavity (the lattice's part in the wall is in the shell already)
-            Assert.True(Math.Abs(c.ShellVolume - (c.UnionVolume - c.InsetVolume)) <= 1e-9 * c.UnionVolume, $"shell {c.ShellVolume} vs {c.UnionVolume - c.InsetVolume}");
+            // the repair of a clean solid keeps it (the shell and the inset are built from the repaired solid)
+            Assert.True(Math.Abs(c.RepairedVolume - c.UnionVolume) <= 1e-12 * c.UnionVolume, $"repair {c.RepairedVolume} vs {c.UnionVolume}");
+            Assert.True(Math.Abs(c.ShellVolume - (c.RepairedVolume - c.InsetVolume)) <= 1e-9 * c.RepairedVolume, $"shell {c.ShellVolume} vs {c.RepairedVolume - c.InsetVolume}");
             Assert.True(c.PartVolume < c.ShellVolume + c.LatticeVolume, $"part {c.PartVolume} vs {c.ShellVolume + c.LatticeVolume}");
             Assert.True(c.PartVolume > c.ShellVolume + 0.5 * c.LatticeVolume, $"part {c.PartVolume} vs shell {c.ShellVolume}, lattice {c.LatticeVolume}");
             Assert.True(c.LatticeVolume > 0.1 * c.InsetVolume && c.LatticeVolume < 0.4 * c.InsetVolume, $"lattice {c.LatticeVolume} of {c.InsetVolume}");
             // the same solids in every frame: up to the offset's world-aligned grid (measured 8e-5 of the shell) and the rounding.
             // Against the identity chain's volumes, recorded, so that a frame's test runs one chain (the identity case checks
             // them too); 2^k against the identity chain itself, bit for bit: Pow2Frames_BitForBit
-            Assert.True(Math.Abs(c.ShellVolume - IdentityShellVolume) <= 1e-3 * IdentityShellVolume, $"{s.Name}: shell {c.ShellVolume:R} vs {IdentityShellVolume}");
-            Assert.True(Math.Abs(c.PartVolume - IdentityPartVolume) <= 1e-3 * IdentityPartVolume, $"{s.Name}: part {c.PartVolume:R} vs {IdentityPartVolume}");
+            double frameTol = s == Similarity.Identity ? 1e-12 : 1e-3;     // the identity frame is the recorded run itself
+            Assert.True(Math.Abs(c.ShellVolume - IdentityShellVolume) <= frameTol * IdentityShellVolume, $"{s.Name}: shell {c.ShellVolume:R} vs {IdentityShellVolume}");
+            Assert.True(Math.Abs(c.PartVolume - IdentityPartVolume) <= frameTol * IdentityPartVolume, $"{s.Name}: part {c.PartVolume:R} vs {IdentityPartVolume}");
         }
 
         public static IEnumerable<object[]> Pow2Frames() => Similarity.All().Where(f => f.IsExact && f != Similarity.Identity).Select(f => new object[] { f.Name });
@@ -185,7 +189,7 @@ namespace geometry3Sharp.Tests
         public void Export_ObjRoundTrip_IsTheSameCleanSolid()
         {
             DMesh3 part = Identity.Value.Part, back = ObjRoundTrip(part);
-            Assert.Equal(Invariance.Volume(part), Invariance.Volume(back), 9);
+            Assert.Equal("", Invariance.Difference(part, back));      // OBJ positions are the shortest round-trip digits: exact
         }
 
         [Fact]

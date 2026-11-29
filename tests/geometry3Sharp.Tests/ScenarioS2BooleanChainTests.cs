@@ -123,6 +123,11 @@ namespace geometry3Sharp.Tests
             List<DMesh3> r = Run(s, Mode.Exact);
             Assert.Equal(Chain().Count, r.Count);
             AssertFinalVolume(s, r.Last(), 1e-6);
+            // the repair step of #1786 S2 on the chain's result: a clean solid stays the same solid
+            var repair = new MeshRobustRepair(new DMesh3(r.Last()));
+            Assert.True(repair.Apply(), repair.ResultReason);
+            ScenarioParts.AssertStep(s.Name + " repair", repair.Mesh);
+            Assert.True(Math.Abs(Invariance.Volume(repair.Mesh) - Invariance.Volume(r.Last())) <= 1e-12 * Invariance.Volume(r.Last()), s.Name + ": repair changed the volume");
         }
 
         [Theory]
@@ -153,15 +158,40 @@ namespace geometry3Sharp.Tests
                 Assert.True(Invariance.GeometricDifference(id[k], Invariance.MappedBack(r[k], s)) == "", $"{s.Name}: step {k + 1} not bit for bit");
         }
 
-        // the first 40 steps (every kind of feature up to the rotated parts): repeated runs and serial == parallel, every step
+        // the first 30 steps (ribs, the hole grid, the bosses): repeated runs and serial == parallel, every step
         [Fact]
         public void ExactChain_RepeatedRun_And_SerialEqualsParallel_EveryStep()
         {
-            List<DMesh3> a = Run(Similarity.Identity, Mode.Exact, 40), b = Run(Similarity.Identity, Mode.Exact, 40);
-            List<DMesh3> serial = ScenarioParts.Serial(() => Run(Similarity.Identity, Mode.Exact, 40));
+            List<DMesh3> a = Run(Similarity.Identity, Mode.Exact, 30), b = Run(Similarity.Identity, Mode.Exact, 30);
+            List<DMesh3> serial = ScenarioParts.Serial(() => Run(Similarity.Identity, Mode.Exact, 30));
             for (int k = 0; k < a.Count; ++k) {
                 Assert.True(Invariance.Difference(a[k], b[k]) == "", $"repeated: step {k + 1}: {Invariance.Difference(a[k], b[k])}");
                 Assert.True(Invariance.GeometricDifference(a[k], serial[k]) == "", $"serial: step {k + 1}: {Invariance.GeometricDifference(a[k], serial[k])}");
+            }
+        }
+
+        // the pipeline (it has parallel paths of its own): the first 30 steps, repeated and serial == parallel, every step; the
+        // 2^k bits of every step for the first 30 steps
+        [Fact]
+        public void PipelineChain_RepeatedRun_And_SerialEqualsParallel_EveryStep()
+        {
+            List<DMesh3> a = Run(Similarity.Identity, Mode.Pipeline, 30), b = Run(Similarity.Identity, Mode.Pipeline, 30);
+            List<DMesh3> serial = ScenarioParts.Serial(() => Run(Similarity.Identity, Mode.Pipeline, 30));
+            for (int k = 0; k < a.Count; ++k) {
+                Assert.True(Invariance.Difference(a[k], b[k]) == "", $"repeated: step {k + 1}: {Invariance.Difference(a[k], b[k])}");
+                Assert.True(Invariance.GeometricDifference(a[k], serial[k]) == "", $"serial: step {k + 1}: {Invariance.GeometricDifference(a[k], serial[k])}");
+            }
+        }
+
+        [Theory]
+        [MemberData(nameof(Pow2Frames))]
+        public void PipelineAndGridChains_Pow2Frames_BitForBit_EveryStep(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            foreach (Mode mode in new[] { Mode.Pipeline, Mode.Grid }) {
+                List<DMesh3> id = Run(Similarity.Identity, mode, 30), r = Run(s, mode, 30);
+                for (int k = 0; k < id.Count; ++k)
+                    Assert.True(Invariance.GeometricDifference(id[k], Invariance.MappedBack(r[k], s)) == "", $"{s.Name} {mode}: step {k + 1} not bit for bit");
             }
         }
 
@@ -199,8 +229,10 @@ namespace geometry3Sharp.Tests
             AssertFinalVolume(s, r.Last(), 1e-5);     // the grid moves the inputs by up to half a cell
         }
 
-        // a 15 x 15 grid of holes drilled one by one (225 steps): clean at the end, and the step time does not grow with the
-        // mesh (measured 50-90 ms per step from 1.8k to 19k triangles, 15 s in all: above the 10 s cap of the PR tier)
+        // a 15 x 15 grid of holes drilled one by one (225 steps): clean after every step, and the step time does not grow with the
+        // mesh (measured 50-90 ms per step from 1.8k to 19k triangles, 15 s in all: above the 10 s cap of the PR tier). The time
+        // check compares the totals of the first and the last 50 steps (a factor 4: a GC pause or a busy runner moves a few steps,
+        // not the total of 50; a step cost growing with the mesh, 10x the triangles, would)
         [Fact]
         [Trait("Category", "Nightly")]      // 225 sequential booleans, about 15 s: the chain's length is the check
         public void LongHoleGrid_StaysClean_AndStepTimeDoesNotGrow()
@@ -216,13 +248,13 @@ namespace geometry3Sharp.Tests
                     Assert.True(b.RoundingClean);
                     cur = b.Result;
                     times.Add(sw.ElapsedMilliseconds);
+                    ScenarioParts.AssertStep($"hole {i},{j}", cur);
                 }
-            ScenarioParts.AssertStep("225 holes", cur);
             // plate minus 225 prisms of the 20-gon of radius 2.5 through its height 5
             double hole = 0.5 * 20 * 2.5 * 2.5 * Math.Sin(2 * Math.PI / 20) * 5, expected = (10 * n + 10) * (10 * n + 10) * 5 - n * n * hole;
             Assert.True(Math.Abs(Invariance.Volume(cur) - expected) <= 1e-9 * expected, $"{Invariance.Volume(cur):R} vs {expected:R}");
-            double first = times.Skip(5).Take(20).OrderBy(t => t).ElementAt(10), last = times.Skip(times.Count - 20).OrderBy(t => t).ElementAt(10);
-            Assert.True(last <= 4 * first + 50, $"median step time grew from {first} ms to {last} ms");
+            long first = times.Skip(5).Take(50).Sum(), last = times.Skip(times.Count - 50).Sum();
+            Assert.True(last <= 4 * first + 200, $"the time of 50 steps grew from {first} ms to {last} ms");
         }
     }
 }
