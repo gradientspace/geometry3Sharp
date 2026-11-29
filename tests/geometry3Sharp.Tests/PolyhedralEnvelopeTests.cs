@@ -1449,6 +1449,128 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // a cube whose face lies on the target plane, as closely as the rounding of the face allows: exactly, else 1 ulp off
+        static Vector3d PlaceNear(Vector3d c, double eps, int axis, int sgn, double target, params int[] ulpsToTry)
+        {
+            foreach (int u in ulpsToTry)
+                try { return PlaceCube(c, eps, axis, sgn, target, u); } catch (InvalidOperationException) { }
+            throw new InvalidOperationException("no placement");
+        }
+
+        // aligned cubes (shared face planes to the last bit) for the corner/plane query tests below
+        static IEnumerable<(string name, PolyhedralEnvelope env)> AlignedCubeScenes()
+        {
+            double eps = 0.1, delta = eps / Math.Sqrt(3);
+            Vector3d c0 = new Vector3d(0, 0, 0);
+            double xA = CubeFace(c0, eps, 0, 1), yA = CubeFace(c0, eps, 1, 1), zA = CubeFace(c0, eps, 2, 1);
+            Vector3d cx = PlaceNear(new Vector3d(xA + delta, 0, 0), eps, 0, -1, xA, 0, 1, -1);       // beside c0 in x
+            Vector3d cy = PlaceNear(new Vector3d(0, yA + delta, 0), eps, 1, -1, yA, 0, -1, 1);       // beside c0 in y
+            double xB = CubeFace(cx, eps, 0, 1);
+            Vector3d cx2 = PlaceNear(new Vector3d(xB + delta, 0, 0), eps, 0, -1, xB, 0, -1, 1);      // beside cx in x
+            double yB = CubeFace(cx, eps, 1, 1);
+            Vector3d cxy = PlaceNear(new Vector3d(xA + delta, yB + delta, 0), eps, 1, -1, yB, 0, 1, -1);   // above cx in y, shifted in x
+            Vector3d cz = PlaceNear(new Vector3d(0, 0, zA + delta), eps, 2, -1, zA, 0, -1, 1);       // on top of c0
+            Vector3d cxz = PlaceNear(new Vector3d(xA + delta, 0, zA + delta), eps, 2, -1, zA, 0, -1, 1);
+            Vector3d half = new Vector3d(xA, 0, 0.5 * (zA - delta));       // straddles the c0 / cx seam, lower than both tops
+            var scenes = new (string, Vector3d[])[] {
+                ("L", new[] { c0, cx, cy }),
+                ("square", new[] { c0, cx, cx2, cy, cxy }),
+                ("stack", new[] { c0, cx, cz, cxz }),
+                ("seam", new[] { c0, cx, half }),
+                ("diagonal", new[] { c0, cx2 }),
+            };
+            foreach ((string name, Vector3d[] cs) in scenes) {
+                var env = new PolyhedralEnvelope(Soup(cs.Select(c => new[] { c, c, c })), eps);
+                if (env.Status == EnvelopeStatus.Ready) yield return (name, env);
+            }
+        }
+
+        // points of the union's box, each coordinate either on a facet plane of some polyhedron (zero orientation against it) or
+        // random: many are inside the polyhedra, many on shared planes, edges and corners
+        static List<Vector3d> PlanePoints(PolyhedralEnvelope env, Random rand, int count)
+        {
+            var coords = new List<double>[] { new List<double>(), new List<double>(), new List<double>() };
+            for (int p = 0; p < env.PolyhedronCount; ++p)
+                for (int f = 0; f < env.FacetCount(p); ++f) {
+                    env.GetFacet(p, f, out Vector3d q0, out _, out _);
+                    for (int k = 0; k < 3; ++k) coords[k].Add(q0[k]);
+                }
+            var lo = new double[3]; var hi = new double[3];
+            for (int k = 0; k < 3; ++k) { lo[k] = coords[k].Min(); hi[k] = coords[k].Max(); coords[k] = coords[k].Distinct().ToList(); }
+            var res = new List<Vector3d>();
+            for (int i = 0; i < count; ++i) {
+                var v = new Vector3d();
+                for (int k = 0; k < 3; ++k)
+                    v[k] = rand.Next(3) != 0 ? coords[k][rand.Next(coords[k].Count)] : lo[k] + rand.NextDouble() * (hi[k] - lo[k]);
+                res.Add(v);
+            }
+            return res;
+        }
+
+        // triangles with corners on shared facet planes, edges and corners of aligned cubes, in all six vertex orders, against the exact oracle
+        [Fact]
+        public void ContainsTriangle_CornersOnSharedPlanes_MatchTheOracle()
+        {
+            var rand = new Random(11);
+            int tris = 0, accepted = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 60);
+                for (int k = 0; k < 120; ++k) {
+                    Vector3d a = pts[rand.Next(pts.Count)], b = pts[rand.Next(pts.Count)], c = pts[rand.Next(pts.Count)];
+                    // the verdict does not depend on the order of the vertices: the six orders move every edge into every role
+                    // (the single-pass classification of the three edges, C2 and C3)
+                    bool want = OracleTriangle(env, a, b, c);
+                    foreach ((Vector3d x, Vector3d y, Vector3d z) in new[] { (a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a), (b, a, c) })
+                        Assert.True(want == env.ContainsTriangle(x, y, z), $"{name}: triangle {x} {y} {z}, oracle {want}");
+                    tris++; if (want) accepted++;
+                }
+            }
+            // both verdicts occur
+            Assert.True(accepted > 10 && accepted < tris - 10, $"{accepted} of {tris} triangles accepted");
+        }
+
+        // segments between points on shared planes of aligned cubes (a direct test of the closure mask of the exit crossings,
+        // the triangle test above reaches it only through the edges)
+        [Fact]
+        public void ContainsSegment_EndsOnSharedPlanes_MatchTheOracle()
+        {
+            var rand = new Random(12);
+            int segs = 0, accepted = 0;
+            foreach ((string name, PolyhedralEnvelope env) in AlignedCubeScenes()) {
+                List<Vector3d> pts = PlanePoints(env, rand, 80);
+                for (int k = 0; k < 400; ++k) {
+                    Vector3d a = pts[rand.Next(pts.Count)], b = pts[rand.Next(pts.Count)];
+                    bool want = OracleSegment(env, a, b);
+                    Assert.True(want == env.ContainsSegment(a, b) && want == env.ContainsSegment(b, a), $"{name}: segment {a} {b}, oracle {want}");
+                    segs++; if (want) accepted++;
+                }
+            }
+            Assert.True(accepted > 10 && accepted < segs - 10, $"{accepted} of {segs} segments accepted");
+        }
+
+        // The exit crossing of a facet plane of p that lies outside the closure of p (it violates another facet of p) is
+        // not an exit of p: the closure mask drops it. Without the mask it would need a covering polyhedron whose box meets
+        // the box of p, and the only one covering it (r) is far from p: the segment would be refused.
+        [Fact]
+        public void ContainsSegment_PlaneCrossingOutsideTheClosure_IsNotAnExit()
+        {
+            double eps = 1.0, u = eps / Math.Sqrt(3);
+            Func<double, double, Vector3d> at = (x, y) => new Vector3d(x * u, y * u, 0);
+            Vector3d[] centres = { at(0, 0), at(1.5, 0.5), at(3.0, 0.5), at(4.5, 0.5) };     // p, q, s, r (cubes of side 2u, each overlapping the next)
+            var env = new PolyhedralEnvelope(Soup(centres.Select(c => new[] { c, c, c })), eps);
+            Assert.Equal(EnvelopeStatus.Ready, env.Status);
+            Vector3d a = at(-0.3, 0.2), b = at(5.3, 1.096);
+            // the line meets the top plane of p (y = u) at x = 4.7 u, inside r only (s ends at x = 4 u): its box is far from p's
+            Assert.True(env.Contains(a) && env.Contains(b));
+            Assert.True(OracleSegment(env, a, b));
+            Assert.True(env.ContainsSegment(a, b));
+            Assert.True(env.ContainsSegment(b, a));
+            // and a variant that does leave the union: lifted so that it passes above r at the far end
+            Vector3d b2 = at(5.3, 1.6);
+            Assert.False(env.Contains(b2));
+            Assert.False(env.ContainsSegment(a, b2));
+        }
+
         [Fact]
         public void Envelope4Helpers_ExactSignBoxExtremaPlaneAndFacetFilters()
         {
