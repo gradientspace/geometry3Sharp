@@ -45,28 +45,32 @@ namespace geometry3Sharp.Tests
 
         static bool PinnedPlatform =>
             System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Linux)
+            && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64
             && !System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework");
 
-        // the mesh of master (0b445b1f, before the node cache) bit for bit: every node is now remembered, and a node value is a pure function of
-        // the node, so nothing in the output changes. n = 1000 with the default cube, n = 4000 with a cube twice the default (the time rule).
-        // Pinned on Linux net10.0 (the normals stage and the wrap use the platform's libm); elsewhere a second run must give the same mesh
+        // the dense cache of every node against the band-only memo of before (DenseNodeLimit 0: the path of master, kept for grids above the
+        // limit), in process: the same mesh bit for bit on every platform, n = 1000 with the default cube and n = 4000 with a cube twice the
+        // default (the time rule). Also the hash of master's mesh (0b445b1f), on Linux x64 net10.0 only: the normals stage and the wrap use the
+        // platform's libm (#1843), so the bits elsewhere are not those of the pin
         [Theory]
-        [InlineData(1000, 0.0, 0x07380696503F85EEUL, 22908)]
-        [InlineData(4000, 0.0436, 0xBF1BA4B312770B20UL, 19796)]
-        public void Mesh_IsThatOfMasterBitForBit(int n, double cube, ulong expected, int triangles)
+        [InlineData(1000, 0.0, 0x07380696503F85EEUL)]
+        [InlineData(4000, 0.0436, 0xBF1BA4B312770B20UL)]
+        public void DenseCache_GivesTheMeshOfTheBandMemo(int n, double cube, ulong masterHash)
         {
-            var s = new PointCloudSurface(Sphere(n)) { CubeSize = cube };
-            Assert.True(s.Compute(), s.Status + " " + s.Error);
-            Assert.Equal(triangles, s.Result.TriangleCount);
-            ulong h = Hash(s.Result);
-            if (PinnedPlatform) Assert.True(h == expected, "hash " + h.ToString("X16"));
-            var again = new PointCloudSurface(Sphere(n)) { CubeSize = cube };
-            Assert.True(again.Compute());
-            Assert.Equal(h, Hash(again.Result));
+            List<Vector3d> pts = Sphere(n);
+            var dense = new PointCloudSurface(pts) { CubeSize = cube };
+            Assert.True(dense.Compute(), dense.Status + " " + dense.Error);
+            Assert.True(dense.DenseNodeCache);
+            var band = new PointCloudSurface(pts) { CubeSize = cube, DenseNodeLimit = 0 };
+            Assert.True(band.Compute(), band.Status + " " + band.Error);
+            Assert.False(band.DenseNodeCache);
+            ulong h = Hash(dense.Result);
+            Assert.Equal(Hash(band.Result), h);
+            if (PinnedPlatform) Assert.True(h == masterHash, "hash " + h.ToString("X16"));
         }
 
         // parallel equals serial with the shared node array (threads that compute the same node store the same bits), and Compute twice on one
-        // instance gives the same mesh (the array belongs to the run). A cube twice the default (a serial run of the default grid alone is 3 s)
+        // instance gives the same mesh (the array belongs to the run). A cube twice the default
         [Fact]
         public void ParallelEqualsSerial_AndReuse()
         {
@@ -78,6 +82,7 @@ namespace geometry3Sharp.Tests
             Assert.True(serial.Compute());
             Assert.Equal(h, Hash(serial.Result));
             Assert.True(parallel.Compute());
+            Assert.True(parallel.DenseNodeCache);
             Assert.Equal(h, Hash(parallel.Result));
             Assert.Equal(serial.GridNodes, parallel.GridNodes);
         }

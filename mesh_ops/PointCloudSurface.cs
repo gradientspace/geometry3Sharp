@@ -64,10 +64,11 @@ namespace gs
         public double MinComponentAreaFraction = 0.05;
         /// <summary>
         /// stop (GridTooLarge) if the grid has more nodes. The value of every node of the grid is remembered in a dense array of 8 bytes per
-        /// node (#1842: marching cubes asks for each node up to four times), allocated for the grid of the run only: about 8 bytes times the
-        /// nodes, 160 MB at the default limit of 20 million nodes (the remembered winding numbers of the band took about 50 bytes per band node
-        /// before, so a grid with less than about 16 % of its nodes in the band needs more memory now: a sphere of 8000 points, 23 % in the band,
-        /// 23 MB against 32 MB before)
+        /// node (#1842: marching cubes asks for each node up to four times), allocated for the grid of the run only: 8 bytes times the nodes
+        /// with a margin of one layer on each axis, about 162 MB for a cubic grid at the default limit of 20 million nodes and up to 1.5 times
+        /// that for a flat one (the remembered winding numbers of the band took about 50 bytes per band node before, so a grid with less than
+        /// about 16 % of its nodes in the band needs more memory now; a sphere of 8000 points, 23 % in the band: 23 MB against 32 MB). Above
+        /// 2^27 nodes (a raised limit), or if the array cannot be allocated, only the band is remembered, as before: slower, the same result
         /// </summary>
         public long MaxGridNodes = 20000000;
         /// <summary> Success needs at most this fraction of the points farther than CoverFactor local spacings from the result (else DataDropped) </summary>
@@ -104,7 +105,7 @@ namespace gs
 
         public bool Compute()
         {
-            Result = null; NormalsStage = null; Spacing = UsedCubeSize = 0; GridNodes = 0; BandNodes = 0;
+            Result = null; NormalsStage = null; Spacing = UsedCubeSize = 0; GridNodes = 0; BandNodes = 0; DenseNodeCache = false;
             ComponentsRemoved = 0; RemovedAreaFraction = 0; WrapAreaFraction = 0; Error = "";
             PhaseMilliseconds = new Dictionary<string, long>();
             var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -167,13 +168,20 @@ namespace gs
             // band and those the wrap decides (#1842: the wrap-only nodes were evaluated four times, 70 % of the time). A value is a pure function
             // of the node, so the order of the queries does not matter and two threads that compute the same node store the same bits. The
             // values are stored as their bits in a long, written and read with Interlocked (atomic also on 32-bit runtimes, where a double is not);
-            // the bits of a value that is not yet known are a NaN payload that the field never makes (it computes no NaN from finite nodes, and a
-            // NaN it might make has other bits)
+            // the bits of a value that is not yet known are a NaN with a payload that arithmetic does not make (a field value with these bits would
+            // only be computed again at each query, never be wrong). A grid of more than DenseNodeLimit nodes (raised MaxGridNodes), or one whose
+            // array cannot be allocated, keeps the band-only memo of before (the same values: slower, less memory)
             double ox = bounds.Min.x, oy = bounds.Min.y, oz = bounds.Min.z, cs = UsedCubeSize;
             long nodesX = MathUtil.FloorToLongSaturating(bounds.Width / cs) + 3, nodesY = MathUtil.FloorToLongSaturating(bounds.Height / cs) + 3;
             long nodesZ = MathUtil.FloorToLongSaturating(bounds.Depth / cs) + 3;
-            var memo = new long[nodesX * nodesY * nodesZ];
-            for (long i = 0; i < memo.LongLength; ++i) memo[i] = UnknownNodeBits;
+            long[] memo = null;
+            if (nodesX * nodesY * nodesZ <= DenseNodeLimit) {
+                try { memo = new long[nodesX * nodesY * nodesZ]; } catch (OutOfMemoryException) { memo = null; }
+                if (memo != null)
+                    for (long i = 0; i < memo.LongLength; ++i) memo[i] = UnknownNodeBits;
+            }
+            DenseNodeCache = memo != null;
+            var bandMemo = memo == null ? new System.Collections.Concurrent.ConcurrentDictionary<long, double>() : null;
             RawFieldF rawField = null;
             Func<Vector3d, double> field = (p) => {
                 // (the root finder of marching cubes also asks for points between the nodes: those are not remembered)
@@ -190,10 +198,18 @@ namespace gs
                 if (ix < 0 || iy < 0 || iz < 0 || ix >= nodesX || iy >= nodesY || iz >= nodesZ)
                     return rawField(p, out bool outside);          // (not a node of the grid: not remembered)
                 long key = (iz * nodesY + iy) * nodesX + ix;
-                long bits = System.Threading.Interlocked.Read(ref memo[key]);
+                double v;
+                if (memo == null) {
+                    // the band-only memo (a wrap-only node is not remembered)
+                    if (bandMemo.TryGetValue(key, out v)) return v;
+                    v = rawField(p, out bool inBandOnly);
+                    if (inBandOnly) bandMemo[key] = v;
+                    return v;
+                }
+                long bits = System.Threading.Volatile.Read(ref memo[key]);         // (atomic for a long also on 32-bit runtimes)
                 if (bits != UnknownNodeBits) return BitConverter.Int64BitsToDouble(bits);
-                double v = rawField(p, out bool inBand);
-                System.Threading.Interlocked.Exchange(ref memo[key], BitConverter.DoubleToInt64Bits(v));
+                v = rawField(p, out bool inBand);
+                System.Threading.Volatile.Write(ref memo[key], BitConverter.DoubleToInt64Bits(v));
                 return v;
             };
             rawField = (Vector3d p, out bool inBand) => {
@@ -293,7 +309,15 @@ namespace gs
         delegate double RawFieldF(Vector3d p, out bool inBand);
 
         // the bits of a node value that is not yet known: a NaN with a payload that no arithmetic makes (a computed NaN is the default quiet NaN)
-        const long UnknownNodeBits = 0x7FF4C0FFEE15BADL;
+        const long UnknownNodeBits = 0x7FF4C0FFEE15BAD0L;
+
+        /// <summary>
+        /// a grid with more nodes keeps the band-only memo (2^27 nodes, 1 GB of the dense array; on .NET Framework an array is limited to 2 GB).
+        /// Internal so that a test can compare the dense cache with the band-only memo on the same input
+        /// </summary>
+        internal long DenseNodeLimit = 1L << 27;
+        /// <summary> of the last Compute(): the grid values were remembered in the dense array (false: the band-only memo) </summary>
+        internal bool DenseNodeCache;
 
         static double Smooth(double t)
         {
