@@ -296,11 +296,16 @@ namespace g3cli.Tests
             Assert.Equal(8.0, D(file["se3_gradients"][1]["volume"]["rotation"][2]), 12);
             Assert.All(file["se3_gradients"][0]["volume"]["rotation_bound"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
             Assert.All(file["se3_gradients"][1]["volume"]["rotation_bound"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
-            // Every vertex entry carries volume, first_moment (x,y,z), and second_moment (xx..yz) gradients
+            // Every vertex entry carries volume, first_moment (x,y,z), and second_moment (xx..yz) gradients AND certified bounds
             JsonNode v0 = file["vertices"][0];
             Assert.Equal(3, v0["volume_gradient"].AsArray().Count);
+            Assert.Equal(3, v0["volume_bound"].AsArray().Count);
             Assert.Equal(3, v0["first_moment_gradient"]["x"].AsArray().Count);
+            Assert.Equal(3, v0["first_moment_bound"]["x"].AsArray().Count);
+            Assert.All(v0["first_moment_bound"]["x"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
             Assert.Equal(3, v0["second_moment_gradient"]["xy"].AsArray().Count);
+            Assert.Equal(3, v0["second_moment_bound"]["xy"].AsArray().Count);
+            Assert.All(v0["second_moment_bound"]["xy"].AsArray(), x => Assert.InRange(D(x), 0, 1e-12));
 
             // Simultaneous --volume-gradient + --moments-gradient writes both cleanly
             string bothVol = m.Path_("both_vol.csv"), bothMom = m.Path_("both_mom.json"), bothOut = m.Path_("both.stl");
@@ -311,6 +316,35 @@ namespace g3cli.Tests
             Assert.True(File.Exists(bothMom));
             Assert.NotNull(r["volume_gradient"]);
             Assert.NotNull(r["moments_gradient"]);
+
+            // Case-distinct paths are distinct on case-sensitive filesystems (Linux)
+            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) {
+                string lowerPath = m.Path_("case_distinct.json"), upperPath = m.Path_("Case_distinct.json"), caseOut = m.Path_("case_out.stl");
+                (exit, r) = Run("boolean", m.Cube, m.Shifted, caseOut, "--op", "union",
+                    "--volume-gradient", lowerPath, "--moments-gradient", upperPath, "--compact");
+                Assert.Equal(0, exit);
+                Assert.True(File.Exists(lowerPath));
+                Assert.True(File.Exists(upperPath));
+            }
+
+            // Zero-straddling sliver succeeds with --moments-gradient (infinite central bounds serialize as null, not false SE(3) overflow)
+            Matrix3d rot = Matrix3d.AxisAngleD(Vector3d.AxisZ, 31) * Matrix3d.AxisAngleD(Vector3d.AxisX, 17);
+            DMesh3 sliverA = CubeMesh(Vector3d.Zero);
+            foreach (int vid in sliverA.VertexIndices())
+                sliverA.SetVertex(vid, rot * sliverA.GetVertex(vid));
+            Vector3d nAxis = rot * Vector3d.AxisX;
+            Vector3d sliverShift = (2.0 - 6e-16) * nAxis; // CubeMesh is [-1,1]^3 (side 2), so overlap is ~6e-16 thick
+            DMesh3 sliverB = new DMesh3(sliverA);
+            foreach (int vid in sliverB.VertexIndices())
+                sliverB.SetVertex(vid, sliverB.GetVertex(vid) + sliverShift);
+            string sAPath = m.Path_("sliver_a.g3mesh"), sBPath = m.Path_("sliver_b.g3mesh");
+            string sOut = m.Path_("sliver_out.stl"), sMom = m.Path_("sliver_mom.json");
+            Assert.Equal(IOCode.Ok, StandardMeshWriter.WriteMesh(sAPath, sliverA, WriteOptions.Defaults).code);
+            Assert.Equal(IOCode.Ok, StandardMeshWriter.WriteMesh(sBPath, sliverB, WriteOptions.Defaults).code);
+            (exit, r) = Run("boolean", sAPath, sBPath, sOut, "--op", "intersection", "--moments-gradient", sMom, "--compact");
+            Assert.Equal(0, exit);
+            Assert.True(File.Exists(sMom));
+            Assert.Null(r["moments_gradient"]["center_of_mass_bound"][0]);
         }
 
         [Fact]
@@ -332,6 +366,15 @@ namespace g3cli.Tests
             Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
             (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", m.Path_("p.json"), "--se3-pivot", "1e400,0,0", "--compact");
             Assert.Equal(ResultCodes.InvalidArguments, S(r["code"]));
+
+            // 2b. Huge finite --se3-pivot causing SE(3) pullback overflow fails closed with operation_failed (no null JSON or files)
+            string hugeMom = m.Path_("huge_pivot_mom.json");
+            (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", hugeMom, "--se3-pivot", "1e308,0,0", "--compact");
+            Assert.Equal(ResultCodes.OperationFailed, S(r["code"]));
+            Assert.Equal(ResultCodes.ExitCode(ResultCodes.OperationFailed), exit);
+            Assert.Contains("overflowed", S(r["moments_gradient_error"]));
+            Assert.False(File.Exists(hugeMom));
+            Assert.False(File.Exists(outMesh));
 
             // 3. Missing directory, directory target, and colliding paths rejected before boolean
             (exit, r) = Run("boolean", m.Cube, m.Shifted, outMesh, "--op", "union", "--moments-gradient", Path.Combine(m.Dir, "no_such_dir", "m.json"), "--compact");
@@ -376,6 +419,23 @@ namespace g3cli.Tests
             Assert.False(File.Exists(gradOk));
             Assert.False(File.Exists(gradTemp2));
             Assert.False(File.Exists(momTemp2));
+
+            // 6. Rollback restores pre-existing output and gradient files instead of deleting them on move failure
+            string prevOut = m.Path_("prev_out.stl");
+            string prevGrad = m.Path_("prev_grad.json");
+            File.WriteAllText(prevOut, "PREVIOUS_MESH_CONTENT");
+            File.WriteAllText(prevGrad, "{\"previous\":true}");
+            string gradTemp3 = m.Path_(".grad_move_3.g3tmp"), momTemp3 = m.Path_(".mom_move_3.g3tmp");
+            File.WriteAllText(gradTemp3, "{\"new\":true}");
+            File.WriteAllText(momTemp3, "{}");
+            var ex3 = Assert.Throws<CommandException>(() => Commands.WriteMeshAndGradient(prevOut, CubeMesh(Vector3d.Zero), true, gradTemp3, prevGrad, momTemp3, momDir));
+            Assert.Equal(ResultCodes.WriteError, ex3.Code);
+            Assert.Contains("was restored", ex3.Message);
+            Assert.Equal("PREVIOUS_MESH_CONTENT", File.ReadAllText(prevOut));
+            Assert.Equal("{\"previous\":true}", File.ReadAllText(prevGrad));
+            Assert.False(File.Exists(gradTemp3));
+            Assert.False(File.Exists(momTemp3));
+            Assert.Empty(Directory.GetFiles(m.Dir, "*.g3bak"));
         }
 
         [Fact]

@@ -119,7 +119,8 @@ namespace g3
 
         /// <summary>
         /// shift origin O used for ShiftedFirstMoment and ShiftedSecondMoment (an input vertex of a kept piece on the fast
-        /// path, or the arrangement grid center on the fallback path; zero when no moments were requested or result is empty)
+        /// path, or the rounded midpoint of the exact arrangement grid center Center * 2^e on the fallback path, relative to
+        /// which shifted moments are integrated; zero when no moments were requested or result is empty)
         /// </summary>
         public Vector3d MomentOrigin;
 
@@ -133,9 +134,13 @@ namespace g3
         /// <summary> certified per-component error bound on FirstMoment </summary>
         public Vector3d FirstMomentBound;
 
-        /// <summary> center of mass FirstMoment / Volume (computed as MomentOrigin + ShiftedFirstMoment / Volume to avoid UTM cancellation; zero when Volume == 0) </summary>
+        /// <summary>
+        /// center of mass FirstMoment / Volume (computed as MomentOrigin + ShiftedFirstMoment / Volume to avoid UTM
+        /// cancellation; zero with zero bound when exact Volume == [0, 0]; zero with PositiveInfinity bound when the
+        /// volume interval straddles 0 without failing Compute())
+        /// </summary>
         public Vector3d CenterOfMass;
-        /// <summary> certified per-component error bound on CenterOfMass </summary>
+        /// <summary> certified per-component error bound on CenterOfMass (PositiveInfinity when the volume interval straddles 0) </summary>
         public Vector3d CenterOfMassBound;
 
         /// <summary>
@@ -161,14 +166,20 @@ namespace g3
         /// <summary> certified per-component error bound on SecondMoment </summary>
         public Symmetric3 SecondMomentBound;
 
-        /// <summary> central second moment about CenterOfMass: integral_Omega (x - CoM)(x - CoM)^T dx (UTM-cancellation-free) </summary>
+        /// <summary>
+        /// central second moment about CenterOfMass: integral_Omega (x - CoM)(x - CoM)^T dx (UTM-cancellation-free;
+        /// zero with PositiveInfinity bound when the volume interval straddles 0)
+        /// </summary>
         public Symmetric3 CentralSecondMoment;
-        /// <summary> certified per-component error bound on CentralSecondMoment </summary>
+        /// <summary> certified per-component error bound on CentralSecondMoment (PositiveInfinity when the volume interval straddles 0) </summary>
         public Symmetric3 CentralSecondMomentBound;
 
-        /// <summary> unit-density inertia tensor about CenterOfMass: I = tr(CentralSecondMoment) I_3 - CentralSecondMoment </summary>
+        /// <summary>
+        /// unit-density inertia tensor about CenterOfMass: I = tr(CentralSecondMoment) I_3 - CentralSecondMoment
+        /// (zero with PositiveInfinity bound when the volume interval straddles 0)
+        /// </summary>
         public Symmetric3 InertiaTensor;
-        /// <summary> certified per-component error bound on InertiaTensor </summary>
+        /// <summary> certified per-component error bound on InertiaTensor (PositiveInfinity when the volume interval straddles 0) </summary>
         public Symmetric3 InertiaTensorBound;
 
         /// <summary>
@@ -194,51 +205,69 @@ namespace g3
         /// <summary> certified per-component error bound on WeightedGradient </summary>
         public Vector3d[][] WeightedGradientBound;
 
-        // Cached normalized volume/centroid intervals from finalize_moments (reset on every Compute()) so
-        // CenterOfMassGradient and CentralSecondMomentGradient stay exact and 2^k bit-identical even when
-        // ShiftedFirstMoment (~ 2^(4 E_vol)) underflows to subnormals while Volume (~ 2^(3 E_vol)) is still normal.
+        // Cached normalized volume/centroid intervals and O(1) normalized IV3 gradient accumulators from finalize_moments
+        // (reset on every Compute()) so CenterOfMassGradient, CentralSecondMomentGradient, and InertiaTensorGradient stay
+        // exact and 2^k bit-identical even at extreme scales (e.g. 2^-400) where world-scaled ShiftedFirstMomentGradient
+        // (~ 2^(3 E_vol)) underflows to subnormals or zero.
         ExactInterval cachedVolNorm;
         IV3 cachedCTildeNorm;
+        IV3[][] cachedVAccNorm;
+        IV3[][][] cachedM1AccNorm;
+        IV3[][][] cachedM2AccNorm;
         int cachedEVol;
         bool cachedEmptyVol;
+        bool cachedVolStraddlesZero;
 
-        // ---- Convenience gradient helpers (derived from shifted gradients to avoid UTM cancellation) ----
+        static readonly Vector3d InfVec = new Vector3d(double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity);
+        static readonly Symmetric3 InfSym = new Symmetric3(
+            double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity,
+            double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool is_zero_iv3(IV3 v) => zero(v.X) && zero(v.Y) && zero(v.Z);
+
+        // ---- Convenience gradient helpers (derived from normalized shifted accumulators to avoid UTM cancellation and subnormal underflow) ----
 
         /// <summary>
         /// Computes the per-vertex gradient d(CenterOfMass[axis]) / dx_v and its certified per-component error bound
-        /// directly in the shifted MomentOrigin frame: (d(ShiftedFirstMoment[axis])/dx - c_tilde[axis] * dV/dx) / V.
-        /// Evaluated in normalized 2^E_vol units so subnormal underflow of ShiftedFirstMoment does not widen bounds.
+        /// directly from the normalized O(1) shifted accumulators: (d(ShiftedFirstMoment[axis])/dx - c_tilde[axis] * dV/dx) / V.
+        /// Remains exact and 2^k bit-identical even when world-scaled moments underflow to subnormals (e.g., 2^-400).
         /// Requires ComputeFirstMoment (or ComputeSecondMoment / ComputeWeightedIntegral) to have been enabled in Compute().
-        /// Returns zero arrays if Volume == 0 (or throws InvalidOperationException if first moment was not computed).
+        /// Returns zero arrays if exact Volume == [0, 0], or zero values with PositiveInfinity bounds on active vertices
+        /// when the volume interval straddles 0 (or throws InvalidOperationException if first moment was not computed).
         /// </summary>
         public Vector3d[][] CenterOfMassGradient(int axis, out Vector3d[][] bound)
         {
             if (axis < 0 || axis > 2)
                 throw new ArgumentOutOfRangeException(nameof(axis));
-            if (ShiftedFirstMomentGradient == null || Gradient == null)
+            if (cachedM1AccNorm == null || cachedVAccNorm == null || Gradient == null)
                 throw new InvalidOperationException("First moment was not computed; set ComputeFirstMoment = true and call Compute() first.");
 
-            int nm = Gradient.Length;
+            int nm = cachedVAccNorm.Length;
             var res = new Vector3d[nm][];
             bound = new Vector3d[nm][];
             bool zeroVol = cachedEmptyVol;
+            bool undefVol = cachedVolStraddlesZero;
             ExactInterval volN = cachedVolNorm;
             ExactInterval cTildeN = axis == 0 ? cachedCTildeNorm.X : axis == 1 ? cachedCTildeNorm.Y : cachedCTildeNorm.Z;
-            int eVol = cachedEVol;
 
             for (int m = 0; m < nm; ++m) {
-                int nv = Gradient[m].Length;
+                IV3[] vAcc = cachedVAccNorm[m];
+                IV3[] m1Acc = cachedM1AccNorm[axis][m];
+                int nv = vAcc.Length;
                 res[m] = new Vector3d[nv];
                 bound[m] = new Vector3d[nv];
                 if (zeroVol)
                     continue;
-                Vector3d[] gV = Gradient[m], gVb = GradientBound[m];
-                Vector3d[] gM = ShiftedFirstMomentGradient[axis][m], gMb = ShiftedFirstMomentGradientBound[axis][m];
                 for (int v = 0; v < nv; ++v) {
-                    if (gV[v] == Vector3d.Zero && gVb[v] == Vector3d.Zero && gM[v] == Vector3d.Zero && gMb[v] == Vector3d.Zero)
+                    IV3 vm = vAcc[v], mm = m1Acc[v];
+                    if (is_zero_iv3(vm) && is_zero_iv3(mm))
                         continue;
-                    IV3 num = scale(enclose_vec(gM[v], gMb[v]), -3 * eVol)
-                        - scale(enclose_vec(gV[v], gVb[v]), -2 * eVol) * cTildeN;
+                    if (undefVol) {
+                        bound[m][v] = InfVec;
+                        continue;
+                    }
+                    IV3 num = mm - vm * cTildeN;
                     IV3 q = num / volN;
                     res[m][v] = q.Mid(0, out bound[m][v]);
                 }
@@ -248,46 +277,48 @@ namespace g3
 
         /// <summary>
         /// Computes the per-vertex gradient d(CentralSecondMoment[component]) / dx_v (0=XX, 1=YY, 2=ZZ, 3=XY, 4=XZ, 5=YZ)
-        /// and its certified per-component error bound directly in the shifted MomentOrigin frame (UTM-cancellation-free).
+        /// and its certified per-component error bound directly from the normalized O(1) shifted accumulators (UTM-cancellation-free).
         /// Requires ComputeSecondMoment = true in Compute().
+        /// Returns zero arrays if exact Volume == [0, 0], or zero values with PositiveInfinity bounds on active vertices
+        /// when the volume interval straddles 0.
         /// </summary>
         public Vector3d[][] CentralSecondMomentGradient(int component, out Vector3d[][] bound)
         {
             if (component < 0 || component > 5)
                 throw new ArgumentOutOfRangeException(nameof(component));
-            if (ShiftedSecondMomentGradient == null || ShiftedFirstMomentGradient == null || Gradient == null)
+            if (cachedM2AccNorm == null || cachedM1AccNorm == null || cachedVAccNorm == null || Gradient == null)
                 throw new InvalidOperationException("Second moment was not computed; set ComputeSecondMoment = true and call Compute() first.");
 
             int a = CompA[component], b = CompB[component];
-            int nm = Gradient.Length;
+            int nm = cachedVAccNorm.Length;
             var res = new Vector3d[nm][];
             bound = new Vector3d[nm][];
             bool zeroVol = cachedEmptyVol;
+            bool undefVol = cachedVolStraddlesZero;
             ExactInterval ca = a == 0 ? cachedCTildeNorm.X : a == 1 ? cachedCTildeNorm.Y : cachedCTildeNorm.Z;
             ExactInterval cb = b == 0 ? cachedCTildeNorm.X : b == 1 ? cachedCTildeNorm.Y : cachedCTildeNorm.Z;
             ExactInterval cab = mul(ca, cb);
             int eVol = cachedEVol;
 
             for (int m = 0; m < nm; ++m) {
-                int nv = Gradient[m].Length;
+                IV3[] vAcc = cachedVAccNorm[m];
+                IV3[] m1a = cachedM1AccNorm[a][m];
+                IV3[] m1b = cachedM1AccNorm[b][m];
+                IV3[] m2 = cachedM2AccNorm[component][m];
+                int nv = vAcc.Length;
                 res[m] = new Vector3d[nv];
                 bound[m] = new Vector3d[nv];
                 if (zeroVol)
                     continue;
-                Vector3d[] gV = Gradient[m], gVb = GradientBound[m];
-                Vector3d[] gMa = ShiftedFirstMomentGradient[a][m], gMab = ShiftedFirstMomentGradientBound[a][m];
-                Vector3d[] gMb = ShiftedFirstMomentGradient[b][m], gMbb = ShiftedFirstMomentGradientBound[b][m];
-                Vector3d[] gM2 = ShiftedSecondMomentGradient[component][m], gM2b = ShiftedSecondMomentGradientBound[component][m];
                 for (int v = 0; v < nv; ++v) {
-                    if (gV[v] == Vector3d.Zero && gVb[v] == Vector3d.Zero
-                        && gMa[v] == Vector3d.Zero && gMab[v] == Vector3d.Zero
-                        && gMb[v] == Vector3d.Zero && gMbb[v] == Vector3d.Zero
-                        && gM2[v] == Vector3d.Zero && gM2b[v] == Vector3d.Zero)
+                    IV3 vm = vAcc[v], s1a = m1a[v], s1b = m1b[v], s2 = m2[v];
+                    if (is_zero_iv3(vm) && is_zero_iv3(s1a) && is_zero_iv3(s1b) && is_zero_iv3(s2))
                         continue;
-                    IV3 termNorm = scale(enclose_vec(gM2[v], gM2b[v]), -4 * eVol)
-                        - scale(enclose_vec(gMb[v], gMbb[v]), -3 * eVol) * ca
-                        - scale(enclose_vec(gMa[v], gMab[v]), -3 * eVol) * cb
-                        + scale(enclose_vec(gV[v], gVb[v]), -2 * eVol) * cab;
+                    if (undefVol) {
+                        bound[m][v] = InfVec;
+                        continue;
+                    }
+                    IV3 termNorm = s2 - s1b * ca - s1a * cb + vm * cab;
                     res[m][v] = termNorm.Mid(4 * eVol, out bound[m][v]);
                 }
             }
@@ -296,13 +327,17 @@ namespace g3
 
         /// <summary>
         /// Computes the per-vertex gradient d(InertiaTensor[component]) / dx_v (0=XX, 1=YY, 2=ZZ, 3=XY, 4=XZ, 5=YZ)
-        /// and its certified per-component error bound directly in the shifted MomentOrigin frame (UTM-cancellation-free).
+        /// and its certified per-component error bound directly from the normalized O(1) shifted accumulators (UTM-cancellation-free).
         /// Requires ComputeSecondMoment = true in Compute().
+        /// Returns zero arrays if exact Volume == [0, 0], or zero values with PositiveInfinity bounds on active vertices
+        /// when the volume interval straddles 0.
         /// </summary>
         public Vector3d[][] InertiaTensorGradient(int component, out Vector3d[][] bound)
         {
             if (component < 0 || component > 5)
                 throw new ArgumentOutOfRangeException(nameof(component));
+            if (cachedM2AccNorm == null || cachedM1AccNorm == null || cachedVAccNorm == null || Gradient == null)
+                throw new InvalidOperationException("Second moment was not computed; set ComputeSecondMoment = true and call Compute() first.");
             if (component >= 3) {
                 // Off-diagonal inertia I_ab = -M2_cm_ab
                 Vector3d[][] mGrad = CentralSecondMomentGradient(component, out bound);
@@ -311,24 +346,41 @@ namespace g3
                         mGrad[m][v] = -mGrad[m][v];
                 return mGrad;
             }
-            // Diagonal inertia I_aa = M2_cm_bb + M2_cm_cc
+            // Diagonal inertia I_aa = M2_cm_bb + M2_cm_cc, evaluated in normalized O(1) units before final 2^(4 E_vol) scale
             int c1 = (component + 1) % 3;
             int c2 = (component + 2) % 3;
-            Vector3d[][] b1, b2;
-            Vector3d[][] g1 = CentralSecondMomentGradient(c1, out b1);
-            Vector3d[][] g2 = CentralSecondMomentGradient(c2, out b2);
-            int nm = g1.Length;
+            int nm = cachedVAccNorm.Length;
             var res = new Vector3d[nm][];
             bound = new Vector3d[nm][];
+            bool zeroVol = cachedEmptyVol;
+            bool undefVol = cachedVolStraddlesZero;
+            ExactInterval cc1 = c1 == 0 ? cachedCTildeNorm.X : c1 == 1 ? cachedCTildeNorm.Y : cachedCTildeNorm.Z;
+            ExactInterval cc2 = c2 == 0 ? cachedCTildeNorm.X : c2 == 1 ? cachedCTildeNorm.Y : cachedCTildeNorm.Z;
+            ExactInterval c1Sq = mul(cc1, cc1), c2Sq = mul(cc2, cc2);
+            ExactInterval twoC1 = mul(ExactInterval.Of(2), cc1), twoC2 = mul(ExactInterval.Of(2), cc2);
+            ExactInterval cSqSum = add(c1Sq, c2Sq);
+            int eVol = cachedEVol;
             for (int m = 0; m < nm; ++m) {
-                int nv = g1[m].Length;
+                IV3[] vAcc = cachedVAccNorm[m];
+                IV3[] m1a = cachedM1AccNorm[c1][m];
+                IV3[] m1b = cachedM1AccNorm[c2][m];
+                IV3[] m2a = cachedM2AccNorm[c1][m];
+                IV3[] m2b = cachedM2AccNorm[c2][m];
+                int nv = vAcc.Length;
                 res[m] = new Vector3d[nv];
                 bound[m] = new Vector3d[nv];
+                if (zeroVol)
+                    continue;
                 for (int v = 0; v < nv; ++v) {
-                    if (g1[m][v] == Vector3d.Zero && b1[m][v] == Vector3d.Zero && g2[m][v] == Vector3d.Zero && b2[m][v] == Vector3d.Zero)
+                    IV3 vm = vAcc[v], s1a = m1a[v], s1b = m1b[v], s2a = m2a[v], s2b = m2b[v];
+                    if (is_zero_iv3(vm) && is_zero_iv3(s1a) && is_zero_iv3(s1b) && is_zero_iv3(s2a) && is_zero_iv3(s2b))
                         continue;
-                    IV3 sum = enclose_vec(g1[m][v], b1[m][v]) + enclose_vec(g2[m][v], b2[m][v]);
-                    res[m][v] = sum.Mid(0, out bound[m][v]);
+                    if (undefVol) {
+                        bound[m][v] = InfVec;
+                        continue;
+                    }
+                    IV3 sumNorm = (s2a + s2b) - s1a * twoC1 - s1b * twoC2 + vm * cSqSum;
+                    res[m][v] = sumNorm.Mid(4 * eVol, out bound[m][v]);
                 }
             }
             return res;
@@ -488,8 +540,12 @@ namespace g3
             WeightedGradient = WeightedGradientBound = null;
             cachedVolNorm = default(ExactInterval);
             cachedCTildeNorm = default(IV3);
+            cachedVAccNorm = null;
+            cachedM1AccNorm = null;
+            cachedM2AccNorm = null;
             cachedEVol = 0;
             cachedEmptyVol = true;
+            cachedVolStraddlesZero = false;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -649,7 +705,6 @@ namespace g3
             IV3 u2 = moment_vertex_uncut(it.V2, it.Corners.c, fastVol, volOrigin, E_vol, S_grid);
 
             ExactInterval sHalf = isFlip ? ms.NegHalf : ms.Half;
-            IV3 sN_grad = scale(n2 * sHalf, 2 * E);
             IV3 sN_mom = scale(n2 * sHalf, 2 * (E - E_vol));
 
             bool needM2 = ms.NeedM2;
@@ -662,12 +717,13 @@ namespace g3
             ms.M1Y = add(ms.M1Y, mul(ms.Half, mul(sN_mom.Y, sqY)));
             ms.M1Z = add(ms.M1Z, mul(ms.Half, mul(sN_mom.Z, sqZ)));
 
+            // Normalized M1Acc (in 2^(3 E_vol) units, O(1) independent of E_vol)
             resolve_uncut_vids(it, v, out int va, out int vb, out int vc);
             int mesh = it.Mesh;
             IV3[] m1xAcc = ms.M1Acc[0][mesh], m1yAcc = ms.M1Acc[1][mesh], m1zAcc = ms.M1Acc[2][mesh];
-            m1xAcc[va] = m1xAcc[va] + sN_grad * m1x0; m1xAcc[vb] = m1xAcc[vb] + sN_grad * m1x1; m1xAcc[vc] = m1xAcc[vc] + sN_grad * m1x2;
-            m1yAcc[va] = m1yAcc[va] + sN_grad * m1y0; m1yAcc[vb] = m1yAcc[vb] + sN_grad * m1y1; m1yAcc[vc] = m1yAcc[vc] + sN_grad * m1y2;
-            m1zAcc[va] = m1zAcc[va] + sN_grad * m1z0; m1zAcc[vb] = m1zAcc[vb] + sN_grad * m1z1; m1zAcc[vc] = m1zAcc[vc] + sN_grad * m1z2;
+            m1xAcc[va] = m1xAcc[va] + sN_mom * m1x0; m1xAcc[vb] = m1xAcc[vb] + sN_mom * m1x1; m1xAcc[vc] = m1xAcc[vc] + sN_mom * m1x2;
+            m1yAcc[va] = m1yAcc[va] + sN_mom * m1y0; m1yAcc[vb] = m1yAcc[vb] + sN_mom * m1y1; m1yAcc[vc] = m1yAcc[vc] + sN_mom * m1y2;
+            m1zAcc[va] = m1zAcc[va] + sN_mom * m1z0; m1zAcc[vb] = m1zAcc[vb] + sN_mom * m1z1; m1zAcc[vc] = m1zAcc[vc] + sN_mom * m1z2;
 
             if (!needM2)
                 return;
@@ -695,14 +751,15 @@ namespace g3
             cross_basis(u0.X, u1.X, u2.X, u0.Z, u1.Z, u2.Z, ms, out ExactInterval m2xz0, out ExactInterval m2xz1, out ExactInterval m2xz2);
             cross_basis(u0.Y, u1.Y, u2.Y, u0.Z, u1.Z, u2.Z, ms, out ExactInterval m2yz0, out ExactInterval m2yz1, out ExactInterval m2yz2);
 
+            // Normalized M2Acc (in 2^(4 E_vol) units, O(1) independent of E_vol)
             IV3[] aXX = ms.M2Acc[0][mesh], aYY = ms.M2Acc[1][mesh], aZZ = ms.M2Acc[2][mesh];
             IV3[] aXY = ms.M2Acc[3][mesh], aXZ = ms.M2Acc[4][mesh], aYZ = ms.M2Acc[5][mesh];
-            aXX[va] = aXX[va] + sN_grad * m2xx0; aXX[vb] = aXX[vb] + sN_grad * m2xx1; aXX[vc] = aXX[vc] + sN_grad * m2xx2;
-            aYY[va] = aYY[va] + sN_grad * m2yy0; aYY[vb] = aYY[vb] + sN_grad * m2yy1; aYY[vc] = aYY[vc] + sN_grad * m2yy2;
-            aZZ[va] = aZZ[va] + sN_grad * m2zz0; aZZ[vb] = aZZ[vb] + sN_grad * m2zz1; aZZ[vc] = aZZ[vc] + sN_grad * m2zz2;
-            aXY[va] = aXY[va] + sN_grad * m2xy0; aXY[vb] = aXY[vb] + sN_grad * m2xy1; aXY[vc] = aXY[vc] + sN_grad * m2xy2;
-            aXZ[va] = aXZ[va] + sN_grad * m2xz0; aXZ[vb] = aXZ[vb] + sN_grad * m2xz1; aXZ[vc] = aXZ[vc] + sN_grad * m2xz2;
-            aYZ[va] = aYZ[va] + sN_grad * m2yz0; aYZ[vb] = aYZ[vb] + sN_grad * m2yz1; aYZ[vc] = aYZ[vc] + sN_grad * m2yz2;
+            aXX[va] = aXX[va] + sN_mom * m2xx0; aXX[vb] = aXX[vb] + sN_mom * m2xx1; aXX[vc] = aXX[vc] + sN_mom * m2xx2;
+            aYY[va] = aYY[va] + sN_mom * m2yy0; aYY[vb] = aYY[vb] + sN_mom * m2yy1; aYY[vc] = aYY[vc] + sN_mom * m2yy2;
+            aZZ[va] = aZZ[va] + sN_mom * m2zz0; aZZ[vb] = aZZ[vb] + sN_mom * m2zz1; aZZ[vc] = aZZ[vc] + sN_mom * m2zz2;
+            aXY[va] = aXY[va] + sN_mom * m2xy0; aXY[vb] = aXY[vb] + sN_mom * m2xy1; aXY[vc] = aXY[vc] + sN_mom * m2xy2;
+            aXZ[va] = aXZ[va] + sN_mom * m2xz0; aXZ[vb] = aXZ[vb] + sN_mom * m2xz1; aXZ[vc] = aXZ[vc] + sN_mom * m2xz2;
+            aYZ[va] = aYZ[va] + sN_mom * m2yz0; aYZ[vb] = aYZ[vb] + sN_mom * m2yz1; aYZ[vc] = aYZ[vc] + sN_mom * m2yz2;
         }
 
         [MethodImpl(JitHints.Optimize)]
@@ -713,7 +770,6 @@ namespace g3
             IV3 u1 = fastVol ? diff(ot.B, volOriginId, E_vol) : moment_point_exact(ot.B, S_grid);
             IV3 u2 = fastVol ? diff(ot.C, volOriginId, E_vol) : moment_point_exact(ot.C, S_grid);
 
-            IV3 sN_grad = scale(l.N * s, 2 * T.E);
             IV3 sN_mom = scale(l.N * s, 2 * (T.E - E_vol));
 
             bool needM2 = ms.NeedM2;
@@ -761,9 +817,9 @@ namespace g3
                 ExactInterval wx = add(add(mul(a0, m1x0), mul(a1, m1x1)), mul(a2, m1x2));
                 ExactInterval wy = add(add(mul(a0, m1y0), mul(a1, m1y1)), mul(a2, m1y2));
                 ExactInterval wz = add(add(mul(a0, m1z0), mul(a1, m1z1)), mul(a2, m1z2));
-                m1xAcc[vid] = m1xAcc[vid] + sN_grad * wx;
-                m1yAcc[vid] = m1yAcc[vid] + sN_grad * wy;
-                m1zAcc[vid] = m1zAcc[vid] + sN_grad * wz;
+                m1xAcc[vid] = m1xAcc[vid] + sN_mom * wx;
+                m1yAcc[vid] = m1yAcc[vid] + sN_mom * wy;
+                m1zAcc[vid] = m1zAcc[vid] + sN_mom * wz;
 
                 if (needM2) {
                     ExactInterval wxx = add(add(mul(a0, m2xx0), mul(a1, m2xx1)), mul(a2, m2xx2));
@@ -772,12 +828,12 @@ namespace g3
                     ExactInterval wxy = add(add(mul(a0, m2xy0), mul(a1, m2xy1)), mul(a2, m2xy2));
                     ExactInterval wxz = add(add(mul(a0, m2xz0), mul(a1, m2xz1)), mul(a2, m2xz2));
                     ExactInterval wyz = add(add(mul(a0, m2yz0), mul(a1, m2yz1)), mul(a2, m2yz2));
-                    ms.M2Acc[0][mesh][vid] = ms.M2Acc[0][mesh][vid] + sN_grad * wxx;
-                    ms.M2Acc[1][mesh][vid] = ms.M2Acc[1][mesh][vid] + sN_grad * wyy;
-                    ms.M2Acc[2][mesh][vid] = ms.M2Acc[2][mesh][vid] + sN_grad * wzz;
-                    ms.M2Acc[3][mesh][vid] = ms.M2Acc[3][mesh][vid] + sN_grad * wxy;
-                    ms.M2Acc[4][mesh][vid] = ms.M2Acc[4][mesh][vid] + sN_grad * wxz;
-                    ms.M2Acc[5][mesh][vid] = ms.M2Acc[5][mesh][vid] + sN_grad * wyz;
+                    ms.M2Acc[0][mesh][vid] = ms.M2Acc[0][mesh][vid] + sN_mom * wxx;
+                    ms.M2Acc[1][mesh][vid] = ms.M2Acc[1][mesh][vid] + sN_mom * wyy;
+                    ms.M2Acc[2][mesh][vid] = ms.M2Acc[2][mesh][vid] + sN_mom * wzz;
+                    ms.M2Acc[3][mesh][vid] = ms.M2Acc[3][mesh][vid] + sN_mom * wxy;
+                    ms.M2Acc[4][mesh][vid] = ms.M2Acc[4][mesh][vid] + sN_mom * wxz;
+                    ms.M2Acc[5][mesh][vid] = ms.M2Acc[5][mesh][vid] + sN_mom * wyz;
                 }
             }
         }
@@ -829,15 +885,36 @@ namespace g3
             FirstMoment = m1World.Mid(0, out FirstMomentBound);
             finite &= !double.IsInfinity(FirstMomentBound.MaxAbs);
 
-            // CenterOfMass = O + (M1_scaled / vol) * 2^E_vol (UTM-cancellation-free, 2^k bit-identical)
+            // Cache O(1) normalized accumulators so CenterOfMassGradient / CentralSecondMomentGradient /
+            // InertiaTensorGradient stay bit-identical under 2^k scaling down to 2^-400+.
+            var vAccNorm = new IV3[nm][];
+            for (int m = 0; m < nm; ++m) {
+                int nv = vAcc[m].Length;
+                vAccNorm[m] = new IV3[nv];
+                for (int v = 0; v < nv; ++v)
+                    vAccNorm[m][v] = scale(vAcc[m][v], -2 * E_vol);
+            }
+            cachedVAccNorm = vAccNorm;
+            cachedM1AccNorm = ms.M1Acc;
+            cachedM2AccNorm = ms.M2Acc;
+
+            // CenterOfMass = O + (M1_scaled / vol) * 2^E_vol (UTM-cancellation-free, 2^k bit-identical).
+            // When vol straddles 0 without being exact [0, 0] (e.g., a 3e-16 sliver), leave CoM/M2cm/I at 0
+            // with PositiveInfinity bounds and keep Compute() succeeding with Volume/VolumeBound unchanged.
             bool emptyVol = zero(vol);
+            bool straddlesZero = !emptyVol && vol.Lo <= 0 && vol.Hi >= 0;
             cachedVolNorm = vol;
             cachedEVol = E_vol;
             cachedEmptyVol = emptyVol;
+            cachedVolStraddlesZero = straddlesZero;
             if (emptyVol) {
                 cachedCTildeNorm = default(IV3);
                 CenterOfMass = Vector3d.Zero;
                 CenterOfMassBound = Vector3d.Zero;
+            } else if (straddlesZero) {
+                cachedCTildeNorm = default(IV3);
+                CenterOfMass = Vector3d.Zero;
+                CenterOfMassBound = InfVec;
             } else {
                 IV3 cTildeNorm = m1Scaled / vol;
                 cachedCTildeNorm = cTildeNorm;
@@ -846,7 +923,7 @@ namespace g3
                 finite &= !double.IsInfinity(CenterOfMassBound.MaxAbs);
             }
 
-            // First-moment vertex gradients (shifted and world)
+            // First-moment vertex gradients (shifted and world; ms.M1Acc is in 2^(3 E_vol) units)
             ShiftedFirstMomentGradient = new Vector3d[3][][];
             ShiftedFirstMomentGradientBound = new Vector3d[3][][];
             FirstMomentGradient = new Vector3d[3][][];
@@ -866,9 +943,9 @@ namespace g3
                     IV3[] sm = ms.M1Acc[a][m];
                     IV3[] vm = vAcc[m];
                     for (int v = 0; v < nv; ++v) {
-                        ShiftedFirstMomentGradient[a][m][v] = sm[v].Mid(E_vol, out ShiftedFirstMomentGradientBound[a][m][v]);
+                        ShiftedFirstMomentGradient[a][m][v] = sm[v].Mid(3 * E_vol, out ShiftedFirstMomentGradientBound[a][m][v]);
                         finite &= !double.IsInfinity(ShiftedFirstMomentGradientBound[a][m][v].MaxAbs);
-                        IV3 worldG = scale(sm[v], E_vol) + vm[v] * origAxis[a];
+                        IV3 worldG = scale(sm[v], 3 * E_vol) + vm[v] * origAxis[a];
                         FirstMomentGradient[a][m][v] = worldG.Mid(0, out FirstMomentGradientBound[a][m][v]);
                         finite &= !double.IsInfinity(FirstMomentGradientBound[a][m][v].MaxAbs);
                     }
@@ -893,6 +970,11 @@ namespace g3
                 if (emptyVol) {
                     CentralSecondMoment = CentralSecondMomentBound = Symmetric3.Zero;
                     InertiaTensor = InertiaTensorBound = Symmetric3.Zero;
+                } else if (straddlesZero) {
+                    CentralSecondMoment = Symmetric3.Zero;
+                    CentralSecondMomentBound = InfSym;
+                    InertiaTensor = Symmetric3.Zero;
+                    InertiaTensorBound = InfSym;
                 } else {
                     ExactInterval cmXX = sub(ms.M2XX, div(mul(ms.M1X, ms.M1X), vol));
                     ExactInterval cmYY = sub(ms.M2YY, div(mul(ms.M1Y, ms.M1Y), vol));
@@ -908,7 +990,7 @@ namespace g3
                     finite &= !double.IsInfinity(InertiaTensorBound.MaxAbs);
                 }
 
-                // Second-moment vertex gradients (shifted and world)
+                // Second-moment vertex gradients (shifted and world; ms.M2Acc is in 2^(4 E_vol) units)
                 ShiftedSecondMomentGradient = new Vector3d[6][][];
                 ShiftedSecondMomentGradientBound = new Vector3d[6][][];
                 SecondMomentGradient = new Vector3d[6][][];
@@ -930,11 +1012,11 @@ namespace g3
                         IV3[] s1a = ms.M1Acc[a][m], s1b = ms.M1Acc[b][m];
                         IV3[] vm = vAcc[m];
                         for (int v = 0; v < nv; ++v) {
-                            ShiftedSecondMomentGradient[c][m][v] = s2[v].Mid(2 * E_vol, out ShiftedSecondMomentGradientBound[c][m][v]);
+                            ShiftedSecondMomentGradient[c][m][v] = s2[v].Mid(4 * E_vol, out ShiftedSecondMomentGradientBound[c][m][v]);
                             finite &= !double.IsInfinity(ShiftedSecondMomentGradientBound[c][m][v].MaxAbs);
-                            IV3 worldG = scale(s2[v], 2 * E_vol)
-                                + scale(s1b[v], E_vol) * oa
-                                + scale(s1a[v], E_vol) * ob
+                            IV3 worldG = scale(s2[v], 4 * E_vol)
+                                + scale(s1b[v], 3 * E_vol) * oa
+                                + scale(s1a[v], 3 * E_vol) * ob
                                 + vm[v] * oab;
                             SecondMomentGradient[c][m][v] = worldG.Mid(0, out SecondMomentGradientBound[c][m][v]);
                             finite &= !double.IsInfinity(SecondMomentGradientBound[c][m][v].MaxAbs);
@@ -962,9 +1044,9 @@ namespace g3
                     IV3[] m1x = ms.M1Acc[0][m], m1y = ms.M1Acc[1][m], m1z = ms.M1Acc[2][m];
                     for (int v = 0; v < nv; ++v) {
                         IV3 wg = vm[v] * c0Tilde
-                            + scale(m1x[v], E_vol) * c1I.X
-                            + scale(m1y[v], E_vol) * c1I.Y
-                            + scale(m1z[v], E_vol) * c1I.Z;
+                            + scale(m1x[v], 3 * E_vol) * c1I.X
+                            + scale(m1y[v], 3 * E_vol) * c1I.Y
+                            + scale(m1z[v], 3 * E_vol) * c1I.Z;
                         WeightedGradient[m][v] = wg.Mid(0, out WeightedGradientBound[m][v]);
                         finite &= !double.IsInfinity(WeightedGradientBound[m][v].MaxAbs);
                     }

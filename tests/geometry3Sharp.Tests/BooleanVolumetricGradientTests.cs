@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using g3;
 using Xunit;
@@ -108,6 +109,123 @@ namespace geometry3Sharp.Tests
                 V * sx * sy,
                 V * sx * sz,
                 V * sy * sz);
+        }
+
+        /// <summary> Exact rational number (BigInteger num / BigInteger den, den > 0) for zero-slack certified-bound verification. </summary>
+        readonly struct Q : IComparable<Q>
+        {
+            public readonly BigInteger Num;
+            public readonly BigInteger Den;
+
+            public Q(BigInteger num, BigInteger den)
+            {
+                if (den.Sign == 0) throw new DivideByZeroException();
+                if (den.Sign < 0) { num = -num; den = -den; }
+                if (num.Sign == 0) { Num = BigInteger.Zero; Den = BigInteger.One; return; }
+                BigInteger g = BigInteger.GreatestCommonDivisor(BigInteger.Abs(num), den);
+                Num = num / g;
+                Den = den / g;
+            }
+
+            public static readonly Q Zero = new Q(BigInteger.Zero, BigInteger.One);
+            public static readonly Q One = new Q(BigInteger.One, BigInteger.One);
+            public static Q FromInt(long n) => new Q(new BigInteger(n), BigInteger.One);
+
+            /// <summary> Converts any finite IEEE-754 double to its exact dyadic rational value. </summary>
+            public static Q FromDouble(double x)
+            {
+                if (double.IsNaN(x) || double.IsInfinity(x))
+                    throw new ArgumentOutOfRangeException(nameof(x), "non-finite double");
+                if (x == 0.0) return Zero;
+                long bits = BitConverter.DoubleToInt64Bits(x);
+                bool neg = bits < 0;
+                int rawExp = (int)((bits >> 52) & 0x7FFL);
+                long frac = bits & 0xFFFFFFFFFFFFFL;
+                long sig;
+                int exp;
+                if (rawExp == 0) {
+                    sig = frac;
+                    exp = -1074;
+                } else {
+                    sig = (1L << 52) | frac;
+                    exp = rawExp - 1075;
+                }
+                while ((sig & 1L) == 0 && exp < 0) { sig >>= 1; exp++; }
+                BigInteger n = neg ? -new BigInteger(sig) : new BigInteger(sig);
+                if (exp >= 0) return new Q(n << exp, BigInteger.One);
+                return new Q(n, BigInteger.One << (-exp));
+            }
+
+            public static Q operator -(Q a) => new Q(-a.Num, a.Den);
+            public static Q operator +(Q a, Q b) => new Q(a.Num * b.Den + b.Num * a.Den, a.Den * b.Den);
+            public static Q operator -(Q a, Q b) => new Q(a.Num * b.Den - b.Num * a.Den, a.Den * b.Den);
+            public static Q operator *(Q a, Q b) => new Q(a.Num * b.Num, a.Den * b.Den);
+            public static Q operator /(Q a, Q b) => new Q(a.Num * b.Den, a.Den * b.Num);
+            public int CompareTo(Q other) => (Num * other.Den).CompareTo(other.Num * Den);
+            public static bool operator <=(Q a, Q b) => a.CompareTo(b) <= 0;
+            public static bool operator >=(Q a, Q b) => a.CompareTo(b) >= 0;
+            public static bool operator <(Q a, Q b) => a.CompareTo(b) < 0;
+            public static bool operator >(Q a, Q b) => a.CompareTo(b) > 0;
+            public double ToApproxDouble() => (double)Num / (double)Den;
+            public override string ToString() => $"{ToApproxDouble():R} ({Num}/{Den})";
+        }
+
+        readonly struct QVec3
+        {
+            public readonly Q X, Y, Z;
+            public QVec3(Q x, Q y, Q z) { X = x; Y = y; Z = z; }
+            public static QVec3 Zero => new QVec3(Q.Zero, Q.Zero, Q.Zero);
+            public static QVec3 From(Vector3d v) => new QVec3(Q.FromDouble(v.x), Q.FromDouble(v.y), Q.FromDouble(v.z));
+            public Q this[int i] => i == 0 ? X : (i == 1 ? Y : Z);
+            public static QVec3 operator +(QVec3 a, QVec3 b) => new QVec3(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+            public static QVec3 operator -(QVec3 a, QVec3 b) => new QVec3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+            public static QVec3 operator *(Q s, QVec3 v) => new QVec3(s * v.X, s * v.Y, s * v.Z);
+            public static Q Dot(QVec3 a, QVec3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+            public static QVec3 Cross(QVec3 a, QVec3 b) => new QVec3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+        }
+
+        /// <summary>
+        /// Zero-slack certified-bound check: exact rational value must satisfy
+        /// [Q(value) - Q(bound)] <= exact <= [Q(value) + Q(bound)] with zero tolerance.
+        /// </summary>
+        static void AssertEnclosedExact(double value, double bound, Q exact, double maxAbsBound, string label)
+        {
+            Assert.True(!double.IsNaN(value) && !double.IsInfinity(value), $"{label}: non-finite value {value}");
+            Assert.True(!double.IsNaN(bound) && !double.IsInfinity(bound) && bound >= 0, $"{label}: invalid bound {bound}");
+            Q qv = Q.FromDouble(value);
+            Q qb = Q.FromDouble(bound);
+            Q lo = qv - qb;
+            Q hi = qv + qb;
+            Assert.True(lo <= exact && exact <= hi,
+                $"{label}: exact {exact.ToApproxDouble():R} outside [{value:R} - {bound:E3}, {value:R} + {bound:E3}] (err={(exact - qv).ToApproxDouble():E6}, bound={bound:E6})");
+            Assert.True(bound <= maxAbsBound,
+                $"{label}: bound {bound:E3} > maxAbsBound {maxAbsBound:E3}");
+        }
+
+        static void BoxMomentsExactQ(
+            double x0d, double x1d, double y0d, double y1d, double z0d, double z1d,
+            out Q V, out QVec3 M1, out Q[] M2)
+        {
+            Q x0 = Q.FromDouble(x0d), x1 = Q.FromDouble(x1d);
+            Q y0 = Q.FromDouble(y0d), y1 = Q.FromDouble(y1d);
+            Q z0 = Q.FromDouble(z0d), z1 = Q.FromDouble(z1d);
+            Q dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+            V = dx * dy * dz;
+            Q half = new Q(BigInteger.One, new BigInteger(2));
+            Q third = new Q(BigInteger.One, new BigInteger(3));
+            Q sx = half * (x0 + x1), sy = half * (y0 + y1), sz = half * (z0 + z1);
+            M1 = new QVec3(V * sx, V * sy, V * sz);
+            Q ix2 = third * (x1 * x1 * x1 - x0 * x0 * x0);
+            Q iy2 = third * (y1 * y1 * y1 - y0 * y0 * y0);
+            Q iz2 = third * (z1 * z1 * z1 - z0 * z0 * z0);
+            M2 = new[] {
+                ix2 * dy * dz,
+                dx * iy2 * dz,
+                dx * dy * iz2,
+                V * sx * sy,
+                V * sx * sz,
+                V * sy * sz
+            };
         }
 
         static string AllBits(BooleanVolumeGradient g)
@@ -385,9 +503,14 @@ namespace geometry3Sharp.Tests
             DMesh3 a = Fx.Unit(), b = Fx.RotatedBox();
             DMesh3 aT = Invariance.Transformed(a, s), bT = Invariance.Transformed(b, s);
 
+            double wC = 1.5;
+            Vector3d wL = new Vector3d(0.5, -1.25, 0.75);
+            Vector3d wLT = s.IsExact ? (wL / s.Scale) : ((s.Rotation * wL) / s.Scale);
+            double wCT = s.IsExact ? wC : (wC - wLT.Dot(s.Translation));
+
             foreach (Ops op in new[] { Ops.Union, Ops.Difference }) {
-                BooleanVolumeGradient g = RunMoments(a, b, op, true, true, false);
-                BooleanVolumeGradient gs = RunMoments(aT, bT, op, true, true, false);
+                BooleanVolumeGradient g = RunMoments(a, b, op, true, true, true, wC, wL);
+                BooleanVolumeGradient gs = RunMoments(aT, bT, op, true, true, true, wCT, wLT);
 
                 double s1 = s.Scale;
                 double s2 = s1 * s1;
@@ -399,9 +522,17 @@ namespace geometry3Sharp.Tests
                 Vector3d pivotT = s.Apply(pivot);
 
                 if (s.IsExact) {
-                    // Exact 2^k scaling: bit-identical across every moment, tensor, gradient, pullback, and bound
+                    // Exact 2^k scaling: bit-identical across every moment, tensor, weighted integral, gradient, pullback, and bound
                     Assert.Equal(g.Volume * s3, gs.Volume);
                     Assert.Equal(g.VolumeBound * s3, gs.VolumeBound);
+                    Assert.Equal(g.WeightedIntegral * s3, gs.WeightedIntegral);
+                    Assert.Equal(g.WeightedIntegralBound * s3, gs.WeightedIntegralBound);
+                    for (int m = 0; m < 2; ++m)
+                        for (int v = 0; v < g.WeightedGradient[m].Length; ++v)
+                            for (int j = 0; j < 3; ++j) {
+                                Assert.Equal(g.WeightedGradient[m][v][j] * s2, gs.WeightedGradient[m][v][j]);
+                                Assert.Equal(g.WeightedGradientBound[m][v][j] * s2, gs.WeightedGradientBound[m][v][j]);
+                            }
                     for (int k = 0; k < 3; ++k) {
                         Assert.Equal(g.ShiftedFirstMoment[k] * s4, gs.ShiftedFirstMoment[k]);
                         Assert.Equal(g.ShiftedFirstMomentBound[k] * s4, gs.ShiftedFirstMomentBound[k]);
@@ -461,7 +592,20 @@ namespace geometry3Sharp.Tests
                     Assert.True(comErr < 1e-6, $"{simName}/{op}: CoM rel err {comErr:E3}");
                     Assert.True(gs.CenterOfMassBound.MaxAbs <= 1e-11 * Math.Max(s1, expectedCom.Length));
 
+                    double wErr = Math.Abs(gs.WeightedIntegral / s3 - g.WeightedIntegral) / Math.Max(1.0, Math.Abs(g.WeightedIntegral));
+                    Assert.True(wErr < 1e-6, $"{simName}/{op}: WeightedIntegral rel err {wErr:E3}");
+                    double wBoundScale = Math.Max(1.0, Math.Abs(wCT)) * s3;
+                    Assert.True(gs.WeightedIntegralBound <= 1e-11 * wBoundScale,
+                        $"{simName}/{op}: WeightedIntegralBound {gs.WeightedIntegralBound:E3} > {1e-11 * wBoundScale:E3}");
+
                     Matrix3d R = s.Rotation;
+                    for (int m = 0; m < 2; ++m)
+                        for (int v = 0; v < g.WeightedGradient[m].Length; ++v) {
+                            Vector3d wgBack = R.Transpose() * gs.WeightedGradient[m][v] / s2;
+                            Assert.True((wgBack - g.WeightedGradient[m][v]).Length < 1e-6,
+                                $"{simName}/{op}: WeightedGradient[{m}][{v}] err {(wgBack - g.WeightedGradient[m][v]).Length:E3}");
+                        }
+
                     Matrix3d expectedM2cm = R * g.CentralSecondMoment.ToMatrix3d() * R.Transpose() * s5;
                     Matrix3d actualM2cm = gs.CentralSecondMoment.ToMatrix3d();
                     Matrix3d expectedI = R * g.InertiaTensor.ToMatrix3d() * R.Transpose() * s5;
@@ -643,21 +787,43 @@ namespace geometry3Sharp.Tests
             AssertRelClose(fbSe3M2xy.Translation.x, (fbXp.SecondMoment.XY - fbXm.SecondMoment.XY) / (2 * hFb), 1e-8, "fb SE3 M2.xy");
             AssertRelClose(fbSe3W.Translation.x, (fbXp.WeightedIntegral - fbXm.WeightedIntegral) / (2 * hFb), 1e-8, "fb SE3 W");
 
-            // 4c. Scale 2^-300: ShiftedFirstMoment (~ 2^-1200) underflows to subnormals while Volume (~ 2^-900) and
-            // CenterOfMassGradient (O(1)) remain normal — CenterOfMassGradient must stay bit-identical to scale 1!
-            double sSmall = ExactPoint3.ScaleB(1.0, -300);
-            DMesh3 aSmall = BooleanFuzzShapes.Map(a, p => p * sSmall);
-            DMesh3 bSmall = BooleanFuzzShapes.Map(Fx.RotatedBox(), p => p * sSmall);
-            BooleanVolumeGradient gUnit = RunMoments(a, Fx.RotatedBox(), Ops.Union, true, false, false);
-            BooleanVolumeGradient gSmall = RunMoments(aSmall, bSmall, Ops.Union, true, false, false);
-            for (int k = 0; k < 3; ++k) {
-                Vector3d[][] cUnit = gUnit.CenterOfMassGradient(k, out var cbUnit);
-                Vector3d[][] cSmall = gSmall.CenterOfMassGradient(k, out var cbSmall);
+            // 4c. Extreme subnormal scales (2^-300, 2^-360, 2^-400): ShiftedFirstMoment (~ 2^-1600) and even
+            // ShiftedFirstMomentGradient (~ 2^-1200) underflow to 0, while normalized accumulators keep O(1)
+            // CenterOfMassGradient bit-identical to scale 1 with tight bounds!
+            BooleanVolumeGradient gUnit = RunMoments(a, Fx.RotatedBox(), Ops.Union, true, true, false);
+            foreach (int exp in new[] { -300, -360, -400 }) {
+                double sSmall = ExactPoint3.ScaleB(1.0, exp);
+                DMesh3 aSmall = BooleanFuzzShapes.Map(a, p => p * sSmall);
+                DMesh3 bSmall = BooleanFuzzShapes.Map(Fx.RotatedBox(), p => p * sSmall);
+                BooleanVolumeGradient gSmall = RunMoments(aSmall, bSmall, Ops.Union, true, false, false);
+                for (int k = 0; k < 3; ++k) {
+                    Vector3d[][] cUnit = gUnit.CenterOfMassGradient(k, out var cbUnit);
+                    Vector3d[][] cSmall = gSmall.CenterOfMassGradient(k, out var cbSmall);
+                    for (int m = 0; m < 2; ++m)
+                        for (int v = 0; v < cUnit[m].Length; ++v)
+                            for (int j = 0; j < 3; ++j) {
+                                Assert.Equal(cUnit[m][v][j], cSmall[m][v][j]);
+                                Assert.Equal(cbUnit[m][v][j], cbSmall[m][v][j]);
+                                Assert.True(cbSmall[m][v][j] < 1e-12, $"2^{exp} CoM grad bound too loose: {cbSmall[m][v][j]:E3}");
+                            }
+                }
+            }
+            // Also check CentralSecondMomentGradient and InertiaTensorGradient at 2^-220 (s^4 = 2^-880 keeps ~1e-21*s^4 bounds strictly normal while M2 ~ 2^-1100 underflows to 0!)
+            double s220 = ExactPoint3.ScaleB(1.0, -220);
+            double s220_4 = ExactPoint3.ScaleB(1.0, -880);
+            BooleanVolumeGradient g220 = RunMoments(BooleanFuzzShapes.Map(a, p => p * s220), BooleanFuzzShapes.Map(Fx.RotatedBox(), p => p * s220), Ops.Union, true, true, false);
+            for (int c = 0; c < 6; ++c) {
+                Vector3d[][] cmUnit = gUnit.CentralSecondMomentGradient(c, out var cmbUnit);
+                Vector3d[][] cm220 = g220.CentralSecondMomentGradient(c, out var cmb220);
+                Vector3d[][] inUnit = gUnit.InertiaTensorGradient(c, out var inbUnit);
+                Vector3d[][] in220 = g220.InertiaTensorGradient(c, out var inb220);
                 for (int m = 0; m < 2; ++m)
-                    for (int v = 0; v < cUnit[m].Length; ++v)
+                    for (int v = 0; v < cmUnit[m].Length; ++v)
                         for (int j = 0; j < 3; ++j) {
-                            Assert.Equal(cUnit[m][v][j], cSmall[m][v][j]);
-                            Assert.Equal(cbUnit[m][v][j], cbSmall[m][v][j]);
+                            Assert.Equal(cmUnit[m][v][j] * s220_4, cm220[m][v][j]);
+                            Assert.Equal(cmbUnit[m][v][j] * s220_4, cmb220[m][v][j]);
+                            Assert.Equal(inUnit[m][v][j] * s220_4, in220[m][v][j]);
+                            Assert.Equal(inbUnit[m][v][j] * s220_4, inb220[m][v][j]);
                         }
             }
 
@@ -708,6 +874,361 @@ namespace geometry3Sharp.Tests
             var nonFinitePivot = BooleanVolumeGradient.PullbackSE3(plain.Gradient[0], a, new Vector3d(double.NaN, 0, 0));
             Assert.True(double.IsPositiveInfinity(nonFinitePivot.TranslationBound.x));
             Assert.True(double.IsPositiveInfinity(nonFinitePivot.RotationBound.z));
+        }
+
+        [Fact]
+        public void ZeroStraddlingVolumeSliver_SucceedsWithInfiniteCentralBoundsAndNoNaNs()
+        {
+            // Rotated unit box intersected with a copy shifted by (1 - 3e-16) along its local +x normal:
+            // exact volume is ~3e-16 while the interval enclosure on O(1) coordinates straddles 0.
+            Matrix3d R = Matrix3d.AxisAngleD(Vector3d.AxisZ, 31) * Matrix3d.AxisAngleD(Vector3d.AxisX, 17);
+            DMesh3 boxA = BooleanFuzzShapes.Map(Fx.Unit(), p => R * p);
+            Vector3d n = R * Vector3d.AxisX;
+            Vector3d shift = (1.0 - 3e-16) * n;
+            DMesh3 boxB = BooleanFuzzShapes.Map(boxA, p => p + shift);
+
+            var boolean = new ExactMeshBoolean(boxA, boxB, Ops.Intersection) { RetainClassification = true };
+            Assert.True(boolean.Compute(), boolean.Error);
+
+            var volOnly = new BooleanVolumeGradient(boolean);
+            Assert.True(volOnly.Compute(), volOnly.Error);
+            // Confirm this sliver actually straddles 0 (not empty, and VolumeBound >= |Volume|)
+            Assert.True(volOnly.VolumeBound > 0.0 && volOnly.VolumeBound >= Math.Abs(volOnly.Volume),
+                $"expected zero-straddling volume, got V={volOnly.Volume:E3} +- {volOnly.VolumeBound:E3}");
+
+            var withMoments = new BooleanVolumeGradient(boolean) { ComputeFirstMoment = true, ComputeSecondMoment = true };
+            Assert.True(withMoments.Compute(), withMoments.Error);
+
+            // Volume and VolumeBound stay identical to volume-only (never failed or altered)
+            Assert.Equal(volOnly.Volume, withMoments.Volume);
+            Assert.Equal(volOnly.VolumeBound, withMoments.VolumeBound);
+
+            // Central quantities degrade cleanly to 0 +- PositiveInfinity with zero NaNs
+            Assert.Equal(Vector3d.Zero, withMoments.CenterOfMass);
+            Assert.Equal(BooleanVolumeGradient.Symmetric3.Zero, withMoments.CentralSecondMoment);
+            Assert.Equal(BooleanVolumeGradient.Symmetric3.Zero, withMoments.InertiaTensor);
+            for (int k = 0; k < 3; ++k) {
+                Assert.True(double.IsPositiveInfinity(withMoments.CenterOfMassBound[k]));
+                Assert.False(double.IsNaN(withMoments.FirstMoment[k]) || double.IsNaN(withMoments.FirstMomentBound[k]));
+            }
+            for (int c = 0; c < 6; ++c) {
+                Assert.True(double.IsPositiveInfinity(withMoments.CentralSecondMomentBound[c]));
+                Assert.True(double.IsPositiveInfinity(withMoments.InertiaTensorBound[c]));
+                Assert.False(double.IsNaN(withMoments.SecondMoment[c]) || double.IsNaN(withMoments.SecondMomentBound[c]));
+            }
+
+            // Helper gradients return (0, +inf) on active vertices and (0, 0) on inactive vertices, with zero NaNs
+            bool sawComInf = false, sawCmInf = false, sawInInf = false;
+            for (int k = 0; k < 3; ++k) {
+                Vector3d[][] cg = withMoments.CenterOfMassGradient(k, out Vector3d[][] cb);
+                for (int m = 0; m < 2; ++m)
+                    for (int v = 0; v < cg[m].Length; ++v)
+                        for (int j = 0; j < 3; ++j) {
+                            Assert.Equal(0.0, cg[m][v][j]);
+                            Assert.False(double.IsNaN(cb[m][v][j]));
+                            if (double.IsPositiveInfinity(cb[m][v][j])) sawComInf = true;
+                        }
+            }
+            for (int c = 0; c < 6; ++c) {
+                Vector3d[][] cmg = withMoments.CentralSecondMomentGradient(c, out Vector3d[][] cmb);
+                Vector3d[][] ig = withMoments.InertiaTensorGradient(c, out Vector3d[][] ib);
+                for (int m = 0; m < 2; ++m)
+                    for (int v = 0; v < cmg[m].Length; ++v)
+                        for (int j = 0; j < 3; ++j) {
+                            Assert.Equal(0.0, cmg[m][v][j]);
+                            Assert.Equal(0.0, ig[m][v][j]);
+                            Assert.False(double.IsNaN(cmb[m][v][j]) || double.IsNaN(ib[m][v][j]));
+                            if (double.IsPositiveInfinity(cmb[m][v][j])) sawCmInf = true;
+                            if (double.IsPositiveInfinity(ib[m][v][j])) sawInInf = true;
+                        }
+            }
+            Assert.True(sawComInf, "expected PositiveInfinity CoM gradient bound on active sliver vertices");
+            Assert.True(sawCmInf, "expected PositiveInfinity CentralSecondMoment gradient bound on active sliver vertices");
+            Assert.True(sawInInf, "expected PositiveInfinity InertiaTensor gradient bound on active sliver vertices");
+
+            // Reuse: turning moments off on the same instance clears infinite bounds and cachedVolStraddlesZero cleanly
+            withMoments.ComputeFirstMoment = false;
+            withMoments.ComputeSecondMoment = false;
+            Assert.True(withMoments.Compute(), withMoments.Error);
+            Assert.Equal(Vector3d.Zero, withMoments.CenterOfMassBound);
+            Assert.Equal(BooleanVolumeGradient.Symmetric3.Zero, withMoments.CentralSecondMomentBound);
+            Assert.Equal(BooleanVolumeGradient.Symmetric3.Zero, withMoments.InertiaTensorBound);
+        }
+
+        [Fact]
+        public void ExactRationalZeroSlack_FastPathCutPiecesAndFarPivotSE3()
+        {
+            // Case 1: Overlapping axis-aligned boxes at 1e7 offset on the fast path (with cut pieces).
+            // Non-dyadic dimensions produce non-dyadic CoM so rounding error is non-zero (kills halving CenterOfMassBound).
+            double O = 10_000_000.0;
+            double ax0 = O + 0.1, ax1 = O + 2.4;
+            double ay0 = O - 0.7, ay1 = O + 1.6;
+            double az0 = O + 0.3, az1 = O + 2.2;
+            double bx0 = O + 0.8, bx1 = O + 3.1;
+            double by0 = O + 0.2, by1 = O + 2.5;
+            double bz0 = O + 0.9, bz1 = O + 2.8;
+
+            DMesh3 boxA = BooleanFuzzShapes.Box(ax0, ay0, az0, ax1, ay1, az1);
+            DMesh3 boxB = BooleanFuzzShapes.Box(bx0, by0, bz0, bx1, by1, bz1);
+            double wC = 1.3;
+            Vector3d wL = new Vector3d(0.7, -0.3, 1.1);
+
+            BoxMomentsExactQ(ax0, ax1, ay0, ay1, az0, az1, out Q vA, out QVec3 m1A, out Q[] m2A);
+            BoxMomentsExactQ(bx0, bx1, by0, by1, bz0, bz1, out Q vB, out QVec3 m1B, out Q[] m2B);
+            BoxMomentsExactQ(bx0, ax1, by0, ay1, bz0, az1, out Q vI, out QVec3 m1I, out Q[] m2I);
+
+            foreach (Ops op in new[] { Ops.Intersection, Ops.Difference, Ops.Union }) {
+                BooleanVolumeGradient g = RunMoments(boxA, boxB, op, true, true, true, wC, wL);
+                Assert.True(g.FastVolumeUsed, $"{op} should use fast path with cut pieces");
+
+                Q V = op == Ops.Intersection ? vI : (op == Ops.Difference ? vA - vI : vA + vB - vI);
+                QVec3 M1 = op == Ops.Intersection ? m1I : (op == Ops.Difference ? m1A - m1I : m1A + m1B - m1I);
+                var M2 = new Q[6];
+                for (int c = 0; c < 6; ++c)
+                    M2[c] = op == Ops.Intersection ? m2I[c] : (op == Ops.Difference ? m2A[c] - m2I[c] : m2A[c] + m2B[c] - m2I[c]);
+
+                QVec3 CoM = new QVec3(M1.X / V, M1.Y / V, M1.Z / V);
+                QVec3 Oq = QVec3.From(g.MomentOrigin);
+                QVec3 M1s = M1 - V * Oq;
+                Q[] M2s = {
+                    M2[0] - Q.FromInt(2) * Oq.X * M1.X + V * Oq.X * Oq.X,
+                    M2[1] - Q.FromInt(2) * Oq.Y * M1.Y + V * Oq.Y * Oq.Y,
+                    M2[2] - Q.FromInt(2) * Oq.Z * M1.Z + V * Oq.Z * Oq.Z,
+                    M2[3] - Oq.X * M1.Y - Oq.Y * M1.X + V * Oq.X * Oq.Y,
+                    M2[4] - Oq.X * M1.Z - Oq.Z * M1.X + V * Oq.X * Oq.Z,
+                    M2[5] - Oq.Y * M1.Z - Oq.Z * M1.Y + V * Oq.Y * Oq.Z,
+                };
+                Q[] M2cm = {
+                    M2[0] - V * CoM.X * CoM.X,
+                    M2[1] - V * CoM.Y * CoM.Y,
+                    M2[2] - V * CoM.Z * CoM.Z,
+                    M2[3] - V * CoM.X * CoM.Y,
+                    M2[4] - V * CoM.X * CoM.Z,
+                    M2[5] - V * CoM.Y * CoM.Z,
+                };
+                Q[] I = {
+                    M2cm[1] + M2cm[2], M2cm[0] + M2cm[2], M2cm[0] + M2cm[1],
+                    -M2cm[3], -M2cm[4], -M2cm[5]
+                };
+                Q W = Q.FromDouble(wC) * V + QVec3.Dot(QVec3.From(wL), M1);
+
+                AssertEnclosedExact(g.Volume, g.VolumeBound, V, 1e-12, $"{op} V");
+                for (int k = 0; k < 3; ++k) {
+                    AssertEnclosedExact(g.ShiftedFirstMoment[k], g.ShiftedFirstMomentBound[k], M1s[k], 1e-11, $"{op} M1s[{k}]");
+                    AssertEnclosedExact(g.FirstMoment[k], g.FirstMomentBound[k], M1[k], 1e-5, $"{op} M1[{k}]");
+                    AssertEnclosedExact(g.CenterOfMass[k], g.CenterOfMassBound[k], CoM[k], 1e-8, $"{op} CoM[{k}]");
+                }
+                for (int c = 0; c < 6; ++c) {
+                    AssertEnclosedExact(g.ShiftedSecondMoment[c], g.ShiftedSecondMomentBound[c], M2s[c], 1e-10, $"{op} M2s[{c}]");
+                    AssertEnclosedExact(g.SecondMoment[c], g.SecondMomentBound[c], M2[c], 1e3, $"{op} M2[{c}]");
+                    AssertEnclosedExact(g.CentralSecondMoment[c], g.CentralSecondMomentBound[c], M2cm[c], 1e-10, $"{op} M2cm[{c}]");
+                    AssertEnclosedExact(g.InertiaTensor[c], g.InertiaTensorBound[c], I[c], 1e-10, $"{op} I[{c}]");
+                }
+                AssertEnclosedExact(g.WeightedIntegral, g.WeightedIntegralBound, W, 1e-4, $"{op} W");
+            }
+
+            // Tight non-dyadic CoM check at unit scale + thin crossing-bar slab where exact V is positive
+            // (~5e-15) and V_hi / V_lo > 3, so 1/V convexity places exact CoM past 0.5 * CenterOfMassBound
+            // (deterministically kills halving CenterOfMassBound).
+            for (int n = 3; n <= 13; n += 2) {
+                double cut = 1.0 / n;
+                DMesh3 u = BooleanFuzzShapes.Box(0, 0, 0, 1, 1, 1);
+                DMesh3 cBox = BooleanFuzzShapes.Box(0, 0, 0, cut, cut, cut);
+                BooleanVolumeGradient gc = RunMoments(u, cBox, Ops.Difference, true, false, false);
+                BoxMomentsExactQ(0, 1, 0, 1, 0, 1, out Q vU, out QVec3 m1U, out _);
+                BoxMomentsExactQ(0, cut, 0, cut, 0, cut, out Q vC, out QVec3 m1C, out _);
+                Q vDiff = vU - vC;
+                QVec3 m1Diff = m1U - m1C;
+                for (int k = 0; k < 3; ++k)
+                    AssertEnclosedExact(gc.CenterOfMass[k], gc.CenterOfMassBound[k], m1Diff[k] / vDiff, 1e-13, $"cut 1/{n} CoM[{k}]");
+            }
+            bool sawConvexitySlab = false;
+            foreach (double t in new[] { 5e-15, 1e-14, 2e-14, 3e-14, 5e-14, 1e-13, 2e-13 }) {
+                double zTop = 1.1;
+                double zBot = zTop - t;
+                DMesh3 slabA = BooleanFuzzShapes.Box(-1.0, 0.2, -50.0, 2.0, 1.2, zTop);
+                DMesh3 slabB = BooleanFuzzShapes.Box(0.3, -1.0, zBot, 1.3, 2.0, 2.1);
+                BooleanVolumeGradient gs = RunMoments(slabA, slabB, Ops.Intersection, true, false, false);
+                if (double.IsInfinity(gs.CenterOfMassBound.z))
+                    continue;
+                BoxMomentsExactQ(0.3, 1.3, 0.2, 1.2, zBot, zTop, out Q vSlab, out QVec3 m1Slab, out _);
+                AssertEnclosedExact(gs.Volume, gs.VolumeBound, vSlab, 1e-11, $"thin slab t={t:E1} V");
+                for (int k = 0; k < 3; ++k)
+                    AssertEnclosedExact(gs.CenterOfMass[k], gs.CenterOfMassBound[k], m1Slab[k] / vSlab, 1e4, $"thin slab t={t:E1} CoM[{k}]");
+                if (gs.VolumeBound > 0.55 * gs.Volume)
+                    sawConvexitySlab = true;
+            }
+            Assert.True(sawConvexitySlab, "expected at least one positive thin slab with VolumeBound > 0.55 * Volume");
+
+            // Case 2: Far-pivot PullbackSE3 (vertices near 1e7 + 0.1, pivot at (0.3, 0.3, 0.3))
+            // Verified against exact rational sum((x_v - p) x g_v) with zero slack!
+            // 2a. Zero vertexBounds: isolates TwoDiff vs naive (p - pivot) rounding (kills Mutant B).
+            // 2b. Non-zero vertexBounds where g_in is perturbed away from g_exact within vertexBounds (kills Mutant A).
+            Vector3d farPivot = new Vector3d(0.3, 0.3, 0.3);
+            QVec3 qPivot = QVec3.From(farPivot);
+            int nVerts = boxA.MaxVertexID;
+            var gExact = new Vector3d[nVerts];
+            var gPerturbed = new Vector3d[nVerts];
+            var gBounds = new Vector3d[nVerts];
+            QVec3 exactT = QVec3.Zero, exactW = QVec3.Zero;
+            var rng = new Random(777);
+            foreach (int v in boxA.VertexIndices()) {
+                // Non-zero, asymmetric gradient so exact sum((x-p) x g) does not cancel the low bits of pivot
+                Vector3d ge = new Vector3d(
+                    1.0 + 0.13 * (v + 1),
+                    -0.7 + 0.19 * (v + 1),
+                    0.5 - 0.11 * (v + 1));
+                gExact[v] = ge;
+                Vector3d delta = new Vector3d(
+                    (rng.NextDouble() - 0.5) * 2e-7,
+                    (rng.NextDouble() - 0.5) * 2e-7,
+                    (rng.NextDouble() - 0.5) * 2e-7);
+                gPerturbed[v] = ge + delta;
+                gBounds[v] = new Vector3d(Math.Abs(delta.x) * 1.25 + 1e-9, Math.Abs(delta.y) * 1.25 + 1e-9, Math.Abs(delta.z) * 1.25 + 1e-9);
+
+                QVec3 qg = QVec3.From(ge);
+                QVec3 qr = QVec3.From(boxA.GetVertex(v)) - qPivot;
+                exactT = exactT + qg;
+                exactW = exactW + QVec3.Cross(qr, qg);
+            }
+
+            var se3Exact = BooleanVolumeGradient.PullbackSE3(gExact, boxA, farPivot);
+            var se3Bounded = BooleanVolumeGradient.PullbackSE3(gPerturbed, boxA, farPivot, gBounds);
+            for (int k = 0; k < 3; ++k) {
+                AssertEnclosedExact(se3Exact.Translation[k], se3Exact.TranslationBound[k], exactT[k], 1e-12, $"far SE3 exact t[{k}]");
+                AssertEnclosedExact(se3Exact.Rotation[k], se3Exact.RotationBound[k], exactW[k], 1e-6, $"far SE3 exact w[{k}]");
+                AssertEnclosedExact(se3Bounded.Translation[k], se3Bounded.TranslationBound[k], exactT[k], 1e-5, $"far SE3 bounded t[{k}]");
+                AssertEnclosedExact(se3Bounded.Rotation[k], se3Bounded.RotationBound[k], exactW[k], 1e2, $"far SE3 bounded w[{k}]");
+            }
+
+            // 2c. Sharp TwoDiff-critical case: fl(px - pivX) == px loses 0.5 ulp(r), then multiplying by gy = 1.99999
+            // amplifies that error to ~1.0 ulp(r*g) plus product rounding (~1.07 ulp total > 1.0 ulp Up/Down).
+            // Deterministically kills replacing exact_diff_interval(p, pivot) with ExactInterval.Of(p - pivot) (Mutant B).
+            var singleMesh = new DMesh3();
+            double px = 16777216.00444445;
+            double pivX = -ExactPoint3.ScaleB(1.0, -29); // -0.5 ulp(2^24): fl(px - pivX) == px
+            singleMesh.AppendVertex(new Vector3d(px, 0.0, 0.0));
+            Vector3d sharpPivot = new Vector3d(pivX, 0.0, 0.0);
+            double gy = 1.99999;
+            var gOne = new[] { new Vector3d(0.0, gy, 0.0) };
+            var se3Sharp = BooleanVolumeGradient.PullbackSE3(gOne, singleMesh, sharpPivot);
+            Q exactWz = (Q.FromDouble(px) - Q.FromDouble(pivX)) * Q.FromDouble(gy);
+            AssertEnclosedExact(se3Sharp.Rotation.z, se3Sharp.RotationBound.z, exactWz, 1e-7, "sharp TwoDiff SE3");
+        }
+
+        [Fact]
+        public void ExactRationalZeroSlack_HelperGradientBounds_UncutPolyhedron()
+        {
+            // Case 3: Exact rational per-vertex gradient oracle for a closed triangulated box (uncut via Difference
+            // with a disjoint far box), checking CenterOfMassGradient, CentralSecondMomentGradient, and
+            // InertiaTensorGradient bounds with ZERO slack at both unit and 1e7-shifted coordinates!
+            foreach (double offset in new[] { 0.0, 10_000_000.0 }) {
+                DMesh3 box = BooleanFuzzShapes.Box(offset + 0.1, offset + 0.2, offset + 0.3, offset + 1.4, offset + 1.9, offset + 1.6);
+                DMesh3 disjoint = BooleanFuzzShapes.Box(offset + 50, offset + 50, offset + 50, offset + 51, offset + 51, offset + 51);
+                BooleanVolumeGradient g = RunMoments(box, disjoint, Ops.Difference, true, true, false);
+                Assert.True(g.FastVolumeUsed);
+
+                // Compute exact rational V, M1, M2 and exact rational vertex gradients from the exact triangle mesh
+                int nv = box.MaxVertexID;
+                Q V = Q.Zero;
+                QVec3 M1 = QVec3.Zero;
+                var M2 = new Q[6];
+                for (int c = 0; c < 6; ++c) M2[c] = Q.Zero;
+
+                var dV = new QVec3[nv];
+                var dM1 = new QVec3[3][];
+                for (int k = 0; k < 3; ++k) dM1[k] = new QVec3[nv];
+                var dM2 = new QVec3[6][];
+                for (int c = 0; c < 6; ++c) dM2[c] = new QVec3[nv];
+                for (int v = 0; v < nv; ++v) {
+                    dV[v] = QVec3.Zero;
+                    for (int k = 0; k < 3; ++k) dM1[k][v] = QVec3.Zero;
+                    for (int c = 0; c < 6; ++c) dM2[c][v] = QVec3.Zero;
+                }
+
+                // Shift exact integration by MomentOrigin to keep BigInteger bit-lengths tiny while remaining 100% exact
+                QVec3 Oq = QVec3.From(g.MomentOrigin);
+                Q inv6 = new Q(BigInteger.One, new BigInteger(6));
+                Q inv24 = new Q(BigInteger.One, new BigInteger(24));
+                Q inv120 = new Q(BigInteger.One, new BigInteger(120));
+                int[] pIdx = { 0, 1, 2, 0, 0, 1 };
+                int[] qIdx = { 0, 1, 2, 1, 2, 2 };
+                QVec3[] basis = {
+                    new QVec3(Q.One, Q.Zero, Q.Zero),
+                    new QVec3(Q.Zero, Q.One, Q.Zero),
+                    new QVec3(Q.Zero, Q.Zero, Q.One),
+                };
+
+                foreach (int tid in box.TriangleIndices()) {
+                    Index3i tri = box.GetTriangle(tid);
+                    int[] vids = { tri.a, tri.b, tri.c };
+                    QVec3[] pts = {
+                        QVec3.From(box.GetVertex(tri.a)) - Oq,
+                        QVec3.From(box.GetVertex(tri.b)) - Oq,
+                        QVec3.From(box.GetVertex(tri.c)) - Oq,
+                    };
+                    QVec3[] crosses = {
+                        QVec3.Cross(pts[1], pts[2]),
+                        QVec3.Cross(pts[2], pts[0]),
+                        QVec3.Cross(pts[0], pts[1]),
+                    };
+                    Q det = QVec3.Dot(pts[0], crosses[0]);
+                    QVec3 sum = pts[0] + pts[1] + pts[2];
+
+                    V = V + inv6 * det;
+                    M1 = M1 + (inv24 * det) * sum;
+                    for (int i = 0; i < 3; ++i)
+                        dV[vids[i]] = dV[vids[i]] + inv6 * crosses[i];
+                    for (int k = 0; k < 3; ++k)
+                        for (int i = 0; i < 3; ++i)
+                            dM1[k][vids[i]] = dM1[k][vids[i]] + inv24 * (det * basis[k] + sum[k] * crosses[i]);
+                    for (int c = 0; c < 6; ++c) {
+                        int p = pIdx[c], q = qIdx[c];
+                        Q twoQ = sum[p] * sum[q] + pts[0][p] * pts[0][q] + pts[1][p] * pts[1][q] + pts[2][p] * pts[2][q];
+                        M2[c] = M2[c] + inv120 * twoQ * det;
+                        for (int i = 0; i < 3; ++i) {
+                            QVec3 dTwoQ = (pts[i][q] + sum[q]) * basis[p] + (pts[i][p] + sum[p]) * basis[q];
+                            dM2[c][vids[i]] = dM2[c][vids[i]] + inv120 * (det * dTwoQ + twoQ * crosses[i]);
+                        }
+                    }
+                }
+
+                // Shift-invariant exact rational CoM relative to MomentOrigin: dCoM = M1 / V
+                QVec3 dCoM = new QVec3(M1.X / V, M1.Y / V, M1.Z / V);
+                for (int k = 0; k < 3; ++k) {
+                    Vector3d[][] comG = g.CenterOfMassGradient(k, out Vector3d[][] comB);
+                    foreach (int v in box.VertexIndices()) {
+                        QVec3 exactG = (Q.One / V) * (dM1[k][v] - dCoM[k] * dV[v]);
+                        for (int j = 0; j < 3; ++j)
+                            AssertEnclosedExact(comG[0][v][j], comB[0][v][j], exactG[j], 1e-12, $"off={offset} dCoM[{k}][{v}][{j}]");
+                    }
+                }
+
+                var exactDCm = new QVec3[6][];
+                for (int c = 0; c < 6; ++c) {
+                    int p = pIdx[c], q = qIdx[c];
+                    exactDCm[c] = new QVec3[nv];
+                    Vector3d[][] cmG = g.CentralSecondMomentGradient(c, out Vector3d[][] cmB);
+                    foreach (int v in box.VertexIndices()) {
+                        QVec3 ex = dM2[c][v] - dCoM[p] * dM1[q][v] - dCoM[q] * dM1[p][v] + (dCoM[p] * dCoM[q]) * dV[v];
+                        exactDCm[c][v] = ex;
+                        for (int j = 0; j < 3; ++j)
+                            AssertEnclosedExact(cmG[0][v][j], cmB[0][v][j], ex[j], 1e-11, $"off={offset} dM2cm[{c}][{v}][{j}]");
+                    }
+                }
+
+                for (int c = 0; c < 6; ++c) {
+                    Vector3d[][] inG = g.InertiaTensorGradient(c, out Vector3d[][] inB);
+                    foreach (int v in box.VertexIndices()) {
+                        QVec3 ex = c == 0 ? (exactDCm[1][v] + exactDCm[2][v])
+                                 : c == 1 ? (exactDCm[0][v] + exactDCm[2][v])
+                                 : c == 2 ? (exactDCm[0][v] + exactDCm[1][v])
+                                 : (Q.FromInt(-1) * exactDCm[c][v]);
+                        for (int j = 0; j < 3; ++j)
+                            AssertEnclosedExact(inG[0][v][j], inB[0][v][j], ex[j], 1e-11, $"off={offset} dI[{c}][{v}][{j}]");
+                    }
+                }
+            }
         }
 
         [Fact]

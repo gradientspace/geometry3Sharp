@@ -89,9 +89,28 @@ namespace g3cli
             };
         }
 
+        static string BackupIfExists(string target)
+        {
+            if (string.IsNullOrEmpty(target) || !File.Exists(target))
+                return null;
+            string backup = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)), "." + Path.GetFileName(target) + "." + Path.GetRandomFileName() + ".g3bak");
+            File.Move(target, backup, false);
+            return backup;
+        }
+
+        static void RestoreOrDelete(string target, string backup)
+        {
+            if (backup != null) {
+                try { File.Move(backup, target, true); } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+            } else {
+                TryDelete(target);
+            }
+        }
+
         /// <summary>
-        /// writes the mesh to output and, with one or more gradient files, moves each temporary file into place. Either all
-        /// files are written or none is left: a failed write or move removes all written files and remaining temporaries.
+        /// writes the mesh to output and, with one or more gradient files, moves each temporary file into place.
+        /// Pre-existing targets are backed up first and restored on failure so a failed write or move neither leaves
+        /// partial new files nor destroys previously existing targets.
         /// </summary>
         internal static void WriteMeshAndGradient(string output, DMesh3 mesh, bool binary, string temp, string gradientPath,
             string momentsTemp = null, string momentsPath = null)
@@ -100,29 +119,48 @@ namespace g3cli
                 MeshFiles.Write(output, mesh, binary);
                 return;
             }
+            string outBak = null, gradBak = null, momBak = null;
+            bool backupDone = false, wroteOut = false, movedGrad = false, movedMom = false;
             try {
+                outBak = BackupIfExists(output);
+                backupDone = true;
                 MeshFiles.Write(output, mesh, binary);
-            } catch (Exception) {
+                wroteOut = true;
+            } catch (Exception e) {
                 if (temp != null) TryDelete(temp);
                 if (momentsTemp != null) TryDelete(momentsTemp);
+                if (outBak != null)
+                    RestoreOrDelete(output, outBak);
+                else if (backupDone && !Directory.Exists(output))
+                    TryDelete(output);
+                if (e is IOException || e is UnauthorizedAccessException)
+                    throw new CommandException(ResultCodes.WriteError, $"cannot write '{output}': {e.Message}");
                 throw;
             }
-            bool movedGrad = false;
             try {
                 if (temp != null) {
+                    gradBak = BackupIfExists(gradientPath);
                     File.Move(temp, gradientPath, true);
                     movedGrad = true;
                 }
-                if (momentsTemp != null)
+                if (momentsTemp != null) {
+                    momBak = BackupIfExists(momentsPath);
                     File.Move(momentsTemp, momentsPath, true);
+                    movedMom = true;
+                }
             } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
                 if (temp != null && !movedGrad) TryDelete(temp);
-                if (momentsTemp != null) TryDelete(momentsTemp);
-                if (movedGrad) TryDelete(gradientPath);
-                TryDelete(output);
+                if (momentsTemp != null && !movedMom) TryDelete(momentsTemp);
+                if (movedMom || momBak != null) RestoreOrDelete(momentsPath, momBak);
+                if (movedGrad || gradBak != null) RestoreOrDelete(gradientPath, gradBak);
+                if (wroteOut || outBak != null) RestoreOrDelete(output, outBak);
                 string badPath = (temp != null && !movedGrad) ? gradientPath : momentsPath;
-                throw new CommandException(ResultCodes.WriteError, $"cannot write '{badPath}': {e.Message} (the mesh '{output}' was removed)");
+                string action = outBak != null ? "was restored" : "was removed";
+                throw new CommandException(ResultCodes.WriteError, $"cannot write '{badPath}': {e.Message} ('{output}' {action})");
             }
+            if (outBak != null) TryDelete(outBak);
+            if (gradBak != null) TryDelete(gradBak);
+            if (momBak != null) TryDelete(momBak);
         }
 
         static Param MomentsGradientParam() =>
@@ -171,6 +209,13 @@ namespace g3cli
             ["rotation_bound"] = MeshReport.Vec(r.RotationBound),
         };
 
+        static bool IsFiniteVec(Vector3d v)
+            => double.IsFinite(v.x) && double.IsFinite(v.y) && double.IsFinite(v.z);
+
+        static bool IsFiniteRigidBody(BooleanVolumeGradient.RigidBodyGradient r)
+            => IsFiniteVec(r.Translation) && IsFiniteVec(r.Rotation)
+            && IsFiniteVec(r.TranslationBound) && IsFiniteVec(r.RotationBound);
+
         static JsonObject MomentsGradient(ExactMeshBoolean op, List<DMesh3> meshes, string path, Vector3d pivot, out string temp)
         {
             var g = new BooleanVolumeGradient(op) {
@@ -191,25 +236,39 @@ namespace g3cli
             for (int c = 0; c < 6; ++c)
                 inertiaGrads[c] = g.InertiaTensorGradient(c, out inertiaBounds[c]);
 
+            bool expectFiniteCentral = IsFiniteVec(g.CenterOfMassBound);
             string[] symNames = { "xx", "yy", "zz", "xy", "xz", "yz" };
             string[] axisNames = { "x", "y", "z" };
             var se3Arr = new JsonArray();
             for (int m = 0; m < meshes.Count; ++m) {
+                var volSe3 = BooleanVolumeGradient.PullbackSE3(g.Gradient[m], meshes[m], pivot, g.GradientBound[m]);
+                bool se3Finite = IsFiniteRigidBody(volSe3);
                 var m1Se3 = new JsonObject();
                 var comSe3 = new JsonObject();
                 for (int a = 0; a < 3; ++a) {
-                    m1Se3[axisNames[a]] = RigidBodyJson(BooleanVolumeGradient.PullbackSE3(g.FirstMomentGradient[a][m], meshes[m], pivot, g.FirstMomentGradientBound[a][m]));
-                    comSe3[axisNames[a]] = RigidBodyJson(BooleanVolumeGradient.PullbackSE3(comGrads[a][m], meshes[m], pivot, comBounds[a][m]));
+                    var rM1 = BooleanVolumeGradient.PullbackSE3(g.FirstMomentGradient[a][m], meshes[m], pivot, g.FirstMomentGradientBound[a][m]);
+                    var rCom = BooleanVolumeGradient.PullbackSE3(comGrads[a][m], meshes[m], pivot, comBounds[a][m]);
+                    se3Finite &= IsFiniteRigidBody(rM1);
+                    if (expectFiniteCentral) se3Finite &= IsFiniteRigidBody(rCom);
+                    m1Se3[axisNames[a]] = RigidBodyJson(rM1);
+                    comSe3[axisNames[a]] = RigidBodyJson(rCom);
                 }
                 var m2Se3 = new JsonObject();
                 var inSe3 = new JsonObject();
                 for (int c = 0; c < 6; ++c) {
-                    m2Se3[symNames[c]] = RigidBodyJson(BooleanVolumeGradient.PullbackSE3(g.SecondMomentGradient[c][m], meshes[m], pivot, g.SecondMomentGradientBound[c][m]));
-                    inSe3[symNames[c]] = RigidBodyJson(BooleanVolumeGradient.PullbackSE3(inertiaGrads[c][m], meshes[m], pivot, inertiaBounds[c][m]));
+                    var rM2 = BooleanVolumeGradient.PullbackSE3(g.SecondMomentGradient[c][m], meshes[m], pivot, g.SecondMomentGradientBound[c][m]);
+                    var rIn = BooleanVolumeGradient.PullbackSE3(inertiaGrads[c][m], meshes[m], pivot, inertiaBounds[c][m]);
+                    se3Finite &= IsFiniteRigidBody(rM2);
+                    if (expectFiniteCentral) se3Finite &= IsFiniteRigidBody(rIn);
+                    m2Se3[symNames[c]] = RigidBodyJson(rM2);
+                    inSe3[symNames[c]] = RigidBodyJson(rIn);
                 }
+                if (!se3Finite)
+                    throw new CommandException(ResultCodes.OperationFailed, "moments gradient SE(3) pullback overflowed double range (check se3_pivot)",
+                        new JsonObject() { ["moments_gradient_error"] = "SE(3) pullback overflowed double range", ["boolean"] = BooleanInfo(op) });
                 se3Arr.Add(new JsonObject() {
                     ["mesh"] = m,
-                    ["volume"] = RigidBodyJson(BooleanVolumeGradient.PullbackSE3(g.Gradient[m], meshes[m], pivot, g.GradientBound[m])),
+                    ["volume"] = RigidBodyJson(volSe3),
                     ["first_moment"] = m1Se3,
                     ["center_of_mass"] = comSe3,
                     ["second_moment"] = m2Se3,
@@ -249,11 +308,17 @@ namespace g3cli
                             Vector3d dv = v < g.Gradient[m].Length ? g.Gradient[m][v] : Vector3d.Zero;
                             Vector3d bv = v < g.GradientBound[m].Length ? g.GradientBound[m][v] : Vector3d.Zero;
                             var dm1 = new JsonObject();
-                            for (int a = 0; a < 3; ++a)
+                            var bm1 = new JsonObject();
+                            for (int a = 0; a < 3; ++a) {
                                 dm1[axisNames[a]] = MeshReport.Vec(v < g.FirstMomentGradient[a][m].Length ? g.FirstMomentGradient[a][m][v] : Vector3d.Zero);
+                                bm1[axisNames[a]] = MeshReport.Vec(v < g.FirstMomentGradientBound[a][m].Length ? g.FirstMomentGradientBound[a][m][v] : Vector3d.Zero);
+                            }
                             var dm2 = new JsonObject();
-                            for (int c = 0; c < 6; ++c)
+                            var bm2 = new JsonObject();
+                            for (int c = 0; c < 6; ++c) {
                                 dm2[symNames[c]] = MeshReport.Vec(v < g.SecondMomentGradient[c][m].Length ? g.SecondMomentGradient[c][m][v] : Vector3d.Zero);
+                                bm2[symNames[c]] = MeshReport.Vec(v < g.SecondMomentGradientBound[c][m].Length ? g.SecondMomentGradientBound[c][m][v] : Vector3d.Zero);
+                            }
                             var entry = new JsonObject() {
                                 ["mesh"] = m,
                                 ["vertex"] = v,
@@ -261,7 +326,9 @@ namespace g3cli
                                 ["volume_gradient"] = MeshReport.Vec(dv),
                                 ["volume_bound"] = MeshReport.Vec(bv),
                                 ["first_moment_gradient"] = dm1,
+                                ["first_moment_bound"] = bm1,
                                 ["second_moment_gradient"] = dm2,
+                                ["second_moment_bound"] = bm2,
                             };
                             w.Write(rows == 0 ? "\n" : ",\n");
                             w.Write(entry.ToJsonString());

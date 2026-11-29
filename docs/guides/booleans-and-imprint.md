@@ -438,11 +438,18 @@ term in exact arithmetic: only kept faces contribute. `BooleanVolumeGradient` ex
 - `ComputeWeightedIntegral = true` with `WeightConstant` ($c_0$) and `WeightLinear` ($c_1$): evaluates
   `WeightedIntegral` $= \int_\Omega (c_0 + c_1 \cdot x)\,dx$ and `WeightedGradient` (e.g., hydrostatic buoyancy or
   cut-fill volume weighted by depth). Non-finite weights fail `Compute()` with `Error`.
-- `BooleanVolumeGradient.PullbackSE3(vertexGradients, inputMesh, pivot, vertexBounds = null)`: exact $SE(3)$ rigid-body
+- `BooleanVolumeGradient.PullbackSE3(vertexGradients, inputMesh, pivot, vertexBounds = null)`: certified $SE(3)$ rigid-body
   pullback (`RigidBodyGradient`: `Translation` $= \sum_v g_v$, `Rotation` $= \sum_v (x_v - \mathrm{pivot}) \times g_v$,
   plus certified `TranslationBound` / `RotationBound` via Knuth's `TwoDiff` + `ExactInterval`).
 - `BooleanVolumeGradient.PullbackParameters(vertexGradients, dVertex_dParams, paramCount)`: chain-rule pullback
   (plain `double` accumulation, no interval bounds) to arbitrary parameter vectors $\theta$.
+- **Zero-straddling volume (slivers):** if the certified volume interval straddles $0$ without being exact $[0, 0]$
+  (for example a $\sim 10^{-16}$ sliver), `Compute()` still returns `true` with `Volume` and `VolumeBound` unchanged,
+  while `CenterOfMass`, `CentralSecondMoment`, `InertiaTensor` (and active-vertex outputs of their gradient helpers)
+  report `0` with `+∞` bounds rather than failing the run.
+- **Memory footprint:** volume-only uses about `100 B` per input vertex; enabling `ComputeSecondMoment = true` allocates
+  normalized `IV3` accumulators plus shifted/world gradient arrays totaling about `1.3 KB` per input vertex (e.g.,
+  `~1.3 GB` for a 1M-vertex input).
 - Command line & MCP: `g3cli boolean ... --moments-gradient out.json [--se3-pivot "x,y,z"]`
   ([mesh commands](../../tools/g3cli/docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot)).
 

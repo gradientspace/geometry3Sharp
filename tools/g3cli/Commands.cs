@@ -573,11 +573,13 @@ namespace g3cli
                 string outFull = Path.GetFullPath(args.String("output"));
                 string gradFull = gradientPath != null ? Path.GetFullPath(gradientPath) : null;
                 string momFull = momentsPath != null ? Path.GetFullPath(momentsPath) : null;
-                if (gradFull != null && string.Equals(outFull, gradFull, StringComparison.OrdinalIgnoreCase))
+                StringComparison pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (gradFull != null && string.Equals(outFull, gradFull, pathCmp))
                     throw new CommandException(ResultCodes.InvalidArguments, "volume_gradient path must differ from output");
-                if (momFull != null && string.Equals(outFull, momFull, StringComparison.OrdinalIgnoreCase))
+                if (momFull != null && string.Equals(outFull, momFull, pathCmp))
                     throw new CommandException(ResultCodes.InvalidArguments, "moments_gradient path must differ from output");
-                if (gradFull != null && momFull != null && string.Equals(gradFull, momFull, StringComparison.OrdinalIgnoreCase))
+                if (gradFull != null && momFull != null && string.Equals(gradFull, momFull, pathCmp))
                     throw new CommandException(ResultCodes.InvalidArguments, "moments_gradient path must differ from volume_gradient");
                 var files = new List<string>() { args.String("a"), args.String("b") };
                 if (args.Has("more"))
