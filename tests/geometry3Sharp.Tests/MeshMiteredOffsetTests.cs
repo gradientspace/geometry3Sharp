@@ -2205,6 +2205,53 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void VerifyResultDistances_RimExemption_MatchesBruteForceSegmentDistance()
+        {
+            // The DoubleSided rim exemption asks the boundary-edge BVH for the nearest rim edge (mutation shard
+            // mitered-offset-3: the box distance, the split and the pruning of SegmentBvh). Each query is one result
+            // vertex lying on the input (distance 0 < 0.9 d), so it passes exactly when the nearest of 65 boundary edges
+            // in general 3D position (a random walk, plus one zero-length edge) is within 1.1 d; the expected answer is
+            // the brute-force minimum over all edges.
+            var rnd = new Random(20261129);
+            double d = 0.1, rim = 1.1 * d;
+            var segs = new List<(Vector3d a, Vector3d b)>();
+            Vector3d cur = Vector3d.Zero;
+            Vector3d rdir() => new Vector3d(rnd.NextDouble() * 2 - 1, rnd.NextDouble() * 2 - 1, rnd.NextDouble() * 2 - 1);
+            for (int i = 0; i < 64; ++i) {
+                Vector3d next = cur + 0.35 * rdir();
+                segs.Add((cur, next));
+                cur = next;
+            }
+            segs.Add((new Vector3d(2, -1, 0.5), new Vector3d(2, -1, 0.5)));
+            double segDist(Vector3d a, Vector3d b, Vector3d q)
+            {
+                Vector3d ab = b - a;
+                double l2 = ab.LengthSquared;
+                double s = l2 > 0 ? MathUtil.Clamp((q - a).Dot(ab) / l2, 0, 1) : 0;
+                return (q - (a + s * ab)).Length;
+            }
+            int accepted = 0, rejected = 0;
+            for (int k = 0; k < 400; ++k) {
+                var (a, b) = segs[k % segs.Count];
+                Vector3d dir = rdir();
+                if (dir.Length < 1e-3) continue;
+                Vector3d q = Vector3d.Lerp(a, b, rnd.NextDouble()) + (rnd.NextDouble() * 2.5 * d) * dir.Normalized;
+                double best = double.MaxValue;
+                foreach (var s in segs) best = Math.Min(best, segDist(s.a, s.b, q));
+                if (Math.Abs(best - rim) < 1e-3 * d) continue;
+                var input = new DMesh3();
+                input.AppendTriangle(input.AppendVertex(q), input.AppendVertex(q + new Vector3d(1e-3, 0, 0)), input.AppendVertex(q + new Vector3d(0, 1e-3, 0)));
+                var res = new DMesh3();
+                res.AppendVertex(q);
+                bool ok = MeshMiteredOffset.verify_result_distances_core(res, input, segs, d, MeshMiteredOffset.OffsetModes.DoubleSided, 4.0,
+                    CancellationToken.None, out var st, out var msg);
+                Assert.True(ok == (best <= rim), $"query {k} at {q}: nearest rim edge {best / d:G6} d, accepted {ok} ({msg})");
+                if (ok) accepted++; else { rejected++; Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st); }
+            }
+            Assert.True(accepted > 100 && rejected > 100, accepted + " accepted, " + rejected + " rejected");
+        }
+
+        [Fact]
         public void VerifyResultDistancesOracle_ChecksUpperLowerRimAndNonFiniteBounds()
         {
             // Direct oracle boundary & mutant-kill tests for verify_result_distances_core + SegmentBvh (>8 edges splitting).
