@@ -1148,6 +1148,22 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
+```
+
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
 
 Real-arithmetic lemmas (quantifier free, nonlinear) about the exact formulas of `tools/PredicateCompiler/bisector.spec`
