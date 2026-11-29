@@ -105,6 +105,13 @@ Research or not scheduled (not built without a new decision):
 
 #### Settled 2026-11-28
 
+- **`m4.wedge` (thin-wedge collapse, `WedgeTolerance` on `ConstrainedDelaunayMesh2` and `QualityMesh2`; spec O13, catalogue F-19): done in #1769 (review rounds 1 to 3).**
+  - Mesher: `comp_geom/WedgeCollapse2.cs`, a preprocessing step before snap rounding (static median-split BVH over the original host segments, deterministic worklist).
+    A moved vertex lies on its host within rounding, not exactly; a move or a corner reroute that would make an edge meet a constraint it did not meet before is refused;
+    a host that a corner reroute replaced, or that an earlier collapse used, is no host of a later edge.
+  - Oracle: `WedgeNotOnHost` (a moved vertex lies on a host constraint), `WedgeJunction` through an index of the input points; F-19 covered in the catalogue and the goldens.
+  - `ConstrainedMesh2.ExistedBeforeRefinement` is now kept on snap-rounded meshes; the output with `WedgeTolerance = 0` is unchanged.
+
 - **`m3.locks` (quality and area refinement near locked segments and locked rings; spec O8, O9; catalogue F-25/a, F-25/b, F-31/a, F-36): done.**
   - API: additive `Mesh2Ring.Locked` field and 4-arg constructor overload `Mesh2Ring(int[], bool, int, bool)` (binary-compatible with 3-arg callers), propagated through `ConstrainedDelaunayMesh2`, `SnapRounding2` (including collapsed rings; `DeterministicApis.txt` and `DETERMINISM_PROOF.md` §5.4 ledger updated), `g3cli mesh2d` JSON (`"locked"`), and the oracle/text format (`outer-locked`, `hole-locked`).
   - Mesher (`QualityMesh2`): angle-consistent area floor `(L^2 / 4) tan(MinAngle)` on triangles incident to a locked edge of length `L` (no area floor when `MinAngle == 0`, so area-only runs refine fully); `SizeFunction` exempts only triangles whose longest edge is itself locked; `LockedEdgeAt` prevents a Steiner point landing on the open interior of a locked edge (e.g., right-triangle circumcentre) from splitting it; `TryLockedFallback` inserts the scale-free centroid for `BadBySize` triangles blocked by a locked edge and searches bisector pullbacks + petal candidates with a `1.05 * |pq|` insertion-radius floor (`B > 1` prevents creeping) for `BadByAngle` triangles not strictly obtuse opposite their own locked edge.
