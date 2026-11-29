@@ -396,10 +396,11 @@ namespace geometry3Sharp.Tests
                 var ic = System.Globalization.CultureInfo.InvariantCulture;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 int big = MeshIOUtil.MaxExactFixedDecimals + 1;
-                if (OnNetFramework) {
-                    Assert.Throws<FormatException>(() => MeshIOUtil.FormatFixed(1.5, big));   // its "F" takes at most 99 decimals
-                } else {
-                    Assert.Equal(1.5.ToString("F" + big, ic), MeshIOUtil.FormatFixed(1.5, big));
+                // (more decimals than the exact path takes: the platform's text on every framework; .NET Framework's "F" takes a count of
+                // this size too, it does not throw, so the text is the platform's own there as well)
+                Assert.Equal(1.5.ToString("F" + big, ic), MeshIOUtil.FormatFixed(1.5, big));
+                if (OnNetFramework == false) {
+                    // (on .NET Framework the platform's "F" keeps 15 significant digits, so there is nothing to compare the exact digits with)
                     Assert.Equal(double.Epsilon.ToString("F" + MeshIOUtil.MaxExactFixedDecimals, ic),
                         MeshIOUtil.FormatFixed(double.Epsilon, MeshIOUtil.MaxExactFixedDecimals));
                 }
