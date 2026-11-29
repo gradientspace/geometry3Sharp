@@ -695,12 +695,12 @@ platform and 2^k scalings give the same bits away from overflow and the subnorma
   of the nearest, documented); at an exact tie the lowest source id wins; the tests accept either source at an exact tie.
 - **Docs.** The class docs refer to `MeshGeodesicDistance` (the heat method: smooth, approximate, any size) for the cheap
   approximate distance and to the certified oracle for certified results.
-- **Memory.** A window is a 64-byte struct (layout in A.7); a run holds at most `MaxWindows` + one step's windows of them, plus
+- **Memory.** A window is a 72-byte struct since #1792 (64 before; layout in A.7); a run holds at most `MaxWindows` + one step's windows of them, plus
   per window a 4-byte link of its edge side's list (an intrusive list, no `List` doubling) and an entry of the queue, an
   **indexed** heap with one entry per pending window (a merge decreases the key of b's entry, so lazy re-inserts do not exist and
   the queue is bounded by the windows); the heap's array may double (24-byte entries, up to twice the entries). The windows live
   in chunks of min(65536, `MaxWindows` + 2 x the largest valence) structs, so nothing is copied when the store grows and a
-  small `MaxWindows` allocates a small chunk. The bound stated in the class docs: at most **120 bytes** x (`MaxWindows` + 2 x the
+  small `MaxWindows` allocates a small chunk. The bound stated in the class docs: at most **128 bytes** (120 before #1792) x (`MaxWindows` + 2 x the
   largest valence) (64 + 4 + 2 x 24) plus about **89 bytes per vertex** (33 for the per-vertex data: `Distance`, the estimate
   U and the error xi_u of the vertex test, the kind, the root; 32 for the record of `TracePath` (A.8); and 24 for the heads of the edge side lists, an array by edge
   id, no `Dictionary`), plus **80 transient bytes per edge** for precomputed side frames during `Compute` that are released before it returns (A.9). A window's state (pending, propagated, dead) is the sign bit of its side index. The test runs
@@ -1187,7 +1187,7 @@ The class of section 6e is the window propagation of A1-A6 without intervals: a 
 interval [b0, b1] on the edge, the origin, sigma, and the unfolded position (sx, sy) of the origin in the frame of the edge, in
 doubles; no inner intervals, no disks. Layout, 64 bytes: edge side 4, origin 4, b0 and b1 16, sx and sy 16, sigma 8, xi 8 (the
 accumulated distance error of the window, after Surazhsky et al. 2005: xi' = max(xi_0, xi_1) + the error added by this step, and
-at a merge the larger), e 8 (the error radius of the outer ends, below), exactly 64 (the origin's root source is in a table by origin
+at a merge the larger), e 8 (the error radius of the outer ends, below), exactly 64 (since #1792 also P 8, the position error of the origin: 72 bytes; the origin's root source is in a table by origin
 vertex; the sign bit of the side index is the pending, propagated, dead flag; the vertex test's per-vertex error xi_u is an array). The class is **sound in two halves**, which the first version of this note mixed up:
 
 - **Coverage C:** for the shortest path gamma to a vertex v there is a window on gamma's chain whose outer interval contains gamma's
@@ -1238,17 +1238,23 @@ Xi is a distance error that also holds the openings, not a position error. Four 
 
 *(P) The position error.* Each window carries P, a bound of |S - S*|: the stored unfolded origin S against the true one S*.
 - Emission: P = cEps (the rounding of `Place`).
-- Child: P_c = P + max(Sy, 0) + 4 cEps. These are the clamp of Sy to 0 and the frame change, the same 4 cEps that rule 2 (c) charges.
+- Child: P_c = P + max(Sy, 0) + delta_hop. These are the clamp of Sy to 0 and the frame change.
+  - delta_hop = max(4 cEps, 8 Eps (|r| (|A| + |B|) / len + |S| + |A| + |B|)), with r = S - A, A and B the child edge's ends in the parent frame, and len its length.
+  - The unit direction (B - A) / len carries the rounding of A and B (their placement and the difference), up to 4 Eps (|A| + |B|) / len. That turns into an error of |r| times it in the child's coordinates of S.
+  - The differences and the dot and cross products add up to 4 Eps (|S| + |A| + |B|). The factor 8 doubles both.
+  - Rule 2 (c) assumed 4 cEps, which is too small for a short child edge next to long ones (a sliver: 1e-7 against 1) and for an origin far beyond the extent (long unfoldings). That value stays the floor.
+  - The same delta_hop replaces the 4 cEps of the angle term (delta_hop / Rp) and of the frame margin of the opening charge (4 delta_hop).
 - Along-the-edge child: P = cEps, because its origin is the vertex q, at 0 or len.
 - Merge: P_b = max(P_b, P_w + dp), because b keeps its position and the merged rays come from an origin dp away.
-- The child's xi grows by the same max(Sy, 0) + 4 cEps (with cEps: 5 cEps), so the realisability chain below holds through the stored origins.
+- The child's xi grows by the same max(Sy, 0) + delta_hop (plus cEps), so the realisability chain below holds through the stored origins.
 - The window grows from 64 to 72 bytes.
 
 *Rule 4' (replaces rule 4).* Collapse to the along-the-edge window when h = |csy| <= P_c + 4 cEps: the origin may truly be on the line,
-which was the intent of rule 4, with the right quantity. Collapse also when h <= xi and all of the following hold:
+which was the intent of rule 4, with the right quantity. Collapse also when h <= xi + 8 cEps and all of the following hold:
 - the origin projects outside the edge, on the side of its end vertex q (csx <= 0 or csx >= len);
 - q is a pseudo-source (saddle, boundary or source);
-- h + 2 P_c <= PinSlack cEps.
+- h + 2 P_c <= PinSlack cEps;
+- MaxDistance is infinite. With a finite one, q may lie beyond it and never emit, while points of the dropped fan up to h closer are within it.
 
 *Proof (coverage).* Put the edge on the x axis from 0 to len, with q at 0, S* = (-d, -h*), d >= 0, h* <= h + P_c.
 - Every dropped ray crosses the edge at some X_u = (u, 0), 0 <= u <= len, and continues to points x.
@@ -1271,9 +1277,11 @@ which was the intent of rule 4, with the right quantity. Collapse also when h <=
 *Who covers the wedge*:
 - p is a saddle, boundary or source vertex: p's pseudo-source covers it within 4 P_c. Required: 4 P_c <= PinSlack cEps, the slack of its windows.
 - p is convex by more than AngleBand (1e-6, certified by the fast angle sum, whose error is far below it): the true rays of the two sides overlap behind p by the deficit. Each side's stored set misses at most its own wedge, so with 2 P_c / (R - P_c) <= AngleBand / 2 per side the union covers it, within 4 P_c.
+  - Only at a split whose two children both exist; there they decide alike, from the same R and P_c. An emission pin at a convex vertex keeps the term: its other side is another window, in another frame, and may not exist.
+- A pseudo-source covers only with MaxDistance infinite (as in rule 4').
 - p is flat or nearly flat: nothing covers the wedge, so the term stays.
 
-*The charge.* Both children of a dropped pin get xi += 4 P_c, since either side's window may be the one that covers.
+*The charge.* Every child with a pin end at a saddle, boundary, source or certified convex vertex gets xi += 4 P_c, whether it dropped the term or not, since it may be the side that covers the wedge of its sibling or neighbour.
 
 *(e) The cost of an opening (rule 2, xi charge).* Rule 2 opened an end by e = errU and charged xi += 2 errU (the Lipschitz argument above). That is still sound, but a ray nearly parallel to the child edge has errU of order E R^2 / h while its real cost is small. The charge is now computed:
 - Take a point x of the child's interval beyond the crossing X of an end ray, the ray from S through the parent's clip end Xp.
@@ -1284,7 +1292,7 @@ which was the intent of rule 4, with the right quantity. Collapse also when h <=
 
 *The rule.* The points that need a charge lie outside both true crossings: [u0, min(c0, c1)] and [max(c0, c1), u1]. Between the crossings are the window's true rays.
 
-Both clip ends are pivots of real paths. A snapped end counts too: its pivot is the point xc of the parent edge on the ray through the split vertex c. So for x on the low range:
+Both clip ends are pivots of real paths. A snapped end counts too: its pivot is the point xc of the parent edge on the ray through the split vertex c. At a flat c the clips are closed, and xc may lie up to Es beyond the parent's interval, where realisability is not known. The real path then turns at the interval's end, which costs at most 2 x the gap more, so that pivot's E is raised by it. So for x on the low range:
 - d(x) - f_child(x) <= xi_parent + E_k(x) + 5 cEps + max(Sy, 0) for either k;
 - for an end whose D is certain, E_k is decreasing there (the range lies below c_k), so E_k(x) <= E_k(u0);
 - for an end whose D is uncertain (rule 3) the ray may not cross the line at all, so E_k may be monotone in either direction; then only max(E_k(u0), E_k(u1)) bounds it.
@@ -1318,7 +1326,7 @@ where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_
 
 *Below the straight line, within xi, next to slivers (#1850).* On a MarchingCubes torus through grid nodes, the vertex two 1e-7 edges from the source gets 0.4 % less than its straight distance (2.9e-10 of the extent). The record comes from a window with xi = 1.34e-6 (unit scale) whose interval reaches within EP of that vertex (`RecordEnds`), so it is inside the window's xi: realisability holds, but `Distance` reports f, not a bound.
 
-The per-hop position model of rule 2 (c), 4 cEps, has a hole of its own, also in #1850. The direction of a short child edge carries up to 4 Eps (|A| + |B|) / len, so a hop's position error is up to 8 Eps (|r| (|A| + |B|) / len + |S| + |A| + |B|). Charging it (a bounded attempt, not in the #1792 PR) does not change that vertex: there it is about 2e-15.
+The per-hop position model of rule 2 (c), 4 cEps, had a hole of its own (also in #1850): short child edges. It is corrected in (P) above (delta_hop), but that does not change this vertex: there delta_hop is about 2e-15.
 
 The by-hand mutants: no snapping (kills: aligned ridge, L-shape), e = 0 (the same), D handled by the whole edge (kills: the sliver
 family and the cone), delta = 0 (a window budget on the plane), no position check or a large delta (the mesh with one origin
