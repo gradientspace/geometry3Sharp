@@ -1,7 +1,7 @@
 # 2D meshing: the failure catalogue
 
 The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 118 covered, 1 pending, 8 deferred by the owner's scope, 2 blocked.
-The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue`; a test keeps it in sync.
+The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue` (it prints the table only: replace the table below the legend with it, never redirect over this file); a test keeps it in sync.
 
 - **covered**: runs now through the oracle (or the named test), on the registered production mesher.
 - **pending**: the fixture exists and its input is checked now, including its area against the specification's value. `Meshing2CatalogueTests.Row_IsInItsState`
@@ -10,8 +10,8 @@ The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` b
 - **deferred**: out of the first version by a numbered decision of the owner (section 5 of the specification).
 - **blocked**: cannot run here, for the stated reason.
 
-Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. Rows marked
-as beyond this brief (`m4.*`) wait for grid, wedge and Steiner post-processing, which #200's stage list calls M4 and nobody has approved yet.
+Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic analogs of the spec's decimal values; the note says where the difference matters. The
+`m4.*` rows (grid, wedge and Steiner post-processing, which #200's stage list calls M4) are covered; the one pending row waits for `m3.refine-again`.
 
 | Case | Title | State | Waits for or run by | Note |
 |---|---|---|---|---|

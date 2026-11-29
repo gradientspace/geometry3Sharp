@@ -672,7 +672,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1, merged);
             Assert.Equal(0, rerouted);
             var q = applied.Points[5];
-            Assert.True(Math.Abs(q.y - 0.02 * q.x) <= 1e-15, "e2's far end " + q + " is not on h");
+            Assert.True(Math.Abs(q.y - 0.02 * q.x) <= 8 * MathUtil.Epsilon * Math.Max(Math.Abs(q.y), Math.Abs(0.02 * q.x)), "e2's far end " + q + " is not on h (within 8 ulp)");
         }
 
         [Fact]

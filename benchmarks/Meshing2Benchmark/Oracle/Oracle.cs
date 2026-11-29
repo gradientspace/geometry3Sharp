@@ -2663,7 +2663,6 @@ namespace Meshing2Acceptance
                 return true;
             }
 
-            /// <summary>The input constraints: segments and the edges of all rings.</summary>
             /// <summary>
             /// O13 (review of the wedge collapse): an input vertex that the wedge collapse moved (beyond what the snap grid alone does)
             /// lies on its host, an input constraint that does not end at it: within one pixel of it when snapped, else within rounding
@@ -2704,6 +2703,7 @@ namespace Meshing2Acceptance
                 return (double)p.X / (double)p.W;
             }
 
+            /// <summary>The input constraints: segments and the edges of all rings.</summary>
             void Sources()
             {
                 sources = new List<(Pt, Pt, int, int, bool)>();

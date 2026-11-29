@@ -141,6 +141,26 @@ namespace geometry3Sharp.Tests
             Assert.Contains(Catalogue.Markdown(), document);
         }
 
+        /// <summary> the hand-written header and legend stay (a redirect of the generator over the whole file once removed them), the counts sentence matches the rows </summary>
+        [Fact]
+        public void CatalogueDocument_KeepsItsHeaderAndLegend_AndItsCountsMatchTheRows()
+        {
+            string document = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Meshing2", "MESHING2D_CATALOGUE.md")).Replace("\r\n", "\n");
+            Assert.StartsWith("# 2D meshing: the failure catalogue", document);
+            Assert.DoesNotContain("oracle self-check", document);
+            var m = System.Text.RegularExpressions.Regex.Match(document,
+                @"Rows now: (\d+) covered, (\d+) pending, (\d+) deferred by the owner's scope, (\d+) blocked\.");
+            Assert.True(m.Success, "no counts sentence ('Rows now: ...') in the document");
+            int Count(CaseState state) => Rows.Count(r => r.State == state);
+            Assert.Equal(new[] { Count(CaseState.Covered), Count(CaseState.Pending), Count(CaseState.Deferred), Count(CaseState.Blocked) },
+                new[] { int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), int.Parse(m.Groups[4].Value) });
+            int table = document.IndexOf(Catalogue.Markdown(), StringComparison.Ordinal);
+            Assert.True(table > 0, "the generated table is not in the document, after its header");
+            string header = document.Substring(0, table);
+            foreach (string legend in new[] { "- **covered**", "- **pending**", "- **deferred**", "- **blocked**" })
+                Assert.Contains(legend, header);
+        }
+
         [Fact]
         public void Summary_ListsTheStates()
         {

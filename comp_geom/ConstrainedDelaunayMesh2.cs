@@ -63,7 +63,7 @@ namespace g3
         /// </summary>
         public double WedgeTolerance;
 
-
+        /// <summary>
         /// Optional decimal output grid precision (spec O12, F-65): when set to <c>d</c> in <c>0..15</c>, snaps the input and
         /// every constructed vertex onto the decimal grid of spacing <c>10^-d</c> with exact decimal centres <c>k / 10^d</c>
         /// (bit-identical to <see cref="Math.Round(double, int)"/> to <c>d</c> places, so post-export decimal rounding changes
@@ -72,7 +72,6 @@ namespace g3
         /// <c>null</c> (default): disabled (uses <see cref="SnapTolerance"/>).
         /// </summary>
         public int? OutputDecimalPlaces;
-
 
         /// <exception cref="ArgumentException">The input is invalid, or SnapTolerance / WedgeTolerance / OutputDecimalPlaces is invalid or conflicting.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>.</exception>
@@ -106,7 +105,8 @@ namespace g3
             };
             if (result.Diagnostics != null) diagnostics.AddRange(result.Diagnostics);
             return new ConstrainedTriangulation2Result(result.Status, result.FailureKind, result.Mesh?.WithInputCount(origCount), diagnostics,
-                result.ProblemCoordinate, result.FailureDetail);        }
+                result.ProblemCoordinate, result.FailureDetail);
+        }
 
         internal static void ResolveSnapGrid(double snapTolerance, int? outputDecimalPlaces, out double tolerance, out int decimalPlaces)
         {
