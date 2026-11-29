@@ -242,7 +242,7 @@ namespace g3cli
                         SeparateFraction = separate,
                         SolidifyResolution = args.Integer("solidify_resolution"),
                         MinVolumeIoU = args.Number("min_volume_iou"),
-                        CheckSelfIntersections = selfInt,
+                        CheckSelfIntersections = true,        // (the repair's own check; --self-intersections=false only skips the count in the reported metrics, #1834)
                         ExactResolve = args.Bool("exact_resolve"),
                         ExactResolveMaxPairs = args.Integer("exact_resolve_max_pairs"),
                         SafeRounding = args.Bool("safe_rounding"),
@@ -334,6 +334,10 @@ namespace g3cli
                     throw new CommandException(ResultCodes.OperationFailed, "repair removed all triangles");
                 MeshFiles.Write(args.String("output"), result, args.Bool("binary"), warnings: warnings);
                 o["mesh"] = MeshReport.Metrics(result, selfInt);
+                // (a result that is not clean is said so even where the metrics skip the self-intersection count)
+                string notClean = selfInt ? ((JsonObject)o["mesh"])["not_clean_reason"]?.GetValue<string>() ?? "" : MeshRobustRepair.NotCleanReason(result, true);
+                if (notClean != "")
+                    warnings.Add("the repair result is not clean: " + notClean);
                 o["warnings"] = Warnings(warnings);
                 return o;
             };
