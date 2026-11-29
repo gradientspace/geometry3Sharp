@@ -259,8 +259,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(pts.Count, builder.Meshes[0].VertexCount);
         }
 
-        // (WriteOBJ writes no vt lines: it drops the per-vertex UVs when the mesh has its UV buffer, which is the only place they
-        // are kept; not changed here)
         [Fact]
         public void SimpleQuadMesh_Obj_Attributes_AreTheExactFixedFormat()
         {
