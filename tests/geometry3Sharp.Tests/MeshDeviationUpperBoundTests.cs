@@ -194,5 +194,36 @@ namespace geometry3Sharp.Tests
                 $"hi {dev.TriangleDeviationUpper[0]:R} lo {dev.TriangleDeviationLower[0]:R}");
             Assert.True(CertifiedPointMeshDistance.AtLeastDistance(reference, p0, dev.TriangleDeviationUpper[0]));
         }
+
+        static double Ulps(double x, int n)
+        {
+            long bits = System.BitConverter.DoubleToInt64Bits(x);
+            // (x != 0: the sign-magnitude order of the bits moves away from 0 with +bits for a positive x, towards it for a negative one)
+            return System.BitConverter.Int64BitsToDouble(bits + (x > 0 ? n : -n));
+        }
+
+        /// <summary>
+        /// The two terms of the translation's rounding (the vertices of Mesh: e, the reference: rho) are each needed: a bumpy sphere
+        /// translated by (0, 1123.456789, 0) as reference, the same mesh with every coordinate moved by -3..3 ulps as source (distances of
+        /// 1e-13 and below, the size of the rounding); the bounds must hold for every vertex against the exact oracle. Kills "rho dropped"
+        /// and "e dropped" (each alone) in MeshDeviation.
+        /// </summary>
+        [Fact]
+        public void Bounds_OfAMeshAFewUlpsFromTheTranslatedReference_Hold()
+        {
+            DMesh3 reference = new Sphere3Generator_NormalizedCube { EdgeVertices = 6, Radius = 1 }.Generate().MakeDMesh();
+            foreach (int v in reference.VertexIndices().ToList()) {
+                Vector3d p = reference.GetVertex(v);
+                reference.SetVertex(v, p * (1 + 0.3 * Math.Sin(5 * p.x) * Math.Cos(4 * p.y) * Math.Sin(3 * p.z + 1)) + new Vector3d(0, 1.123456789e3, 0));
+            }
+            var rnd = new Random(7);
+            var source = new DMesh3(reference);
+            foreach (int v in source.VertexIndices().ToList()) {
+                Vector3d p = source.GetVertex(v);
+                source.SetVertex(v, new Vector3d(Ulps(p.x, rnd.Next(-3, 4)), Ulps(p.y, rnd.Next(-3, 4)), Ulps(p.z, rnd.Next(-3, 4))));
+            }
+            MeshDeviation dev = Run(source, reference);
+            AssertBoundsHold(source, reference, dev);
+        }
     }
 }
