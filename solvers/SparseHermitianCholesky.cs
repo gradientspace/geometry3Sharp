@@ -26,8 +26,11 @@ namespace g3
         public string Error;
         /// <summary> nonzeros of L (complex entries, after Factorize) </summary>
         public int FactorNonZeros { get { return Lp == null ? 0 : Lp[N]; } }
-        /// <summary> fill-reducing ordering strategy applied on the next symbolic analysis in Factorize() (default: MinimumDegree) </summary>
-        public CholeskyOrdering Ordering { get; set; } = CholeskyOrdering.MinimumDegree;
+        /// <summary>
+        /// fill-reducing ordering strategy applied on the next symbolic analysis in Factorize() (default: NestedDissection
+        /// from 5000 unknowns, MinimumDegree below)
+        /// </summary>
+        public CholeskyOrdering Ordering { get; set; }
 
         List<int> tRow = new List<int>(), tCol = new List<int>();
         List<double> tRe = new List<double>(), tIm = new List<double>();
@@ -51,6 +54,7 @@ namespace g3
         {
             if (n < 0) throw new ArgumentException("SparseHermitianCholesky: n must not be negative");
             N = n;
+            Ordering = CholeskyDefaultOrdering.For(n);
         }
 
         public bool IsValid { get { return factored; } }
