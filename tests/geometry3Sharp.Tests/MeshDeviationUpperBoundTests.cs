@@ -95,6 +95,8 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
+        /// (Tightness, not soundness: a bound without the term would still be an upper bound of the rounded pieces, only not of the exact
+        /// triangle by the last bits, which no black-box oracle resolves; the test pins that the allowance is in the bound.)
         /// The rounding allowance of the subdivision points (off, HausdorffRounding.Midpoint / MidOff) is part of the piece bounds: a
         /// triangle far from the origin, whose midpoints are not representable, gets an upper bound above its computed maximum by the
         /// rounding (about an ulp of the coordinates), not just by the last bits of a distance; without the term the bound would be
@@ -125,6 +127,72 @@ namespace geometry3Sharp.Tests
                 Assert.True(upper - lower > 1e-9, $"upper {upper:R} lower {lower:R}: the rounding of the subdivision points is not in the bound");
             else
                 Assert.True(upper - lower < 1e-9, $"upper {upper:R} lower {lower:R}");
+        }
+
+        static void TranslationCase(out DMesh3 reference, out DMesh3 source, out Vector3d p)
+        {
+            // far from the origin (the reference's center is translated away): coordinates not within a factor of 2 of the center round in the
+            // translation; the two reference planes y = 0.1 and 1.1 translate to the same value, the source corner y is the next double above 0.1
+            double X = 1e6, s = 1e-6;
+            reference = new DMesh3();
+            reference.AppendTriangle(reference.AppendVertex(new Vector3d(X, 0.1, 0)), reference.AppendVertex(new Vector3d(X + s, 0.1, 0)), reference.AppendVertex(new Vector3d(X, 0.1, s)));
+            reference.AppendTriangle(reference.AppendVertex(new Vector3d(X, 1.1, 0)), reference.AppendVertex(new Vector3d(X + s, 1.1, 0)), reference.AppendVertex(new Vector3d(X, 1.1, s)));
+            double y1 = System.BitConverter.Int64BitsToDouble(System.BitConverter.DoubleToInt64Bits(0.1) + 1);
+            source = new DMesh3();
+            p = new Vector3d(X + 1e-7, y1, 1e-7);
+            source.AppendTriangle(source.AppendVertex(p), source.AppendVertex(new Vector3d(X + 3e-7, y1, 1e-7)), source.AppendVertex(new Vector3d(X + 1e-7, y1, 3e-7)));
+        }
+
+        [Fact]
+        public void Bounds_FarFromTheOrigin_IncludeTheRoundingOfTheTranslation()
+        {
+            DMesh3 reference, source; Vector3d p;
+            TranslationCase(out reference, out source, out p);
+            var dev = new MeshDeviation(source, reference) { Sign = MeshDeviation.Signs.Unsigned, ComputeCertifiedBound = true, ComputeTriangleBounds = true };
+            Assert.True(dev.Compute());
+            Assert.True(CertifiedPointMeshDistance.AtLeastDistance(reference, p, dev.HausdorffUpperBound), "global bound " + dev.HausdorffUpperBound.ToString("R"));
+            Assert.True(CertifiedPointMeshDistance.AtLeastDistance(reference, p, dev.TriangleDeviationUpper[0]), "triangle bound " + dev.TriangleDeviationUpper[0].ToString("R"));
+            // the lower bound is never above the exact distance of the worst point either
+            Assert.True(dev.HausdorffLowerBound <= dev.HausdorffUpperBound);
+        }
+
+        [Fact]
+        public void Bounds_FarFromTheOrigin_UnderEverySimilarity_Hold()
+        {
+            foreach (Similarity sim in Similarity.All()) {
+                DMesh3 reference, source; Vector3d p;
+                TranslationCase(out reference, out source, out p);
+                DMesh3 r = Invariance.Transformed(reference, sim), sc = Invariance.Transformed(source, sim);
+                var dev = new MeshDeviation(sc, r) { Sign = MeshDeviation.Signs.Unsigned, ComputeCertifiedBound = true, ComputeTriangleBounds = true };
+                Assert.True(dev.Compute());
+                foreach (int v in sc.VertexIndices()) {
+                    Assert.True(CertifiedPointMeshDistance.AtLeastDistance(r, sc.GetVertex(v), dev.HausdorffUpperBound), sim.Name + ": global bound");
+                    Assert.True(CertifiedPointMeshDistance.AtLeastDistance(r, sc.GetVertex(v), dev.TriangleDeviationUpper[0]), sim.Name + ": triangle bound");
+                }
+            }
+        }
+
+        /// <summary>
+        /// The triangle bound alone (no global cap): a flat square reference, a triangle 1 above it; the largest distance is 1 at every point, so
+        /// the interval must close (hi - lo tiny) and hold. A certified cascade that took the cheap bound u1 / u2 even where it is
+        /// far from the cascade's value would leave the pieces too wide to converge within the tolerance.
+        /// </summary>
+        [Fact]
+        public void TriangleBounds_OnAFlatReference_CloseWithoutTheGlobalCap()
+        {
+            var reference = new DMesh3();
+            int a = reference.AppendVertex(new Vector3d(-2, -2, 0)), b = reference.AppendVertex(new Vector3d(2, -2, 0)),
+                c = reference.AppendVertex(new Vector3d(2, 2, 0)), d = reference.AppendVertex(new Vector3d(-2, 2, 0));
+            reference.AppendTriangle(a, b, c); reference.AppendTriangle(a, c, d);
+            var source = new DMesh3();
+            Vector3d p0 = new Vector3d(0.5, -0.5, 1);
+            source.AppendTriangle(source.AppendVertex(p0), source.AppendVertex(new Vector3d(-0.25, 0.5, 1)), source.AppendVertex(new Vector3d(-0.6, -0.4, 1)));
+            var dev = new MeshDeviation(source, reference) { Sign = MeshDeviation.Signs.Unsigned, ComputeTriangleBounds = true };
+            Assert.True(dev.Compute());
+            Assert.Equal(0, dev.TriangleBoundsUnconverged);
+            Assert.True(dev.TriangleDeviationUpper[0] - dev.TriangleDeviationLower[0] < 1e-12,
+                $"hi {dev.TriangleDeviationUpper[0]:R} lo {dev.TriangleDeviationLower[0]:R}");
+            Assert.True(CertifiedPointMeshDistance.AtLeastDistance(reference, p0, dev.TriangleDeviationUpper[0]));
         }
     }
 }

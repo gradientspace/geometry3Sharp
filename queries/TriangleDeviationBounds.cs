@@ -778,12 +778,16 @@ namespace g3
                 throw new InvalidOperationException("TriangleDeviationBounds.MaxDistanceCertified needs Certified and PointDistance");
             worst = a;
             lower = upper = double.NaN;
-            if (!(a.IsFinite && b.IsFinite && c.IsFinite) || !(MathUtil.IsFinite(da) && MathUtil.IsFinite(db) && MathUtil.IsFinite(dc))
-                || !(MathUtil.IsFinite(ua) && MathUtil.IsFinite(ub) && MathUtil.IsFinite(uc)))
+            if (!(a.IsFinite && b.IsFinite && c.IsFinite) || !(MathUtil.IsFinite(da) && MathUtil.IsFinite(db) && MathUtil.IsFinite(dc)))
                 return false;
             lower = da;
             if (db > lower) { lower = db; worst = b; }
             if (dc > lower) { lower = dc; worst = c; }
+            // a corner bound that is not finite (an overflow in PointTriangleUpper): unresolved, counted as far (+infinity), not as non-finite input
+            if (!(MathUtil.IsFinite(ua) && MathUtil.IsFinite(ub) && MathUtil.IsFinite(uc))) {
+                upper = double.PositiveInfinity;
+                return false;
+            }
 
             var heap = new DeviationMaxHeap<Item>();
             double stuck = 0;

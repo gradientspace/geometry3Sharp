@@ -54,13 +54,16 @@ namespace gs
         /// <summary> PseudoNormal: take inside-out closed components and an inside-out reference as flipped </summary>
         public bool OrientInvertedParts = true;
 
-        /// <summary> also compute the certified one-sided Hausdorff distance from Mesh to Reference </summary>
+        /// <summary> also compute the certified one-sided Hausdorff distance from Mesh to Reference (HausdorffLowerBound and
+        /// HausdorffUpperBound are certified: never above, never below the exact distance, rounding included) </summary>
         public bool ComputeCertifiedBound = false;
         /// <summary> absolute tolerance of the certified bound; 0 = 1e-4 times the bounding box diagonal </summary>
         public double CertifiedTolerance = 0;
         /// <summary>
-        /// also compute, per triangle of Mesh, the certified interval of the largest (unsigned) distance of its
-        /// points to the reference, to CertifiedTolerance (TriangleDeviationBounds.MaxDistance)
+        /// also compute, per triangle of Mesh, an interval of the largest (unsigned) distance of its points to the
+        /// reference, to CertifiedTolerance: the upper end is certified (never below the exact distance, rounding
+        /// included, #1814), the lower end is the computed distance of a corner or subdivision point
+        /// (TriangleDeviationBounds.MaxDistanceCertified)
         /// </summary>
         public bool ComputeTriangleBounds = false;
         /// <summary>
@@ -158,9 +161,9 @@ namespace gs
             VertexDeviation = unscale(local.VertexDeviation, scale);
             ClosestPoint = unscale(local.ClosestPoint, scale);
             ClosestTriangle = local.ClosestTriangle;
-            HausdorffLowerBound = local.HausdorffLowerBound / scale; HausdorffUpperBound = local.HausdorffUpperBound / scale;
+            HausdorffLowerBound = unscale_bound(local.HausdorffLowerBound, scale, false); HausdorffUpperBound = unscale_bound(local.HausdorffUpperBound, scale, true);
             TriangleDeviationLower = unscale(local.TriangleDeviationLower, scale);
-            TriangleDeviationUpper = unscale(local.TriangleDeviationUpper, scale);
+            TriangleDeviationUpper = unscale(local.TriangleDeviationUpper, scale, true);
             TriangleWorstPoint = unscale(local.TriangleWorstPoint, scale);
             TriangleBoundsUnconverged = local.TriangleBoundsUnconverged;
             // the statistics of the values in the units of Mesh (the weights are the areas of the scaled copy: only their ratios count)
@@ -199,11 +202,21 @@ namespace gs
             return m;
         }
 
-        static double[] unscale(double[] values, double scale)
+        // v / scale: exact (scale is a power of two) unless the quotient is subnormal, where it can lose half a subnormal ulp; a bound is
+        // then rounded outward (up: an upper bound, down: a lower bound; #1814 review)
+        static double unscale_bound(double v, double scale, bool upper)
+        {
+            double q = v / scale;
+            if (q != 0 && Math.Abs(q) < 2.2250738585072014E-308 && !double.IsNaN(q))
+                return upper ? ExactInterval.Up(q) : Math.Max(0, ExactInterval.Down(q));
+            return q;
+        }
+
+        static double[] unscale(double[] values, double scale, bool upper = false)
         {
             if (values == null) return null;
             var r = new double[values.Length];
-            for (int i = 0; i < r.Length; ++i) r[i] = values[i] / scale;
+            for (int i = 0; i < r.Length; ++i) r[i] = upper ? unscale_bound(values[i], scale, true) : values[i] / scale;
             return r;
         }
 
@@ -277,18 +290,30 @@ namespace gs
             // far from the origin: both meshes moved by the same offset, on the reference's local tree. The
             // vertex queries above used p - refOffset, the same coordinates as this copy
             DMesh3 from = Mesh;
+            // (#1814) the translation rounds each coordinate (no Sterbenz exactness for a coordinate far from the center): the bounds below
+            // hold for the translated meshes, whose corners are off the originals by at most fromError (per vertex of Mesh) and, for
+            // the reference, by at most refError. dist(x, R) <= dist(x', R') + |x - x'| + refError for the point x' of the translated
+            // triangle with the barycentrics of x (the Hausdorff distance of the translated reference to the original is at most
+            // refError: every point is a convex combination of its corners), so both are added to every upper bound
+            fromError = null;
             if (refOffset != Vector3d.Zero) {
                 from = new DMesh3(Mesh, false, MeshComponents.None);
                 MeshTransforms.Translate(from, -refOffset);
+                fromError = translation_errors(Mesh, refOffset);
             }
+            double eAll = 0;
+            if (fromError != null)
+                foreach (int vid in Mesh.VertexIndices())
+                    if (Mesh.GetVtxEdgeCount(vid) > 0) eAll = Math.Max(eAll, fromError[vid]);
+            double shift = (eAll > 0 || refError > 0) ? gs.HausdorffRounding.Up(eAll + refError) : 0;
             if (ComputeCertifiedBound) {
                 var h = new MeshHausdorffDistance(from, refMesh) {
                     SpatialB = refSpatial, Symmetric = false, CertifiedUpper = true, Tolerance = CertifiedTolerance, CancelF = CancelF
                 };
                 if (h.Compute() == false)
                     return false;
-                HausdorffLowerBound = h.LowerBound;
-                HausdorffUpperBound = h.UpperBound;
+                HausdorffLowerBound = (shift > 0) ? gs.HausdorffRounding.Down(h.LowerBound - shift) : h.LowerBound;
+                HausdorffUpperBound = (shift > 0 && h.UpperBound != double.MaxValue) ? gs.HausdorffRounding.Up(h.UpperBound + shift) : h.UpperBound;
             }
             if (ComputeTriangleBounds && compute_triangle_bounds(from) == false)
                 return false;
@@ -333,6 +358,12 @@ namespace gs
                     cornerUpper[t.a], cornerUpper[t.b], cornerUpper[t.c],
                     ClosestTriangle[t.a], ClosestTriangle[t.b], ClosestTriangle[t.c],
                     tol, MaxTriangleSubdivisions, out lo[tid], out hi[tid], out w);
+                if (fromError != null || refError > 0) {
+                    // (the translation's rounding, see Compute: the triangle's largest corner error and the reference's)
+                    double e = (fromError != null) ? Math.Max(fromError[t.a], Math.Max(fromError[t.b], fromError[t.c])) : 0;
+                    if (e + refError > 0 && !double.IsNaN(hi[tid]) && !double.IsInfinity(hi[tid]))
+                        hi[tid] = gs.HausdorffRounding.Up(hi[tid] + gs.HausdorffRounding.Up(e + refError));
+                }
                 worst[tid] = w + refOffset;
                 // no point is farther than the certified Hausdorff bound: it caps triangles that ran out of
                 // subdivisions (lower is attained, so it stays below the bound up to rounding)
@@ -409,6 +440,9 @@ namespace gs
         DMesh3 refMesh;
         DMeshAABBTree3 refSpatial;
         Vector3d refOffset = Vector3d.Zero;
+        // (#1814) the largest rounding error of the translation of a reference vertex (0 without translation), and of the vertices of Mesh
+        double refError = 0;
+        double[] fromError;
         DMesh3 refSource;
         int refStamp = -1;
         DMeshAABBTree3 refFromField;        // ReferenceSpatial as it was when the state was prepared
@@ -423,7 +457,7 @@ namespace gs
             // anything cached for the previous reference is stale
             vertexNormals = null; flipped = null;
             bool given = ReferenceSpatial != null && ReferenceSpatial != ownReferenceSpatial;
-            refOffset = Vector3d.Zero;
+            refOffset = Vector3d.Zero; refError = 0;
             if (given) {
                 refMesh = Reference;
                 refSpatial = ReferenceSpatial;
@@ -431,6 +465,9 @@ namespace gs
                 refOffset = Reference.CachedBounds.Center;
                 refMesh = new DMesh3(Reference, false, MeshComponents.None);
                 MeshTransforms.Translate(refMesh, -refOffset);
+                double[] re = translation_errors(Reference, refOffset);
+                foreach (int vid in Reference.VertexIndices())
+                    if (Reference.GetVtxEdgeCount(vid) > 0) refError = Math.Max(refError, re[vid]);
                 refSpatial = new DMeshAABBTree3(refMesh, true);
                 ReferenceSpatial = null;
             } else {
@@ -442,6 +479,24 @@ namespace gs
             refSource = Reference; refStamp = Reference.ShapeTimestamp; refFromField = ReferenceSpatial;
         }
 
+
+        // per vertex: an upper bound of the rounding error of v - c (the exact error of each component by TwoSum, summed and rounded up);
+        // v and c finite
+        static double[] translation_errors(DMesh3 mesh, Vector3d c)
+        {
+            double[] err = new double[mesh.MaxVertexID];
+            foreach (int vid in mesh.VertexIndices()) {
+                Vector3d v = mesh.GetVertex(vid);
+                double e = 0;
+                for (int k = 0; k < 3; ++k) {
+                    double x = v[k], y = -c[k], sum = x + y, bb = sum - x;
+                    double r = (x - (sum - bb)) + (y - bb);
+                    e += Math.Abs(r);
+                }
+                err[vid] = (e > 0 && !double.IsNaN(e)) ? gs.HausdorffRounding.Up(e) : (double.IsNaN(e) ? double.PositiveInfinity : 0);
+            }
+            return err;
+        }
 
         // angle weighted vertex pseudo-normals of the reference (Baerentzen and Aanaes 2005)
         Vector3d[] vertexNormals;
