@@ -1190,7 +1190,7 @@ python3 tools/Z3Pilot/saturating_conversions.py --out /tmp/z3-saturating-convers
 
 ## Edge capacity, winding culling and cancellation follow-up
 
-`topology_winding_batch_followups.py` builds on the pilots of #1668 (merged) and works on the current library source.
+`topology_winding_batch_followups.py` complements the pilots of #1668 (open; it merges first and lists `mesh/DMesh3_edge_operators.cs` and `spatial/MeshBatchQueries.cs` as workflow triggers) and works on the current library source.
 Rows named `lemma_*` are finite-model or real-arithmetic facts that read no constant or operator from the C#. Every
 other unsat row rebuilds its model from the pinned C# text (a constant, an operator or a guard) and has a
 `<name>_control_*` row that rebuilds it from a one-change copy of the text and must be sat; the unit test enforces the
@@ -1202,13 +1202,13 @@ boxes are assumed to enclose each triangle's exact geometry.
 * **Flip refcount capacity (fixed in #1692).** A valid open fan of 32,766 faces gave its center a count of 32,767, and
   flipping an outer edge shared with one more triangle wrapped the count to -32,768 (#1684). `FlipEdge` now returns
   `Failed_HitValenceLimit` before changing topology when `vertex_refs_fit(c, 1)` or `vertex_refs_fit(d, 1)` fails
-  (`mesh/DMesh3_edge_operators.cs`). `guarded_flip_never_pushes_a_count_past_short_max` reads the operator and the
+  (`mesh/DMesh3_edge_operators.cs`). `source_text_check_flip_guards_c_and_d_at_short_max` is a source-text check, not a proof (the arithmetic is `x + 1 <= K` against `x + 1 > K`); it reads the operator and the
   `short.MaxValue` offset of `vertex_refs_fit` and the guarded vertices of `FlipEdge` from the text. Its controls drop
   the guard for `d`, drop the guard for `c`, and allow `short.MaxValue + 1`. `lemma_short_increment_wraps_exactly_at_short_max`
   is the 16-bit fact.
 * **Winding culling.** `overlap_test_never_rejects_a_closed_contact` and
   `cull_mesh_box_test_never_culls_a_closed_contact` read the comparison operators of `overlaps` and of
-  `missesMeshBox`; the controls turn `<` into `<=` so that touching is rejected or culled. The union-find rows model
+  `missesMeshBox` on all three axes; the controls turn `<` into `<=` (for `overlaps`, on all axes; for `missesMeshBox`, one control per axis) so that touching is rejected or culled. The union-find rows model
   `find` (path halving) and the link of `cull` on four nodes: halving keeps every root and the order
   `parent[i] <= i`, and linking the larger root below the smaller keeps both; the controls make halving set `x` to
   itself and link the other way round. The box lemmas (a triangle point stays in the closed interval of its
@@ -1218,9 +1218,7 @@ boxes are assumed to enclose each triangle's exact geometry.
 * **Cancellation and result slots.** `ok_status_means_every_block_wrote_its_slots` models three serial blocks of
   `Execute` with the token state seen at each block entry (a cancelled token stays cancelled): the early return, the
   skip and the status flag are read from the text, and the control drops the `Volatile.Write(ref cancelled, 1)`.
-  Two reachability rows show the 1,024-query `Ok` and the 1,025-query `Cancelled` shapes. A serial .NET replay with
-  reverse sort keys and a cancel from the first callback returned `Ok` with 1,024 queries and `Cancelled` with
-  1,025, leaving slot 0 unwritten. `lemma_distinct_indices_write_distinct_slots_under_a_permutation` holds under the
+  The row has no premise on the token over time, so it also covers the parallel path's per-block read; races between blocks and the parallel scheduler are not modelled. Two reachability rows show the 1,024-query `Ok` and the 1,025-query `Cancelled` shapes; the committed test `MeshBatchQueriesTests.Cancellation_FromTheFirstCallback_IsSeenAtTheNextBlockEntry` runs them (a cancel from the first callback gives `Ok` with 1,024 queries and `Cancelled` with 1,025, with exactly the last slot unwritten). `lemma_distinct_indices_write_distinct_slots_under_a_permutation` holds under the
   permutation premise on `SortedOrder`.
 
 ```sh

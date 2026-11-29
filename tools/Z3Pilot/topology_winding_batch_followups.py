@@ -7,6 +7,9 @@ What is checked, by kind:
 * The other rows read a constant, an operator or a guard from the pinned C# text (the model is rebuilt from the text),
   and each unsat row has a ``<name>_control_*`` row that rebuilds the model from a one-change copy of that text and
   must come out sat (the unit test enforces the pairing).
+* ``source_text_check_*`` rows are source-text checks, not proofs: the arithmetic behind them is two lines (x + 1 <= K
+  against x + 1 > K), and their strength is that the operator, the constant and the guarded vertices are read from the
+  pinned text and that every mutated copy of the text turns the row sat.
 * Pinned code that no row models (``RefCountVector.increment``, ``SortedOrder``) is pinned for drift detection only.
 
 Assumptions not shown here: a stored vertex count is a ``short`` that FlipEdge increments once per receiving vertex
@@ -108,14 +111,14 @@ def refcount_rows(timeout_ms, fit_text=None, flip_text=None, prefix=''):
             premises.append(fit(var, 1))
     # The flip gives c and d one more triangle each; a stored count above short.MaxValue wraps.
     wraps = z3.Or(c + 1 > SHORT_MAX, d + 1 > SHORT_MAX)
-    return [row(prefix + 'guarded_flip_never_pushes_a_count_past_short_max', premises, wraps, 'unsat', timeout_ms)]
+    return [row(prefix + 'source_text_check_flip_guards_c_and_d_at_short_max', premises, wraps, 'unsat', timeout_ms)]
 
 
 def refcount_obligations(timeout_ms):
     rows = refcount_rows(timeout_ms)
     flip = span('mesh/DMesh3_edge_operators.cs', 'public MeshResult FlipEdge(int eab')
     fit = span('mesh/DMesh3.cs', 'internal bool vertex_refs_fit(')
-    base = 'guarded_flip_never_pushes_a_count_past_short_max'
+    base = 'source_text_check_flip_guards_c_and_d_at_short_max'
     # One-change copies of the source text.
     no_d = flip.replace(' || vertex_refs_fit(d, 1) == false', '', 1)
     no_c = flip.replace('vertex_refs_fit(c, 1) == false || ', '', 1)
@@ -151,10 +154,14 @@ def parse_overlap_ops(text):
 
 
 def parse_cull_ops(text):
-    m = re.search(r'missesMeshBox\s*=\s*meshBox\.Max\.x\s*(<=|<)\s*bx\.Min\.x\s*\|\|\s*bx\.Max\.x\s*(<=|<)\s*meshBox\.Min\.x', text)
+    """The (low-side, high-side) comparison operators of `missesMeshBox` for x, y and z."""
+    m = re.search(r'missesMeshBox\s*=\s*' + r'\s*\|\|\s*'.join(
+        r'meshBox\.Max\.%s\s*(<=|<)\s*bx\.Min\.%s\s*\|\|\s*bx\.Max\.%s\s*(<=|<)\s*meshBox\.Min\.%s' % (ax, ax, ax, ax)
+        for ax in 'xyz'), text)
     if not m:
         raise ValueError('cull: unknown missesMeshBox form, review the model')
-    return m.groups()
+    g = m.groups()
+    return [(g[0], g[1]), (g[2], g[3]), (g[4], g[5])]
 
 
 def cmp(op, a, b):
@@ -170,10 +177,15 @@ def contact_rows(timeout_ms, overlaps_text=None, cull_text=None, prefix=''):
     contact = [low <= high, q0 <= q1, low <= p, p <= high, q0 <= p, p <= q1]
     # overlaps() = !(b.max < q.min || b.min > q.max) per axis; a rejection on one axis rejects the box
     rejected = z3.Or(cmp(lo_op, high, q0), cmp(hi_op, low, q1))
-    m_low, m_high = parse_cull_ops(cull_text)
-    meshes = z3.Or(cmp(m_low, high, q0), cmp(m_high, q1, low))   # meshBox.Max < bx.Min || bx.Max < meshBox.Min
+    # meshBox.Max < bx.Min || bx.Max < meshBox.Min on each of x, y and z: a closed contact on all three axes must not miss
+    cull_contact, miss_any = [], []
+    for ax, (m_low, m_high) in zip('xyz', parse_cull_ops(cull_text)):
+        b0, b1, k0, k1, pt = z3.Reals(f'bx_min_{ax} bx_max_{ax} mesh_min_{ax} mesh_max_{ax} shared_{ax}')
+        cull_contact += [b0 <= b1, k0 <= k1, b0 <= pt, pt <= b1, k0 <= pt, pt <= k1]
+        miss_any += [cmp(m_low, k1, b0), cmp(m_high, b1, k0)]
+    meshes = z3.Or(miss_any)
     return [row(prefix + 'overlap_test_never_rejects_a_closed_contact', contact, rejected, 'unsat', timeout_ms),
-            row(prefix + 'cull_mesh_box_test_never_culls_a_closed_contact', contact, meshes, 'unsat', timeout_ms)]
+            row(prefix + 'cull_mesh_box_test_never_culls_a_closed_contact', cull_contact, meshes, 'unsat', timeout_ms)]
 
 
 def union_find_rows(timeout_ms, cull_text=None, prefix=''):
@@ -228,14 +240,14 @@ def winding_obligations(timeout_ms):
     cull = span('mesh_ops/ExactMeshArrangement.cs', 'void cull(List<AxisAlignedBox3d>[]')
     loose_ov = ov.replace('b[o + 3] < x0', 'b[o + 3] <= x0', 1).replace('b[o + 4] < y0', 'b[o + 4] <= y0', 1) \
                  .replace('b[o + 5] < z0', 'b[o + 5] <= z0', 1)
-    loose_cull = cull.replace('meshBox.Max.x < bx.Min.x', 'meshBox.Max.x <= bx.Min.x', 1)
-    assert loose_ov != ov and loose_cull != cull
+    loose_culls = {ax: cull.replace(f'meshBox.Max.{ax} < bx.Min.{ax}', f'meshBox.Max.{ax} <= bx.Min.{ax}', 1) for ax in 'xyz'}
+    assert loose_ov != ov and all(t != cull for t in loose_culls.values())
     controls = [
         ('overlap_test_never_rejects_a_closed_contact_control_touching_rejected',
-         contact_rows(timeout_ms, overlaps_text=loose_ov)[0]),
-        ('cull_mesh_box_test_never_culls_a_closed_contact_control_touching_culled',
-         contact_rows(timeout_ms, cull_text=loose_cull)[1]),
-    ]
+         contact_rows(timeout_ms, overlaps_text=loose_ov)[0])]
+    for ax, text in loose_culls.items():
+        controls.append((f'cull_mesh_box_test_never_culls_a_closed_contact_control_touching_culled_on_{ax}',
+                         contact_rows(timeout_ms, cull_text=text)[1]))
     for name, control in controls:
         control['name'] = name
         control['expected'] = 'sat'
@@ -291,7 +303,8 @@ def cancellation_model(execute_text=None):
 def cancellation_rows(timeout_ms, execute_text=None, prefix=''):
     pre, seen, monotone, admitted, status_cancelled = cancellation_model(execute_text)
     ok_but_skipped = z3.And(z3.Not(status_cancelled), z3.Or([z3.Not(a) for a in admitted]))
-    return [row(prefix + 'ok_status_means_every_block_wrote_its_slots', monotone, ok_but_skipped, 'unsat', timeout_ms)]
+    # no premise on the token over time: each block's check is read on its own, so the row also covers the parallel path's per-block read
+    return [row(prefix + 'ok_status_means_every_block_wrote_its_slots', [z3.BoolVal(True)], ok_but_skipped, 'unsat', timeout_ms)]
 
 
 def cancellation_obligations(timeout_ms):
@@ -331,5 +344,5 @@ def run(timeout_ms=120000):
                 assumptions=['stored vertex counts are shorts that FlipEdge increments once for each of c and d',
                              'the culling boxes enclose each triangle exactly',
                              'SortedOrder returns a permutation (pinned for drift detection only)',
-                             'a cancelled token never runs again',
+                             'a cancelled token never runs again (needed only by the two reachability rows)',
                              'RefCountVector.increment is pinned for drift detection only'])

@@ -57,6 +57,8 @@ class TopologyWindingBatchFollowupTests(unittest.TestCase):
             t.parse_overlap_ops('return true;')
         with self.assertRaises(ValueError):
             t.parse_cull_ops('bool missesMeshBox = false;')
+        with self.assertRaises(ValueError):
+            t.parse_cull_ops('missesMeshBox = meshBox.Max.x < bx.Min.x || bx.Max.x < meshBox.Min.x;')
 
     def test_guard_parsing_follows_the_flip_text(self):
         flip = t.span('mesh/DMesh3_edge_operators.cs', 'public MeshResult FlipEdge(int eab')

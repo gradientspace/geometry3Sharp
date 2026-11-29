@@ -63,9 +63,8 @@ on:
       - 'mesh_generators/TwoLevelMarchingTetrahedra.cs'
       - 'math/ExactRayTriangle.cs'
       - 'core/RefCountVector.cs'
+      # pilot (topology_winding_batch_followups.py): mesh/DMesh3_edge_operators.cs and spatial/MeshBatchQueries.cs are listed by #1668
       - 'mesh/DMesh3.cs'
-      - 'mesh/DMesh3_edge_operators.cs'
-      - 'spatial/MeshBatchQueries.cs'
       - 'math/ExactPoint3.cs'
       - 'mesh_ops/AlphaSizeField.cs'
       - 'mesh_ops/AlphaWrapEstimate.cs'
