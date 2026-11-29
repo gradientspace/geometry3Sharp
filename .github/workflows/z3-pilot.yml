@@ -134,6 +134,7 @@ jobs:
           Z3_ALPHA_WRAP_FIX_STAR_REPORT: z3-alpha-wrap-fix-star-report.json
           Z3_TRITRI_REPORT: z3-tritri-report.json
           Z3_SPLIT_TERMINATION_REPORT: z3-split-termination-report.json
+          Z3_ALPHA_WRAP_BUDGET_REPORT: z3-alpha-wrap-budget-report.json
           Z3_PILOT_FOLLOWUPS_REPORT: z3-pilot-followups-report.json
           Z3_SEPARATING_AXIS_REPORT: z3-separating-axis-report.json
           Z3_ALPHA_WRAP_PINCH_BISECTION_REPORT: z3-alpha-wrap-pinch-bisection-report.json
@@ -177,6 +178,7 @@ jobs:
             z3-alpha-wrap-fix-star-report.json
             z3-tritri-report.json
             z3-split-termination-report.json
+            z3-alpha-wrap-budget-report.json
             z3-pilot-followups-report.json
             z3-separating-axis-report.json
             z3-alpha-wrap-pinch-bisection-report.json
