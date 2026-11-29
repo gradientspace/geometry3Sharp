@@ -19,11 +19,29 @@ namespace geometry3Sharp.Tests
         static T WithOrder<T>(int order, Func<T> f)
         {
             bool serial = gParallel.SerialOnThisThread;
+            int savedOrder = gParallel.SerialOrderOnThisThread;
             gParallel.SerialOnThisThread = true;
             gParallel.SerialOrderOnThisThread = order;
             try { return f(); }
-            finally { gParallel.SerialOrderOnThisThread = 0; gParallel.SerialOnThisThread = serial; }
+            finally { gParallel.SerialOrderOnThisThread = savedOrder; gParallel.SerialOnThisThread = serial; }
         }
+
+        // the parallel path needs a second core; without one these tests prove nothing, so they are skipped with a reason
+        sealed class NeedsCoresFact : FactAttribute
+        {
+            public NeedsCoresFact() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+        sealed class NeedsCoresTheory : TheoryAttribute
+        {
+            public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+
+        // proof that the parallel path ran: the pool executed work items during the parallel runs (other tests add to the counter too,
+        // so this proves little in a busy run, but a serial-only path fails it in a run of this class alone); where the operation calls
+        // a user function (MeshIsoCurves.ValueF), that function was called from a second thread
+        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+        static void Note() { Threads[Environment.CurrentManagedThreadId] = true; }
 
         static DMesh3 BumpySphere(int ev, double amp, Vector3d shift)
         {
@@ -45,10 +63,12 @@ namespace geometry3Sharp.Tests
                 string d = Invariance.Difference(reference, WithOrder(order, run));
                 Assert.True(d == "", "loop order " + order + ": " + d);
             }
+            long before = PoolItems();
             for (int k = 0; k < repeats; ++k) {
                 string d = Invariance.Difference(reference, run());
                 Assert.True(d == "", "parallel run " + k + ": " + d);
             }
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         static string Bits(IEnumerable<double> d)
@@ -64,11 +84,13 @@ namespace geometry3Sharp.Tests
             string reference = WithOrder(0, run);
             foreach (int order in Orders)
                 Assert.True(reference == WithOrder(order, run), "loop order " + order);
+            long before = PoolItems();
             for (int k = 0; k < repeats; ++k)
                 Assert.True(reference == run(), "parallel run " + k);
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
-        [Theory]
+        [NeedsCoresTheory]
         [InlineData(MeshIterativeSmooth.SmoothTypes.Uniform)]
         [InlineData(MeshIterativeSmooth.SmoothTypes.MeanValue)]
         [InlineData(MeshIterativeSmooth.SmoothTypes.Cotan)]
@@ -82,7 +104,7 @@ namespace geometry3Sharp.Tests
             }, true);
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MeshLoopSmooth_BitIdentical()
         {
             // a sphere with a band of triangles removed: the boundary loops are edge loops of many vertices
@@ -100,7 +122,7 @@ namespace geometry3Sharp.Tests
             }, false);
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MeshPlaneCut_BitIdentical()
         {
             DMesh3 input = BumpySphere(14, 0.1, Vector3d.Zero);
@@ -111,12 +133,13 @@ namespace geometry3Sharp.Tests
             }, false);
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MeshIsoCurves_Graph_BitIdentical()
         {
             DMesh3 m = BumpySphere(20, 0.1, Vector3d.Zero);
+            Threads.Clear();
             CheckDigest(() => {
-                var iso = new MeshIsoCurves(m, p => Math.Sin(3 * p.x) + 0.5 * p.y) { PrecomputeVertexValues = true };
+                var iso = new MeshIsoCurves(m, p => { Note(); return Math.Sin(3 * p.x) + 0.5 * p.y; }) { PrecomputeVertexValues = true };
                 iso.Compute();
                 DGraph3 g = iso.Graph;
                 Assert.True(g.EdgeCount > 10);
@@ -125,9 +148,10 @@ namespace geometry3Sharp.Tests
                 foreach (int e in g.EdgeIndices()) { Index2i ev = g.GetEdgeV(e); vals.Add(ev.a); vals.Add(ev.b); }
                 return g.VertexCount + "/" + g.EdgeCount + "/" + Bits(vals);
             });
+            Assert.True(Threads.Count > 1, "ValueF was never called from a second thread");
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MeshMeshCut_RemoveContained_BitIdentical()
         {
             DMesh3 target = BumpySphere(12, 0.05, Vector3d.Zero);
@@ -142,7 +166,7 @@ namespace geometry3Sharp.Tests
             }, false, 4);
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MeshICP_BitIdentical()
         {
             DMesh3 target = BumpySphere(12, 0.1, Vector3d.Zero);
@@ -158,7 +182,7 @@ namespace geometry3Sharp.Tests
             });
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void ClothSimulationFilter_Ground_BitIdentical()
         {
             var rnd = new Random(5);
