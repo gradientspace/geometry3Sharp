@@ -87,15 +87,14 @@ namespace geometry3Sharp.Tests
                 Assert.True(Invariance.AllFinite(mesh), s.Name);
                 Assert.All(mesh.Vertices(), v => Assert.InRange((v - center).Length / s.Scale, 1.07, 1.13));
                 if (reference == null) reference = mesh;
-                // (the 2^k scales: the same mesh, scaled, bit for bit; the ids of the Pro parallel path follow the schedule)
+                // (the 2^k scales: the same mesh, scaled, bit for bit, ids included: also for the Pro parallel path since #1877)
                 if (s.IsExact)
-                    Assert.Equal("", pro && parallel ? Invariance.GeometricDifference(reference, Invariance.MappedBack(mesh, s))
-                                                     : Invariance.Difference(reference, Invariance.MappedBack(mesh, s)));
-                // the parallel path gives the serial result (the same ids for MarchingCubes), on every run
+                    Assert.Equal("", Invariance.Difference(reference, Invariance.MappedBack(mesh, s)));
+                // the parallel path gives the serial result, ids included, on every run
                 DMesh3 serial = parallel ? Generate(pro, false, sphere, bounds, 0.25 * s.Scale, 0.1 * s.Scale) : mesh;
                 for (int run = 0; run < 2; ++run) {
                     DMesh3 again = Generate(pro, parallel, sphere, bounds, 0.25 * s.Scale, 0.1 * s.Scale);
-                    Assert.Equal("", pro && parallel ? Invariance.GeometricDifference(serial, again) : Invariance.Difference(serial, again));
+                    Assert.Equal("", Invariance.Difference(serial, again));
                 }
             }
         }
