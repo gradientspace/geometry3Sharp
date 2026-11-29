@@ -148,3 +148,29 @@ Reading:
   - no crease split; no grading; K1 for the largest absolute curvature; 8 for 6 in the formula;
   - the last patch's length in place of the smallest; no floor; no smoothing round;
   - the interpolation's fraction, shared with `FromWallThickness`.
+
+## 5. Cost on CAD-like inputs (#1796)
+
+`curv=0.001` on Thingi10K (run 46261651531) had two cases above 20 s for the adaptive remesh: 93370 at 68.8 s and 104582
+at 23.5 s, against 1.5 and 1.6 s uniform. The diagnosis is from the `# curv profile` lines of the benchmark (run
+46263704774) and from procedural probes:
+
+1. **The field is not the cost.** Its build takes 0.05-0.06 s. Its queries take a quarter to a half of the time, at
+   about 1.5-3.5 us each, one per processed edge and pass.
+2. **The time follows the triangle count of the passes, not of the result.** Per triangle and pass the time is about
+   constant (about 10 us on 93370 from the first pass to the last). These inputs have long thin triangles: the longest
+   edge is about 100x the median. Where the field is shorter than those edges, the first passes split them along their
+   whole length. On 93370 the count peaks at 714536 in pass 9 for a result of 67170, about 5.2M triangle-passes in all.
+   The passes converge: the modified edges fall to about 15 % of their peak by pass 19.
+3. **A quadratic term in the remesher itself, fixed here.** The crease and boundary targets of
+   `PreserveBoundaryAndFeatures` scanned every segment of their loop for each projection, which is quadratic in the loop
+   length. The library's own targets now search a box hierarchy, with the same point bit for bit
+   (`CurveProjectionIndexTests`). Uniform on a 32000-slice sliver cylinder: 34.8 -> 1.4 s. Adaptive: 114 -> 49 s
+   (`slivers=` in the benchmark README).
+
+**The bound** (documented, not changed): the adaptive remesh costs about 10-18 us per triangle and pass (4 cores). On
+inputs whose longest edges are much longer than the field's lengths, the passes peak at many times the result's count:
+10-11x on the two Thingi10K cases, up to 290x on the procedural sliver cylinders. One mitigation was measured on a single
+procedural case: 3 uniform passes at the global target before the field is set take the 8000-slice cylinder from 10.6 to
+1.3 s (2340 against 2304 triangles). Its fidelity on Thingi10K is open; a change to the remesher for the overshoot is a
+separate decision.

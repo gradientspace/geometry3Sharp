@@ -13,6 +13,9 @@
 // sizing=<f>: Remesher.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, f) in the "on" runs
 // curv=<f>: RemeshSizing.FromCurvature(input, f x diagonal) against uniform remeshes (see Curv), with a "curved" group of
 //   rounded boxes, ellipsoids and a torus
+// slivers=<n1,n2,..>: instead of the cases, cylinders of n slices whose caps are zigzag strips (long thin triangles across
+//   the disks, as CAD STL exports; two crease loops of n segments), uniform at the input's mean edge and adaptive
+//   (FromCurvature, curv=<f>, default 0.001): the time, the final and the peak triangle count of the 20 passes (#1796)
 // spheres=<seeds>: instead of the cases, the jittered spheres of issue #1441 (triangles facing inward; see Spheres)
 // sweep=1: every buffered move pass (smoothing, projection) is also checked with MeshSweepCollision over its motion
 //   (outside the reported time; Sweep* fields of the JSON, a stderr line per pass that starts and ends without a pair)
@@ -138,6 +141,8 @@ static class Program
     static int Main(string[] args)
     {
         var A = args.Select(a => a.Split('=', 2)).ToDictionary(a => a[0], a => a.Length > 1 ? a[1] : "");
+        if (A.ContainsKey("slivers"))
+            return Slivers(A["slivers"].Split(',').Select(int.Parse).ToArray(), A.ContainsKey("curv") ? double.Parse(A["curv"], CultureInfo.InvariantCulture) : 0.001);
         if (A.ContainsKey("spheres"))
             return Spheres(int.Parse(A["spheres"]));
         var only = A.ContainsKey("only") ? new Regex(A["only"]) : null;
@@ -646,6 +651,61 @@ static class Program
     }
 
     // ---- inputs ----
+
+    // a cylinder of seg slices with zigzag strip caps (as CurveProjectionIndexTests.StripCylinder)
+    static DMesh3 StripCylinder(int seg)
+    {
+        var m = new DMesh3();
+        int[] lo = new int[seg], hi = new int[seg];
+        for (int i = 0; i < seg; ++i) {
+            double t = 2 * Math.PI * i / seg;
+            lo[i] = m.AppendVertex(new Vector3d(Math.Cos(t), Math.Sin(t), 0));
+            hi[i] = m.AppendVertex(new Vector3d(Math.Cos(t), Math.Sin(t), 2));
+        }
+        for (int i = 0; i < seg; ++i) {
+            int j = (i + 1) % seg;
+            m.AppendTriangle(lo[i], lo[j], hi[j]); m.AppendTriangle(lo[i], hi[j], hi[i]);
+        }
+        int a = 0, b = seg - 1; bool turn = true;
+        while (b - a > 1) {
+            if (turn) { m.AppendTriangle(lo[a], lo[b], lo[a + 1]); m.AppendTriangle(hi[a], hi[a + 1], hi[b]); a++; }
+            else { m.AppendTriangle(lo[b], lo[b - 1], lo[a]); m.AppendTriangle(hi[b], hi[a], hi[b - 1]); b--; }
+            turn = !turn;
+        }
+        return m;
+    }
+
+    static int Slivers(int[] sizes, double f)
+    {
+        Console.WriteLine($"| slices | input tris | uniform s | uniform tris | adaptive s | adaptive tris | adaptive peak tris (pass) | adaptive triangle-passes |");
+        Console.WriteLine("|---:|---:|---:|---:|---:|---:|---:|---:|");
+        bool warm = false;
+        foreach (int n in sizes) {
+            DMesh3 input = StripCylinder(n);
+            double target = MeanEdge(input), diag = input.CachedBounds.DiagonalLength;
+            var res = new List<(double s, int tris, int peak, int peakPass, long sum)>();
+            foreach (bool adaptive in new[] { false, true }) {
+                if (!warm) { Remesh(StripCylinder(64), 0.1, 0.2, false, 0, 0, out _, out _); warm = true; }
+                DMesh3 mesh = new DMesh3(input);
+                var sw = Stopwatch.StartNew();
+                var r = new Remesher(mesh) { SmoothSpeedT = 0.5, MinTriangleQuality = 0.2 };
+                r.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+                MeshConstraintUtil.PreserveBoundaryAndFeatures(r, 30);
+                if (adaptive)
+                    r.TargetEdgeLengthF = RemeshSizing.FromCurvature(input, f * diag);
+                r.SetTargetEdgeLength(target);
+                int peak = 0, peakPass = 0; long sum = 0;
+                for (int k = 0; k < 20; ++k) {
+                    r.BasicRemeshPass();
+                    sum += mesh.TriangleCount;
+                    if (mesh.TriangleCount > peak) { peak = mesh.TriangleCount; peakPass = k; }
+                }
+                res.Add((sw.Elapsed.TotalSeconds, mesh.TriangleCount, peak, peakPass, sum));
+            }
+            Console.WriteLine($"| {n} | {input.TriangleCount} | {res[0].s:F2} | {res[0].tris} | {res[1].s:F2} | {res[1].tris} | {res[1].peak} ({res[1].peakPass}) | {res[1].sum} |");
+        }
+        return 0;
+    }
 
     static double MeanEdge(DMesh3 m)
     {
