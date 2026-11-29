@@ -113,10 +113,10 @@ namespace g3cli
         /// partial new files nor destroys previously existing targets.
         /// </summary>
         internal static void WriteMeshAndGradient(string output, DMesh3 mesh, bool binary, string temp, string gradientPath,
-            string momentsTemp = null, string momentsPath = null)
+            string momentsTemp = null, string momentsPath = null, List<string> warnings = null)
         {
             if (temp == null && momentsTemp == null) {
-                MeshFiles.Write(output, mesh, binary);
+                MeshFiles.Write(output, mesh, binary, warnings: warnings);
                 return;
             }
             string outBak = null, gradBak = null, momBak = null;
@@ -124,7 +124,7 @@ namespace g3cli
             try {
                 outBak = BackupIfExists(output);
                 backupDone = true;
-                MeshFiles.Write(output, mesh, binary);
+                MeshFiles.Write(output, mesh, binary, warnings: warnings);
                 wroteOut = true;
             } catch (Exception e) {
                 if (temp != null) TryDelete(temp);

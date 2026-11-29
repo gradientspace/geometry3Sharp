@@ -59,8 +59,10 @@ namespace gs
             AxisAlignedBox3d b = AxisAlignedBox3d.Empty;
             foreach (int tid in Terrain.TriangleIndices())
                 b.Contain(Terrain.GetTriBounds(tid));
-            top = b.Max.z + 1 + Math.Abs(Distance);
-            depth = b.Depth + 2 + 2 * Math.Abs(Distance);
+            // margins above and below relative to the terrain (a fixed 1 and 2 made the result depend on the scale, #1828)
+            double pad = Math.Max(b.Depth, Math.Abs(Distance));
+            top = b.Max.z + pad + Math.Abs(Distance);
+            depth = b.Depth + 2 * pad + 2 * Math.Abs(Distance);
             AxisAlignedBox3d bounds = b;
             bounds.Min.z -= Math.Abs(Distance);
             bounds.Max.z += Math.Abs(Distance);
@@ -124,7 +126,7 @@ namespace gs
             for (int k = 0; k < 50; ++k) {
                 double zm = 0.5 * (zin + zout);
                 if (distance(new Vector3d(x, y, zm), out c) > d) zout = zm; else zin = zm;
-                if (Math.Abs(zout - zin) < 1e-6 * (1 + d)) break;
+                if (Math.Abs(zout - zin) < 1e-6 * d) break;      // relative to the distance, so the 2^k scales stop on the same step (#1828)
             }
             z = 0.5 * (zin + zout);
             Vector3d p = new Vector3d(x, y, z);

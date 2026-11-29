@@ -491,21 +491,31 @@ namespace geometry3Sharp.Tests
             AssertSame(qrSmooth.Result, qrOverride.Result);
 
             // AlignCreases + CreaseAngleDegrees forwarded when Field is null on SharpBox (90-degree creases)
+            // (the sharp box has edges as long as the target, 0.25, and its first runs have holes (#1797). The forwarding is compared on the first
+            // runs, with the guard off: a given Field is never refined, so with the guard the explicit and the forwarded run would differ by
+            // construction. The guarded forwarded run is closed, checked below)
             DMesh3 sharp = CrossFieldShapes.SharpBox();
             var cfCrease = new CrossField(sharp) { AlignCreases = true, CreaseAngleDegrees = 30 };
             Assert.Equal(CrossFieldStatus.Success, cfCrease.Compute());
-            var qrExplicitCrease = new QuadRemesher(sharp) { Field = cfCrease, TargetEdgeLength = 0.25 };
+            var qrExplicitCrease = new QuadRemesher(sharp) { Field = cfCrease, TargetEdgeLength = 0.25, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, qrExplicitCrease.Compute());
 
-            var qrFwdCrease = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = true, CreaseAngleDegrees = 30 };
+            var qrFwdCrease = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = true, CreaseAngleDegrees = 30, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, qrFwdCrease.Compute());
             CheckResult(qrFwdCrease.Result, "sharp box align creases");
             AssertSame(qrExplicitCrease.Result, qrFwdCrease.Result);
+            var qrGuarded = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = true, CreaseAngleDegrees = 30 };
+            Assert.Equal(QuadRemeshStatus.Success, qrGuarded.Compute());
+            Assert.True(qrGuarded.RefinementSplits > 0);
+            PolyMeshMetrics guarded = PolyMeshMetrics.Compute(qrGuarded.Result);
+            Assert.True(guarded.IsManifold);
+            Assert.Equal(0, guarded.BoundaryVertices);
+            Assert.Equal(2, guarded.EulerCharacteristic);
 
-            var qrNoCrease = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = false };
+            var qrNoCrease = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = false, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, qrNoCrease.Compute());
             Assert.NotEqual(qrNoCrease.Result.VertexCount, qrFwdCrease.Result.VertexCount);   // AlignCreases actually changes the result
-            var qrHighThreshold = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = true, CreaseAngleDegrees = 100 };
+            var qrHighThreshold = new QuadRemesher(sharp) { TargetEdgeLength = 0.25, AlignCreases = true, CreaseAngleDegrees = 100, ClosedOutputGuard = false };
             Assert.Equal(QuadRemeshStatus.Success, qrHighThreshold.Compute());
             AssertSame(qrNoCrease.Result, qrHighThreshold.Result);
 

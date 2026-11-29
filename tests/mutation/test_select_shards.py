@@ -19,7 +19,7 @@ BO = ["boolean-%d" % i for i in range(1, 10)]
 ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3", "arrangement-4", "planar", "fixed", "generated", "envelope-1", "envelope-2", "envelope-3", "envelope-4",
                                                 "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2",
                                                 "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells",
-                                                "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "snaprounding", "separating-axes", "bisector-1", "bisector-2"}
+                                                "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "snaprounding", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2"}
 
 
 def run(*changed):
@@ -62,6 +62,9 @@ class SelectShards(unittest.TestCase):
         self.assertTrue(eligible(configs["mesh-generated"], ["math/Generated/IndirectPredicates.cs"]))
         self.assertTrue(eligible(configs["mesh-bisector-1"], ["math/Generated/BisectorPredicates.cs"]))      # (exact: math/Generated/*.cs)
         self.assertTrue(eligible(configs["mesh-bisector-2"], ["math/ExactBisectorSoS.cs"]))                 # (exact: math/Exact*.cs)
+        self.assertTrue(eligible(configs["mesh-rdr-1"], ["mesh_ops/ExactRestrictedVoronoi.cs"]))            # (exact: named in .editorconfig)
+        self.assertTrue(eligible(configs["mesh-rdr-2"], ["mesh_ops/RestrictedDelaunayRefinement.cs"]))
+        self.assertFalse(eligible(configs["mesh-rdr-2"], ["mesh_ops/ExactRestrictedVoronoi.cs"]))           # (not mutated by this shard)
         self.assertFalse(eligible(configs["mesh-generated"], ["math/Generated/BisectorPredicates.cs"]))   # (not mutated by that shard)
         self.assertFalse(eligible(configs["mesh-fixed"], ["math/ExactPredicates.cs"]))        # (not mutated by this shard)
         self.assertTrue(eligible(configs["mesh-boolean-1"], ["mesh_ops/ExactMeshBoolean.cs"]))    # (mesh_ops/ExactMesh*: exact code)

@@ -425,7 +425,9 @@ python3 benchmarks/RemeshBenchmark/fetch_data.py
 dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- thingi=benchmarks/RemeshBenchmark/data/meshes 'only=^[0-9]+$' post=0.005 runs=3 fidelity=0
 ```
 
-4 cores, net10.0, 2026-11-28 (after the review fixes), run in a session container (a GitHub-hosted re-run is to come); raw output, summaries only, [perf/post_pass_2026-11-28.txt](perf/post_pass_2026-11-28.txt):
+4 cores, net10.0, 2026-11-28 (after the review fixes), run in a session container; raw output, summaries only, [perf/post_pass_2026-11-28.txt](perf/post_pass_2026-11-28.txt).
+**GitHub-hosted** (`remesh-quality.yml` run 46251280345, master `cb6b294`, 4 cores, 2026-11-29): the default row re-run gives the same
+quality numbers (9.67 / 11.72, 5.66 / 6.87, 0, 0, 3 in band, 5; 11.99 / 14.55), at 9.4 / 10.2 s:
 
 | variant (Thingi10K, 20) | p01 mean before / after | p01 median before / after | min angle lower | new self-int. pairs | result in band | sector bound < 20: cases; p01 mean of the others before / after | remesh s / pass s |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -464,8 +466,10 @@ is the band alone.
 dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- thingi=benchmarks/RemeshBenchmark/data/meshes 'only=^[0-9]+$' base=0.2 quality=0.2 band=0.005 runs=3
 ```
 
-4 cores, net10.0, 2026-11-28, run in a session container (a GitHub-hosted re-run is to come); raw output, summaries only, [perf/band_guard_2026-11-28.txt](perf/band_guard_2026-11-28.txt). Thingi10K (20), off = `MinTriangleQuality 0.2`,
-on = the same with the band at 0.5 % of the diagonal:
+4 cores, net10.0, 2026-11-28, run in a session container; raw output, summaries only, [perf/band_guard_2026-11-28.txt](perf/band_guard_2026-11-28.txt). Thingi10K (20), off = `MinTriangleQuality 0.2`,
+on = the same with the band at 0.5 % of the diagonal. **GitHub-hosted** (`remesh-quality.yml` run 46250267111, master `cb6b294`, 4 cores,
+2026-11-29): every quality number of this table is the same (the main table and the fidelity table, and the same 3 cases worse), at
+8.6 / 79.0 s (9.2x):
 
 | measure | off | on |
 |---|---:|---:|
@@ -523,13 +527,63 @@ The gain is on mixed curvature only (the curved group without the torus: 0.12 - 
 distance is slightly smaller: 1.3 - 2.5 eps against 1.6 - 2.9). Shapes whose largest curvature is constant per smooth patch (the primitives, the torus) or zero (gears)
 gain nothing. The reading and the per-case table: [docs/design/REMESH_SIZING.md](../../docs/design/REMESH_SIZING.md) section 3.
 
+**Thingi10K, GitHub-hosted** (`remesh-quality.yml` with `quality=0.2 curv=0.001 runs=1`, run 46252290088, master `cb6b294`, 4 cores,
+2026-11-29), the same columns:
+
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 7378 / 19160 / 78138 | 0.274 | 41.53 / 4.03 / 7.59 / 2.52 | 16 | 5 / 11 / 10 / 12 | 9.1 / 125.7 |
+
+On the scanned and modelled meshes the adaptive remesh has 2.6x the uniform triangles and about a quarter (median 0.274) of the fine
+uniform's, with 4.03 eps against 2.52 (mean); at the same count it is better in 16 of 20 cases (7.59 eps). **The time is the cost:**
+the adaptive remesh takes 13.8x the uniform time, 6.3 s per mesh on average (125.7 s for the 20), against 2.6x the triangles. The
+per-case times are in the job log since the Report step prints them (the slowest 20); whether a single case is above 20 s is open
+until the next run.
+
+## Crease loops and sliver inputs (`slivers=<n1,n2,..>`, #1796)
+
+`slivers=` remeshes cylinders of n slices whose caps are zigzag strips: long thin triangles across the disks, as CAD STL
+exports, with two crease loops of n segments. Each is remeshed uniform at the input's mean edge and adaptive
+(`FromCurvature`, `curv=`, default 0.001 of the diagonal), 20 passes, `MinTriangleQuality = 0.2`. The columns are the time,
+the result's triangles, the adaptive peak over the passes and the sum of the pass triangle counts.
+
+```
+dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- slivers=2000,8000,32000
+```
+
+4 cores, net10.0, 2026-11-29, session container. Before: the library's crease targets scan every segment of their loop
+(`DCurveProjectionTarget`). After: they search a box hierarchy over the segments, with the same point bit for bit:
+
+| slices | input tris | uniform s before / after | adaptive s before / after | tris uniform / adaptive | adaptive peak tris (pass, 0-based) | adaptive triangle-passes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2000 | 7996 | 0.42 / 0.14 | 2.79 / 1.99 | 36 / 2306 | 42208 (3) | 202726 |
+| 8000 | 31996 | 2.35 / 0.40 | 14.80 / 9.06 | 36 / 2304 | 176746 (3) | 732630 |
+| 32000 | 127996 | 34.83 / 1.42 | 114.14 / 48.95 | 36 / 2306 | 668406 (3) | 2737838 |
+
+- **The scan was quadratic:** from 8000 to 32000 slices, 4x the loop length cost 15x the uniform time before and costs
+  3.5x now (from 2000 to 8000: 5.6x before, 2.9x now). The results are the
+  same before and after (the triangle counts here; bit for bit in `CurveProjectionIndexTests`).
+- **What remains in the adaptive runs is the overshoot.** The field is shorter than the slivers' long edges, so the
+  first passes split those edges along their whole length. The count peaks at 18-290x the result, then collapses back.
+  The time follows the triangle-passes, at 10-18 us per triangle and pass (the field query included; it gets slower on
+  sliver inputs). The results' validity is not printed here; `CurveProjectionIndexTests` checks the remeshes bit for bit.
+- **On Thingi10K** (`remesh-quality.yml` run 46263704774, the `# curv profile` lines): 93370 peaks at 714536 triangles in
+  pass 8 (0-based) for a result of 67170, about 5.2M triangle-passes in 54.3 s (10.4 us each). 104582 peaks at 427294 for 39062,
+  in 23.5 s. Both inputs have a longest edge about 100x their median one. The field build takes 0.05-0.06 s, and the
+  passes converge.
+- **A mitigation, measured with a scratch probe only** (with the index; its timing differs from this table's run): 3
+  uniform passes at the global target before the field is set collapse the slivers first. On the 8000-slice cylinder that
+  takes the adaptive remesh from 10.1 to 0.8 s, with 2340 against 2304 triangles. It is not built into anything; its
+  fidelity on Thingi10K is not measured yet.
+
 ## On GitHub (`remesh-quality.yml`, Thingi10K)
 
 Thingi10K runs only on GitHub-hosted runners, never in a session container. The manual workflow `.github/workflows/remesh-quality.yml`
 (`workflow_dispatch` only) builds this benchmark at a given `ref`, fetches the selection of `benchmarks/RemeshBenchmark/fetch_data.py`
 at run time (nothing is committed) and runs `thingi=<selection> only=^[0-9]+$` with the given `args` (space-separated `key=value` of
 this benchmark's keys, checked before the run: `quality qualities base si si_from pin sizing sweep band post post_variant curv runs
-fidelity`). The summary tables go to the step summary and to the job log, the raw output (JSON per case) to the artifact
+fidelity`). The summary tables go to the step summary and to the job log, the 20 slowest cases with their seconds (summed over
+the case's timed remeshes) to the job log, the raw output (JSON per case) to the artifact
 `remesh-quality-<run id>`. **Dispatch one run at a time:** the workflow's concurrency group keeps one run going and one pending,
 and a newer dispatch replaces the pending one (it is cancelled before it starts).
 Examples:

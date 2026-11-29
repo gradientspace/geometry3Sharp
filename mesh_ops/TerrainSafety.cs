@@ -271,7 +271,11 @@ namespace gs
     ///     usually are. The edges near the sources are split (the surface stays the same, coarse survey
     ///     TINs are fine) and the line points found by bisection on them, so they lie exactly at the
     ///     distance; between them, around convex corners and line ends, the chords of the arcs lie at
-    ///     most Tolerance inside it.
+    ///     most Tolerance inside it (across a concave bend of the sources they can lie outside it, on the
+    ///     safe side). The lines are the border of the region within the distance: where the distance runs
+    ///     along terrain edges (sources on grid lines, a distance of whole cells) a terrain point exactly at
+    ///     the distance counts as outside, so an edge between two parts within the distance (two sources
+    ///     2 x SafetyDistance apart) is a line, and an edge that the region only touches from outside is not (#1793).
     ///   - AlongSurface: the geodesic distance along the terrain (heat method), on the band within
     ///     3 x SafetyDistance of the sources, cut out and remeshed to EdgeLength (default SafetyDistance / 8)
     ///     with its boundary and break lines kept; RemeshedTerrain and Geodesic.Distance give the distance
@@ -718,10 +722,12 @@ namespace gs
                 return false;
             RefinedTerrain = refine_near_sources(maxLength, SafetyDistance);
             double D = SafetyDistance;
-            var iso = new MeshIsoCurves(RefinedTerrain, (p) => Math.Min(horizontal_distance(p.xy, 2 * D), 2 * D) - D) {
-                RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40
+            Func<Vector3d, double> field = (p) => Math.Min(horizontal_distance(p.xy, 2 * D), 2 * D) - D;
+            var iso = new MeshIsoCurves(RefinedTerrain, field) {
+                RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40, WantGraphEdgeInfo = true
             };
             iso.Compute();
+            drop_touching_edges(iso, field);
             chain_graph(iso.Graph);
             return true;
         }
@@ -743,10 +749,12 @@ namespace gs
             }
             MinLineDistance = double.MaxValue;
             RefinedTerrain = refine_near_sources(maxLength, level);
-            var iso = new MeshIsoCurves(RefinedTerrain, (p) => Math.Min(distance_3d(p, 2 * level), 2 * level) - level) {
-                RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40
+            Func<Vector3d, double> field = (p) => Math.Min(distance_3d(p, 2 * level), 2 * level) - level;
+            var iso = new MeshIsoCurves(RefinedTerrain, field) {
+                RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40, WantGraphEdgeInfo = true
             };
             iso.Compute();
+            drop_touching_edges(iso, field);
             chain_graph(iso.Graph);
             // (only now are the lines known)
             if (!(certify_samples() <= MaxCertifySteps)) {
@@ -1082,6 +1090,36 @@ namespace gs
             iso.Compute();
             chain_graph(iso.Graph);
             return true;
+        }
+
+        // The line is the border of the region within the distance (field < 0); a value of exactly 0 counts as outside.
+        // MeshIsoCurves adds a terrain edge whose two ends are both at 0 as an OnEdge segment from each triangle at it
+        // that is not on one side, and one arbitrary edge of a triangle whose three values are 0 (#1793). Where the
+        // level runs along terrain edges (sources on grid lines, a distance of whole cells) that gave chords across
+        // triangles and lines split at their corners. Such a segment is kept only if a triangle at its terrain edge
+        // has a vertex within the distance: then it borders that region.
+        void drop_touching_edges(MeshIsoCurves iso, Func<Vector3d, double> field)
+        {
+            DMesh3 mesh = iso.Mesh;
+            var drop = new List<int>();
+            foreach (int eid in iso.Graph.EdgeIndices()) {
+                MeshIsoCurves.GraphEdgeInfo info = iso.GraphEdges[eid];
+                if (info.caseType != MeshIsoCurves.TriangleCase.OnEdge)
+                    continue;
+                int me = info.mesh_edges.a;
+                Index2i ev = mesh.GetEdgeV(me), et = mesh.GetEdgeT(me);
+                bool borders = false;
+                for (int k = 0; k < 2 && !borders; ++k) {
+                    int t = k == 0 ? et.a : et.b;
+                    if (t < 0) continue;
+                    Index3i tri = mesh.GetTriangle(t);
+                    for (int j = 0; j < 3; ++j)
+                        if (tri[j] != ev.a && tri[j] != ev.b && field(mesh.GetVertex(tri[j])) < 0) borders = true;
+                }
+                if (!borders) drop.Add(eid);
+            }
+            foreach (int eid in drop)
+                iso.Graph.RemoveEdge(eid, true);
         }
 
         // chain the iso segments into polylines: every edge exactly once; lines run between end points

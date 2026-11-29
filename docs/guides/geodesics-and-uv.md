@@ -105,7 +105,7 @@ curve.Compute(new[] { a, b, c, d }, 32);   // curve.Points, curve.Path, curve.Le
 - **Namespace & classes:** `g3.UVAtlasGenerator`, `g3.MeshDiscCut`, `g3.MeshChartSegmentation`, `g3.ConeFlattening`, `g3.UVOverlap`, `g3.UVPacker`
 - **Input / mutability:** Read-only `DMesh3` (closed or open, any genus, multiple components); outputs a new seam-split `DMesh3` in `AtlasMesh` with vertex UVs packed into `[0, 1]^2` and mappings `AtlasToInputVertex`, `AtlasToInputTriangle`, `TriangleChart`.
 - **Guarantees & limits:** Validates final double UVs with exact predicates (`UVOverlap`) and also checks the stored `float` UVs (`FloatRoundingDefects` reports defects caused purely by float rounding on tiny/sliver triangles). Returns `DistortionLimitExceeded` if `MaxCharts` was exhausted (the layout remains overlap-free).
-- **Example:** [UVAtlasExample.cs](../examples/UVAtlasExample.cs)
+- **Example:** [UVAtlasExample.cs](../examples/UVAtlasExample.cs); UVs carried onto a remeshed, decimated copy (provenance from the nearest source triangle): [RemeshedUVTransferExample.cs](../examples/RemeshedUVTransferExample.cs)
 
 ```csharp
 using g3;

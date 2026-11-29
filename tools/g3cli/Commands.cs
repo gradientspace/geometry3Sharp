@@ -242,7 +242,7 @@ namespace g3cli
                         SeparateFraction = separate,
                         SolidifyResolution = args.Integer("solidify_resolution"),
                         MinVolumeIoU = args.Number("min_volume_iou"),
-                        CheckSelfIntersections = selfInt,
+                        CheckSelfIntersections = true,        // (the repair's own check; --self-intersections=false only skips the count in the reported metrics, #1834)
                         ExactResolve = args.Bool("exact_resolve"),
                         ExactResolveMaxPairs = args.Integer("exact_resolve_max_pairs"),
                         SafeRounding = args.Bool("safe_rounding"),
@@ -332,8 +332,12 @@ namespace g3cli
                 }
                 if (result.TriangleCount == 0)
                     throw new CommandException(ResultCodes.OperationFailed, "repair removed all triangles");
-                MeshFiles.Write(args.String("output"), result, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), result, args.Bool("binary"), warnings: warnings);
                 o["mesh"] = MeshReport.Metrics(result, selfInt);
+                // (a result that is not clean is said so even where the metrics skip the self-intersection count)
+                string notClean = selfInt ? ((JsonObject)o["mesh"])["not_clean_reason"]?.GetValue<string>() ?? "" : MeshRobustRepair.NotCleanReason(result, true);
+                if (notClean != "")
+                    warnings.Add("the repair result is not clean: " + notClean);
                 o["warnings"] = Warnings(warnings);
                 return o;
             };
@@ -624,7 +628,7 @@ namespace g3cli
                     if (gradientTemp != null) TryDelete(gradientTemp);
                     throw;
                 }
-                WriteMeshAndGradient(args.String("output"), op.Result, args.Bool("binary"), gradientTemp, gradientPath, momentsTemp, momentsPath);
+                WriteMeshAndGradient(args.String("output"), op.Result, args.Bool("binary"), gradientTemp, gradientPath, momentsTemp, momentsPath, warnings);
                 var o = new JsonObject() { ["a"] = args.String("a"), ["b"] = args.String("b"), ["output"] = args.String("output"), ["op"] = opName };
                 o["inputs"] = new JsonArray(files.Select(f => (JsonNode)f).ToArray());
                 if (opName == "at_least")
@@ -672,7 +676,7 @@ namespace g3cli
                 ApplyRoundingTolerances(op, args);
                 if (op.Compute() == false)
                     throw new CommandException(ResultCodes.OperationFailed, "resolve failed (" + op.Status + "): " + op.Error, BooleanFailure(op));
-                MeshFiles.Write(args.String("output"), op.Result, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), op.Result, args.Bool("binary"), warnings: warnings);
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output") };
                 o["exact_winding"] = op.ExactWindingA;
                 o["boolean"] = BooleanInfo(op);
@@ -822,7 +826,7 @@ namespace g3cli
                 if (r.InvertingPassesRejected > 0)
                     warnings.Add($"{r.InvertingPassesRejected} of {iterations} passes were rolled back because they turned a closed part " +
                         "inside out (edge length far above the wall thickness?): the result is the state after the last pass that kept the orientation");
-                MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"), warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output") };
                 o["edge_length"] = len;
@@ -920,11 +924,19 @@ namespace g3cli
                 }
                 if (mesh.TriangleCount == 0)
                     throw new CommandException(ResultCodes.OperationFailed, "simplification removed all triangles");
-                MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"), warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output"), ["target"] = targets[0] };
                 o["input_mesh"] = MeshReport.Metrics(input, false);
                 o["mesh"] = MeshReport.Metrics(mesh, args.Bool("self_intersections"));
+                // (a result that is worse than the input, or that stops above its triangle target, is said so)
+                if (MeshRobustRepair.NotCleanReason(input, true) == "") {
+                    string notClean = MeshRobustRepair.NotCleanReason(mesh, true);
+                    if (notClean != "")
+                        warnings.Add("the simplified mesh is not clean (" + notClean + ") although the input was; the target may be too small for this shape");
+                }
+                if (targets[0] == "triangles" && mesh.TriangleCount > args.Integer("triangles"))
+                    warnings.Add($"the triangle target {args.Integer("triangles")} was not reached: {mesh.TriangleCount} triangles remain");
                 if (partitioned) o["used_partition"] = usedPartition;
                 if (args.Bool("deviation"))
                     o["hausdorff"] = Hausdorff(input, mesh);
@@ -1005,7 +1017,7 @@ namespace g3cli
                     throw new CommandException(ResultCodes.OperationFailed, "uv atlas failed: " + atlas.Error);
                 if (atlas.Status == UVAtlasStatus.DistortionLimitExceeded)
                     warnings.Add(atlas.Error);
-                MeshFiles.Write(args.String("output"), atlas.AtlasMesh, args.Bool("binary"), uvs: true);
+                MeshFiles.Write(args.String("output"), atlas.AtlasMesh, args.Bool("binary"), uvs: true, warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output"), ["method"] = args.String("method") };
                 o["atlas_status"] = atlas.Status == UVAtlasStatus.Success ? "success" : "distortion_limit_exceeded";
@@ -1047,7 +1059,7 @@ namespace g3cli
                 MeshFiles.CheckWritable(args.String("output"));
                 var warnings = new List<string>();
                 DMesh3 mesh = MeshFiles.Read(args.String("input"), warnings);
-                MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"));
+                MeshFiles.Write(args.String("output"), mesh, args.Bool("binary"), warnings: warnings);
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output") };
                 o["vertices"] = mesh.VertexCount;
                 o["triangles"] = mesh.TriangleCount;

@@ -109,8 +109,22 @@ Reading:
    ones (the tests' inputs). The remesher splits only above 4/3 of the target ((4/3)^2 = 1.8 alone), and the curvature of a faceted input
    is an estimate. The certificate checks the result.
 
-**Thingi10K:** not run here (the rule: only on GitHub-hosted runners). The manual workflow `remesh-quality.yml` (its own PR) will
-run `curv=` on the selection; the numbers go here then.
+**Thingi10K, GitHub-hosted** (the rule: only there; `remesh-quality.yml` with `quality=0.2 curv=0.001 runs=1`, run 46252290088,
+master `cb6b294`, 4 cores, 2026-11-29; the selection of `benchmarks/RemeshBenchmark/fetch_data.py`, 20 meshes):
+
+| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 7378 / 19160 / 78138 | 0.274 | 41.53 / 4.03 / 7.59 / 2.52 | 16 | 5 / 11 / 10 / 12 | 9.1 / 125.7 |
+
+Reading:
+6. **Gain:** the adaptive remesh has a quarter (median 0.274) of the fine uniform's triangles, at 4.03 against 2.52 eps (mean), and
+   beats the same-count uniform remesh in 16 of 20 cases (4.03 against 7.59 eps). The uniform remesh at the target is far off
+   (41.53 eps): eps = 1e-3 of the diagonal is much finer than the case's target.
+7. **Clean:** the adaptive result is clean in 11 of 20, the uniform one in 5, the same-count one in 10 and the fine one in 12; the
+   inputs of the selection already self-intersect in part (the band guard's section of the benchmark README).
+8. **Time, the honest cost:** the adaptive remesh takes 13.8x the uniform time (125.7 against 9.1 s for the 20), 6.3 s per mesh on
+   average, for 2.6x the triangles. So the time grows faster than the count here, unlike on the procedural cases (reading 4): the
+   per-case times are printed by the workflow's Report step since this run, and a case above 20 s gets an issue with a diagnosis.
 
 ## 4. Tests (`RemeshCurvatureSizingTests`)
 
@@ -134,3 +148,30 @@ run `curv=` on the selection; the numbers go here then.
   - no crease split; no grading; K1 for the largest absolute curvature; 8 for 6 in the formula;
   - the last patch's length in place of the smallest; no floor; no smoothing round;
   - the interpolation's fraction, shared with `FromWallThickness`.
+
+## 5. Cost on CAD-like inputs (#1796)
+
+`curv=0.001` on Thingi10K (run 46261651531) had two cases above 20 s for the adaptive remesh: 93370 at 68.8 s and 104582
+at 23.5 s, against 1.5 and 1.6 s uniform (54.3 and 23.5 s in the profile run 46263704774; the times of these runners vary
+by up to 1.6x between runs, the uniform times with them). The diagnosis is from the `# curv profile` lines of the benchmark (run
+46263704774) and from procedural probes:
+
+1. **The field is not the cost.** Its build takes 0.05-0.06 s. Its queries take a quarter to a half of the time, at
+   about 1.5-3.5 us each, one per processed edge and pass.
+2. **The time follows the triangle count of the passes, not of the result.** Per triangle and pass the time is about
+   constant (about 10 us on 93370 from the first pass to the last). These inputs have long thin triangles: the longest
+   edge is about 100x the median. Where the field is shorter than those edges, the first passes split them along their
+   whole length. On 93370 the count peaks at 714536 in pass 8 (0-based) for a result of 67170, about 5.2M triangle-passes in all.
+   The passes converge: the modified edges fall to about 15 % of their peak by pass 19.
+3. **A quadratic term in the remesher itself, fixed here.** The crease and boundary targets of
+   `PreserveBoundaryAndFeatures` scanned every segment of their loop for each projection, which is quadratic in the loop
+   length. The library's own targets now search a box hierarchy, with the same point bit for bit
+   (`CurveProjectionIndexTests`). Uniform on a 32000-slice sliver cylinder: 34.8 -> 1.4 s. Adaptive: 114 -> 49 s
+   (`slivers=` in the benchmark README).
+
+**The bound** (documented, not changed): the adaptive remesh costs about 10-18 us per triangle and pass (4 cores). On
+inputs whose longest edges are much longer than the field's lengths, the passes peak at many times the result's count:
+10-11x on the two Thingi10K cases, up to 290x on the procedural sliver cylinders. One mitigation was measured on a single
+procedural case (a scratch probe with the index): 3 uniform passes at the global target before the field is set take the
+8000-slice cylinder from 10.1 to 0.8 s (2340 against 2304 triangles). Its fidelity on Thingi10K is open; a change to the remesher for the overshoot is a
+separate decision.
