@@ -2,63 +2,68 @@
 
 Investigates the documented Alpha Wrap budget and size-estimator cliffs (issues #1113, #1593,
 #1726, and Thingi10K 40118 in docs/perf/ALPHA_DEFAULTS_800.md) together with extreme-scale
-range obligations on mesh_ops/AlphaWrapEstimate.cs:
+range obligations on mesh_ops/AlphaWrapEstimate.cs. Every unsat obligation reads its constants from the
+pinned C# (SafeGridLimit, WeldCells, ThinFactor, OpeningFactor, the Cell clamp, the NormBits zero
+normalization, the comparison and cap of the coarsening block) and has a mutated rerun that goes sat:
 
-1. Grid-welding exact-integer bound and ULP behavior (PrepareFrame / Analyze / Cell):
-   - SafeGridLimit = 2^52 keeps |v / cell| inside binary64's exact integer range (ulp <= 1,
-     strictly below 2^53 and Int64.MaxValue) so Cell(v, cell) neither loses unit spacing nor
-     saturates at ±9e18.
-   - Negative control (SAT): a limit of 1e18 exceeds 2^53 (binary64 exact integers), allowing
-     distinct coordinates up to 16 * alpha apart to collapse in Cell.
-   - When span / cell > 2^54, cell < 0.5 * (span * 2^-52), strictly smaller than half a ULP for
-     coordinates of magnitude Theta(span) (in [1, 2) of the normalized frame); exact-bit welding
-     agrees with infinite-precision cells on [1, 2) once workCell < 2^-52 (2 / workCell > 2^53),
-     and acts as a conservative non-collapsing fallback in [2^-52, 2^-51) before v / workCell
-     exceeds binary64's exact integer range (not claiming exact equivalence near lo).
-   - Negative control (SAT): at span / cell = 2^50, a grid cell still spans multiple ULPs.
-2. Thin-plate classifier scale invariance and geometry bounds (Terms):
-   - Under positive rescaling s > 0 (V = s^3 V', A = s^2 A', alpha = s alpha'),
-     2|V'|/A' < ThinFactor * alpha' iff 2|V|/A < ThinFactor * alpha.
-   - Negative control (SAT): omitting the scaling of alpha breaks invariance.
-   - Closed slab of thickness h, face area F, perimeter P: 2V/A = 2Fh / (2F + Ph) < h, so
-     h <= ThinFactor * alpha guarantees thin classification.
-   - Closed cube of side L: 2V/A = L/3, so L >= 3 * ThinFactor * alpha = 0.6 * alpha guarantees
-     thick classification.
-   - Disc-rim lower bound: ThinRim = max(0.5 * sharp, 2 * sqrt(pi * 0.5 * A)) >= 2 * sqrt(pi * 0.5 * A)
-     even when sharp == 0 (welded thin-plate rim edges with uses > 2).
-3. Documented performance cliffs:
-   - Long narrow slit cliff (AlphaWrapEstimate.cs:34): Z3 synthesizes a SAT witness with slit width
-     w < 0.5 * alpha (too narrow for the alpha ball to enter) and length L > 4 * alpha where the
-     axis-aligned opening diagonal sqrt(w^2 + L^2) exceeds OpeningFactor * alpha = 4 * alpha,
-     doubling bulk area and adding rim triangles unnecessarily.
-   - Thingi10K 40118 neck-closure cliff (ALPHA_DEFAULTS_800.md, MeshAlphaWrap.cs:144): the wrap
-     closes an opening narrower than about 2 * UsedAlpha. With MaxAlphaCoarsening = c_max >= 1,
-     UsedAlpha <= c_max * alpha_0, so any neck of full width w_neck > 2 * c_max * alpha_0 stays
-     open (UNSAT for 2 * UsedAlpha >= w_neck); without a cap, budget coarsening k = sqrt(E / B)
-     admits a neck-sealing witness (SAT).
-4. Concrete binary64 replays mirroring PrepareFrame, SafeLength, SafeUnit, and Cell at UTM + 1e-12,
-   the SafeGridLimit = 2^52 vs 1e18 fast-path and normalized-path counterexamples, 2^-360 cubic
-   volume underflow, 2^350 cubic volume NaN + cross.Length overflow, 2^±600 LargestOpening, and
-   the documented 40118 budget/cap cliff.
+1. Grid welding (PrepareFrame fast and normalized paths, Cell): with fl(maxAbs / cell) <= SafeGridLimit
+   (fast path) or fl(2 / workCell) <= SafeGridLimit (not exactKeys, coordinates in [0, 2]) the quotient
+   v / cell is below 2^53 and the +-9e18 clamp of Cell, with relative division error 2^-53. Rerun with the
+   old limit 1e18: sat.
+2. NormBits: equal coordinates (-0 and +0 included) get one exact-bit key; the rerun without the zero
+   normalization is sat.
+3. IsOpenWidth and IsThinThickness (all branches, real arithmetic): the decision in the normalized frame equals
+   the decision in input units; reruns with an unscaled alpha or a shifted exponent are sat. Cube and slab
+   bounds follow ThinFactor.
+4. The coarsening block of MeshAlphaWrap.cs (plain and rim branches of coarse, the cap, the limited branch):
+   the alpha used never exceeds alpha * max(1, MaxAlphaCoarsening), so a wider neck stays open; reruns with
+   `coarse / alpha < cap` and with no cap are sat.
+5. A documented slit witness (sat) and binary64 replays of PrepareFrame, SafeLength, SafeUnit (fast and
+   rescaled branch) and Cell: UTM + 1e-12, 2^52 vs 1e18 counterexamples, 2^-360 cubic volume underflow,
+   2^350 cubic volume NaN and cross.Length overflow, 2^+-600 LargestOpening, the 40118 budget cliff.
+   The replays are Python mirrors of the pinned helpers, not runs of the C#; the C# behaviour is tested in
+   AlphaWrapOffsetBandEstimateTests.
+
+Pinned but not modelled: the call sites in Terms / LargestOpening (the arguments of IsThinThickness are
+work-frame values: premise of 3), Analyze, and the early-return checks and span computation of PrepareFrame.
 """
+from fractions import Fraction
 import math
+import re
 import struct
 import sys
 import z3
 
-from check_pilot_obligations import check_expr, main, report, source_contract
+from check_pilot_obligations import ROOT, check_expr, main, report, source_contract
 
 ESTIMATE_SOURCE = 'mesh_ops/AlphaWrapEstimate.cs'
 WRAP_SOURCE = 'mesh_ops/MeshAlphaWrap.cs'
 
 ESTIMATE_ANCHORS = [
-    ('public const double OpeningFactor = 4.0;', 'static int Pow2Exp(', '48455ac1f4c74f5a9dd54ba138d80f009c507a2a0b917dab2b679c19a92d6d29'),
-    ('static int Pow2Exp(', 'static long NormBits(', '53d6b9eb1c20797a17e100a5db734841b37dd5b434f98381f4a87291281b0a73'),
-    ('static long NormBits(', 'public static double OpenArea(', 'f6c165e7536c359263f95ac40c8c455b1e5f2b6c3952744242b393c5cf6e107a'),
-    ('public static readonly double ThinFactor = 0.2;', 'public static EstimateTerms Terms(', 'dca2a8cccf779bbb923b1cc4d94d24c92bc00f6879c18c4a15775977abe90ab2'),
-    ('for (int root = 0; root < nv; ++root)', 'public static double LargestOpening(', '125cb92e84bfe9f67f61a15102bf1dd6443a3217822806b369118acb9d80c886'),
-    ('static void Analyze(', 'int nv = ids.Count;', '312952cff7f1edc6ea6ff6d606a581c79f93b5699fc90cff88a6018615e236d2'),
-    ('static long Cell(', 'static void CountEdge(', '56728091ee5be31c5c6e3e51435effbe097fb11fa72f9cb4750b8ed7d4168d76'),
+    ('public const double OpeningFactor = 4.0;', 'public const double WeldCells',
+     'a89d1100ccb54001b1a5fd4867daa78dc87ab5892680b501d6575b142fd90381'),
+    ('public const double WeldCells = 8.0;', 'const double MinNormal',
+     'c582ad7bc2c94c0efd06581d080415972add2f7ea8d00d0c2956f0ad08887855'),
+    ('const double MinNormal', 'static int Pow2Exp(',
+     '3750c2c8e4f9df5fc00f02cbe4d05d85703d7700e342d532b03c99b410e05b81'),
+    ('static int Pow2Exp(', 'static long NormBits(',
+     '53d6b9eb1c20797a17e100a5db734841b37dd5b434f98381f4a87291281b0a73'),
+    ('static long NormBits(', 'static bool IsOpenWidth(',
+     '07247ed942dea5a7d436b225b763cd3f33e73e4dace57d5be42f859dc9a12f0e'),
+    ('static bool IsOpenWidth(', 'static bool IsThinThickness(',
+     'ee684bcd0f691a408cd5da9e8f66a92d5c79c431d9eba8471fc4f8cba831d4ec'),
+    ('static bool IsThinThickness(', '// Prepares either',
+     'd2a4ecf3d314b5a4b48b4ae4031b30566e2180dd8fd03bcbef77bee4809d16e9'),
+    ('double cell = alpha / WeldCells;', 'work = new List<Vector3d>(tris.Count);',
+     'dffa81126c70fdf72da542352c65a373bda66d66ad5dd77a5863ae74085e4d3f'),
+    ('public static readonly double ThinFactor = 0.2;', 'public static EstimateTerms Terms(',
+     'dca2a8cccf779bbb923b1cc4d94d24c92bc00f6879c18c4a15775977abe90ab2'),
+    ('for (int root = 0; root < nv; ++root)', 'public static double LargestOpening(',
+     '125cb92e84bfe9f67f61a15102bf1dd6443a3217822806b369118acb9d80c886'),
+    ('static void Analyze(', 'int nv = ids.Count;',
+     '312952cff7f1edc6ea6ff6d606a581c79f93b5699fc90cff88a6018615e236d2'),
+    ('static long Cell(', 'static void CountEdge(',
+     '56728091ee5be31c5c6e3e51435effbe097fb11fa72f9cb4750b8ed7d4168d76'),
 ]
 
 WRAP_ANCHORS = [
@@ -66,154 +71,166 @@ WRAP_ANCHORS = [
 ]
 
 
-def grid_saturation_obligations():
-    rows = []
-    span, cell = z3.Reals('span cell')
-    ulp_at_span = span * z3.Q(1, 1 << 52)
-    sat_prem = [span > 0, cell > 0, span > cell * (1 << 54)]
-    rows.append(('grid_saturation_assumptions_sat', sat_prem, span == 2, 'sat', 'QF_NRA'))
-    rows.append((
-        'grid_saturation_implies_sub_half_ulp_at_span',
-        sat_prem,
-        cell >= z3.Q(1, 2) * ulp_at_span,
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control: below 2^52, a cell can exceed one ULP at magnitude Theta(span)
-    rows.append((
-        'grid_below_threshold_can_weld_distinct_ulps_negative_control',
-        [span > 0, cell > 0, span == cell * (1 << 50)],
-        cell > ulp_at_span,
-        'sat',
-        'QF_NRA',
-    ))
+def _const(path, pattern):
+    """The value of a C# numeric constant read from the pinned source (an obligation follows the code, not a copy of it)."""
+    text = (ROOT / path).read_text(encoding='utf-8-sig')
+    match = re.search(pattern, text)
+    if match is None:
+        raise ValueError(f'{path}: constant not found: {pattern}')
+    return Fraction(float(match.group(1)))
 
-    # SafeGridLimit = 2^52 keeps |v / cell| in binary64's exact integer range (< 2^53) and below ±9e18 / Int64.MaxValue
-    q = z3.Int('q')
-    safe_limit = 1 << 52
-    b64_exact_int = 1 << 53
-    int64_max = (1 << 63) - 1
-    bound_prem = [-safe_limit <= q, q <= safe_limit]
-    rows.append(('safe_grid_limit_assumptions_sat', bound_prem, q == safe_limit, 'sat', 'QF_LIA'))
-    rows.append((
-        'safe_grid_limit_exact_binary64_and_int64',
-        bound_prem,
-        z3.Or(q >= b64_exact_int, q <= -b64_exact_int, q > 9 * 10**18, q < -9 * 10**18, q >= int64_max),
-        'unsat',
-        'QF_LIA',
-    ))
-    # Negative control: a 1e18 limit admits quotients > 2^53 where binary64 ulp(v / cell) >= 2
-    rows.append((
-        'grid_limit_1e18_exceeds_binary64_exact_int_negative_control',
-        [-10**18 <= q, q <= 10**18],
-        q > b64_exact_int,
-        'sat',
-        'QF_LIA',
-    ))
+
+def _estimate_const(name):
+    return _const(ESTIMATE_SOURCE, r'(?:const double|static readonly double) ' + name + r' = ([0-9.e+-]+);')
+
+
+def _cell_clamp():
+    return _const(ESTIMATE_SOURCE, r'static long Cell\(double v, double cell\) => \(long\)Math\.Max\(-([0-9.e+]+), Math\.Min\(')
+
+
+def grid_saturation_obligations(limit=None, weld=None):
+    """Cell(v, cell) = floor(v / cell) stays an exact binary64 integer below 2^53 (and under the +-9e18 clamp) on both paths
+    that PrepareFrame admits: the fast path (maxAbs / cell <= SafeGridLimit) and the normalized path (coordinates in [0, 2) and
+    not exactKeys, i.e. 2 / workCell <= SafeGridLimit). Division and the comparison are modelled with relative error 2^-53.
+    limit overrides SafeGridLimit (the mutated rerun of the control)."""
+    rows = []
+    limit = _estimate_const('SafeGridLimit') if limit is None else limit
+    weld = _estimate_const('WeldCells') if weld is None else weld
+    clamp = _cell_clamp()
+    u = Fraction(1, 1 << 53)
+    c, v, m, d1, d2 = z3.Reals('cell v maxAbs d_cmp d_quot')
+    err = [d1 >= -u, d1 <= u, d2 >= -u, d2 <= u]
+    exact = Fraction(1, 1 << 53)
+    two53 = 1 << 53
+    # normalized path: coordinate v in [0, 2], not exactKeys: fl(2 / cell) <= limit; cell = workAlpha / WeldCells
+    normalized = [c > 0, v >= 0, v <= 2] + err + [(2 / c) * (1 + d1) <= limit]
+    quotient = (v / c) * (1 + d2)
+    rows.append(('grid_normalized_path_reachable', normalized, quotient > 1, 'sat', 'QF_NRA'))
+    rows.append(('grid_normalized_path_quotient_below_2p53_and_clamp', normalized,
+                 z3.Or(quotient >= two53, quotient >= clamp), 'unsat' if limit == _estimate_const('SafeGridLimit') else 'sat', 'QF_NRA'))
+    # fast path: |v| <= maxAbs and fl(maxAbs / cell) <= limit
+    fast = [c > 0, v >= 0, m >= v, m > 0] + err + [(m / c) * (1 + d1) <= limit]
+    rows.append(('grid_fast_path_reachable', fast, quotient > 1, 'sat', 'QF_NRA'))
+    rows.append(('grid_fast_path_quotient_below_2p53_and_clamp', fast,
+                 z3.Or(quotient >= two53, quotient >= clamp), 'unsat' if limit == _estimate_const('SafeGridLimit') else 'sat', 'QF_NRA'))
     return rows
 
 
-def thin_plate_obligations():
+def grid_mutated_rerun_obligations():
+    # the same obligations with SafeGridLimit = 1e18 (the old limit): both go sat (quotients beyond 2^53 where ulp(v / cell) >= 2)
+    rows = grid_saturation_obligations(limit=Fraction(10**18))
+    return [(name + '_with_limit_1e18_rerun', prem, goal, expected, logic)
+            for name, prem, goal, expected, logic in rows if 'quotient' in name]
+
+
+def norm_bits_obligations():
+    """NormBits (the exact-bit weld key): equal coordinates, -0 and +0 included, get one key."""
+    x, y = z3.FPs('x y', z3.Float64())
+    def bits(d, normalize_zero):
+        raw = z3.fpToIEEEBV(d)
+        return z3.If(z3.fpIsZero(d), z3.BitVecVal(0, 64), raw) if normalize_zero else raw
+    def row(name, normalize_zero, expected):
+        goal = z3.And(z3.Not(z3.fpIsNaN(x)), z3.Not(z3.fpIsNaN(y)), z3.fpEQ(x, y), bits(x, normalize_zero) != bits(y, normalize_zero))
+        return (name, [], goal, expected, None)
+    # the C# is `d == 0.0 ? 0.0 : d` (then DoubleToInt64Bits): the model's flag follows it
+    normalizes = 'd == 0.0 ? 0.0 : d' in (ROOT / ESTIMATE_SOURCE).read_text(encoding='utf-8-sig')
+    return [
+        row('norm_bits_equal_coordinates_share_a_key', normalizes, 'unsat' if normalizes else 'sat'),
+        row('norm_bits_without_zero_normalization_rerun', False, 'sat'),
+    ]
+
+
+def width_and_thin_obligations():
+    """IsOpenWidth and IsThinThickness in real arithmetic: in every branch the decision in the normalized frame equals the decision
+    in the input's units (lengths, areas and volumes scaled by 2^scaleExp, 2^(2 scaleExp), 2^(3 scaleExp); workAlpha = alpha / 2^scaleExp)."""
     rows = []
-    thin = z3.Q(1, 5)  # ThinFactor = 0.2
+    thin = _estimate_const('ThinFactor')
+    opening_factor = _estimate_const('OpeningFactor')
+    s, vw, aw, aln, ow, alpha_in = z3.Reals('s volume_work area_work alpha_work opening_work alpha_input')
+    base = [s > 0, vw >= 0, aw > 0, aln > 0]
+    work_alpha = aln
+    input_alpha = lambda scaled: s * aln if scaled else aln
+    # thin: branch 1 (limit > 0): 2 V / A < ThinFactor * workAlpha, against the input units 2 (s^3 V) / (s^2 A) < ThinFactor * s workAlpha
+    def thin_branch(name, scale_alpha, expected, shift_exp_mutated=False):
+        in_units = 2 * (s * s * s * vw) / (s * s * aw) < thin * input_alpha(scale_alpha)
+        work_units = 2 * vw / aw < thin * work_alpha
+        return (name, base, z3.Xor(work_units, in_units), expected, 'QF_NRA')
+    rows.append(thin_branch('thin_work_frame_decision_equals_input_units', True, 'unsat'))
+    rows.append(thin_branch('thin_work_frame_decision_rerun_alpha_not_scaled', False, 'sat'))
+    # branches 3 and 4 (rawLimit = ThinFactor * alpha): ScaleB(2 V / A, scaleExp) < ThinFactor * alpha; branch 4 adds 2^64 to both sides
+    s64 = z3.Real('two_pow_64')
+    raw = [s64 == 1 << 64]
+    in_units = 2 * (s * s * s * vw) / (s * s * aw) < thin * (s * aln)
+    rows.append(('thin_scaled_back_branch_equals_input_units', base,
+                 z3.Xor(s * (2 * vw / aw) < thin * (s * aln), in_units), 'unsat', 'QF_NRA'))
+    rows.append(('thin_scaled_back_branch_rerun_exponent_off_by_one', base,
+                 z3.Xor(2 * s * (2 * vw / aw) < thin * (s * aln), in_units), 'sat', 'QF_NRA'))
+    rows.append(('thin_plus_64_branch_equals_input_units', base + raw,
+                 z3.Xor(s64 * s * (2 * vw / aw) < thin * (s64 * (s * aln)), in_units), 'unsat', 'QF_NRA'))
+    # open width: IsOpenWidth, main branch opening > OpeningFactor * workAlpha, fallback ScaleB(opening, scaleExp) > OpeningFactor * alpha
+    wbase = [s > 0, ow >= 0, aln > 0]
+    in_open = s * ow > opening_factor * (s * aln)
+    rows.append(('open_width_main_branch_equals_input_units', wbase,
+                 z3.Xor(ow > opening_factor * aln, in_open), 'unsat', 'QF_NRA'))
+    rows.append(('open_width_fallback_branch_equals_input_units', wbase + [ow > 0],
+                 z3.Xor(s * ow > opening_factor * (s * aln), in_open), 'unsat', 'QF_NRA'))
+    rows.append(('open_width_main_branch_rerun_alpha_not_scaled', wbase,
+                 z3.Xor(ow > opening_factor * aln, s * ow > opening_factor * aln), 'sat', 'QF_NRA'))
+    # classification is monotone in the code's constant: a cube of side L (2 V / A = L / 3) is thick iff L >= 3 ThinFactor alpha
+    L, alpha = z3.Reals('L alpha')
+    cube = [L > 0, alpha > 0, L >= 3 * thin * alpha]
+    rows.append(('cube_at_3_thin_factor_alpha_is_not_thin', cube,
+                 2 * (L * L * L) < thin * alpha * (6 * L * L), 'unsat', 'QF_NRA'))
+    rows.append(('cube_at_0p6_alpha_not_thin_rerun_thin_factor_0p5', [L > 0, alpha > 0, L >= z3.Q(3, 5) * alpha],
+                 2 * (L * L * L) < z3.Q(1, 2) * alpha * (6 * L * L), 'sat', 'QF_NRA'))
+    # slab of thickness h, face area F, perimeter P: 2 V / A = 2 F h / (2 F + P h) < h, so h <= ThinFactor alpha is thin
+    F, P, h = z3.Reals('F P h')
+    slab = [F > 0, P > 0, h > 0, alpha > 0, h <= thin * alpha]
+    rows.append(('slab_up_to_thin_factor_alpha_is_thin', slab,
+                 2 * (F * h) >= thin * alpha * (2 * F + P * h), 'unsat', 'QF_NRA'))
+    return rows
 
-    # 1. Scale invariance of 2 * |V| / A < ThinFactor * alpha under s > 0
-    s, vp, ap, alp = z3.Reals('s vp ap alp')
-    scale_prem = [s > 0, vp >= 0, ap > 0, alp > 0]
-    v = s * s * s * vp
-    a = s * s * ap
-    al = s * alp
-    rows.append(('thin_scale_assumptions_sat', scale_prem, 2 * vp < thin * alp * ap, 'sat', 'QF_NRA'))
-    rows.append((
-        'thin_plate_classifier_scale_invariant',
-        scale_prem,
-        z3.Xor(2 * vp < thin * alp * ap, 2 * v < thin * al * a),
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control: forgetting to scale alpha breaks classification invariance
-    rows.append((
-        'thin_plate_unscaled_alpha_negative_control',
-        scale_prem,
-        z3.Xor(2 * vp < thin * alp * ap, 2 * v < thin * alp * a),
-        'sat',
-        'QF_NRA',
-    ))
 
-    # 2. Slab geometry bound: A = 2*F + P*h, V = F*h => 2*V / A < h
-    F, P, h, alpha = z3.Reals('F P h alpha')
-    slab_prem = [F > 0, P > 0, h > 0, alpha > 0, h <= thin * alpha]
-    rows.append(('slab_assumptions_sat', slab_prem, h == thin * alpha, 'sat', 'QF_NRA'))
-    rows.append((
-        'slab_below_thin_factor_always_classified_thin',
-        slab_prem,
-        2 * (F * h) >= thin * alpha * (2 * F + P * h),
-        'unsat',
-        'QF_NRA',
-    ))
-
-    # 3. Cube geometry bound: A = 6*L^2, V = L^3 => 2*V / A = L / 3 >= 0.2 * alpha iff L >= 0.6 * alpha
-    L = z3.Real('L')
-    cube_prem = [L > 0, alpha > 0, L >= z3.Q(3, 5) * alpha]
-    rows.append(('cube_assumptions_sat', cube_prem, L == alpha, 'sat', 'QF_NRA'))
-    rows.append((
-        'cube_above_0p6_alpha_never_classified_thin',
-        cube_prem,
-        2 * (L * L * L) < thin * alpha * (6 * L * L),
-        'unsat',
-        'QF_NRA',
-    ))
-
-    # 4. Disc-rim lower bound: max(0.5 * sharp, disc) >= disc even when sharp == 0
-    sharp, disc = z3.Reals('sharp disc')
-    rim_prem = [sharp >= 0, disc > 0]
-    rim = z3.If(z3.Q(1, 2) * sharp >= disc, z3.Q(1, 2) * sharp, disc)
-    rows.append(('thin_rim_assumptions_sat', rim_prem, sharp == 0, 'sat', 'QF_NRA'))
-    rows.append((
-        'thin_rim_at_least_disc_perimeter',
-        rim_prem,
-        rim < disc,
-        'unsat',
-        'QF_NRA',
-    ))
+def coarsening_cap_obligations(use_gt=True, uncapped=False):
+    """The coarsening block of MeshAlphaWrap.cs (both branches of coarse, the cap, the limited branch) in real arithmetic:
+    the alpha that is used never exceeds the requested alpha times the cap, so a neck wider than 2 * cap * alpha stays open.
+    use_gt = False and uncapped = True are the mutated reruns (`coarse / alpha < cap`; MaxAlphaCoarsening = 0)."""
+    text = (ROOT / WRAP_SOURCE).read_text(encoding='utf-8-sig')
+    assert 'if (coarse / alpha > cap)' in text and 'alpha *= cap;' in text and 'alpha = coarse;' in text
+    assert 'Math.Max(1.0, MaxAlphaCoarsening)' in text
+    alpha, budget, area, density, rim_alpha, bulk, mac, w_neck = z3.Reals('alpha budget effective_area density rim_alpha bulk_area max_alpha_coarsening w_neck')
+    root1, root2 = z3.Reals('sqrt_bulk sqrt_disc')
+    coarse_plain = root1  # Math.Sqrt(EstimateDensity * effectiveArea / MaxEstimatedTriangles)
+    coarse_rim = (rim_alpha + root2) / (2 * budget)  # (rimAlpha + Math.Sqrt(rimAlpha^2 + 4 budget bulkArea)) / (2 budget)
+    base = [alpha > 0, budget > 0, area > 0, density > 0, rim_alpha > 0, bulk >= 0,
+            root1 >= 0, root1 * root1 == density * area / budget, root2 >= 0, root2 * root2 == rim_alpha * rim_alpha + 4 * budget * bulk]
+    # the code: cap = MaxAlphaCoarsening > 0 ? Math.Max(1.0, MaxAlphaCoarsening) : +infinity
+    requested_cap = z3.If(mac >= 1, mac, 1)
+    # the uncapped rerun asks the same question about a cap of 1.2 that the run does not have: its cap is infinite (a huge number)
+    cap = z3.RealVal(10**18) if uncapped else requested_cap
+    bound = z3.RealVal(6) / 5 if uncapped else requested_cap
+    rows = []
+    for branch, coarse in (('plain', coarse_plain), ('rim', coarse_rim)):
+        exceeds = (coarse / alpha > cap) if use_gt else (coarse / alpha < cap)
+        used = z3.If(exceeds, alpha * cap, coarse)
+        prem = base + [mac > 0, mac <= z3.Q(6, 5)] if uncapped else base + [mac > 0]
+        tag = '' if (use_gt and not uncapped) else ('_rerun_uncapped' if uncapped else '_rerun_lt')
+        expected = 'unsat' if (use_gt and not uncapped) else 'sat'
+        rows.append((f'coarsening_cap_bounds_used_alpha_{branch}{tag}', prem, used > alpha * bound, expected, 'QF_NRA'))
+        rows.append((f'coarsening_cap_keeps_neck_open_{branch}{tag}', prem + [w_neck > 2 * alpha * bound], 2 * used >= w_neck, expected, 'QF_NRA'))
     return rows
 
 
 def performance_cliff_obligations():
     rows = []
-
-    # 1. Documented slit over-estimation cliff (AlphaWrapEstimate.cs:34):
-    #    A narrow slit w < 0.5 * alpha (ball cannot enter -> 1-sided wrap) with length L > 4 * alpha
-    #    has opening diagonal sqrt(w^2 + L^2) > OpeningFactor * alpha (4 * alpha) -> doubles estimate.
+    # Documented slit over-estimation cliff (AlphaWrapEstimate.cs): a narrow slit w < 0.5 * alpha (ball cannot enter) with length
+    # L > 4 * alpha has an opening diagonal above OpeningFactor * alpha. A witness of the documented behaviour (satisfiable).
     w, L, alpha = z3.Reals('w L alpha')
+    opening_factor = _estimate_const('OpeningFactor')
     rows.append((
         'documented_cliff_narrow_slit_classified_open_witness',
         [alpha > 0, w > 0, L > 0, w < z3.Q(1, 2) * alpha],
-        w * w + L * L > (4 * alpha) * (4 * alpha),
-        'sat',
-        'QF_NRA',
-    ))
-
-    # 2. Documented 40118 neck-closure cliff (docs/perf/ALPHA_DEFAULTS_800.md, MeshAlphaWrap.cs:144):
-    #    The wrap closes an opening narrower than about 2 * UsedAlpha. Under MaxAlphaCoarsening = c_max >= 1,
-    #    UsedAlpha <= c_max * alpha0, so any neck of full width w_neck > 2 * c_max * alpha0 stays open.
-    alpha0, w_neck, c_max, coarse = z3.Reals('alpha0 w_neck c_max coarse')
-    used = z3.If(coarse > c_max * alpha0, c_max * alpha0, coarse)
-    neck_prem = [alpha0 > 0, c_max >= 1, coarse >= alpha0, w_neck > 2 * c_max * alpha0]
-    rows.append(('neck_cap_assumptions_sat', neck_prem, c_max == z3.Q(6, 5), 'sat', 'QF_NRA'))
-    rows.append((
-        'coarsening_cap_preserves_neck_above_cap',
-        neck_prem,
-        2 * used >= w_neck,
-        'unsat',
-        'QF_NRA',
-    ))
-    # Negative control (SAT): without MaxAlphaCoarsening, budget coarsening k = sqrt(E / B) seals a 3 * alpha0 neck
-    E, B, k = z3.Reals('E B k')
-    rows.append((
-        'uncapped_budget_seals_neck_cliff_negative_control',
-        [alpha0 > 0, E > B, B > 0, k > 1, k * k * B == E, w_neck == 3 * alpha0],
-        2 * k * alpha0 > w_neck,
+        w * w + L * L > (opening_factor * alpha) * (opening_factor * alpha),
         'sat',
         'QF_NRA',
     ))
@@ -224,6 +241,8 @@ def performance_cliff_obligations():
 
 _MIN_NORMAL = 2.2250738585072014e-308  # 2^-1022
 _SAFE_GRID_LIMIT = float(1 << 52)
+_FAST_MIN = 2.0**-100
+_FAST_MAX = 2.0**100
 
 
 def _pow2_exp(v):
@@ -261,6 +280,11 @@ def _safe_unit(vx, vy, vz):
     m = _max_abs3(vx, vy, vz)
     if not (m > 0.0) or math.isinf(m):
         return None
+    if _FAST_MIN <= m <= _FAST_MAX:
+        l = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if not (l > 0.0):
+            return None
+        return (vx / l, vy / l, vz / l)
     e = _pow2_exp(m)
     sx, sy, sz = math.ldexp(vx, -e), math.ldexp(vy, -e), math.ldexp(vz, -e)
     l = math.sqrt(sx * sx + sy * sy + sz * sz)
@@ -393,7 +417,12 @@ def run(timeout_ms=120000):
     source_contract(WRAP_SOURCE, WRAP_ANCHORS)
     obligations = (
         grid_saturation_obligations()
-        + thin_plate_obligations()
+        + grid_mutated_rerun_obligations()
+        + norm_bits_obligations()
+        + width_and_thin_obligations()
+        + coarsening_cap_obligations()
+        + coarsening_cap_obligations(use_gt=False)
+        + coarsening_cap_obligations(uncapped=True)
         + performance_cliff_obligations()
     )
     rows = [

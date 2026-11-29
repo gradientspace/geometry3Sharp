@@ -1148,18 +1148,17 @@ small bound makes it impossible (UNSAT by the area); and the pair encoding on cr
 python3 -m unittest discover -s tools/Z3Pilot -p test_local_arithmetic_and_topology.py -v
 ```
 
-* `alpha_wrap_estimate.py` checks range obligations and documented performance cliffs of
-  `AlphaWrapEstimate` and budget coarsening (`MaxAlphaCoarsening`): exact binary64 integer range
-  (`<= 2^52 < 2^53`) and `Int64` non-saturation under `SafeGridLimit = 2^52`, sub-half-ULP behavior
-  of exact-bit keys on `[1, 2)` when `span / cell > 2^54` (exact agreement with infinite-precision
-  cells on `[1, 2)` once `workCell < 2^-52`, and conservative non-collapsing fallback in
-  `[2^-52, 2^-51)`), scale invariance and slab/cube/disc-rim bounds of the
-  thin-plate classifier, the documented narrow-slit over-estimation witness (`w < 0.5 alpha`,
-  `L > 4 alpha`), and the `40118` neck-closure cliff (`2 * UsedAlpha` vs full neck width) under
-  capped vs uncapped coarsening, together with `binary64` replays mirroring `PrepareFrame`,
-  `SafeLength`, `SafeUnit`, and `Cell` at UTM + `1e-12`, the `2^52` vs `1e18` counterexamples,
-  `2^-360`, `2^350`, and `2^±600`. Empirical density constants and full wrap triangle counts remain
-  outside this pilot.
+* `alpha_wrap_estimate.py` checks range obligations of `AlphaWrapEstimate` and the budget coarsening block of
+  `MeshAlphaWrap` (`MaxAlphaCoarsening`). Each unsat obligation reads its constants from the pinned C#
+  (`SafeGridLimit`, `WeldCells`, `ThinFactor`, `OpeningFactor`, the `Cell` clamp) and has a mutated rerun that goes sat:
+  `Cell` quotients stay below `2^53` and the clamp on the fast and the normalized path (rerun: limit `1e18`);
+  `NormBits` gives equal coordinates one key (rerun: no zero normalization); `IsOpenWidth` and `IsThinThickness`
+  decide in the normalized frame as in input units, in every branch (reruns: unscaled alpha, exponent off by one);
+  cube and slab bounds follow `ThinFactor`; the coarsening block (plain and rim branch, cap, limited branch) never
+  uses more than `alpha * max(1, MaxAlphaCoarsening)` (reruns: `<` instead of `>`, no cap). A documented slit
+  witness and `binary64` replays (Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` with its fast
+  branch, `Cell`: UTM + `1e-12`, `2^52` vs `1e18`, `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff) complete it. The call
+  sites in `Terms` / `LargestOpening` and the early checks of `PrepareFrame` are pinned, not modelled.
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v

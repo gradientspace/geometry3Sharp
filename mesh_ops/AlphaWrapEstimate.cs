@@ -22,18 +22,6 @@ namespace g3
         /// <summary> the grid cells per alpha of the weld </summary>
         public const double WeldCells = 8.0;
 
-        /// <summary>
-        /// The total area (summed in triangle order) of the triangles in components with an opening. tris holds three corners per
-        /// triangle. Vertices are welded by the cells of a grid of alpha / WeldCells (a soup of triangles with equal corners is welded, and so
-        /// are corners that differ by rounding; a crack wider than a cell is an opening of its own: a corner pair that straddles a cell
-        /// border makes a small local chain, not an opening), components are the vertex
-        /// connectivity of the triangles, an edge used by exactly one triangle is a boundary edge, and the boundary edges' vertex
-        /// chains are the openings: one whose bounding box diagonal is above OpeningFactor * alpha (a smaller hole is wrapped over
-        /// from the outside only) makes its component open. An estimate, not a decision: folds and
-        /// non-manifold edges are counted as they come. The width is an axis-aligned box diagonal, so it is not rotation invariant
-        /// (the same hole turned by 45 degrees changes it by up to 1.4), and a long thin slit counts as wide: near the threshold the
-        /// estimate steps by a factor of 2.
-        /// </summary>
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
         const double FastScaleMin = 7.888609052210118e-31; // 2^-100
         const double FastScaleMax = 1.2676506002282294e30; // 2^100
@@ -174,6 +162,18 @@ namespace g3
             return true;
         }
 
+        /// <summary>
+        /// The total area (summed in triangle order) of the triangles in components with an opening. tris holds three corners per
+        /// triangle. Vertices are welded by the cells of a grid of alpha / WeldCells (a soup of triangles with equal corners is welded, and so
+        /// are corners that differ by rounding; a crack wider than a cell is an opening of its own: a corner pair that straddles a cell
+        /// border makes a small local chain, not an opening), components are the vertex
+        /// connectivity of the triangles, an edge used by exactly one triangle is a boundary edge, and the boundary edges' vertex
+        /// chains are the openings: one whose bounding box diagonal is above OpeningFactor * alpha (a smaller hole is wrapped over
+        /// from the outside only) makes its component open. An estimate, not a decision: folds and
+        /// non-manifold edges are counted as they come. The width is an axis-aligned box diagonal, so it is not rotation invariant
+        /// (the same hole turned by 45 degrees changes it by up to 1.4), and a long thin slit counts as wide: near the threshold the
+        /// estimate steps by a factor of 2.
+        /// </summary>
         public static double OpenArea(List<Vector3d> tris, double alpha)
         {
             if (!PrepareFrame(tris, alpha, out List<Vector3d> work, out double workAlpha, out int scaleExp, out bool exactKeys))

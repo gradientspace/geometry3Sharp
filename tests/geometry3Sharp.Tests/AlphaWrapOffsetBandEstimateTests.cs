@@ -266,7 +266,8 @@ namespace geometry3Sharp.Tests
         }
 
         // the terms themselves (the function the frame normalization changes) over Similarity.All(): lengths scale with the frame, areas with its
-        // square, bit for bit in the 2^k frames (the normalization is by powers of two), within 1e-5 in the others (not the widest opening there: a
+        // square, bit for bit in the 2^k frames (the normalization is by powers of two, and the shift by the lower corner is exact for these shapes,
+        // whose coordinates are dyadic), within 1e-5 in the others (not the widest opening there: a
         // hole turned by 45 degrees changes it by up to 1.4, see Terms)
         [Theory]
         [InlineData("sheet")]
@@ -292,8 +293,12 @@ namespace geometry3Sharp.Tests
                 double[] got = { t.OpenArea, t.OpenBoundary, t.ThinArea, t.ThinRim, t.ThickSharp,
                     AlphaWrapEstimate.OpenArea(tris, alpha * s.Scale), AlphaWrapEstimate.LargestOpening(tris, alpha * s.Scale) };
                 for (int i = 0; i < want.Length; ++i) {
+                    // (the widest opening is an axis-aligned box diagonal: compared in the frames of scale and translation, not under rotation)
+                    bool rotated = !s.Rotation.EpsilonEqual(Matrix3d.Identity, 0);
+                    bool isArea = i == 0 || i == 2 || i == 5;
+                    double floor = isArea ? 1e-3 * len * len : 1e-3 * len;
                     if (s.IsExact) Assert.Equal(BitConverter.DoubleToInt64Bits(want[i]), BitConverter.DoubleToInt64Bits(got[i]));
-                    else if (i < 6) Assert.True(Math.Abs(got[i] - want[i]) <= 1e-5 * Math.Max(Math.Abs(want[i]), 1e-3 * len), $"{shape} {s.Name} term {i}: {got[i]} vs {want[i]}");
+                    else if (i < 6 || !rotated) Assert.True(Math.Abs(got[i] - want[i]) <= 1e-5 * Math.Max(Math.Abs(want[i]), floor), $"{shape} {s.Name} term {i}: {got[i]} vs {want[i]}");
                 }
             }
         }
@@ -389,9 +394,8 @@ namespace geometry3Sharp.Tests
             };
             double hugeOpening = AlphaWrapEstimate.LargestOpening(hugeSpan, 1e305);
             Assert.True(double.IsPositiveInfinity(hugeOpening));
-            // Narrower axis-aligned open square spanning [-1e308, +1e308] on x and [-1e307, +1e307] on y:
-            // hi.x - lo.x = 2e308 overflows double -> pre == 1, while perimeter and opening along x stay finite? No, 2e308 overflows;
-            // use [-9e307, +9e307] so hi - lo = 1.8e308 overflows (pre == 1), while a 0.25x sub-square stays finite on outputs.
+            // pre == 1 with a finite opening: an open square of side 2e307 near the lower end of a [-9e307, 9e307] span
+            // (hi.x - lo.x = 1.8e308 overflows double, so the half-scaled span is used while the outputs stay finite)
             double b9 = 9e307;
             var pre1Tris = new List<Vector3d> {
                 new Vector3d(-b9, 0, 0), new Vector3d(-b9 + 2e307, 0, 0), new Vector3d(-b9 + 2e307, 2e307, 0),
