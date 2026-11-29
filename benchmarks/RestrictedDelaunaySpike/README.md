@@ -122,3 +122,23 @@ samples, so the symbolic cascade was never reached on this set): `BisectorSide1`
 The spike's dual-edge test (`compute_facet`: circumcentres, an AABB ray query and float crossings) is 94-151 us of the
 spike's 228-318 us per vertex in the two prune runs. The clipping makes it redundant: a facet pqr is restricted iff a kind-3 vertex has the
 sites {p, q, r}, and that point is the ball centre. Without it the cut_lazy_prune_tri bound is 285-322 us.
+
+### Stage 1b exact mode (the library driver)
+
+`dotnet run -c Release --project benchmarks/RestrictedDelaunaySpike -- exact` runs the internal
+`RestrictedDelaunayRefinement` (exact clipping, `ExactRestrictedVoronoi`) on the same cases; raw output in
+`perf/stage1b-exact/exact.jsonl` (4-core Xeon 2.1 GHz, net10.0, one warm-up). The time gate of stage 1b is 446 us per
+output vertex on the smooth set at d120 (the probe's stop rule above).
+
+| case (d120) | status | output vertices | us / vertex | Hausdorff / r_max | min angle |
+|---|---|---|---|---|---|
+| sphere | Certified | 9518 | 158 | 0.028 | 30.38 |
+| ellipsoid | Certified | 8030 | 158 | 0.063 | 30.24 |
+| bumpy | Certified | 9445 | 200 | 0.084 | 30.42 |
+| torus | Certified | 7399 | 207 | 0.063 | 30.21 |
+
+All four are certified, closed, homeomorphic to the input and `NotCleanReason` "". Each run has a fixed cost of about
+0.25 s (box, initial sample, first diagram, final check): on the sphere d60 -> d120 the added vertices cost 131 us each.
+So the small cases cost more per vertex (d30: 640-1460 us, d60: 235-359 us), and so do the lenses (500-690 output
+vertices, 0.9-1.4 ms per vertex; certified for psi 45-300 with Hausdorff <= 0.85 r_max and min angle >= 30.18). Sharp
+lenses (psi 15, 30, 330) are reported `Uncertified` with the violations counted, never a false certificate.

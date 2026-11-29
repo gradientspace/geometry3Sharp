@@ -14,6 +14,9 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class RestrictedDelaunayRefinementTests
     {
+        // net48 has no Dictionary.GetValueOrDefault
+        static TV Get<TK, TV>(Dictionary<TK, TV> d, TK k) => d.TryGetValue(k, out TV v) ? v : default;
+
         // ---- inputs ----
 
         static DMesh3 Sphere(int n, Func<Vector3d, Vector3d> f)
@@ -212,17 +215,17 @@ namespace geometry3Sharp.Tests
                 foreach (var pc in rvd.Cell(i)) {
                     double a = 0;
                     for (int k = 1; k + 1 < pc.V.Length; ++k) a += 0.5 * (pc.V[k].P - pc.V[0].P).Cross(pc.V[k + 1].P - pc.V[0].P).Length;
-                    area[pc.T] = area.GetValueOrDefault(pc.T) + a;
+                    area[pc.T] = Get(area, pc.T) + a;
                     foreach (var q in pc.V)
                         if (q.Kind == 3) {
                             int[] s = new[] { i, q.A, q.B }.OrderBy(x => x).ToArray();
                             var key = (pc.T, s[0], s[1], s[2]);
-                            keys[key] = keys.GetValueOrDefault(key) + 1;
+                            keys[key] = Get(keys, key) + 1;
                         }
                 }
             for (int i = 0; i < rvd.SiteCount; ++i) Assert.All(rvd.Cell(i), pc => Assert.True(pc.V.Length >= 3));
             foreach (int t in input.TriangleIndices())
-                Assert.True(Math.Abs(area.GetValueOrDefault(t) - input.GetTriArea(t)) <= 1e-9 * input.GetTriArea(t) + 1e-15, $"triangle {t}: {area.GetValueOrDefault(t)} of {input.GetTriArea(t)}");
+                Assert.True(Math.Abs(Get(area, t) - input.GetTriArea(t)) <= 1e-9 * input.GetTriArea(t) + 1e-15, $"triangle {t}: {Get(area, t)} of {input.GetTriArea(t)}");
             Assert.NotEmpty(keys);
             Assert.All(keys.Values, n => Assert.Equal(3, n));
         }
