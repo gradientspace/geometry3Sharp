@@ -19,6 +19,20 @@ namespace geometry3Sharp.Tests
 
         // ---- inputs ----
 
+        // sin and cos without the platform libm (CI: the pinned outputs must be the same bits on Linux, Windows and arm64):
+        // a Taylor polynomial after reduction to [-pi, pi], only + - * (correctly rounded everywhere; no FMA in tests)
+        internal static double Sin(double x)
+        {
+            const double twoPi = 2 * Math.PI;
+            while (x > Math.PI) x -= twoPi;
+            while (x < -Math.PI) x += twoPi;
+            double x2 = x * x, term = x, sum = x;
+            for (int k = 1; k <= 20; ++k) { term *= -x2 / ((2 * k) * (2 * k + 1)); sum += term; }
+            return sum;
+        }
+
+        internal static double Cos(double x) => Sin(x + Math.PI / 2);
+
         internal static DMesh3 Sphere(int n, Func<Vector3d, Vector3d> f)
         {
             var m = new Sphere3Generator_NormalizedCube() { EdgeVertices = n, Radius = 1 }.Generate().MakeDMesh();
@@ -32,7 +46,7 @@ namespace geometry3Sharp.Tests
             for (int i = 0; i < nu; ++i)
                 for (int j = 0; j < nv; ++j) {
                     double u = 2 * Math.PI * i / nu, v = 2 * Math.PI * j / nv;
-                    m.AppendVertex(new Vector3d((R + r * Math.Cos(v)) * Math.Cos(u), (R + r * Math.Cos(v)) * Math.Sin(u), r * Math.Sin(v)));
+                    m.AppendVertex(new Vector3d((R + r * Cos(v)) * Cos(u), (R + r * Cos(v)) * Sin(u), r * Sin(v)));
                 }
             for (int i = 0; i < nu; ++i)
                 for (int j = 0; j < nv; ++j) {
@@ -47,19 +61,19 @@ namespace geometry3Sharp.Tests
         {
             double theta = psiDeg * Math.PI / 360;
             var m = new DMesh3();
-            int top = m.AppendVertex(new Vector3d(0, 0, 1 - Math.Cos(theta)));
+            int top = m.AppendVertex(new Vector3d(0, 0, 1 - Cos(theta)));
             var rings = new List<int[]>();
             for (int k = 1; k <= 2 * nphi - 1; ++k) {
                 double phi = theta * (k <= nphi ? k : 2 * nphi - k) / nphi;
-                double z = (Math.Cos(phi) - Math.Cos(theta)) * (k <= nphi ? 1 : -1);
+                double z = (Cos(phi) - Cos(theta)) * (k <= nphi ? 1 : -1);
                 var ring = new int[nu];
                 for (int i = 0; i < nu; ++i) {
                     double u = 2 * Math.PI * (i + 0.5 * (k % 2)) / nu;
-                    ring[i] = m.AppendVertex(new Vector3d(Math.Sin(phi) * Math.Cos(u), Math.Sin(phi) * Math.Sin(u), z));
+                    ring[i] = m.AppendVertex(new Vector3d(Sin(phi) * Cos(u), Sin(phi) * Sin(u), z));
                 }
                 rings.Add(ring);
             }
-            int bottom = m.AppendVertex(new Vector3d(0, 0, -(1 - Math.Cos(theta))));
+            int bottom = m.AppendVertex(new Vector3d(0, 0, -(1 - Cos(theta))));
             for (int i = 0; i < nu; ++i) m.AppendTriangle(top, rings[0][i], rings[0][(i + 1) % nu]);
             for (int k = 0; k + 1 < rings.Count; ++k) {
                 int[] r0 = rings[k], r1 = rings[k + 1];
@@ -84,8 +98,14 @@ namespace geometry3Sharp.Tests
 
         internal static DMesh3 Rotated(DMesh3 m)
         {
-            var q = new Quaterniond(new Vector3d(0.3, 0.7, 0.2).Normalized, 23.7);
-            foreach (int v in m.VertexIndices()) m.SetVertex(v, q * m.GetVertex(v));
+            // a rotation by 23.7 degrees about (0.3, 0.7, 0.2): the unit quaternion (w, q), v' = v + 2w (q x v) + 2 q x (q x v)
+            double half = 23.7 * Math.PI / 360;
+            Vector3d q = new Vector3d(0.3, 0.7, 0.2).Normalized * Sin(half);
+            double w = Cos(half);
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v), t = 2 * q.Cross(p);
+                m.SetVertex(v, p + w * t + q.Cross(t));
+            }
             return m;
         }
 
@@ -94,7 +114,7 @@ namespace geometry3Sharp.Tests
             switch (name) {
                 case "sphere": return Rotated(Sphere(12, p => p));
                 case "ellipsoid": return Rotated(Sphere(12, p => new Vector3d(p.x, 0.6 * p.y, 0.4 * p.z)));
-                case "bumpy": return Rotated(Sphere(16, p => p * (1 + 0.12 * Math.Sin(6 * p.x) * Math.Sin(6 * p.y) * Math.Sin(6 * p.z + 0.3))));
+                case "bumpy": return Rotated(Sphere(16, p => p * (1 + 0.12 * Sin(6 * p.x) * Sin(6 * p.y) * Sin(6 * p.z + 0.3))));
                 case "torus": return Rotated(Torus(1, 0.3, 48, 16));
                 case "lens90": return Rotated(Lens(90, 64, 10));
                 case "lens270": return Rotated(Lens(270, 64, 10));
@@ -353,7 +373,7 @@ namespace geometry3Sharp.Tests
         {
             // a torus with three sites on its centre circle: each cell is a tube sector (one component, chi 0)
             DMesh3 S = Torus(1, 0.3, 36, 12);
-            var rvd = Diagram(S, Enumerable.Range(0, 3).Select(k => new Vector3d(Math.Cos(2 * Math.PI * k / 3 + 0.1), Math.Sin(2 * Math.PI * k / 3 + 0.1), 0)).ToArray());
+            var rvd = Diagram(S, Enumerable.Range(0, 3).Select(k => new Vector3d(Cos(2 * Math.PI * k / 3 + 0.1), Sin(2 * Math.PI * k / 3 + 0.1), 0)).ToArray());
             for (int i = 8; i < 11; ++i) {
                 var s = rvd.Summary(i);
                 Assert.Equal(1, s.Components);
@@ -602,9 +622,9 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData("bumpy", 12, 0.0, "Certified V93 T182 I93 R0 0ce3017cd6302f80")]
-        [InlineData("torus", 10, 0.0, "Certified V43 T86 I43 R0 d9c07e87331943eb")]
-        [InlineData("ellipsoid", 10, 1.5, "Uncertified V24 T44 I24 R64 e2b8cbdaa2c9476a")]
+        [InlineData("bumpy", 12, 0.0, "Certified V93 T182 I93 R0 52282a84a4bc8600")]
+        [InlineData("torus", 10, 0.0, "Certified V44 T88 I44 R0 bd419c4796dbda52")]
+        [InlineData("ellipsoid", 10, 1.5, "Uncertified V24 T44 I24 R64 a1452c9294596e91")]
         public void Output_IsPinned(string name, int rmaxDivisor, double hminOverRmax, string expected)
         {
             DMesh3 input = Make(name);
