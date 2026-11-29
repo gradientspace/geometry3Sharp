@@ -633,8 +633,9 @@ namespace g3
             // and B (their placement and the difference), up to 4 Eps (|A| + |B|) / len, which turns r = S - A into an error |r| times that; the
             // differences and the dot and cross products add 4 Eps (|S| + |A| + |B|). For a short child edge next to long ones (a sliver) the
             // first term is far above the 4 cEps that rule 2 (c) assumed; that value stays the floor.
-            double nA = Hyp(Ax, Ay), nB = Hyp(Bx, By);
-            double dHop = Math.Max(4 * cEps, 8 * Eps * (Hyp(rx, ry) * (nA + nB) / len + Hyp(sx, sy) + nA + nB));
+            // (L1 norms: they bound the Euclidean ones from above and cost no root)
+            double nA = Math.Abs(Ax) + Math.Abs(Ay), nB = Math.Abs(Bx) + Math.Abs(By);
+            double dHop = Math.Max(4 * cEps, 8 * Eps * ((Math.Abs(rx) + Math.Abs(ry)) * (nA + nB) / len + Math.Abs(sx) + Math.Abs(sy) + nA + nB));
             double Pc = w.P + Math.Max(w.Sy, 0) + dHop;
             double tolS = Pc + 4 * cEps, h = Math.Abs(csy);
             // rule 4': within the distance error Xi (but beyond the position error) the window may still be collapsed to the ray along
@@ -715,7 +716,7 @@ namespace g3
             u0 = Math.Max(0, lo); u1 = Math.Min(len, hi);
             if (!(u1 > u0)) return;
             open = 2 * errU;
-            {
+            if (open > 1e-10 * extent) {     // (below, rule 2's 2 errU is already far under delta's and xiCap's scale: the charge would only cost time)
                 // what the opening costs in Xi (realisability, GEODESICS.md A.7 rule 2 (e), #1792). A point x of the child's interval beyond
                 // the crossing X of an end ray, the ray through the parent's clip end Xp, has the real path origin -> Xp -> x (Xp is in the
                 // parent's interval, so d(Xp) <= f(Xp) + Xi by realisability, and Xp and x lie on one face). So d(x) - f(x) <= Xi +
@@ -727,9 +728,17 @@ namespace g3
                 // D is certain has E_k decreasing (the range is below its zero c_k), so E_k(u0) bounds it; for an end whose D is uncertain the
                 // ray may not cross the line at all and E_k may be monotone either way, so only max(E_k(u0), E_k(u1)) does. The charge is the
                 // larger of the low and the high bound, each the smaller over the two pivots, never more than rule 2's Lipschitz 2 errU, plus
-                // the rounding of E and of the frame (in EndCharge). A ray nearly parallel to the edge has a large errU but a small E.
-                double e00 = EndCharge(t0, u0, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy, dHop), e01 = EndCharge(t0, u1, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy, dHop);
-                double e10 = EndCharge(t1, u0, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy, dHop), e11 = EndCharge(t1, u1, aIsP, len, Ax, Ay, ux, uy, rx, ry, csx, csy, dHop);
+                // the rounding of E and of the frame (in EndE). A ray nearly parallel to the edge has a large errU but a small E.
+                // E_k(u) = |S Xp_k| + |Xp_k x(u)| - |S x(u)| in the child's frame (S at (csx, csy), csy <= 0), with the rounding of E and the frame:
+                // the first and the last length are shared by both ends and both pivots
+                double sgn = (ux * ry - uy * rx) > 0 ? -1 : 1;          // the orientation that puts S at y = csy <= 0
+                double p0x = ux * (t0 - Ax) - uy * Ay, p0y = sgn * (-ux * Ay - uy * (t0 - Ax));
+                double p1x = ux * (t1 - Ax) - uy * Ay, p1y = sgn * (-ux * Ay - uy * (t1 - Ax));
+                double a0 = Hyp(p0x - csx, p0y - csy), a1 = Hyp(p1x - csx, p1y - csy);
+                double x0 = aIsP ? u0 : len - u0, x1 = aIsP ? u1 : len - u1;
+                double c0 = Hyp(x0 - csx, csy), c1 = Hyp(x1 - csx, csy);
+                double e00 = EndE(a0, Hyp(x0 - p0x, p0y), c0, dHop), e01 = EndE(a0, Hyp(x1 - p0x, p0y), c1, dHop);
+                double e10 = EndE(a1, Hyp(x0 - p1x, p1y), c0, dHop), e11 = EndE(a1, Hyp(x1 - p1x, p1y), c1, dHop);
                 // a snapped pivot at a flat c may lie up to Es beyond the parent's interval (the closed clips): the real path then turns at the
                 // interval's end, which costs at most twice that gap more
                 double g0 = snap0 ? 2 * Math.Max(0, w.B0 - xc) : 0, g1 = snap1 ? 2 * Math.Max(0, xc - w.B1) : 0;
@@ -744,19 +753,9 @@ namespace g3
             Finish(ref cw2, e2, s2);
         }
 
-        // the realisability cost E(x) of the child's interval end u (parameter along P -> Q) against the pivot Xp = (t, 0) of the parent
-        // edge (see MakeChild), in the child's canonical frame (S at (csx, csy), csy <= 0), with the rounding of E and the frame
-        double EndCharge(double t, double u, bool aIsP, double len, double Ax, double Ay, double ux, double uy,
-            double rx, double ry, double csx, double csy, double dHop)
-        {
-            double sgn = (ux * ry - uy * rx) > 0 ? -1 : 1;          // the orientation that puts S at y = csy <= 0
-            double px = t - Ax, py = -Ay;
-            double xpx = ux * px + uy * py, xpy = sgn * (ux * py - uy * px);
-            double xc = aIsP ? u : len - u;
-            double a = Hyp(xpx - csx, xpy - csy), b = Hyp(xc - xpx, xpy), c = Hyp(xc - csx, csy);
-            double e = a + b - c;
-            return Math.Max(e, 0) + 8 * Eps * (a + b + c) + 4 * dHop;
-        }
+        // E = a + b - c (see MakeChild) with the rounding of the three lengths (each a Hyp of rounded differences: 4 Eps relative, doubled) and
+        // of the frame (S and Xp each within the hop error dHop: a moves by 2 dHop, b and c by dHop)
+        static double EndE(double a, double b, double c, double dHop) => Math.Max(a + b - c, 0) + 8 * Eps * (a + b + c) + 4 * dHop;
 
         // the largest position error (in cEps) at which a pin may drop its angle term: the slack every pseudo-source window carries
         internal const double PinSlack = 64;

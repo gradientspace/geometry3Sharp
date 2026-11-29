@@ -1240,6 +1240,7 @@ Xi is a distance error that also holds the openings, not a position error. Four 
 - Emission: P = cEps (the rounding of `Place`).
 - Child: P_c = P + max(Sy, 0) + delta_hop. These are the clamp of Sy to 0 and the frame change.
   - delta_hop = max(4 cEps, 8 Eps (|r| (|A| + |B|) / len + |S| + |A| + |B|)), with r = S - A, A and B the child edge's ends in the parent frame, and len its length.
+  - The code takes the norms as L1 norms (|x| + |y|). They are at least the Euclidean ones, so the bound only grows, and they need no square root.
   - The unit direction (B - A) / len carries the rounding of A and B (their placement and the difference), up to 4 Eps (|A| + |B|) / len. That turns into an error of |r| times it in the child's coordinates of S.
   - The differences and the dot and cross products add up to 4 Eps (|S| + |A| + |B|). The factor 8 doubles both.
   - Rule 2 (c) assumed 4 cEps, which is too small for a short child edge next to long ones (a sliver: 1e-7 against 1) and for an origin far beyond the extent (long unfoldings). That value stays the floor.
@@ -1311,6 +1312,8 @@ where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_
 *Rounding margins of E (8 Eps (a + b + c) + 16 cEps).*
 - Each of the lengths a = |S Xp|, b = |Xp x|, c = |S x| is a `Hyp` of two rounded differences. Its relative error is at most 4 Eps (1 per difference, at most 2 for the root of the sum of squares), so the computed a + b - c is within 4 Eps (a + b + c) of the exact value. The margin doubles that.
 - S and Xp are expressed in the child's frame by the frame change, each within 4 cEps. a moves by at most 8 cEps, b and c by at most 4 cEps each: 16 cEps.
+
+*Small openings.* The charge is computed only when 2 errU > 1e-10 of the extent. Below that the old charge 2 errU stays: it is an upper bound of the new one, so the shortcut is sound, and it keeps the cost of the charge off the many windows with tiny openings (plane and ridge grids: +22 % time without it, -3 % / +4 % with it).
 
 *Accuracy.* With xi small, merges (rule "Merging", |c_w - c_b| <= delta = 1e-12 extent) happen again where the bloated xi used to exceed `xiCap`.
 - A merged window reports its own f, so `Distance` can move by up to 2 delta, still charged in xi.
