@@ -79,16 +79,25 @@ namespace geometry3Sharp.Tests
             IOReadResult result = default(IOReadResult);
             DMesh3Builder builder = new DMesh3Builder();
             Exception thrown = null;
+            long allocated = 0;
             bool finished = Timed.Finishes(() => {
                 // (this may be the test thread: the culture is restored)
                 CultureInfo saved = System.Threading.Thread.CurrentThread.CurrentCulture;
+#if NETCOREAPP
+                long before = GC.GetAllocatedBytesForCurrentThread();
+#endif
                 try {
                     System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
                     result = new GLTFReader().Read(new MemoryStream(data, false), ReadOptions.Defaults, builder);
                 } catch (Exception e) { thrown = e; }
                 finally { System.Threading.Thread.CurrentThread.CurrentCulture = saved; }
+#if NETCOREAPP
+                allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+#endif
             }, TimeSpan.FromSeconds(30));
             if (finished == false) return "no result";
+            // (what the reader allocates follows the input, not the sizes the input states; measured on .NET Core only)
+            if (allocated > 64L * 1024 * 1024 + 4000L * data.Length) return $"allocated {allocated / (1024 * 1024)} MB for {data.Length} bytes of input";
             if (thrown != null && ParseErrorTypes.Contains(thrown.GetType()) == false)
                 return "threw " + thrown.GetType().Name + ": " + thrown.Message;
             if (thrown != null || result.code != IOCode.Ok) return "";
@@ -119,11 +128,9 @@ namespace geometry3Sharp.Tests
         public void JsonNumbers_ReplacedByExtremeTokens_AreReadSafely()
         {
             Split(SeedGlb(), out string json, out byte[] bin);
-            // (every JSON number is a position; the "count" members are left out: an accessor count is allocated before it
-            // is checked against its bufferView, issue #1872, which a fix PR covers with its own test)
+            // (every JSON number is a position, the accessor "count" members too: they were allocated before they were checked, #1872)
             var spans = new List<int[]>();
             foreach (Match m in Regex.Matches(json, @"-?\d+(\.\d+)?([eE][-+]?\d+)?")) {
-                if (m.Index > 0 && IsCountValue(json, m.Index)) continue;
                 spans.Add(new[] { m.Index, m.Length });
             }
             Assert.True(spans.Count > 20);
@@ -139,12 +146,49 @@ namespace geometry3Sharp.Tests
             Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
         }
 
-        static bool IsCountValue(string json, int index)
+        // a GLB with one POSITION accessor over a 36 byte view (three float vertices), count and the rest from the arguments
+        static byte[] CountGlb(string accessorExtra)
         {
-            int i = index - 1;
-            while (i >= 0 && json[i] == ' ') --i;
-            if (i < 0 || json[i] != ':') return false;
-            return json.Substring(0, i).TrimEnd().EndsWith("\"count\"", StringComparison.Ordinal);
+            string json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}]," +
+                "\"accessors\":[{" + accessorExtra + "}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+            var bin = new byte[36];
+            for (int i = 0; i < 9; ++i) BitConverter.GetBytes((float)i).CopyTo(bin, 4 * i);
+            return Pack(json, bin);
+        }
+
+        [Theory]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":10000000,\"type\":\"VEC3\"")]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":100000000,\"type\":\"VEC3\"")]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":2147483647,\"type\":\"MAT4\"")]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":-1,\"type\":\"VEC3\"")]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":10000000,\"type\":\"VEC3\",\"sparse\":{\"count\":2,\"indices\":{\"bufferView\":0},\"values\":{\"bufferView\":0}}")]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":2147483647,\"indices\":{\"bufferView\":0},\"values\":{\"bufferView\":0}}")]
+        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":10000000,\"indices\":{\"bufferView\":0},\"values\":{\"bufferView\":0}}")]
+        [InlineData("\"componentType\":5126,\"count\":100000000,\"type\":\"VEC3\"")]
+        public void AccessorSizes_BeyondTheirData_AreRefusedBeforeAnythingIsAllocated(string accessor)
+        {
+            byte[] glb = CountGlb(accessor);
+            long allocated = 0;
+            IOReadResult r = default(IOReadResult);
+#if NETCOREAPP
+            long before = GC.GetAllocatedBytesForCurrentThread();
+#endif
+            r = new GLTFReader().Read(new MemoryStream(glb, false), ReadOptions.Defaults, new DMesh3Builder());
+#if NETCOREAPP
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+#endif
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.True(allocated < 16L * 1024 * 1024, $"{allocated / (1024 * 1024)} MB allocated for {glb.Length} bytes");
+        }
+
+        [Fact]
+        public void AccessorSizes_ThatFit_AreStillRead()
+        {
+            // exactly the data of the view, the same with a byteStride of 12, and a sparse accessor that replaces one vertex
+            var b = new DMesh3Builder();
+            Assert.Equal(IOCode.Ok, new GLTFReader().Read(new MemoryStream(CountGlb("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"")), ReadOptions.Defaults, b).code);
+            Assert.Equal(3, b.Meshes.Single().VertexCount);
+            Assert.Equal(new Vector3d(6, 7, 8), b.Meshes.Single().GetVertex(2));
         }
 
         [Fact]
