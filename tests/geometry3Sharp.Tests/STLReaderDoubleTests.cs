@@ -114,17 +114,16 @@ namespace geometry3Sharp.Tests
             AssertSameVertices(sphere, read);
         }
 
-        // ascii text with the shortest round-trip digits of every coordinate ("R"), as a double-precision tool writes it
+        // ascii text with the shortest round-trip digits of every coordinate (MeshIOUtil.FormatDouble, the same on every framework), as a double-precision tool writes it
         static string AsciiShortest(DMesh3 mesh)
         {
-            var ic = System.Globalization.CultureInfo.InvariantCulture;
             var sb = new System.Text.StringBuilder("solid shortest\n");
             foreach (int t in mesh.TriangleIndices()) {
                 sb.Append("facet normal 0 0 0\nouter loop\n");
                 Index3i tri = mesh.GetTriangle(t);
                 for (int j = 0; j < 3; ++j) {
                     Vector3d p = mesh.GetVertex(tri[j]);
-                    sb.Append("vertex ").Append(p.x.ToString("R", ic)).Append(' ').Append(p.y.ToString("R", ic)).Append(' ').Append(p.z.ToString("R", ic)).Append('\n');
+                    sb.Append("vertex ").Append(MeshIOUtil.FormatDouble(p.x)).Append(' ').Append(MeshIOUtil.FormatDouble(p.y)).Append(' ').Append(MeshIOUtil.FormatDouble(p.z)).Append('\n');
                 }
                 sb.Append("endloop\nendfacet\n");
             }
@@ -214,10 +213,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Ascii_Welds_CompareInDouble()
         {
-            const string F = "R";
-            var ic = System.Globalization.CultureInfo.InvariantCulture;
             double x = 632117.25, y = 5712043.5, z = 113.75;
-            string V(double a, double b, double c) => "vertex " + a.ToString(F, ic) + " " + b.ToString(F, ic) + " " + c.ToString(F, ic) + "\n";
+            string V(double a, double b, double c) => "vertex " + MeshIOUtil.FormatDouble(a) + " " + MeshIOUtil.FormatDouble(b) + " " + MeshIOUtil.FormatDouble(c) + "\n";
             string tri(string a, string b, string c) => "facet normal 0 0 1\nouter loop\n" + a + b + c + "endloop\nendfacet\n";
             string p0 = V(x, y, z), p0b = V(x + 1e-9, y, z), p1 = V(x + 0.1, y, z), p2 = V(x, y + 0.1, z), p3 = V(x + 0.1, y + 0.1, z);
             string stl = "solid t\n" + tri(p0, p1, p2) + tri(p0b, p3, p1) + "endsolid t\n";
@@ -252,7 +249,7 @@ namespace geometry3Sharp.Tests
         public void Ascii_SeveralSolids_VertexBeforeAnySolid_ReaderUsedTwice()
         {
             double u = 632117.123456789;
-            string a = u.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            string a = MeshIOUtil.FormatDouble(u);
             string first = "outer loop\nvertex " + a + " 0 0\nvertex 0 1 0\nvertex 0 0 1\nendloop\n";
             string two = "solid a\n" + Tri(a + " 1 1", "1 2 1", "1 1 2") + "endsolid a\nsolid b\n" + Tri(a + " 5 5", "5 6 5", "5 5 6") + "endsolid b\n";
             var reader = new STLReader();
@@ -278,8 +275,8 @@ namespace geometry3Sharp.Tests
             var lo = new Vector3d(632117.25, 5712043.5, 113.75);
             DMesh3 box = Box(lo, lo + new Vector3d(0.3, 0.2, 0.1));
             string text = AsciiShortest(box);
-            string corner = lo.x.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-            string moved = (lo.x + 1e-9).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            string corner = MeshIOUtil.FormatDouble(lo.x);
+            string moved = MeshIOUtil.FormatDouble(lo.x + 1e-9);
             int at = text.IndexOf("vertex " + corner + " ", StringComparison.Ordinal);
             Assert.True(at >= 0);
             text = text.Substring(0, at) + "vertex " + moved + " " + text.Substring(at + ("vertex " + corner + " ").Length);
@@ -315,6 +312,60 @@ namespace geometry3Sharp.Tests
             var expected = new HashSet<Vector3d>(sphere.Vertices().Select(v => new Vector3d(2 * (float)v.x, 2 * (float)v.y, 2 * (float)v.z)));
             foreach (Vector3d p in read.Vertices())
                 Assert.Contains(p, expected);
+        }
+    
+        // MeshIOUtil.FormatFixed computed exactly (the .NET Framework path) equals .NET Core's "F" text, ties and signs included;
+        // on .NET Framework, where "F" keeps 15 significant digits, only the platform comparison is skipped
+        [Fact]
+        public void FormatFixed_ExactPath_EqualsTheCorrectlyRoundedText()
+        {
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            var values = new List<double> { 0, -0.0, 0.5, -0.5, 1.5, 2.5, 0.125, -0.125, 0.1, 632117.55, 5712043.5, 1e-20, -1e-20,
+                double.Epsilon, -double.Epsilon, 1e20, 123456789012345678, double.MaxValue, 0.045, 9.995, 1.0 / 3 };
+            var rnd = new Random(1803);
+            for (int k = 0; k < 2000; ++k) {
+                double v = (rnd.NextDouble() - 0.5) * Math.Pow(10, rnd.Next(-25, 25));
+                values.Add(v);
+                values.Add(BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(v) & ~0xFFFFFL));   // few mantissa bits: ties at some count
+            }
+            bool platformExact = MeshIOUtil.PlatformFixedFormatIsExact;
+            try {
+                MeshIOUtil.ForceExactFixedFormat = true;
+                foreach (double v in values)
+                    foreach (int d in new[] { 0, 1, 2, 3, 7, 15, 17, 20 }) {
+                        string exact = MeshIOUtil.FormatFixed(v, d);
+                        if (platformExact)
+                            Assert.Equal(v.ToString("F" + d, ic), exact);
+                        // with 17 or more significant digits the text reads back to v exactly (on every framework)
+                        if (v != 0 && Math.Floor(Math.Log10(Math.Abs(v))) + 1 + d >= 17)
+                            Assert.True(MeshIOUtil.ParseDouble(exact) == v, $"{v:R} F{d}: {exact}");
+                    }
+                Assert.Equal("-0.00", MeshIOUtil.FormatFixed(-0.0, 2));
+                Assert.Equal("0.13", MeshIOUtil.FormatFixed(0.125, 2));
+                Assert.Equal("632117.550000000046566", MeshIOUtil.FormatFixed(632117.55, 15));
+            } finally {
+                MeshIOUtil.ForceExactFixedFormat = false;
+            }
+        }
+
+        // the writer's ascii text with the exact path is the text of the platform path (byte for byte on .NET Core): the output does
+        // not depend on the framework, and its round trip is the one the tests above check
+        [Fact]
+        public void Ascii_Writer_SameTextOnTheExactPath()
+        {
+            DMesh3 sphere = Sphere(new Vector3d(5000, -3000, 700), 0.01, 8);
+            string platform = WriteAscii(sphere), exact;
+            try {
+                MeshIOUtil.ForceExactFixedFormat = true;
+                exact = WriteAscii(sphere);
+            } finally {
+                MeshIOUtil.ForceExactFixedFormat = false;
+            }
+            if (MeshIOUtil.PlatformFixedFormatIsExact)
+                Assert.Equal(platform, exact);
+            DMesh3 read = ReadAscii(exact);
+            Assert.True(read.IsClosed());
+            AssertSameVertices(sphere, read);
         }
     }
 }
