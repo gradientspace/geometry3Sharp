@@ -2432,5 +2432,243 @@
    "ScaleExp": 20,
    "CheckScaleInvariance": true
   }
+ },
+ {
+  "name": "bool/chain/plate-4bores",
+  "demo": "boolean",
+  "p": {
+   "Engine": "chain",
+   "ChainBores": 4,
+   "ShowInputs": false
+  }
+ },
+ {
+  "name": "bool/imprint/flange-pocket",
+  "demo": "boolean",
+  "p": {
+   "Engine": "imprint",
+   "ShapeA": "flange",
+   "ShapeB": "pocket",
+   "ShowInputs": false
+  }
+ },
+ {
+  "name": "repair/flange/soup-crack1e-5",
+  "demo": "repair",
+  "p": {
+   "Shape": "flange",
+   "Unweld": true,
+   "CrackExp": 5,
+   "View": "after"
+  }
+ },
+ {
+  "name": "repair/assembly/soup",
+  "demo": "repair",
+  "p": {
+   "Shape": "assembly",
+   "Unweld": true,
+   "View": "after"
+  }
+ },
+ {
+  "name": "remesh/simplify/flange",
+  "demo": "remesh",
+  "p": {
+   "Mode": "simplify",
+   "Shape": "flange",
+   "ReduceFraction": 0.4,
+   "MaxDeviationRel": 0.005
+  }
+ },
+ {
+  "name": "wrap/flange-pins/default",
+  "demo": "wrap",
+  "p": {
+   "Shape": "flange-pins"
+  }
+ },
+ {
+  "name": "contour/adc-csg/default",
+  "demo": "contour",
+  "p": {
+   "Mode": "adc-csg",
+   "CellSize": 0.08,
+   "AdaptiveTolerance": 0.25
+  }
+ },
+ {
+  "name": "contour/loft-stack/default",
+  "demo": "contour",
+  "p": {
+   "Mode": "loft-stack",
+   "LoftSides": 16
+  }
+ },
+ {
+  "name": "quad/torus/default",
+  "demo": "quad",
+  "p": {
+   "Shape": "torus",
+   "RelativeEdge": 0.08
+  }
+ },
+ {
+  "name": "quad/l-bracket/creases",
+  "demo": "quad",
+  "p": {
+   "Shape": "l-bracket",
+   "RelativeEdge": 0.1,
+   "PreserveCreases": true
+  }
+ },
+ {
+  "name": "geodesic/torus/exact-path",
+  "demo": "geodesic",
+  "p": {
+   "Shape": "torus",
+   "Method": "exact",
+   "ShowPath": true
+  }
+ },
+ {
+  "name": "geodesic/genus2/intrinsic-heat",
+  "demo": "geodesic",
+  "p": {
+   "Shape": "genus2",
+   "Method": "intrinsic-heat",
+   "ShowPath": true
+  }
+ },
+ {
+  "name": "tet/box/default",
+  "demo": "tet",
+  "p": {
+   "Shape": "box",
+   "RelativeAlpha": 12
+  }
+ },
+ {
+  "name": "tet/l-bracket/creases",
+  "demo": "tet",
+  "p": {
+   "Shape": "l-bracket",
+   "RelativeAlpha": 12,
+   "CreaseAngle": 30
+  }
+ },
+ {
+  "name": "analysis/rib/thickness",
+  "demo": "analysis",
+  "p": {
+   "Mode": "thickness",
+   "Shape": "rib"
+  }
+ },
+ {
+  "name": "analysis/torus/curvature-gauss",
+  "demo": "analysis",
+  "p": {
+   "Mode": "curvature-gauss",
+   "Shape": "torus"
+  }
+ },
+ {
+  "name": "analysis/flange/deviation",
+  "demo": "analysis",
+  "p": {
+   "Mode": "deviation",
+   "Shape": "flange",
+   "CertifiedHausdorff": true
+  }
+ },
+ {
+  "name": "uv/torus/auto",
+  "demo": "uv",
+  "p": {
+   "Shape": "torus",
+   "Method": "Auto"
+  }
+ },
+ {
+  "name": "uv/l-bracket/charts-2d",
+  "demo": "uv",
+  "p": {
+   "Shape": "l-bracket",
+   "Method": "Charts",
+   "ViewMode": "2d"
+  }
+ },
+ {
+  "name": "mesh2d/quality-holes/default",
+  "demo": "mesh2d",
+  "p": {
+   "Mode": "quality-holes",
+   "MinAngle": 25,
+   "MaxArea": 0.25
+  }
+ },
+ {
+  "name": "mesh2d/clipper-ops/default",
+  "demo": "mesh2d",
+  "p": {
+   "Mode": "clipper-ops",
+   "OffsetDistance": 0.12
+  }
+ },
+ {
+  "name": "terrain/slope/default",
+  "demo": "terrain",
+  "p": {
+   "Mode": "slope",
+   "SlopeRatio": 1.5,
+   "PadElevation": 2.0
+  }
+ },
+ {
+  "name": "terrain/slope/utm-localframe",
+  "demo": "terrain",
+  "p": {
+   "Mode": "slope",
+   "SlopeRatio": 1.5,
+   "PadElevation": 2.0,
+   "UtmLocalFrame": true
+  }
+ },
+ {
+  "name": "terrain/tin/default",
+  "demo": "terrain",
+  "p": {
+   "Mode": "tin",
+   "TinEpsilon": 0.15
+  }
+ },
+ {
+  "name": "terrain/csf/default",
+  "demo": "terrain",
+  "p": {
+   "Mode": "csf",
+   "ClothResolution": 2.0
+  }
+ },
+ {
+  "name": "deform/bar/arap-bend",
+  "demo": "deform",
+  "p": {
+   "Method": "arap",
+   "Shape": "bar",
+   "Motion": "bend",
+   "Amount": 0.45
+  }
+ },
+ {
+  "name": "deform/bar/biharmonic-twist",
+  "demo": "deform",
+  "p": {
+   "Method": "biharmonic",
+   "Shape": "bar",
+   "Motion": "twist",
+   "Amount": 0.45
+  }
  }
 ]
