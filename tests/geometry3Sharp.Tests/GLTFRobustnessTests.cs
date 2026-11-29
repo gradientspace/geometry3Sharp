@@ -128,9 +128,12 @@ namespace geometry3Sharp.Tests
         public void JsonNumbers_ReplacedByExtremeTokens_AreReadSafely()
         {
             Split(SeedGlb(), out string json, out byte[] bin);
-            // (every JSON number is a position, the accessor "count" members too: they were allocated before they were checked, #1872)
+            // (every JSON number is a position, except the "count" members: AccessorSizes_BeyondTheirData_... below covers the sizes with
+            // counts that are cheap to refuse and, on a library without the check of #1872, cost an allocation of hundreds of MB, not
+            // tens of GB, which the extreme tokens here would ask for and which stalls a machine)
             var spans = new List<int[]>();
             foreach (Match m in Regex.Matches(json, @"-?\d+(\.\d+)?([eE][-+]?\d+)?")) {
+                if (m.Index > 0 && IsCountValue(json, m.Index)) continue;
                 spans.Add(new[] { m.Index, m.Length });
             }
             Assert.True(spans.Count > 20);
@@ -158,13 +161,12 @@ namespace geometry3Sharp.Tests
 
         [Theory]
         [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":10000000,\"type\":\"VEC3\"")]
-        [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":100000000,\"type\":\"VEC3\"")]
         [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":2147483647,\"type\":\"MAT4\"")]
         [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":-1,\"type\":\"VEC3\"")]
         [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":10000000,\"type\":\"VEC3\",\"sparse\":{\"count\":2,\"indices\":{\"bufferView\":0},\"values\":{\"bufferView\":0}}")]
         [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":2147483647,\"indices\":{\"bufferView\":0},\"values\":{\"bufferView\":0}}")]
         [InlineData("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":10000000,\"indices\":{\"bufferView\":0},\"values\":{\"bufferView\":0}}")]
-        [InlineData("\"componentType\":5126,\"count\":100000000,\"type\":\"VEC3\"")]
+        [InlineData("\"componentType\":5126,\"count\":10000000,\"type\":\"VEC3\"")]
         public void AccessorSizes_BeyondTheirData_AreRefusedBeforeAnythingIsAllocated(string accessor)
         {
             byte[] glb = CountGlb(accessor);
@@ -189,6 +191,14 @@ namespace geometry3Sharp.Tests
             Assert.Equal(IOCode.Ok, new GLTFReader().Read(new MemoryStream(CountGlb("\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"")), ReadOptions.Defaults, b).code);
             Assert.Equal(3, b.Meshes.Single().VertexCount);
             Assert.Equal(new Vector3d(6, 7, 8), b.Meshes.Single().GetVertex(2));
+        }
+
+        static bool IsCountValue(string json, int index)
+        {
+            int i = index - 1;
+            while (i >= 0 && json[i] == ' ') --i;
+            if (i < 0 || json[i] != ':') return false;
+            return json.Substring(0, i).TrimEnd().EndsWith("\"count\"", StringComparison.Ordinal);
         }
 
         [Fact]
