@@ -20,7 +20,7 @@
 | spheres n=32 | Union / Intersection / Difference | 157.3 % / 110.8 % / 154.4 % | 21.2 % / 19.1 % / 20.4 % |
 | boxes, flush faces | Union / Intersection / Difference | 22.7–25.5 % | 15.7–17.1 % |
 
-  The gradient now costs about **19–21 %** of the Boolean on `spheres n=32`, against the plan's target of **< 5 %** for $V$. The spike's scratch probe measured `1.9–2.4 %` (`fastV`); the shipped path does not reach that, so the target is **not met** (the reason is below), and the earlier "before" figure of `137–171 %` (49k + 49k spheres, spike `3-0`) is superseded by the table.
+  The gradient now costs about **19–21 %** of the Boolean on `spheres n=32`, against the plan's former target of **< 5 %** for $V$. The spike's scratch probe measured `1.9–2.4 %` (`fastV`); the shipped path does not reach that. **Decided by the owner 2026-11-29: the certified ~20 % serial overhead is accepted and `< 5 %` is not chased first** (the reason for the gap is below), and the earlier "before" figure of `137–171 %` (49k + 49k spheres, spike `3-0`) is superseded by the table.
 - **Why the shipped path is slower than the probe, and what that means for the target:**
   - **Probe (Spike `3-0`):** it accumulated the uncut triangles in raw double, **with no error bounds**, on spheres of about 49k triangles each (`n = 64`, `95.8 %` uncut); the probe is an uncommitted scratch measurement, so this description of it comes from the planning session and cannot be re-checked in the repository.
   - **#1755 (checked in `mesh_ops/BooleanVolumeGradient.cs`):** it computes **certified `ExactInterval` enclosures** (`TwoDiff` for the input differences, directed outward rounding per operation) and runs **serially**, measured on `spheres n=32` (`85–92 %` uncut in the benchmark README; `91.7 %` in the planning session's count).
@@ -89,7 +89,7 @@ Outputs include exact `Value`, sound `ErrorBound`, `FlushContacts` (kink indicat
 
 ## Steps
 
-1. **Partly done (#1755):** the untouched-triangle fast path (uncut kept pieces compute exact gradients directly from input vertex triples with `TwoDiff` and a result-vertex origin, without `BigInteger` point materialization). **Open:** bring the cost from `19–21 %` to the target `< 5 %` of the Boolean for $V$ (first find why the shipped path is slower than the spike probe), and, only if a parallel path is added, a deterministic parallel block reduction (bit-identical across thread counts).
+1. **Partly done (#1755):** the untouched-triangle fast path (uncut kept pieces compute exact gradients directly from input vertex triples with `TwoDiff` and a result-vertex origin, without `BigInteger` point materialization). **Closed by the owner's decision of 2026-11-29 (#1774):** the certified ~20 % serial overhead of #1755 is accepted and `< 5 %` is not chased first; a later optimisation (a running-error-bound accumulation or a deterministic parallel block reduction, bit-identical across thread counts) stays optional.
 2. Implement `ComputeFirstMoment`, `ComputeSecondMoment`, weighted linear depth integral, `ExactMeshBoolean.SkipMeshOutput`, and the additive `BooleanVolumeGradient` members (`PullbackSE3` / `PullbackParameters`), adding C# source contracts to `tools/Z3Pilot/boolean_next_phase_spikes.py` for the moment formulas.
 3. Add committed `benchmarks/BooleanVolumeGradient/` modes to produce formal reproducible before/after timings.
 4. Add an end-to-end procedural inverse-design test (e.g., optimize $SE(3)$ pose of a ballast/cutout solid via L-BFGS / gradient descent to hit target volume + CoM + principal inertia alignment — proving zero-noise convergence across topology-changing cuts!).
@@ -99,7 +99,7 @@ Outputs include exact `Value`, sound `ErrorBound`, `FlushContacts` (kink indicat
 
 - Existing `BooleanVolumeGradient` tests pass (not bit-identical to the pre-#1755 values; accepted, see Current state).
 - $V, M_1, M_2$ and $SE(3)$ translation/rotation gradients match central finite differences to `< 1e-8` relative on unit, rotated, and `2^-10`/`2^10`-scaled smooth configurations and `< 1e-4` on rotated UTM `1e7` frames (binary64 central-FD cancellation limit), while the `Similarity.All()` invariance follows the CLAUDE.md rule: the `2^k` scales give bit-identical results, and the other similarities are checked within a stated tolerance.
-- Committed `benchmarks/BooleanVolumeGradient` confirms the untouched-triangle fast path brings $V$ overhead below `5%` (now `19–21 %` after #1755) and full $V + M_1 + M_2$ overhead below `20%` of boolean time.
+- Committed `benchmarks/BooleanVolumeGradient` confirms the untouched-triangle fast path records the $V$ overhead (`19–21 %` after #1755, accepted by the owner 2026-11-29; the former `< 5 %` bar is dropped) and keeps full $V + M_1 + M_2$ overhead below `20%` of boolean time if that stays reachable with sound bounds (otherwise the benchmark states the measured figure).
 - End-to-end optimization test converges cleanly across a crossing/topology event using `SkipMeshOutput = true`.
 - Serial == parallel bit-identical (if a parallel path exists); full local CI, `dotnet pack`, and independent review green.
 
