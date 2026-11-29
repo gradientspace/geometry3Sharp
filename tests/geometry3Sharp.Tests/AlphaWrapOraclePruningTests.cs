@@ -68,6 +68,40 @@ namespace geometry3Sharp.Tests
             return list;
         }
 
+        // the oracle's decisions are the same in every 2^k frame (bit for bit: the box, slab and face tests and the entry parameter scale with the
+        // frame), and in the other frames of Similarity.All() the queries run without failing and agree with the identity on the clear cases
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void Queries_AreInvariant_UnderSimilarities(string name)
+        {
+            Similarity sim = Similarity.ByName(name);
+            var tris = Input(out var points);
+            var id = new AlphaWrapOracle(tris, points);
+            var moved = new AlphaWrapOracle(tris.Select(sim.Apply).ToList(), points.Select(sim.Apply).ToList());
+            int touches = 0, entries = 0, differ = 0, total = 0;
+            foreach (double margin in new[] { 1e-3, 0.03 }) {
+                foreach (var v in Tetrahedra(margin, 300, 7)) {
+                    bool a = id.TetrahedronTouches(v[0], v[1], v[2], v[3], margin);
+                    bool b = moved.TetrahedronTouches(sim.Apply(v[0]), sim.Apply(v[1]), sim.Apply(v[2]), sim.Apply(v[3]), sim.ApplyLength(margin));
+                    if (sim.IsExact) Assert.Equal(a, b);
+                    else if (a != b) ++differ;
+                    ++total;
+                    if (a) ++touches;
+                }
+                var rnd = new Random(13);
+                for (int k = 0; k < 300; ++k) {
+                    Vector3d p = new Vector3d(2 * rnd.NextDouble(), 2 * rnd.NextDouble(), 0.5 * rnd.NextDouble());
+                    Vector3d q = p + new Vector3d(rnd.NextDouble() - 0.5, rnd.NextDouble() - 0.5, rnd.NextDouble() - 0.5);
+                    double ta = id.FirstEntry(p, q, margin), tb = moved.FirstEntry(sim.Apply(p), sim.Apply(q), sim.ApplyLength(margin));
+                    if (sim.IsExact) Assert.Equal(BitConverter.DoubleToInt64Bits(ta), BitConverter.DoubleToInt64Bits(tb));
+                    else if (ta >= 0 && tb >= 0) Assert.InRange(Math.Abs(ta - tb), 0, 1e-3);      // (the entry is ill-conditioned near a tangent: far from the origin it moves by about 1e-6)
+                    if (ta >= 0) ++entries;
+                }
+            }
+            Assert.True(touches > 100 && entries > 50, $"{touches} touching, {entries} entries");
+            Assert.True(sim.IsExact || differ <= total / 10, $"{differ} of {total} decisions differ in the inexact frame {name} (the inputs sit within 1e-9 of the margin: a few differ)");
+        }
+
         [Fact]
         public void TetrahedronTouches_FacePruning_MatchesUnpruned()
         {

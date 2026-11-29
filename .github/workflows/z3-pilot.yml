@@ -56,6 +56,9 @@ on:
       - 'math/ExactRayTriangle.cs'
       - 'math/ExactPoint3.cs'
       - 'mesh_ops/AlphaWrapOracle.cs'
+      # the bisector predicates and their symbolic perturbation (bisector_sos.py, its source contract)
+      - 'tools/PredicateCompiler/bisector.spec'
+      - 'math/ExactBisectorSoS.cs'
       - '.github/workflows/z3-pilot.yml'
   workflow_dispatch:
     inputs:
@@ -134,6 +137,7 @@ jobs:
           Z3_RAY_SECOND_POINT_REPORT: z3-ray-second-point-report.json
           Z3_ANTIPODAL_SEGMENT_REPORT: z3-antipodal-segment-report.json
           Z3_ALPHA_WRAP_ORACLE_REPORT: z3-alpha-wrap-oracle-report.json
+          Z3_BISECTOR_SOS_REPORT: z3-bisector-sos-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -166,3 +170,4 @@ jobs:
             z3-ray-second-point-report.json
             z3-antipodal-segment-report.json
             z3-alpha-wrap-oracle-report.json
+            z3-bisector-sos-report.json
