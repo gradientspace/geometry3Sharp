@@ -105,7 +105,8 @@ namespace g3
                     Vector3d v = mesh.GetVertex(vi);
                     if ( bVtxColors ) {
                         Vector3d c = mesh.GetVertexColor(vi);
-                        writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "v {0} {1} {2} {3:F8} {4:F8} {5:F8}", MeshIOUtil.FormatDouble(v[0]), MeshIOUtil.FormatDouble(v[1]), MeshIOUtil.FormatDouble(v[2]), c[0],c[1],c[2]));
+                        writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "v {0} {1} {2} {3} {4} {5}", MeshIOUtil.FormatDouble(v[0]), MeshIOUtil.FormatDouble(v[1]), MeshIOUtil.FormatDouble(v[2]),
+                            MeshIOUtil.FormatFixed(c[0], 8), MeshIOUtil.FormatFixed(c[1], 8), MeshIOUtil.FormatFixed(c[2], 8)));
                     } else {
                         writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "v {0} {1} {2}", MeshIOUtil.FormatDouble(v[0]), MeshIOUtil.FormatDouble(v[1]), MeshIOUtil.FormatDouble(v[2])));
                     }
@@ -113,13 +114,13 @@ namespace g3
 					if ( bNormals ) {
 						mapN[vi] = nAccumCountN++;
                         Vector3d n = mesh.GetVertexNormal(vi);
-                        writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "vn {0:F10} {1:F10} {2:F10}", n[0], n[1], n[2]));
+                        writer.WriteLine("vn " + MeshIOUtil.FormatFixed(n[0], 10) + " " + MeshIOUtil.FormatFixed(n[1], 10) + " " + MeshIOUtil.FormatFixed(n[2], 10));
                     }
 
 					if ( bVtxUVs ) {
 						mapVtxUV[vi] = nAccumCountUV++;
 						Vector2f uv = mesh.GetVertexUV(vi);
-						writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "vt {0:F10} {1:F10}", uv.x, uv.y));
+						writer.WriteLine("vt " + MeshIOUtil.FormatFixed(uv.x, 10) + " " + MeshIOUtil.FormatFixed(uv.y, 10));
 					}
                 }
 
@@ -131,7 +132,7 @@ namespace g3
                     int nUV = uvSet.UVs.Length;
 					IndexMap fullMap = new IndexMap(false, nUV);   // [TODO] do we really need a map here? is just integer shift, no?
                     for (int ui = 0; ui < nUV; ++ui) {
-                        writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "vt {0:F8} {1:F8}", uvSet.UVs[ui].x, uvSet.UVs[ui].y));
+                        writer.WriteLine("vt " + MeshIOUtil.FormatFixed(uvSet.UVs[ui].x, 8) + " " + MeshIOUtil.FormatFixed(uvSet.UVs[ui].y, 8));
 						fullMap[ui] = nAccumCountUV++;
                     }
 					mapUV = fullMap;
