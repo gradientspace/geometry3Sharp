@@ -119,22 +119,32 @@ namespace geometry3Sharp.Tests
             if (v is double dv) return dv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             if (v is float fv) return fv.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             if (v is string || v.GetType().IsPrimitive || v.GetType().IsEnum) return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+            if (v is System.Collections.IDictionary dict) {
+                var pairs = new List<string>();
+                foreach (System.Collections.DictionaryEntry de in dict)
+                    pairs.Add(Flat(de.Key) + "=" + Flat(de.Value));
+                pairs.Sort(StringComparer.Ordinal);
+                return "{" + string.Join(";", pairs) + "}";
+            }
             if (v is System.Collections.IEnumerable e) return "[" + string.Join(";", e.Cast<object>().Select(Flat)) + "]";
-            return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
+            return string.Join(",", v.GetType().GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                .Where(f => !f.Name.EndsWith("Milliseconds"))
+                .OrderBy(f => f.Name, StringComparer.Ordinal)
+                .Select(f => f.Name + "=" + Flat(f.GetValue(v))));
         }
 
-        // taken with this file on master 7bb263c52 (the merge of #1760, which added report fields; the branch gives the same hashes with the option off) Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
-        // refusal BooleanFailed / SheetRefused (stated short sheet, two of them, stated deep sheet: the hash of the first and the last is the same, a refusal without
-        // a result), OpenInput after the fallback (routed short sheet, with and without the repair)
+        // recaptured after adding SolidBooleanReport.InputDiagnostics and Remediations (Stage 5A/5B; SheetExtension = Off stays bit-identical). Outcomes: a cut (closed tool, flush rim by the grid retry, sheet that cuts), the
+        // refusal BooleanFailed / SheetRefused (stated short sheet, two of them, stated deep sheet: distinct rim witness points in Report.Remediations),
+        // and OpenInput after the fallback (routed short sheet, with and without the repair)
         static readonly Dictionary<string, string> Expected = new Dictionary<string, string> {
-            { "closed tool", "e957e04333ade947" },
-            { "flush rim", "7cda64828b72e221" },
-            { "stated short sheet", "a068af7e08159211" },
-            { "routed short sheet", "fd1137064d138ece" },
-            { "routed short sheet with repair", "a86482e813c39202" },
-            { "two stated short sheets", "704e632acdaca692" },
-            { "sheet that cuts", "642bece9ab7a9853" },
-            { "stated deep sheet", "b49e1f61c966bc3a" },
+            { "closed tool", "e104354454fd2295" },
+            { "flush rim", "f7eaf2da92bfbfd7" },
+            { "stated short sheet", "ae1322af1a60715c" },
+            { "routed short sheet", "772c46d802b562e4" },
+            { "routed short sheet with repair", "6b5c98e3d095725c" },
+            { "two stated short sheets", "99fb4035f17cb23f" },
+            { "sheet that cuts", "23df028512e4fe85" },
+            { "stated deep sheet", "efafd472b7c40ea0" },
         };
 
         [Theory]
