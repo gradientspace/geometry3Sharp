@@ -336,14 +336,16 @@ namespace geometry3Sharp.Tests
             for (int t = 0; t < nt; ++t) index[((long)TriMesh[t] << 32) | (uint)TriTid[t]] = t;
             int Find(int x) { while (regionOf[x] != x) x = regionOf[x] = regionOf[regionOf[x]]; return x; }
             for (int t = 0; t < nt; ++t) {
-                if (IsZero(triNormal[t])) continue;
+                // (a culled triangle is in no region, as in the library: it takes part in no pair, so build_regions, which takes the triangles of the pairs, never joins it; the edges of its
+                // neighbours towards it are real boundary edges, clipped as before, and the region of the others stays embedded)
+                if (IsZero(triNormal[t]) || TriCulled[t]) continue;
                 DMesh3 m = Meshes[TriMesh[t]];
                 Index3i tri = m.GetTriangle(TriTid[t]), te = m.GetTriEdges(TriTid[t]);
                 for (int k = 0; k < 3; ++k) {
                     Index2i et = m.GetEdgeT(te[k]);
                     if (et.b == DMesh3.InvalidID) continue;
                     int otid = et.a == TriTid[t] ? et.b : et.a;
-                    if (index.TryGetValue(((long)TriMesh[t] << 32) | (uint)otid, out int o) == false || IsZero(triNormal[o]) || triPlane[o] != triPlane[t]) continue;
+                    if (index.TryGetValue(((long)TriMesh[t] << 32) | (uint)otid, out int o) == false || IsZero(triNormal[o]) || TriCulled[o] || triPlane[o] != triPlane[t]) continue;
                     Index3i ot = m.GetTriangle(otid);
                     int va = tri[k], vb = tri[(k + 1) % 3];
                     int third = (ot.a != va && ot.a != vb) ? 0 : (ot.b != va && ot.b != vb) ? 1 : 2;
@@ -365,8 +367,6 @@ namespace geometry3Sharp.Tests
                         if (InteriorsDisjointInPlane(triCorners[u], triCorners[v]) == false) { notEmbedded.Add(regionOf[u]); notEmbedded.Add(regionOf[v]); }
                     }
                 }
-            for (int t = 0; t < nt; ++t)
-                if (TriCulled[t]) notEmbedded.Add(regionOf[t]);
             if (notEmbedded.Count > 0) {
                 var single = new List<int>();
                 for (int t = 0; t < nt; ++t) if (notEmbedded.Contains(regionOf[t])) single.Add(t);
