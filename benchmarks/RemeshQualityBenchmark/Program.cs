@@ -172,7 +172,11 @@ static class Program
                 DMesh3 m = Tube(s, 4, 1, w, 3);
                 foreach (double t in new[] { 0.5, 0.8, 1.2, 1.6 }) cases.Add(("tubes", $"tube{s}_w{w}_t{t}", m, t));
             }
-        curvF = A.ContainsKey("curv") ? double.Parse(A["curv"], CultureInfo.InvariantCulture) : 0;
+        curvF = 0;
+        if (A.ContainsKey("curv") && (!double.TryParse(A["curv"], NumberStyles.Float, CultureInfo.InvariantCulture, out curvF) || !(curvF > 0) || double.IsInfinity(curvF))) {
+            Console.Error.WriteLine("curv=<f>: a finite fraction of the diagonal > 0");
+            return 2;
+        }
         if (curvF > 0)
             foreach (var (name, m) in CurvedCases())
                 cases.Add(("curved", name, m, 0.05 * m.CachedBounds.DiagonalLength));

@@ -348,6 +348,11 @@ namespace geometry3Sharp.Tests
             double eps = 0.9;
             double[] L = RemeshSizing.CurvatureLengths(s, eps, 0, RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
             Assert.All(s.VertexIndices(), v => Assert.True(double.IsNaN(L[v]) || L[v] >= Math.Sqrt(3) * eps * (1 - 1e-12), $"{L[v] / eps}"));
+            // the formula near its end, where the -3 eps^2 term matters: sqrt(6 0.9 - 3 0.81) = 1.723 on the unit sphere (without
+            // the term it would be 2.32); on a finer sphere within the curvature estimate
+            DMesh3 fine = Sphere(1, 24);
+            double[] Lf = RemeshSizing.CurvatureLengths(fine, eps, 0, RemeshSizing.DefaultGradation, RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds);
+            Assert.All(fine.VertexIndices(), v => Assert.True(Math.Abs(Lf[v] / Math.Sqrt(6 * eps - 3 * eps * eps) - 1) < 0.06, $"{Lf[v]}"));
         }
 
         /// <summary>
@@ -369,7 +374,13 @@ namespace geometry3Sharp.Tests
                 Assert.True(double.IsNaN(L[bad]));
                 int finite = m.VertexIndices().Count(v => v != bad && L[v] > 0 && L[v] < double.PositiveInfinity);
                 Assert.True(finite > 0.9 * (m.VertexCount - 1), $"{finite}");
-                Assert.NotNull(RemeshSizing.FromCurvature(m, eps));
+                // the field at a point of the sphere is the clean field's (the default floor from the finite vertices' bounds)
+                var f = RemeshSizing.FromCurvature(m, eps);
+                var g = RemeshSizing.FromCurvature(s, eps);
+                int t = m.TriangleIndices().First(tt => { Index3i tv = m.GetTriangle(tt); return tv.a != bad && tv.b != bad && tv.c != bad; });
+                Vector3d p = s.GetTriCentroid(t);
+                Assert.True(f(p) > 0 && f(p) < double.PositiveInfinity, $"{x}: {f(p)}");
+                Assert.True(Math.Abs(f(p) / g(p) - 1) < 0.1, $"{x}: {f(p)} {g(p)}");
             }
         }
 
@@ -395,6 +406,45 @@ namespace geometry3Sharp.Tests
             double t = sw.Elapsed.TotalSeconds;
             Assert.All(m.VertexIndices(), v => Assert.True(double.IsNaN(L[v])));
             Assert.True(t < 1.0, $"{t} s");
+        }
+
+        /// <summary>
+        /// the cost after one big patch: a smooth sphere (one patch of 15000 vertices) first, then 15000 small patches (pairs
+        /// of triangles folded at 20 degrees, each its own component). The work is counted: one curvature run over all
+        /// patches, and the vertex map reset through each patch's own vertices (at most the patches' vertices in all, not
+        /// patches times the largest patch). And timed loosely: both together cost no more than twice the sphere alone plus the
+        /// small patches alone
+        /// </summary>
+        [Fact]
+        public void BigPatchThenManySmall_LinearCost()
+        {
+            DMesh3 sphere = Sphere(1, 51);
+            var small = new DMesh3();
+            double z = Math.Tan(10 * Math.PI / 180);
+            for (int i = 0; i < 15000; ++i) {
+                double x0 = 3 + (i % 200) * 0.02, y0 = (i / 200) * 0.02;
+                int a = small.AppendVertex(new Vector3d(x0, y0, 0)), b = small.AppendVertex(new Vector3d(x0 + 0.01, y0, z * 0.005));
+                int c = small.AppendVertex(new Vector3d(x0, y0 + 0.01, 0)), d = small.AppendVertex(new Vector3d(x0 + 0.01, y0 + 0.01, z * 0.005));
+                small.AppendTriangle(a, b, d); small.AppendTriangle(a, d, c);
+            }
+            var both = new DMesh3(sphere);
+            new MeshEditor(both).AppendMesh(small);
+            var stats = new RemeshSizing.CurvatureStats();
+            double[] L = RemeshSizing.CurvatureLengths(both, 1e-3, 1e-3 * both.CachedBounds.DiagonalLength, RemeshSizing.DefaultGradation,
+                RemeshSizing.DefaultCreaseAngleDegrees, RemeshSizing.DefaultSmoothingRounds, stats);
+            Assert.True(L[0] > 0, "the sphere has lengths");
+            Assert.Equal(15001, stats.Patches);
+            Assert.Equal(1, stats.CurvatureRuns);
+            Assert.Equal(sphere.VertexCount + small.VertexCount, stats.PatchVertices);
+            Assert.True(stats.MapResets <= stats.PatchVertices, $"{stats.MapResets} resets for {stats.PatchVertices} patch vertices");
+            double time(DMesh3 m)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                Lengths(m, 1e-3);
+                return sw.Elapsed.TotalSeconds;
+            }
+            double tBig = time(sphere), tSmall = time(small), tBoth = time(both);
+            Assert.True(tBoth < 2 * (tBig + tSmall) + 0.1, $"both {tBoth} s, alone {tBig} + {tSmall} s");
         }
 
         /// <summary> two components, one curved and one flat: the flat one keeps no length (NaN), the curved one has its own </summary>

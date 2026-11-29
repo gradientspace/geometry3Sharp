@@ -100,7 +100,7 @@ namespace gs
         ///     of zero area has no normal and counts as bounded by creases. These vertices get the graded length below, or none
         ///     (NaN: the global target) if no vertex of their connected part has one.
         ///   - The vertex lengths are graded (gradient limiting, Persson 2006: L(v) at most L(u) + 0.3 |uv| along the edges),
-        ///     at least minEdgeLength (negative: the default, 1e-3 of the bounding box diagonal; NaN or infinite:
+        ///     at least minEdgeLength (negative: the default, 1e-3 of the diagonal of the finite vertices' bounding box; NaN or infinite:
         ///     ArgumentOutOfRangeException), and interpolated over the input triangle
         ///     nearest to a point as in FromWallThickness: continuous.
         /// Remesher caps the field by its global lengths, so the global target is the longest edge; edges get shorter where the
@@ -129,15 +129,35 @@ namespace gs
             if (copy.TriangleCount == 0)
                 return null;
             if (minEdgeLength < 0)
-                minEdgeLength = 1e-3 * copy.CachedBounds.DiagonalLength;
+                minEdgeLength = 1e-3 * finite_bounds(copy).DiagonalLength;
             double[] vt = CurvatureLengths(copy, maxDeviation, minEdgeLength, gradation, creaseAngleDegrees, smoothingRounds);
             var tree = new DMeshAABBTree3(copy, true);
             return interpolated(copy, tree, vt, 1.0, minEdgeLength);
         }
 
+        // the bounds of the vertices with finite coordinates (one infinite vertex would make the default floor infinite)
+        static AxisAlignedBox3d finite_bounds(DMesh3 m)
+        {
+            var box = AxisAlignedBox3d.Empty;
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                if (MathUtil.IsFinite(p.x) && MathUtil.IsFinite(p.y) && MathUtil.IsFinite(p.z))
+                    box.Contain(p);
+            }
+            return box;
+        }
+
+        /// <summary> the work of one CurvatureLengths call (tests: the cost does not grow with patches times vertices) </summary>
+        internal sealed class CurvatureStats
+        {
+            /// <summary> MeshPrincipalCurvature runs, and entries of the vertex map reset between patches </summary>
+            public int CurvatureRuns, Patches;
+            public long MapResets, PatchVertices;
+        }
+
         /// <summary> the graded vertex lengths of FromCurvature, per vertex id (NaN: none) </summary>
         internal static double[] CurvatureLengths(DMesh3 m, double maxDeviation, double minEdgeLength,
-            double gradation, double creaseAngleDegrees, int smoothingRounds)
+            double gradation, double creaseAngleDegrees, int smoothingRounds, CurvatureStats stats = null)
         {
             double eps = maxDeviation;
             double cosCrease = Math.Cos(creaseAngleDegrees * Math.PI / 180);
@@ -195,25 +215,36 @@ namespace gs
             }
             double[] L = new double[m.MaxVertexID];
             for (int i = 0; i < L.Length; ++i) L[i] = double.NaN;
-            // each patch as its own mesh (a local vertex map: the cost is the patch's size, not the mesh's)
-            var map = new Dictionary<int, int>();
-            var back = new List<int>();
+            // every patch as its own component of one mesh (its vertices copied, so the curvature of a vertex is its patch's;
+            // one MeshPrincipalCurvature run for all, a vertex map reset through each patch's own vertices: the cost is the
+            // mesh's size, not patches times vertices nor the largest patch's size)
+            int[] map = new int[m.MaxVertexID];
+            for (int i = 0; i < map.Length; ++i) map[i] = -1;
+            var touched = new List<int>();
+            var exploded = new DMesh3();
+            var back = new List<int>();         // exploded vertex -> vertex of m
             foreach (int[] patch in patches) {
                 if (patch.Length < 2)
                     continue;       // (one triangle: its vertex normals are its normal, k = 0)
-                map.Clear(); back.Clear();
-                var sub = new DMesh3();
+                foreach (int v in touched) map[v] = -1;
+                if (stats != null) { stats.MapResets += touched.Count; stats.Patches++; }
+                touched.Clear();
                 foreach (int t in patch) {
                     Index3i tv = m.GetTriangle(t);
                     for (int k = 0; k < 3; ++k)
-                        if (!map.ContainsKey(tv[k])) {
-                            map[tv[k]] = sub.AppendVertex(m.GetVertex(tv[k]));
+                        if (map[tv[k]] < 0) {
+                            map[tv[k]] = exploded.AppendVertex(m.GetVertex(tv[k]));
                             back.Add(tv[k]);
+                            touched.Add(tv[k]);
                         }
-                    sub.AppendTriangle(map[tv.a], map[tv.b], map[tv.c]);
+                    exploded.AppendTriangle(map[tv.a], map[tv.b], map[tv.c]);
                 }
-                var pc = MeshPrincipalCurvature.Compute(sub, smoothingRounds);
-                foreach (int sv in sub.VertexIndices()) {
+            }
+            if (stats != null) stats.PatchVertices = exploded.VertexCount;
+            if (exploded.TriangleCount > 0) {
+                var pc = MeshPrincipalCurvature.Compute(exploded, smoothingRounds);
+                if (stats != null) stats.CurvatureRuns++;
+                foreach (int sv in exploded.VertexIndices()) {
                     int v = back[sv];
                     if (pc.Valid[sv] == false || finite[v] == false)
                         continue;
