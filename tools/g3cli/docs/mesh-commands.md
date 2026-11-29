@@ -227,3 +227,45 @@ g3cli convert part.obj part.stl --binary=false
 ```
 
 `uv` reports `atlas_status` (`distortion_limit_exceeded` if `--max-charts` was exhausted; layout remains overlap-free).
+
+---
+
+## `solid_boolean` & `solid_boolean_diagnose`
+
+Wraps `SolidBooleanPipeline` (`mesh_ops/SolidBooleanPipeline.cs`) with exact classification, `SafeRounding`, optional verification (`none`, `no_invented_surface`, `rounding_volume`, `exact_quantities`, `topology_preservation`, `input_intent_guard`, `standard`, or comma-separated combinations), optional `BatchUnion` (`off`, `auto`, `force_batched`), optional `SheetExtension` (`off`, `stated_sheets`, `also_auto_routed_tools`), optional reduction, and strongly-typed `remediations[]` on every refusal or actionable warning.
+
+```bash
+# Fast read-only O(V+T) pre-flight check (no boolean, no output file)
+g3cli solid_boolean_diagnose a.obj b.obj --op difference
+g3cli solid_boolean a.obj b.obj --op difference --diagnose-only
+
+# Verified solid boolean with strict_agent policy
+g3cli solid_boolean a.obj b.obj out.obj --op difference \
+  --verification standard,input_intent_guard --policy strict_agent
+
+# Cut with an open sheet and extend short rims up to 5% of diagonal
+g3cli solid_boolean workpiece.obj sheet.obj cut.obj --op difference \
+  --input-roles solid,sheet --sheet-extension stated_sheets
+```
+
+- **Default policies:** `--policy default` on CLI; `--policy strict_agent` by default over MCP (`g3cli mcp`). Under `strict_agent`, `solid_boolean` refuses before writing `output` with `code: "policy_refused"` (exit `1`, MCP `isError: true`) and structured `remediations[]` whenever `result_kind` is `empty_after_rounding` or `solid_not_clean`, `thin_components_kept > 0`, or `inputs_with_winding_outside_zero_one` is non-empty. Exact disjoint empty results (`empty_exact`) are accepted.
+- **Typed `remediations[]`:** Each entry carries `action_id`, `risk` (`geometry_preserving`, `bounded_geometry_change`, `intent_dependent`, `inspect_only`), `requires_intent_confirmation`, `target_input`, `parameter_delta` (mapped 1-to-1 to `solid_boolean` CLI/MCP parameter names and typed values), `assumption`, `metrics`, and optional 3D `witness_point`.
+- **Timeout:** `--timeout-ms <ms>` (`0` = no limit) wires a `CancellationTokenSource` to `SolidBooleanPipeline.Cancellation`; expiry returns `code: "cancelled"` (exit `5`) without writing `output`.
+
+---
+
+## `sheet_extend` & `sheet_extend_diagnose`
+
+Wraps `MeshSheetExtension` (`mesh_ops/MeshSheetExtension.cs`) to diagnose or extend the free rim of an open cutting sheet that stops just short of a closed workpiece's surface.
+
+```bash
+# Read-only rim diagnosis (runs[], max_depth_relative, u_relative_to_workpiece)
+g3cli sheet_extend_diagnose sheet.obj workpiece.obj
+
+# Build and verify extended sheet
+g3cli sheet_extend sheet.obj workpiece.obj extended_sheet.obj --max-extension 0.05
+```
+
+- **Key outputs:** `extension_status`, `diagnosed`, `extended`, `max_depth_relative`, `u_relative_to_workpiece`, `witness_point`, `runs[]`, `report`, and `frame_limit_note`.
+- **Known frame-dependence limit (`#1704`):** `MeshSheetExtension` measures `max_extension` against the sheet's bounding-box diagonal and subdivides outer strip edges in the input coordinate frame, so boundary cases near the depth limit or an exit-wall obstacle (`depth_above_limit`, `outer_edge_inside`, `inverted_quad`) can depend on orientation; no accepted cut is wrong. Refusals for those statuses include this note in `message` and `frame_limit_note`.
+
