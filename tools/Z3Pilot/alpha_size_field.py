@@ -1,6 +1,6 @@
 """Local AlphaSizeField obligations and binary64 replays.
 
-Every real-arithmetic obligation reads the C# constant or expression it is about from the source (the reach radius, the
+Every real-arithmetic obligation (the reach one is a lemma in exact reals) reads the C# constant or expression it is about from the source (the reach radius, the
 reach guard, the thinning cube size, ThinIndexLimit, the margin factor of BoxDistanceLower, the operators of the pruning bound)
 and runs again on a mutated copy of that text, which must make it satisfiable (the control next to each unsat row).
 The binary64 steps are modelled with the standard model fl(a op b) = (a op b)(1 +- u), u = 2^-53, plus the absolute error
@@ -8,6 +8,8 @@ of subnormal squares (below), and the solved claims are:
   reach cutoff, thinning perturbation and cube separation, ThinIndexLimit vs the binary64 neighbour spacing,
   BoxDistanceLower <= the computed distance of any sample in the box (plain and scaled SafeDistance on both sides),
   the pruning step (lower >= best implies no sample in the cell improves best) in binary64.
+The scaled SafeDistance model is relative only: subnormal outputs are not modelled (BoxDistanceLower has the trailing Down for them).
+The 4-bit run of the pruning lemma only illustrates it; the binary64 proof rests on the IEEE round-to-nearest monotonicity of + and *.
 Assumptions (not C# code here): the callers keep alphaJ >= alphaMin (MeshTetrahedralization clamps aj to aMin); ExactInterval.Down(v) <= v
 for the rounded gap; fl is monotone (IEEE). Not modelled and not pinned: the query window (TryQueryKey, clamp, the > 16 cell full scan),
 the NaN guards; AlphaSizeFieldBoundsTests and TetMeshLocalAlphaTests cover them.
@@ -111,7 +113,9 @@ def wide_index_obligation(text):
 
 
 def gap_squares_obligation(text):
-    """The rounded gaps c_i satisfy 0 <= c_i <= g_i <= t_i (g_i the true gap to the box, t_i = |p_i - x_i| of a sample in it), so S <= T (unsat)."""
+    """The rounded gaps c_i satisfy 0 <= c_i <= g_i <= t_i (g_i the true gap to the box, t_i = |p_i - x_i| of a sample in it), so S <= T (unsat).
+    The code squares fl(p_i - x_i), not t_i: c_i <= fl(g_i) <= |fl(t_i)| by the monotonicity of RN, and the sample model below also charges the
+    rounding of the difference (conservative)."""
     f = parse(text)
     c = z3.Reals('c0 c1 c2')
     g = z3.Reals('g0 g1 g2')
@@ -184,7 +188,7 @@ def run_pair(name, build, mutants, timeout_ms, logic='QF_NRA'):
 
 def reach_and_pruning_obligations(timeout_ms):
     rows = []
-    rows += run_pair('sample_beyond_reach_cannot_improve_alpha0', lambda text: reach_obligations(text, timeout_ms),
+    rows += run_pair('lemma_sample_beyond_reach_cannot_improve_alpha0', lambda text: reach_obligations(text, timeout_ms),
                      [('radius_halved', '(alpha0 - alphaMin) / slope : 0', '(alpha0 - alphaMin) / (2 * slope) : 0'),
                       ('guard_without_slope', 'hasReach = alpha0 > alphaMin && slope > 0;', 'hasReach = alpha0 > alphaMin;')],
                      timeout_ms)

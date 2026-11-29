@@ -111,7 +111,7 @@ namespace geometry3Sharp.Tests
             int visited = -1;
             double v = 0;
             Task t = Task.Run(() => { v = f.At(q, out visited); });
-            Assert.True(t.Wait(TimeSpan.FromSeconds(20)), "At did not return: the full-scan fallback for wide query windows is missing");
+            Assert.True(t.Wait(TimeSpan.FromSeconds(5)), "At did not return: the full-scan fallback for wide query windows is missing");
             Assert.Equal(2.0, v, 12);
             Assert.Equal(1, visited);
         }

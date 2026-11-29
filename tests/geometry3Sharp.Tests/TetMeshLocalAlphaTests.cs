@@ -484,14 +484,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1e-300, fUnder.At(Vector3d.Zero));
             Assert.Equal(1e-300, fUnder.At(p1));
             Assert.Equal(2e-300, fUnder.At(new Vector3d(-1e-300, 0, 0)));
-
-            // Huge finite radius (1.5 * 2^1023) + overflow in (x.x - radius = -Inf) clamps x0 to -lim and hits the >16-cell full-scan fallback.
-            double slope = ExactPoint3.ScaleB(1.0, -1023);
-            var fFallback = new AlphaSizeField(new[] { Vector3d.Zero }, new[] { 1.0 }, 2.5, 1.0, slope);
-            Vector3d q = new Vector3d(-ExactPoint3.ScaleB(1.0, 1023), 0, 0);
-            Assert.True(double.IsNegativeInfinity(q.x - 1.5 * ExactPoint3.ScaleB(1.0, 1023)));
-            Assert.Equal(2.0, fFallback.At(q, out int visited), 12);
-            Assert.Equal(1, visited);
+            // (the >16-cell full-scan fallback is tested, with a time guard, in AlphaSizeFieldBoundsTests)
         }
 
         [Fact]
