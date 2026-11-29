@@ -19,11 +19,37 @@ namespace geometry3Sharp.Tests
         static T WithOrder<T>(int order, Func<T> f)
         {
             bool serial = gParallel.SerialOnThisThread;
+            int savedOrder = gParallel.SerialOrderOnThisThread;
             gParallel.SerialOnThisThread = true;
             gParallel.SerialOrderOnThisThread = order;
             try { return f(); }
-            finally { gParallel.SerialOrderOnThisThread = 0; gParallel.SerialOnThisThread = serial; }
+            finally { gParallel.SerialOrderOnThisThread = savedOrder; gParallel.SerialOnThisThread = serial; }
         }
+
+        // the parallel path needs a second core; without one these tests prove nothing, so they are skipped with a reason
+        sealed class NeedsCoresFact : FactAttribute
+        {
+            public NeedsCoresFact() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+        sealed class NeedsCoresTheory : TheoryAttribute
+        {
+            public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
+        }
+
+        // proof that the parallel path ran: the implicit function records the threads that call it. The serial runs add only the
+        // test thread, so more than one thread over all runs means the parallel runs used the pool (forcing the serial path fails)
+        sealed class Witness : ImplicitFunction3d
+        {
+            readonly ImplicitFunction3d inner;
+            readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+            public Witness(ImplicitFunction3d inner) { this.inner = inner; }
+            public double Value(ref Vector3d pt) { threads[Environment.CurrentManagedThreadId] = true; return inner.Value(ref pt); }
+            public int Threads { get { return threads.Count; } }
+        }
+
+        // the same for an operation without a callback: the pool executed work items while the parallel runs went on
+        // (other tests add to the counter too; a serial-only path would not, in a run of this class alone)
+        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
 
         static ImplicitUnion3d Blob()
         {
@@ -47,7 +73,7 @@ namespace geometry3Sharp.Tests
         }
 
         // run: ParallelCompute-like switch -> mesh. reference = the switch off; then the adversary orders, then parallel runs
-        static void Check(Func<bool, DMesh3> run, int repeats = 6)
+        static void Check(Func<bool, DMesh3> run, Witness witness, int repeats = 6)
         {
             DMesh3 serial = run(false);
             AssertClosed(serial);
@@ -55,19 +81,21 @@ namespace geometry3Sharp.Tests
                 AssertSame(serial, WithOrder(order, () => run(true)), "loop order " + order);
             for (int k = 0; k < repeats; ++k)
                 AssertSame(serial, run(true), "parallel run " + k);
+            Assert.True(witness.Threads > 1, "the parallel path never ran on a second thread");
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MarchingCubes_SerialOrdersAndParallel_BitIdentical()
         {
+            var w = new Witness(Blob());
             Check(par => {
-                var mc = new MarchingCubes() { Implicit = Blob(), Bounds = Blob().Bounds().Expanded(0.2), CubeSize = 0.07, ParallelCompute = par };
+                var mc = new MarchingCubes() { Implicit = w, Bounds = Blob().Bounds().Expanded(0.2), CubeSize = 0.07, ParallelCompute = par };
                 mc.Generate();
                 return mc.Mesh;
-            });
+            }, w);
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void MarchingCubes_Reuse_ComputeTwiceOnOneInstance()
         {
             var mc = new MarchingCubes() { Implicit = Blob(), Bounds = Blob().Bounds().Expanded(0.2), CubeSize = 0.07 };
@@ -79,36 +107,42 @@ namespace geometry3Sharp.Tests
 
         // MarchingCubesPro: ids and order follow the thread schedule (#1877), so the check is the triangle set; the bit-for-bit
         // check (Invariance.Difference, as in the test above) comes with the fix of #1877
-        [Fact]
+        [NeedsCoresFact]
         public void MarchingCubesPro_SerialOrdersAndParallel_SameTriangleSet()
         {
+            var w = new Witness(Blob());
             Func<bool, DMesh3> run = par => {
-                var g = new MarchingCubesPro() { Implicit = Blob(), Bounds = Blob().Bounds().Expanded(0.2), CubeSize = 0.07, ParallelCompute = par };
+                var g = new MarchingCubesPro() { Implicit = w, Bounds = Blob().Bounds().Expanded(0.2), CubeSize = 0.07, ParallelCompute = par };
                 g.Generate();
                 return g.Mesh;
             };
             DMesh3 serial = run(false);
             AssertClosed(serial);
             Assert.True(serial.TriangleCount > 100);
-            foreach (int order in Orders)
-                Assert.Equal("", Invariance.GeometricDifference(serial, WithOrder(order, () => run(true))));
+            foreach (int order in Orders) {
+                DMesh3 o = WithOrder(order, () => run(true));
+                AssertClosed(o);
+                Assert.Equal("", Invariance.GeometricDifference(serial, o));
+            }
             for (int k = 0; k < 6; ++k) {
                 DMesh3 p = run(true);
                 AssertClosed(p);
                 Assert.Equal("", Invariance.GeometricDifference(serial, p));
             }
+            Assert.True(w.Threads > 1, "the parallel path never ran on a second thread");
         }
 
-        [Fact]
+        [NeedsCoresFact]
         public void AdaptiveDualContouring_SerialOrdersAndParallel_BitIdentical()
         {
+            var w = new Witness(Blob());
             Check(par => {
                 var a = new AdaptiveDualContouring() {
-                    Implicit = Blob(), Bounds = Blob().Bounds().Expanded(0.2), CellSize = 0.12, MaxLevel = 3, ParallelCompute = par
+                    Implicit = w, Bounds = Blob().Bounds().Expanded(0.2), CellSize = 0.12, MaxLevel = 3, ParallelCompute = par
                 };
                 a.Generate();
                 return a.Mesh;
-            });
+            }, w);
         }
 
         static List<Vector3d> TerrainPoints(int n, int seed)
@@ -124,7 +158,7 @@ namespace geometry3Sharp.Tests
 
         // TerrainDualContouring has no switch: serial is gParallel.SerialOnThisThread. The terrain mesh is open, so the check is
         // finite, with triangles, and bit-equal
-        [Theory]
+        [NeedsCoresTheory]
         [InlineData(true)]
         [InlineData(false)]
         public void TerrainDualContouring_SerialOrdersAndParallel_BitIdentical(bool adaptive)
@@ -139,8 +173,10 @@ namespace geometry3Sharp.Tests
             Assert.True(serial.TriangleCount > 100 && Invariance.AllFinite(serial));
             foreach (int order in Orders)
                 AssertSame(serial, WithOrder(order, run), "loop order " + order);
+            long before = PoolItems();
             for (int k = 0; k < 6; ++k)
                 AssertSame(serial, run(), "parallel run " + k);
+            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
     }
 }
