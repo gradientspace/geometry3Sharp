@@ -63,8 +63,9 @@ namespace gs
             /// <summary>
             /// null or empty mesh, non-finite coordinates, an extent outside [2^-900, 2^900], or (#1832) a closed mesh whose winding
             /// number is outside {0, 1} somewhere: it overlaps itself (eg two overlapping solids appended into one mesh) or a shell
-            /// lies inside another of the same orientation. Resolve it first (ExactMeshBoolean.Resolve, MeshRobustRepair); touching
-            /// parts (contacts, winding 0 and 1 only) are accepted
+            /// lies inside another of the same orientation, or a component is inside out next to a larger one (winding -1; the
+            /// total volume is still positive). Resolve it first (ExactMeshBoolean.Resolve, MeshRobustRepair); touching parts
+            /// (contacts, winding 0 and 1 only), cavities and separate parts are accepted
             /// </summary>
             InvalidInput,
             /// <summary> the mesh has boundary edges </summary>
@@ -204,9 +205,11 @@ namespace gs
                 return fail(Status.InsideOut);
             // #1832: the sign of the field is the ray parity of the input, which is the solid only where its winding number is 0 or 1
             // (an input that overlaps itself, or one shell nested in another of the same orientation, gets a cavity there)
+            if (CancelF()) return fail(Status.Cancelled);
             if (OverlapsItself(mesh))
                 return fail(Status.InvalidInput);
             phase("inputcheck");
+            if (CancelF()) return fail(Status.Cancelled);
 
             var tree = new DMeshAABBTree3(mesh, true);
             phase("setup");
@@ -782,26 +785,64 @@ namespace gs
             return (int)((bits >> 52) & 0x7FF) - 1023;
         }
 
-        // #1832: true if the winding number of the closed, positively oriented mesh is outside {0, 1} somewhere. Decided exactly by
-        // the one-mesh arrangement of ExactMeshBoolean (its classification records it per input), which runs only if it can be
-        // outside: the mesh has exact self-intersections (including contacts, which are fine: winding 0 and 1 on their sides) or
-        // more than one component (a nested shell of the same orientation has no intersection). One component without
-        // self-intersections is a simple closed surface, and with a positive volume its winding is 0 and 1. An arrangement that
-        // does not classify (it failed) decides nothing: the input is used as before
+        // #1832: true if the winding number of the closed, positively oriented mesh may be outside {0, 1} somewhere (then the
+        // parity sign of the field is not the solid). Decided exactly, and only where it can be:
+        //  - one component without exact self-intersections is a simple closed surface: with a positive volume its winding is 0
+        //    and 1 (a component is edge-connected: parts joined at a bowtie vertex are two components);
+        //  - several components, none intersecting another or itself, each with a positive volume and none whose box contains
+        //    another's: no shell can lie in another, so the winding is 0 and 1 too (separate parts, eg a lattice's pieces);
+        //  - otherwise (self-intersections, which include contacts, or a component inside out or possibly nested) the one-mesh
+        //    arrangement of ExactMeshBoolean classifies the winding on both sides of every piece, with the orientation of each
+        //    component taken by area majority (as Resolve; a closed mesh with a flipped triangle is not refused before the
+        //    classification) and without rounding (only the classification is read). An arrangement that did not classify
+        //    (an exception, or a status that stops before the classification) is taken as an overlap: refused, not used as before
         internal static bool OverlapsItself(DMesh3 mesh)
         {
-            bool mayOverlap = MeshRepairMetrics.HasSelfIntersections(mesh);
-            if (mayOverlap == false) {
+            if (MeshRepairMetrics.HasSelfIntersections(mesh) == false) {
                 var components = new MeshConnectedComponents(mesh);
                 components.FindConnectedT();
-                mayOverlap = components.Count > 1;
+                if (components.Count <= 1)
+                    return false;
+                var boxes = new List<AxisAlignedBox3d>(components.Count);
+                bool allPositive = true;
+                foreach (var c in components.Components) {
+                    var box = AxisAlignedBox3d.Empty;
+                    foreach (int t in c.Indices) {
+                        Index3i tv = mesh.GetTriangle(t);
+                        box.Contain(mesh.GetVertex(tv.a)); box.Contain(mesh.GetVertex(tv.b)); box.Contain(mesh.GetVertex(tv.c));
+                    }
+                    boxes.Add(box);
+                    if (!(MeshMeasurements.VolumeArea(mesh, c.Indices, mesh.GetVertex).x > 0))
+                        allPositive = false;
+                }
+                if (allPositive && no_box_contains_another(boxes))
+                    return false;
             }
-            if (mayOverlap == false)
-                return false;
-            var arrangement = new ExactMeshBoolean(new[] { mesh }, ExactMeshBoolean.Operations.Union);
-            arrangement.Compute();
-            return arrangement.WindingOutsideZeroOneOfInput != null && arrangement.WindingOutsideZeroOneOfInput.Length > 0
-                && arrangement.WindingOutsideZeroOneOfInput[0];
+            try {
+                var arrangement = new ExactMeshBoolean(new[] { mesh }, ExactMeshBoolean.Operations.Union) {
+                    Orientation = ExactMeshBoolean.OrientationModes.AreaMajority,
+                    SafeRounding = false
+                };
+                arrangement.Compute();
+                bool[] outside = arrangement.WindingOutsideZeroOneOfInput;
+                return outside == null || outside.Length == 0 || outside[0];
+            } catch (InvalidOperationException) {
+                return true;
+            }
+        }
+
+        // true if no box contains another (closed containment: equal boxes contain each other). Sorted by volume, a box can only
+        // contain one before it
+        static bool no_box_contains_another(List<AxisAlignedBox3d> boxes)
+        {
+            var order = Enumerable.Range(0, boxes.Count).OrderByDescending(k => boxes[k].Volume).ThenBy(k => k).ToArray();
+            for (int a = 0; a < order.Length; ++a) {
+                AxisAlignedBox3d inner = boxes[order[a]];
+                for (int b = 0; b < a; ++b)
+                    if (boxes[order[b]].Contains(inner))
+                        return false;
+            }
+            return true;
         }
 
         // 2^k for |k| <= 1022

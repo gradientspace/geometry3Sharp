@@ -74,7 +74,8 @@ namespace geometry3Sharp.Tests
         // what stays accepted: a hollow part (the inner shell reversed: winding 0 in the cavity), two parts that touch along a
         // face (contacts: winding 0 and 1 only), two separate parts, and a part inside the cavity of another
         public static IEnumerable<object[]> Accepted() => new[] {
-            new object[] { "hollow" }, new object[] { "touching" }, new object[] { "separate" }, new object[] { "part in cavity" } };
+            new object[] { "hollow" }, new object[] { "touching" }, new object[] { "separate" }, new object[] { "part in cavity" },
+            new object[] { "edge contact" }, new object[] { "vertex contact" } };
 
         static DMesh3 AcceptedInput(string name)
         {
@@ -82,6 +83,8 @@ namespace geometry3Sharp.Tests
                 case "hollow": return Append(Box(Vector3d.Zero, 2), Box(Vector3d.Zero, 1), reverseB: true);
                 case "touching": return Append(Box(Vector3d.Zero, 0.5), Box(new Vector3d(1, 0.25, 0.25), 0.5));
                 case "separate": return Append(Box(Vector3d.Zero, 0.5), Box(new Vector3d(3, 0, 0), 0.5));
+                case "edge contact": return Append(Box(Vector3d.Zero, 0.5), Box(new Vector3d(1, 1, 0), 0.5));
+                case "vertex contact": return Append(Box(Vector3d.Zero, 0.5), Box(new Vector3d(1, 1, 1), 0.5));
                 default: return Append(Append(Box(Vector3d.Zero, 3), Box(Vector3d.Zero, 2), reverseB: true), Box(Vector3d.Zero, 1));
             }
         }
@@ -176,6 +179,40 @@ namespace geometry3Sharp.Tests
                 }
             }
             Assert.Equal(expected, h);
+        }
+    
+        // what else is refused: the #1832 repro with one triangle flipped (closed, inconsistently oriented: the arrangement
+        // takes the orientation by area majority, it does not stop before the classification), two identical shells (winding 2
+        // everywhere inside), and a component inside out next to a larger one (winding -1; the total volume is positive)
+        [Fact]
+        public void FlippedTriangle_IdenticalShells_AndInsideOutComponent_AreRefused()
+        {
+            DMesh3 flipped = Overlapping();
+            Assert.Equal(MeshResult.Ok, flipped.ReverseTriOrientation(flipped.TriangleIndices().Last()));
+            Assert.True(flipped.IsClosed());
+            Assert.Equal(MeshOffset.Status.InvalidInput, Run(flipped, 0.1).ResultStatus);
+
+            Assert.Equal(MeshOffset.Status.InvalidInput, Run(Append(Box(Vector3d.Zero, 0.5), Box(Vector3d.Zero, 0.5)), 0.1).ResultStatus);
+
+            DMesh3 insideOut = Append(Box(Vector3d.Zero, 1), Box(new Vector3d(4, 0, 0), 0.5), reverseB: true);
+            Assert.True(Invariance.Volume(insideOut) > 0);
+            Assert.Equal(MeshOffset.Status.InvalidInput, Run(insideOut, 0.1).ResultStatus);
+        }
+
+        // many separate parts (a 4 x 4 grid of boxes, gaps of 2): no arrangement (no box contains another), offset as before
+        [Fact]
+        public void ManySeparateParts_AreOffset_WithoutTheArrangement()
+        {
+            DMesh3 m = new DMesh3();
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j)
+                    m = Append(m, Box(new Vector3d(3 * i, 3 * j, 0), 0.5));
+            Assert.False(MeshRepairMetrics.HasSelfIntersections(m));
+            MeshOffset o = Run(m, 0.5);
+            AssertSuccess("16 parts", o);
+            var parts = new MeshConnectedComponents(o.Result);
+            parts.FindConnectedT();
+            Assert.Equal(16, parts.Count);
         }
     }
 }
