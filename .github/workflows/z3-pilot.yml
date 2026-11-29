@@ -12,6 +12,7 @@ on:
       - 'comp_geom/SnapRounding2.cs'
       - 'mesh_generators/MarchingCubes.cs'
       - 'mesh_generators/MarchingCubesPro.cs'
+      - 'comp_geom/Delaunay3.cs'
       - 'benchmarks/Meshing2Benchmark/Oracle/Oracle.cs'
       - 'benchmarks/Meshing2Benchmark/Oracle/Exact.cs'
       # pilot 2: the filter rules of the predicate generator and the generated filters
@@ -116,6 +117,7 @@ jobs:
           Z3_NUMERICAL_CERTIFICATE_REPORT: z3-numerical-certificates-report.json
           Z3_FILTER_RULES_REPORT: z3-filter-rules-report.json
           Z3_CONSERVATIVE_MC_REPORT: z3-conservative-mc-report.json
+          Z3_ALPHA_WRAP_CARVING_REPORT: z3-alpha-wrap-carving-report.json
           Z3_DRIFT_APEX_REPORT: z3-drift-apex-report.json
           Z3_CLIPPER_FRAME_REPORT: z3-clipper-frame-report.json
           Z3_DRIFT_REFERENCE_REPORT: z3-drift-reference-report.json
@@ -150,6 +152,7 @@ jobs:
             z3-numerical-certificates-report.json
             z3-filter-rules-report.json
             z3-conservative-mc-report.json
+            z3-alpha-wrap-carving-report.json
             z3-drift-apex-report.json
             z3-clipper-frame-report.json
             z3-drift-reference-report.json
