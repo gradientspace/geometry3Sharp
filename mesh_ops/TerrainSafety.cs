@@ -428,6 +428,12 @@ namespace gs
         public List<List<Vector3d>> Lines = new List<List<Vector3d>>();
         /// <summary> Horizontal: the terrain with its edges near the sources split (same surface) </summary>
         public DMesh3 RefinedTerrain;
+        /// <summary>
+        /// AlongSurface: the band around the sources, remeshed to EdgeLength, on which Geodesic is computed. The remesh refuses collapses that
+        /// leave a flat triangle (#1898), so it has no triangle of zero area on the inputs tested (PolyhedralGeodesicDistance accepts it); a model
+        /// of millimetre cells far from the origin (coordinates of 5.7e6) can still keep a zero-length interior edge with two zero-area
+        /// triangles on it (#1921)
+        /// </summary>
         public DMesh3 RemeshedTerrain;
         public MeshGeodesicDistance Geodesic;
         /// <summary>
@@ -1096,6 +1102,10 @@ namespace gs
             MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, FeatureAngle);
             remesher.SetTargetEdgeLength(h);
             remesher.SmoothSpeedT = 0.5;
+            // (#1898) refuse a collapse that leaves a flat triangle (and a smoothing move that turns one over): the band's break lines and its
+            // boundary are constrained, so a collapse along such a straight line could leave three collinear corners, all fixed, that no later
+            // pass removes. Zero-area triangles have no cotangent weights for the heat method, and PolyhedralGeodesicDistance refuses them
+            remesher.PreventNormalFlips = true;
             for (int k = 0; k < 8; ++k)
                 remesher.BasicRemeshPass();
             // a last pass without smoothing collapses / flips away triangles the last smoothing made degenerate
