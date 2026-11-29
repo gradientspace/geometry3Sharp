@@ -6,6 +6,11 @@ using System.Diagnostics;
 
 namespace g3
 {
+    /// <summary>
+    /// Local parameterization of a mesh around a seed (exponential map). Behaviour change against 1.0.324 (#1841): the upwind-average mode weights its
+    /// frozen neighbours by 1 / d^2; the old weight 1 / (d^2 + 1e-8) (MathUtil.ZeroTolerancef) made the UVs depend on the unit of the mesh, so the output
+    /// moves slightly at every scale (about 1e-8 relative at edge lengths of 1, more for shorter edges) and is now identical for 2^k scales.
+    /// </summary>
     public class MeshLocalParam
     {
         public static readonly Vector2f InvalidUV = new Vector2f(float.MaxValue, float.MaxValue);
