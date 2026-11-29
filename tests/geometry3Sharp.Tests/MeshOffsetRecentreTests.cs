@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using g3;
+using gs;
+using Xunit;
+
+namespace geometry3Sharp.Tests
+{
+    /// <summary>
+    /// #1802: MeshOffset computed in the input's absolute coordinates (scaled, not translated), so far from the origin the grid,
+    /// the Hermite points and the dual contouring vertices carried the rounding of the position: three crease vertices that are
+    /// collinear at the origin were not, and DualContouring kept a needle triangle (NotCleanReason "degenerate triangles" from
+    /// about 1e3 part sizes on; TpmsLattice then refused the inset as its domain, scenario S1 of #1786 at UTM). Now a part
+    /// whose box centre is beyond 16 extents from the origin is offset on a recentred copy and translated back.
+    /// </summary>
+    public class MeshOffsetRecentreTests
+    {
+        // the closed cylinder of the #1802 repro: r 6, z in [0, 17], 24 slices, built in doubles
+        static DMesh3 Cylinder()
+        {
+            const int slices = 24;
+            const double r = 6, z1 = 17;
+            var m = new DMesh3();
+            int bc = m.AppendVertex(Vector3d.Zero), tc = m.AppendVertex(new Vector3d(0, 0, z1));
+            var lo = new int[slices];
+            var hi = new int[slices];
+            for (int i = 0; i < slices; ++i) {
+                double a = 2 * Math.PI * i / slices;
+                lo[i] = m.AppendVertex(new Vector3d(r * Math.Cos(a), r * Math.Sin(a), 0));
+                hi[i] = m.AppendVertex(new Vector3d(r * Math.Cos(a), r * Math.Sin(a), z1));
+            }
+            for (int i = 0; i < slices; ++i) {
+                int j = (i + 1) % slices;
+                m.AppendTriangle(bc, lo[j], lo[i]);
+                m.AppendTriangle(tc, hi[i], hi[j]);
+                m.AppendTriangle(lo[i], lo[j], hi[j]);
+                m.AppendTriangle(lo[i], hi[j], hi[i]);
+            }
+            return m;
+        }
+
+        static DMesh3 Translated(DMesh3 m, Vector3d t)
+        {
+            var o = new DMesh3(m);
+            MeshTransforms.Translate(o, t);
+            return o;
+        }
+
+        static void AssertSolid(string label, DMesh3 m)
+        {
+            Assert.True(m != null && m.TriangleCount > 0, label + ": empty");
+            Assert.True(Invariance.AllFinite(m), label + ": not finite");
+            Assert.True(MeshRobustRepair.NotCleanReason(m) == "", label + ": " + MeshRobustRepair.NotCleanReason(m));
+        }
+
+        static MeshOffset Offset(DMesh3 m, double d, bool parallel = true)
+        {
+            var o = new MeshOffset(m, d) { UseParallel = parallel };
+            Assert.True(o.Compute(), o.ResultStatus.ToString());
+            return o;
+        }
+
+        static void AssertClean(string label, MeshOffset o)
+        {
+            Assert.Equal(MeshOffset.Status.Success, o.ResultStatus);
+            Assert.True(o.SelfIntersectionFree, label + ": self-intersections");
+            Assert.True(o.BandCertified, label + ": band " + o.BandDeviation);
+            AssertSolid(label, o.Result);
+        }
+
+        // every vertex of a is a vertex of b within tol, and the counts agree
+        static void AssertSameUpTo(string label, DMesh3 a, DMesh3 b, double tol)
+        {
+            Assert.Equal(b.TriangleCount, a.TriangleCount);
+            Assert.Equal(b.VertexCount, a.VertexCount);
+            var grid = new PointHashGrid3d<int>(Math.Max(16 * tol, b.CachedBounds.MaxDim / 64), -1);
+            foreach (int v in b.VertexIndices())
+                grid.InsertPoint(v, b.GetVertex(v));
+            foreach (Vector3d p in a.Vertices()) {
+                var hit = grid.FindNearestInRadius(p, tol, (v) => p.Distance(b.GetVertex(v)));
+                Assert.True(hit.Key >= 0, $"{label}: {p} has no vertex within {tol}");
+            }
+        }
+
+        static double Ulp(double x) => Math.Abs(x) * 2.3e-16 + double.Epsilon;
+
+        public static IEnumerable<object[]> Shifts() => new[] { 0, 1e2, 1e3, 1e4, 3e4, 1e5, 3e5, 1e6, 5.7e6 }.Select(t => new object[] { t });
+
+        // the inset and the offset of the cylinder translated by (t, 9.03 t, 0): clean at every t (before: degenerate triangles at
+        // t = 1e3, 1e4, 3e4, 3e5, 1e6, 5.7e6). Where every shifted coordinate is beyond the limit (16 extents, 272: t >= 1e3) the
+        // result is the one at the origin translated, up to the roundings of the input translation, the recentring's way back and
+        // the result's translation in this test. At t = 100 the x of 100 is below the limit and stays as it is (as before #1802):
+        // its rounding moves crease vertices of the dual contouring by more than that, so only clean is checked there
+        [Theory]
+        [MemberData(nameof(Shifts))]
+        public void TranslationSweep_CleanAndTheOriginResultTranslated(double t)
+        {
+            var shift = new Vector3d(t, 9.03 * t, 0);
+            foreach (double d in new[] { -1.5, 1.5 }) {
+                MeshOffset origin = Offset(Cylinder(), d), moved = Offset(Translated(Cylinder(), shift), d);
+                AssertClean($"t={t} d={d}", moved);
+                double tol = 1e-12 * 30 + 64 * Ulp(shift.MaxAbs + 30);
+                if (t >= 1e3)
+                    AssertSameUpTo($"t={t} d={d}", moved.Result, Translated(origin.Result, shift), tol);
+            }
+        }
+
+        // the S1 inset of #1786 in the frame rotated, scale 1e-3, utm (failed before: degenerate triangles) and in every other
+        // frame; 2^k bit for bit
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void Inset_UnderSimilarity_CleanAndPow2BitForBit(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            DMesh3 input = Cylinder();
+            MeshOffset id = Offset(input, -1.5), o = Offset(Invariance.Transformed(input, s), s.ApplyLength(-1.5));
+            AssertClean(s.Name, o);
+            o = new MeshOffset(Invariance.Transformed(input, s), s.ApplyLength(-1.2)) { RelativeCellSize = 0.5 };
+            Assert.True(o.Compute());
+            AssertClean(s.Name + " (S1 cell)", o);
+            o = Offset(Invariance.Transformed(input, s), s.ApplyLength(-1.5));
+            if (s.IsExact)
+                Assert.Equal("", Invariance.Difference(id.Result, Invariance.MappedBack(o.Result, s)));
+            else     // the grid is aligned with the frame's axes: another contour of the same offset, the volume within the band
+                Assert.True(Math.Abs(Invariance.Volume(id.Result) - Invariance.Volume(Invariance.MappedBack(o.Result, s))) <= 2e-3 * Invariance.Volume(id.Result), s.Name);
+        }
+
+        [Fact]
+        public void Recentred_SerialEqualsParallel_RepeatedRun_AndReuse()
+        {
+            DMesh3 far = Translated(Cylinder(), new Vector3d(632117.25, 5712043.5, 113.75));
+            MeshOffset parallel = Offset(far, -1.5), serial = Offset(far, -1.5, parallel: false), again = Offset(far, -1.5);
+            Assert.Equal("", Invariance.Difference(parallel.Result, serial.Result));
+            Assert.Equal("", Invariance.Difference(parallel.Result, again.Result));
+            // one instance, computed twice, then on a mesh near the origin: each time the result of a fresh instance
+            var o = new MeshOffset(far, -1.5);
+            Assert.True(o.Compute());
+            Assert.True(o.Compute());
+            Assert.Equal("", Invariance.Difference(parallel.Result, o.Result));
+            Assert.Equal(parallel.BandDeviation, o.BandDeviation);
+            o.Mesh = Cylinder();
+            Assert.True(o.Compute());
+            Assert.Equal("", Invariance.Difference(Offset(Cylinder(), -1.5).Result, o.Result));
+        }
+
+        // inputs within 16 extents of the origin are not recentred: the result is master's, bit for bit (hashes of the results of
+        // master 089d4a92); "edge" is just inside the limit (centre 270 against 16 x 17 = 272)
+        [Theory]
+        [InlineData(0, 0, 0, -1.5, 0x86CDB8A64DA906E4UL)]
+        [InlineData(0, 0, 0, 1.5, 0xBADB09C7BD1AFABDUL)]
+        [InlineData(150, -200, 100, -1.5, 0xE6CC0E555407CEB6UL)]
+        [InlineData(150, -200, 100, 1.5, 0x67FA3E5073ACF2EFUL)]
+        [InlineData(270, 270, -270, -1.5, 0xBF9CD9793DB076C3UL)]
+        [InlineData(270, 270, -270, 1.5, 0xF5C12D7847401177UL)]
+        public void NearTheOrigin_BitIdenticalToBefore(double x, double y, double z, double d, ulong expected)
+        {
+            MeshOffset o = Offset(Translated(Cylinder(), new Vector3d(x, y, z)), d);
+            Assert.Equal(expected, Hash(o.Result));
+        }
+
+        static ulong Hash(DMesh3 m)
+        {
+            ulong h = 14695981039346656037UL;
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                foreach (double c in new[] { p.x, p.y, p.z }) {
+                    h ^= (ulong)BitConverter.DoubleToInt64Bits(c);
+                    h *= 1099511628211UL;
+                }
+            }
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tr = m.GetTriangle(t);
+                foreach (int c in new[] { tr.a, tr.b, tr.c }) {
+                    h ^= (ulong)c;
+                    h *= 1099511628211UL;
+                }
+            }
+            return h;
+        }
+
+        // the inset of #1802 as the domain of TpmsLattice at UTM, the S1 step that failed (InvalidDomain)
+        [Fact]
+        public void UtmInset_IsAValidLatticeDomain()
+        {
+            DMesh3 far = Translated(Cylinder(), new Vector3d(632117.25, 5712043.5, 113.75));
+            MeshOffset inset = Offset(far, -1.5);
+            AssertClean("utm inset", inset);
+            var t = new TpmsLattice() { CellSize = 4, Divisions = 8, DomainMesh = inset.Result };
+            t.Compute();
+            Assert.True(t.Status == TpmsStatus.Ok, t.Status + ": " + t.Message);
+            AssertSolid("lattice", t.Mesh);
+        }
+    }
+}
