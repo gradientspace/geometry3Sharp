@@ -103,7 +103,7 @@ namespace gs
         /// <summary> "" or NestingAmbiguous after the last Compute(); the other failures (see Compute()) leave it empty </summary>
         public string ResultReason { get; private set; } = "";
 
-        /// <summary> return true to cancel; Compute() then returns false and Result is null (also when the cancel is first seen after the post-processing, #1818) </summary>
+        /// <summary> return true to cancel; Compute() then returns false and Result is null (also when the cancel is first seen after the post-processing, #1818); it is polled until it returns true once, and that is remembered for the Compute(). A null CancelF counts as never cancelled (it used to throw a NullReferenceException) </summary>
         public Func<bool> CancelF = () => { return false; };
 
         // outputs

@@ -75,5 +75,14 @@ namespace geometry3Sharp.Tests
             Assert.True(op.Compute());
             Assert.True(op.Result.TriangleCount > 0);
         }
+
+        [Fact]
+        public void NullCancelF_IsNotCancelled()
+        {
+            var op = Op();
+            op.CancelF = null;
+            Assert.True(op.Compute());
+            Assert.True(op.Result.TriangleCount > 0);
+        }
     }
 }
