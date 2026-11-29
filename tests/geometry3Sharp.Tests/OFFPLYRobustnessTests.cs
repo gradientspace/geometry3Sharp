@@ -27,13 +27,23 @@ namespace geometry3Sharp.Tests
             return b.Meshes.Single();
         }
 
+        // the vertices in file order and the triangles in face order, each triangle as written up to the start corner (the winding is kept)
         static void AssertTetrahedron(DMesh3 m)
         {
             Assert.Equal(4, m.VertexCount);
             Assert.Equal(4, m.TriangleCount);
             Assert.True(m.IsClosed());
-            Assert.Equal(new Vector3d(1.5, 2.25, 3.125), m.GetBounds().Max);
-            Assert.Equal(Vector3d.Zero, m.GetBounds().Min);
+            for (int i = 0; i < 4; ++i)
+                Assert.Equal(new Vector3d(P[i][0], P[i][1], P[i][2]), m.GetVertex(i));
+            for (int t = 0; t < 4; ++t)
+                AssertSameCyclicOrder(Tris[t], m.GetTriangle(t), "triangle " + t);
+        }
+
+        static void AssertSameCyclicOrder(int[] expected, Index3i actual, string what)
+        {
+            for (int r = 0; r < 3; ++r)
+                if (actual[r] == expected[0] && actual[(r + 1) % 3] == expected[1] && actual[(r + 2) % 3] == expected[2]) return;
+            Assert.Fail(what + ": expected " + string.Join(",", expected) + " (up to its start corner), found " + actual);
         }
 
         // ---------------------------------------------------------------- OFF
@@ -71,7 +81,7 @@ namespace geometry3Sharp.Tests
                 case "STNOFF": s = Off("STNOFF", " 0 0 1 0.5 0.5", "\n"); break;
                 case "blank lines": s = Off("OFF", "", "\n\n"); break;
                 case "tabs": s = Off("OFF", "", "\n").Replace(" ", "\t"); break;
-                case "quads": return Encoding.ASCII.GetBytes("OFF\n5 2 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n9 9 9\n4 0 1 2 3\n");
+                case "quads": return Encoding.ASCII.GetBytes("OFF\n5 1 0\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n9 9 9\n4 0 1 2 3\n");
                 case "face colors": s = Off("OFF", "", "\n").Replace("3 0 2 1", "3 0 2 1 255 0 0").Replace("3 0 1 3", "3 0 1 3 0 255 0"); break;
                 default: throw new ArgumentException(variant);
             }
@@ -84,8 +94,11 @@ namespace geometry3Sharp.Tests
         {
             DMesh3 m = Read(OffBytes(variant), "off");
             if (variant == "quads") {
-                // a quad is a fan of two triangles; the unused vertex is kept
+                // a quad is a fan of two triangles (0,1,2) and (0,2,3); the unused fifth vertex is kept
+                Assert.Equal(5, m.VertexCount);
                 Assert.Equal(2, m.TriangleCount);
+                AssertSameCyclicOrder(new[] { 0, 1, 2 }, m.GetTriangle(0), "first fan triangle");
+                AssertSameCyclicOrder(new[] { 0, 2, 3 }, m.GetTriangle(1), "second fan triangle");
                 return;
             }
             AssertTetrahedron(m);
@@ -104,9 +117,9 @@ namespace geometry3Sharp.Tests
             h.Append("element vertex 4" + nl);
             foreach (string a in zyxOrder ? new[] { "z", "y", "x" } : new[] { "x", "y", "z" }) h.Append("property " + xyz + " " + a + nl);
             if (extraProps) h.Append("property uchar red" + nl + "property uchar green" + nl + "property uchar blue" + nl + "property float quality" + nl);
+            // (an element the reader does not use goes between vertex and face in the header: the data is written in that order)
             if (extraElement) h.Append("element edge 2" + nl + "property int vertex1" + nl + "property int vertex2" + nl);
             h.Append("element face 4" + nl + "property list " + countType + " " + indexType + " " + faceName + nl + "end_header" + nl);
-            // (the edge element goes between vertex and face in the header: write it in that order)
             string header = h.ToString();
             var ms = new MemoryStream();
             byte[] hb = Encoding.ASCII.GetBytes(header);
