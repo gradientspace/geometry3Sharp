@@ -14,7 +14,7 @@ on:
         description: 'Ref of the library and benchmark to measure (eg master or a PR branch; band= needs the band guard, curv= the curvature sizing)'
         default: 'master'
       args:
-        description: 'Benchmark arguments, space-separated key=value (keys: quality qualities base si si_from pin sizing sweep band post post_variant curv runs fidelity), eg "base=0.2 quality=0.2 band=0.005 runs=3"'
+        description: 'Benchmark arguments, space-separated key=value (keys: quality qualities base si si_from pin sizing sweep band post post_variant curv curv_pre curv_nosplit curv_order runs fidelity), eg "base=0.2 quality=0.2 band=0.005 runs=3"'
         default: 'quality=0.2 runs=3'
       timeout_min:
         description: 'Timeout of the run in minutes (10 to 330)'
@@ -42,7 +42,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, re, sys
-          keys = "quality qualities base si si_from pin sizing sweep band post post_variant curv runs fidelity".split()
+          keys = "quality qualities base si si_from pin sizing sweep band post post_variant curv curv_pre curv_nosplit curv_order runs fidelity".split()
           args = os.environ["ARGS"].split()
           if not args or len(args) > 16:
               sys.exit("args: 1 to 16 key=value tokens")
