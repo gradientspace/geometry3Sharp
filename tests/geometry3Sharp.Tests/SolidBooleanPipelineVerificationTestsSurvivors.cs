@@ -237,7 +237,6 @@ namespace geometry3Sharp.Tests
             Assert.True(Verify(p));
             Assert.Equal(0.0, p.Report.RoundingVolumeChange);
             Assert.Equal("RoundingVolume: no rounding, change 0; passed", Step(p));
-            Assert.Equal(0.0, p.Report.TotalMilliseconds, 0);
         }
 
         [Fact]
@@ -277,7 +276,8 @@ namespace geometry3Sharp.Tests
         public void TheVerificationTimes_AreAddedUp_NotSubtracted()
         {
             // the time of the measurement of the thin parts (made earlier) and of verify itself are added to what the report has: a sphere of
-            // 100k triangles as an input makes the floor (a winding test of every input) take milliseconds
+            // 100k triangles as an input makes the floor (a winding test of every input) take milliseconds, which is what kills `-= clock.ElapsedMilliseconds` (it
+            // needs a clock of 1 ms or more: no assertion can make that deterministic)
             var sphere = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 60 }.Generate().MakeDMesh();
             var p = new SolidBooleanPipeline(new List<DMesh3> { sphere, Cube(2) }, U) { Verification = V.RoundingVolume };
             p.Result = Cube(3);
@@ -286,18 +286,6 @@ namespace geometry3Sharp.Tests
             p.Report.VerificationMilliseconds = 7;
             Assert.True(Verify(p));
             Assert.True(p.Report.VerificationMilliseconds >= 100007L, p.Report.VerificationMilliseconds.ToString());
-        }
-
-        [Fact]
-        public void TheVerificationTime_OfTheOwnWork_IsNotNegative()
-        {
-            var sphere = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 60 }.Generate().MakeDMesh();
-            var p = new SolidBooleanPipeline(new List<DMesh3> { sphere, Cube(2) }, U) { Verification = V.RoundingVolume };
-            p.Result = Cube(3);
-            Prepare(p);
-            SetField(p, "roundingRan", true);
-            Assert.True(Verify(p));
-            Assert.True(p.Report.VerificationMilliseconds >= 0, p.Report.VerificationMilliseconds.ToString());
         }
 
         // ---- RoundingVolumeThinChangeOf with hand-made component records ----

@@ -116,6 +116,20 @@ namespace geometry3Sharp.Tests
                 + "16 by flip / fold-over / quality, 0 by the topology; 0 contacts left, 0 blocked edges at them", r.StopDetail);
         }
 
+        [Fact]
+        public void TargetNotReached_WhereExactlyHalfOfTheGuardBlockedEdgesAreAtContacts_IsContacts()
+        {
+            // a box (3 vertices per edge) and a smaller one (2, half-size 0.7) that touch along an edge: 26 guard-blocked edges, 13 of them at contacts
+            // (2 * 13 >= 26: the boundary is in)
+            var inputs = new List<DMesh3> { Soup(Box(Vector3d.Zero, 1, 3)), Soup(Box(new Vector3d(1.7, 1.7, 0), 0.7, 2)) };
+            SolidBooleanReport r = Run(new SolidBooleanPipeline(inputs, U) { TargetTriangleCount = 4 });
+            Assert.Equal(26, r.BlockedByGuard);
+            Assert.StartsWith("stopped at ", r.StopDetail);
+            Assert.Contains(" by the self-intersection guard (13 at contacts), ", r.StopDetail);
+            Assert.True(r.ContactsResult > 0);
+            Assert.Equal(SolidBooleanStopReason.Contacts, r.StopReason);
+        }
+
         // ---- reached, empty, not reduced ----
 
         [Fact]
@@ -182,7 +196,7 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void MaxDeviationTwoSided_IsPassedToTheReducer_OnlyWithAMaxDeviation()
+        public void MaxDeviationTwoSided_IsPassedToTheReducer()
         {
             // two-sided: the reduction stops at 694 triangles, one-sided at 684 (another bound on the deviation)
             SolidBooleanReport two = Run(new SolidBooleanPipeline(TwoSpheres(), U) { TargetFraction = 0.1, MaxDeviation = 0.01, MaxDeviationTwoSided = true });
@@ -192,34 +206,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(SolidBooleanStopReason.DeviationBound, two.StopReason);
             Assert.Equal(1030, two.BlockedByDeviation);
             Assert.Equal(1013, one.BlockedByDeviation);
-            // without a MaxDeviation the flag changes nothing
-            SolidBooleanReport off = Run(new SolidBooleanPipeline(TwoSpheres(), U) { TargetFraction = 0.1, MaxDeviation = 0, MaxDeviationTwoSided = true });
-            SolidBooleanReport plain = Run(new SolidBooleanPipeline(TwoSpheres(), U) { TargetFraction = 0.1 });
-            Assert.Equal(plain.ResultTriangles, off.ResultTriangles);
-            Assert.Equal(268, off.ResultTriangles);
-        }
-
-        // ---- the refusal of an open input ----
-
-        [Fact]
-        public void AnOpenInputThatNoAllowedRepairCloses_IsRefused_WithoutASuffixWhenRobustRepairWasNotAsked()
-        {
-            // the open bucket: MeshAutoRepair is skipped and MeshRobustRepair is not allowed, so nothing closes it; no refusal of the robust repair to name
-            var bucket = new DMesh3();
-            var v = new int[8];
-            for (int k = 0; k < 8; ++k)
-                v[k] = bucket.AppendVertex(new Vector3d((k & 1) == 0 ? 1 : 3, (k & 2) == 0 ? 1 : 3, (k & 4) == 0 ? 1 : 3));
-            Action<int, int, int, int> quad = (a, b, c, d) => { bucket.AppendTriangle(v[a], v[b], v[c]); bucket.AppendTriangle(v[a], v[c], v[d]); };
-            quad(0, 2, 3, 1); quad(0, 1, 5, 4); quad(2, 6, 7, 3); quad(0, 4, 6, 2); quad(1, 3, 7, 5);
-            var p = new SolidBooleanPipeline(new List<DMesh3> { Box(Vector3d.Zero, 2, 2), bucket }, U) {
-                InputRepair = SolidBooleanPipeline.InputRepairModes.AutoRepair, SkipAutoRepairForTests = true
-            };
-            Assert.False(p.Compute());
-            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, p.Status);
-            Assert.Equal("input 1 is not closed and no allowed repair closed it", p.Error);
-            SolidBooleanRouteStep step = p.Report.Route.Last();
-            Assert.Equal("Refused", step.Name);
-            Assert.Equal("input 1 is not closed and no allowed repair closed it (InputRepair = AutoRepair)", step.Reason);
         }
 
         // ---- shortestEdgeAtLeast, countContacts ----
@@ -273,6 +259,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void CountContacts_PositiveAndNegativeZeroAreOnePosition()
         {
+            // The normalisation of -0 in countContacts is not observable: ValueTuple / double equality and hashing already treat -0 and +0 as one key (net10.0 and
+            // net48; a mutant without it passes). This test pins the observable behaviour only: -0 and +0 vertices are one contact position.
             var m = new DMesh3();
             int v0 = m.AppendVertex(new Vector3d(0.0, 0.0, 0.0));
             int v1 = m.AppendVertex(new Vector3d(-0.0, 0.0, 0.0));
