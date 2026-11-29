@@ -1146,11 +1146,28 @@ namespace geometry3Sharp.Tests
                     for (int i = 0; i < 250; ++i) {
                         Vector3d a = pick(), b = pick(), c = pick();
                         if (rand.Next(3) == 0) { b.z = a.z; c.z = a.z; } else if (rand.Next(3) == 0) { b.x = a.x; c.x = a.x; }
-                        bool r = env.ContainsTriangle(a, b, c);
-                        Assert.True(OracleTriangle(env, a, b, c) == r, $"gaps {gapX} {gapY}: ({a.x:R},{a.y:R},{a.z:R}) ({b.x:R},{b.y:R},{b.z:R}) ({c.x:R},{c.y:R},{c.z:R})");
-                        if (r) yes++; else no++;
+                        bool want = OracleTriangle(env, a, b, c);
+                        // the six vertex orders: each edge takes each role in the three C2 checks
+                        foreach ((Vector3d x, Vector3d y, Vector3d z) in new[] { (a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a), (b, a, c) })
+                            Assert.True(want == env.ContainsTriangle(x, y, z), $"gaps {gapX} {gapY}: ({x.x:R},{x.y:R},{x.z:R}) ({y.x:R},{y.y:R},{y.z:R}) ({z.x:R},{z.y:R},{z.z:R})");
+                        if (want) yes++; else no++;
                     }
                     Assert.True(yes > 10 && no > 10, $"gaps {gapX} {gapY}: {yes} contained, {no} not");
+                    // an edge through the meeting point (the point of the edge that the cubes leave uncovered is on that edge only, a vertex
+                    // of the arrangement strictly inside the triangle would be found by C3): a and b are symmetric about it
+                    int through = 0, throughNo = 0;
+                    foreach (double sx in new[] { 0.3, 0.2, 0.15 })
+                        foreach (double sy in new[] { 0.3, -0.3, 0.2, -0.2, 0.0 }) {
+                            Vector3d a = new Vector3d(X0 - sx * delta, Y0 - sy * delta, 0.2), b = new Vector3d(X0 + sx * delta, Y0 + sy * delta, 0.2);
+                            for (int k = 0; k < 12; ++k) {
+                                Vector3d c = pick();
+                                bool want = OracleTriangle(env, a, b, c);
+                                foreach ((Vector3d x, Vector3d y, Vector3d z) in new[] { (a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a), (b, a, c) })
+                                    Assert.True(want == env.ContainsTriangle(x, y, z), $"through, gaps {gapX} {gapY}: ({x.x:R},{x.y:R},{x.z:R}) ({y.x:R},{y.y:R},{y.z:R}) ({z.x:R},{z.y:R},{z.z:R})");
+                                if (want) through++; else throughNo++;
+                            }
+                        }
+                    Assert.True(through + throughNo == 180);
                     Vector3d ta = new Vector3d(X0 - 0.3 * delta, Y0 - 0.3 * delta, 0.2), tb = new Vector3d(X0 + 0.3 * delta, Y0 - 0.2 * delta, 0.2), tc = new Vector3d(X0, Y0 + 0.3 * delta, 0.2);
                     Assert.Equal(gapX < 0 || gapY < 0, env.ContainsTriangle(ta, tb, tc));
                     Assert.Equal(gapX < 0 || gapY < 0, OracleTriangle(env, ta, tb, tc));
@@ -1716,6 +1733,33 @@ namespace geometry3Sharp.Tests
             // a zero normal: the offset is zero for every k, the loop ends in the exception after about a thousand doublings
             var ex = Assert.Throws<InvalidOperationException>(() => PolyhedralEnvelope.apex(a, b, c, Vector3d.Zero));
             Assert.Contains("no point off the triangle's plane", ex.Message);
+        }
+
+        // A chain of overlapping cubes (the union is covered) with distractor cubes whose boxes meet the triangles' boxes but
+        // which the triangle misses (all three vertices beyond one of their facets): such a polyhedron must be dropped, its
+        // partial facet masks would put points outside its closure into the exit tests of the edges.
+        [Fact]
+        public void ContainsTriangle_DistractorCubesTheTriangleMisses_AreDropped()
+        {
+            double eps = 1.0, u = eps / Math.Sqrt(3);
+            var rand = new Random(41);
+            int accepted = 0, total = 0;
+            for (int scene = 0; scene < 40; ++scene) {
+                var centres = new List<Vector3d> { new Vector3d(0, 0, 0), new Vector3d(1.5 * u, 0.5 * u, 0), new Vector3d(3 * u, 0.5 * u, 0), new Vector3d(4.5 * u, 0.5 * u, 0) };
+                int chain = centres.Count;
+                for (int d = 0; d < 3; ++d)
+                    centres.Add(new Vector3d((rand.NextDouble() * 7 - 1) * u, (rand.NextDouble() * 7 - 3) * u, (rand.NextDouble() * 6 - 3) * u));
+                var env = new PolyhedralEnvelope(Soup(centres.Select(c => new[] { c, c, c })), eps);
+                if (env.Status != EnvelopeStatus.Ready) continue;
+                Func<Vector3d> inChain = () => { Vector3d c = centres[rand.Next(chain)]; return c + u * new Vector3d(rand.NextDouble() * 1.8 - 0.9, rand.NextDouble() * 1.8 - 0.9, rand.NextDouble() * 1.8 - 0.9); };
+                for (int k = 0; k < 30; ++k) {
+                    Vector3d a = inChain(), b = inChain(), c = inChain();
+                    bool want = OracleTriangle(env, a, b, c);
+                    Assert.True(want == env.ContainsTriangle(a, b, c), $"scene {scene}: ({a.x:R},{a.y:R},{a.z:R}) ({b.x:R},{b.y:R},{b.z:R}) ({c.x:R},{c.y:R},{c.z:R}), oracle {want}");
+                    total++; if (want) accepted++;
+                }
+            }
+            Assert.True(accepted > total / 10 && accepted < total, $"{accepted} of {total} accepted");
         }
 
         [Fact]
