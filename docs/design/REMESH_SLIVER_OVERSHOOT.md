@@ -1,9 +1,11 @@
 # The remesher's triangle overshoot on sliver inputs (#1796): remedies
 
-Status: a proposal for the owner, through the coordinator, 2026-11-29. Nothing here is built in the library. The prototypes
-of section 3 are scratch code only. R1 and R2 can be run with `benchmarks/RemeshQualityBenchmark` (`curv_pre=<k>`,
-`curv_nosplit=<k>`), locally and on Thingi10K through `remesh-quality.yml`. Section 3a has a fidelity result that came
-after the first draft.
+Status: closed 2026-11-29 (coordinator decision, #1796). All four remedies were measured and rejected (section 4). The
+overshoot stays a documented bound ([REMESH_SIZING.md](REMESH_SIZING.md) section 5), and nothing is built in the library.
+The quadratic term of #1796, the full scan of the crease targets, is fixed separately in #1800. The prototypes of section 3
+are scratch code only. R1, R2 and S2 can still be run with `benchmarks/RemeshQualityBenchmark` (`curv_pre=<k>`,
+`curv_nosplit=<k>`, `curv_order=longest`), locally and on Thingi10K through `remesh-quality.yml`. The open question of S2 is
+parked in [docs/roadmap/research.md](../roadmap/research.md).
 
 ## 1. The problem
 
@@ -220,21 +222,68 @@ Sliver cylinders, adaptive run, base / S1 / S2:
 - **The cost on tiny inputs:** S2 sorts the edges each pass, O(E log E). On 4 inputs of a few hundred triangles that makes
   the adaptive run more than 25 % slower in relative terms, 0.03-0.06 s against 0.03-0.04 s.
 
-## 4. Proposal (revised after sections 3a and 3b)
+## 3c. S2 on Thingi10K, per case
 
-1. **R1 is not a safe calling pattern.** It loses thin features whenever the global target is coarser than they are,
-   which is the usual case for an adaptive remesh, so it is not documented as a recommendation.
-2. **R2 fails on Thingi10K (section 3b) and is dropped.** S2 is the candidate. The text below about R2 was the plan before
-   that run. R2 was the first k passes with `EnableSplits = false`, then the normal passes; it needs no API.
-   Measure it on Thingi10K against the plain adaptive run, for time, triangle count, certificates and Hausdorff, with
-   `curv_nosplit=3`, and R1 with `curv_pre=3` for the record. Adopt it as a documented pattern only if:
-   - no case gets slower;
-   - the counts and certificates are as before;
-   - no case's Hausdorff distance grows by more than about 15 % (R2 is up to 12 % higher on the procedural rounded boxes).
-3. **A thin-fin regression test** goes with an adopted pattern: a procedural thin ellipsoid or tube, for which R1 fails.
-4. **Only if the owner wants it built in:** a new public helper that runs the schedule, its name the owner's to approve.
-   `Remesher` itself, its defaults and its off path stay untouched in every option above.
-5. **S2 (section 3b) is the candidate now.** It is measured on Thingi10K with `quality=0.2 curv=0.001 runs=1
-   curv_order=longest` against the same bar. If it holds, the coordinator proposes it internal to the curvature-sizing
-   path: off by default, with the default path bit-identical. A public opt-in member would come only for a caller outside
-   the library, as the owner's call.
+S2 (`curv_order=longest`) ran as `remesh-quality.yml` run 46288941033. The base is run 46291913367: master `cddd95f4`, the
+same code without the key, run afterwards because the earlier base (46263704774) has no per-case values in its log. Both
+use `quality=0.2 curv=0.001 runs=1` on the 20 meshes of `benchmarks/RemeshBenchmark/fetch_data.py`.
+
+Each cell is the adaptive result's certified Hausdorff distance over eps; "nc" marks a result that is not clean:
+
+| Thingi10K id | base | S2 | change |
+|---|---:|---:|---:|
+| 78295 | 4.06 nc | **22.28** nc | 5.5x |
+| 93370 | 5.16 nc | **19.07** nc | 3.7x |
+| 39460 | 18.08 nc | 17.95 nc | -1 % |
+| 125069 | 5.03 | 5.78 | +15 % |
+| 105686 | 2.23 | 2.51 | +13 % |
+| 121869 | 2.05 | 2.25 | +10 % |
+| 237642 | 3.40 nc | 3.58 nc | +5 % |
+| 267659 | 4.17 nc | 4.28 nc | +3 % |
+| 89451 | 1.42 | 1.47 | +4 % |
+| 299291 | 2.71 | 2.75 | +1 % |
+| 242225 | 2.64 nc | 2.59 nc | -2 % |
+| 196126 | 2.48 nc | 2.39 nc | -4 % |
+| 996810 | 3.53 | 3.17 | -10 % |
+| 118679 | 7.15 | 6.17 | -14 % |
+| 1053376 | 2.23 nc | 1.77 nc | -21 % |
+| 104582 | 3.45 | 2.65 | -23 % |
+| 135363 | 2.87 | 2.16 | -25 % |
+| 63709 | 3.60 nc | 2.60 nc | -28 % |
+| 129918 | 2.44 | 1.68 | -31 % |
+| 1043471 | 2.99 | 1.89 | -37 % |
+
+- **Clean:** the same 11 cases are clean in both runs.
+- **Time,** adaptive over uniform:
+  - all 20: 14.6x -> 4.9x;
+  - 93370: 47.6x (69.6 s) -> 8.9x (13.4 s);
+  - 104582: 13.3x -> 2.5x;
+  - 78295: 11.0x -> 6.8x.
+- **The overshoot is gone on 93370:** the passes stay between 44k and 66k triangles, against a peak of 696k at base.
+- **But S2 loses fidelity on the two cases it was meant to fix:** 78295 and 93370 get 3.7-5.5x the base's Hausdorff
+  distance, at about the same final count (93370: 65222 against 67390 triangles). It places the vertices differently and
+  loses some feature that the base keeps. The log does not say which, and the meshes cannot be inspected in the session
+  containers.
+- **Against the stop rule** (Hausdorff within about 15 %, certificates as at base): S2 fails.
+
+## 4. Outcome (coordinator decision, 2026-11-29)
+
+| remedy | procedural | Thingi10K | decision |
+|---|---|---|---|
+| R1: 3 uniform passes first | fast; loses thin features (section 3a) | Hausdorff 4.03 -> 16.40 eps, clean 11 -> 7 (run 46286411401) | rejected |
+| R2: 3 passes without splits first | fast, fidelity kept | Hausdorff 4.03 -> 5.59 eps, clean 11 -> 9 (run 46283119731) | rejected |
+| R3: no split next to a sliver | the slivers stay (1 % angle 2.8 degrees) | not run | rejected |
+| R4: split budget per pass | almost no effect | not run | rejected |
+| S1: collapse guard | 2x the peak, 3x the time | not run | rejected |
+| S2: longest edges first | 8.2x faster on the sliver cylinders, fidelity equal or better | 78295 and 93370 at 3.7-5.5x the base's Hausdorff (section 3c) | rejected |
+
+- **What stays:** the overshoot is the documented bound of [REMESH_SIZING.md](REMESH_SIZING.md) section 5. On sliver-heavy
+  CAD inputs the adaptive remesh costs about 10-18 us per triangle and pass, with passes that peak at many times the
+  result's count.
+- **No diagnosis spike for S2 without a procedural reproducer** of its fidelity loss. A 3.7-5.5x loss on the target cases
+  is not worth chasing blind. The question is parked in [docs/roadmap/research.md](../roadmap/research.md).
+- **`Remesher`, its defaults and its off path are unchanged.**
+
+The plan before the Thingi10K runs, kept for the record: R1 or R2 as a documented calling pattern, a thin-fin regression
+test with an adopted pattern, and a helper or an internal S2 in the curvature-sizing path (option (c)), only if a remedy
+held.
