@@ -20,7 +20,7 @@ Checks:
 3. Binary64 guard replays: the constants FastFacetMin/FastFacetMax/FastW2Min are read from the C# source; each replay
    shows a witness at which the unscaled expression overflows/underflows AND the code's fast-path guard (mirrored from
    the pinned FacetCircumcenter / SafeHypot spans) rejects it. They do not execute the scaled arithmetic (the C# tests do).
-   Not pinned and assumed exact: Pow2Exp, ScaleVec (power-of-two scaling), SafeLength, SafePlaneSignedOffset.
+   Pinned-but-unmodelled spans are pinned for drift detection only. Not pinned and assumed exact: Pow2Exp, ScaleVec (power-of-two scaling), SafeLength, SafePlaneSignedOffset.
 """
 import math
 import re
@@ -71,9 +71,11 @@ def empty_ball_obligations(timeout_ms, mutation=None, prefix=''):
     phi2 = R * R + t_star_abs * t_star_abs
     seg_premises = [R >= 0, t_lo <= t, t <= t_hi]
     # the point of the segment at distance t_star from the plane: 0 if crossing, else the endpoint nearer to the plane
-    t_pt = z3.If(crosses, 0, z3.If(_abs(t0) <= _abs(t1), t0, t1))
+    # (spec side: independent of the mutation, which only changes the code side phi2)
+    crosses_spec = z3.And(z3.Not(t_lo > 0), z3.Not(t_hi < 0))
+    t_pt = z3.If(crosses_spec, 0, z3.If(_abs(t0) <= _abs(t1), t0, t1))
     return [
-        check_expr(prefix + 'empty_ball_premises_reachable', seg_premises,
+        check_expr(prefix + 'empty_ball_segment_point_with_larger_radius_reachable', seg_premises,
                    z3.And(t_lo > 0, R * R + t * t > phi2), 'sat', timeout_ms, 'QF_NRA'),
         check_expr(prefix + 'empty_ball_can_exceed_any_segment_point_radius', seg_premises,
                    phi2 > R * R + t * t, 'unsat', timeout_ms, 'QF_NRA'),
@@ -110,20 +112,20 @@ def rescaling_obligations(timeout_ms, mutation=None, prefix=''):
     w = _cross(u, v)
     wn = [c / Ew for c in _cross(us, vs)]
     wn2 = _dot(wn, wn)
-    n1 = [_dot(us, us) * c for c in _cross(vs, wn)]
-    n2 = [_dot(vs, vs) * c for c in _cross(wn, us)]
+    # code side: n1 = us.LengthSquared * vs.Cross(wn), n2 = vs.LengthSquared * wn.Cross(us), denom = 2 * wn2
+    n1 = [(_dot(vs, vs) if mutation == 'lemmaA_term1' else _dot(us, us)) * c for c in _cross(vs, wn)]
+    n2 = [_dot(vs, vs) * (-c if mutation == 'lemmaA_term2' else c) for c in _cross(wn, us)]
+    denom = wn2 if mutation == 'lemmaA_denominator' else 2 * wn2
     T1 = [_dot(u, u) * c for c in _cross(v, w)]
     T2 = [_dot(v, v) * c for c in _cross(w, u)]
-    k1 = Eu**3 * Ev**2 * Ew if mutation != 'lemmaA_term1' else Eu**2 * Ev**2 * Ew
-    k2 = Eu**2 * Ev**3 * Ew if mutation != 'lemmaA_term2' else Eu**2 * Ev**2 * Ew
-    kd = Eu**2 * Ev**2 * Ew**2 if mutation != 'lemmaA_denominator' else Eu**2 * Ev**2 * Ew
+    k1, k2, kd = Eu**3 * Ev**2 * Ew, Eu**2 * Ev**3 * Ew, Eu**2 * Ev**2 * Ew**2
     rows = []
     for i, ax in enumerate('xyz'):
-        rows.append(check_expr(prefix + f'rescaling_lemma_A_term1_{ax}', pos, T1[i] != k1 * n1[i],
+        rows.append(check_expr(prefix + f'lemma_A_term1_{ax}', pos, T1[i] != k1 * n1[i],
                                'unsat', timeout_ms, 'QF_NRA'))
-    rows.append(check_expr(prefix + 'rescaling_lemma_A_term2_x', pos, T2[0] != k2 * n2[0], 'unsat', timeout_ms, 'QF_NRA'))
-    rows.append(check_expr(prefix + 'rescaling_lemma_A_denominator', pos,
-                           2 * _dot(w, w) != kd * (2 * wn2), 'unsat', timeout_ms, 'QF_NRA'))
+    rows.append(check_expr(prefix + 'lemma_A_term2_x', pos, T2[0] != k2 * n2[0], 'unsat', timeout_ms, 'QF_NRA'))
+    rows.append(check_expr(prefix + 'lemma_A_denominator', pos,
+                           2 * _dot(w, w) != kd * denom, 'unsat', timeout_ms, 'QF_NRA'))
     # lemma B on scalars: t1, t2 stand for a component of n1, n2; den = 2 wn2 > 0
     t1, t2, den = z3.Reals('t1 t2 den')
     pb = pos + [den > 0]
@@ -136,11 +138,11 @@ def rescaling_obligations(timeout_ms, mutation=None, prefix=''):
     n1_scaled = t1 * (Eu / Ev) if mutation != 'branch3_wrong_direction' else t1 * (Ev / Eu)
     b3 = s2 * ((n1_scaled + t2) / den)
     rows += [
-        check_expr(prefix + 'rescaling_branch_separate_shifts', pb, b1 != exact,
+        check_expr(prefix + 'lemma_B_branch_separate_shifts', pb, b1 != exact,
                    'unsat', timeout_ms, 'QF_NRA'),
-        check_expr(prefix + 'rescaling_branch_eu_ge_ev', pb, b2 != exact,
+        check_expr(prefix + 'lemma_B_branch_eu_ge_ev', pb, b2 != exact,
                    'unsat', timeout_ms, 'QF_NRA'),
-        check_expr(prefix + 'rescaling_branch_eu_lt_ev', pb, b3 != exact, 'unsat', timeout_ms, 'QF_NRA'),
+        check_expr(prefix + 'lemma_B_branch_eu_lt_ev', pb, b3 != exact, 'unsat', timeout_ms, 'QF_NRA'),
         check_expr(prefix + 'rescaling_premises_reachable', pb,
                    z3.And(Eu != Ev, t1 != 0, t2 != 0, P != 1), 'sat', timeout_ms, 'QF_NRA'),
     ]
@@ -373,21 +375,27 @@ def replay_fp():
 
 # (mutation, target obligation) pairs: the obligation must be unsat in the model and sat in the model with the mutation.
 EMPTY_BALL_CONTROLS = [('never_crosses', 'empty_ball_can_exceed_any_segment_point_radius'),
+                       ('never_crosses', 'empty_ball_radius_is_attained_at_a_segment_point'),
+                       ('far_endpoint', 'empty_ball_radius_is_attained_at_a_segment_point'),
                        ('far_endpoint', 'empty_ball_can_exceed_any_segment_point_radius')]
-RESCALING_CONTROLS = [('lemmaA_term1', 'rescaling_lemma_A_term1_x'),
-                      ('lemmaA_term2', 'rescaling_lemma_A_term2_x'),
-                      ('lemmaA_denominator', 'rescaling_lemma_A_denominator'),
-                      ('shift1_without_preshift', 'rescaling_branch_separate_shifts'),
-                      ('shift1_without_preshift', 'rescaling_branch_eu_ge_ev'),
-                      ('shift2_without_preshift', 'rescaling_branch_eu_lt_ev'),
-                      ('branch2_wrong_direction', 'rescaling_branch_eu_ge_ev'),
-                      ('branch3_wrong_direction', 'rescaling_branch_eu_lt_ev')]
+RESCALING_CONTROLS = [('lemmaA_term1', 'lemma_A_term1_x'),
+                      ('lemmaA_term2', 'lemma_A_term2_x'),
+                      ('lemmaA_denominator', 'lemma_A_denominator'),
+                      ('shift1_without_preshift', 'lemma_B_branch_separate_shifts'),
+                      ('shift1_without_preshift', 'lemma_B_branch_eu_ge_ev'),
+                      ('shift2_without_preshift', 'lemma_B_branch_eu_lt_ev'),
+                      ('branch2_wrong_direction', 'lemma_B_branch_eu_ge_ev'),
+                      ('branch3_wrong_direction', 'lemma_B_branch_eu_lt_ev')]
 
 ASSUMPTIONS = [
     'eval_reads2: the evaluation of a gate (evaluate, facet_empty_ball, dual_edge) reads only {g.C, g.N} U Plan.Reads, and '
     'PlanInsert\'s walk adds every cell it reads to Plan.Reads; these spans are not pinned or modelled.',
-    'Pow2Exp, ScaleVec, SafeLength, SafePlaneSignedOffset are not modelled: scaling by a power of two is exact, the C# tests '
-    'check the extreme-scale results.',
+    'Pow2Exp, ScaleVec, SafeLength, SafePlaneSignedOffset are not modelled and not pinned: scaling by a power of two is exact '
+    'unless the result is subnormal; the C# tests check the extreme-scale results.',
+    'Pinned but unmodelled code (the round-loop spans, ApplyInsert, EmptyBallRadius outside its branches, the rest of '
+    'FacetCircumcenter) is pinned for drift detection only: a change forces a review, nothing is proved about it.',
+    'Lemmas A and B hold over the reals and without premises on the code (polynomial/rational identities); they justify the '
+    'formula, the pinned spans tie the transcription to the code.',
 ]
 
 
