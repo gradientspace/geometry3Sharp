@@ -97,7 +97,7 @@ namespace geometry3Sharp.Tests
         {
             Index3i st = src.GetTriangle(tid);
             Vector3d a = src.GetVertex(st.a), b = src.GetVertex(st.b), c = src.GetVertex(st.c);
-            Vector3d w = ExactMeshAttributeTransfer.LocalBarycentric(p, a, b, c, clamp: true);
+            Vector3d w = MeshAttributeTransfer.LocalBarycentric(p, a, b, c, clamp: true);
             // Closest point in local frame shifted to a (avoids sqrt(eps) cancellation from DistPoint3Triangle3.GetSquared)
             Vector3d closestRel = w.y * (b - a) + w.z * (c - a);
             return ((p - a) - closestRel).Length;
@@ -193,6 +193,73 @@ namespace geometry3Sharp.Tests
                     AssertValidProvenance(eb.Result, eb.ResultProvenance, new[] { a, b }, 1e-11);
                 else
                     Assert.Null(eb.ResultProvenance);
+            }
+        }
+
+        // Box [x0, x2] x [y0, y1] x [z0, 1] whose top face (z = 1) is split at x = x1 into groupLeft and groupRight.
+        static DMesh3 SplitTopBoxAt(int groupLeft, int groupRight, int otherGroup, double x0, double x1, double x2, double y0, double y1, double z0)
+        {
+            var m = new DMesh3();
+            m.EnableTriangleGroups(otherGroup);
+            double[] xs = { x0, x1, x2 };
+            double[] ys = { y0, y1 };
+            int[,] b = new int[3, 2], t = new int[3, 2];
+            for (int ix = 0; ix < 3; ++ix)
+                for (int iy = 0; iy < 2; ++iy) {
+                    b[ix, iy] = m.AppendVertex(new Vector3d(xs[ix], ys[iy], z0));
+                    t[ix, iy] = m.AppendVertex(new Vector3d(xs[ix], ys[iy], 1));
+                }
+            void quad(int a, int bb, int c, int d, int g)
+            {
+                m.SetTriangleGroup(m.AppendTriangle(a, bb, c), g);
+                m.SetTriangleGroup(m.AppendTriangle(a, c, d), g);
+            }
+            quad(t[0, 0], t[1, 0], t[1, 1], t[0, 1], groupLeft);
+            quad(t[1, 0], t[2, 0], t[2, 1], t[1, 1], groupRight);
+            quad(b[0, 0], b[0, 1], b[1, 1], b[1, 0], otherGroup);
+            quad(b[1, 0], b[1, 1], b[2, 1], b[2, 0], otherGroup);
+            quad(b[0, 0], b[1, 0], t[1, 0], t[0, 0], otherGroup);
+            quad(b[1, 0], b[2, 0], t[2, 0], t[1, 0], otherGroup);
+            quad(b[1, 1], b[0, 1], t[0, 1], t[1, 1], otherGroup);
+            quad(b[2, 1], b[1, 1], t[1, 1], t[2, 1], otherGroup);
+            quad(b[0, 1], b[0, 0], t[0, 0], t[0, 1], otherGroup);
+            quad(b[2, 0], b[2, 1], t[2, 1], t[2, 0], otherGroup);
+            return m;
+        }
+
+        [Theory]
+        [InlineData(ExactMeshBoolean.Operations.Union)]
+        [InlineData(ExactMeshBoolean.Operations.Intersection)]
+        public void PreserveTriangleGroups_GroupSeamOfOneInput_CutsTheCoplanarTrianglesOfTheOther(ExactMeshBoolean.Operations op)
+        {
+            // A's top face (z = 1) is split at x = 1 (groups 10 / 20); B's top face is coplanar and overlaps it, with a seam of its own at x = 1.2
+            // (groups 40 / 50), so a diagonal of B's top crosses A's seam. With PreserveTriangleGroups, A's seam is a boundary of A's coplanar
+            // regions (the group guard of flat_edge), so B's diagonal is cut where it crosses the seam and the result has a vertex there.
+            // Without the guard A's top is one region, B's triangles are not cut by the seam and there is no such vertex.
+            DMesh3 a = SplitTopBoxAt(10, 20, 30, 0, 1, 2, 0, 1, 0);
+            DMesh3 b = SplitTopBoxAt(40, 50, 60, 0.5, 1.2, 1.5, 0.25, 0.75, 0.2);
+
+            var eb = new ExactMeshBoolean(a, b, op) { PreserveTriangleGroups = true };
+            Assert.True(eb.Compute());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(eb.Result));
+
+            int seamVertices = 0;
+            foreach (int vid in eb.Result.VertexIndices()) {
+                Vector3d p = eb.Result.GetVertex(vid);
+                if (p.x == 1.0 && p.z == 1.0 && p.y > 0.25 && p.y < 0.75)
+                    seamVertices++;
+            }
+            Assert.Equal(1, seamVertices);
+
+            // and the groups of A's top stay on their own side of the seam
+            foreach (int tid in eb.Result.TriangleIndices()) {
+                int g = eb.Result.GetTriangleGroup(tid);
+                if (g != 10 && g != 20) continue;
+                Index3i tv = eb.Result.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k) {
+                    double x = eb.Result.GetVertex(tv[k]).x;
+                    Assert.True(g == 10 ? x <= 1.0 : x >= 1.0, "group " + g + " triangle " + tid + " crosses the seam");
+                }
             }
         }
 

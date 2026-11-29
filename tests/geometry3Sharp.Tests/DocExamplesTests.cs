@@ -197,6 +197,29 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void BooleanAttributeTransferExample_GroupsProvenanceAndAttributesOnTheResult()
+        {
+            BooleanAttributeTransferExample.Output o = BooleanAttributeTransferExample.Run();
+            Assert.NotNull(o);
+            Assert.Equal(0, o.RefusedCorners);
+            Assert.True(o.Result.HasTriangleGroups && o.Result.HasVertexUVs && o.Result.HasVertexNormals && o.Result.HasVertexColors);
+            Assert.True(o.SplitVertices > 0);       // the creases of the boxes and the A/B interface split vertices
+            bool fromA = false, fromB = false;
+            foreach (int tid in o.Result.TriangleIndices()) {
+                TriangleProvenance tp = o.Provenance[tid];
+                Assert.True(tp.IsValid);
+                int g = o.Result.GetTriangleGroup(tid);
+                if (tp.MeshIndex == 0) { fromA = true; Assert.InRange(g, 10, 15); Assert.False(tp.Reversed); }
+                else { fromB = true; Assert.InRange(g, 100, 105); Assert.True(tp.Reversed); }   // B's faces bound the cavity of the difference
+                // a transferred normal has unit length (per-face normals of the boxes; the Reversed facets point into the cavity)
+                Index3i tv = o.Result.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k)
+                    Assert.InRange((double)o.Result.GetVertexNormal(tv[k]).Length, 0.999, 1.001);
+            }
+            Assert.True(fromA && fromB);
+        }
+
+        [Fact]
         public void ExactMeshBooleanExample_ExactVolumesAndClosedResults()
         {
             // cube 1, bar 0.5 x 0.5 x 2 of which 0.25 lies inside the cube

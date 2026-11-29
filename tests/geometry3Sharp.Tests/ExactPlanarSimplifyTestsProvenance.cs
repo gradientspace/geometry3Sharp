@@ -186,7 +186,7 @@ namespace geometry3Sharp.Tests
                 Vector3d sa = a.GetVertex(st.a), sb = a.GetVertex(st.b), sc = a.GetVertex(st.c);
                 for (int k = 0; k < 3; ++k) {
                     Vector3d p = coords[res[i][k]];
-                    Vector3d w = ExactMeshAttributeTransfer.LocalBarycentric(p, sa, sb, sc, clamp: false);
+                    Vector3d w = MeshAttributeTransfer.LocalBarycentric(p, sa, sb, sc, clamp: false);
                     Assert.True(w.x >= -1e-11 && w.y >= -1e-11 && w.z >= -1e-11,
                         $"Output vertex {p} lies outside cited source triangle {it.Tid}: bary={w}");
                     Assert.InRange(w.x + w.y + w.z, 1.0 - 1e-11, 1.0 + 1e-11);

@@ -7,11 +7,11 @@ using Xunit;
 namespace geometry3Sharp.Tests
 {
     /// <summary>
-    /// Tests for <see cref="ExactMeshAttributeTransfer"/>: local-frame barycentric accuracy at UTM 1e7 and extreme
+    /// Tests for <see cref="MeshAttributeTransfer"/>: local-frame barycentric accuracy at UTM 1e7 and extreme
     /// 2^k scales, linear UV/normal/color transfer across booleans, normal flipping on Difference cavities, and
     /// <see cref="AttributeTransferOptions.SplitAttributeSeams"/> preventing attribute bleeding across seams.
     /// </summary>
-    public class ExactMeshAttributeTransferTests
+    public class MeshAttributeTransferTests
     {
         static DMesh3 BoxWithLinearAttributes(double x0, double y0, double z0, double x1, double y1, double z1, int groupId,
             Func<Vector3d, Vector2f> uvF, Func<Vector3d, Vector3f> colF)
@@ -77,21 +77,21 @@ namespace geometry3Sharp.Tests
                         double w0 = testWeights[i, 0], w1 = testWeights[i, 1], w2 = testWeights[i, 2];
                         Vector3d p = a + w1 * (b - a) + w2 * (c - a);
 
-                        Vector3d gotW = ExactMeshAttributeTransfer.LocalBarycentric(p, a, b, c, clamp: false);
+                        Vector3d gotW = MeshAttributeTransfer.LocalBarycentric(p, a, b, c, clamp: false);
                         Assert.True(Math.Abs(gotW.x - w0) < 1e-12 && Math.Abs(gotW.y - w1) < 1e-12 && Math.Abs(gotW.z - w2) < 1e-12,
                             $"s={s}, shift={shift}: got {gotW} vs ({w0},{w1},{w2})");
 
                         Vector2d expectedUV = w0 * uvA + w1 * uvB + w2 * uvC;
-                        Vector2d gotUV = ExactMeshAttributeTransfer.InterpolateCornerUV(p, a, b, c, uvA, uvB, uvC);
+                        Vector2d gotUV = MeshAttributeTransfer.InterpolateCornerUV(p, a, b, c, uvA, uvB, uvC);
                         Assert.True((gotUV - expectedUV).Length < 1e-12);
 
                         Vector3d expectedCol = w0 * colA + w1 * colB + w2 * colC;
-                        Vector3d gotCol = ExactMeshAttributeTransfer.InterpolateCornerColor(p, a, b, c, colA, colB, colC);
+                        Vector3d gotCol = MeshAttributeTransfer.InterpolateCornerColor(p, a, b, c, colA, colB, colC);
                         Assert.True((gotCol - expectedCol).Length < 1e-12);
 
                         Vector3d expectedN = (w0 * nA + w1 * nB + w2 * nC).Normalized;
-                        Vector3d gotN = ExactMeshAttributeTransfer.InterpolateCornerNormal(p, a, b, c, nA, nB, nC, reversed: false);
-                        Vector3d gotNRev = ExactMeshAttributeTransfer.InterpolateCornerNormal(p, a, b, c, nA, nB, nC, reversed: true);
+                        Vector3d gotN = MeshAttributeTransfer.InterpolateCornerNormal(p, a, b, c, nA, nB, nC, reversed: false);
+                        Vector3d gotNRev = MeshAttributeTransfer.InterpolateCornerNormal(p, a, b, c, nA, nB, nC, reversed: true);
                         Assert.True((gotN - expectedN).Length < 1e-12);
                         Assert.True((gotNRev + expectedN).Length < 1e-12);
                     }
@@ -117,7 +117,7 @@ namespace geometry3Sharp.Tests
             Assert.True(eb.Compute());
             Assert.Equal("", MeshRobustRepair.NotCleanReason(eb.Result));
 
-            CornerAttributes corners = ExactMeshAttributeTransfer.EvaluateCorners(eb.Result, eb.ResultProvenance, new[] { a, b });
+            CornerAttributes corners = MeshAttributeTransfer.EvaluateCorners(eb.Result, eb.ResultProvenance, new[] { a, b });
             Assert.NotNull(corners.UVs);
             Assert.NotNull(corners.Normals);
             Assert.NotNull(corners.Colors);
@@ -172,7 +172,7 @@ namespace geometry3Sharp.Tests
             int origVertices = eb.Result.VertexCount;
 
             var opts = new AttributeTransferOptions { SplitAttributeSeams = true };
-            int splits = ExactMeshAttributeTransfer.Transfer(eb, opts);
+            int splits = MeshAttributeTransfer.Transfer(eb, opts);
             Assert.True(splits > 0, "Expected vertices along sharp cube creases and A/B material seam to split.");
             Assert.Equal(origVertices + splits, eb.Result.VertexCount);
             Assert.True(eb.Result.HasVertexUVs);
@@ -212,13 +212,13 @@ namespace geometry3Sharp.Tests
             // Guard: Transfer(eb) throws clearly when TrackFaceProvenance was false
             var ebNoProv = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union);
             Assert.True(ebNoProv.Compute());
-            Assert.Throws<InvalidOperationException>(() => ExactMeshAttributeTransfer.Transfer(ebNoProv));
+            Assert.Throws<InvalidOperationException>(() => MeshAttributeTransfer.Transfer(ebNoProv));
 
             // Unsplit mode keeps mesh closed and manifold (0 splits)
             var eb = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union) { TrackFaceProvenance = true };
             Assert.True(eb.Compute());
             int vBefore = eb.Result.VertexCount;
-            int splits = ExactMeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { SplitAttributeSeams = false });
+            int splits = MeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { SplitAttributeSeams = false });
             Assert.Equal(0, splits);
             Assert.Equal(vBefore, eb.Result.VertexCount);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(eb.Result));
@@ -232,7 +232,7 @@ namespace geometry3Sharp.Tests
         {
             // High-aspect right-angled sliver (1 x 1e-16): must NOT falsely fall back to collinear edge
             Vector3d a = Vector3d.Zero, b = new Vector3d(1.0, 0, 0), c = new Vector3d(0, 1e-16, 0);
-            Vector3d wc = ExactMeshAttributeTransfer.LocalBarycentric(c, a, b, c, clamp: false);
+            Vector3d wc = MeshAttributeTransfer.LocalBarycentric(c, a, b, c, clamp: false);
             Assert.InRange(wc.x, -1e-12, 1e-12);
             Assert.InRange(wc.y, -1e-12, 1e-12);
             Assert.InRange(wc.z, 1.0 - 1e-12, 1.0 + 1e-12);
@@ -241,24 +241,24 @@ namespace geometry3Sharp.Tests
             double sub = 1e-315;
             Vector3d sa = new Vector3d(0, 0, 0), sb = new Vector3d(4 * sub, 0, 0), sc = new Vector3d(0, 4 * sub, 0);
             Vector3d sp = new Vector3d(sub, 2 * sub, 0);
-            Vector3d ws = ExactMeshAttributeTransfer.LocalBarycentric(sp, sa, sb, sc, clamp: true);
+            Vector3d ws = MeshAttributeTransfer.LocalBarycentric(sp, sa, sb, sc, clamp: true);
             Assert.False(double.IsNaN(ws.x) || double.IsNaN(ws.y) || double.IsNaN(ws.z));
             Assert.InRange(ws.x, 0.25 - 1e-6, 0.25 + 1e-6);
             Assert.InRange(ws.y, 0.25 - 1e-6, 0.25 + 1e-6);
             Assert.InRange(ws.z, 0.50 - 1e-6, 0.50 + 1e-6);
 
             // Degenerate coincident/collinear triangles: finite weights, never NaN
-            Vector3d wd = ExactMeshAttributeTransfer.LocalBarycentric(new Vector3d(0.5, 0, 0), a, a, b, clamp: true);
+            Vector3d wd = MeshAttributeTransfer.LocalBarycentric(new Vector3d(0.5, 0, 0), a, a, b, clamp: true);
             Assert.False(double.IsNaN(wd.x) || double.IsNaN(wd.y) || double.IsNaN(wd.z));
-            Vector3d wCol = ExactMeshAttributeTransfer.LocalBarycentric(new Vector3d(0.5, 0, 0), a, b, new Vector3d(2.0, 0, 0), clamp: true);
+            Vector3d wCol = MeshAttributeTransfer.LocalBarycentric(new Vector3d(0.5, 0, 0), a, b, new Vector3d(2.0, 0, 0), clamp: true);
             Assert.False(double.IsNaN(wCol.x) || double.IsNaN(wCol.y) || double.IsNaN(wCol.z));
 
             // Extreme-scale normals (1e-200 and 1e+200) normalize to unit length without underflow/overflow
-            Vector3d nTiny = ExactMeshAttributeTransfer.InterpolateCornerNormal(
+            Vector3d nTiny = MeshAttributeTransfer.InterpolateCornerNormal(
                 new Vector3d(0.25, 0.25, 0), a, b, new Vector3d(0, 1, 0),
                 new Vector3d(0, 0, 1e-200), new Vector3d(0, 0, 1e-200), new Vector3d(0, 0, 1e-200), reversed: false);
             Assert.InRange(nTiny.z, 1.0 - 1e-12, 1.0 + 1e-12);
-            Vector3d nHuge = ExactMeshAttributeTransfer.InterpolateCornerNormal(
+            Vector3d nHuge = MeshAttributeTransfer.InterpolateCornerNormal(
                 new Vector3d(0.25, 0.25, 0), a, b, new Vector3d(0, 1, 0),
                 new Vector3d(0, 0, 1e200), new Vector3d(0, 0, 1e200), new Vector3d(0, 0, 1e200), reversed: true);
             Assert.InRange(nHuge.z, -1.0 - 1e-12, -1.0 + 1e-12);
@@ -280,23 +280,23 @@ namespace geometry3Sharp.Tests
 
             // Option validation guards
             Assert.Throws<ArgumentOutOfRangeException>(() =>
-                ExactMeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { UVSeamTolerance = -1e-3 }));
+                MeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { UVSeamTolerance = -1e-3 }));
             Assert.Throws<ArgumentOutOfRangeException>(() =>
-                ExactMeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { NormalSeamAngleDeg = double.NaN }));
+                MeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { NormalSeamAngleDeg = double.NaN }));
             Assert.Throws<ArgumentOutOfRangeException>(() =>
-                ExactMeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { ColorSeamTolerance = -1 }));
+                MeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { ColorSeamTolerance = -1 }));
             Assert.Throws<ArgumentException>(() =>
-                ExactMeshAttributeTransfer.ApplyCornerAttributes(eb.Result, new CornerAttributes { UVs = new Vector2d[1], HasUV = new bool[1] }));
+                MeshAttributeTransfer.ApplyCornerAttributes(eb.Result, new CornerAttributes { UVs = new Vector2d[1], HasUV = new bool[1] }));
 
             // NormalSeamAngleDeg = 360 (>= 180) must NOT wrap Math.Cos and split normal seams
             DMesh3 resCopy = new DMesh3(eb.Result);
-            int splits360 = ExactMeshAttributeTransfer.Transfer(resCopy, eb.ResultProvenance, new[] { a, b },
+            int splits360 = MeshAttributeTransfer.Transfer(resCopy, eb.ResultProvenance, new[] { a, b },
                 new AttributeTransferOptions { SplitAttributeSeams = true, SplitGroupSeams = false, TransferUVs = false, TransferColors = false, NormalSeamAngleDeg = 360.0 });
             // Only vertices on the A/B boundary (HasNormal false vs true) may split, never interior B crease vertices
             Assert.True(splits360 < resCopy.VertexCount);
 
             // Unsplit mixed-input transfer writes finite unit normals on all B vertices (never zero vector)
-            int splits = ExactMeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { SplitAttributeSeams = false });
+            int splits = MeshAttributeTransfer.Transfer(eb, new AttributeTransferOptions { SplitAttributeSeams = false });
             Assert.Equal(0, splits);
             foreach (int tid in eb.Result.TriangleIndices()) {
                 if (eb.ResultProvenance[tid].MeshIndex != 1) continue;
@@ -332,7 +332,7 @@ namespace geometry3Sharp.Tests
                 }
                 var eb = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Difference) { TrackFaceProvenance = true };
                 Assert.True(eb.Compute(), sim.Name);
-                CornerAttributes corners = ExactMeshAttributeTransfer.EvaluateCorners(eb.Result, eb.ResultProvenance, new[] { a, b });
+                CornerAttributes corners = MeshAttributeTransfer.EvaluateCorners(eb.Result, eb.ResultProvenance, new[] { a, b });
                 double sliverArea = 1e-4 * sim.Scale * sim.Scale;
                 foreach (int tid in eb.Result.TriangleIndices()) {
                     TriangleProvenance tp = eb.ResultProvenance[tid];
@@ -356,6 +356,115 @@ namespace geometry3Sharp.Tests
                     }
                 }
             }
+        }
+
+        /// <summary> DMesh3 whose SetTriangle refuses the listed triangles (that path of ApplyCornerAttributes cannot be reached on a valid manifold mesh). </summary>
+        sealed class RefusingMesh : DMesh3
+        {
+            public HashSet<int> Refuse = new HashSet<int>();
+            public override MeshResult SetTriangle(int tID, Index3i newv, bool bRemoveIsolatedVertices = true)
+            {
+                if (Refuse.Contains(tID))
+                    return MeshResult.Failed_BrokenTopology;
+                return base.SetTriangle(tID, newv, bRemoveIsolatedVertices);
+            }
+        }
+
+        /// <summary>
+        /// Fan of three triangles around vertex 0. Only vertex 0 has differing corner UVs: u = 0, 10, 10.5 on triangles 0, 1, 2,
+        /// so with a seam tolerance of 1 cluster 0 = {t0} and cluster 1 = {t1, t2}.
+        /// </summary>
+        static RefusingMesh Fan(out CornerAttributes corners)
+        {
+            var m = new RefusingMesh();
+            m.AppendVertex(Vector3d.Zero);
+            m.AppendVertex(new Vector3d(1, 0, 0));
+            m.AppendVertex(new Vector3d(0, 1, 0));
+            m.AppendVertex(new Vector3d(-1, 0, 0));
+            m.AppendVertex(new Vector3d(0, -1, 0));
+            m.AppendTriangle(0, 1, 2);
+            m.AppendTriangle(0, 2, 3);
+            m.AppendTriangle(0, 3, 4);
+            corners = new CornerAttributes { UVs = new Vector2d[9], HasUV = new bool[9] };
+            double[] u = { 0, 10, 10.5 };
+            for (int t = 0; t < 3; ++t) {
+                Index3i tv = m.GetTriangle(t);
+                for (int k = 0; k < 3; ++k) {
+                    corners.UVs[3 * t + k] = new Vector2d(tv[k] == 0 ? u[t] : 100 + tv[k], 0);
+                    corners.HasUV[3 * t + k] = true;
+                }
+            }
+            return m;
+        }
+
+        static readonly AttributeTransferOptions SplitUV = new AttributeTransferOptions {
+            SplitAttributeSeams = true, SplitGroupSeams = false, TransferNormals = false, TransferColors = false, UVSeamTolerance = 1.0 };
+
+        [Fact]
+        public void ApplyCornerAttributes_ValidMesh_SplitsAndReportsNoRefusedCorners()
+        {
+            CornerAttributes corners;
+            RefusingMesh m = Fan(out corners);
+            int refused = -1;
+            int splits = MeshAttributeTransfer.ApplyCornerAttributes(m, corners, SplitUV, out refused);
+            Assert.Equal(1, splits);
+            Assert.Equal(0, refused);
+            Assert.Equal(6, m.VertexCount);
+            // the overload without the count returns the same
+            CornerAttributes corners2;
+            RefusingMesh m2 = Fan(out corners2);
+            Assert.Equal(1, MeshAttributeTransfer.ApplyCornerAttributes(m2, corners2, SplitUV));
+        }
+
+        [Fact]
+        public void ApplyCornerAttributes_PartiallyRefusedCluster_CountsRefusedAndWritesOnlyMovedCorners()
+        {
+            CornerAttributes corners;
+            RefusingMesh m = Fan(out corners);
+            m.Refuse.Add(1);
+            int refused = -1;
+            int splits = MeshAttributeTransfer.ApplyCornerAttributes(m, corners, SplitUV, out refused);
+            Assert.Equal(1, refused);
+            Assert.Equal(1, splits);
+            Assert.Equal(0, m.GetTriangle(1).a);     // refused corner stays on the original vertex
+            int newVid = m.GetTriangle(2).a;         // t2 moved
+            Assert.Equal(5, newVid);
+            // the split vertex carries the attributes of the corner that moved (u = 10.5), not the cluster average (10.25)
+            Assert.Equal(10.5f, m.GetVertexUV(newVid).x);
+        }
+
+        [Fact]
+        public void ApplyCornerAttributes_FullyRefusedCluster_CountsAllAndCreatesNoSplit()
+        {
+            CornerAttributes corners;
+            RefusingMesh m = Fan(out corners);
+            m.Refuse.Add(1);
+            m.Refuse.Add(2);
+            int refused = -1;
+            int splits = MeshAttributeTransfer.ApplyCornerAttributes(m, corners, SplitUV, out refused);
+            Assert.Equal(2, refused);
+            Assert.Equal(0, splits);
+            Assert.Equal(5, m.VertexCount);
+        }
+
+        [Fact]
+        public void Transfer_Overloads_ReportZeroRefusedCornersOnBooleanResult()
+        {
+            var a = new TrivialBox3Generator { Box = new Box3d(new Vector3d(1, 1, 1), Vector3d.One), NoSharedVertices = true }.Generate().MakeDMesh();
+            DMesh3 b = BoxWithLinearAttributes(1, 1, 1, 3, 3, 3, 2, _ => new Vector2f(0.4f, 0.6f), _ => new Vector3f(0.2f, 0.8f, 0.5f));
+            var eb = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union) { TrackFaceProvenance = true };
+            Assert.True(eb.Compute());
+            var opts = new AttributeTransferOptions { SplitAttributeSeams = true };
+            DMesh3 r1 = new DMesh3(eb.Result), r2 = new DMesh3(eb.Result);
+            int refused1 = -1, refused2 = -1;
+            int s1 = MeshAttributeTransfer.Transfer(r1, eb.ResultProvenance, new[] { a, b }, opts, out refused1);
+            int s2 = MeshAttributeTransfer.Transfer(r2, eb.ResultProvenance, new[] { a, b }, opts);
+            Assert.Equal(s2, s1);
+            Assert.Equal(0, refused1);
+            int refused3 = -1;
+            int s3 = MeshAttributeTransfer.Transfer(eb, opts, out refused3);
+            Assert.Equal(s2, s3);
+            Assert.Equal(0, refused3);
         }
     }
 }

@@ -5,7 +5,7 @@ using System.Collections.Generic;
 namespace g3
 {
     /// <summary>
-    /// Options for <see cref="ExactMeshAttributeTransfer"/>.
+    /// Options for <see cref="MeshAttributeTransfer"/>.
     /// </summary>
     public class AttributeTransferOptions
     {
@@ -37,7 +37,7 @@ namespace g3
     }
 
     /// <summary>
-    /// Double-precision per-triangle-corner attributes evaluated by <see cref="ExactMeshAttributeTransfer.EvaluateCorners"/>.
+    /// Double-precision per-triangle-corner attributes evaluated by <see cref="MeshAttributeTransfer.EvaluateCorners"/>.
     /// Corner k (0, 1, 2) of triangle tid is stored at slot <c>3 * tid + k</c>.
     /// </summary>
     public sealed class CornerAttributes
@@ -63,7 +63,7 @@ namespace g3
     /// Optionally splits shared vertices along attribute or triangle-group seams so rendering attributes never bleed across
     /// creases, UV island boundaries, or material interfaces.
     /// </summary>
-    public static class ExactMeshAttributeTransfer
+    public static class MeshAttributeTransfer
     {
         static bool is_finite(double x) { return !double.IsNaN(x) && !double.IsInfinity(x); }
         static bool is_finite(Vector3d v) { return is_finite(v.x) && is_finite(v.y) && is_finite(v.z); }
@@ -363,6 +363,17 @@ namespace g3
         /// </summary>
         public static int Transfer(DMesh3 result, TriangleProvenance[] provenance, IReadOnlyList<DMesh3> inputs, AttributeTransferOptions options = null)
         {
+            int refused;
+            return Transfer(result, provenance, inputs, options, out refused);
+        }
+
+        /// <summary>
+        /// As <see cref="Transfer(DMesh3, TriangleProvenance[], IReadOnlyList{DMesh3}, AttributeTransferOptions)"/>, and
+        /// reports in <paramref name="refusedCorners"/> the number of corners that could not be moved to a split vertex
+        /// (see <see cref="ApplyCornerAttributes(DMesh3, CornerAttributes, AttributeTransferOptions, out int)"/>).
+        /// </summary>
+        public static int Transfer(DMesh3 result, TriangleProvenance[] provenance, IReadOnlyList<DMesh3> inputs, AttributeTransferOptions options, out int refusedCorners)
+        {
             if (result == null) throw new ArgumentNullException(nameof(result));
             if (provenance == null) throw new ArgumentNullException(nameof(provenance));
             if (inputs == null) throw new ArgumentNullException(nameof(inputs));
@@ -370,7 +381,7 @@ namespace g3
             validate_options(options);
 
             CornerAttributes corners = EvaluateCorners(result, provenance, inputs, options);
-            return ApplyCornerAttributes(result, corners, options);
+            return ApplyCornerAttributes(result, corners, options, out refusedCorners);
         }
 
         /// <summary>
@@ -379,13 +390,23 @@ namespace g3
         /// </summary>
         public static int Transfer(ExactMeshBoolean boolean, AttributeTransferOptions options = null)
         {
+            int refused;
+            return Transfer(boolean, options, out refused);
+        }
+
+        /// <summary>
+        /// As <see cref="Transfer(ExactMeshBoolean, AttributeTransferOptions)"/>, and reports in
+        /// <paramref name="refusedCorners"/> the number of corners that could not be moved to a split vertex.
+        /// </summary>
+        public static int Transfer(ExactMeshBoolean boolean, AttributeTransferOptions options, out int refusedCorners)
+        {
             if (boolean == null) throw new ArgumentNullException(nameof(boolean));
             if (boolean.Result == null) throw new InvalidOperationException("ExactMeshBoolean has no Result (call Compute() first).");
             if (boolean.ResultProvenance == null) throw new InvalidOperationException("ExactMeshBoolean.ResultProvenance is null (set TrackFaceProvenance = true before Compute()).");
             IReadOnlyList<DMesh3> inputs = boolean.Meshes != null
                 ? (IReadOnlyList<DMesh3>)boolean.Meshes
                 : new DMesh3[] { boolean.MeshA, boolean.MeshB };
-            return Transfer(boolean.Result, boolean.ResultProvenance, inputs, options);
+            return Transfer(boolean.Result, boolean.ResultProvenance, inputs, options, out refusedCorners);
         }
 
         static void validate_options(AttributeTransferOptions options)
@@ -404,6 +425,19 @@ namespace g3
         /// </summary>
         public static int ApplyCornerAttributes(DMesh3 result, CornerAttributes corners, AttributeTransferOptions options = null)
         {
+            int refused;
+            return ApplyCornerAttributes(result, corners, options, out refused);
+        }
+
+        /// <summary>
+        /// As <see cref="ApplyCornerAttributes(DMesh3, CornerAttributes, AttributeTransferOptions)"/>, and reports in
+        /// <paramref name="refusedCorners"/> the number of corners that <see cref="DMesh3.SetTriangle"/> refused to move
+        /// to their split vertex. Such a corner keeps the original vertex, which carries the attributes of the first
+        /// cluster only, so its attributes are not the ones evaluated for it. 0 on a valid manifold mesh.
+        /// </summary>
+        public static int ApplyCornerAttributes(DMesh3 result, CornerAttributes corners, AttributeTransferOptions options, out int refusedCorners)
+        {
+            refusedCorners = 0;
             if (result == null) throw new ArgumentNullException(nameof(result));
             if (corners == null) throw new ArgumentNullException(nameof(corners));
             options = options ?? new AttributeTransferOptions();
@@ -504,17 +538,19 @@ namespace g3
                 for (int ci = 1; ci < clusters.Count; ++ci) {
                     int newVid = result.AppendVertex(pos);
                     List<Index2i> cl = clusters[ci];
-                    int moved = 0;
+                    var movedCorners = new List<Index2i>(cl.Count);
                     for (int j = 0; j < cl.Count; ++j) {
                         int tid = cl[j].a;
                         Index3i tv = result.GetTriangle(tid);
                         tv[cl[j].b] = newVid;
                         if (result.SetTriangle(tid, tv, false) == MeshResult.Ok)
-                            moved++;
+                            movedCorners.Add(cl[j]);
+                        else
+                            refusedCorners++;
                     }
-                    if (moved > 0) {
+                    if (movedCorners.Count > 0) {
                         splitCount++;
-                        write_vertex_attributes(result, newVid, cl, corners, doUV, doNorm, doCol);
+                        write_vertex_attributes(result, newVid, movedCorners, corners, doUV, doNorm, doCol);
                     } else {
                         result.RemoveVertex(newVid, true, false);
                     }
