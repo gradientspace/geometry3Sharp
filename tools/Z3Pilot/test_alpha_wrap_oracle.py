@@ -13,19 +13,18 @@ class AlphaWrapOracleTests(TestCase):
 
     def test_source_drift_invalidates_the_model(self):
         for before, after in (
-            ('Gap2[f] = (l2 > 0 && m2 >= MinNormal && !double.IsInfinity(m2)) ? m2 * l2 : double.NaN;',
-             'Gap2[f] = (l2 > 0) ? m2 * l2 : double.NaN;'),
-            ('double slabSlack = 64 * MathUtil.Epsilon * (Math.Max(nd[node].Min.MaxAbs, nd[node].Max.MaxAbs) + t.MaxAbs);',
-             'double slabSlack = 0;'),
-            ('if (gap2 >= MinNormal && !double.IsInfinity(gap2)) {',
-             'if (gap2 > 0 && !double.IsInfinity(gap2)) {'),
-            ('if (m2 >= MinNormal && !double.IsInfinity(m2))\n                return dx * dx + dy * dy + dz * dz > m2;',
-             'if (m2 > 0)\n                return dx * dx + dy * dy + dz * dz > m2;'),
-            ('double gap2 = (m2 >= MinNormal && !double.IsInfinity(m2)) ? m2 * l2 : double.NaN;',
-             'double gap2 = m2 * l2;'),
+            ('if (gap2 >= MinNormal && !double.IsInfinity(gap2))\n                return gap * gap > gap2;',
+             'if (gap2 >= MinNormal && !double.IsInfinity(gap2) && gap * gap >= MinNormal)\n                return gap * gap > gap2;'),
+            ('if (lim >= MinNormal && !double.IsInfinity(lim))\n                return gap > lim;',
+             'if (lim > 0 && !double.IsInfinity(lim))\n                return gap > lim;'),
+            ('double bmin = Math.Min(u0, v0) + Math.Min(u1, v1) + Math.Min(u2, v2);',
+             'double bmin = Math.Max(u0, v0) + Math.Min(u1, v1) + Math.Min(u2, v2);'),
+            ('double bmax = Math.Max(u0, v0) + Math.Max(u1, v1) + Math.Max(u2, v2);',
+             'double bmax = Math.Min(u0, v0) + Math.Max(u1, v1) + Math.Max(u2, v2);'),
             ('double lo = ExactInterval.Down(mn - o), hi = ExactInterval.Up(mx - o);',
              'double lo = mn - o, hi = mx - o;'),
-            ('double disc = B * B - A * C;', 'double disc = B * B + A * C;'),
+            ('ta = ExactInterval.Down(lo * (lo >= 0 ? invLo : invHi));',
+             'ta = ExactInterval.Down(lo * (lo >= 0 ? invHi : invLo));'),
         ):
             with self.subTest(mutation=before), TemporaryDirectory() as directory:
                 root = Path(directory)

@@ -1,9 +1,13 @@
-"""Local Alpha Wrap oracle pruning obligations and binary64 boundary replays.
+"""Local Alpha Wrap oracle pruning obligations and binary64 boundary witnesses.
 
-Checks the face-plane bounding-box projection bounds, squared vs unsquared gap
-equivalence, outward interval-clip bounds, entry discriminant range envelope,
-and binary64 witnesses for subnormal/overflowing margin^2, reciprocal overflow
-on subnormal directions, 3-rounding clip misses, and UTM box/slab rounding.
+Modelled from mesh_ops/AlphaWrapOracle.cs: the face-plane bounding-box projection (face_separates: bmin / bmax are
+bounds of N . p), the interval clip with sign-selected reciprocals (clip), and the control flow of gap_exceeds (which
+comparison it uses; it is chosen from margin and l2 only, so the answer is monotone in gap) over a small binary format
+(a binary64 multiplier is too slow to bit-blast, and the claim is about the branch structure, not the format). Every
+unsat obligation has a mutated rerun that goes sat (the old or the wrong selection).
+The slab slack derivation is in the C# comment at tet_rec (not modelled here); sphere_entry, Tet, Seg and box_box_apart
+are not pinned (their behaviour is tested in AlphaWrapOraclePruningTests.cs). The binary64 witnesses at the end are arithmetic
+facts about the inputs of the matching C# tests (they do not run the C#; the C# tests do).
 """
 from fractions import Fraction
 import math
@@ -14,20 +18,12 @@ from check_pilot_obligations import check_expr, main, report, source_contract
 
 SOURCE = 'mesh_ops/AlphaWrapOracle.cs'
 ANCHORS = [
-    ('struct Tet', 'static readonly int[,] TetEdges =',
-     'dcf4a99b99d3daa24a355aba858059743e5127893f3d3faa8bc9a305bae2a05d'),
-    ('bool tet_rec(', 'bool face_separates(',
-     '7f20cdb50b3843372d379ae7f24ae9e7a74f6778acf43a43d1e79f2f22bd05a8'),
-    ('bool face_separates(', 'static bool box_box_apart(',
-     '48fae4431b8d9a0ef597d02c9d0e1c54dee0f248668dadba61ad1ad0fbdd9ba9'),
-    ('static bool box_box_apart(', 'static bool separated(',
-     '588e8e1bc3431390ea9752396b55adc745b9e1278b2f6d3cbed11de28409620c'),
-    ('static bool separated(', 'bool tet_primitive_touch(',
-     '558c4fcc4937edd9264a3dcff932c267609f2058a685004b7cf2ba287641890b'),
-    ('struct Seg', 'double primitive_entry_once(',
-     'e5634897828065d106b35241f7cbcf3e4eb73271ce8a016f752ecacb43196a5f'),
-    ('static double sphere_entry(', 'static double capsule_entry(',
-     '241e2501cb1ecdeeb7c749caf78b81498acc21116318d6ee2bd1a51e21e81d8a'),
+    ('bool face_separates(', 'static bool gap_exceeds(',
+     'b91dc03d6de8a1afe95786f97f68c00ccc89d58f342b038917503eff82c9f105'),
+    ('static bool gap_exceeds(', 'static bool box_box_apart(',
+     '64ca7610f335bcdbfaec68bd7e33e7ef6da6e8e19b40521584a8fabb944c7135'),
+    ('static bool clip(', 'double primitive_entry_once(',
+     '000cd55952b16b8fdd2c1d2fd50b675ffb8ec1c9cc94aff7aa726d1a9770f72e'),
 ]
 
 
@@ -43,70 +39,110 @@ def face_projection_obligations(timeout_ms):
     ]
     lo = lambda a, b: z3.If(a <= b, a, b)
     hi = lambda a, b: z3.If(a >= b, a, b)
-    bmin = lo(nx * mnx, nx * mxx) + lo(ny * mny, ny * mxy) + lo(nz * mnz, nz * mxz)
-    bmax = hi(nx * mnx, nx * mxx) + hi(ny * mny, ny * mxy) + hi(nz * mnz, nz * mxz)
     dot = nx * px + ny * py + nz * pz
+
+    def bmin(select_lo=True):
+        f = lo if select_lo else hi
+        return f(nx * mnx, nx * mxx) + f(ny * mny, ny * mxy) + f(nz * mnz, nz * mxz)
+
+    def bmax(select_hi=True):
+        f = hi if select_hi else lo
+        return f(nx * mnx, nx * mxx) + f(ny * mny, ny * mxy) + f(nz * mnz, nz * mxz)
+
     naive_min = nx * mnx + ny * mny + nz * mnz
     return [
         check_expr('face_box_projection_reachable', premises,
                    z3.And(nx < 0, ny > 0, mnx < px, px < mxx), 'sat', timeout_ms, 'QF_NRA'),
         check_expr('face_box_projection_can_overestimate_lower_bound', premises,
-                   bmin > dot, 'unsat', timeout_ms, 'QF_NRA'),
+                   bmin() > dot, 'unsat', timeout_ms, 'QF_NRA'),
         check_expr('face_box_projection_can_underestimate_upper_bound', premises,
-                   bmax < dot, 'unsat', timeout_ms, 'QF_NRA'),
-        check_expr('omitting_sign_min_can_overestimate_lower_bound', premises,
+                   bmax() < dot, 'unsat', timeout_ms, 'QF_NRA'),
+        # mutated reruns: the sign selection of the C# (Math.Min / Math.Max of N_k mn_k, N_k mx_k) swapped, or removed
+        check_expr('mutated_bmin_selects_max_can_overestimate_lower_bound', premises,
+                   bmin(False) > dot, 'sat', timeout_ms, 'QF_NRA'),
+        check_expr('mutated_bmax_selects_min_can_underestimate_upper_bound', premises,
+                   bmax(False) < dot, 'sat', timeout_ms, 'QF_NRA'),
+        check_expr('mutated_bmin_without_sign_selection_can_overestimate_lower_bound', premises,
                    naive_min > dot, 'sat', timeout_ms, 'QF_NRA'),
     ]
 
 
 def clip_interval_obligations(timeout_ms):
     # For lo <= x <= hi and inv_lo <= inv <= inv_hi with inv_lo, inv_hi of the same sign,
-    # the sign-selected products enclose x * inv for both positive and negative directions.
+    # the sign-selected products of clip() enclose x * inv for both positive and negative directions.
     lo, x, hi, inv_lo, inv, inv_hi = z3.Reals('clip_lo clip_x clip_hi inv_lo inv inv_hi')
     pos_premises = [lo <= x, x <= hi, 0 <= inv_lo, inv_lo <= inv, inv <= inv_hi]
     neg_premises = [lo <= x, x <= hi, inv_lo <= inv, inv <= inv_hi, inv_hi <= 0]
-    pos_ta = lo * z3.If(lo >= 0, inv_lo, inv_hi)
-    pos_tb = hi * z3.If(hi >= 0, inv_hi, inv_lo)
-    neg_ta = hi * z3.If(hi >= 0, inv_lo, inv_hi)
-    neg_tb = lo * z3.If(lo >= 0, inv_hi, inv_lo)
+
+    def pos(selected=True):
+        a, b = (inv_lo, inv_hi) if selected else (inv_hi, inv_lo)
+        return (lo * z3.If(lo >= 0, a, b), hi * z3.If(hi >= 0, b, a))
+
+    def neg(selected=True):
+        a, b = (inv_lo, inv_hi) if selected else (inv_hi, inv_lo)
+        return (hi * z3.If(hi >= 0, a, b), lo * z3.If(lo >= 0, b, a))
+
+    def misses(bounds):
+        ta, tb = bounds
+        return z3.Or(ta > x * inv, tb < x * inv)
+
     return [
         check_expr('clip_interval_pos_reachable', pos_premises,
                    z3.And(lo < 0, hi > 0, inv_lo < inv_hi), 'sat', timeout_ms, 'QF_NRA'),
         check_expr('clip_interval_pos_can_miss_exact_product', pos_premises,
-                   z3.Or(pos_ta > x * inv, pos_tb < x * inv), 'unsat', timeout_ms, 'QF_NRA'),
+                   misses(pos()), 'unsat', timeout_ms, 'QF_NRA'),
+        check_expr('mutated_clip_pos_unselected_reciprocal_can_miss_exact_product', pos_premises,
+                   misses(pos(False)), 'sat', timeout_ms, 'QF_NRA'),
         check_expr('clip_interval_neg_reachable', neg_premises,
                    z3.And(lo < 0, hi > 0, inv_lo < inv_hi), 'sat', timeout_ms, 'QF_NRA'),
         check_expr('clip_interval_neg_can_miss_exact_product', neg_premises,
-                   z3.Or(neg_ta > x * inv, neg_tb < x * inv), 'unsat', timeout_ms, 'QF_NRA'),
-        check_expr('clip_interval_unselected_inv_can_miss_negative_lo', pos_premises,
-                   lo * inv_lo > x * inv, 'sat', timeout_ms, 'QF_NRA'),
+                   misses(neg()), 'unsat', timeout_ms, 'QF_NRA'),
+        check_expr('mutated_clip_neg_unselected_reciprocal_can_miss_exact_product', neg_premises,
+                   misses(neg(False)), 'sat', timeout_ms, 'QF_NRA'),
     ]
 
 
-def gap_and_range_obligations(timeout_ms):
-    gap, margin, length = z3.Reals('gap margin axis_length')
-    gap_premises = [gap > 0, margin >= 0, length > 0]
-    a, b, c = z3.Reals('sphere_A sphere_B sphere_C')
-    # Supported coordinates lie in [-2^128, 2^128], so edge differences have magnitude <= 2^129
-    # and dot products / squared lengths fit below 3 * 2^258 < 2^260. sphere_entry returns 0 when C <= 0,
-    # so C > 0 holds at the discriminant B^2 - A * C.
-    disc_premises = [a >= 0, a <= 2**260, b >= -2**260, b <= 2**260, c > 0, c <= 2**260]
+EB, SB = 5, 8          # the small binary format of the gap_exceeds model: min normal 2^-14, max about 2^16
+
+
+def gap_exceeds_obligations(timeout_ms):
+    """The control flow of gap_exceeds (and the Tet constructor's gap2) over a small format.
+
+    new: the squared comparison is taken iff gap2 is normal and finite, whatever gap is, else the unsquared one;
+    old: the squared comparison was taken iff gap * gap was also normal and finite, so the path depended on gap.
+    Monotone in gap: gap1 <= gap2 and the answer at gap1 is true imply true at gap2.
+    """
+    fs = z3.FPSort(EB, SB)
+    rm = z3.RNE()
+    zero, one = z3.FPVal(0.0, fs), z3.FPVal(1.0, fs)
+    min_normal = z3.FPVal(2.0 ** -14, fs)
+    margin, l2, g1, g2 = (z3.FP(n, fs) for n in ('margin', 'l2', 'gap_a', 'gap_b'))
+    m2 = z3.fpMul(rm, margin, margin)
+    normal = lambda v: z3.And(z3.fpGEQ(v, min_normal), z3.Not(z3.fpIsInf(v)))
+    gap2 = z3.fpMul(rm, m2, l2)                     # the Tet constructor's Gap2 when m2 is normal and finite (else NaN: path B)
+    path_a_ok = z3.And(z3.fpGT(l2, zero), normal(m2), normal(gap2))
+    length = z3.fpSqrt(rm, l2)
+    lim = z3.fpMul(rm, margin, length)
+
+    def result(gap, old):
+        sq = z3.fpMul(rm, gap, gap)
+        unsquared = z3.If(normal(lim), z3.fpGT(gap, lim), z3.fpGT(z3.fpDiv(rm, gap, length), margin))
+        if old:
+            return z3.If(z3.And(path_a_ok, normal(sq)), z3.fpGT(sq, gap2), unsquared)
+        return z3.If(path_a_ok, z3.fpGT(sq, gap2), unsquared)
+
+    base = [z3.fpGT(margin, zero), z3.fpGT(l2, zero), z3.Not(z3.fpIsInf(l2)), z3.Not(z3.fpIsNaN(margin)),
+            z3.fpGT(g1, zero), z3.fpLEQ(g1, g2), z3.Not(z3.fpIsInf(g2)), z3.Not(z3.fpIsNaN(g2)), z3.Not(z3.fpIsNaN(l2)),
+            z3.Not(z3.fpIsInf(margin))]
+    non_monotone = lambda old: z3.And(result(g1, old), z3.Not(result(g2, old)))
     return [
-        check_expr('gap_comparison_premises_reachable', gap_premises,
-                   z3.And(margin > 0, gap > margin * length), 'sat', timeout_ms, 'QF_NRA'),
-        check_expr('squared_and_unsquared_gap_can_disagree', gap_premises,
-                   (gap * gap > margin * margin * length * length) != (gap > margin * length),
-                   'unsat', timeout_ms, 'QF_NRA'),
-        check_expr('omitting_margin_factor_can_false_separate', gap_premises,
-                   z3.And(gap > margin, gap <= margin * length), 'sat', timeout_ms, 'QF_NRA'),
-        check_expr('entry_discriminant_envelope_reachable', disc_premises,
-                   b * b - a * c >= 2**519, 'sat', timeout_ms, 'QF_NRA'),
-        check_expr('entry_discriminant_can_exceed_2_521', disc_premises,
-                   z3.Or(b * b - a * c >= 2**521, b * b - a * c <= -(2**521)),
-                   'unsat', timeout_ms, 'QF_NRA'),
-        check_expr('entry_discriminant_without_c_pos_bound_can_reach_2_521',
-                   [a >= 0, a <= 2**260, b >= -2**260, b <= 2**260, c >= -2**260, c <= 2**260],
-                   b * b - a * c >= 2**521, 'sat', timeout_ms, 'QF_NRA'),
+        check_expr('gap_exceeds_squared_path_reachable', base,
+                   z3.And(path_a_ok, normal(z3.fpMul(rm, g1, g1))), 'sat', timeout_ms),
+        check_expr('gap_exceeds_unsquared_path_reachable', base,
+                   z3.And(z3.Not(path_a_ok), normal(lim)), 'sat', timeout_ms),
+        check_expr('gap_exceeds_is_monotone_in_gap', base, non_monotone(False), 'unsat', timeout_ms),
+        check_expr('mutated_gap_exceeds_path_chosen_by_gap_squared_is_not_monotone', base,
+                   non_monotone(True), 'sat', timeout_ms),
     ]
 
 
@@ -224,7 +260,7 @@ def run(timeout_ms=8000):
     source_contract(SOURCE, ANCHORS)
     rows = (face_projection_obligations(timeout_ms)
             + clip_interval_obligations(timeout_ms)
-            + gap_and_range_obligations(timeout_ms))
+            + gap_exceeds_obligations(timeout_ms))
     replays, witnesses = replay_fp()
     result = report(rows, replays=replays, witnesses=witnesses)
     result['passed'] &= all(replays.values())

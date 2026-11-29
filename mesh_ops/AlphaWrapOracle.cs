@@ -330,6 +330,16 @@ namespace gs
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
         static readonly int[,] TetEdges = { { 0, 1 }, { 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 }, { 2, 3 } };
 
+        // Slab test slack, 64 eps (M_node + M_query) with M the largest coordinate magnitude (the same in entry_rec). Derivation:
+        // the slab normal N has |N| <= 1 + 2 u (u = eps / 2) and every dot is Vector3d.Dot, (x + y) + z, so the computed
+        // value differs from N . x by at most gamma_3 sum |N_k x_k| <= 1.5 eps * |N| |x| <= 1.5 eps sqrt(3) M ~ 2.6 eps M
+        // (|x| <= sqrt(3) M for a point; for a direction b - a in entry_rec |d| <= 2 sqrt(3) M). The node's DMin / DMax carry one such
+        // error, a tetrahedron vertex another (tet side: 2 * 2.6 eps M plus margin * 2 u <= eps M, so about 6.2 eps M); the segment
+        // adds N . d scaled by tmax <= 1 (5.2 eps M), the product (u * 2 M) and the sum s0 + tmax N . d (eps M): about 15 eps M.
+        // 64 eps M is four times that, and ExactInterval.Up / Down add one ulp of the bound itself. M is taken as the larger of the node's
+        // and the query's magnitude, so the slack is also valid when the query is far from the node. Below M ~ 2^-1016 the slack and the
+        // products underflow to subnormals (an absolute error of about 2^-1074 that the slack no longer covers); that is outside
+        // the supported coordinate range (2^-128 .. 2^128, as for MeshAlphaWrap), so there is no guard.
         bool tet_rec(int node, ref Tet t, AxisAlignedBox3d box, double margin)
         {
             if (box_box_apart(nd[node].Min, nd[node].Max, box, margin))
@@ -383,19 +393,19 @@ namespace gs
             return gap_exceeds(gap, margin, t.L2[f], t.Gap2[f]);
         }
 
-        // gap > margin * sqrt(l2): uses gap * gap > margin * margin * l2 on the ordinary path (bit-identical) and
-        // falls back to the unsquared comparison when margin^2, margin^2 * l2, or gap^2 is subnormal or overflows
+        // gap > margin * sqrt(l2). The path depends on margin and l2 only (through gap2 = margin^2 * l2, NaN unless it is a normal
+        // finite number), never on gap, so the answer is monotone in gap: fl(gap * gap) is monotone in gap, and so are
+        // gap > margin * len and gap / len > margin. On the squared path, gap * gap that underflows (below 2^-1022 it is at
+        // most MinNormal <= gap2: false) or overflows (infinity > gap2: true) decides the same as the exact square would.
+        // (A choice by gap * gap itself switched paths within a few ulps of margin * len, and the two comparisons round differently there.)
         static bool gap_exceeds(double gap, double margin, double l2, double gap2)
         {
             if (!(gap > 0) || !(l2 > 0) || double.IsInfinity(l2) || !(margin >= 0))
                 return false;
             if (margin == 0)
                 return true;
-            if (gap2 >= MinNormal && !double.IsInfinity(gap2)) {
-                double g2 = gap * gap;
-                if (g2 >= MinNormal && !double.IsInfinity(g2))
-                    return g2 > gap2;
-            }
+            if (gap2 >= MinNormal && !double.IsInfinity(gap2))
+                return gap * gap > gap2;
             double len = Math.Sqrt(l2);
             double lim = margin * len;
             if (lim >= MinNormal && !double.IsInfinity(lim))
@@ -525,7 +535,7 @@ namespace gs
             double tmax = Math.Min(best, 1);
             Vector3d sn = nd[node].N;
             double s0 = sn.Dot(sg.A), s1 = s0 + tmax * sn.Dot(sg.D);
-            double slabSlack = 64 * MathUtil.Epsilon * (Math.Max(nd[node].Min.MaxAbs, nd[node].Max.MaxAbs) + sg.MaxAbs);
+            double slabSlack = 64 * MathUtil.Epsilon * (Math.Max(nd[node].Min.MaxAbs, nd[node].Max.MaxAbs) + sg.MaxAbs);   // (derivation at tet_rec)
             if (Math.Min(s0, s1) > ExactInterval.Up(nd[node].DMax + r + slabSlack)
                 || Math.Max(s0, s1) < ExactInterval.Down(nd[node].DMin - r - slabSlack))
                 return;
