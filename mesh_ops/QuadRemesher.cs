@@ -169,6 +169,8 @@ namespace gs
         /// </summary>
         internal bool ClosedOutputGuard = true;
         internal int RefinementSplits;
+        /// <summary> of the last Compute(): seconds of the refinement of the copy (0 without a second run) </summary>
+        internal double RefinementSeconds;
 
         /// <summary>
         /// Off (default): Result is the quad-dominant mesh of stage 2, bit for bit as without this option. On: the pure-quad repair
@@ -232,9 +234,12 @@ namespace gs
         ///
         /// A closed input (every edge has two triangles) whose run gives NoFaces or a result with a boundary is run once more on a copy of the
         /// mesh refined to edges of at most TargetEdgeLength / 2 (midpoint splits, the longest edge first; an edge whose triangles are all
-        /// degenerate is not split; not with a given Field or Frames, and not if the copy would exceed 32 triangles per (TargetEdgeLength / 2)^2
-        /// of area beyond the input's). Then Positions and the pure-quad repair refer to that copy. If the result of a closed input still has a
-        /// boundary, Status is NoFaces with the open mesh in Result. The caller's Mesh is never modified.
+        /// degenerate is not split; not with a given Field or Frames, and not if the copy would exceed 4 times the input's triangles plus 250000:
+        /// a target far below the mesh size stays the NoFaces of the first run). The second run is used if it is a success with a closed result
+        /// (or the first run had none); then Positions and the pure-quad repair refer to that copy, and the stage times are those of both runs.
+        /// If the result of a closed input still has a boundary, Status is NoFaces with the open mesh in Result. "Closed" means every edge of the
+        /// input has two triangles (a mesh with one open component is not closed, and is not guarded) and the result has no boundary edge (its
+        /// manifoldness is not judged). The caller's Mesh is never modified.
         /// </summary>
         public QuadRemeshStatus Compute()
         {
@@ -287,7 +292,7 @@ namespace gs
             FieldSeconds = PositionSeconds = ExtractSeconds = 0;
             CollapsedEdges = RemovedValence2 = DroppedFaces = 0;
             SizeAdaptationApplied = false; CurlBefore = CurlAfter = SizeSeconds = 0; MinSpacing = MaxSpacing = 1;
-            RefinementSplits = 0;
+            RefinementSplits = 0; RefinementSeconds = 0;
             PureQuadStatus = PureQuadFirstStatus = PureQuadStatus.NotRequested; PureQuadRetried = false; PureQuadAreaRatio = PureQuadAreaRatioAfterFlow = double.NaN; InvertedTriangles = FlippedQuads = 0; FlowSeconds = RepairSeconds = 0; PureQuadRepair = null;
         }
 
@@ -312,23 +317,32 @@ namespace gs
             bool closed = caller.IsClosed();
             ComputeStages();
             if (ClosedOutputGuard && closed && Field == null && Frames == null && (Status == QuadRemeshStatus.NoFaces || (Status == QuadRemeshStatus.Success && HasBoundary(Result)))) {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 int splits;
                 DMesh3 fine = RefinedCopy(caller, 0.5 * TargetEdgeLength, out splits);
+                double refineSeconds = sw.Elapsed.TotalSeconds;
                 if (fine != null) {
-                    ResetResults();
-                    Mesh = fine;
-                    try {
-                        ComputeStages();
-                    } finally {
+                    // the second run on a copy of this instance (the same settings), so that the first run's results stay if it is not better
+                    var second = (QuadRemesher)MemberwiseClone();
+                    second.Mesh = fine;
+                    second.ResetResults();
+                    second.ComputeStages();
+                    // taken if it succeeds and is closed, or if the first run had no result at all (then the backstop judges it)
+                    if (second.Status == QuadRemeshStatus.Success && (!HasBoundary(second.Result) || Result == null)) {
+                        double f = FieldSeconds, ps = PositionSeconds, e = ExtractSeconds;
+                        foreach (System.Reflection.FieldInfo fi in typeof(QuadRemesher).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+                            fi.SetValue(this, fi.GetValue(second));
                         Mesh = caller;
+                        RefinementSplits = splits;
+                        // the times of both runs (and the refinement) are counted
+                        FieldSeconds += f; PositionSeconds += ps; ExtractSeconds += e; RefinementSeconds = refineSeconds;
                     }
-                    RefinementSplits = splits;
                 }
             }
-            // the backstop: a closed input whose result has a boundary (a face that was dropped) is not a success
+            // the backstop: a closed input whose result has a boundary (a dropped face or another hole) is not a success
             if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && closed && HasBoundary(Result))
-                return Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up (DroppedFaces " + DroppedFaces
-                    + "); Result is the open mesh");
+                return Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up ("
+                    + PolyMeshMetrics.Compute(Result).BoundaryVertices + " boundary vertices, DroppedFaces " + DroppedFaces + "); Result is the open mesh");
             return Status;
         }
 
@@ -336,8 +350,8 @@ namespace gs
 
         /// <summary>
         /// A copy of the mesh whose edges are at most maxEdge long, by midpoint splits (the longest edge first, ties by edge id), or null if
-        /// no edge is longer than maxEdge or the copy would exceed its size budget (32 triangles per maxEdge^2 of area beyond the input's
-        /// triangles). Midpoints are exact under power of two scalings, and the order of the splits depends on the lengths and ids only,
+        /// no edge is longer than maxEdge or the copy would exceed its size budget (4 times the input's triangles plus 250000; checked before
+        /// the splits with an estimate of 8 triangles per maxEdge^2 of area, and during them). Midpoints are exact under power of two scalings, and the order of the splits depends on the lengths and ids only,
         /// so the copy is deterministic and the same at every 2^k scale up to the scaling. Vertex ids of the input are kept.
         /// </summary>
         internal static DMesh3 RefinedCopy(DMesh3 mesh, double maxEdge, out int splits)
@@ -349,10 +363,13 @@ namespace gs
             foreach (int e in mesh.EdgeIndices())
                 if (EdgeLengthSquared(mesh, e) > max2) { any = true; break; }
             if (!any) return null;
+            // the size budget: the copy has some 4 to 8 triangles per maxEdge^2 of area (measured on boxes and Boolean results), and the second run
+            // costs about 25 microseconds per triangle; above 4 times the input plus 250000 triangles (some 5 s more) the copy is not made, so a
+            // target far below the mesh size stays the fast NoFaces of the first run (#1812 review)
             double area = 0;
             foreach (int t in mesh.TriangleIndices()) area += mesh.GetTriArea(t);
-            double budget = mesh.TriangleCount + 32 * (area / max2) + 1024;
-            if (!(budget < int.MaxValue)) return null;
+            double budget = 4.0 * mesh.TriangleCount + 250000;
+            if (!(mesh.TriangleCount + 8 * (area / max2) <= budget)) return null;
             var m = new DMesh3(mesh);
             var failed = new HashSet<int>();
             var longEdges = new List<KeyValuePair<double, int>>();
