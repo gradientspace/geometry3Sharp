@@ -46,6 +46,10 @@ namespace geometry3Sharp.Tests
             Assert.Equal(MeshRobustRepair.WrapTooCoarse, rr.WrapReason);
             Assert.False(rr.UsedAlphaWrap);
             Assert.False(ok);
+            // the solidify result is kept in Mesh (not the blob of volume 6.86)
+            Assert.Equal("not repaired", rr.ResultReason);
+            Assert.Equal(155, rr.Mesh.TriangleCount);
+            Assert.Equal(1.436801347071802, ResultChecks.Volume(rr.Mesh), 6);
         }
 
         [Fact]
@@ -159,9 +163,14 @@ namespace geometry3Sharp.Tests
             // the guard is part of the lost-part mode: with MinVolumeIoU = 0 the caller has switched the part checks off
             var rr = Rr(Scene(Math.Pow(2, 10)));
             rr.MinVolumeIoU = 0;
-            rr.Apply();
+            bool ok = rr.Apply();
             Assert.Equal("", rr.WrapReason);
             Assert.True(rr.UsedAlphaWrap);
+            // the blob of master: 42 triangles, volume 6.86 (the parts have 1.43)
+            Assert.True(ok);
+            Assert.Equal("", rr.ResultReason);
+            Assert.Equal(42, rr.Mesh.TriangleCount);
+            Assert.Equal(6.855784178760918, ResultChecks.Volume(rr.Mesh), 6);
         }
 
         [Fact]
@@ -221,6 +230,15 @@ namespace geometry3Sharp.Tests
         {
             // the comparison is ratio > 13: a hair below 13 is not far apart, a hair above is
             Assert.False(MeshRobustRepair.far_apart_parts(Box(Vector3d.Zero, 0.5)));      // one part
+            // 65 parts (a soup of pieces, not parts) far apart: not guarded; 64 are
+            Func<int, DMesh3> row = n => {
+                DMesh3 m = new DMesh3();
+                for (int i = 0; i < n; ++i)
+                    new MeshEditor(m).AppendMesh(Box(new Vector3d(100 * i, 0, 0), 0.5));
+                return m;
+            };
+            Assert.True(MeshRobustRepair.far_apart_parts(row(64)));
+            Assert.False(MeshRobustRepair.far_apart_parts(row(65)));
             Assert.True(MeshRobustRepair.far_apart_parts(SphereAndCube(13.1)));
             Assert.False(MeshRobustRepair.far_apart_parts(SphereAndCube(12.9)));
             Assert.True(MeshRobustRepair.far_apart_parts(SphereAndCube(13.000001)));
@@ -230,14 +248,75 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void CloseParts_CoarseAlpha_KeepMasterResult()
         {
-            // two nested boxes (not far apart), a coarse wrap: taken as before the guard
+            // two nested boxes (not far apart, ratio 1), a coarse wrap: taken as before the guard. The same input as the nested-shell test
+            // WrapResultThatFollowsTheUnion_IsNotRefused (RepairF returns nothing, so that the solidify and the wrap run on the input)
             DMesh3 m = Box(new Vector3d(1, 1, 1), 1.0);
             MeshEditor.Append(m, Box(new Vector3d(1, 1, 1), 0.8));
             var rr = new MeshRobustRepair(m) { RepairF = x => new DMesh3(), ExactResolve = false, SolidifyResolution = 4 };
-            rr.Apply();
+            bool ok = rr.Apply();
             Assert.Equal("", rr.WrapReason);
             Assert.True(rr.UsedAlphaWrap);
             Assert.Equal(0.5, rr.AlphaWrap.UsedAlpha, 12);
+            Assert.True(ok);
+            Assert.Equal("", rr.ResultReason);
+            Assert.Equal(80, rr.Mesh.TriangleCount);
+            Assert.Equal(9.07691310891212, ResultChecks.Volume(rr.Mesh), 6);
+        }
+
+        static DMesh3 Unweld(DMesh3 m)
+        {
+            var soup = new DMesh3();
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tri = m.GetTriangle(t);
+                soup.AppendTriangle(soup.AppendVertex(m.GetVertex(tri.a)), soup.AppendVertex(m.GetVertex(tri.b)), soup.AppendVertex(m.GetVertex(tri.c)));
+            }
+            return soup;
+        }
+
+        [Fact]
+        public void Soup_OfTheReproducer_IsRefusedLikeTheWeldedScene()
+        {
+            // every triangle on its own vertices: about 156 raw components, more than 64, but the welded copy the wrap is built from has 13
+            DMesh3 soup = Unweld(Scene(Math.Pow(2, 10)));
+            Assert.True(MeshConnectedComponents.Separate(soup).Count() > 64);
+            var rr = Rr(soup);
+            bool ok = rr.Apply();
+            Assert.Equal(MeshRobustRepair.WrapTooCoarse, rr.WrapReason);
+            Assert.False(rr.UsedAlphaWrap);
+            Assert.False(ok);
+        }
+
+        [Fact]
+        public void MainReproducer_OnlyExactResolveOff_DefaultsOtherwise()
+        {
+            var rr = new MeshRobustRepair(Scene(Math.Pow(2, 10))) { ExactResolve = false };
+            bool ok = rr.Apply();
+            // the issue's reproducer with one setting changed: the working frame and the pass-through are on. The guard refuses the wrap, the
+            // exact resolve of the parts is the result (volume of the parts 1.43), not the blob of master (42 triangles, volume 6.86)
+            Assert.False(ok);
+            Assert.Equal(MeshRobustRepair.ScaleDisparity, rr.ResultReason);
+            Assert.Equal(MeshRobustRepair.WrapTooCoarse, rr.WrapReason);
+            Assert.False(rr.UsedAlphaWrap);
+            Assert.Equal(11126, rr.Mesh.TriangleCount);
+            Assert.Equal(1.3766383136259415, ResultChecks.Volume(rr.Mesh), 6);
+        }
+
+        [Fact]
+        public void SmallInputWrap_OpenCubeAndFarClosedCube_IsRefused()
+        {
+            DMesh3 scene = Box(Vector3d.Zero, 0.5);
+            scene.RemoveTriangle(3, true, false);
+            new MeshEditor(scene).AppendMesh(Box(new Vector3d(40, 0, 0), 0.5));
+            Assert.True(scene.TriangleCount < 64);
+            var rr = new MeshRobustRepair(scene) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 4 };
+            bool ok = rr.Apply();
+            // master: ok, a wrap of 326 triangles and volume 2.278 (not a blob); the ratio of about 24 is above 13, where the default alpha is refused too
+            Assert.False(ok);
+            Assert.Equal("not repaired", rr.ResultReason);
+            Assert.Equal(MeshRobustRepair.WrapTooCoarse, rr.WrapReason);
+            Assert.False(rr.UsedAlphaWrap);
+            Assert.Equal(23, rr.Mesh.TriangleCount);
+            Assert.Equal(2.0, ResultChecks.Volume(rr.Mesh), 6);
         }
     }
 }
