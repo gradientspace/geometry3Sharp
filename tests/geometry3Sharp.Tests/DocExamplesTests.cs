@@ -1255,5 +1255,30 @@ namespace geometry3Sharp.Tests
             for (int i = groundCount; i < csf.IsGround.Length; ++i)
                 Assert.False(csf.IsGround[i]);
         }
+
+        [Fact]
+        public void MiteredOffsetExample_OffsetsSolidAndThickensSheet()
+        {
+            MeshMiteredOffset cubeOff = MiteredOffsetExample.OutwardCubeOffset(0.2);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, cubeOff.Status);
+            Assert.True(cubeOff.RoundingClean);
+            Assert.NotNull(cubeOff.Result);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(cubeOff.Result));
+            Assert.Equal(1.4 * 1.4 * 1.4, Volume(cubeOff.Result), 6);
+
+            MeshMiteredOffset bracket = MiteredOffsetExample.ThickenOpenBracket(0.05);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, bracket.Status);
+            Assert.True(bracket.RoundingClean);
+            Assert.NotNull(bracket.Result);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(bracket.Result));
+            Assert.Equal(0.4, Volume(bracket.Result), 4);
+
+            SolidBooleanPipeline pipe = MiteredOffsetExample.UnionWithThickenedSheet(0.05);
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, pipe.Status);
+            Assert.True(pipe.Report.Clean, pipe.Report.NotCleanReason);
+            Assert.Single(pipe.Report.RepairedInputs);
+            Assert.Equal("MeshMiteredOffset", pipe.Report.RepairedInputs[0].Method);
+            Assert.Equal(4.3225, Volume(pipe.Result), 4);
+        }
     }
 }

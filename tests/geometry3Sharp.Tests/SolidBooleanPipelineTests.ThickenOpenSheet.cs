@@ -289,5 +289,131 @@ namespace geometry3Sharp.Tests
             Assert.Empty(closedPipe.Report.RepairedInputs);
             Assert.Equal(1.5, MeshMeasurements.VolumeArea(closedPipe.Result, closedPipe.Result.TriangleIndices(), closedPipe.Result.GetVertex).x, 6);
         }
+
+        [Fact]
+        public void ThickenOpenSheet_MixedClosedAndOpenInput_KeepsClosedBodySolid()
+        {
+            // S1: An input containing a closed unit cube [0,1]^3 plus a separate open plate [2,3]x[0,1] at z=0.5,
+            // unioned with a box [0.5,1.5]x[0,1]x[0,1]: the closed cube must stay solid (not hollowed!),
+            // and only the open plate is thickened by +/-0.05 (volume 0.1).
+            // Expected union volume = (unit cube U box = 1.5) + thickened plate (1*1*0.1 = 0.1) = 1.6.
+            DMesh3 cube = new TrivialBox3Generator() {
+                Box = new Box3d(new AxisAlignedBox3d(Vector3d.Zero, Vector3d.One))
+            }.Generate().MakeDMesh();
+            DMesh3 plate = OpenSheetPlate(2.0, 3.0, 0.0, 1.0, 0.5);
+            DMesh3 mixed = new DMesh3(cube);
+            var map = new Dictionary<int, int>();
+            foreach (int vid in plate.VertexIndices()) map[vid] = mixed.AppendVertex(plate.GetVertex(vid));
+            foreach (int tid in plate.TriangleIndices()) {
+                Index3i t = plate.GetTriangle(tid);
+                mixed.AppendTriangle(map[t.a], map[t.b], map[t.c]);
+            }
+            DMesh3 otherBox = new TrivialBox3Generator() {
+                Box = new Box3d(new AxisAlignedBox3d(new Vector3d(0.5, 0.0, 0.0), new Vector3d(1.5, 1.0, 1.0)))
+            }.Generate().MakeDMesh();
+
+            var pipe = new SolidBooleanPipeline(mixed, otherBox, U) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet,
+                OpenSheetHalfThickness = 0.05
+            };
+            Assert.True(pipe.Compute(), pipe.Error);
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, pipe.Status);
+            Assert.True(pipe.Report.Clean, pipe.Report.NotCleanReason);
+            Assert.Single(pipe.Report.RepairedInputs);
+            Assert.Equal("MeshMiteredOffset", pipe.Report.RepairedInputs[0].Method);
+            double vol = MeshMeasurements.VolumeArea(pipe.Result, pipe.Result.TriangleIndices(), pipe.Result.GetVertex).x;
+            Assert.Equal(1.6, vol, 5);
+            // Verify interior of the original unit cube (0.25, 0.5, 0.5) is solid (winding == 1), not hollowed!
+            var tree = new DMeshAABBTree3(pipe.Result, autoBuild: true);
+            Assert.Equal(1.0, tree.WindingNumber(new Vector3d(0.25, 0.5, 0.5)), 6);
+
+            // RelativeOpenSheetHalfThickness must use the open component's diagonal (sqrt(2)), NOT the huge closed cube's diagonal!
+            DMesh3 hugeCube = new TrivialBox3Generator() {
+                Box = new Box3d(new AxisAlignedBox3d(Vector3d.Zero, new Vector3d(10, 10, 10)))
+            }.Generate().MakeDMesh();
+            DMesh3 smallPlate = OpenSheetPlate(12.0, 13.0, 0.0, 1.0, 0.5);
+            DMesh3 mixedRel = new DMesh3(hugeCube);
+            var rmap = new Dictionary<int, int>();
+            foreach (int vid in smallPlate.VertexIndices()) rmap[vid] = mixedRel.AppendVertex(smallPlate.GetVertex(vid));
+            foreach (int tid in smallPlate.TriangleIndices()) {
+                Index3i t = smallPlate.GetTriangle(tid);
+                mixedRel.AppendTriangle(rmap[t.a], rmap[t.b], rmap[t.c]);
+            }
+            DMesh3 secondBox = new TrivialBox3Generator() {
+                Box = new Box3d(new AxisAlignedBox3d(new Vector3d(0, 0, 0), new Vector3d(1, 1, 1)))
+            }.Generate().MakeDMesh();
+            var relPipe = new SolidBooleanPipeline(mixedRel, secondBox, U) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet,
+                OpenSheetHalfThickness = 0.0,
+                RelativeOpenSheetHalfThickness = 0.05
+            };
+            Assert.True(relPipe.Compute(), relPipe.Error);
+            Assert.True(relPipe.Report.Clean, relPipe.Report.NotCleanReason);
+            // Expected volume = hugeCube (1000) + thickened smallPlate (1 * 1 * 2 * 0.05 * sqrt(2) = 0.1 * sqrt(2) ~= 0.141421)
+            double relVol = MeshMeasurements.VolumeArea(relPipe.Result, relPipe.Result.TriangleIndices(), relPipe.Result.GetVertex).x;
+            Assert.Equal(1000.0 + 0.1 * Math.Sqrt(2.0), relVol, 4);
+        }
+
+        [Fact]
+        public void ThickenOpenSheet_SliverSheetRefused_FullCrossingDifference_And_SheetExtensionPrecedence()
+        {
+            DMesh3 unitCube = new TrivialBox3Generator() {
+                Box = new Box3d(new AxisAlignedBox3d(Vector3d.Zero, Vector3d.One))
+            }.Generate().MakeDMesh();
+
+            // 1. B3 via pipeline: unit square with sliver (A,P,C) at eps = 1e-13 must refuse with OpenInput (no crack).
+            var sliverSheet = new DMesh3();
+            int a = sliverSheet.AppendVertex(new Vector3d(0, 0, 0.5));
+            int b = sliverSheet.AppendVertex(new Vector3d(1, 0, 0.5));
+            int c = sliverSheet.AppendVertex(new Vector3d(1, 1, 0.5));
+            int d = sliverSheet.AppendVertex(new Vector3d(0, 1, 0.5));
+            int p = sliverSheet.AppendVertex(new Vector3d(0.5, 0.5 - 1e-13, 0.5));
+            sliverSheet.AppendTriangle(a, b, p);
+            sliverSheet.AppendTriangle(b, c, p);
+            sliverSheet.AppendTriangle(a, p, c);
+            sliverSheet.AppendTriangle(a, c, d);
+            var sliverPipe = new SolidBooleanPipeline(unitCube, sliverSheet, U) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet,
+                OpenSheetHalfThickness = 0.05
+            };
+            Assert.False(sliverPipe.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, sliverPipe.Status);
+            Assert.Contains("MeshMiteredOffset", sliverPipe.Error);
+
+            // 2. M6: Difference with a full-crossing open plate [-1,2]x[-1,2] at z=0.5 (sheet route would cut in half -> vol 0.5, 1 component;
+            //    ThickenOpenSheet must bypass the sheet route, thicken by +/-0.05, and carve a 0.1-thick slot -> vol 0.9, 2 components).
+            DMesh3 fullPlate = OpenSheetPlate(-1.0, 2.0, -1.0, 2.0, 0.5);
+            var diffPipe = new SolidBooleanPipeline(unitCube, fullPlate, D) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet,
+                OpenSheetHalfThickness = 0.05
+            };
+            Assert.True(diffPipe.Compute(), diffPipe.Error);
+            Assert.True(diffPipe.Report.Clean, diffPipe.Report.NotCleanReason);
+            Assert.Single(diffPipe.Report.RepairedInputs);
+            Assert.Equal("MeshMiteredOffset", diffPipe.Report.RepairedInputs[0].Method);
+            Assert.DoesNotContain(diffPipe.Report.Route, s => s.Name == "SheetRole");
+            double diffVol = MeshMeasurements.VolumeArea(diffPipe.Result, diffPipe.Result.TriangleIndices(), diffPipe.Result.GetVertex).x;
+            Assert.Equal(0.9, diffVol, 5);
+            var ccDiff = new MeshConnectedComponents(diffPipe.Result);
+            ccDiff.FindConnectedT();
+            Assert.Equal(2, ccDiff.Count);
+
+            // 3. Precedence with SheetExtension (#1753): with both ThickenOpenSheet and SheetExtension = AlsoAutoRoutedTools
+            //    on a short-rim sheet ending 0.02 inside the cube, ThickenOpenSheet bypasses the sheet route so SheetExtension never runs.
+            DMesh3 shortPlate = OpenSheetPlate(-0.5, 0.98, -0.5, 1.5, 0.5);
+            var precPipe = new SolidBooleanPipeline(unitCube, shortPlate, D) {
+                InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet,
+                OpenSheetHalfThickness = 0.05,
+                SheetExtension = SolidBooleanPipeline.SheetExtensionModes.AlsoAutoRoutedTools
+            };
+            Assert.True(precPipe.Compute(), precPipe.Error);
+            Assert.True(precPipe.Report.Clean, precPipe.Report.NotCleanReason);
+            Assert.Empty(precPipe.Report.SheetExtensions);
+            Assert.Single(precPipe.Report.RepairedInputs);
+            Assert.Equal("MeshMiteredOffset", precPipe.Report.RepairedInputs[0].Method);
+            // Slot [0, 0.98] x [0, 1] x [0.45, 0.55] has volume 0.98 * 1 * 0.1 = 0.098 -> remaining solid volume 0.902.
+            double precVol = MeshMeasurements.VolumeArea(precPipe.Result, precPipe.Result.TriangleIndices(), precPipe.Result.GetVertex).x;
+            Assert.Equal(0.902, precVol, 5);
+        }
     }
 }

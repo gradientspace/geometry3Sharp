@@ -4020,15 +4020,17 @@ namespace gs
             robustRefusal = null;
             var clock = Stopwatch.StartNew();
             if (InputRepair == InputRepairModes.ThickenOpenSheet) {
+                MeshMiteredOffset.SplitClosedAndOpenComponents(input, out DMesh3 closedPart, out DMesh3 openPart);
+                DMesh3 sheetInput = openPart.TriangleCount > 0 ? openPart : input;
                 double halfThick = OpenSheetHalfThickness;
                 if (halfThick == 0) {
                     AxisAlignedBox3d b = AxisAlignedBox3d.Empty;
                     bool hasTri = false;
-                    foreach (int tid in input.TriangleIndices()) {
-                        Index3i t = input.GetTriangle(tid);
-                        Vector3d va = input.GetVertex(t.a);
-                        Vector3d vb = input.GetVertex(t.b);
-                        Vector3d vc = input.GetVertex(t.c);
+                    foreach (int tid in sheetInput.TriangleIndices()) {
+                        Index3i t = sheetInput.GetTriangle(tid);
+                        Vector3d va = sheetInput.GetVertex(t.a);
+                        Vector3d vb = sheetInput.GetVertex(t.b);
+                        Vector3d vc = sheetInput.GetVertex(t.c);
                         if (va == vb || vb == vc || vc == va)
                             continue;
                         b.Contain(va);
@@ -4048,7 +4050,7 @@ namespace gs
                     halfThick = RelativeOpenSheetHalfThickness * diag;
                 }
                 var miter = new MeshMiteredOffset {
-                    Mesh = input,
+                    Mesh = sheetInput,
                     Mode = MeshMiteredOffset.OffsetModes.DoubleSided,
                     Distance = halfThick,
                     MiterLimit = OpenSheetMiterLimit,
@@ -4059,7 +4061,9 @@ namespace gs
                     robustRefusal = "MeshMiteredOffset " + miter.Status + (string.IsNullOrEmpty(miter.Error) ? "" : ": " + miter.Error);
                     return null;
                 }
-                repaired = miter.Result;
+                repaired = (openPart.TriangleCount > 0 && closedPart.TriangleCount > 0)
+                    ? MeshMiteredOffset.CombinePreservingAll(closedPart, miter.Result)
+                    : miter.Result;
                 return new SolidBooleanInputRepair { Index = i, Method = "MeshMiteredOffset", TrianglesBefore = input.TriangleCount, TrianglesAfter = repaired.TriangleCount, Milliseconds = clock.ElapsedMilliseconds };
             }
             var auto = new MeshAutoRepair(new DMesh3(input));

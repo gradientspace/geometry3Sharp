@@ -26,12 +26,17 @@ namespace gs
     ///     and sharp mitered convex and concave creases.
     ///
     /// Input vertices are welded by exact position so unwelded soups (e.g. STL) are handled identically to welded meshes.
+    /// Closed inputs with overlapping or nested same-orientation shells (winding &gt;= 2) are resolved once via exact
+    /// self-union before offsetting; negative-winding (inside-out) regions are refused with <see cref="OffsetStatus.InsideOut"/>.
+    /// Uncancelled degenerate/sliver triangles are refused with <see cref="OffsetStatus.InvalidInput"/> across all modes.
     /// Scale invariance: the input is processed in a power-of-two normalized frame centered on the triangle bounding box,
     /// so 2^k scalings of the mesh and Distance produce 2^k times the result bit for bit.
-    /// Output verification: when <see cref="SafeRounding"/> is true, the boolean runs with strict rounding and the returned
-    /// mesh is verified in world coordinates to be closed, 2-manifold, positively oriented, and free of degenerate triangles
-    /// and crossing self-intersections (exact touching contacts where offset shells meet are split into manifold pairs and
-    /// counted in <see cref="Contacts"/>).
+    /// Output verification: when <see cref="SafeRounding"/> is true, the boolean runs with strict rounding tied to Distance
+    /// (`min(1e-5, 0.05 * Distance / diag)`), every result vertex distance to the input is verified within
+    /// `[0.90 * Distance, MiterLimit * sqrt(3) * 1.05 * Distance]` (with DoubleSided flat rim vertices exempted along
+    /// open boundary edges), and the returned world-coordinate mesh is verified closed, 2-manifold, positively oriented,
+    /// and free of degenerate triangles and crossing self-intersections (exact touching contacts where offset shells meet
+    /// are split into manifold pairs and counted in <see cref="Contacts"/>).
     /// Usage: set the fields, call <see cref="Compute"/>, and read <see cref="Result"/> and <see cref="Status"/>.
     /// <see cref="Compute"/> can be called repeatedly on the same instance after changing parameters.
     /// </summary>
@@ -56,7 +61,7 @@ namespace gs
             /// and degenerate triangles (when <see cref="SafeRounding"/> is true; exact touching contacts are counted in <see cref="Contacts"/>).
             /// </summary>
             Success = 0,
-            /// <summary> Null or empty mesh, all degenerate triangles, slivers breaking closed-solid adjacency/components, non-finite coordinates, or extent outside [2^-900, 2^900]. </summary>
+            /// <summary> Null or empty mesh, all degenerate triangles, uncancelled sliver triangles, unresolvable self-overlapping input, non-finite coordinates, or extent outside [2^-900, 2^900]. </summary>
             InvalidInput = 1,
             /// <summary> Outward or Inward mode was requested on a mesh that is not closed in the winding sense (open or inconsistently oriented). </summary>
             NotClosed = 2,
@@ -215,12 +220,153 @@ namespace gs
             for (int i = 0; i < nv; ++i)
                 workVerts[i] = scale_vec(vertsOrig[i] - origin, -scaleExp);
 
+            if (!compute_in_work_frame(workVerts, tris, dWork, resolvedSelfOverlap: false,
+                out DMesh3 res, out bool booleanRoundingClean, out DMesh3 refWorkMesh, out List<(Vector3d a, Vector3d b)> refBoundaryEdges))
+                return false;
+
+            if (res == null || res.TriangleCount == 0) {
+                if (Mode == OffsetModes.Inward) {
+                    Result = new DMesh3();
+                    Status = OffsetStatus.Empty;
+                    RoundingClean = SafeRounding && booleanRoundingClean;
+                    return true;
+                }
+                fail(OffsetStatus.Failed, "exact boolean returned an empty mesh");
+                return false;
+            }
+
+            // 5. Cleanliness verification & unscaling.
+            //    - When origin == 0, unscaling is an exact power-of-two ScaleB: verify in normalized coordinates so
+            //      extreme scales in [2^-900, 2^900] never underflow/overflow volume/area inside NotCleanReason.
+            //    - When origin != 0 (e.g. UTM), record exact pre-unscale point IDs so newly snapped UTM false contacts
+            //      are caught and repaired with SharedPositionsTouch = true and strict tolerances.
+            if (origin == Vector3d.Zero) {
+                if (SafeRounding) {
+                    string reason = MeshRobustRepair.NotCleanReason(res, checkSelfIntersections: true);
+                    bool pureContacts = is_pure_contacts_only(res, reason);
+                    if (reason != "" && !pureContacts) {
+                        fail(OffsetStatus.Failed, "output failed cleanliness verification: " + reason);
+                        return false;
+                    }
+                    Contacts = count_contacts(res);
+                    RoundingClean = booleanRoundingClean && (reason == "" || pureContacts);
+                } else {
+                    Contacts = count_contacts(res);
+                    RoundingClean = false;
+                }
+                if (!unscale_mesh(res, origin, scaleExp)) {
+                    fail(OffsetStatus.Failed, "unscaled coordinates overflowed double range");
+                    return false;
+                }
+            } else {
+                Dictionary<int, int> prePointIds = null;
+                if (SafeRounding)
+                    prePointIds = build_point_ids(res);
+
+                if (!unscale_mesh(res, origin, scaleExp)) {
+                    fail(OffsetStatus.Failed, "unscaled coordinates overflowed double range");
+                    return false;
+                }
+
+                if (SafeRounding) {
+                    // When world coordinates exceed [2^-100, 2^100], check cleanliness on an exponent-shifted copy
+                    // so clean meshes are never mutated in-place (avoiding subnormal underflow on near-zero orthogonal axes).
+                    int checkShift = extreme_world_shift(res);
+                    DMesh3 checkMesh = checkShift != 0 ? new DMesh3(res) : res;
+                    if (checkShift != 0 && !scale_mesh_inplace(checkMesh, -checkShift)) {
+                        fail(OffsetStatus.Failed, "world-coordinate cleanliness check shift overflowed double range");
+                        return false;
+                    }
+
+                    bool hasNewFalseContact = has_new_false_contact(res, prePointIds);
+                    string reason = MeshRobustRepair.NotCleanReason(checkMesh, checkSelfIntersections: true);
+                    bool pureContacts = !hasNewFalseContact && is_pure_contacts_only(checkMesh, reason);
+                    bool worldRepairOk = true;
+                    bool didWorldRepair = false;
+
+                    if (hasNewFalseContact || (reason != "" && !pureContacts)) {
+                        if (is_cancelled()) {
+                            fail(OffsetStatus.Cancelled, "cancelled before world-coordinate rounding repair");
+                            return false;
+                        }
+                        double dCheck = checkShift != 0 ? ExactPoint3.ScaleB(Distance, -checkShift) : Distance;
+                        double checkDiag = safe_diag(checkMesh.CachedBounds);
+                        double worldMaxDisp = Math.Min(1e-5, 0.05 * dCheck / Math.Max(1e-300, checkDiag));
+                        var repair = new MeshRoundingRepair(checkMesh) {
+                            SharedPositionsTouch = true,
+                            UlpFactor = 0,
+                            AbsoluteTolerance = 0,
+                            MaxDisplacement = worldMaxDisp,
+                            PointIdF = vid => prePointIds.TryGetValue(vid, out int pid) ? pid : -1
+                        };
+                        worldRepairOk = repair.Apply();
+                        didWorldRepair = true;
+                        if (is_cancelled()) {
+                            fail(OffsetStatus.Cancelled, "cancelled during world-coordinate rounding repair");
+                            return false;
+                        }
+                        reason = checkMesh.TriangleCount > 0 ? MeshRobustRepair.NotCleanReason(checkMesh, checkSelfIntersections: true) : "";
+                        pureContacts = is_pure_contacts_only(checkMesh, reason);
+                    }
+
+                    if (didWorldRepair && checkShift != 0) {
+                        if (!scale_mesh_inplace(checkMesh, checkShift)) {
+                            fail(OffsetStatus.Failed, "world-coordinate rounding repair overflowed double range");
+                            return false;
+                        }
+                        res = checkMesh;
+                    }
+
+                    if (res.TriangleCount == 0) {
+                        if (Mode == OffsetModes.Inward && worldRepairOk) {
+                            Result = new DMesh3();
+                            Status = OffsetStatus.Empty;
+                            RoundingClean = true;
+                            return true;
+                        }
+                        fail(OffsetStatus.Failed, "rounding repair left an empty mesh");
+                        return false;
+                    }
+                    if (!worldRepairOk || (reason != "" && !pureContacts)) {
+                        fail(OffsetStatus.Failed, "output failed world-coordinate cleanliness verification: " + (reason != "" ? reason : "rounding repair left defects"));
+                        return false;
+                    }
+                    if (didWorldRepair) {
+                        // Re-verify vertex distances in normalized work frame after world-coordinate repair moved vertices.
+                        DMesh3 resWork = new DMesh3(res);
+                        foreach (int vid in resWork.VertexIndices())
+                            resWork.SetVertex(vid, scale_vec(resWork.GetVertex(vid) - origin, -scaleExp));
+                        if (!verify_result_distances(resWork, refWorkMesh, refBoundaryEdges, dWork))
+                            return false;
+                    }
+                    Contacts = count_contacts(res);
+                    RoundingClean = booleanRoundingClean && worldRepairOk && (reason == "" || pureContacts);
+                } else {
+                    Contacts = count_contacts(res);
+                    RoundingClean = false;
+                }
+            }
+
+            Result = res;
+            Status = OffsetStatus.Success;
+            return true;
+        }
+
+        bool compute_in_work_frame(Vector3d[] workVerts, List<Index3i> tris, double dWork, bool resolvedSelfOverlap,
+            out DMesh3 res, out bool booleanRoundingClean, out DMesh3 refWorkMesh, out List<(Vector3d a, Vector3d b)> refBoundaryEdges)
+        {
+            res = null;
+            booleanRoundingClean = false;
+            refWorkMesh = null;
+            refBoundaryEdges = null;
+
+            int nv = workVerts.Length;
+            int nt = tris.Count;
             bool doPos = Mode == OffsetModes.Outward || Mode == OffsetModes.DoubleSided;
             bool doNeg = Mode == OffsetModes.Inward || Mode == OffsetModes.DoubleSided;
 
             // Validate triangles against collinearity/slivers and exact prism orientation before building topology.
             // Rescale edge vectors by a power of two per triangle so tiny valid components do not underflow.
-            int nt = tris.Count;
             var faceValid = new bool[nt];
             var faceNormal = new Vector3d[nt];
             int validFaces = 0;
@@ -304,6 +450,15 @@ namespace gs
                 }
             }
 
+            // In DoubleSided mode, refuse any uncancelled degenerate/sliver triangle (adjacent, bowtie-connected, or disjoint;
+            // isolated coincident-vertex triangles were already skipped during input collection).
+            if (Mode == OffsetModes.DoubleSided && validFaces < nt) {
+                if (has_uncancelled_invalid_faces(tris, faceValid)) {
+                    fail(OffsetStatus.InvalidInput, "open sheet contains uncancelled degenerate or sliver triangles");
+                    return false;
+                }
+            }
+
             // Canonicalize face normals across coplanar consistently-oriented manifold patches so rotated flat quads
             // share bit-identical offset planes and exact diagonal walls (avoiding 1-ulp coplanar normal drift).
             var patchId = canonicalize_coplanar_normals(nt, workVerts, tris, faceValid, faceNormal, edgeKeys, edgeInc);
@@ -312,6 +467,7 @@ namespace gs
             // edge wedges can clip against adjacent endpoint faces (preventing protrusions on hip roofs / asymmetric vertices).
             var vertTriAdj = new Dictionary<long, List<int>>();
             var vertBoundaryEdges = Mode == OffsetModes.DoubleSided ? new List<(int tri, int otherVert, int oppVert)>[nv] : null;
+            var boundaryEdgeSegs = Mode == OffsetModes.DoubleSided ? new List<(Vector3d a, Vector3d b)>() : null;
             var nonManifoldSectors = new List<NonManifoldSector>();
 
             foreach (long key in edgeKeys) {
@@ -320,6 +476,7 @@ namespace gs
                     var e = inc[0];
                     add_boundary_edge(vertBoundaryEdges, e.u, e.tri, e.v, e.opp);
                     add_boundary_edge(vertBoundaryEdges, e.v, e.tri, e.u, e.opp);
+                    boundaryEdgeSegs.Add((workVerts[e.u], workVerts[e.v]));
                 } else if (inc.Count == 2) {
                     var e0 = inc[0];
                     var e1 = inc[1];
@@ -359,12 +516,18 @@ namespace gs
                 Vector3d a = workVerts[f.a], b = workVerts[f.b], c = workVerts[f.c];
                 Vector3d off = dWork * faceNormal[t];
                 if (doPos) {
-                    if (append_prism(combined, a, b, c, a + off, b + off, c + off, f.a, f.b, f.c))
-                        polyCount++;
+                    if (!append_prism(combined, a, b, c, a + off, b + off, c + off, f.a, f.b, f.c)) {
+                        fail(OffsetStatus.Failed, "failed to emit outward offset prism for a valid face");
+                        return false;
+                    }
+                    polyCount++;
                 }
                 if (doNeg) {
-                    if (append_prism(combined, a - off, b - off, c - off, a, b, c, f.a, f.b, f.c))
-                        polyCount++;
+                    if (!append_prism(combined, a - off, b - off, c - off, a, b, c, f.a, f.b, f.c)) {
+                        fail(OffsetStatus.Failed, "failed to emit inward offset prism for a valid face");
+                        return false;
+                    }
+                    polyCount++;
                 }
             }
 
@@ -476,12 +639,21 @@ namespace gs
                 return false;
             }
 
+            // Tie SafeRounding's maximum displacement to dWork (<= 5% of dWork, capped at default 1e-5 of diagonal)
+            // so rounding repair at small d can never move the surface by multiples of d.
+            AxisAlignedBox3d boolBounds = combined.CachedBounds;
+            if (Mode != OffsetModes.DoubleSided)
+                boolBounds.Contain(workMesh.CachedBounds);
+            double diagWork = safe_diag(boolBounds);
+            double roundingMaxDisp = Math.Min(1e-5, 0.05 * dWork / Math.Max(1.0, diagWork));
+
             // 4. Exact arrangement + winding-number boolean via ExactMeshBoolean.
             ExactMeshBoolean booleanOp;
             if (Mode == OffsetModes.Outward) {
                 booleanOp = new ExactMeshBoolean(workMesh, combined, ExactMeshBoolean.Operations.Union) {
                     SafeRounding = SafeRounding,
                     StrictRounding = SafeRounding,
+                    RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
                     Cancellation = Cancellation
@@ -490,6 +662,7 @@ namespace gs
                 booleanOp = new ExactMeshBoolean(workMesh, combined, ExactMeshBoolean.Operations.Difference) {
                     SafeRounding = SafeRounding,
                     StrictRounding = SafeRounding,
+                    RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
                     Cancellation = Cancellation
@@ -498,17 +671,15 @@ namespace gs
                 booleanOp = new ExactMeshBoolean(combined, new DMesh3(), ExactMeshBoolean.Operations.Union) {
                     SafeRounding = SafeRounding,
                     StrictRounding = SafeRounding,
+                    RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     Cancellation = Cancellation
                 };
             }
 
-            if (!booleanOp.Compute()) {
-                if (booleanOp.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
-                    fail(OffsetStatus.Cancelled, "cancelled during exact boolean");
-                    return false;
-                }
-                fail(OffsetStatus.Failed, "exact boolean failed (" + booleanOp.Status + "): " + booleanOp.Error);
+            bool booleanOk = booleanOp.Compute();
+            if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
+                fail(OffsetStatus.Cancelled, "cancelled during exact boolean");
                 return false;
             }
 
@@ -519,126 +690,153 @@ namespace gs
                 return false;
             }
 
-            if (SafeRounding && !booleanOp.RoundingClean) {
-                fail(OffsetStatus.Failed, "exact boolean rounding did not produce a clean result");
-                return false;
-            }
-
-            DMesh3 res = booleanOp.Result;
-            if (res == null || res.TriangleCount == 0) {
-                if (Mode == OffsetModes.Inward) {
-                    Result = new DMesh3();
-                    Status = OffsetStatus.Empty;
-                    RoundingClean = SafeRounding && booleanOp.RoundingClean;
-                    return true;
-                }
-                fail(OffsetStatus.Failed, "exact boolean returned an empty mesh");
-                return false;
-            }
-
-            // 5. Cleanliness verification & unscaling.
-            //    - When origin == 0, unscaling is an exact power-of-two ScaleB: verify in normalized coordinates so
-            //      extreme scales in [2^-900, 2^900] never underflow/overflow volume/area inside NotCleanReason.
-            //    - When origin != 0 (e.g. UTM), record exact pre-unscale point IDs so newly snapped UTM false contacts
-            //      are caught and repaired with SharedPositionsTouch = true and strict tolerances.
-            if (origin == Vector3d.Zero) {
-                if (SafeRounding) {
-                    string reason = MeshRobustRepair.NotCleanReason(res, checkSelfIntersections: true);
-                    bool pureContacts = is_pure_contacts_only(res, reason);
-                    if (reason != "" && !pureContacts) {
-                        fail(OffsetStatus.Failed, "output failed cleanliness verification: " + reason);
-                        return false;
-                    }
-                    Contacts = count_contacts(res);
-                    RoundingClean = booleanOp.RoundingClean && (reason == "" || pureContacts);
-                } else {
-                    Contacts = count_contacts(res);
-                    RoundingClean = false;
-                }
-                if (!unscale_mesh(res, origin, scaleExp)) {
-                    fail(OffsetStatus.Failed, "unscaled coordinates overflowed double range");
+            // If a closed input has winding outside {0, 1}:
+            //   1) First check whether any cell has negative winding (e.g. a partially overlapping reversed shell
+            //      or two coincident reversed shells whose parity is even): always refuse as InsideOut.
+            //   2) Otherwise all non-zero cells have winding >= 1 (overlapping or nested same-orientation shells):
+            //      resolve once via exact self-union (cells with winding >= 1 become the solid) and re-offset.
+            if ((Mode == OffsetModes.Inward || Mode == OffsetModes.Outward)
+                && booleanOp.WindingOutsideZeroOneOfInput != null
+                && booleanOp.WindingOutsideZeroOneOfInput[0]) {
+                if (resolvedSelfOverlap) {
+                    fail(OffsetStatus.InvalidInput, "closed input mesh still contains cells with winding number above 1 after self-union");
                     return false;
                 }
-            } else {
-                Dictionary<int, int> prePointIds = null;
-                if (SafeRounding)
-                    prePointIds = build_point_ids(res);
-
-                if (!unscale_mesh(res, origin, scaleExp)) {
-                    fail(OffsetStatus.Failed, "unscaled coordinates overflowed double range");
+                var negCheck = new ExactMeshBoolean(new[] { workMesh, new DMesh3() }, w => w[0] < 0) {
+                    SafeRounding = false,
+                    AllowOpenMeshes = false,
+                    Cancellation = Cancellation
+                };
+                if (!negCheck.Compute()) {
+                    if (negCheck.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
+                        fail(OffsetStatus.Cancelled, "cancelled during negative-winding check");
+                        return false;
+                    }
+                    fail(OffsetStatus.InvalidInput, "failed to verify winding sign of closed input (" + negCheck.Status + "): " + negCheck.Error);
+                    return false;
+                }
+                if (negCheck.Result != null && negCheck.Result.TriangleCount > 0) {
+                    fail(OffsetStatus.InsideOut, "closed input mesh contains a negative-winding (inside-out) region");
                     return false;
                 }
 
-                if (SafeRounding) {
-                    // When world coordinates exceed [2^-100, 2^100], check cleanliness on an exponent-shifted copy
-                    // so clean meshes are never mutated in-place (avoiding subnormal underflow on near-zero orthogonal axes).
-                    int checkShift = extreme_world_shift(res);
-                    DMesh3 checkMesh = checkShift != 0 ? new DMesh3(res) : res;
-                    if (checkShift != 0 && !scale_mesh_inplace(checkMesh, -checkShift)) {
-                        fail(OffsetStatus.Failed, "world-coordinate cleanliness check shift overflowed double range");
+                var selfUnion = new ExactMeshBoolean(workMesh, new DMesh3(), ExactMeshBoolean.Operations.Union) {
+                    SafeRounding = SafeRounding,
+                    StrictRounding = SafeRounding,
+                    RoundingMaxDisplacement = roundingMaxDisp,
+                    AllowOpenMeshes = false,
+                    CountInsideOutCells = true,
+                    Cancellation = Cancellation
+                };
+                if (!selfUnion.Compute()) {
+                    if (selfUnion.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
+                        fail(OffsetStatus.Cancelled, "cancelled during self-overlap resolution");
                         return false;
                     }
-
-                    bool hasNewFalseContact = has_new_false_contact(res, prePointIds);
-                    string reason = MeshRobustRepair.NotCleanReason(checkMesh, checkSelfIntersections: true);
-                    bool pureContacts = !hasNewFalseContact && is_pure_contacts_only(checkMesh, reason);
-                    bool worldRepairOk = true;
-                    bool didWorldRepair = false;
-
-                    if (hasNewFalseContact || (reason != "" && !pureContacts)) {
-                        if (is_cancelled()) {
-                            fail(OffsetStatus.Cancelled, "cancelled before world-coordinate rounding repair");
-                            return false;
-                        }
-                        var repair = new MeshRoundingRepair(checkMesh) {
-                            SharedPositionsTouch = true,
-                            UlpFactor = 0,
-                            AbsoluteTolerance = 0,
-                            PointIdF = vid => prePointIds.TryGetValue(vid, out int pid) ? pid : -1
-                        };
-                        bool repaired = repair.Apply();
-                        didWorldRepair = true;
-                        if (is_cancelled()) {
-                            fail(OffsetStatus.Cancelled, "cancelled during world-coordinate rounding repair");
-                            return false;
-                        }
-                        worldRepairOk = repaired && repair.IsClean && repair.RemovedResolvable == 0 && repair.RemainingFalseContacts == 0;
-                        reason = checkMesh.TriangleCount > 0 ? MeshRobustRepair.NotCleanReason(checkMesh, checkSelfIntersections: true) : "";
-                        pureContacts = is_pure_contacts_only(checkMesh, reason);
-                    }
-
-                    if (didWorldRepair && checkShift != 0) {
-                        if (!scale_mesh_inplace(checkMesh, checkShift)) {
-                            fail(OffsetStatus.Failed, "world-coordinate rounding repair overflowed double range");
-                            return false;
-                        }
-                        res = checkMesh;
-                    }
-
-                    if (res.TriangleCount == 0) {
-                        if (Mode == OffsetModes.Inward && worldRepairOk) {
-                            Result = new DMesh3();
-                            Status = OffsetStatus.Empty;
-                            RoundingClean = true;
-                            return true;
-                        }
-                        fail(OffsetStatus.Failed, "rounding repair left an empty mesh");
-                        return false;
-                    }
-                    if (!worldRepairOk || (reason != "" && !pureContacts)) {
-                        fail(OffsetStatus.Failed, "output failed world-coordinate cleanliness verification: " + (reason != "" ? reason : "rounding repair left defects"));
-                        return false;
-                    }
-                    Contacts = count_contacts(res);
-                    RoundingClean = booleanOp.RoundingClean && worldRepairOk && (reason == "" || pureContacts);
-                } else {
-                    Contacts = count_contacts(res);
-                    RoundingClean = false;
+                    fail(OffsetStatus.InvalidInput, "failed to resolve self-overlapping closed input (" + selfUnion.Status + "): " + selfUnion.Error);
+                    return false;
                 }
+                if ((selfUnion.InsideOutCellsOfInput != null && selfUnion.InsideOutCellsOfInput[0] > 0)
+                    || selfUnion.InsideOutUndecided > 0) {
+                    fail(OffsetStatus.InsideOut, "closed input mesh contains an inside-out shell");
+                    return false;
+                }
+                if (selfUnion.Result == null || selfUnion.Result.TriangleCount == 0) {
+                    fail(OffsetStatus.InvalidInput, "self-union of closed input produced an empty mesh");
+                    return false;
+                }
+                extract_welded_work_mesh(selfUnion.Result, out Vector3d[] resolvedVerts, out List<Index3i> resolvedTris);
+                if (resolvedTris.Count == 0) {
+                    fail(OffsetStatus.InvalidInput, "self-union of closed input produced no valid triangles");
+                    return false;
+                }
+                return compute_in_work_frame(resolvedVerts, resolvedTris, dWork, resolvedSelfOverlap: true,
+                    out res, out booleanRoundingClean, out refWorkMesh, out refBoundaryEdges);
             }
 
-            Result = res;
-            Status = OffsetStatus.Success;
+            if (!booleanOk) {
+                fail(OffsetStatus.Failed, "exact boolean failed (" + booleanOp.Status + "): " + booleanOp.Error);
+                return false;
+            }
+
+            res = booleanOp.Result;
+            booleanRoundingClean = booleanOp.RoundingClean;
+            refWorkMesh = workMesh;
+            refBoundaryEdges = boundaryEdgeSegs;
+
+            if (res != null && res.TriangleCount > 0) {
+                if (!verify_result_distances(res, workMesh, boundaryEdgeSegs, dWork))
+                    return false;
+            }
+            return true;
+        }
+
+        bool verify_result_distances(DMesh3 resWork, DMesh3 inputWork, List<(Vector3d a, Vector3d b)> boundaryEdges, double dWork)
+        {
+            if (verify_result_distances_core(resWork, inputWork, boundaryEdges, dWork, Mode, MiterLimit, Cancellation, out OffsetStatus errStatus, out string errMsg))
+                return true;
+            fail(errStatus, errMsg);
+            return false;
+        }
+
+        internal static bool verify_result_distances_core(DMesh3 resWork, DMesh3 inputWork, List<(Vector3d a, Vector3d b)> boundaryEdges,
+            double dWork, OffsetModes mode, double miterLimit, CancellationToken cancellation, out OffsetStatus errStatus, out string errMsg)
+        {
+            errStatus = OffsetStatus.Success;
+            errMsg = "";
+            var inputTree = new DMeshAABBTree3(inputWork, autoBuild: true);
+            SegmentBvh bndBvh = (mode == OffsetModes.DoubleSided && boundaryEdges != null && boundaryEdges.Count > 0)
+                ? new SegmentBvh(boundaryEdges)
+                : null;
+            double maxFactor = miterLimit * Math.Sqrt(3.0) * 1.05;
+            double minFactor = 0.90;
+            double rimFactor = 1.10;
+
+            foreach (int vid in resWork.VertexIndices()) {
+                if (cancellation.IsCancellationRequested) {
+                    errStatus = OffsetStatus.Cancelled;
+                    errMsg = "cancelled during result distance verification";
+                    return false;
+                }
+                Vector3d v = resWork.GetVertex(vid);
+                if (!v.IsFinite) {
+                    errStatus = OffsetStatus.Failed;
+                    errMsg = "result contains a non-finite vertex coordinate";
+                    return false;
+                }
+                double coordScale = Math.Max(1.0, max_abs(v));
+                double ulpSlack = ExactPoint3.ScaleB(1.0, pow2_exp(coordScale) - 46); // 64 * ulp(coordScale)
+                double maxAllowed = maxFactor * dWork + ulpSlack;
+                double minAllowed = minFactor * dWork - ulpSlack;
+
+                int nearestTid = inputTree.FindNearestTriangleByClosestPoint(v, out double dist);
+                if (nearestTid == DMesh3.InvalidID || !MathUtil.IsFinite(dist) || dist == double.MaxValue) {
+                    errStatus = OffsetStatus.Failed;
+                    errMsg = "failed to verify result vertex distance against input";
+                    return false;
+                }
+                if (dist > maxAllowed) {
+                    errStatus = OffsetStatus.Failed;
+                    errMsg = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "result vertex distance ({0:G4}*d) exceeds mitered offset bound ({1:G4}*d)",
+                        dist / dWork, maxFactor);
+                    return false;
+                }
+                if (dist < minAllowed) {
+                    // In DoubleSided mode, flat boundary-rim cap walls legitimately contain vertices at distance [0, d]
+                    // from the sheet along its open boundary edges.
+                    if (bndBvh != null) {
+                        double bndDist = Math.Sqrt(Math.Max(0.0, bndBvh.MinDistanceSquared(v)));
+                        if (bndDist <= rimFactor * dWork + ulpSlack)
+                            continue;
+                    }
+                    errStatus = OffsetStatus.Failed;
+                    errMsg = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "result vertex distance ({0:G4}*d) is below offset distance bound ({1:G4}*d)",
+                        dist / dWork, minFactor);
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -732,13 +930,294 @@ namespace gs
             return false;
         }
 
-        static bool is_pure_contacts_only(DMesh3 mesh, string reason)
+        internal static bool is_pure_contacts_only(DMesh3 mesh, string reason, int pairCap = SolidBooleanPipeline.FinalCheckPairCap)
         {
             if (reason != "self-intersections")
                 return false;
             if (!ExactMeshBoolean.IsWindingClosed(mesh))
                 return false;
+            if (MeshRepairMetrics.SelfIntersectionsAtMost(mesh, pairCap) > pairCap)
+                return false;
             return SolidBooleanPipeline.CrossingTrianglesOfAll(mesh).Count == 0;
+        }
+
+        static double safe_diag(AxisAlignedBox3d b)
+        {
+            double wx = b.Width, wy = b.Height, wz = b.Depth;
+            double m = Math.Max(wx, Math.Max(wy, wz));
+            if (!(m > 0) || !MathUtil.IsFinite(m))
+                return 0.0;
+            double rx = wx / m, ry = wy / m, rz = wz / m;
+            return m * Math.Sqrt(rx * rx + ry * ry + rz * rz);
+        }
+
+        static void extract_welded_work_mesh(DMesh3 mesh, out Vector3d[] verts, out List<Index3i> tris)
+        {
+            var posToIdx = new Dictionary<Vector3d, int>(mesh.VertexCount);
+            var vertList = new List<Vector3d>(mesh.VertexCount);
+            tris = new List<Index3i>(mesh.TriangleCount);
+            AxisAlignedBox3d dummy = AxisAlignedBox3d.Empty;
+            foreach (int tid in mesh.TriangleIndices()) {
+                Index3i t = mesh.GetTriangle(tid);
+                Vector3d a = mesh.GetVertex(t.a), b = mesh.GetVertex(t.b), c = mesh.GetVertex(t.c);
+                if (!a.IsFinite || !b.IsFinite || !c.IsFinite)
+                    continue;
+                if (a == b || b == c || c == a)
+                    continue;
+                int ia = map_vert_pos(a, posToIdx, vertList, ref dummy);
+                int ib = map_vert_pos(b, posToIdx, vertList, ref dummy);
+                int ic = map_vert_pos(c, posToIdx, vertList, ref dummy);
+                if (ia != ib && ib != ic && ic != ia)
+                    tris.Add(new Index3i(ia, ib, ic));
+            }
+            verts = vertList.ToArray();
+        }
+
+        /// <summary>
+        /// Splits an input mesh into its winding-closed edge-connected components (kept as solid) and its open
+        /// components (to be thickened by DoubleSided MeshMiteredOffset). Welds by exact canonical position so
+        /// unwelded STL soups separate cleanly.
+        /// </summary>
+        internal static void SplitClosedAndOpenComponents(DMesh3 input, out DMesh3 closedPart, out DMesh3 openPart)
+        {
+            closedPart = new DMesh3();
+            openPart = new DMesh3();
+            if (input == null || input.TriangleCount == 0)
+                return;
+
+            var posToIdx = new Dictionary<Vector3d, int>(input.VertexCount);
+            var verts = new List<Vector3d>(input.VertexCount);
+            var triVerts = new List<Index3i>(input.TriangleCount);
+            var edgeTris = new Dictionary<long, List<int>>();
+            AxisAlignedBox3d dummy = AxisAlignedBox3d.Empty;
+
+            foreach (int tid in input.TriangleIndices()) {
+                Index3i t = input.GetTriangle(tid);
+                Vector3d a = input.GetVertex(t.a), b = input.GetVertex(t.b), c = input.GetVertex(t.c);
+                if (!a.IsFinite || !b.IsFinite || !c.IsFinite || a == b || b == c || c == a) {
+                    append_raw_triangle(openPart, a, b, c);
+                    continue;
+                }
+                int ia = map_vert_pos(a, posToIdx, verts, ref dummy);
+                int ib = map_vert_pos(b, posToIdx, verts, ref dummy);
+                int ic = map_vert_pos(c, posToIdx, verts, ref dummy);
+                if (ia == ib || ib == ic || ic == ia) {
+                    append_raw_triangle(openPart, a, b, c);
+                    continue;
+                }
+                int idx = triVerts.Count;
+                triVerts.Add(new Index3i(ia, ib, ic));
+                add_edge_tri(edgeTris, ia, ib, idx);
+                add_edge_tri(edgeTris, ib, ic, idx);
+                add_edge_tri(edgeTris, ic, ia, idx);
+            }
+
+            int nt = triVerts.Count;
+            if (nt == 0)
+                return;
+
+            var vertArr = verts.ToArray();
+            var visited = new bool[nt];
+            var queue = new Queue<int>();
+            var comp = new List<int>();
+
+            for (int seed = 0; seed < nt; ++seed) {
+                if (visited[seed]) continue;
+                comp.Clear();
+                visited[seed] = true;
+                queue.Enqueue(seed);
+                while (queue.Count > 0) {
+                    int cur = queue.Dequeue();
+                    comp.Add(cur);
+                    Index3i f = triVerts[cur];
+                    enqueue_edge_neighbors(edgeTris, f.a, f.b, visited, queue);
+                    enqueue_edge_neighbors(edgeTris, f.b, f.c, visited, queue);
+                    enqueue_edge_neighbors(edgeTris, f.c, f.a, visited, queue);
+                }
+
+                var compMesh = new DMesh3();
+                var localMap = new Dictionary<int, int>();
+                for (int k = 0; k < comp.Count; ++k) {
+                    Index3i f = triVerts[comp[k]];
+                    int la = map_local_vert(compMesh, localMap, f.a, vertArr[f.a]);
+                    int lb = map_local_vert(compMesh, localMap, f.b, vertArr[f.b]);
+                    int lc = map_local_vert(compMesh, localMap, f.c, vertArr[f.c]);
+                    if (compMesh.AppendTriangle(la, lb, lc) < 0)
+                        append_raw_triangle(compMesh, vertArr[f.a], vertArr[f.b], vertArr[f.c]);
+                }
+
+                DMesh3 target = ExactMeshBoolean.IsWindingClosed(compMesh) ? closedPart : openPart;
+                append_mesh_preserving_all(target, compMesh);
+            }
+        }
+
+        internal static DMesh3 CombinePreservingAll(DMesh3 a, DMesh3 b)
+        {
+            var res = new DMesh3();
+            if (a != null && a.TriangleCount > 0)
+                append_mesh_preserving_all(res, a);
+            if (b != null && b.TriangleCount > 0)
+                append_mesh_preserving_all(res, b);
+            return res;
+        }
+
+        static void add_edge_tri(Dictionary<long, List<int>> edgeTris, int u, int v, int tri)
+        {
+            long key = edge_key(u, v);
+            if (!edgeTris.TryGetValue(key, out var list)) {
+                list = new List<int>(2);
+                edgeTris[key] = list;
+            }
+            list.Add(tri);
+        }
+
+        static void enqueue_edge_neighbors(Dictionary<long, List<int>> edgeTris, int u, int v, bool[] visited, Queue<int> queue)
+        {
+            if (!edgeTris.TryGetValue(edge_key(u, v), out var list))
+                return;
+            for (int i = 0; i < list.Count; ++i) {
+                int nb = list[i];
+                if (!visited[nb]) {
+                    visited[nb] = true;
+                    queue.Enqueue(nb);
+                }
+            }
+        }
+
+        static int map_local_vert(DMesh3 dst, Dictionary<int, int> map, int key, Vector3d pos)
+        {
+            if (!map.TryGetValue(key, out int id)) {
+                id = dst.AppendVertex(pos);
+                map[key] = id;
+            }
+            return id;
+        }
+
+        static void append_raw_triangle(DMesh3 dst, Vector3d a, Vector3d b, Vector3d c)
+        {
+            int va = dst.AppendVertex(a);
+            int vb = dst.AppendVertex(b);
+            int vc = dst.AppendVertex(c);
+            dst.AppendTriangle(va, vb, vc);
+        }
+
+        static void append_mesh_preserving_all(DMesh3 dst, DMesh3 src)
+        {
+            var vmap = new Dictionary<int, int>(src.VertexCount);
+            foreach (int vid in src.VertexIndices())
+                vmap[vid] = dst.AppendVertex(src.GetVertex(vid));
+            foreach (int tid in src.TriangleIndices()) {
+                Index3i t = src.GetTriangle(tid);
+                if (dst.AppendTriangle(vmap[t.a], vmap[t.b], vmap[t.c]) < 0)
+                    append_raw_triangle(dst, src.GetVertex(t.a), src.GetVertex(t.b), src.GetVertex(t.c));
+            }
+        }
+
+        sealed class SegmentBvh
+        {
+            struct Node
+            {
+                public AxisAlignedBox3d Bounds;
+                public int Left, Right, Start, Count;
+            }
+
+            readonly (Vector3d a, Vector3d b)[] segs;
+            readonly List<Node> nodes;
+
+            public SegmentBvh(List<(Vector3d a, Vector3d b)> segments)
+            {
+                segs = segments.ToArray();
+                nodes = new List<Node>(Math.Max(1, segs.Length * 2));
+                if (segs.Length > 0)
+                    build(0, segs.Length);
+            }
+
+            int build(int start, int count)
+            {
+                AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
+                for (int i = start; i < start + count; ++i) {
+                    box.Contain(segs[i].a);
+                    box.Contain(segs[i].b);
+                }
+                int idx = nodes.Count;
+                nodes.Add(new Node { Bounds = box, Left = -1, Right = -1, Start = start, Count = count });
+                if (count <= 8)
+                    return idx;
+
+                int axis = 0;
+                double wx = box.Width, wy = box.Height, wz = box.Depth;
+                if (wy > wx && wy >= wz) axis = 1;
+                else if (wz > wx && wz > wy) axis = 2;
+
+                Array.Sort(segs, start, count, Comparer<(Vector3d a, Vector3d b)>.Create((s1, s2) => {
+                    double m1 = axis == 0 ? s1.a.x + s1.b.x : (axis == 1 ? s1.a.y + s1.b.y : s1.a.z + s1.b.z);
+                    double m2 = axis == 0 ? s2.a.x + s2.b.x : (axis == 1 ? s2.a.y + s2.b.y : s2.a.z + s2.b.z);
+                    int cmp = m1.CompareTo(m2);
+                    if (cmp != 0) return cmp;
+                    cmp = s1.a.x.CompareTo(s2.a.x); if (cmp != 0) return cmp;
+                    cmp = s1.a.y.CompareTo(s2.a.y); if (cmp != 0) return cmp;
+                    cmp = s1.a.z.CompareTo(s2.a.z); if (cmp != 0) return cmp;
+                    cmp = s1.b.x.CompareTo(s2.b.x); if (cmp != 0) return cmp;
+                    cmp = s1.b.y.CompareTo(s2.b.y); if (cmp != 0) return cmp;
+                    return s1.b.z.CompareTo(s2.b.z);
+                }));
+                int mid = count / 2;
+                int left = build(start, mid);
+                int right = build(start + mid, count - mid);
+                nodes[idx] = new Node { Bounds = box, Left = left, Right = right, Start = start, Count = 0 };
+                return idx;
+            }
+
+            public double MinDistanceSquared(Vector3d p)
+            {
+                if (nodes.Count == 0)
+                    return double.PositiveInfinity;
+                double best = double.PositiveInfinity;
+                query(0, p, ref best);
+                return best;
+            }
+
+            void query(int nodeIdx, Vector3d p, ref double best)
+            {
+                Node n = nodes[nodeIdx];
+                if (box_dist_sq(n.Bounds, p) >= best)
+                    return;
+                if (n.Count > 0) {
+                    for (int i = n.Start; i < n.Start + n.Count; ++i) {
+                        double d2 = seg_dist_sq(segs[i].a, segs[i].b, p);
+                        if (d2 < best) best = d2;
+                    }
+                    return;
+                }
+                double dL = box_dist_sq(nodes[n.Left].Bounds, p);
+                double dR = box_dist_sq(nodes[n.Right].Bounds, p);
+                if (dL <= dR) {
+                    if (dL < best) query(n.Left, p, ref best);
+                    if (dR < best) query(n.Right, p, ref best);
+                } else {
+                    if (dR < best) query(n.Right, p, ref best);
+                    if (dL < best) query(n.Left, p, ref best);
+                }
+            }
+
+            static double box_dist_sq(AxisAlignedBox3d b, Vector3d p)
+            {
+                double dx = p.x < b.Min.x ? b.Min.x - p.x : (p.x > b.Max.x ? p.x - b.Max.x : 0.0);
+                double dy = p.y < b.Min.y ? b.Min.y - p.y : (p.y > b.Max.y ? p.y - b.Max.y : 0.0);
+                double dz = p.z < b.Min.z ? b.Min.z - p.z : (p.z > b.Max.z ? p.z - b.Max.z : 0.0);
+                return dx * dx + dy * dy + dz * dz;
+            }
+
+            static double seg_dist_sq(Vector3d a, Vector3d b, Vector3d p)
+            {
+                Vector3d ab = b - a;
+                double ab2 = ab.LengthSquared;
+                if (!(ab2 > 0))
+                    return (p - a).LengthSquared;
+                double t = MathUtil.Clamp((p - a).Dot(ab) / ab2, 0.0, 1.0);
+                Vector3d proj = a + t * ab;
+                return (p - proj).LengthSquared;
+            }
         }
 
         static int count_contacts(DMesh3 mesh)
@@ -779,9 +1258,14 @@ namespace gs
             return idx;
         }
 
+        static long edge_key(int u, int v)
+        {
+            return u < v ? ((long)u << 32) | (uint)v : ((long)v << 32) | (uint)u;
+        }
+
         static void add_edge_inc(Dictionary<long, List<HalfEdgeInc>> edgeInc, int u, int v, int opp, int tri)
         {
-            long key = u < v ? ((long)u << 32) | (uint)v : ((long)v << 32) | (uint)u;
+            long key = edge_key(u, v);
             if (!edgeInc.TryGetValue(key, out var list)) {
                 list = new List<HalfEdgeInc>(2);
                 edgeInc[key] = list;
@@ -1526,8 +2010,8 @@ namespace gs
             var rawEdgePlanes = new List<(Vector3d dir, double rhs, double maxLenNorm)>(umbrella.Count + 2);
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
-                add_unique_edge_plane(rawEdgePlanes, vPos, f.a == v ? workVerts[f.b] : workVerts[f.a], d, 0.05);
-                add_unique_edge_plane(rawEdgePlanes, vPos, f.c == v ? workVerts[f.b] : workVerts[f.c], d, 0.05);
+                add_unique_edge_plane(rawEdgePlanes, vPos, f.a == v ? workVerts[f.b] : workVerts[f.a], d, 0.02);
+                add_unique_edge_plane(rawEdgePlanes, vPos, f.c == v ? workVerts[f.b] : workVerts[f.c], d, 0.02);
             }
 
             // Find a strict supporting axis nAvg of the normal cone (nAvg . n_i > 1e-9 for all i):
@@ -1607,7 +2091,10 @@ namespace gs
                     return false;
             }
             if (hasBackStop) {
-                if (!poly.Clip(-nAvg, 0.0, clipEps))
+                double backStopRhs = 0.01;
+                for (int i = 0; i < edgePlanes.Count; ++i)
+                    backStopRhs = Math.Min(backStopRhs, 0.25 * edgePlanes[i].maxLenNorm);
+                if (!poly.Clip(-nAvg, backStopRhs, clipEps))
                     return false;
             }
             if (rimPlanes != null) {
@@ -1676,7 +2163,7 @@ namespace gs
                     for (int e = 0; e < edgePlanes.Count; ++e) {
                         double proj = edgePlanes[e].dir.Dot(p);
                         if (proj > edgePlanes[e].rhs) {
-                            double relaxed = Math.Min(edgePlanes[e].maxLenNorm, proj + 0.05);
+                            double relaxed = Math.Min(edgePlanes[e].maxLenNorm, proj + 0.02);
                             if (relaxed > edgePlanes[e].rhs)
                                 edgePlanes[e] = (edgePlanes[e].dir, relaxed, edgePlanes[e].maxLenNorm);
                         }

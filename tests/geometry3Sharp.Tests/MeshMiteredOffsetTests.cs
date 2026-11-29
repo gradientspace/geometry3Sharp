@@ -806,14 +806,13 @@ namespace geometry3Sharp.Tests
             Assert.False(multiOp.Compute());
             Assert.Equal(MeshMiteredOffset.OffsetStatus.InsideOut, multiOp.Status);
 
-            // 3. Collinear sliver triangle attached to an open flat plate is ignored cleanly without corrupting the plate
+            // 3. Collinear sliver triangle sharing an edge with an open flat plate is refused with InvalidInput (never silently dropped)
             DMesh3 plateWithSliver = OpenFlatPlate(0, 1, 0, 1, 0);
             int mid = plateWithSliver.AppendVertex(new Vector3d(0.5, 0, 0));
             plateWithSliver.AppendTriangle(0, mid, 1); // exact collinear sliver along edge (0, 1)
             var sliverOp = new MeshMiteredOffset { Mesh = plateWithSliver, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = 0.1 };
-            Assert.True(sliverOp.Compute(), sliverOp.Error);
-            AssertClean(sliverOp.Result, "plate with sliver");
-            Assert.Equal(0.2, Volume(sliverOp.Result), 7);
+            Assert.False(sliverOp.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, sliverOp.Status);
 
             // 4. Stray coincident-vertex triangle far away at (1e10, 0, 0) does not pollute box extent
             DMesh3 cubeWithStray = Box(Vector3d.Zero, Vector3d.One);
@@ -1594,14 +1593,16 @@ namespace geometry3Sharp.Tests
                 prismB.AppendTriangle(bmap[t.a], bmap[t.b], bmap[t.c]);
             }
             double dB = 1e-11;
+            // Exact boolean (SafeRounding = false) verifies emit_edge_wedge's bevel-collapse fallback directly
+            // (SafeRounding = true caps rounding drift to 0.05*dB = 5e-13 and refuses to distort the surface).
             var opB = new MeshMiteredOffset {
                 Mesh = prismB,
                 Mode = MeshMiteredOffset.OffsetModes.Outward,
                 Distance = dB,
-                MiterLimit = ml
+                MiterLimit = ml,
+                SafeRounding = false
             };
             Assert.True(opB.Compute(), "tiny-d bevel collapse fallback: " + opB.Error);
-            AssertClean(opB.Result, "tiny-d bevel collapse fallback");
             // Check specifically at the mid-edge slice z = 0.5 (away from the z = 0 / z = 1 corner polyhedra):
             // if emit_edge_wedge dropped the edge wedge on pa + b1 == pa + b2 collapse, min.x at z = 0.5 stops at ~-dB = -1e-11
             // instead of reaching -ml * dB = -1e-7.
@@ -1757,6 +1758,444 @@ namespace geometry3Sharp.Tests
             }
             Assert.True(exactTinyYCount >= 4,
                 $"in-place checkShift mutated clean output mesh: expected >= 4 vertices with exact y={tinyY:R}, got {exactTinyYCount}");
+        }
+
+        static DMesh3 CombineMeshes(DMesh3 a, DMesh3 b)
+        {
+            var m = new DMesh3(a);
+            var map = new Dictionary<int, int>(b.VertexCount);
+            foreach (int vid in b.VertexIndices())
+                map[vid] = m.AppendVertex(b.GetVertex(vid));
+            foreach (int tid in b.TriangleIndices()) {
+                Index3i t = b.GetTriangle(tid);
+                m.AppendTriangle(map[t.a], map[t.b], map[t.c]);
+            }
+            return m;
+        }
+
+        static void VertexDistanceRange(DMesh3 result, DMesh3 input, out double minDist, out double maxDist)
+        {
+            minDist = double.PositiveInfinity;
+            maxDist = 0.0;
+            foreach (int vid in result.VertexIndices()) {
+                Vector3d v = result.GetVertex(vid);
+                double dist = double.PositiveInfinity;
+                foreach (int tid in input.TriangleIndices()) {
+                    Vector3d a = Vector3d.Zero, b = Vector3d.Zero, c = Vector3d.Zero;
+                    input.GetTriVertices(tid, ref a, ref b, ref c);
+                    var tri = new Triangle3d(a, b, c);
+                    DistPoint3Triangle3.DistanceSqr(ref v, ref tri, out Vector3d cp, out _);
+                    double d = (v - cp).Length;
+                    if (d < dist) dist = d;
+                }
+                if (dist < minDist) minDist = dist;
+                if (dist > maxDist) maxDist = dist;
+            }
+        }
+
+        [Fact]
+        public void Inward_SelfOverlappingAndNestedSameOrientation_ResolvesBeforeInset()
+        {
+            // B1 (a): Two overlapping unit cubes in one soup, Inward d=0.1.
+            // Must resolve via self-union first -> 1 component, exact union-then-inset volume (~0.997, not 0.923).
+            DMesh3 cubeA = Box(Vector3d.Zero, Vector3d.One);
+            DMesh3 cubeB = Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5));
+            DMesh3 overlapSoup = CombineMeshes(cubeA, cubeB);
+
+            var unionRef = new ExactMeshBoolean(cubeA, cubeB, ExactMeshBoolean.Operations.Union) { StrictRounding = true };
+            Assert.True(unionRef.Compute(), unionRef.Error);
+            var insetRef = new MeshMiteredOffset { Mesh = unionRef.Result, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1 };
+            Assert.True(insetRef.Compute(), insetRef.Error);
+            AssertClean(insetRef.Result, "union-then-inset reference");
+
+            var opOverlap = new MeshMiteredOffset { Mesh = overlapSoup, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1 };
+            Assert.True(opOverlap.Compute(), opOverlap.Error);
+            Assert.True(opOverlap.RoundingClean);
+            AssertClean(opOverlap.Result, "overlapping cubes inward");
+            var ccOverlap = new MeshConnectedComponents(opOverlap.Result);
+            ccOverlap.FindConnectedT();
+            Assert.Equal(1, ccOverlap.Count);
+            Assert.Equal(Volume(insetRef.Result), Volume(opOverlap.Result), 5);
+            Assert.True(MaxSurfaceDistance(insetRef.Result, opOverlap.Result) < 1e-6);
+
+            // B1 (b): Positively oriented [1,2]^3 cube nested inside [0,3]^3 cube, Inward d=0.1.
+            // Must resolve to outer cube -> 1 component, volume 2.8^3 = 21.952 (no hidden cavity).
+            DMesh3 outer3 = Box(Vector3d.Zero, new Vector3d(3, 3, 3));
+            DMesh3 innerPos = Box(new Vector3d(1, 1, 1), new Vector3d(2, 2, 2));
+            DMesh3 nestedPos = CombineMeshes(outer3, innerPos);
+
+            var opNested = new MeshMiteredOffset { Mesh = nestedPos, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1 };
+            Assert.True(opNested.Compute(), opNested.Error);
+            Assert.True(opNested.RoundingClean);
+            AssertClean(opNested.Result, "nested same-orientation cubes inward");
+            var ccNested = new MeshConnectedComponents(opNested.Result);
+            ccNested.FindConnectedT();
+            Assert.Equal(1, ccNested.Count);
+            Assert.Equal(2.8 * 2.8 * 2.8, Volume(opNested.Result), 5);
+
+            // B1 (c): Legitimate hollow cube (inner shell reversed = cavity) must still preserve the cavity.
+            DMesh3 innerNeg = Box(new Vector3d(1, 1, 1), new Vector3d(2, 2, 2));
+            innerNeg.ReverseOrientation();
+            DMesh3 hollow = CombineMeshes(outer3, innerNeg);
+            var opHollow = new MeshMiteredOffset { Mesh = hollow, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1 };
+            Assert.True(opHollow.Compute(), opHollow.Error);
+            AssertClean(opHollow.Result, "legitimate hollow cube inward");
+            var ccHollow = new MeshConnectedComponents(opHollow.Result);
+            ccHollow.FindConnectedT();
+            Assert.Equal(2, ccHollow.Count);
+            Assert.Equal(2.8 * 2.8 * 2.8 - 1.2 * 1.2 * 1.2, Volume(opHollow.Result), 5);
+        }
+
+        static DMesh3 MakeIcosahedron()
+        {
+            double phi = (1.0 + Math.Sqrt(5.0)) * 0.5;
+            Vector3d[] v = {
+                new Vector3d(-1,  phi, 0), new Vector3d( 1,  phi, 0), new Vector3d(-1, -phi, 0), new Vector3d( 1, -phi, 0),
+                new Vector3d(0, -1,  phi), new Vector3d(0,  1,  phi), new Vector3d(0, -1, -phi), new Vector3d(0,  1, -phi),
+                new Vector3d( phi, 0, -1), new Vector3d( phi, 0,  1), new Vector3d(-phi, 0, -1), new Vector3d(-phi, 0,  1)
+            };
+            int[,] f = {
+                {0,11,5},{0,5,1},{0,1,7},{0,7,10},{0,10,11},
+                {1,5,9},{5,11,4},{11,10,2},{10,7,6},{7,1,8},
+                {3,9,4},{3,4,2},{3,2,6},{3,6,8},{3,8,9},
+                {4,9,5},{2,4,11},{6,2,10},{8,6,7},{9,8,1}
+            };
+            var m = new DMesh3();
+            for (int i = 0; i < v.Length; ++i) m.AppendVertex(v[i].Normalized);
+            for (int i = 0; i < f.GetLength(0); ++i) m.AppendTriangle(f[i, 0], f[i, 1], f[i, 2]);
+            return m;
+        }
+
+        [Fact]
+        public void SmallDistance_RotatedCube_NeverExceedsOffsetDistanceBound()
+        {
+            // B2 + M2: At tiny d, SafeRounding's displacement bound is tied to d and post-verification
+            // rejects any vertex outside [0.90*d, MiterLimit*sqrt(3)*1.05*d].
+            Quaterniond rot1 = Quaterniond.AxisAngleD(new Vector3d(1, 2, 3).Normalized, 37.0);
+            DMesh3 rotCube = Box(Vector3d.Zero, Vector3d.One);
+            MeshTransforms.Rotate(rotCube, Vector3d.Zero, rot1);
+
+            // 1. Rotated unit cube at d = 1e-11:
+            //    SafeRounding = true fails closed (kills M2: StrictRounding = SafeRounding must reject unclean tiny-d rounding);
+            //    SafeRounding = false succeeds cleanly within exact miter bound [0.90*d, sqrt(3)*1.06*d].
+            double dTiny = 1e-11;
+            var opTinySafe = new MeshMiteredOffset { Mesh = rotCube, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = dTiny, SafeRounding = true };
+            Assert.False(opTinySafe.Compute(), "expected strict SafeRounding to refuse d=1e-11 on rotated cube rather than spiking");
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, opTinySafe.Status);
+            Assert.False(opTinySafe.RoundingClean);
+            Assert.Null(opTinySafe.Result);
+
+            var opTinyExact = new MeshMiteredOffset { Mesh = rotCube, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = dTiny, SafeRounding = false };
+            Assert.True(opTinyExact.Compute(), opTinyExact.Error);
+            VertexDistanceRange(opTinyExact.Result, rotCube, out double minExact, out double maxExact);
+            Assert.True(minExact >= 0.89 * dTiny, $"exact minD={minExact:E3}");
+            Assert.True(maxExact <= Math.Sqrt(3.0) * 1.06 * dTiny, $"exact maxD={maxExact:E3}");
+
+            // 2. Rotated unit cube at d = 1e-7: must either fail closed or stay within bound (never spike);
+            //    at d = 1e-4 (above sqrt(1e-12) corner-facet area floor): SafeRounding = true succeeds cleanly within [0.90*d, sqrt(3)*1.06*d].
+            double dMid = 1e-7;
+            var opMid = new MeshMiteredOffset { Mesh = rotCube, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = dMid, SafeRounding = true };
+            if (opMid.Compute()) {
+                Assert.True(opMid.RoundingClean);
+                AssertClean(opMid.Result, "rotated cube d=1e-7");
+                VertexDistanceRange(opMid.Result, rotCube, out double minMid, out double maxMid);
+                Assert.True(minMid >= 0.89 * dMid, $"d=1e-7 minD={minMid:E3}");
+                Assert.True(maxMid <= 4.0 * Math.Sqrt(3.0) * 1.06 * dMid, $"d=1e-7 maxD={maxMid:E3}");
+            } else {
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, opMid.Status);
+                Assert.False(opMid.RoundingClean);
+                Assert.Null(opMid.Result);
+            }
+
+            double dClean = 1e-4;
+            var opClean = new MeshMiteredOffset { Mesh = rotCube, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = dClean, SafeRounding = true };
+            Assert.True(opClean.Compute(), opClean.Error);
+            Assert.True(opClean.RoundingClean);
+            AssertClean(opClean.Result, "rotated cube d=1e-4");
+            VertexDistanceRange(opClean.Result, rotCube, out double minClean, out double maxClean);
+            Assert.True(minClean >= 0.89 * dClean, $"d=1e-4 minD={minClean:E3}");
+            Assert.True(maxClean <= Math.Sqrt(3.0) * 1.06 * dClean, $"d=1e-4 maxD={maxClean:E3}");
+        }
+
+        [Fact]
+        public void SmallDistance_RotatedIcosahedron_NeverSpikesOnOutwardOrDoubleSided()
+        {
+            // B2: Rotated closed curved polyhedron (20-tri icosahedron) at d = 2e-9 (Outward) and d = 2e-7 (DoubleSided):
+            // must never return Success with rounding spikes beyond MiterLimit*sqrt(3)*1.05*d.
+            Quaterniond rot = Quaterniond.AxisAngleD(new Vector3d(1, 2, 3).Normalized, 37.0);
+            DMesh3 ico = MakeIcosahedron();
+            MeshTransforms.Rotate(ico, Vector3d.Zero, rot);
+
+            double dOut = 2e-9;
+            var opOut = new MeshMiteredOffset { Mesh = ico, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = dOut, SafeRounding = true };
+            if (opOut.Compute()) {
+                Assert.True(opOut.RoundingClean);
+                AssertClean(opOut.Result, "rotated icosahedron Outward d=2e-9");
+                VertexDistanceRange(opOut.Result, ico, out double mn, out double mx);
+                Assert.True(mn >= 0.89 * dOut, $"Outward minD={mn:E3}");
+                Assert.True(mx <= 4.0 * Math.Sqrt(3.0) * 1.06 * dOut, $"Outward maxD={mx:E3}");
+            } else {
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, opOut.Status);
+                Assert.False(opOut.RoundingClean);
+                Assert.Null(opOut.Result);
+            }
+
+            double dDs = 2e-7;
+            var opDs = new MeshMiteredOffset { Mesh = ico, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = dDs, SafeRounding = true };
+            if (opDs.Compute()) {
+                Assert.True(opDs.RoundingClean);
+                AssertClean(opDs.Result, "rotated icosahedron DoubleSided d=2e-7");
+                VertexDistanceRange(opDs.Result, ico, out double mn, out double mx);
+                Assert.True(mn >= 0.89 * dDs, $"DoubleSided minD={mn:E3}");
+                Assert.True(mx <= 4.0 * Math.Sqrt(3.0) * 1.06 * dDs, $"DoubleSided maxD={mx:E3}");
+            } else {
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, opDs.Status);
+                Assert.False(opDs.RoundingClean);
+                Assert.Null(opDs.Result);
+            }
+        }
+
+        [Fact]
+        public void DoubleSided_SliverTriangleSharingEdge_RefusedWithInvalidInput()
+        {
+            // B3: Unit square split as (A,B,P), (B,C,P), (A,P,C), (A,C,D) with P = (0.5, 0.5 - eps, 0).
+            static DMesh3 MakeSliverSquare(double eps)
+            {
+                var m = new DMesh3();
+                int a = m.AppendVertex(new Vector3d(0, 0, 0));
+                int b = m.AppendVertex(new Vector3d(1, 0, 0));
+                int c = m.AppendVertex(new Vector3d(1, 1, 0));
+                int d = m.AppendVertex(new Vector3d(0, 1, 0));
+                int p = m.AppendVertex(new Vector3d(0.5, 0.5 - eps, 0));
+                m.AppendTriangle(a, b, p);
+                m.AppendTriangle(b, c, p);
+                m.AppendTriangle(a, p, c);
+                m.AppendTriangle(a, c, d);
+                return m;
+            }
+
+            // For eps in {1e-14, 1e-13, 1e-12}, (A,P,C) is a sliver sharing edges with valid faces -> must refuse with InvalidInput.
+            foreach (double eps in new[] { 1e-14, 1e-13, 1e-12 }) {
+                var op = new MeshMiteredOffset {
+                    Mesh = MakeSliverSquare(eps),
+                    Mode = MeshMiteredOffset.OffsetModes.DoubleSided,
+                    Distance = 0.05
+                };
+                Assert.False(op.Compute(), $"expected InvalidInput for eps={eps:E1}");
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, op.Status);
+                Assert.Null(op.Result);
+            }
+
+            // For eps = 1e-11, all 4 triangles are valid -> clean 1-component thickened plate, exact winding 1 at center.
+            var opValid = new MeshMiteredOffset {
+                Mesh = MakeSliverSquare(1e-11),
+                Mode = MeshMiteredOffset.OffsetModes.DoubleSided,
+                Distance = 0.05
+            };
+            Assert.True(opValid.Compute(), opValid.Error);
+            AssertClean(opValid.Result, "sliver square eps=1e-11");
+            var cc = new MeshConnectedComponents(opValid.Result);
+            cc.FindConnectedT();
+            Assert.Equal(1, cc.Count);
+            Assert.Equal(0.1, Volume(opValid.Result), 6);
+            var tree = new DMeshAABBTree3(opValid.Result, autoBuild: true);
+            Assert.Equal(1.0, tree.WindingNumber(new Vector3d(0.5, 0.5, 0.0)), 6);
+        }
+
+        [Fact]
+        public void IsPureContactsOnly_RespectsCrossingsAndPairCap()
+        {
+            // Two cubes sharing only the vertical edge x=1, y=1, z in [0,1] -> pure contacts (no crossings).
+            DMesh3 c1 = Box(Vector3d.Zero, Vector3d.One);
+            DMesh3 c2 = Box(new Vector3d(1, 1, 0), new Vector3d(2, 2, 1));
+            DMesh3 pureContacts = CombineMeshes(c1, c2);
+            string pureReason = MeshRobustRepair.NotCleanReason(pureContacts, checkSelfIntersections: true);
+            Assert.Equal("self-intersections", pureReason);
+            Assert.True(MeshMiteredOffset.is_pure_contacts_only(pureContacts, pureReason));
+
+            // S2 cap: when pairCap is below the mesh's self-intersection pair count, must return false (refuse without uncapped scan).
+            Assert.False(MeshMiteredOffset.is_pure_contacts_only(pureContacts, pureReason, pairCap: 1));
+
+            // M1: adding a third cube that genuinely crosses c1 produces both contacts AND real crossings -> must return false.
+            DMesh3 crossingBox = Box(new Vector3d(0.25, 0.25, -0.5), new Vector3d(0.75, 0.75, 0.5));
+            DMesh3 mixed = CombineMeshes(pureContacts, crossingBox);
+            string mixedReason = MeshRobustRepair.NotCleanReason(mixed, checkSelfIntersections: true);
+            Assert.Equal("self-intersections", mixedReason);
+            Assert.False(MeshMiteredOffset.is_pure_contacts_only(mixed, mixedReason));
+
+            // Non-self-intersection reason or open mesh must also return false.
+            Assert.False(MeshMiteredOffset.is_pure_contacts_only(pureContacts, "degenerate triangles"));
+            Assert.False(MeshMiteredOffset.is_pure_contacts_only(pureContacts, ""));
+            Assert.False(MeshMiteredOffset.is_pure_contacts_only(OpenFlatPlate(0, 1, 0, 1, 0), "self-intersections"));
+        }
+
+        [Fact]
+        public void MinRelativeDistance_And_UtmFalseContactRepair_Enforced()
+        {
+            // M5: Unit cube [0,1]^3 has extent = 1 and 1024 * ulp(1) = 2^-42 ~= 2.27e-13.
+            // d = 5e-13 is strictly above the world-ulp floor but strictly below MinRelativeDistance (1e-12) * extent.
+            DMesh3 unitCube = Box(Vector3d.Zero, Vector3d.One);
+            var opBelowMinRel = new MeshMiteredOffset {
+                Mesh = unitCube,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = 5e-13
+            };
+            Assert.False(opBelowMinRel.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidParameters, opBelowMinRel.Status);
+            Assert.Contains("working scale", opBelowMinRel.Error, StringComparison.OrdinalIgnoreCase);
+
+            // M7: Far-shifted UTM pair of cubes whose offset edges are separated by 0.25 * ulp(1e7) in work space
+            // (distinct prePointIds, zero contacts) and collapse onto the same double after unscaling (hasNewFalseContact = true).
+            // World-coordinate repair must either separate the false contact cleanly (Contacts == 0) or fail closed;
+            // it must never return Success with a false contact.
+            double utm = 1e7;
+            double ulpUtm = ExactPoint3.ScaleB(1.0, -29); // ulp(1e7) = 2^23 * 2^-52 = 2^-29
+            Vector3d originShift = new Vector3d(utm, utm, 0.0);
+            DMesh3 utmPair = CombineMeshes(
+                Box(originShift, originShift + Vector3d.One),
+                Box(originShift + new Vector3d(1.2, 1.2, 0.0), originShift + new Vector3d(2.2, 2.2, 1.0)));
+            double dFalseContact = 0.1 - 0.25 * ulpUtm;
+            var opUtm = new MeshMiteredOffset {
+                Mesh = utmPair,
+                Mode = MeshMiteredOffset.OffsetModes.Outward,
+                Distance = dFalseContact,
+                SafeRounding = true
+            };
+            if (opUtm.Compute()) {
+                Assert.True(opUtm.RoundingClean);
+                Assert.Equal(0, opUtm.Contacts);
+                AssertClean(opUtm.Result, "UTM false contact separated");
+            } else {
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, opUtm.Status);
+                Assert.False(opUtm.RoundingClean);
+                Assert.Null(opUtm.Result);
+            }
+        }
+
+        [Fact]
+        public void NegativeWindingRegions_And_OutwardSelfOverlap_And_DisjointDoubleSidedSliver()
+        {
+            // 1. Overlapping reversed shell whose smallest corner sits inside the positive cube
+            //    (protruding region has winding -1, InsideOutCellsOfInput[0] == 0): MUST return InsideOut, never Success.
+            DMesh3 bigCube = Box(Vector3d.Zero, new Vector3d(5, 5, 5));
+            DMesh3 revOverlap = Box(new Vector3d(1, 1, 1), new Vector3d(6, 2, 2));
+            revOverlap.ReverseOrientation();
+            DMesh3 negOverlapMesh = CombineMeshes(bigCube, revOverlap);
+            foreach (var mode in new[] { MeshMiteredOffset.OffsetModes.Inward, MeshMiteredOffset.OffsetModes.Outward }) {
+                var op = new MeshMiteredOffset { Mesh = negOverlapMesh, Mode = mode, Distance = 0.1 };
+                Assert.False(op.Compute(), $"expected InsideOut for overlapping reversed shell ({mode})");
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.InsideOut, op.Status);
+                Assert.Null(op.Result);
+            }
+
+            // 2. Two identical reversed cubes next to a larger positive cube (winding == -2, even parity so InsideOutCellsOfInput[0] == 0):
+            //    MUST return InsideOut, never silently delete the inside-out cubes.
+            DMesh3 revA = Box(new Vector3d(10, 10, 10), new Vector3d(11, 11, 11));
+            revA.ReverseOrientation();
+            DMesh3 revB = Box(new Vector3d(10, 10, 10), new Vector3d(11, 11, 11));
+            revB.ReverseOrientation();
+            DMesh3 doubleRevMesh = CombineMeshes(CombineMeshes(bigCube, revA), revB);
+            foreach (var mode in new[] { MeshMiteredOffset.OffsetModes.Inward, MeshMiteredOffset.OffsetModes.Outward }) {
+                var op = new MeshMiteredOffset { Mesh = doubleRevMesh, Mode = mode, Distance = 0.1 };
+                Assert.False(op.Compute(), $"expected InsideOut for doubly-overlapping reversed shells ({mode})");
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.InsideOut, op.Status);
+                Assert.Null(op.Result);
+            }
+
+            // 3. Outward self-overlap (two overlapping cubes [0,1]^3 + [0.5,1.5]^3): resolves via self-union and matches union-then-offset.
+            DMesh3 cA = Box(Vector3d.Zero, Vector3d.One);
+            DMesh3 cB = Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5));
+            DMesh3 overlapOut = CombineMeshes(cA, cB);
+            var unionRef = new ExactMeshBoolean(cA, cB, ExactMeshBoolean.Operations.Union) { StrictRounding = true };
+            Assert.True(unionRef.Compute(), unionRef.Error);
+            var offRef = new MeshMiteredOffset { Mesh = unionRef.Result, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.1 };
+            Assert.True(offRef.Compute(), offRef.Error);
+            var opOut = new MeshMiteredOffset { Mesh = overlapOut, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.1 };
+            Assert.True(opOut.Compute(), opOut.Error);
+            Assert.True(opOut.RoundingClean);
+            AssertClean(opOut.Result, "outward overlapping cubes");
+            Assert.Equal(Volume(offRef.Result), Volume(opOut.Result), 5);
+
+            // 4. DoubleSided mode with a disconnected sliver strip [2,3] x [0,1e-13] x {0} beside a valid flat plate:
+            //    must refuse with InvalidInput rather than silently dropping the sliver component.
+            DMesh3 plateWithDisjointSliver = OpenFlatPlate(0, 1, 0, 1, 0);
+            int s0 = plateWithDisjointSliver.AppendVertex(new Vector3d(2.0, 0.0, 0.0));
+            int s1 = plateWithDisjointSliver.AppendVertex(new Vector3d(3.0, 0.0, 0.0));
+            int s2 = plateWithDisjointSliver.AppendVertex(new Vector3d(2.5, 1e-13, 0.0));
+            plateWithDisjointSliver.AppendTriangle(s0, s1, s2);
+            var disjointSliverOp = new MeshMiteredOffset {
+                Mesh = plateWithDisjointSliver,
+                Mode = MeshMiteredOffset.OffsetModes.DoubleSided,
+                Distance = 0.05
+            };
+            Assert.False(disjointSliverOp.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, disjointSliverOp.Status);
+            Assert.Null(disjointSliverOp.Result);
+        }
+
+        [Fact]
+        public void VerifyResultDistancesOracle_ChecksUpperLowerRimAndNonFiniteBounds()
+        {
+            // Direct oracle boundary & mutant-kill tests for verify_result_distances_core + SegmentBvh (>8 edges splitting).
+            DMesh3 cube = Box(Vector3d.Zero, Vector3d.One);
+            double d = 0.1;
+            double ml = 4.0;
+            double maxBound = ml * Math.Sqrt(3.0) * 1.05 * d; // ~0.7275
+
+            // 1. Valid offset cube [-0.1, 1.1]^3 passes Outward check.
+            DMesh3 goodOut = Box(new Vector3d(-d, -d, -d), new Vector3d(1 + d, 1 + d, 1 + d));
+            Assert.True(MeshMiteredOffset.verify_result_distances_core(
+                goodOut, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out var st, out var msg), msg);
+
+            // 2. Vertex just ABOVE upper bound (maxBound + 0.01) is rejected as Failed.
+            DMesh3 tooFar = new DMesh3(goodOut);
+            tooFar.SetVertex(0, new Vector3d(-(maxBound + 0.01), 0.5, 0.5));
+            Assert.False(MeshMiteredOffset.verify_result_distances_core(
+                tooFar, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg));
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
+            Assert.Contains("exceeds", msg);
+
+            // 3. Vertex just BELOW lower bound (0.85 * d < 0.90 * d) is rejected as Failed.
+            DMesh3 tooClose = new DMesh3(goodOut);
+            tooClose.SetVertex(0, new Vector3d(-0.85 * d, 0.5, 0.5));
+            Assert.False(MeshMiteredOffset.verify_result_distances_core(
+                tooClose, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg));
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
+            Assert.Contains("below", msg);
+
+            // 4. Non-finite vertex is rejected as Failed.
+            DMesh3 nanRes = new DMesh3(goodOut);
+            nanRes.SetVertex(0, new Vector3d(double.NaN, 0.5, 0.5));
+            Assert.False(MeshMiteredOffset.verify_result_distances_core(
+                nanRes, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg));
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
+
+            // 5. DoubleSided rim exemption with 20 boundary edges (exercises SegmentBvh splitting past leaf threshold 8):
+            //    - Rim vertex at (0, 0.5, 0) (dist 0 to plate, dist 0 to boundary edge) is ACCEPTED.
+            //    - Interior vertex at (0.5, 0.5, 0.05) (dist 0.5*d < 0.9*d, dist 0.5 >> 1.1*d to rim) is REJECTED.
+            DMesh3 plate = OpenFlatPlate(0, 1, 0, 1, 0);
+            var bndSegs = new List<(Vector3d a, Vector3d b)>(20);
+            for (int k = 0; k < 5; ++k) {
+                double t0 = k / 5.0, t1 = (k + 1) / 5.0;
+                bndSegs.Add((new Vector3d(t0, 0, 0), new Vector3d(t1, 0, 0)));
+                bndSegs.Add((new Vector3d(1, t0, 0), new Vector3d(1, t1, 0)));
+                bndSegs.Add((new Vector3d(1 - t0, 1, 0), new Vector3d(1 - t1, 1, 0)));
+                bndSegs.Add((new Vector3d(0, 1 - t0, 0), new Vector3d(0, 1 - t1, 0)));
+            }
+            DMesh3 rimRes = new DMesh3();
+            int rv0 = rimRes.AppendVertex(new Vector3d(0.0, 0.5, 0.0));
+            int rv1 = rimRes.AppendVertex(new Vector3d(0.5, 0.5, d));
+            int rv2 = rimRes.AppendVertex(new Vector3d(0.5, 0.5, -d));
+            rimRes.AppendTriangle(rv0, rv1, rv2);
+            Assert.True(MeshMiteredOffset.verify_result_distances_core(
+                rimRes, plate, bndSegs, d, MeshMiteredOffset.OffsetModes.DoubleSided, ml, CancellationToken.None, out st, out msg), msg);
+
+            DMesh3 interiorGapRes = new DMesh3(rimRes);
+            interiorGapRes.SetVertex(rv0, new Vector3d(0.5, 0.5, 0.05)); // dist 0.5*d < 0.9*d, far from boundary rim
+            Assert.False(MeshMiteredOffset.verify_result_distances_core(
+                interiorGapRes, plate, bndSegs, d, MeshMiteredOffset.OffsetModes.DoubleSided, ml, CancellationToken.None, out st, out msg));
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
+            Assert.Contains("below", msg);
         }
     }
 }
