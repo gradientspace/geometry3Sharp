@@ -68,7 +68,7 @@ namespace g3
         int stamp;
 
         List<Piece>[] cells = new List<Piece>[0];
-        readonly Dictionary<long, int> facetPoints = new Dictionary<long, int>();   // (E'): kind-3 points per site triple, counted in the smallest site's cell
+        readonly Dictionary<long, int> facetPoints = new Dictionary<long, int>(EdgeKeyComparer.Instance);   // (E'): kind-3 points per site triple, counted in the smallest site's cell
         readonly List<long> changedFacets = new List<long>();
         readonly List<int> dirty = new List<int>();
         bool[] isDirty = new bool[0];

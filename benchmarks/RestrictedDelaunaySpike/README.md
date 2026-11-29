@@ -137,7 +137,8 @@ output vertex on the smooth set at d120 (the probe's stop rule above).
 | bumpy | Certified | 9445 | 200 | 0.084 | 30.42 |
 | torus | Certified | 7399 | 207 | 0.063 | 30.21 |
 
-All four are certified, closed, homeomorphic to the input and `NotCleanReason` "". Each run has a fixed cost of about
+A re-run after the hash comparer change (same outputs) gave 154-210 us per vertex; the runs vary by about 25 % on
+this shared machine. All four are certified, closed, homeomorphic to the input and `NotCleanReason` "". Each run has a fixed cost of about
 0.25 s (box, initial sample, first diagram, final check): on the sphere d60 -> d120 the added vertices cost 131 us each.
 So the small cases cost more per vertex (d30: 640-1460 us, d60: 235-359 us), and so do the lenses (500-690 output
 vertices, 0.9-1.4 ms per vertex; certified for psi 45-300 with Hausdorff <= 0.85 r_max and min angle >= 30.18). Sharp

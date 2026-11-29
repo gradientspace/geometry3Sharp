@@ -50,8 +50,8 @@ namespace g3
         double hmin;
         readonly List<int> removed = new List<int>(), added = new List<int>();
         readonly Heap facetQueue = new Heap();
-        Dictionary<long, int> facetVersion = new Dictionary<long, int>();
-        Dictionary<long, int> refusedFacet = new Dictionary<long, int>();
+        Dictionary<long, int> facetVersion = new Dictionary<long, int>(EdgeKeyComparer.Instance);
+        Dictionary<long, int> refusedFacet = new Dictionary<long, int>(EdgeKeyComparer.Instance);
         int[] siteVersion = new int[0], refusedSite = new int[0];
         int hint = -1;
 
@@ -61,7 +61,7 @@ namespace g3
             Status = ResultStatus.NotComputed; Output = null; Diagram = null;
             Inserted = Refused = CheckedInsertions = CheckMismatches = 0;
             BadEdges = BadArcs = BadCells = CornerCells = FarBalls = FarCells = ExemptFacets = RestrictedFacets = 0;
-            facetQueue.Clear(); facetVersion = new Dictionary<long, int>(); refusedFacet = new Dictionary<long, int>();
+            facetQueue.Clear(); facetVersion = new Dictionary<long, int>(EdgeKeyComparer.Instance); refusedFacet = new Dictionary<long, int>(EdgeKeyComparer.Instance);
             siteVersion = new int[0]; refusedSite = new int[0]; hint = -1;
             if (!(RMax > 0) || !(Rho > 0) || S.TriangleCount == 0 || !closed_manifold(S)) { Status = ResultStatus.InvalidInput; return; }
             hmin = HMin > 0 ? HMin : RMax / 16;
@@ -280,7 +280,7 @@ namespace g3
         void final_check()
         {
             int n = dt.VertexCount;
-            var seen = new Dictionary<long, bool>();
+            var seen = new Dictionary<long, bool>(EdgeKeyComparer.Instance);
             for (int i = 0; i < n; ++i) {
                 List<ExactRestrictedVoronoi.Piece> cell = rvd.Cell(i);
                 if (cell.Count == 0) continue;
@@ -313,7 +313,7 @@ namespace g3
             var map = new Dictionary<int, int>();
             int n = dt.VertexCount;
             var tris = new List<long>();
-            var triOf = new Dictionary<long, int>();
+            var triOf = new Dictionary<long, int>(EdgeKeyComparer.Instance);
             for (int i = 8; i < n; ++i) {
                 List<ExactRestrictedVoronoi.Piece> cell = rvd.Cell(i);
                 for (int k = 0; k < cell.Count; ++k)
