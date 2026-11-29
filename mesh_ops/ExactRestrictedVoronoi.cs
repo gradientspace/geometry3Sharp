@@ -112,9 +112,8 @@ namespace g3
         internal Delaunay3 Triangulation => dt;
         internal DMesh3 Surface => S;
 
-        /// <summary> the pieces of site i (empty if its cell misses S); do not modify </summary>
-        internal List<Piece> Cell(int i) { return i < cells.Length && cells[i] != null ? cells[i] : empty; }
-        static readonly List<Piece> empty = new List<Piece>();
+        /// <summary> the pieces of site i (a new empty list if its cell misses S); do not modify </summary>
+        internal List<Piece> Cell(int i) { return i < cells.Length && cells[i] != null ? cells[i] : new List<Piece>(); }
 
         List<Piece> cellOf(int i)
         {

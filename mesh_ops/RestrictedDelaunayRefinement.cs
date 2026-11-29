@@ -50,7 +50,7 @@ namespace g3
         internal int BadEdges, BadArcs, BadCells, CornerCells, FarBalls, FarCells, ExemptFacets, RestrictedFacets;
         /// <summary> restricted facets the output mesh refused (non-manifold or duplicate: 0 unless the code is wrong), and
         /// output vertices that are not exactly the certified sites scaled back (a coordinate in the subnormal range, or an
-        /// overflow); the status is then Uncertified </summary>
+        /// overflow) or that have a nonzero coordinate below 2^-970; the status is then Uncertified </summary>
         internal int OutputErrors;
         /// <summary> the power of two the input was scaled by (S = input * 2^-ScaleExponent, exactly): every computation runs on
         /// S, the output is scaled back; Diagram is in the frame of S </summary>
@@ -173,12 +173,19 @@ namespace g3
         {
             if (!(RMax > 0) || !(RMax <= double.MaxValue) || !(Rho > 0) || !(Rho <= double.MaxValue) || !(HMin >= 0)
                 || !(HMin <= double.MaxValue) || MaxSamples <= 8 || input.TriangleCount == 0) return null;
+            // e from the vertices on S (with triangles) only; every coordinate must be finite
+            int nv = input.MaxVertexID, nt = input.MaxTriangleID;
+            var onS = new bool[nv];
+            for (int t = 0; t < nt; ++t) {
+                if (!input.IsTriangle(t)) continue;
+                Index3i tv = input.GetTriangle(t);
+                onS[tv.a] = onS[tv.b] = onS[tv.c] = true;
+            }
             double big = 0;
-            int nv = input.MaxVertexID;
             for (int v = 0; v < nv; ++v) {
                 if (!input.IsVertex(v)) continue;
                 Vector3d p = input.GetVertex(v);
-                for (int k = 0; k < 3; ++k) { double a = Math.Abs(p[k]); if (!(a <= double.MaxValue)) return null; if (a > big) big = a; }
+                for (int k = 0; k < 3; ++k) { double a = Math.Abs(p[k]); if (!(a <= double.MaxValue)) return null; if (onS[v] && a > big) big = a; }
             }
             if (!(big > 0)) return null;
             if (MeshRobustRepair.FindDefects(input, true) != MeshRobustRepair.Defects.None) return null;
@@ -189,6 +196,7 @@ namespace g3
             var S = new DMesh3(input, false, MeshComponents.None);
             for (int v = 0; v < nv; ++v) {
                 if (!S.IsVertex(v)) continue;
+                if (!onS[v]) { S.SetVertex(v, Vector3d.Zero); continue; }   // (not on S: ignored, see Compute)
                 Vector3d p = S.GetVertex(v), q = new Vector3d(ExactPoint3.ScaleB(p.x, -e), ExactPoint3.ScaleB(p.y, -e), ExactPoint3.ScaleB(p.z, -e));
                 if (ExactPoint3.ScaleB(q.x, e) != p.x || ExactPoint3.ScaleB(q.y, e) != p.y || ExactPoint3.ScaleB(q.z, e) != p.z) return null;
                 S.SetVertex(v, q);
@@ -392,6 +400,9 @@ namespace g3
                 // exact unless it overflows or (e &lt; 0) rounds in the subnormal range: then the output is not the certified
                 // sites, and the status is Uncertified
                 if (ExactPoint3.ScaleB(q.x, -e) != p.x || ExactPoint3.ScaleB(q.y, -e) != p.y || ExactPoint3.ScaleB(q.z, -e) != p.z) OutputErrors++;
+                // and (the rule of the guide) no nonzero coordinate below 2^-970: such a result is too close to the subnormal
+                // range to be claimed, even where its scale-back is exact
+                else if (tiny(q.x) || tiny(q.y) || tiny(q.z)) OutputErrors++;
                 map[v] = m.AppendVertex(q);
             }
             DMesh3 S = rvd.Surface;
@@ -404,6 +415,8 @@ namespace g3
             }
             return m;
         }
+
+        static bool tiny(double x) { return x != 0 && Math.Abs(x) < 1.0020841800044864e-292; }   // 2^-970
 
         /// <summary> a binary max-heap of (key, id, version): the largest key first, ties by the smaller id </summary>
         sealed class Heap

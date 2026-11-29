@@ -13,15 +13,17 @@ namespace g3
     /// samples: the result is then homeomorphic to the input, every point of it is within MaxBallRadius of the input and
     /// every point of the input within MaxBallRadius of it, and the result is closed, manifold, oriented like the input
     /// and has finite coordinates. RadiusEdgeBound (circumradius / shortest edge of each triangle) is a refinement goal,
-    /// not part of the certificate: a triangle whose fix would need a sample closer than MinSeparation stays as it is.
+    /// not part of the certificate: Certified does not guarantee it on every triangle, since a triangle whose split would
+    /// need a sample closer than MinSeparation stays as it is.
     /// Uncertified: the refinement stopped with violations left (Violations counts them; typical for sharp creases below
-    /// about 45 degrees, which the method does not handle), or, with Violations.Total 0, the result could not be written
-    /// exactly (an input so small that a result coordinate falls below the normal double range); Result is then not
+    /// about 45 degrees, which the method does not handle), or, with Violations.Total 0, the result is too close to the
+    /// subnormal range to be claimed (a nonzero result coordinate below 2^-970 in magnitude, or one that the internal
+    /// power-of-two scaling cannot give back exactly); Result is then not
     /// guaranteed to be a valid surface. LimitReached: MaxSamples samples were used; Result is the partial mesh, with no
     /// guarantee either. InvalidInput: the input or a setting is refused (Result null).
     ///
     /// Deterministic: the same input and settings give the same result bits, and scaling the input and the lengths by
-    /// a power of two scales the result exactly (as long as no result coordinate falls below the normal range).
+    /// a power of two scales the result exactly (as long as no nonzero result coordinate falls below 2^-970).
     /// Single-threaded. The input is scaled internally by the power of two 2^e of its largest absolute coordinate; the
     /// limits of the settings below are relative to that.
     /// </summary>

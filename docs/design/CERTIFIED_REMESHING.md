@@ -1049,3 +1049,19 @@ end is an end of the curve. So S ∩ F_pq is one arc iff these edges form one co
   rounding.
 - **Counts.** `BadArcs` counts each pair once: from its smaller site, or from the site when the other one is a box corner
   (a corner's cell is not summarised; `BadArcsOnce`).
+- **Lemma B (no corner cell at the end).** The box is the bounding box of S grown by margin ≥ diag (and ≥ 8 h_min) on
+  every side, so a corner is at least margin · √3 > diag from every point of S, and every point of S is within diag of
+  any site on S. Once one site of S exists, no corner cell meets S. If `Insert`'s separation 4 r_max refuses every
+  initial sample, the corners cover S and the cell rule R0 inserts a polygon vertex of a corner's piece, a point of S
+  farther than h_min from every corner (margin · √3 > h_min), which `Insert` accepts. So `CornerCells` is 0 at the end of
+  every run: its count is a defensive check of the certificate, and the mutant that drops it is equivalent
+  (`CornerCells_CannotMeetS_AtTheEnd_EvenWhenTheInitialSampleIsRefused` runs the refused case).
+- **Results near the subnormal range.** An output vertex counts as an `OutputErrors` if its scale-back is not exact or
+  if any nonzero coordinate is below 2^-970 in magnitude (the rule of the guide), so such a result is `Uncertified`.
+- **What is not part of the certificate.** The exemption count of R3 (`ExemptFacets`, facets left above rho because of
+  h_min) is taken against the rounded rho², and RadiusEdgeBound is not guaranteed on every facet. If the sample limit
+  is reached on the insertion that would have finished the refinement, the status is `LimitReached` (conservative).
+- **No final recompute.** A full `ComputeAll` before `final_check` would make the certificate independent of the
+  incremental update (which `IncrementalCells_EqualAFullRecompute` checks against it after every insertion). It costs
+  15-25 % on the d120 smooth set (sphere 203-213 -> 233-243 us per vertex), above the 5 % allowed for it, so it is not
+  done.

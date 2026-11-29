@@ -663,7 +663,8 @@ namespace geometry3Sharp.Tests
         {
             var rdr = Run(Make("lens15"), 1.0 / 12);
             AssertCountsMatch(rdr);
-            Assert.True(rdr.ExemptFacets >= 0);
+            // the exempt facets (above rho, left because of h_min) are restricted facets: counted among them
+            Assert.InRange(rdr.ExemptFacets, 0, rdr.RestrictedFacets);
         }
 
         // ---- input checks ----
@@ -772,6 +773,15 @@ namespace geometry3Sharp.Tests
             rb.Compute(b);
             Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, rb.Status);
             Assert.Equal(Fingerprint(ra), Fingerprint(rb));
+            // gate review: the scale exponent comes from the vertices on S only (a far isolated vertex made e huge and the
+            // input invalid by the h_min floor)
+            DMesh3 far = Rotated(Sphere(6, p => p));
+            far.AppendVertex(new Vector3d(1e300, -1e300, 0));
+            var rf = new RestrictedDelaunayRefinement { RMax = ra.RMax };
+            rf.Compute(far);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, rf.Status);
+            Assert.Equal(ra.ScaleExponent, rf.ScaleExponent);
+            Assert.Equal(Fingerprint(ra), Fingerprint(rf));
         }
 
         [Theory]
@@ -799,7 +809,9 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData(-1020)]
+        [InlineData(-1015)]   // exact scale-back, but nonzero coordinates below 2^-970 (gate review)
+        [InlineData(-1018)]
+        [InlineData(-1020)]   // the scale-back rounds (review)
         [InlineData(-1040)]
         public void ResultsBelowTheNormalRange_AreNotCertified(int k)
         {
@@ -814,13 +826,40 @@ namespace geometry3Sharp.Tests
             Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Uncertified, rdr.Status);
             Assert.True(rdr.OutputErrors > 0);
             Assert.Equal(0, rdr.BadEdges + rdr.BadArcs + rdr.BadCells + rdr.CornerCells + rdr.FarBalls + rdr.FarCells);
-            // at 2^-1000 every coordinate still scales back exactly
+            // at 2^-900 every nonzero coordinate is above 2^-970
             DMesh3 ok = new DMesh3(input);
-            foreach (int v in ok.VertexIndices()) ok.SetVertex(v, ok.GetVertex(v) * Math.Pow(2, -1000));
-            var r2 = new RestrictedDelaunayRefinement { RMax = rmax * Math.Pow(2, -1000) };
+            foreach (int v in ok.VertexIndices()) ok.SetVertex(v, ok.GetVertex(v) * Math.Pow(2, -900));
+            var r2 = new RestrictedDelaunayRefinement { RMax = rmax * Math.Pow(2, -900) };
             r2.Compute(ok);
             Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, r2.Status);
             Assert.Equal(0, r2.OutputErrors);
+            // an exact zero coordinate is not below 2^-970: an unrotated sphere (its axis points are input vertices and
+            // initial samples) stays Certified
+            DMesh3 axis = Sphere(7, p => p);
+            var r3 = new RestrictedDelaunayRefinement { RMax = 0.15 };
+            r3.Compute(axis);
+            Assert.Equal(RestrictedDelaunayRefinement.ResultStatus.Certified, r3.Status);
+            Assert.Contains(r3.Output.VertexIndices(), v => { Vector3d p = r3.Output.GetVertex(v); return p.x == 0 || p.y == 0 || p.z == 0; });
+        }
+
+        [Fact]
+        public void CornerCells_CannotMeetS_AtTheEnd_EvenWhenTheInitialSampleIsRefused()
+        {
+            // gate review (mutant E): CornerCells is always 0 at the end (CERTIFIED_REMESHING.md 14.9, Lemma B): the corners
+            // are at least margin * sqrt(3) > diag from S, so one site on S takes S from them. Here r_max is so large that
+            // Insert's separation 4 r_max refuses every initial sample: the corners cover S, the cell rule (R0) inserts a
+            // point of S (the corners are farther than h_min), and none is left
+            DMesh3 input = Make("sphere");
+            double diag = input.CachedBounds.Diagonal.Length;
+            var rdr = new RestrictedDelaunayRefinement { RMax = 10 * diag };
+            rdr.Compute(input);
+            Assert.True(rdr.Inserted >= 1);
+            Assert.Equal(0, rdr.CornerCells);
+            Assert.Equal(0, Enumerable.Range(0, 8).Count(c => rdr.Diagram.Cell(c).Count > 0));
+            AssertCountsMatch(rdr);
+            // without any site the corners do cover S (the diagram on its own)
+            var none = Diagram(Rotated(Sphere(6, p => p)));
+            Assert.Equal(8, Enumerable.Range(0, 8).Count(c => none.Cell(c).Count > 0));
         }
 
         [Fact]
