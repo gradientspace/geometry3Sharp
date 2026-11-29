@@ -92,6 +92,30 @@ namespace geometry3Sharp.Tests
             Assert.Empty(routed.Report.SheetExtensions);
         }
 
+        // ---- the extension together with the verification v2 checks (ExactQuantities, TopologyPreservation, InputIntentGuard) ----
+
+        [Theory]
+        [InlineData(0.001)]
+        [InlineData(0.02)]
+        public void StatedSheets_WithTheStandardChecksAndInputIntentGuard_CutsAndIsVerified(double share)
+        {
+            var p = Make(new[] { Cube(), Short(share) }, Modes.StatedSheets, true,
+                x => x.Verification = SolidBooleanPipeline.VerificationModes.Standard | SolidBooleanPipeline.VerificationModes.InputIntentGuard);
+            Assert.True(p.Compute(), p.Status + " " + p.Error);
+            AssertCut(p, Kept);
+            Assert.Equal("SheetExtension,Verification", Names(p));
+            Assert.True(p.Report.SheetExtensions[0].InResult);
+            // the exact volume of the extended cut brackets the analytic one, and the topology is one solid before and after the rounding
+            Assert.True(p.Report.ExactVolumeMin <= Kept + 1e-6 && Kept - 1e-6 <= p.Report.ExactVolumeMax, $"[{p.Report.ExactVolumeMin:R}, {p.Report.ExactVolumeMax:R}]");
+            Assert.True(p.Report.ExactVolumeMax - p.Report.ExactVolumeMin < 1e-9 * Kept);
+            Assert.Equal(1, p.Report.ExactComponents);
+            Assert.Equal(p.Report.ExactComponents, p.Report.RoundedComponents);
+            Assert.Equal(p.Report.ExactEulerCharacteristic, p.Report.RoundedEulerCharacteristic);
+            // the extension's strip is a reference surface of NoInventedSurface, and says so in the route
+            Assert.Equal(0.0, p.Report.InventedSurfaceShare);
+            Assert.Contains("SheetExtension: the strip", p.Report.Route.Last().Change);
+        }
+
         // ---- StatedSheets: a stated short sheet is continued and cuts ----
 
         [Theory]
@@ -610,10 +634,10 @@ namespace geometry3Sharp.Tests
         // ---- repeated runs ----
 
         // a short sheet that another sheet's strip would cut through: a wall at x = 9.95 that is itself short at the top (z up to 9.95)
-        static DMesh3 ShortWall()
+        static DMesh3 ShortWall(double top = 9.95)
         {
             var wall = new DMesh3();
-            int a = wall.AppendVertex(new Vector3d(9.95, -2, -2)), b = wall.AppendVertex(new Vector3d(9.95, 12, -2)), c = wall.AppendVertex(new Vector3d(9.95, 12, 9.95)), d = wall.AppendVertex(new Vector3d(9.95, -2, 9.95));
+            int a = wall.AppendVertex(new Vector3d(9.95, -2, -2)), b = wall.AppendVertex(new Vector3d(9.95, 12, -2)), c = wall.AppendVertex(new Vector3d(9.95, 12, top)), d = wall.AppendVertex(new Vector3d(9.95, -2, top));
             wall.AppendTriangle(a, b, c);
             wall.AppendTriangle(a, c, d);
             return wall;
@@ -668,6 +692,40 @@ namespace geometry3Sharp.Tests
                 AssertSameAsWithout(p, without);
                 Assert.All(p.Report.SheetExtensions, e => Assert.False(e.InResult));
             }
+        }
+
+        [Fact]
+        public void OneExtendedSheet_ItsStripIsCheckedAgainstAShortSheetThatIsRefused_TheWholeExtensionIsRefused()
+        {
+            // the wall is short at the top by 3 (too deep for the helper), and the strip of the other sheet crosses it
+            foreach (bool wallFirst in new[] { false, true }) {
+                Func<DMesh3[]> make = () => wallFirst ? new[] { Cube(), ShortWall(7), Short(0.005) } : new[] { Cube(), Short(0.005), ShortWall(7) };
+                var p = Make(make(), Modes.StatedSheets, true);
+                var without = Without(make(), true);
+                Assert.False(p.Compute());
+                Assert.False(without.Compute());
+                AssertSameAsWithout(p, without);
+                Assert.All(p.Report.SheetExtensions, e => Assert.False(e.InResult));
+            }
+        }
+
+        [Fact]
+        public void WithInputGrid_TheExtendedSheetIsCutOnTheGrid_AndTheStripCheckSeesTheSnappedMeshes()
+        {
+            Action<SolidBooleanPipeline> grid = q => q.InputGrid = 1.0 / (1 << 20);
+            var p = Make(new[] { Cube(), Short(0.005) }, Modes.StatedSheets, true, grid);
+            Assert.True(p.Compute(), p.Status + " " + p.Error);
+            Assert.True(p.Report.SheetExtensions.Single().InResult);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(p.Result));
+            Assert.InRange(Volume(p.Result), Kept - 1e-3, Kept + 1e-3);
+            // two sheets on the grid: both are extended and the strips are checked on the snapped meshes
+            var two = Make(new[] { Cube(), Short(0.005, 3, true), Short(0.005, 7, false) }, Modes.StatedSheets, true, grid);
+            Assert.True(two.Compute(), two.Status + " " + two.Error);
+            Assert.InRange(Volume(two.Result), 400 - 1e-3, 400 + 1e-3);
+            // and the refusal of the strip that meets another sheet is the same on the grid
+            var wall = Make(new[] { Cube(), Short(0.005), ShortWall() }, Modes.StatedSheets, true, grid);
+            Assert.False(wall.Compute());
+            Assert.All(wall.Report.SheetExtensions, e => Assert.False(e.InResult));
         }
 
         [Fact]

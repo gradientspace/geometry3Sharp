@@ -1499,7 +1499,8 @@ namespace gs
         /// MeshRepairMetrics.sample_region always
         /// </summary>
         internal bool SampleCellsInVolumeCheck = true;
-        internal bool BenchmarkSortVolumeSamplesByMorton;
+        /// <summary> the volume check's samples in Morton order: null by MeshRepairMetrics.MortonMinTriangles (the default), true / false always / never (tests, benchmarks) </summary>
+        internal bool? BenchmarkSortVolumeSamplesByMorton;
         /// <summary> for the benchmark: the child budget of those cells (VolumeSampleCells) </summary>
         internal int SampleCellsChildBudget = gs.VolumeSampleCells.DefaultChildBudget;
         /// <summary> for tests and the benchmark: what each volume IoU check of the last Apply() did </summary>
