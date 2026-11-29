@@ -3971,9 +3971,10 @@ namespace g3
         // RemovalReasons.NotMeasured: its thickness has halved or its area has). Per component: area, volume, largest coordinate,
         // the exact volume sum, and whether it is thinner than ResolutionUlps units in the last place of its largest coordinate
         // (the test of numerically_zero_volume with that factor: exact for the computed area)
-        static void measure_components_before(MeshRoundingRepair r, DMesh3 mesh, out int[] beforeOfVertex, out List<Before> befores)
+        // (maxVertexID: the largest vertex id of the mesh measured, plus one; a rebuilt record may end at a smaller one, see snapshot_mesh)
+        static void measure_components_before(MeshRoundingRepair r, DMesh3 mesh, int maxVertexID, out int[] beforeOfVertex, out List<Before> befores)
         {
-            beforeOfVertex = new int[mesh.MaxVertexID];
+            beforeOfVertex = new int[maxVertexID];
             for (int v = 0; v < beforeOfVertex.Length; ++v)
                 beforeOfVertex[v] = -1;
             befores = new List<Before>();
@@ -4021,13 +4022,13 @@ namespace g3
         {
             MeasurementDue = true;
             if (eagerSetup) {
-                measure_components_before(this, Mesh, out beforeOfVertex, out befores);
+                measure_components_before(this, Mesh, Mesh.MaxVertexID, out beforeOfVertex, out befores);
                 MeasuredBefore = befores.Count;
                 return;
             }
             measureDue = true;
             if (check)
-                measure_components_before(this, Mesh, out checkBeforeOfVertex, out checkBefores);
+                measure_components_before(this, Mesh, Mesh.MaxVertexID, out checkBeforeOfVertex, out checkBefores);
         }
 
         // before a change of the mesh while the measurement is due: the record it is taken from (see measureDue; in parallel over
@@ -4063,8 +4064,10 @@ namespace g3
             snapIsVertex = isVertex;
         }
 
-        // the mesh of the record, with its ids: the vertices and then the triangles inserted in id order (MaxVertexID and
-        // MaxTriangleID those of the record; the adjacency is that of the corners, see measureDue)
+        // the mesh of the record, with its ids: the vertices and then the triangles inserted in id order (the adjacency is that of
+        // the corners, see measureDue). Its MaxVertexID and MaxTriangleID can be smaller than the record's: a DMesh3 keeps them
+        // where the last ids were removed, the rebuild ends at the last live one; the measurement reads no id beyond those and
+        // takes the record's vertex count for beforeOfVertex
         DMesh3 snapshot_mesh()
         {
             var m = new DMesh3(false);
@@ -4079,7 +4082,7 @@ namespace g3
                 if (snapTriangles[3 * t] >= 0 && m.InsertTriangle(t, new Index3i(snapTriangles[3 * t], snapTriangles[3 * t + 1], snapTriangles[3 * t + 2])) != MeshResult.Ok)
                     throw new InvalidOperationException("MeshRoundingRepair: the record of the mesh before the edits does not rebuild");
             m.EndUnsafeTrianglesInsert();
-            if (m.MaxVertexID != nv || m.MaxTriangleID != nt)
+            if (m.MaxVertexID > nv || m.MaxTriangleID > nt)
                 throw new InvalidOperationException("MeshRoundingRepair: the record of the mesh before the edits does not rebuild");
             return m;
         }
@@ -4097,7 +4100,10 @@ namespace g3
         {
             if (measureDue == false)
                 return;
-            measure_components_before(this, snapshotTaken ? snapshot_mesh() : Mesh, out beforeOfVertex, out befores);
+            if (snapshotTaken)
+                measure_components_before(this, snapshot_mesh(), snapIsVertex.Length, out beforeOfVertex, out befores);
+            else
+                measure_components_before(this, Mesh, Mesh.MaxVertexID, out beforeOfVertex, out befores);
             MeasuredBefore = befores.Count;
             measureDue = false;
             drop_snapshot();

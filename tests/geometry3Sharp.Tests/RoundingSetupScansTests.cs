@@ -303,6 +303,44 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
+        /// the record of a mesh with gaps in its ids: a component removed in the middle of the ids, and the last vertex and
+        /// triangle ids removed (a DMesh3 keeps MaxVertexID and MaxTriangleID there, the rebuilt record ends at the last live id),
+        /// and an isolated vertex: the same results as the reference, the lazy measurement equal to one taken at once
+        /// </summary>
+        [Fact]
+        public void RecordWithGapsInTheIds_SameAsTheReference()
+        {
+            DMesh3 input = new DMesh3(SphereAndThinSlab(30), false, MeshComponents.None);
+            DMesh3 extra = Box(new Vector3d(-5, 0, 0), new Vector3d(-4.5, 0.5, 0.5));
+            // (a box in the middle of the ids, another box after it, an isolated vertex and a last box; then the last box and the
+            // middle box removed with their vertices: removed last so that no freed id is handed out again)
+            int boxFirst = input.MaxTriangleID;
+            new MeshEditor(input).AppendMesh(extra);
+            int boxEnd = input.MaxTriangleID;
+            new MeshEditor(input).AppendMesh(Box(new Vector3d(-5, 2, 0), new Vector3d(-4.5, 2.5, 0.5)));
+            input.AppendVertex(new Vector3d(7, 7, 7));
+            int lastFirst = input.MaxTriangleID;
+            new MeshEditor(input).AppendMesh(Box(new Vector3d(-5, 4, 0), new Vector3d(-4.5, 4.5, 0.5)));
+            int maxV = input.MaxVertexID, maxT = input.MaxTriangleID;
+            for (int t = lastFirst; t < maxT; ++t)
+                Assert.Equal(MeshResult.Ok, input.RemoveTriangle(t, true, false));
+            for (int t = boxFirst; t < boxEnd; ++t)
+                Assert.Equal(MeshResult.Ok, input.RemoveTriangle(t, true, false));
+            Assert.Equal(maxV, input.MaxVertexID);
+            Assert.Equal(maxT, input.MaxTriangleID);
+            Assert.False(input.IsVertex(maxV - 1) || input.IsTriangle(maxT - 1));
+            Outcome eager = Repair(input, true), lazy = Repair(input, false), check = Repair(input, false, true);
+            AssertSame(eager, lazy);
+            AssertSame(eager, check);
+            Assert.Equal(1, lazy.Measured);
+            var m = new DMesh3(input);
+            var r = new MeshRoundingRepair(m);
+            r.Apply();
+            Assert.True(r.IsClean);
+            Assert.Equal(0, r.RemovedComponents);
+        }
+
+        /// <summary>
         /// a component that the bound takes as thin but that holds real volume, edited: kept and counted (ScaleDisparity), the same
         /// with the lazy path; and an untouched tiny cube beside a large box that the boolean leaves as it is, removed (its faces
         /// are below the degenerate area of the whole result, the audit finding of the speed study, section 8b): the lazy path
