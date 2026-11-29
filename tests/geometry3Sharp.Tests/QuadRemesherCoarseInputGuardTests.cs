@@ -176,7 +176,7 @@ namespace geometry3Sharp.Tests
             // need some 10^9 and is refused at once
             var sw = Stopwatch.StartNew();
             Assert.Null(QuadRemesher.RefinedCopy(m, 1e-4, out splits));
-            Assert.True(sw.Elapsed.TotalSeconds < 1);
+            Assert.True(sw.Elapsed.TotalSeconds < 5);         // (an O(n) estimate on 12 triangles)
             // and during the splits: a strip of 1 x 1e-9 (two triangles, an estimate of 8002) at a bound of 1e-6 needs some 2 10^6 triangles along
             // its long edges, more than the 250008 of its budget
             var strip = new DMesh3();
@@ -186,7 +186,7 @@ namespace geometry3Sharp.Tests
             sw.Restart();
             Assert.Null(QuadRemesher.RefinedCopy(strip, 1e-6, out splits));
             Assert.Equal(0, splits);
-            Assert.True(sw.Elapsed.TotalSeconds < 3);
+            Assert.True(sw.Elapsed.TotalSeconds < 10);        // (about 0.3 s alone; a generous bound for the load of a full run)
             Assert.NotNull(QuadRemesher.RefinedCopy(strip, 0.01, out splits));     // (within the budget at a coarser bound)
             // and the remesher: the first run gives no face, the copy is over budget, the status stays NoFaces (fast, no blow-up)
             var qr = new QuadRemesher(m) { TargetEdgeLength = 2e-4 };
@@ -197,7 +197,7 @@ namespace geometry3Sharp.Tests
             var mid = new QuadRemesher(m) { TargetEdgeLength = 0.02 };
             Assert.Equal(QuadRemeshStatus.NoFaces, mid.Compute());
             Assert.Equal(0, mid.RefinementSplits);
-            Assert.True(sw.Elapsed.TotalSeconds < 1, "0.02: " + sw.Elapsed.TotalSeconds + " s");
+            Assert.True(sw.Elapsed.TotalSeconds < 5, "0.02: " + sw.Elapsed.TotalSeconds + " s");     // (milliseconds alone, against 10 s alone before)
             // and one that the budget admits: a closed result
             var fine = new QuadRemesher(m) { TargetEdgeLength = 0.05 };
             Assert.Equal(QuadRemeshStatus.Success, fine.Compute());
