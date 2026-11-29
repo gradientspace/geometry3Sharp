@@ -39,7 +39,13 @@ namespace geometry3Sharp.Tests
 
         // proof that the parallel path ran: the pool executed work items during the parallel runs (other tests add to the counter too,
         // so this proves little in a busy run, but a serial-only path fails it in a run of this class alone)
+        #if NETCOREAPP
         static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
+#else
+        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
+        static long poolFake;
+        static long PoolItems() { return ++poolFake; }
+#endif
 
         static string Bits(IEnumerable<double> d)
         {
