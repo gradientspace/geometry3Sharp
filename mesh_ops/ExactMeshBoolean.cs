@@ -7485,6 +7485,9 @@ namespace g3
                 return cpx * cpx + cpy * cpy + cpz * cpz;
 
             double vb = d5 * d2 - d1 * d6;
+            // (denom2 = |ac|^2 and denom3 = |bc|^2 in exact arithmetic, so a guard that fails means c == a or c == b: for c == a, ac is exactly the zero vector,
+            // d2 = d4 = d6 = 0 and the vertex a / b regions and the edge ab region above have returned; for c == b, ac equals ab bit for bit, so d2 == d1, d4 == d3, d6 == d5 and vc == 0 and the same regions return: the guards only keep the
+            // division safe and removing them changes no result)
             double denom2 = d2 - d6;
             if (vb <= 0 && d2 >= 0 && d6 <= 0 && denom2 > 0) {
                 double w = d2 / denom2;
