@@ -17,7 +17,10 @@ namespace gs
     /// need no special handling.
     ///
     /// The result is a new mesh (the input triangulation and attributes are not kept), and features smaller
-    /// than CellSize (thin walls, narrow gaps) are lost. For exact booleans that keep the input geometry,
+    /// than CellSize (thin walls, narrow gaps) are lost, and an empty Result is not an error here (the Intersection of disjoint solids is
+    /// empty): Compute() is true with an empty Result also when the grid is too coarse for a thin overlap or a thin input (unlike
+    /// MeshWindingNumberSolidify, whose empty result for a closed input with volume is false with ResultReason EmptyResult, #1831); a caller that
+    /// expects a non-empty result checks Result.TriangleCount and uses a smaller CellSize. For exact booleans that keep the input geometry,
     /// use ExactMeshBoolean (mesh arrangement) instead. The inputs are not modified.
     ///
     /// Each input is read as its oriented copy (WindingContouring.OrientedCopy), which takes the nesting of closed shells by parity: a shell inside an
