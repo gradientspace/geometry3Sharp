@@ -34,7 +34,8 @@ namespace g3
         /// parallel to the strip neither merge nor prune); with PartiallyReached the reached values are kept and <see cref="UnreachedVertices"/> counts the
         /// others. (3) Next to slivers (vertices closer than about 1e-5 of the extent, eg the grid-corner slivers of MarchingCubes, #1599) the windows can
         /// grow quickly where the pinned vertices are flat (a flat source ring of 1e-7: over 20 s at 32 x 32, #1825), and the run ends with WindowLimit at
-        /// the default budget. Ok guarantees a distance for every vertex of the sources' components when MaxDistance is infinite.</para>
+        /// the default budget. Next to slivers a distance can also lie below the straight distance, within the error bound xi of the window that sets it
+        /// (measured: 0.4 % at a vertex two 1e-7 edges from the source of a MarchingCubes torus, #1850). Ok guarantees a distance for every vertex of the sources' components when MaxDistance is infinite.</para>
     /// <para><b>Paths.</b> <see cref="TracePath(int)"/> returns the shortest path from the nearest source to a vertex (or, with a barycentric point, to a point in a triangle) as a polyline on the
     /// surface, by backtracing through the unfolded origin images (GEODESICS.md A.8); its length equals the distance of the run to 1e-14 relative on the tested families (measured at most 6.0e-15, growing with the number of triangles crossed).</para>
     /// <para>Memory: a window is a 72-byte struct; a run holds at most about 128 bytes x (MaxWindows + 2 x the largest vertex

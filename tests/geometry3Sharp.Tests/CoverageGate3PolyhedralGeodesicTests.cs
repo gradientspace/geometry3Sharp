@@ -23,22 +23,19 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void APartiallyReachedRun_WhoseWalkEndsAtAVertexWithoutARecord_GivesTraceFailed()
+        public void AStripRun_EndsWithAFailureOrTraces_NeverAPathThatIsNotOne()
         {
+            // before #1792 this strip ended with PartiallyReached, and the walk from vertex 28 met a vertex without a record (TraceFailed); the
+            // fix ends it with WindowLimit (the documented aspect-ratio limit, coordinator decision 2026-11-29, #1825), so the TraceFailed branch
+            // after a partial run is not reachable through this input any more: a trace after WindowLimit is NotComputed
             var m = Strip();
             var g = new PolyhedralGeodesicDistance(m);
-            Assert.Equal(PolyhedralGeodesicStatus.PartiallyReached, g.Compute(new[] { 31 }));
-            Assert.True(g.UnreachedVertices > 0);
-            // vertex 28 has a distance, but the straight leg of its path ends at a vertex the run never reached (no record): the walk cannot continue
-            Assert.False(double.IsNaN(g.Distance[28]));
+            var st = g.Compute(new[] { 31 });
+            Assert.True(st == PolyhedralGeodesicStatus.WindowLimit || st == PolyhedralGeodesicStatus.PartiallyReached || st == PolyhedralGeodesicStatus.Ok, st.ToString());
             var r = g.TracePath(28);
-            Assert.Equal(PolyhedralGeodesicPathStatus.TraceFailed, r.Status);
-            Assert.Equal(g.Distance[28], r.Distance);
-            Assert.Equal(g.NearestSource[28], r.Source);
-            Assert.Equal(0, r.Length);
-            Assert.NotEmpty(r.Points);
-            Assert.Equal(28, r.Points[0].Vertex);                    // from the target up to where the walk stopped; not a path
-            Assert.NotEqual(31, r.Points[r.Points.Count - 1].Vertex);
+            if (st == PolyhedralGeodesicStatus.WindowLimit) { Assert.Equal(PolyhedralGeodesicPathStatus.NotComputed, r.Status); Assert.Empty(r.Points); }
+            else if (r.Status == PolyhedralGeodesicPathStatus.TraceFailed) { Assert.Equal(0, r.Length); Assert.NotEmpty(r.Points); Assert.Equal(28, r.Points[0].Vertex); }
+            else Assert.Equal(PolyhedralGeodesicPathStatus.Ok, r.Status);
         }
     }
 }

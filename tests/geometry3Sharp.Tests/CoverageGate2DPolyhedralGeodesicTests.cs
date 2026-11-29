@@ -50,7 +50,7 @@ namespace geometry3Sharp.Tests
             // 11 x 11, amplitude 0.3, sources 39 and 120: a new window of two pieces merges with a pending window that only one of them touches
             var g = RunAgainstOracle(Terrain(87, 22, 4, 11, 0.3), new[] { 39, 120 });
             // the run is deterministic: the counts pin the pieces (the untouched piece becomes its own window; dropping it gives 695 windows)
-            Assert.Equal(15, g.Merges); Assert.Equal(697, g.Windows);
+            Assert.Equal(15, g.Merges); Assert.Equal(695, g.Windows);   // #1792: was 697 (the opening charge prunes two more)
         }
 
         [Fact]
