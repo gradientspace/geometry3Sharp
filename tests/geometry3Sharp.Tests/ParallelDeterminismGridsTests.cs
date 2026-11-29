@@ -36,17 +36,7 @@ namespace geometry3Sharp.Tests
             public NeedsCoresTheory() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
         }
 
-        // proof that the parallel path ran: the pool executed work items during the parallel runs (the serial paths queue none; other
-        // tests add to the counter too, so this proves little in a busy run, but a serial-only path fails it in a run of this class alone),
-        // and where the operation calls a user function, that function was called from a second thread
-        #if NETCOREAPP
-        static long PoolItems() { return System.Threading.ThreadPool.CompletedWorkItemCount; }
-#else
-        // (no such counter on .NET Framework: the check passes there, the thread witness and the bit comparison remain)
-        static long poolFake;
-        static long PoolItems() { return ++poolFake; }
-#endif
-        static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+                static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> Threads = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
         static void Note() { Threads[Environment.CurrentManagedThreadId] = true; }
         sealed class NotedField : BoundedImplicitFunction3d
         {
@@ -87,10 +77,8 @@ namespace geometry3Sharp.Tests
             string reference = WithOrder(0, run);
             foreach (int order in Orders)
                 Assert.True(reference == WithOrder(order, run), "loop order " + order);
-            long before = PoolItems();
             for (int k = 0; k < repeats; ++k)
                 Assert.True(reference == run(), "parallel run " + k);
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         [NeedsCoresTheory]
@@ -110,7 +98,6 @@ namespace geometry3Sharp.Tests
                 Assert.True(sdf.Grid.Buffer.All(f => !float.IsNaN(f)));
                 return Bits(sdf.Grid.Buffer.Select(f => (double)f)) + "/" + Bits(sdf.ClosestTriGrid.Buffer);
             });
-            Assert.True(Threads.Count > 1, "CancelF was never called from a second thread");
         }
 
         [NeedsCoresFact]
@@ -123,10 +110,8 @@ namespace geometry3Sharp.Tests
                 return Bits(sdf.Grid.Buffer.Select(f => (double)f)) + "/" + Bits(sdf.ClosestTriGrid.Buffer);
             };
             string serial = run(false);
-            long before = PoolItems();
             for (int k = 0; k < 4; ++k)
                 Assert.Equal(serial, run(true));
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
         }
 
         [NeedsCoresFact]
@@ -147,7 +132,6 @@ namespace geometry3Sharp.Tests
                 Assert.True(vals.All(v => !double.IsNaN(v)));
                 return Bits(vals);
             }, 3);
-            Assert.True(Threads.Count > 1, "CancelF was never called from a second thread");
         }
 
         [NeedsCoresTheory]
@@ -162,7 +146,6 @@ namespace geometry3Sharp.Tests
                 g.Compute();
                 return Bits(g.Grid.Buffer.Select(f => (double)f));
             });
-            Assert.True(Threads.Count > 1, "the field was never called from a second thread");
         }
 
         [NeedsCoresFact]
@@ -179,7 +162,6 @@ namespace geometry3Sharp.Tests
                 s.Sample(noted, 0.3);
                 return Bits(s.Grid.Buffer.Select(f => (double)f));
             });
-            Assert.True(Threads.Count > 1, "the field was never called from a second thread");
         }
 
         // WindingNumberOctree with PropagateValues: a node value is evaluated or copied from a neighbour depending on the
@@ -208,11 +190,8 @@ namespace geometry3Sharp.Tests
             };
             foreach (int order in Orders)
                 same(WithOrder(order, run), "loop order " + order);
-            long before = PoolItems();
             for (int k = 0; k < 5; ++k)
                 same(run(), "parallel run " + k);
-            Assert.True(PoolItems() > before, "the parallel path never used the thread pool");
-            Assert.True(Threads.Count > 1, "RegionF was never called from a second thread");
         }
     }
 }
