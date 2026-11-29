@@ -55,7 +55,9 @@ on:
       - 'mesh_generators/TwoLevelMarchingTetrahedra.cs'
       - 'math/ExactRayTriangle.cs'
       - 'math/ExactPoint3.cs'
+      - 'mesh_ops/AlphaWrapEstimate.cs'
       - 'mesh_ops/MeshAlphaWrap.cs'
+
       # the bisector predicates and their symbolic perturbation (bisector_sos.py, its source contract)
       - 'tools/PredicateCompiler/bisector.spec'
       - 'math/ExactBisectorSoS.cs'
@@ -118,6 +120,7 @@ jobs:
           Z3_CLIPPER_FRAME_REPORT: z3-clipper-frame-report.json
           Z3_DRIFT_REFERENCE_REPORT: z3-drift-reference-report.json
           Z3_STEP_LOOPS_REPORT: z3-step-loops-report.json
+          Z3_ALPHA_WRAP_FIX_STAR_REPORT: z3-alpha-wrap-fix-star-report.json
           Z3_TRITRI_REPORT: z3-tritri-report.json
           Z3_SPLIT_TERMINATION_REPORT: z3-split-termination-report.json
           Z3_PILOT_FOLLOWUPS_REPORT: z3-pilot-followups-report.json
@@ -136,7 +139,8 @@ jobs:
           Z3_TETRAHEDRA_SHARED_FACES_REPORT: z3-tetrahedra-shared-faces-report.json
           Z3_RAY_SECOND_POINT_REPORT: z3-ray-second-point-report.json
           Z3_ANTIPODAL_SEGMENT_REPORT: z3-antipodal-segment-report.json
-          Z3_ALPHA_WRAP_FIX_STAR_REPORT: z3-alpha-wrap-fix-star-report.json
+          Z3_ALPHA_WRAP_ESTIMATE_REPORT: z3-alpha-wrap-estimate-report.json
+
           Z3_BISECTOR_SOS_REPORT: z3-bisector-sos-report.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -151,6 +155,7 @@ jobs:
             z3-clipper-frame-report.json
             z3-drift-reference-report.json
             z3-step-loops-report.json
+            z3-alpha-wrap-fix-star-report.json
             z3-tritri-report.json
             z3-split-termination-report.json
             z3-pilot-followups-report.json
@@ -169,5 +174,6 @@ jobs:
             z3-tetrahedra-shared-faces-report.json
             z3-ray-second-point-report.json
             z3-antipodal-segment-report.json
-            z3-alpha-wrap-fix-star-report.json
+            z3-alpha-wrap-estimate-report.json
+
             z3-bisector-sos-report.json
