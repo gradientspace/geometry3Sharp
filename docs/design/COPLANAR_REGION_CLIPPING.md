@@ -227,9 +227,7 @@ Proofs (P1 to P5 of section 6; "region" is as in section 4):
   contains the piece's centroid (one per mesh and orientation at a point not on an edge); the new rule outputs the same sets (P3) and the same crossings (P1, P2).
   Both therefore classify every point of the plane alike; only the cut of the pieces differs. The test is exact: the difference of the two results is empty both
   ways (`ExactMeshBooleanRegionClippingTests`).
-- **P5, no new predicate or bound.** The flat test (`flat_edge`) is exact `Orient` of input points (as `meets_only_at_shared`), plus the exact plane test
-  `same_plane`; `on_boundary` is `Orient` of an arrangement point against input corners (the existing predicate, the same call as `clip_into` makes). No filter and no
-  error bound is added.
+- **P5, no new predicate or bound.** The flat test (`flat_edge`) uses exact `ExactPredicates.Orient3d` (two non-degenerate triangles sharing edge `a-b` lie in one exact plane iff `Orient3d(a, b, c, d) == 0`) plus exact `Orient` of input points (as `meets_only_at_shared`); `on_boundary` is `Orient` of an arrangement point against input corners (the existing predicate, the same call as `clip_into` makes). No filter and no error bound is added.
 
 Mutant of the one-crossing rule in `label_sheets` (the second dedupe site): equivalent because the site cannot be reached with two triangles of one region in a stack: a representative's source is the lowest stack entry and the stack holds no other triangle of its region (same-mesh coplanar entries exist only for regions that are not embedded, which are keyed per triangle). The first site is killed by a test with a predicate that reads the exact winding. The ghosts are not sorted (stage 3): `ghost_points` only adds points to a set that `touched_points` sorts, so the order of the ghosts (the pair loop's) changes nothing.
 
@@ -262,6 +260,46 @@ The owner decided that `RegionClipping` becomes the default after a corpus run. 
 `.github/workflows/region-clipping-corpus.yml`; the gate per case is the same Status, the same `NotCleanReason`, the exact difference empty both ways, and the certificate
 with the switch on; the time with and without is reported. Second PR, only if the gate is clean: the default switches to on (the flag stays as an opt-out), the pins and
 hashes move with a reason each, and a release note says "the triangulation of coplanar clusters differs; same surface".
+
+### Stage 4 part 2: the default switch (2026-11-28)
+
+`ExactMeshBoolean.RegionClipping` is on by default (`internal`, the opt-out stays: `RegionClipping = false`). What moved with it:
+
+- **Regions are built lean**: only for triangles in a candidate pair (`needed`), and `flat_edge` checks coplanarity via filtered `ExactPredicates.Orient3d(a, b, c, d) == 0`
+  (no `BigInteger` work in `flat_edge` on non-coplanar edges and no work outside `needed`). `#1744` originally gated eligibility on `shared[rep[ti]] >= 2` (`rep` equality) to
+  avoid `BigInteger` `same_plane` on non-coplanar inputs; the `4B-0` follow-up below replaced that with `build_regions(needed)` + `ExactPredicates.Orient3d`
+  (`dotnet run --project benchmarks/CoplanarRegionClipping -c Release -- --rings 61,121 --reps 3`, 2 cores: crossing spheres 30/60/120 `91/305/1354 ms` before vs `89/292/1158 ms` after; `planes` `1/6/14 ms` vs `1/6/12 ms`).
+- **Two consumers of the stacks became region-aware** (found by the suite with the default on): the contact regions of `BooleanVolumeGradient` (a piece with its centroid on a
+  flat edge listed two triangles of one region: one contact region of area 0.25 came out as two of 0.125) and the fast generalized winding number in front of a piece
+  (`front_generalized_winding` counted the +-1/2 of a region twice: the intersection of two coplanar boxes through `ForceGeneralizedWinding` was open with 15 boundary edges).
+  Both are pinned by existing tests that fail on the old code of this branch (`GeneralizedWinding_MatchesExactForClosedMeshes` with the mutation: the dedup off, red).
+- **Pins**: tests that compare the old rule's mechanics (coplanar walk, certificate fan and box tree tests, certificate file round trip: the file format has no regions) set
+  `RegionClipping = false` explicitly; `GeneralizedWinding_MatchesExactForClosedMeshes` compares triangle counts with the old rule (the exact path culls, the generalized does not,
+  and the triangulations can then differ) and the volumes with the default.
+- **Correction (review of #1744)**: an earlier text of this PR said the flush-box intersection goes from 12 to 21 triangles. The 21 was the open result of the
+  winding bug above; with the fix it is 12 closed, equal to the old rule. Measured counts with regions are equal or lower (fine boxes 5 per edge, offset (0.3, 0.2): union 312
+  against 324, intersection 160 against 172; 7 per edge, offset (0.3, 0.1): 596 against 676); `TheDefaultIsOn_AndShowsInTheTriangulationOfOffsetFineBoxes` pins the default with the
+  first case. The walk is off with regions, so a larger count in another case is not excluded.
+- **Exact lean regions (follow-up to #1744, `4B-0`)**: `#1744`'s initial `rep`-equality test skipped joins on equal planes split by `round_key`, overflowing `MaxPlaneCandidates = 8` in one bucket (making `RegionOf` order-dependent), or having non-finite `PlaneApprox` under mixed exponents. `build_regions(needed)` now tests coplanarity directly in `flat_edge` via `ExactPredicates.Orient3d(a, b, c, d) == 0` (two non-degenerate triangles sharing edge `a-b` lie in one exact plane iff `Orient3d == 0`): filtered double on non-coplanar edges with exact adaptive fallback, no `BigInteger` work in `flat_edge` on non-coplanar edges, and independent of `plane_bucket`, `round_key`, `MaxPlaneCandidates`, and triangle order for edges shared by at most two triangles of one mesh (manifold inputs; `ExactMeshArrangementRegionTests`).
+- **Known limit**: a certificate file (`CertificateFile`) of a region-clipped result cannot be checked stand-alone; the in-process certificate checks it.
+
+Cost of the `#1744` switch on procedural inputs of the corpus's sizes (`dotnet run --project benchmarks/CoplanarRegionClipping -c Release`, 4 cores, median of 3, ms; phases of the last run):
+
+| case | triangles | ms off | ms on | on / off | planes off / on | intersect off / on | merge off / on | classification off / on | assembly off / on |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| two spheres crossing (no coplanar face), 30 per edge | 20184 | 47 | 46 | x0.98 | 1 / 1 | 1 / 1 | 2 / 2 | 3 / 4 | 8 / 8 |
+| two spheres crossing (no coplanar face), 60 per edge | 83544 | 148 | 141 | x0.95 | 1 / 2 | 2 / 2 | 8 / 7 | 11 / 9 | 25 / 33 |
+| two spheres crossing (no coplanar face), 120 per edge | 339864 | 540 | 535 | x0.99 | 5 / 17 | 5 / 10 | 25 / 22 | 40 / 39 | 120 / 122 |
+| two grid boxes, face contact, 30 per edge | 20184 | 302 | 110 | x0.36 | 2 / 4 | 26 / 31 | 17 / 6 | 159 / 20 | 9 / 9 |
+| two grid boxes, face contact, 60 per edge | 83544 | 1453 | 540 | x0.37 | 13 / 16 | 184 / 147 | 82 / 27 | 690 / 177 | 39 / 29 |
+| two grid boxes, face contact, 120 per edge | 339864 | 5700 | 2467 | x0.43 | 96 / 65 | 649 / 750 | 705 / 237 | 2509 / 611 | 191 / 173 |
+| two grid boxes overlapping, faces flush, 30 per edge | 20184 | 461 | 163 | x0.35 | 5 / 12 | 33 / 57 | 20 / 6 | 170 / 19 | 69 / 15 |
+| two grid boxes overlapping, faces flush, 60 per edge | 83544 | 1668 | 728 | x0.44 | 17 / 26 | 203 / 172 | 217 / 135 | 632 / 178 | 269 / 40 |
+| two grid boxes overlapping, faces flush, 120 per edge | 339864 | 7094 | 3007 | x0.42 | 63 / 91 | 1270 / 1257 | 733 / 235 | 2299 / 561 | 1088 / 218 |
+| two capped cylinders, shifted by 0.25 (fans) | 1920 | 1062 | 220 | x0.21 | 1 / 1 | 122 / 104 | 58 / 67 | 486 / 15 | 231 / 7 |
+
+Without a coplanar cluster the switch costs nothing measurable (spheres, perpendicular cylinders: 11 against 10 ms); with face contact it is x0.2-0.45 of the old time, the saving
+in the classification and the merge. Where the corpus run still shows slower medians, the planes phase (x1.3-3 in the table: the regions of the clustered inputs) is the first suspect.
 
 ## 9. Prior art (papers only; no code read)
 

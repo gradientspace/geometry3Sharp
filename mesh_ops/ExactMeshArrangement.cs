@@ -2215,7 +2215,10 @@ namespace g3
                     reps.Add(ti);
             }
             planeRep = rep;
-            if (BuildRegions || RegionClipping) build_regions();
+            if (RegionClipping)
+                build_regions(needed);
+            else if (BuildRegions)
+                build_regions();
             clock.Lap("intersections.planes");
             // (cancelled: the pairs left are skipped; Compute stops after this phase)
             gParallel.ForRange(pairs.Count, (k) => {
