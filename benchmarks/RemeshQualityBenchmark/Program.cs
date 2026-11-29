@@ -12,7 +12,8 @@
 // pin=<deg>: MeshConstraintUtil.PinSharpVertices with this angle deficit in the "on" runs;
 // sizing=<f>: Remesher.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, f) in the "on" runs
 // curv=<f>: RemeshSizing.FromCurvature(input, f x diagonal) against uniform remeshes (see Curv), with a "curved" group of
-//   rounded boxes, ellipsoids and a torus
+//   rounded boxes, ellipsoids and a torus; curv_pre=<k>: k uniform passes before the field in the adaptive run (R1 of
+//   docs/design/REMESH_SLIVER_OVERSHOOT.md); curv_nosplit=<k>: its first k passes without splits (R2)
 // slivers=<n1,n2,..>: instead of the cases, cylinders of n slices whose caps are zigzag strips (long thin triangles across
 //   the disks, as CAD STL exports; two crease loops of n segments), uniform at the input's mean edge and adaptive
 //   (FromCurvature, curv=<f>, default 0.001): the time, the final and the peak triangle count of the 20 passes (the peak's
@@ -183,6 +184,14 @@ static class Program
         if (A.ContainsKey("curv") && (!double.TryParse(A["curv"], NumberStyles.Float, CultureInfo.InvariantCulture, out curvF) || !(curvF > 0) || double.IsInfinity(curvF))) {
             Console.Error.WriteLine("curv=<f>: a finite fraction of the diagonal > 0");
             return 2;
+        }
+        foreach (var (key, set) in new (string, Action<int>)[] { ("curv_pre", v => curvPre = v), ("curv_nosplit", v => curvNoSplit = v) }) {
+            if (!A.ContainsKey(key)) continue;
+            if (!int.TryParse(A[key], NumberStyles.None, CultureInfo.InvariantCulture, out int v) || v > 20 || !(curvF > 0)) {
+                Console.Error.WriteLine($"{key}=<k>: an integer 0 to 20, with curv=");
+                return 2;
+            }
+            set(v);
         }
         if (curvF > 0)
             foreach (var (name, m) in CurvedCases())
@@ -420,6 +429,9 @@ static class Program
     // wrapper (two timestamps and two interlocked operations per query, against 1.5 - 3.5 us per query) is inside the
     // timed run, so the adaptive times since #1800 include a few percent of it; with runs > 1 the profile is the last run's
     static bool curvProfile;
+    // curv_pre=<k>, curv_nosplit=<k> (0 - 20, default 0): the two overshoot remedies R1 and R2 of
+    // docs/design/REMESH_SLIVER_OVERSHOOT.md, applied to the adaptive run only (the uniform baselines are unchanged)
+    static int curvPre, curvNoSplit;
     static double profBuild; static long profQueries, profQueryTicks;
     static List<(double s, int tris, int modified)> profPasses = new List<(double, int, int)>();
     static int Curv(List<(string group, string name, DMesh3 input, double target)> cases, double quality, int runs)
@@ -467,7 +479,7 @@ static class Program
             Console.WriteLine($"{{\"group\":\"{c.group}\",\"case\":\"{c.name}\",\"uniform\":[{u.n},{F(u.h)},{F(u.t)}],\"adaptive\":[{a.n},{F(a.h)},{F(a.t)},{(a.clean ? 1 : 0)}],\"same_count\":[{s.n},{F(s.h)},{(s.clean ? 1 : 0)}],\"fine\":[{f.n},{F(f.h)},{(f.clean ? 1 : 0)}],\"uniform_clean\":{(u.clean ? 1 : 0)}}}");
         }
         Console.WriteLine();
-        Console.WriteLine($"## RemeshSizing.FromCurvature, eps = {curvF.ToString(CultureInfo.InvariantCulture)} x diagonal, MinTriangleQuality = {quality.ToString(CultureInfo.InvariantCulture)} (Hausdorff: certified, the larger direction, over eps; means over the cases)");
+        Console.WriteLine($"## RemeshSizing.FromCurvature, eps = {curvF.ToString(CultureInfo.InvariantCulture)} x diagonal, MinTriangleQuality = {quality.ToString(CultureInfo.InvariantCulture)}{(curvPre > 0 ? $", curv_pre {curvPre}" : "")}{(curvNoSplit > 0 ? $", curv_nosplit {curvNoSplit}" : "")} (Hausdorff: certified, the larger direction, over eps; means over the cases)");
         Console.WriteLine("| group | cases | triangles uniform / adaptive / fine | adaptive / fine (median) | Hausdorff uniform / adaptive / same count / fine | adaptive better than same count | clean uniform / adaptive / same count / fine | time s uniform / adaptive |");
         Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|");
         foreach (var g in rows.GroupBy(r => r.group)) {
@@ -569,6 +581,7 @@ static class Program
             MeshConstraintUtil.PinSharpVertices(r, pinAngle);
         if (sizingFraction > 0)
             r.TargetEdgeLengthF = RemeshSizing.FromWallThickness(input, sizingFraction);     // (included in the time)
+        Func<Vector3d, double> curvField = null;
         if (curvOn) {
             var swb = Stopwatch.StartNew();
             var field = RemeshSizing.FromCurvature(input, curvF * input.CachedBounds.DiagonalLength);     // (included in the time)
@@ -583,17 +596,33 @@ static class Program
                     return x;
                 };
             }
+            curvField = r.TargetEdgeLengthF;
         }
         if (remeshBand > 0 && bandOn)
             r.MaxDeviation = remeshBand * input.CachedBounds.DiagonalLength;
         r.SetTargetEdgeLength(target);
+        if (curvOn && curvPre > 0) {
+            // curv_pre=<k> (#1796, R1 of docs/design/REMESH_SLIVER_OVERSHOOT.md): k uniform passes at the global target before
+            // the field is set (in addition to the 20; in the time and the profile)
+            r.TargetEdgeLengthF = null;
+            for (int k = 0; k < curvPre; ++k) {
+                var swp = Stopwatch.StartNew();
+                r.BasicRemeshPass();
+                if (curvProfile)
+                    profPasses.Add((swp.Elapsed.TotalSeconds, mesh.TriangleCount, r.ModifiedEdgesLastPass));
+            }
+            r.TargetEdgeLengthF = curvField;
+        }
         for (int k = 0; k < 20; ++k) {
             r.PreventSelfIntersections = prevent && k >= preventFrom;
+            // curv_nosplit=<k> (R2): the first k of the 20 passes with the field make no splits (collapses and flips first)
+            r.EnableSplits = !(curvOn && k < curvNoSplit);
             var swp = Stopwatch.StartNew();
             r.BasicRemeshPass();
             if (curvOn && curvProfile)
                 profPasses.Add((swp.Elapsed.TotalSeconds, mesh.TriangleCount, r.ModifiedEdgesLastPass));
         }
+        r.EnableSplits = true;
         rejectedPasses = r.InvertingPassesRejected;      // RejectInvertingPasses (default on)
         lastDeviationRejected = r.DeviationRejected;
         siRejected = r.SelfIntersectionsRejected;
