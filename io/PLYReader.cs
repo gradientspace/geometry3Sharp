@@ -248,14 +248,13 @@ namespace g3
             bool bColors = ir >= 0 && ig >= 0 && ib >= 0;
             bool bUVs = iu >= 0 && iv >= 0;
 
-            builder.AppendNewMesh(bNormals, bColors, bUVs, false);
-
-            // grown per vertex read, not allocated from the header count (a damaged or hostile header can claim
-            // billions of vertices); a face can only use vertices read before it
-            List<int> vertexMap = new List<int>(Math.Min(vertexElem.Count, 1 << 20));
+            // vertices and faces are collected first and given to the builder once the whole file has been read, so that a read that
+            // fails leaves no partial mesh in the builder. Grown per vertex read, not allocated from the header count (a damaged or
+            // hostile header can claim billions of vertices); a face can only use vertices read before it
+            List<NewVertexInfo> vertexInfos = new List<NewVertexInfo>();
+            List<KeyValuePair<int[], int>> faces = new List<KeyValuePair<int[], int>>();
             double[] values = new double[vertexElem.Properties.Count];
             List<int> polygon = new List<int>();
-            int nSkippedFaces = 0;
 
             foreach (PlyElement elem in elements) {
                 if (elem == vertexElem) {
@@ -283,7 +282,7 @@ namespace g3
                             info.bHaveUV = true;
                             info.uv = new Vector2f(values[iu], values[iv]);
                         }
-                        vertexMap.Add(builder.AppendVertex(info));
+                        vertexInfos.Add(info);
                     }
 
                 } else if (elem.Name == "face") {
@@ -312,8 +311,16 @@ namespace g3
                                     polygon.Add(index_value(value));
                             }
                         }
-                        if (append_polygon(polygon, vertexMap, builder, group) == false)
-                            nSkippedFaces++;
+                        // a face with fewer than 3 vertices or a vertex index the file does not have (yet) is an error: dropping it
+                        // would return a mesh that lacks a face with status Ok
+                        if (polygon.Count < 3)
+                            return new IOReadResult(IOCode.FileParsingError, string.Format("PLY face {0} has {1} vertices, a face needs at least 3", fi, polygon.Count));
+                        foreach (int idx in polygon) {
+                            if (idx < 0 || idx >= vertexInfos.Count)
+                                return new IOReadResult(IOCode.FileParsingError, string.Format(
+                                    "PLY face {0} uses vertex {1}, the file has {2} vertices before it", fi, idx, vertexInfos.Count));
+                        }
+                        faces.Add(new KeyValuePair<int[], int>(polygon.ToArray(), group));
                     }
 
                 } else {
@@ -335,8 +342,16 @@ namespace g3
                 }
             }
 
-            if (nSkippedFaces > 0)
-                emit_warning(string.Format("skipped {0} PLY faces with fewer than 3 or invalid vertex indices", nSkippedFaces));
+            builder.AppendNewMesh(bNormals, bColors, bUVs, false);
+            List<int> vertexMap = new List<int>(vertexInfos.Count);
+            foreach (NewVertexInfo info in vertexInfos)
+                vertexMap.Add(builder.AppendVertex(info));
+            List<int> face = new List<int>();
+            foreach (KeyValuePair<int[], int> f in faces) {
+                face.Clear();
+                face.AddRange(f.Key);
+                append_polygon(face, vertexMap, builder, f.Value);
+            }
             return IOReadResult.Ok;
         }
 

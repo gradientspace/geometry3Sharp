@@ -19,6 +19,8 @@ namespace g3
         public Index3i vUVs;
         public int nMaterialID;
         public int nGroupID;
+        // the line of the file the face was read from (1-based), for the error of an invalid index
+        public int nLine;
 
         public void clear()
         {
@@ -387,6 +389,7 @@ namespace g3
 
                 string line = reader.ReadLine();
                 nLines++;
+                curLine = nLines;
                 string[] tokens = line.Split( (char[])null , StringSplitOptions.RemoveEmptyEntries);
                 if (tokens.Length == 0)
                     continue;
@@ -398,8 +401,10 @@ namespace g3
 
                     if (tokens[0][0] == 'v') {
                         if (tokens[0].Length == 1) {
-                            // parse all values before adding any, so that a bad value skips the whole line
-                            // (a partly added line would shift all following vertices)
+                            // a vertex line that cannot be read is an error: skipping it would shift the index of every later vertex
+                            // and the faces would silently use other vertices
+                            if (tokens.Length < 4)
+                                return new IOReadResult(IOCode.FileParsingError, "OBJ line " + nLines + ": a vertex needs 3 coordinates: " + line);
                             if (tokens.Length == 7) {
                                 double x = MeshIOUtil.ParseDouble(tokens[1]), y = MeshIOUtil.ParseDouble(tokens[2]), z = MeshIOUtil.ParseDouble(tokens[3]);
                                 float r = MeshIOUtil.ParseFloat(tokens[4]), g = MeshIOUtil.ParseFloat(tokens[5]), b = MeshIOUtil.ParseFloat(tokens[6]);
@@ -418,6 +423,8 @@ namespace g3
                                 emit_warning("[OBJReader] vertex has unknown format: " + line);
 
                         } else if (tokens[0][1] == 'n') {
+                            if (tokens.Length < 4)
+                                return new IOReadResult(IOCode.FileParsingError, "OBJ line " + nLines + ": a normal needs 3 coordinates: " + line);
                             if (tokens.Length >= 4) {
                                 float x = MeshIOUtil.ParseFloat(tokens[1]), y = MeshIOUtil.ParseFloat(tokens[2]), z = MeshIOUtil.ParseFloat(tokens[3]);
                                 vNormals.Add(x); vNormals.Add(y); vNormals.Add(z);
@@ -438,10 +445,11 @@ namespace g3
 
                     } else if (tokens[0][0] == 'f') {
                         if ( tokens.Length < 4 ) {
-                            emit_warning("[OBJReader] degenerate face specified : " + line);
+                            return new IOReadResult(IOCode.FileParsingError, "OBJ line " + nLines + ": a face needs at least 3 vertices: " + line);
                         } else if (tokens.Length == 4) {
                             Triangle tri = new Triangle();
                             parse_triangle(tokens, ref tri);
+                            tri.nLine = nLines;
 
                             tri.nGroupID = nActiveGroup;
 
@@ -490,10 +498,27 @@ namespace g3
                     }
 
                 } catch (Exception e) {
+                    // a vertex, normal, UV or face line that does not parse is an error (see above); other lines are only a warning
+                    char c0 = tokens[0][0];
+                    if (c0 == 'v' || c0 == 'f')
+                        return new IOReadResult(IOCode.FileParsingError, "OBJ line " + nLines + ": cannot read the line (" + e.Message + "): " + line);
                     emit_warning("error parsing line " + nLines.ToString() + ": " + line + ", exception " + e.Message);
 
                 }
 
+            }
+
+            // a face that names a vertex the file does not have (index 0, beyond the count, a negative index before the first vertex)
+            // is an error: dropping it would return a mesh that lacks a face with status Ok
+            int nVertexCount = vPositions.Length / 3;
+            for (int k = 0; k < vTriangles.Length; ++k) {
+                Triangle t = vTriangles[k];
+                for (int j = 0; j < 3; ++j) {
+                    int vi = t.vIndices[j];
+                    if (vi < 1 || vi > nVertexCount)
+                        return new IOReadResult(IOCode.FileParsingError, string.Format(
+                            "OBJ line {0}: a face uses vertex {1}, the file has {2} vertices", t.nLine, vi, nVertexCount));
+                }
             }
 
             m_bOBJHasPerVertexColors = bVerticesHaveColors;
@@ -526,6 +551,8 @@ namespace g3
                 vi = (vUVs.Length / 2) + vi + 1;
             return vi;
         }
+
+        int curLine;        // the line being parsed (1-based), for append_face
 
         private void append_face(string[] tokens, OBJMaterial activeMaterial, int nActiveGroup)
         {
@@ -573,6 +600,7 @@ namespace g3
                         UsedMaterials[activeMaterial.id] = activeMaterial.name;
                     }
                     t.nGroupID = nActiveGroup;
+                    t.nLine = curLine;
                     vTriangles.Add(t);
                     if (t.is_complex())
                         HasComplexVertices = true;
