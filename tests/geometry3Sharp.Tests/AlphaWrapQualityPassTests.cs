@@ -72,6 +72,40 @@ namespace geometry3Sharp.Tests
             return hd.UpperBound;
         }
 
+        // the vertices (bits of the coordinates) and triangles of a mesh, in id order, hashed
+        static string MeshHash(DMesh3 m)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                var bytes = new List<byte>();
+                foreach (int v in m.VertexIndices()) {
+                    Vector3d p = m.GetVertex(v);
+                    bytes.AddRange(BitConverter.GetBytes(v));
+                    bytes.AddRange(BitConverter.GetBytes(BitConverter.DoubleToInt64Bits(p.x)));
+                    bytes.AddRange(BitConverter.GetBytes(BitConverter.DoubleToInt64Bits(p.y)));
+                    bytes.AddRange(BitConverter.GetBytes(BitConverter.DoubleToInt64Bits(p.z)));
+                }
+                foreach (int t in m.TriangleIndices()) {
+                    Index3i tv = m.GetTriangle(t);
+                    bytes.AddRange(BitConverter.GetBytes(t)); bytes.AddRange(BitConverter.GetBytes(tv.a));
+                    bytes.AddRange(BitConverter.GetBytes(tv.b)); bytes.AddRange(BitConverter.GetBytes(tv.c));
+                }
+                return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "").Substring(0, 16);
+            }
+        }
+
+        /// <summary>
+        /// a pin of the pass's output on the default box wrap (vertices and triangles bit for bit): the pass's helpers are
+        /// shared with RemeshQualityPass, and its output must not change with that (or any other refactoring)
+        /// </summary>
+        [Fact]
+        public void ImproveWrapQuality_OutputPinned()
+        {
+            DMesh3 wrap, simp; double tol;
+            BoxWrap(DefaultBox, out wrap, out simp, out tol);
+            DMesh3 q = MeshRobustRepair.ImproveWrapQuality(simp, wrap, tol, true, () => false);
+            Assert.Equal("69845F1028FA3DCE", MeshHash(q));
+        }
+
         [Fact]
         public void ImproveWrapQuality_FewerSlivers_WithinTolerance_Clean_SameTopology()
         {
@@ -940,6 +974,35 @@ namespace geometry3Sharp.Tests
             Vector3d h0 = new Vector3d(-1e308, -1e308, 0), h1 = new Vector3d(1e308, -1e308, 0), h2 = new Vector3d(0, 1e308, 0);
             Assert.InRange((double)minAngleMi.Invoke(null, new object[] { h0, h1, h2 }), 53.0, 53.3);
             Assert.InRange((double)maxAngleMi.Invoke(null, new object[] { h0, h1, h2 }), 63.3, 63.6);
+        }
+
+        // the default path of SegmentTriangleWithin (r and the shifted extents within 2^-40 .. 2^100) is the distance formula of before the range
+        // hardening, bit for bit. The exact SegmentIntersectsTriangle check sits only in the rescaled path, after the scaled squared distance
+        // fell below 4 * 2^-1022, and the rescaled path runs only outside that range (also for r below 2^-40 at ordinary extents, where the two
+        // differ in a few of 4000 random cases of r = 0: both are decided by rounding there, the PR's rescaled path being the one that is
+        // invariant under the frame). Includes touching and crossing configurations (integer grids)
+        [Theory]
+        [InlineData(0)]
+        [InlineData(20)]
+        [InlineData(-30)]
+        [InlineData(60)]
+        public void SegmentTriangleWithin_DefaultPath_IsTheDistanceFormula(int exp)
+        {
+            MethodInfo mi = typeof(AlphaWrapQualityPass).GetMethod("SegmentTriangleWithin", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(mi);
+            var rnd = new Random(31 + exp);
+            Vector3d P() => new Vector3d(rnd.Next(-4, 5), rnd.Next(-4, 5), rnd.Next(-4, 5)) * ExactPoint3.ScaleB(1.0, exp);
+            int within = 0, apart = 0;
+            for (int k = 0; k < 3000; ++k) {
+                var sg = new Segment3d(P(), P());
+                var t = new Triangle3d(P(), P(), P());
+                double r = rnd.Next(1, 40) * 0.05 * ExactPoint3.ScaleB(1.0, exp);
+                bool got = (bool)mi.Invoke(null, new object[] { sg, t, r });
+                bool before = r >= 0 && new DistSegment3Triangle3(sg, t).GetSquared() <= r * r;
+                Assert.Equal(before, got);
+                if (got) ++within; else ++apart;
+            }
+            Assert.True(within > 300 && apart > 300, $"{within} within, {apart} apart");
         }
 
         [Fact]
