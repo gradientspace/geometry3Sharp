@@ -93,6 +93,33 @@ class CiWorkflow(unittest.TestCase):
         self.assertIn("name: netstandard-b", header)
 
 
+class NetstandardShards(unittest.TestCase):
+    """The two net48 shards of the netstandard job: b is the exact complement of a (every test runs once)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            text = f.read()
+        cls.a = re.search(r"shard: a\r?\n\s+filter: (.*?)\r?\n", text).group(1)
+        cls.b = re.search(r"shard: b\r?\n\s+filter: (.*?)\r?\n", text).group(1)
+
+    def test_b_is_the_complement_of_a(self):
+        self.assertRegex(self.a, r"^\(FullyQualifiedName~\w+(\|FullyQualifiedName~\w+)*\)$")
+        self.assertRegex(self.b, r"^\(FullyQualifiedName!~\w+(&FullyQualifiedName!~\w+)*\)$")
+        in_a = re.findall(r"FullyQualifiedName~(\w+)", self.a)
+        in_b = re.findall(r"FullyQualifiedName!~(\w+)", self.b)
+        self.assertEqual(in_a, in_b)
+        self.assertEqual(len(in_a), len(set(in_a)), "a substring is listed twice")
+
+    def test_every_test_name_is_in_exactly_one_shard(self):
+        subs_a = re.findall(r"FullyQualifiedName~(\w+)", self.a)
+        subs_b = re.findall(r"FullyQualifiedName!~(\w+)", self.b)
+        for name in ("g3.Tests.QualityMesh2Tests.A", "g3.Tests.ScenarioS2BooleanChainTests.A", "g3.Tests.OtherTests.A"):
+            in_a = any(s in name for s in subs_a)
+            in_b = all(s not in name for s in subs_b)
+            self.assertNotEqual(in_a, in_b, name)
+
+
 class TwoStageWorkflow(unittest.TestCase):
     """Owner 2026-11-23 (runner load): quick stage on every event of a ready PR, the full matrix only with the label full-ci, the
     commit status full-ci as the merge gate, and batched master runs instead of one per merge."""

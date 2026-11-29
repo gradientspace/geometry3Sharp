@@ -285,9 +285,22 @@ namespace gs
         Dictionary<long, int> edge_vertices = new Dictionary<long, int>();
         SpinLock edge_vertices_lock = new SpinLock();
 
-        int edge_vertex_id(ref Vector3i idx1, ref Vector3i idx2, double f1, double f2)
+        int edge_vertex_id(ref Vector3i idx1, ref Vector3i idx2, double f1, double f2, SlabLog log = null)
         {
             long hash = edge_hash(ref idx1, ref idx2);
+
+            if (log != null) {
+                // a parallel slab (#1877): the slab's own vertex index; the vertex is appended later, in slab order (replay)
+                int k;
+                if (log.Local.TryGetValue(hash, out k))
+                    return k;
+                k = log.Hashes.Count;
+                log.Local[hash] = k;
+                log.Hashes.Add(hash);
+                log.Positions.Add(edge_position(idx1, idx2, f1, f2));
+                log.Ops.Add(-1);
+                return k;
+            }
 
             int vid = DMesh3.InvalidID;
             bool taken = false;
@@ -304,6 +317,21 @@ namespace gs
             // re-acquire the lock we need to check again that we have not already
             // computed this edge, otherwise we will end up with duplicate vertices!
 
+            Vector3d pos = edge_position(idx1, idx2, f1, f2);
+
+            taken = false;
+            edge_vertices_lock.Enter(ref taken);
+            if (edge_vertices.TryGetValue(hash, out vid) == false) {
+                vid = append_vertex(pos);
+                edge_vertices[hash] = vid;
+            }
+            edge_vertices_lock.Exit();
+
+            return vid;
+        }
+
+        Vector3d edge_position(Vector3i idx1, Vector3i idx2, double f1, double f2)
+        {
             // the cells on either side of an edge pass its corners in opposite orders, and find_iso depends on the
             // order (eg both values near the iso value); with parallel slabs either cell can come first, so the
             // corners are put in a fixed order (the edge's lower corner first)
@@ -317,16 +345,42 @@ namespace gs
             corner_pos(ref c2, ref pb);
             Vector3d pos = Vector3d.Zero;
             find_iso(ref pa, ref pb, f1, f2, ref pos);
+            return pos;
+        }
 
-            taken = false;
-            edge_vertices_lock.Enter(ref taken);
-            if (edge_vertices.TryGetValue(hash, out vid) == false) {
-                vid = append_vertex(pos);
-                edge_vertices[hash] = vid;
+        // what one z-slab of the parallel Generate produced, in its own vertex indices (#1877): the edges whose vertices it
+        // asked for first (hash and position) and its triangles, in the order of the serial loop. Ops: -1 for the next new
+        // vertex, else three indices of a triangle
+        sealed class SlabLog
+        {
+            public readonly Dictionary<long, int> Local = new Dictionary<long, int>();
+            public readonly List<long> Hashes = new List<long>();
+            public readonly List<Vector3d> Positions = new List<Vector3d>();
+            public readonly List<int> Ops = new List<int>();
+        }
+
+        // the appends of a slab, on the calling thread: the same calls in the same order as the serial loop makes for its cells,
+        // so the ids are those of the serial path
+        void replay(SlabLog log)
+        {
+            int[] map = new int[log.Hashes.Count];
+            int next = 0;
+            List<int> ops = log.Ops;
+            for (int i = 0; i < ops.Count; ) {
+                if (ops[i] < 0) {
+                    long hash = log.Hashes[next];
+                    int vid;
+                    if (edge_vertices.TryGetValue(hash, out vid) == false) {
+                        vid = append_vertex(log.Positions[next]);
+                        edge_vertices[hash] = vid;
+                    }
+                    map[next++] = vid;
+                    i += 1;
+                } else {
+                    append_triangle(map[ops[i]], map[ops[i + 1]], map[ops[i + 2]]);
+                    i += 3;
+                }
             }
-            edge_vertices_lock.Exit();
-
-            return vid;
         }
 
 
@@ -486,38 +540,51 @@ namespace gs
         SpinLock mesh_lock;
 
         /// <summary>
-        /// processing z-slabs of cells in parallel
+        /// processing z-slabs of cells in parallel. Each slab records its vertices and triangles in its own indices; the
+        /// slabs are then appended in z order on the calling thread, so ids and order are those of the serial path whatever
+        /// the schedule (#1877: they followed the order in which the slabs appended under a lock)
         /// </summary>
         void generate_parallel()
         {
-            mesh_lock = new SpinLock();
-            parallel_mesh_access = true;
-
             // [TODO] maybe shouldn't alway use Z axis here?
-            Exception failure = null;
-            try {
-                gParallel.ForEach(Interval1i.Range(CellDimensions.z), (zi) => {
-                    GridCell cell = new GridCell();
-                    int[] vertlist = new int[12];
-                    for (int yi = 0; yi < CellDimensions.y; ++yi) {
-                        if (CancelF())
-                            return;
-                        // compute full cell at x=0, then slide along x row, which saves half of value computes
-                        Vector3i idx = new Vector3i(0, yi, zi);
-                        initialize_cell(cell, ref idx);
-                        polygonize_cell(cell, vertlist);
-                        for (int xi = 1; xi < CellDimensions.x; ++xi) {
-                            shift_cell_x(cell, xi);
-                            polygonize_cell(cell, vertlist);
+            int nz = CellDimensions.z;
+            // (batches bound the memory of the logs: a few slabs per core keep the cores busy while the slowest slab of a batch ends)
+            int batchSize = Math.Min(nz, Math.Max(1, BatchSlabsPerCore * Environment.ProcessorCount));
+            for (int start = 0; start < nz; start += batchSize) {
+                if (CancelF())
+                    return;
+                int count = Math.Min(batchSize, nz - start);
+                var logs = new SlabLog[count];
+                Exception failure = null;
+                try {
+                    gParallel.ForEach(Interval1i.Range(count), (i) => {
+                        var log = new SlabLog();
+                        logs[i] = log;
+                        int zi = start + i;
+                        GridCell cell = new GridCell();
+                        int[] vertlist = new int[12];
+                        for (int yi = 0; yi < CellDimensions.y; ++yi) {
+                            if (CancelF())
+                                return;
+                            // compute full cell at x=0, then slide along x row, which saves half of value computes
+                            Vector3i idx = new Vector3i(0, yi, zi);
+                            initialize_cell(cell, ref idx);
+                            polygonize_cell(cell, vertlist, log);
+                            for (int xi = 1; xi < CellDimensions.x; ++xi) {
+                                shift_cell_x(cell, xi);
+                                polygonize_cell(cell, vertlist, log);
+                            }
                         }
-                    }
-                });
-            } catch (AggregateException e) when (RootMode == RootfindingModes.LinearEdges && (failure = gParallel.FirstOperationFailure(e)) != null) {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-            } finally {
-                parallel_mesh_access = false;
+                    });
+                } catch (AggregateException e) when (RootMode == RootfindingModes.LinearEdges && (failure = gParallel.FirstOperationFailure(e)) != null) {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+                }
+                foreach (SlabLog log in logs)
+                    replay(log);
             }
         }
+
+        const int BatchSlabsPerCore = 4;
 
 
 
@@ -672,7 +739,7 @@ namespace gs
         /// <summary>
         /// find edge crossings and generate triangles for this cell
         /// </summary>
-        bool polygonize_cell(GridCell cell, int[] vertIndexList)
+        bool polygonize_cell(GridCell cell, int[] vertIndexList, SlabLog log = null)
         {
             // construct bits of index into edge table, where bit for each
             // corner is 1 if that value is < isovalue.
@@ -697,7 +764,7 @@ namespace gs
             for (int i = 0; i <= 11; i++) {
                 if ((edgeTable[cubeindex] & shift) != 0) {
                     int a = edge_indices[i, 0], b = edge_indices[i, 1];
-                    vertIndexList[i] = edge_vertex_id(ref cell.i[a], ref cell.i[b], cell.f[a], cell.f[b]);
+                    vertIndexList[i] = edge_vertex_id(ref cell.i[a], ref cell.i[b], cell.f[a], cell.f[b], log);
                 }
                 shift <<= 1;
             }
@@ -720,8 +787,11 @@ namespace gs
                     continue;
                 }
 
-                /*int tid = */
-                append_triangle(a, b, c);
+                // (a == b above: the same edge, in the slab's indices as in the mesh's)
+                if (log != null) {
+                    log.Ops.Add(a); log.Ops.Add(b); log.Ops.Add(c);
+                } else
+                    append_triangle(a, b, c);
                 tri_count++;
             }
 
