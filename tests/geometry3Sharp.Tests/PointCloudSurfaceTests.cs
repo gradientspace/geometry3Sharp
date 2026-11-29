@@ -180,7 +180,6 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Determinism_ParallelEqualsSerial()
         {
-            // (an 800-point torus at a cube of 0.25: 4 Compute() calls took 3.9 s with 1600 points at 0.2, #1773)
             // (a 1000-point torus at a cube of 0.25: the four Compute() calls took 3.9 s with 1600 points at 0.2, #1773)
             var pts = PointClouds.Torus(1000, 5, out _, 0.03, true, true);
             var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.25 };

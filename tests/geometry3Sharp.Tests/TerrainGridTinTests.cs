@@ -295,7 +295,7 @@ namespace geometry3Sharp.Tests
             var t = new TerrainGridTin { Grid = g, Epsilon = 0.1, Breaklines = { Circle(g, 20) } };
             Assert.True(t.Compute());
             DMesh3 first = t.Result;
-            for (int k = 0; k < 2; ++k) {      // new instances (the error scan runs in parallel)
+            for (int k = 0; k < 3; ++k) {      // new instances (the error scan runs in parallel)
                 var u = new TerrainGridTin { Grid = g, Epsilon = 0.1, Breaklines = { Circle(g, 20) } };
                 Assert.True(u.Compute());
                 AssertSameMesh(first, u.Result);
