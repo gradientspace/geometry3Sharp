@@ -283,8 +283,8 @@ namespace gs
     ///     EdgeLength in tests with 75 degree faces), which would put the line too close to the crest:
     ///     the line is drawn at SafetyDistance + SafetyMargin (default 0.35 x EdgeLength). Not guaranteed:
     ///     on real crests (open pit, 1 m DGM) the heat method still overestimates by up to 1-2 m in places,
-    ///     which puts the line that much too close (#1833: on a rough 1 m grid at SafetyDistance 12, 50 of 220 line
-    ///     points lie up to 0.6 m inside it). Status Success in this mode means that the line was drawn, not that it
+    ///     which puts the line that much too close (#1833: on a rough 1 m grid at SafetyDistance 12, 85 of 220 line
+    ///     points lie up to 0.64 m inside it, by MeasureAlongSurface). Status Success in this mode means that the line was drawn, not that it
     ///     keeps the distance; Certified stays false. MeasureAlongSurface (off by default) measures how far inside the
     ///     line lies (MinLineGeodesic, LinePointsBelowSafetyDistance): a measurement with PolyhedralGeodesicDistance,
     ///     not a certificate. For a certified safe side use Guaranteed.
@@ -375,12 +375,12 @@ namespace gs
         public double FeatureAngle = 20;
         /// <summary>
         /// AlongSurface: also measure how far the lines keep the distance (MinLineGeodesic, LinePointsBelowSafetyDistance):
-        /// the distance along the terrain near the sources, refined but not remeshed, with the source points inserted as
-        /// vertices, by PolyhedralGeodesicDistance (exact propagation of geodesic windows, whose accuracy is measured on the
+        /// the distance along the band near the sources (refined, cut out like the band of the lines, not remeshed), with
+        /// the source points inserted as vertices (within 1e-4 x EdgeLength of a corner or an edge: there), by PolyhedralGeodesicDistance (exact propagation of geodesic windows, whose accuracy is measured on the
         /// tested families, not certified), at each line point projected onto that terrain (the line lies on the remeshed band,
         /// within the remeshing's deviation of it). A measurement, not a certificate: it does not change
-        /// the lines or the status. Off by default (the outputs are then NaN and 0); costs one more geodesic distance on the
-        /// band, about 10 % of the run
+        /// the lines or the status; AlongSurfaceMeasured says whether it succeeded. Off by default (the outputs are then false,
+        /// NaN and 0); costs one more geodesic distance on the band (0.2 s of a 1.5 s run on an 81 x 81 grid at 12 m)
         /// </summary>
         public bool MeasureAlongSurface = false;
         /// <summary>
@@ -453,12 +453,21 @@ namespace gs
         /// <summary>
         /// AlongSurface with MeasureAlongSurface: the smallest measured distance along the terrain of a line point to the
         /// sources (see MeasureAlongSurface; below SafetyDistance: the line lies that much too close there); double.MaxValue
-        /// with no line points; NaN if not measured or if the measurement failed (a source point could not be inserted, or
-        /// its distance computation did not run to the end)
+        /// with no line points; NaN unless AlongSurfaceMeasured
         /// </summary>
         public double MinLineGeodesic = double.NaN;
-        /// <summary> AlongSurface with MeasureAlongSurface: the number of line points whose measured distance is below SafetyDistance </summary>
+        /// <summary>
+        /// AlongSurface with MeasureAlongSurface: the number of line points whose measured distance is below SafetyDistance;
+        /// meaningless (0) unless AlongSurfaceMeasured
+        /// </summary>
         public int LinePointsBelowSafetyDistance;
+        /// <summary>
+        /// AlongSurface with MeasureAlongSurface: true if the measurement ran to the end for every line point. False if it was
+        /// off, or failed: a source point could not be inserted, the distance computation stopped (eg WindowLimit, degenerate
+        /// triangles in the band, #1898), or a line point lies off the band or was not reached. Then MinLineGeodesic is NaN and
+        /// LinePointsBelowSafetyDistance means nothing: read them only when this is true
+        /// </summary>
+        public bool AlongSurfaceMeasured;
 
         public TerrainSafetyLines(DMesh3 terrain, IEnumerable<int> sourceVertices, double distance)
         {
@@ -513,7 +522,7 @@ namespace gs
             segments = null;
             MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; UsedSteinerPoints = 0;
             RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null;
-            MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0;
+            MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
         }
 
         // steps along the source segments at this spacing, as the densifying loops take them (in double: the casts
@@ -1081,6 +1090,8 @@ namespace gs
             if (keep.Count == 0)
                 return true;        // no terrain near the sources
             RemeshedTerrain = new DSubmesh3(refined, keep).SubMesh;
+            // (MeasureAlongSurface: the same band before the remeshing, connected to the sources and bowtie-free)
+            DMesh3 measureBand = MeasureAlongSurface ? new DSubmesh3(refined, keep).SubMesh : null;
             var remesher = new Remesher(RemeshedTerrain);
             MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, FeatureAngle);
             remesher.SetTargetEdgeLength(h);
@@ -1122,7 +1133,7 @@ namespace gs
             iso.Compute();
             chain_graph(iso.Graph);
             if (MeasureAlongSurface)
-                measure_along_surface(refined, pts, band, h);
+                measure_along_surface(measureBand, pts, band, h);
             return true;
         }
 
@@ -1132,6 +1143,7 @@ namespace gs
         // line point, projected onto the copy, gets the distance of the window propagation at its point (TracePath)
         void measure_along_surface(DMesh3 refined, List<Vector3d> pts, double band, double h)
         {
+            // (refined: the band cut out of the refined terrain, unchanged; mesh: its copy that gets the source points)
             var mesh = new DMesh3(refined, false, MeshComponents.None);
             var tree0 = new DMeshAABBTree3(refined, true);
             // the triangles of the copy by the triangle of refined they come from (ids of refined stay valid in the copy)
@@ -1139,9 +1151,12 @@ namespace gs
             foreach (int t in refined.TriangleIndices()) parts[t] = new List<int> { t };
             var origin = new Dictionary<int, int>();
             var sources = new HashSet<int>();
-            double eps = 1e-9 * h;
+            // a source point within 1e-4 x h of a corner is taken at the corner, within 1e-4 x h of an edge at the edge: closer
+            // pokes or splits make slivers that the window propagation does not get through (WindowLimit); the measured distance
+            // then starts up to 1e-4 x h from the source point
+            double eps = 1e-4 * h;
             foreach (Vector3d p in pts) {
-                int t0 = tree0.FindNearestTriangle(p);
+                int t0 = tree0.FindNearestTriangle(p, h);   // (sources farther than h from the band are off the terrain, as in the main path)
                 if (t0 < 0) continue;
                 // the candidates: the parts of t0 and of its neighbours (a point near an edge of t0)
                 var cand = new List<int>(parts[t0]);
@@ -1208,11 +1223,14 @@ namespace gs
                         PolyhedralGeodesicPath path = pg.TracePath(tid, d.TriangleBaryCoords);
                         if (path.Status == PolyhedralGeodesicPathStatus.Ok && path.Distance < double.MaxValue) dp = path.Distance;
                     }
+                    // a line point that is off the band, unreached or not traced: the measurement failed (it is no safe point)
+                    if (!(dp < double.MaxValue)) { LinePointsBelowSafetyDistance = 0; return; }
                     min = Math.Min(min, dp);
                     if (dp < SafetyDistance) below++;
                 }
             MinLineGeodesic = min;
             LinePointsBelowSafetyDistance = below;
+            AlongSurfaceMeasured = true;
         }
 
         // The line is the border of the region within the distance (field < 0); a value of exactly 0 counts as outside.
