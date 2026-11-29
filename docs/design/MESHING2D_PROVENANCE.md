@@ -104,6 +104,8 @@ Literature (full references in [SOURCES.md](../SOURCES.md), section 2D meshing):
 | `Collect`, `TagFromPiece` (tag propagation) | rewritten triangles take their domain and region tag from unchanged neighbours across unconstrained edges, and from the sides of the pieces of a split segment, which keep the tags its sides had; ghosts count as outside | own, from the domain definition (spec) and decisions D5, D16 |
 | `Builder.SnapshotReference`, `SetHeightOnReference` | heights of Steiner points by linear interpolation on the triangulation before refinement, located by a stochastic walk from the last hit | spec Q9; [DPT] (stochastic walk) |
 | `Builder.NearVertex` | a crossing snaps to a vertex within the tolerance of it and of all sources involved | spec O11 |
+| `DelaunayKernel2.DeleteVertexIf`, `Refiner.ReduceSteiner` | post-refinement Steiner-point reduction (O14): non-destructive exact ear-clipping and local Lawson Delaunay flips of a free interior Steiner vertex's star polygon, committed only if every replacement triangle meets the angle, area, non-encroachment, and local/conforming Delaunay invariants | Devillers 1999 (*On deletion in Delaunay triangulations*), [L77], [C89]; spec O14 |
+| `Refiner.SmoothSteiner`, `CanMoveSteiner`, `TryLocalCircumcentreOffset` | post-refinement Steiner-point smoothing (O15, F-64/c): deterministic vertex-order relocation of free interior Steiner points using offset Laplacian centroid, scaled local average circumcentre, and worst-triangle equilateral apex targets with dyadic damping; accepted only on strict star min-angle improvement preserving exact orientation, local/conforming Delaunay, non-encroachment, area/size bounds, and snap grid | [EU07] Algorithm 2 (quality-improving relocation of free vertices), [L77], [CDS] ch. 2 (Delaunay lemma); spec O15 |
 
 ## `m2.snap`: `comp_geom/SnapRounding2.cs` and `SnapTolerance` on both meshers (#277)
 
@@ -137,6 +139,12 @@ Implemented from the papers, after decision D14 (owner, 2026-11-01; `MESHING2D_S
   insertions. Grid vertices with bounded angles down to the grid's resolution: M. Bern, D. Eppstein, J. Gilbert, *Provably good mesh
   generation*, JCSS 1994 (abstract).
 - **Decimal output grid (`OutputDecimalPlaces`, spec O12, F-65):** opt-in `d` in `0..15` sets grid spacing `10^-d` (`10^15 < 2^53` is exact in binary64) and computes `SnapGrid.Centre(k)` as `(double)k / 10^d` (correctly rounded IEEE 754 quotient of two exact doubles, matching `Math.Round(x, d)` and decimal text export bit-for-bit while keeping `SnapTolerance` power-of-two scale invariant when `OutputDecimalPlaces == null`).
+
+## `m2.ring-interior`: `comp_geom/RingInterior2.cs` and `ConstrainedDelaunayMesh2.TryGetInteriorPoint`
+
+- **Exact strictly-interior point finder** (spec I4, F-49, F-50, decision D10; OGC SFA `PointOnSurface` semantics):
+  - Candidate certification: exact even-odd parity using `ExactPredicates.Orient2d` ([Sh97]) with half-open horizontal ray casting and explicit boundary rejection.
+  - Candidate generation: triangle incenter (offset form for UTM precision) and centroid, plus horizontal and vertical scanline midpoints on widest and quantile slabs, scored by exact power-of-two shifted boundary clearance; exact rational scanline intercept fallback (`BigInteger` via `ExactPoint3.Decompose` and `ExactPoint3.ToDoubleRounded`) with near-endpoint probes and active-edge sweep for narrow slivers or high-vertex rings. Clean-room implementation from spec I4/F-49/F-50 and D10.
 
 ## Corpus: public test inputs (data only)
 
