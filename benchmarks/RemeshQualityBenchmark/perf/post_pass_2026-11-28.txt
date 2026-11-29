@@ -1,0 +1,51 @@
+# command: dotnet run -c Release --project benchmarks/RemeshQualityBenchmark -- thingi=benchmarks/RemeshBenchmark/data/meshes 'only=^[0-9]+$' post=0.005 runs=3 fidelity=0  (4 cores, net10.0, 2026-11-28, after the review fixes, MaxTriangleGrowth 0.05; run in a session container, a GitHub-hosted re-run is to come; summaries only, per-case lines removed); one JSON line per case, then the summary
+
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 11.72 | 5.66 / 6.87 | 0 | 0 | 15 / 15 | 3 | 5, 11.99 / 14.55 | 8.8 / 9.4 |
+
+# procedural: post=0.005 runs=3 fidelity=0 without thingi= (summary)
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| primitives | 150 | 27.76 / 31.22 | 29.27 / 32.33 | 0 | 0 | 2 / 2 | 92 | 10, 28.59 / 32.29 | 4.8 / 1.2 |
+| gears | 18 | 4.50 / 11.42 | 2.64 / 8.96 | 0 | 0 | 0 / 0 | 18 | 0, 4.50 / 11.42 | 0.3 / 2.0 |
+| tubes | 24 | 4.37 / 4.43 | 3.45 / 3.45 | 0 | 0 | 23 / 23 | 1 | 0, 4.37 / 4.43 | 0.2 / 0.1 |
+
+# variants: the same command with post_variant=<v> or post=<band> (summaries only)
+### twosided
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal, twosided
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 11.72 | 5.66 / 6.87 | 0 | 0 | 15 / 15 | 1 | 5, 11.99 / 14.55 | 9.0 / 20.1 |
+### free
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal, free
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 13.18 | 5.66 / 7.53 | 0 | 0 | 15 / 15 | 3 | 7, 13.51 / 18.22 | 9.6 / 15.1 |
+### free,merge
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal, free,merge
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 13.82 | 5.66 / 7.55 | 0 | 0 | 15 / 15 | 3 | 7, 13.51 / 19.13 | 9.4 / 16.7 |
+### c60
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal, c60
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 15.61 | 5.66 / 7.38 | 0 | 0 | 15 / 15 | 3 | 2, 10.46 / 17.03 | 9.1 / 10.2 |
+### c180
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.005 x diagonal, c180
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 17.60 | 5.66 / 12.72 | 0 | 0 | 15 / 15 | 3 | 0, 9.67 / 17.60 | 8.7 / 20.2 |
+### band 0.002
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.002 x diagonal
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 11.31 | 5.66 / 5.90 | 0 | 0 | 15 / 15 | 0 | 4, 11.35 / 13.27 | 9.1 / 10.6 |
+### band 0.02
+## RemeshQualityPass after MinTriangleQuality = 0.2, band 0.02 x diagonal
+| group | cases | p01 mean before / after | p01 median before / after | min angle lower after | new self-int. pairs (cases) | not clean before / after | result in band | sector bound < 20: cases, p01 mean of the others before / after | remesh s / pass s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| thingi | 20 | 9.67 / 12.45 | 5.66 / 7.32 | 0 | 0 | 15 / 15 | 15 | 8, 14.44 / 18.64 | 9.9 / 7.3 |

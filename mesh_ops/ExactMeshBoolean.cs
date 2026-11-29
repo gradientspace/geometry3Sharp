@@ -7,6 +7,50 @@ using System.Runtime.CompilerServices;
 namespace g3
 {
     /// <summary>
+    /// Input-face provenance of one triangle of an <see cref="ExactMeshBoolean"/> result: which input mesh and which
+    /// triangle of that mesh produced it, and whether its orientation is reversed relative to that input triangle
+    /// (for example on the cut cavity of a Difference, or after input reorientation).
+    /// </summary>
+    public struct TriangleProvenance : IEquatable<TriangleProvenance>
+    {
+        /// <summary> index into the input meshes (0 for MeshA, 1 for MeshB, or index into Meshes), or -1 if none </summary>
+        public int MeshIndex;
+        /// <summary> triangle id in the corresponding input mesh, or -1 if none </summary>
+        public int SourceTriangle;
+        /// <summary> true if the output triangle's orientation is opposite to the source input triangle </summary>
+        public bool Reversed;
+
+        /// <summary> sentinel value for an unused triangle id or missing provenance </summary>
+        public static readonly TriangleProvenance None = new TriangleProvenance { MeshIndex = -1, SourceTriangle = -1, Reversed = false };
+
+        /// <summary> true if MeshIndex and SourceTriangle are non-negative </summary>
+        public bool IsValid { get { return MeshIndex >= 0 && SourceTriangle >= 0; } }
+
+        /// <summary> exact component-wise equality </summary>
+        public bool Equals(TriangleProvenance other)
+        {
+            return MeshIndex == other.MeshIndex && SourceTriangle == other.SourceTriangle && Reversed == other.Reversed;
+        }
+
+        /// <summary> exact component-wise equality </summary>
+        public override bool Equals(object obj)
+        {
+            return obj is TriangleProvenance other && Equals(other);
+        }
+
+        /// <summary> deterministic integer hash </summary>
+        public override int GetHashCode()
+        {
+            return ((MeshIndex * 397) ^ (SourceTriangle * 17)) ^ (Reversed ? 1 : 0);
+        }
+
+        /// <summary> exact equality </summary>
+        public static bool operator ==(TriangleProvenance a, TriangleProvenance b) { return a.Equals(b); }
+        /// <summary> exact inequality </summary>
+        public static bool operator !=(TriangleProvenance a, TriangleProvenance b) { return a.Equals(b) == false; }
+    }
+
+    /// <summary>
     /// Boolean operations (union, intersection, difference) of two triangle meshes, with exact arithmetic:
     /// the intersection curves, the retriangulation and the inside/outside decisions are computed exactly
     /// (ExactMeshArrangement), so touching, coplanar and nearly degenerate configurations give a closed
@@ -334,9 +378,15 @@ namespace g3
         /// <summary>
         /// triangles that could not be added to the result mesh and got copies of some of their vertices: at an edge with
         /// more than two triangles that could not be split, or at an edge they would run the same way as the triangle
-        /// there (see ConflictEdges); expected to be 0 for closed inputs
+        /// there (see ConflictEdges); or at a vertex that already has 32,766 triangles (a DMesh3 vertex count is a short, #1693: the triangle takes a copy of
+        /// that vertex, one copy for the following ones that fit it). Expected to be 0 for closed inputs whose result has no vertex that large
         /// </summary>
         public int NonManifoldTriangles;
+        /// <summary>
+        /// triangles that could not be added to the result at all, not even with copies of all their vertices (a degenerate piece that no copy can make a triangle of):
+        /// they are missing from Result. Expected to be 0
+        /// </summary>
+        public int DroppedTriangles;
         /// <summary>
         /// edges where the kept pieces cannot all be joined as neighbours that run the edge in opposite directions (two
         /// that run it the same way, or pieces left without such a neighbour around the edge), so that the result is open
@@ -360,7 +410,10 @@ namespace g3
         /// component (the exact signed crossings of a ray from its centroid into its front side with the other triangles of the
         /// mesh) is odd and negative, so that the front of the surface is inside the solid it bounds (a consistently inverted cube:
         /// 1, and its solid is empty). Computed only with CountInsideOutCells (else 0), in every Orientation mode, also on success; 0 after Orientation = ByNesting of an
-        /// embedded input (the solid is then what the surface encloses). Exact, no tolerance; for an input that self-intersects
+        /// embedded input (the solid is then what the surface encloses). ByNesting does not change it for an input that is not
+        /// embedded (SelfIntersectingPairs of its own arrangement above 0): such an input keeps its given orientation, so a
+        /// consistently oriented, self-intersecting input with an inside-out part (eg a box with a face pushed through the opposite
+        /// one) is counted in every mode. Exact, no tolerance; for an input that self-intersects
         /// it reads the one triangle of each component, so a component that is inside-out only in part is not seen. An
         /// overlapping or nested shell with the right orientation for the winding number (eg a cavity wall given outward: its
         /// front is inside the solid, the winding number there is 1) is not counted: that is a union, not an inversion.
@@ -372,6 +425,16 @@ namespace g3
         /// known whether they are inside-out; not part of InsideOutCells. SolidBooleanPipeline refuses them like inside-out ones
         /// </summary>
         public int InsideOutUndecided;
+        // (internal, for the messages of SolidBooleanPipeline) per input of Compute(): its part of InsideOutCells (null without
+        // CountInsideOutCells), and with Orientation = ByNesting the SelfIntersectingPairs of its own one-mesh arrangement (0:
+        // embedded, so nesting oriented it; > 0: not embedded, the given orientation stayed; -1: not closed modulo 2, not tested);
+        // null in the other modes
+        internal int[] InsideOutCellsOfInput;
+        // (internal, for SolidBooleanReport.InputsWithWindingOutsideZeroOne) per input of Compute(): the winding number of the closed (not sheet) input
+        // is outside {0, 1} on a side of some classified piece (it overlaps itself: 2 or more, or it is inside out: -1); null before the classification
+        // ran (also after a failure before it)
+        internal bool[] WindingOutsideZeroOneOfInput;
+        internal int[] NestingSelfIntersectingPairsOfInput;
         // tests: called with the input triangle of each component's ray before it is shot (it may throw InvalidOperationException,
         // as a ray that finds no direction does)
         internal Action<int> CountRayObserverForTests;
@@ -420,6 +483,13 @@ namespace g3
         /// double.
         /// </summary>
         public bool SafeRounding = true;
+        /// <summary>
+        /// false (default): nothing beyond the result is kept. true: Compute() also keeps, per piece of the arrangement, what the
+        /// classification decided (kept, flipped, the coplanar stack and the winding numbers in front of the pieces with one), for
+        /// <see cref="BooleanVolumeGradient"/>. Recording only: it changes no decision and no result; it costs memory linear in the
+        /// pieces and is read after Compute() until the next one
+        /// </summary>
+        public bool RetainClassification = false;
 
         /// <summary> for tests (issue 789): ExactMeshArrangement.HashSalt and SingleShard of the arrangement </summary>
         internal int ArrangementHashSalt;
@@ -480,7 +550,8 @@ namespace g3
         /// <summary>
         /// positions in Result where two or more vertices lie: where the solid touches itself (at a point, or along an edge
         /// split into manifold pairs, see the class comment), plus contacts the rounding made and SafeRounding left
-        /// (Rounding.RemainingFalseContacts). Result is manifold with its duplicated vertices; welded by position (eg
+        /// (Rounding.RemainingFalseContacts), plus the copies of a vertex that has more than 32,766 triangles in the result (a DMesh3 vertex count is a short, #1693;
+        /// the copy is a seam: NonManifoldTriangles counts its triangles). Result is manifold with its duplicated vertices; welded by position (eg
         /// written to STL and read back) it is not manifold there. 0 for a result without contacts
         /// </summary>
         public int Contacts;
@@ -498,6 +569,34 @@ namespace g3
         /// rounded exact coordinates are needed.
         /// </summary>
         public ExactPoint3[] ResultExactVertices;
+        /// <summary>
+        /// When true (default false), Result enables TriangleGroups and every output triangle carries the group id of
+        /// its supporting input triangle (0 for inputs without TriangleGroups), plus GroupOffsets[meshIndex] if set.
+        /// Both RegionClipping and ExactPlanarSimplify preserve boundaries between different output groups so material
+        /// or CAD face seams are never merged across. Bit-identical to the default path when false.
+        /// </summary>
+        public bool PreserveTriangleGroups = false;
+        /// <summary>
+        /// Optional per-input integer offset added to each input mesh's triangle group id when PreserveTriangleGroups is
+        /// true (indexed by input mesh index; entries past the array length default to 0). Useful when multiple inputs
+        /// share overlapping group id ranges (for example 0..5 on two boxes) and should stay distinct in Result.
+        /// </summary>
+        public int[] GroupOffsets;
+        /// <summary>
+        /// When true (default false), Compute() populates <see cref="ResultProvenance"/> with per-triangle
+        /// (MeshIndex, SourceTriangle, Reversed) provenance. ExactPlanarSimplify keeps each input triangle in its own
+        /// simplification group so every output triangle's vertices lie on its cited source triangle (up to rounding
+        /// drift); triangles locally edited by SafeRounding are re-derived to their nearest pre-rounding source triangle.
+        /// </summary>
+        public bool TrackFaceProvenance = false;
+        /// <summary>
+        /// Per-triangle provenance of Result, indexed by Result triangle id (length Result.MaxTriangleID); unused
+        /// triangle ids hold <see cref="TriangleProvenance.None"/>. Null unless TrackFaceProvenance is true and
+        /// Compute() succeeded.
+        /// </summary>
+        public TriangleProvenance[] ResultProvenance { get; private set; }
+        // (for SolidBooleanPipeline's OnlyThinComponents path: provenance of Rounding.Mesh even when StrictRounding cleared Result/ResultProvenance)
+        internal TriangleProvenance[] RoundingProvenance;
         /// <summary>
         /// per input mesh: winding numbers exact (closed mesh, after flipped triangles are reoriented) or generalized
         /// (open mesh)
@@ -596,6 +695,14 @@ namespace g3
         /// all of its source's coplanar triangles, for A/B tests; the same stacks)
         /// </summary>
         internal bool CoplanarBoxFilter = true;
+        /// <summary>
+        /// #1630: the coplanar stacks of the pieces of an input triangle with at least CoplanarWalkMinCoplanar coplanar triangles and CoplanarWalkMinPieces pieces
+        /// are carried from piece to piece across the edges they share (one exact scan for the first piece, then only the coplanar triangles whose boundary the crossed
+        /// edge lies on are tested again) instead of a scan per piece; the same stacks in the same order (docs/design/COPLANAR_FAN_DIAGNOSIS.md, COPLANAR_PROPAGATION.md).
+        /// False: the scan of every piece, for A/B tests; 0 and 0 walk every source with coplanar triangles
+        /// </summary>
+        internal bool CoplanarWalk = true;
+        internal int CoplanarWalkMinCoplanar = 16, CoplanarWalkMinPieces = 8;
         /// <summary> #1047: L2's exact sides of a piece's centroid, per triangle and piece, computed once per cluster (off: per test, for A/B tests) </summary>
         internal bool MemoTracedSides = true;
         /// <summary> tests: keep the coplanar stack of every piece (StacksPerPiece; null for a piece without one) </summary>
@@ -783,12 +890,22 @@ namespace g3
 
         ExactMeshArrangement arr;
 
+        /// <summary>
+        /// #1630, stage 2 of docs/design/COPLANAR_REGION_CLIPPING.md (internal, off by default): region clipping. A flat edge of a region (a set of triangles
+        /// of one mesh in one exact plane joined through edges that traverse in opposite directions) does not cut the coplanar triangles of the other
+        /// meshes. A piece is output from the stack's first triangle as before: the members of a stack are triangles of other meshes, so the region of the lowest rank is that of the lowest mesh.
+        /// The result is the same surface; the triangulation of coplanar clusters differs. The stack walk is not used with it.
+        /// </summary>
+        internal bool RegionClipping = true;
+
         // the arrangement of Compute() with this instance's settings (also the one-mesh arrangement of nest_input)
         ExactMeshArrangement new_arrangement(List<DMesh3> inputs)
         {
             return new ExactMeshArrangement(inputs) { SelfIntersections = true, DisableFilters = DisableFilters, CandidateBatchSize = CandidateBatchSize,
                 FixedWidthPoints = FixedWidthPoints, MaxPieces = MaxPieces, Cancellation = Cancellation, LocalFilters = LocalTriangulationFilters,
-                HashSalt = ArrangementHashSalt, SingleShard = ArrangementSingleShard, PreDecideCoplanar = ArrangementPreDecideCoplanar };
+                HashSalt = ArrangementHashSalt, SingleShard = ArrangementSingleShard, PreDecideCoplanar = ArrangementPreDecideCoplanar,
+                RecordEdgeLines = CoplanarWalk && RegionClipping == false, EdgeLinesMinCoplanar = CoplanarWalkMinCoplanar, RegionClipping = RegionClipping,
+                PreserveTriangleGroups = PreserveTriangleGroups };
         }
 
         /// <summary>
@@ -807,10 +924,17 @@ namespace g3
             Status = BooleanStatus.NotComputed;
             Rounding = null;
             ResultExactVertices = null;
+            ResultProvenance = null;
+            RoundingProvenance = null;
+            currentPrepared = null;
             // (the meshes or the operation may have changed since the last call)
-            IntersectingPairs = SelfIntersectingPairs = NonManifoldEdges = NonManifoldTriangles = SplitNonManifoldEdges = ConflictEdges = Patches = RemovedVertices = 0;
+            IntersectingPairs = SelfIntersectingPairs = NonManifoldEdges = NonManifoldTriangles = DroppedTriangles = SplitNonManifoldEdges = ConflictEdges = Patches = RemovedVertices = 0;
+            fullVertexCopies = null;
             SplitBowtieVertices = 0;
             ReorientedTriangles = Contacts = InsideOutCells = InsideOutUndecided = 0;
+            InsideOutCellsOfInput = null;
+            WindingOutsideZeroOneOfInput = null;
+            NestingSelfIntersectingPairsOfInput = null;
             ExactWindingA = ExactWindingB = false;
             ExactWinding = null;
             openWithoutEffect = new List<int>();
@@ -827,6 +951,7 @@ namespace g3
             arr = null;
             bounds.Clear();
             windingTrees.Clear();
+            antipodalWindingTrees.Clear();
             antipodalSegments.Clear();
             antipodalFar.Clear();
             segmentProjections.Clear();
@@ -836,6 +961,9 @@ namespace g3
             CertificateKeep = CertificateFlip = null;
             CertificateAssembled = null;
             antipodalUndecided = 0;
+            antipodalWide = 0;
+            antipodalUnresolved = 0;
+            antipodalFastWinding = 0;
             antipodalSnapped = 0;
             hierUsed = hierFallbacks = 0;
             perPatchDecided = perPatchSaved = 0;
@@ -895,6 +1023,7 @@ namespace g3
                 }
             if (Orientation == OrientationModes.ByNesting) {
                 // (each input on its own: its nesting is that of its own triangles; the ray is exact, see nest_input)
+                NestingSelfIntersectingPairsOfInput = new int[inputs.Count];
                 for (int m = 0; m < inputs.Count; ++m) {
                     if (sheet != null && sheet[m])
                         continue;       // (a sheet is used as given: it is never oriented)
@@ -979,7 +1108,21 @@ namespace g3
                 Result = null;
                 return fail(BooleanStatus.SheetRefused, SheetError);
             }
-            if (RecordCertificate) {
+            // (#1587: before the certificate takes the classification, so a failed run keeps none)
+            if (Cancellation.IsCancellationRequested == false) {
+                Counts["antipodal_undecided"] = antipodalUndecided;
+                Counts["antipodal_wide"] = antipodalWide;
+                Counts["antipodal_unresolved"] = antipodalUnresolved;
+                Counts["antipodal_fast_winding"] = antipodalFastWinding;
+                if (antipodalUnresolved > antipodalFastWinding) {
+                    // (only with UnresolvedByFastWinding false: a piece whose generalized winding number nothing decided is
+                    // not read as outside, silently)
+                    Result = null;
+                    arr.Trees = null;
+                    return fail(BooleanStatus.OpenInput, unresolved_error());
+                }
+            }
+            if (RecordCertificate || RetainClassification) {
                 CertificateKeep = (bool[])keep.Clone();
                 CertificateFlip = (bool[])flip.Clone();
             }
@@ -996,7 +1139,6 @@ namespace g3
             Counts["winding_plane_sides"] = windingSides;
             Counts["winding_plane_sides_exact"] = windingExactSides;
             Counts["antipodal_meshes"] = antipodalSegments.Count;
-            Counts["antipodal_undecided"] = antipodalUndecided;
             Counts["l1_patch_decided"] = perPatchDecided;
             Counts["l1_evaluations_saved"] = perPatchSaved;
             Counts["l2_traced"] = tracedCount;
@@ -1019,6 +1161,7 @@ namespace g3
             // (lever 1: the evaluations decided by the hierarchical sum, and those it handed to the full sum)
             Counts["antipodal_hierarchical"] = hierUsed;
             Counts["antipodal_hierarchical_fallbacks"] = hierFallbacks;
+            currentPrepared = prepared;
             Result = assemble(keep, flip);
             if (RecordCertificate)
                 CertificateAssembled = new DMesh3(Result, false, MeshComponents.None);
@@ -1027,6 +1170,29 @@ namespace g3
                 return cancelled();
             Counts["removed_vertices"] = RemovedVertices;
             if (SafeRounding) {
+                Index3i[] beforeTris = null;
+                TriangleProvenance[] beforeProv = null;
+                int[] beforeGroup = null;
+                Vector3d[] beforeVerts = null;
+                if (TrackFaceProvenance || PreserveTriangleGroups) {
+                    int maxT = Result.MaxTriangleID;
+                    beforeTris = new Index3i[maxT];
+                    for (int tid = 0; tid < maxT; ++tid)
+                        beforeTris[tid] = Result.IsTriangle(tid) ? Result.GetTriangle(tid) : new Index3i(-1, -1, -1);
+                    if (TrackFaceProvenance) {
+                        beforeProv = ResultProvenance;
+                    } else {
+                        beforeGroup = new int[maxT];
+                        for (int tid = 0; tid < maxT; ++tid)
+                            if (Result.IsTriangle(tid))
+                                beforeGroup[tid] = Result.GetTriangleGroup(tid);
+                        int maxV = Result.MaxVertexID;
+                        beforeVerts = new Vector3d[maxV];
+                        for (int vid = 0; vid < maxV; ++vid)
+                            if (Result.IsVertex(vid))
+                                beforeVerts[vid] = Result.GetVertex(vid);
+                    }
+                }
                 bool[] fixedV = resultFixed;
                 int[] pointId = resultPointId;
                 Rounding = new MeshRoundingRepair(Result) {
@@ -1056,11 +1222,18 @@ namespace g3
                 Counts["rounding_scale_disparity"] = Rounding.ScaleDisparity;
                 Counts["rounding_scale_not_finite"] = Rounding.ScaleNotFinite ? 1 : 0;
                 Counts["rounding_outside_range"] = Rounding.OutsideRange ? 1 : 0;
+                if (TrackFaceProvenance) {
+                    rederive_provenance(prepared, beforeTris, beforeProv);
+                    RoundingProvenance = ResultProvenance;
+                } else if (PreserveTriangleGroups) {
+                    rederive_groups(beforeTris, beforeVerts, beforeGroup);
+                }
                 if (StrictRounding && Rounding.IsClean == false) {
                     Error = string.Format(System.Globalization.CultureInfo.InvariantCulture,
                         "rounding not clean within the bound {0:G3}: {1} intersecting pairs, {2} degenerate triangles, {7} contacts made by the rounding left, eg at {3:R} {4:R} {5:R}; the smallest edit rejected by the bound needed {6:G3}; {8} components kept that the bound took as thin (scale disparity); {10} components removed that their coordinates resolve (still defective, or changed by the repair){9}",
                         new object[] { Rounding.MaxLength, Rounding.RemainingIntersections, Rounding.RemainingDegenerate, Rounding.RemainingDefectAt.x, Rounding.RemainingDefectAt.y, Rounding.RemainingDefectAt.z, Rounding.SmallestRejectedDrift, Rounding.RemainingFalseContacts, Rounding.ScaleDisparity, (Rounding.ScaleNotFinite ? "; the scale is not finite (a diagonal overflows), every edit rejected" : "") + (Rounding.OutsideRange ? "; the coordinates are outside the supported range (2^-200 .. 2^200), the rounding did not run" : "") + (Rounding.EvaluationLimitReached ? "; the repair stopped at its effort limit: the smallest rejected edit is the smallest of those proposed before it" : ""), Rounding.RemovedResolvable });
                     Result = null;
+                    ResultProvenance = null;
                     Status = BooleanStatus.RoundingNotClean;
                     return false;
                 }
@@ -1396,6 +1569,8 @@ namespace g3
             PreparedInput p = prepare_input(mesh, nest, CountInsideOutCells);
             if (nest.Stopped)
                 return BooleanStatus.Cancelled;
+            if (NestingSelfIntersectingPairsOfInput != null)
+                NestingSelfIntersectingPairsOfInput[m] = nest.Tested ? nest.SelfIntersectingPairs : -1;
             if (nest.Inconsistent > 0) {
                 error = "input mesh " + m + " is closed modulo 2 but not embedded (" + nest.SelfIntersectingPairs + " pairs of its triangles meet beyond a common edge or vertex: " +
                     "self-intersections or coincident faces), and " + nest.Inconsistent + " of its triangles disagree with the orientation of the rest of their component: " +
@@ -1442,6 +1617,8 @@ namespace g3
             ExactMeshBoolean one;               // the instance whose arrangement is the one-mesh arrangement of mesh
             int[] triangleOf;                   // per triangle id of mesh: its index in that arrangement
             bool begun;
+            /// <summary> the one-mesh arrangement was computed (the mesh is closed modulo 2); Embedded and SelfIntersectingPairs are meaningful only then </summary>
+            public bool Tested => begun && !Stopped;
             /// <summary> the arrangement of the mesh has no pair of triangles that meet beyond a common edge or vertex </summary>
             public bool Embedded;
             /// <summary> cancelled while the arrangement was computed </summary>
@@ -1536,6 +1713,7 @@ namespace g3
         int count_inside_out(PreparedInput[] prepared)
         {
             int count = 0;
+            InsideOutCellsOfInput = new int[prepared.Length];
             bool[] seen = null;
             for (int m = 0; m < prepared.Length; ++m) {
                 PreparedInput p = prepared[m];
@@ -1562,8 +1740,10 @@ namespace g3
                         InsideOutUndecided++;
                         continue;
                     }
-                    if (chi < 0 && (chi & 1) != 0)
+                    if (chi < 0 && (chi & 1) != 0) {
                         count++;
+                        InsideOutCellsOfInput[m]++;
+                    }
                 }
             }
             return count;
@@ -1675,6 +1855,13 @@ namespace g3
         }
 
         // the text of Status OpenInput: the open inputs by index, and the ways to state what an open input is
+        // #1587: the Error of Status OpenInput where an open mesh's generalized winding number is undecided (antipodalUnresolved)
+        string unresolved_error()
+        {
+            const string text = "ExactMeshBoolean: the generalized winding number of an open input is undecided at {0} evaluations (Counts[\"antipodal_unresolved\"]): the piece's centroid lies within the rounding error of a boundary edge of the open mesh, or no ray gave a value whose error bound decides the threshold 1/2. Such a piece is not classified as outside; close the open mesh, or keep the other meshes away from its boundary edges";
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, text, new object[] { antipodalUnresolved });
+        }
+
         string open_input_error()
         {
             var open = new List<string>();
@@ -1699,6 +1886,7 @@ namespace g3
         bool cancelled()
         {
             Result = null;
+            ResultProvenance = null;
             return fail(BooleanStatus.Cancelled, "cancelled");
         }
 
@@ -1886,6 +2074,19 @@ namespace g3
             }
         }
 
+        /// <summary>
+        /// the operation on a dense vector of winding numbers (one per mesh), as the classification decides it
+        /// (BooleanVolumeGradient: also for the vectors of the other orders of a coplanar stack, which a WindingPredicate is
+        /// then called with)
+        /// </summary>
+        internal bool InsideOf(int[] winding)
+        {
+            var all = new List<int>(winding.Length);
+            for (int m = 0; m < winding.Length; ++m)
+                all.Add(m);
+            return inside(winding, all);
+        }
+
 
         [MethodImpl(JitHints.Optimize)]
         void classify(out bool[] keep, out bool[] flip)
@@ -1901,8 +2102,20 @@ namespace g3
             var stack = new List<int>[n];
             bool[] representative = new bool[n];
             double[] coplanarBoxes = coplanar_boxes();
-            gParallel.ForRange(n, (i) => representative[i] = coplanar_stack(output[i], coplanarBoxes, out stack[i]));
-            StacksPerPiece = RecordStacks ? stack : null;
+            // (#1630: the sources that are walked; their pieces are not scanned one by one)
+            List<int> walks = CoplanarWalk && RegionClipping == false ? walked_sources(output) : null;
+            bool[] walked = null;
+            if (walks != null && walks.Count > 0) {
+                walked = new bool[n];
+                for (int w = 0; w < walks.Count; w += 2)
+                    for (int i = walks[w]; i < walks[w + 1]; ++i)
+                        walked[i] = true;
+            }
+            gParallel.ForRange(n, (i) => { if (walked == null || walked[i] == false) representative[i] = coplanar_stack(output[i], coplanarBoxes, out stack[i]); });
+            if (walked != null)
+                gParallel.ForRange(walks.Count / 2, (w) => coplanar_walk(output, walks[2 * w], walks[2 * w + 1], coplanarBoxes, representative, stack));
+            arr.ReleaseEdgeLines();       // (#1630: the edge planes are read by the walk only)
+            StacksPerPiece = (RecordStacks || RetainClassification) ? stack : null;
             steps.LapMicroseconds("classification.stacks");
 
             // patches: pieces of one mesh connected across edges that are not on an intersection curve, with
@@ -1960,6 +2173,9 @@ namespace g3
                     antipodalFar[m].Segments = antipodalFar[m].Shift > 0 ? antipodal_grid(segments, antipodalFar[m].Shift) : antipodalSegments[m];
                     if (AntipodalHierarchical && segments.Length / 2 >= AntipodalTreeMinSegments)
                         antipodalFar[m].Tree = AntipodalTree.Build(antipodalFar[m].Segments);
+                    // (#1587: the fast-winding tree of the rim's branch, built on first use; the dictionary is filled here,
+                    // serially, and only read by the parallel evaluation)
+                    antipodalWindingTrees[m] = new TreeSlot();
                 }
             }
             // the fast-winding trees of the other open meshes, concurrently (each is independent, built from its own
@@ -2034,7 +2250,10 @@ namespace g3
             }
 
             int[] winding = new int[nm];
-            int[][] front = RecordCertificate ? new int[n][] : null;
+            // (the closed inputs whose winding number leaves {0, 1} on a side of a piece, read from the numbers the classification has anyway)
+            bool[] outsideZeroOne = new bool[nm];
+            // (RetainClassification: only the pieces with a coplanar stack, for the contact regions of BooleanVolumeGradient)
+            int[][] front = (RecordCertificate || RetainClassification) ? new int[n][] : null;
             bool[] isTouched = new bool[nm];
             var touched = new List<int>();
             Action<int, int> add = (m, d) => {
@@ -2079,8 +2298,11 @@ namespace g3
                     for (int m = 0; m < nm; ++m)
                         if (sheetFront[m] != null && sheetFront[m][i] != 0)
                             add(m, sheetFront[m][i]);
-                if (front != null)
+                if (front != null && (RecordCertificate || stack[i] != null))
                     front[i] = (int[])winding.Clone();
+                foreach (int m in touched)
+                    if (ExactWinding[m] && (winding[m] < 0 || winding[m] > 1))
+                        outsideZeroOne[m] = true;
                 bool inFront = inside(winding, touched);
                 foreach (int m in openInputs) {
                     mine[m] = ot.Mesh == m;
@@ -2103,6 +2325,8 @@ namespace g3
                         var U = arr.Triangles[ti];
                         if (sheetRole != null && sheetRole[U.Mesh])
                             continue;
+                        if (RegionClipping && region_listed_before(stack[i], ti))
+                            continue;
                         int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                         add(U.Mesh, (dot > 0) ? 1 : -1);
                     }
@@ -2111,6 +2335,9 @@ namespace g3
                     for (int m = 0; m < nm; ++m)
                         if (sheetFront[m] != null && sheetFront[m][i] != sheetBack[m][i])
                             add(m, sheetBack[m][i] - sheetFront[m][i]);
+                foreach (int m in touched)
+                    if (ExactWinding[m] && (winding[m] < 0 || winding[m] > 1))
+                        outsideZeroOne[m] = true;
                 bool inBack = inside(winding, touched);
                 keep[i] = inFront != inBack;
                 flip[i] = inFront;
@@ -2136,6 +2363,7 @@ namespace g3
                 if (matters[m] && effect[m] == false)
                     classifiedWithoutEffect.Add(m);
             CertificateFront = front;
+            WindingOutsideZeroOneOfInput = outsideZeroOne;
             steps.LapMicroseconds("classification.decisions");
         }
 
@@ -2174,6 +2402,8 @@ namespace g3
                     foreach (int ti in stack[i]) {
                         var U = arr.Triangles[ti];
                         if (U.Mesh != 0)
+                            continue;
+                        if (RegionClipping && region_listed_before(stack[i], ti))
                             continue;
                         int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                         b += (dot > 0) ? 1 : -1;
@@ -2373,6 +2603,150 @@ namespace g3
             }
             System.Threading.Interlocked.Add(ref coplanarTests, tests);
             return representative;
+        }
+
+        // RegionClipping: the stack lists every input triangle that contains the piece's centroid; a centroid on a flat edge of a region is in two
+        // triangles of it, which are one member (one crossing of the stack): true if an earlier entry of the stack is in the region of triangle ti
+        // (the source, the first entry, stands for its own region)
+        bool region_listed_before(List<int> stack, int ti)
+        {
+            int r = arr.RegionKey(ti);
+            foreach (int x in stack) {
+                if (x == ti)
+                    return false;
+                if (arr.RegionKey(x) == r)
+                    return true;
+            }
+            return false;
+        }
+
+        // #1630: the runs of pieces (start, end, as pairs in the list) of the input triangles that are walked: the pieces of a source are consecutive in the output,
+        // and the arrangement kept the edge planes of its edges (RecordEdgeLines: it has at least CoplanarWalkMinCoplanar coplanar triangles)
+        List<int> walked_sources(List<ExactMeshArrangement.OutputTriangle> output)
+        {
+            var runs = new List<int>();
+            int n = output.Count;
+            for (int s = 0; s < n; ) {
+                int e = s + 1, source = output[s].Source;
+                while (e < n && output[e].Source == source)
+                    ++e;
+                var src = arr.Triangles[source];
+                if (e - s >= CoplanarWalkMinPieces && src.Coplanar.Count >= CoplanarWalkMinCoplanar && src.Coplanar.Count > 0 && arr.EdgeLinesOf(source) != null) {
+                    runs.Add(s);
+                    runs.Add(e);
+                }
+                s = e;
+            }
+            return runs;
+        }
+
+        /// <summary>
+        /// #1630: the coplanar stacks of the pieces output[s .. e) of one input triangle: the first piece by the scan (coplanar_stack), the others from a neighbour across a
+        /// shared edge. A coplanar triangle u contains a piece's centroid or not; two pieces that share an edge are on the same side of the boundary of u unless the
+        /// edge lies on that boundary (the interiors of the two pieces and the edge's relative interior do not meet it: every segment of the boundary of u inside the
+        /// source is a constraint of the triangulation, and an edge of a piece is on it only if it is a part of a constraint segment, and then the arrangement has
+        /// recorded the edge plane of u for the edge), so the stack of the neighbour is the stack of the piece with the triangles whose edge planes are recorded for
+        /// the edge tested again at the new centroid. The lists are built in ascending order as the scan builds them.
+        /// </summary>
+        [MethodImpl(JitHints.Optimize)]
+        void coplanar_walk(List<ExactMeshArrangement.OutputTriangle> output, int s, int e, double[] boxes, bool[] representative, List<int>[] stack)
+        {
+            int count = e - s, source = output[s].Source;
+            var src = arr.Triangles[source];
+            Dictionary<long, int[]> lines = arr.EdgeLinesOf(source);
+            // the neighbours of each piece across its three edges (-1: none), and the key of the edge
+            var neighbour = new int[3 * count];
+            var edgeKey = new long[3 * count];
+            var open = new Dictionary<long, int>(3 * count, EdgeKeyComparer.Instance);
+            for (int i = 0; i < count; ++i) {
+                ExactMeshArrangement.OutputTriangle ot = output[s + i];
+                for (int k = 0; k < 3; ++k) {
+                    int a = k == 0 ? ot.A : k == 1 ? ot.B : ot.C, b = k == 0 ? ot.B : k == 1 ? ot.C : ot.A;
+                    long key = ExactMeshArrangement.EdgeKey(a, b);
+                    int slot = 3 * i + k, other;
+                    neighbour[slot] = -1;
+                    edgeKey[slot] = key;
+                    if (open.TryGetValue(key, out other)) {
+                        neighbour[slot] = other / 3;
+                        neighbour[other] = i;
+                    }
+                    else
+                        open[key] = slot;
+                }
+            }
+            representative[s] = coplanar_stack(output[s], boxes, out stack[s]);
+            var seen = new bool[count];
+            var queue = new int[count];
+            int head = 0, tail = 0;
+            queue[tail++] = 0;
+            seen[0] = true;
+            long tests = 0;
+            var members = new int[0];
+            while (head < tail) {
+                int p = queue[head++];
+                for (int k = 0; k < 3; ++k) {
+                    int q = neighbour[3 * p + k];
+                    if (q < 0 || seen[q])
+                        continue;
+                    seen[q] = true;
+                    queue[tail++] = q;
+                    List<int> sp = stack[s + p];
+                    int[] planes;
+                    lines.TryGetValue(edgeKey[3 * p + k], out planes);
+                    if (planes == null) {
+                        // (no coplanar triangle has this edge on its boundary: the same side of every one of them)
+                        List<int> copy = null;
+                        if (sp != null) {
+                            copy = new List<int>(sp.Count);
+                            for (int m = 0; m < sp.Count; ++m)
+                                copy.Add(sp[m]);
+                        }
+                        stack[s + q] = copy;
+                        representative[s + q] = representative[s + p];
+                        continue;
+                    }
+                    int c = centroid(output[s + q]);
+                    // (the members of p's stack after the source, in ascending order, then the changes)
+                    int size = sp == null ? 0 : sp.Count - 1;
+                    if (members.Length < size + planes.Length)
+                        members = new int[size + planes.Length];
+                    for (int m = 0; m < size; ++m)
+                        members[m] = sp[m + 1];
+                    foreach (int ui in planes) {
+                        // (a recorded plane is the edge plane of a clipped edge of u, so u is in src.Coplanar: clip_into adds it to the source's list whenever it adds a segment)
+                        ++tests;
+                        bool inside = inside_coplanar(src, arr.Triangles[ui], c);
+                        int at = 0;
+                        while (at < size && members[at] < ui)
+                            ++at;
+                        bool present = at < size && members[at] == ui;
+                        if (inside && present == false) {
+                            for (int m = size; m > at; --m)
+                                members[m] = members[m - 1];
+                            members[at] = ui;
+                            ++size;
+                        }
+                        else if (inside == false && present) {
+                            for (int m = at; m + 1 < size; ++m)
+                                members[m] = members[m + 1];
+                            --size;
+                        }
+                    }
+                    if (size == 0) {
+                        stack[s + q] = null;
+                        representative[s + q] = true;
+                    }
+                    else {
+                        var list = new List<int>(size + 1);
+                        list.Add(source);
+                        for (int m = 0; m < size; ++m)
+                            list.Add(members[m]);
+                        stack[s + q] = list;
+                        representative[s + q] = members[0] > source;
+                    }
+                }
+            }
+            System.Threading.Interlocked.Add(ref coplanarTests, tests);
         }
 
         // #1047: per input triangle that has coplanar triangles (6 entries each: min x, y, z, max x, y, z; NaN for the others),
@@ -3350,14 +3724,14 @@ namespace g3
                                         x1 = -(farM.Scaled[f] - g).Normalized;
                                         status = antipodal_value(g, pm, x1, chi[loc[q]], segs, out w, out bound);
                                     }
-                                    if (status == 0 || status == 1) {
-                                        double value = status == 1 ? 0.5 : snap_half(w, bound);
-                                        if (status == 1)
-                                            System.Threading.Interlocked.Increment(ref antipodalUndecided);
-                                        else if (value != w)
+                                    // (#1587: status 1, the exact centroid next to a segment, goes to the piece's own
+                                    // evaluation below, which does not read it as outside)
+                                    if (status == 0) {
+                                        double value = snap_half(w, bound);
+                                        if (value != w)
                                             System.Threading.Interlocked.Increment(ref antipodalSnapped);
                                         thr[loc[q]] = threshold_generalized(value);
-                                        rem[loc[q]] = (status == 0 && value == w) ? Math.Abs(w - (Math.Floor(w) + 0.5)) - bound - 2e-6 : -1;
+                                        rem[loc[q]] = value == w ? Math.Abs(w - (Math.Floor(w) + 0.5)) - bound - 2e-6 : -1;
                                         tr.Value[j][q] = thr[loc[q]];
                                         tr.Has[j][q] = true;
                                         System.Threading.Interlocked.Increment(ref traced);
@@ -3454,12 +3828,12 @@ namespace g3
 
         /// <summary>
         /// An upper bound of the distance of the exact points whose approximations are gp and gq, off by at most ep and eq per
-        /// coordinate (carry_bound, #1350), times the product with G that the caller takes. Derivation: |c_p - c_q| <= |gp -
-        /// gq| + sqrt(3) (ep + eq), and the computed distance D_c has |gp - gq| <= D_c (1 + 4u) (n = 4, as in boundary_bound),
-        /// with D_c <= K (1 + 4u), K = |gp|_1 + |gq|_1, so D_c (1 + 4u) <= D_c + 4u K (1 + 4u); K_true <= K_c (1 + 4u) (5
-        /// roundings, the deepest term 3) and W = K_c 2^-51 is exact: 4u K (1 + 4u) <= W (1 + 8u). Q = fl(sqrt3_c fl(ep + eq))
-        /// with sqrt3_c = 1.7320508075688774 > sqrt(3): sqrt(3) (ep + eq) <= Q (1 + 3u). Together |c_p - c_q| <= (D_c + Q + W) (1
-        /// + 8u), the sum S = fl(fl(D_c + Q) + W) >= (D_c + Q + W) (1 - u)^2, so |c_p - c_q| <= S (1 + 10.0001u). The result
+        /// coordinate (carry_bound, #1350), times the product with G that the caller takes. Derivation: |c_p - c_q| &lt;= |gp -
+        /// gq| + sqrt(3) (ep + eq), and the computed distance D_c has |gp - gq| &lt;= D_c (1 + 4u) (n = 4, as in boundary_bound),
+        /// with D_c &lt;= K (1 + 4u), K = |gp|_1 + |gq|_1, so D_c (1 + 4u) &lt;= D_c + 4u K (1 + 4u); K_true &lt;= K_c (1 + 4u) (5
+        /// roundings, the deepest term 3) and W = K_c 2^-51 is exact: 4u K (1 + 4u) &lt;= W (1 + 8u). Q = fl(sqrt3_c fl(ep + eq))
+        /// with sqrt3_c = 1.7320508075688774 > sqrt(3): sqrt(3) (ep + eq) &lt;= Q (1 + 3u). Together |c_p - c_q| &lt;= (D_c + Q + W) (1
+        /// + 8u), the sum S = fl(fl(D_c + Q) + W) >= (D_c + Q + W) (1 - u)^2, so |c_p - c_q| &lt;= S (1 + 10.0001u). The result
         /// fl(S f) and then the caller's fl(G * result) round down by u each: f (1 - u)^2 >= 1 + 10.0001u needs f >= 1 +
         /// 12.0002u, so k = 14 (n = 10, c = 4). Before: (D_c + sqrt3_c (ep + eq) + 1e-15 K_c) (1 + 1e-12). No underflow
         /// is assumed (the centroids of pieces of input triangles are far from 2^-1000 of the model)
@@ -5031,6 +5405,9 @@ namespace g3
         }
 
         readonly Dictionary<int, DMeshAABBTree3> windingTrees = new Dictionary<int, DMeshAABBTree3>();
+        // #1587: per Antipodal mesh, its fast-winding tree for the rim's branch of antipodal_front_winding, built on first use
+        readonly Dictionary<int, TreeSlot> antipodalWindingTrees = new Dictionary<int, TreeSlot>();
+        sealed class TreeSlot { public DMeshAABBTree3 Tree; }
 
         // the tree of an open mesh for its fast winding numbers: classify builds one for every open mesh off the Antipodal
         // path before its parallel loops, which only read here (#882: a lazy build inside them raced on the dictionary).
@@ -5039,7 +5416,18 @@ namespace g3
         DMeshAABBTree3 winding_tree(int mesh)
         {
             DMeshAABBTree3 tree;
-            if (windingTrees.TryGetValue(mesh, out tree) == false)
+            TreeSlot slot;
+            // (#1587: an Antipodal mesh's tree, for the rim's branch: built on first use; two threads that ask at once may
+            // both build it, from the mesh only, so the same tree, and the first one published is used by all)
+            if (windingTrees.TryGetValue(mesh, out tree) == false && antipodalWindingTrees.TryGetValue(mesh, out slot)) {
+                tree = System.Threading.Volatile.Read(ref slot.Tree);
+                if (tree == null) {
+                    System.Threading.Interlocked.CompareExchange(ref slot.Tree, new_winding_tree(mesh), null);
+                    tree = System.Threading.Volatile.Read(ref slot.Tree);
+                }
+                return tree;
+            }
+            if (tree == null)
                 throw new InvalidOperationException("ExactMeshBoolean: no fast-winding tree was built for open mesh " + mesh);
             return tree;
         }
@@ -5081,6 +5469,10 @@ namespace g3
                     continue;
                 Index3i t = m.GetTriangle(U.Tid);
                 w -= MathUtil.TriSolidAngle(m.GetVertex(t.a), m.GetVertex(t.b), m.GetVertex(t.c), ref pv) / MathUtil.FourPI;
+                // (RegionClipping: a centroid on a flat edge of a region lies in two of its triangles: one sheet, one -1/2 or +1/2; the solid angles
+                // above stay per triangle, the tree evaluates each of them)
+                if (stack != null && RegionClipping && region_listed_before(stack, ti))
+                    continue;
                 int dot = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ);
                 w -= (dot > 0) ? 0.5 : -0.5;
             }
@@ -5108,7 +5500,9 @@ namespace g3
         /// bound of k + 1/2 but not equal to it is read as k + 1/2 too (the threshold gives k): the one place where the
         /// result is not exact; the bound is about 1e-13 per boundary segment (1e-10 at 1000 segments), more for a
         /// centroid next to a segment, at most 1e-6 in all (a ray with a larger bound, or with an ill-conditioned term, is
-        /// replaced; on or next to a segment the centroid is undecided anyway). The bound depends on the ray: an exact tie is snapped with every
+        /// replaced). #1587: a value that no ray decides so is evaluated once more with the wide bound (WideBound), taken
+        /// only where it decides the threshold, and a centroid that this does not decide either (within the rounding of a
+        /// segment) gets the fast winding number (the rim's branch, counted). The bound depends on the ray: an exact tie is snapped with every
         /// ray, a value within the bound of a tie but not on it can be snapped with one ray and not with another (one Seed
         /// gives one result). The sum uses portable_atan2, so the value is the same bits on CoreCLR and .NET Framework.
         /// </summary>
@@ -5144,6 +5538,10 @@ namespace g3
             double pm = Math.Abs(p.x) + Math.Abs(p.y) + Math.Abs(p.z);
             if (far.Shift > 0)
                 segments = far.Segments;
+            // (#1587: the rays whose bound was too large, for the wide bound below)
+            int[] rays = null;
+            int tried = 0;
+            bool onSegment = false;
             for (int attempt = 0; attempt < 20; ++attempt) {
                 int j;
                 // (attempts continue the hash sequence of front_crossings: a new far point each time)
@@ -5165,12 +5563,19 @@ namespace g3
                 }
                 int status = antipodal_value(p, pm, x1, chi, segments, out w, out bound);
                 if (status == 1) {
-                    // (the centroid on or next to a segment: undecided whatever the ray)
-                    System.Threading.Interlocked.Increment(ref antipodalUndecided);
-                    return 0.5;
+                    // (the centroid on or next to a segment: undecided whatever the ray; #1587: within about 1.2 tol of
+                    // the angle, no ray and no wider bound decides it: straight to the rim's branch below)
+                    onSegment = true;
+                    break;
                 }
-                if (status == 2)
+                if (status == 2) {
+                    if (rays == null)
+                        rays = new int[40];
+                    rays[2 * tried] = chi;
+                    rays[2 * tried + 1] = j;
+                    tried++;
                     continue;
+                }
                 // a value within the error of a half-integer is that half-integer: just in front of a flat part of an
                 // open sheet the winding number is exactly k + 1/2, and the rounding of the sum must not decide the
                 // threshold (ceil(w - 1/2) reads k + 1/2 as k, whatever the ray)
@@ -5183,10 +5588,48 @@ namespace g3
                 usedFar = j;
                 return snapped;
             }
-            // (no usable ray: undecided, which the threshold reads as outside)
+            // (no usable ray: undecided. #1587: not read as outside. The same rays once more with the wide bound, taken
+            // only where it decides the threshold: the value farther than its bound from every half-integer, so no snap;
+            // a bound above 1e-6 is no more a guess there, it is a bound, and the threshold of the exact value is that of
+            // w. Not used for the per-patch or traced margins (usedBound stays -1))
             System.Threading.Interlocked.Increment(ref antipodalUndecided);
+            for (int k = 0; k < (onSegment ? 0 : tried); ++k) {
+                int chi = rays[2 * k], j = rays[2 * k + 1];
+                Vector3d x1 = -(far.Scaled[j] - p).Normalized;
+                double w, bound, roundingBound;
+                int status = antipodal_value(p, pm, x1, chi, segments, out w, out bound, out roundingBound, 0, 0, WideBound);
+                if (status == 1)
+                    break;
+                if (status == 0 && Math.Abs(w - (Math.Floor(w) + 0.5)) > bound) {
+                    System.Threading.Interlocked.Increment(ref antipodalWide);
+                    return w;
+                }
+            }
+            // (#1587, the rim's branch: nothing above decides it, the centroid is within the rounding error of a boundary
+            // segment (or no ray's bound decides), where the winding number takes every value between its two sides.
+            // Owner decision 2026-11-25: the fast winding number of the piece (front_generalized_winding, the route of an
+            // open mesh above the cap of segments: no error bound, a value read as it is), counted in
+            // Counts["antipodal_fast_winding"]; with UnresolvedByFastWinding false Compute() fails with Status OpenInput
+            // instead. Never 0.5 read as outside. The fast value is deterministic on one runtime (its tree is built once,
+            // from the mesh only, and read concurrently), but it uses Math.Atan2 (MathUtil.TriSolidAngle), whose last bit
+            // may differ between runtimes, as on the fast-winding route)
+            System.Threading.Interlocked.Increment(ref antipodalUnresolved);
+            if (UnresolvedByFastWinding) {
+                System.Threading.Interlocked.Increment(ref antipodalFastWinding);
+                return front_generalized_winding(i, mesh, stack);
+            }
             return 0.5;
         }
+
+        // #1587: the rim's branch of antipodal_front_winding: true (owner decision 2026-11-25) takes the fast winding number
+        // where nothing else decides, false makes Compute() fail with Status OpenInput (tests)
+        internal bool UnresolvedByFastWinding = true;
+
+        // #1587: the limit of the error bound of an undecided Antipodal value evaluated once more (antipodal_front_winding):
+        // below 1/2, so a value farther than its bound from every half-integer is possible; each term then needs
+        // tol <= 0.4 hypot (antipodal_sum)
+        internal const double WideBound = 0.25;
+
 
         /// <summary>
         /// The Antipodal value chi + (the boundary sum) / (4 pi) at the point p (grid doubles, pm its L1 size) for the ray
@@ -5269,8 +5712,18 @@ namespace g3
                     return 1;
                 a /= la;
                 b /= lb;
-                // (a and b opposite: the point on or next to the segment)
-                if (1 + a.Dot(b) <= tol)
+                // (a and b opposite: the point on or next to the segment. #1587: |a + b|, linear in the angle between -a and
+                // b, against tol: the computed norm is within 2.01 (ea + eb) + 10u of the exact |A + B| of the exact unit
+                // vectors, so a point on the segment (A + B = 0) always gives 1, a point that gives 1 has |A + B| at most
+                // 1.2 tol, an angle of about 1.2 tol (a distance of about 1.2 tol la lb / (la + lb) from the segment), and
+                // whatever gives 1 here also gave 1 to the test before it, 1 + a.b <= tol, so a value that was decided is
+                // the same bits (tools/Z3Pilot/antipodal_segment.py, S1-S3; its relative-error model fails where an
+                // operation's result is subnormal, eg the square of one tiny coordinate of a + b or a tiny product in a.b:
+                // that error is absolute, at most a few times 2^-1075, and the margins of the lemmas absorb it). The old
+                // test was quadratic in the angle against
+                // a linear tol: it fired up to about tol^(1/2) away, u^(1/3) of the segment's length for a far point)
+                Vector3d ab = a + b;
+                if (ab.Length <= tol)
                     return 1;
                 double num = a.Dot(b.Cross(x1)), den = 1 + a.Dot(b) + a.Dot(x1) + b.Dot(x1);
                 // the branch cut of 2 atan2(num, den) is num = 0, den < 0 (the ray passes through the segment, where the
@@ -5285,7 +5738,12 @@ namespace g3
                 // twice the angle stays below 4 tol / hypot (the limit maxBound, at most 1e-4, on the whole sum keeps every
                 // tol / hypot below pi 1e-4); num and den both small, the ray nearly through an end of the segment, makes
                 // the term ill-conditioned and the bound large, so another ray is taken there
+                // (#1587, the wide bound of an undecided value, maxBound above 1e-4: there the sum's limit does not keep
+                // the ratio small, so each term needs tol <= 0.4 hypot; 4 tol / hypot then still bounds twice the angle,
+                // which is at most 2 arcsin(sqrt 2 tol / hypot): T1 of tools/Z3Pilot/antipodal_segment.py)
                 double hypot = Math.Sqrt(num * num + den * den);
+                if (maxBound > 1e-4 && !(tol <= 0.4 * hypot))
+                    return 2;
                 double termError = 4 * tol / hypot;
                 errRounding += 4 * tolRounding / hypot + 2 * PortableAtan2Error;
                 double theta = 2 * portable_atan2(num, den);
@@ -5362,8 +5820,9 @@ namespace g3
             return front_crossings(-1, m, arr.Trees[m], rng, null, center, true, null, out farIndex) <= 0;
         }
 
-        // pieces whose Antipodal value could not be decided (the centroid on or next to a boundary segment, or no usable ray)
-        long antipodalUndecided;
+        // pieces whose Antipodal value could not be decided (the centroid on or next to a boundary segment, or no usable ray);
+        // #1587: of them, those decided by the wide bound, and those that nothing decided (Compute() fails)
+        long antipodalUndecided, antipodalWide, antipodalUnresolved, antipodalFastWinding;
         // L1: the (patch, open mesh) pairs decided per patch, and the per-piece evaluations they saved
         long perPatchDecided, perPatchSaved;
         // L2: the evaluations by a carried ray, and the direct ones of the traced input triangles (references and fallbacks)
@@ -5702,8 +6161,10 @@ namespace g3
             a /= la;
             b /= lb;
             // (at a displaced point, L2's approximated centroid, the full sum at the exact one must not take its status-1
-            // test 1 + a.b <= tol there either: 1 + a.b moves by at most about tol between the two, so twice tol; review
-            // of #813)
+            // test there either: 1 + a.b moves by at most about tol between the two, so twice tol; review of #813. Since
+            // #1587 the full sum's test is |a + b| <= tol, which implies 1 + a.b <= tol (S3 of
+            // tools/Z3Pilot/antipodal_segment.py), so this test, kept as it was (the tree's values keep their bits), still
+            // refuses wherever the full sum's test fires)
             if (1 + a.Dot(b) <= ((pointError > 0 || directionError > 0) ? 2 * tol : tol))
                 return 3;
             double num = a.Dot(b.Cross(x1)), den = 1 + a.Dot(b) + a.Dot(x1) + b.Dot(x1);
@@ -6016,9 +6477,12 @@ namespace g3
         /// each piece is paired with its neighbour around the edge on its solid side, and the edge vertices are
         /// duplicated per pair, so that the result is closed and manifold. Likewise vertices where solids touch.
         /// </summary>
+        PreparedInput[] currentPrepared;
+
         [MethodImpl(JitHints.Optimize)]
         DMesh3 assemble(bool[] keep, bool[] flip)
         {
+            PreparedInput[] prepared = currentPrepared;
             // (sub-steps in microseconds, "assembly.<step>_us" in PhaseMilliseconds)
             var steps = new PhaseClock(PhaseMilliseconds, PhaseAllocatedBytes);
             var tris = new List<Index3i>(arr.Output.Count);
@@ -6040,15 +6504,41 @@ namespace g3
             steps.LapMicroseconds("assembly.gather");
             order_pieces(tris, source, flipped);
             steps.LapMicroseconds("assembly.order");
+            List<int> triGroups = null;
             if (SimplifyFlatRegions) {
                 // new points inside flat regions and on straight edges between them are not needed
                 var clock = new PhaseClock(PhaseMilliseconds, PhaseAllocatedBytes);
-                var simplify = new ExactPlanarSimplify(arr, tris, source, flipped);
-                simplify.Run(inputPoints);
-                tris = simplify.Result();
-                RemovedVertices = simplify.Removed;
+                if (TrackFaceProvenance) {
+                    var simplify = new ExactPlanarSimplify(arr, tris, source, flipped);
+                    simplify.EnablePreserveSources();
+                    simplify.Run(inputPoints);
+                    tris = simplify.Result(out source, out flipped);
+                    RemovedVertices = simplify.Removed;
+                } else if (PreserveTriangleGroups) {
+                    var triGroupKeys = new int[arr.Triangles.Count];
+                    for (int ti = 0; ti < arr.Triangles.Count; ++ti) {
+                        var it = arr.Triangles[ti];
+                        triGroupKeys[ti] = output_group_of(prepared, it.Mesh, it.Tid);
+                    }
+                    var simplify = new ExactPlanarSimplify(arr, tris, source, flipped);
+                    simplify.SetGroupKeys(triGroupKeys);
+                    simplify.Run(inputPoints);
+                    tris = simplify.Result(out triGroups);
+                    RemovedVertices = simplify.Removed;
+                } else {
+                    var simplify = new ExactPlanarSimplify(arr, tris, source, flipped);
+                    simplify.Run(inputPoints);
+                    tris = simplify.Result();
+                    RemovedVertices = simplify.Removed;
+                }
                 clock.Lap("simplify");
                 steps.LapMicroseconds("assembly.simplify");
+            } else if (PreserveTriangleGroups && TrackFaceProvenance == false) {
+                triGroups = new List<int>(tris.Count);
+                for (int t = 0; t < tris.Count; ++t) {
+                    var it = arr.Triangles[source[t]];
+                    triGroups.Add(output_group_of(prepared, it.Mesh, it.Tid));
+                }
             }
 
             // corner slots (3 per triangle) joined across the edges where the triangles are neighbours (a forest whose roots
@@ -6092,6 +6582,8 @@ namespace g3
                 for (int vid = 0; vid < vertexCount; ++vid)
                     result.AppendVertex(coords[usedIndex[vertexPoint[vid]]]);
             }
+            if (PreserveTriangleGroups)
+                result.EnableTriangleGroups(0);
 
             steps.LapMicroseconds("assembly.vertices");
             // where the solid touches itself along an edge and its surface is connected around both ends, the pairs
@@ -6148,27 +6640,72 @@ namespace g3
             }
 
             steps.LapMicroseconds("assembly.split");
-            var poly = new List<int>();
-            for (int t = 0; built == false && t < tris.Count; ++t) {
-                poly.Clear();
-                int first = -1;
-                for (int k = 0; k < 3; ++k) {
-                    poly.Add(vids[3 * t + k]);
-                    int m;
-                    if (splitAt.TryGetValue(3 * t + k, out m)) {
-                        if (first < 0) first = poly.Count;
-                        poly.Add(m);
+            if (built) {
+                if (TrackFaceProvenance) {
+                    var prov = new TriangleProvenance[result.MaxTriangleID];
+                    for (int i = 0; i < prov.Length; ++i)
+                        prov[i] = TriangleProvenance.None;
+                    for (int t = 0; t < tris.Count; ++t) {
+                        TriangleProvenance p = provenance_of(prepared, source[t], flipped[t]);
+                        prov[t] = p;
+                        if (PreserveTriangleGroups)
+                            result.SetTriangleGroup(t, output_group_of(prepared, p.MeshIndex, p.SourceTriangle));
+                    }
+                    ResultProvenance = prov;
+                } else if (PreserveTriangleGroups) {
+                    for (int t = 0; t < tris.Count; ++t)
+                        result.SetTriangleGroup(t, triGroups[t]);
+                }
+            } else {
+                List<TriangleProvenance> provList = TrackFaceProvenance ? new List<TriangleProvenance>(tris.Count) : null;
+                var poly = new List<int>();
+                for (int t = 0; t < tris.Count; ++t) {
+                    TriangleProvenance tp = TrackFaceProvenance ? provenance_of(prepared, source[t], flipped[t]) : TriangleProvenance.None;
+                    int gid = PreserveTriangleGroups
+                        ? (TrackFaceProvenance ? output_group_of(prepared, tp.MeshIndex, tp.SourceTriangle) : triGroups[t])
+                        : 0;
+                    poly.Clear();
+                    int first = -1;
+                    for (int k = 0; k < 3; ++k) {
+                        poly.Add(vids[3 * t + k]);
+                        int m;
+                        if (splitAt.TryGetValue(3 * t + k, out m)) {
+                            if (first < 0) first = poly.Count;
+                            poly.Add(m);
+                        }
+                    }
+                    if (first < 0) {
+                        int tid = simple ? result.AppendTriangle(poly[0], poly[1], poly[2]) : DMesh3.InvalidID;
+                        if (tid < 0)
+                            tid = append_triangle(result, poly[0], poly[1], poly[2], vertexPoint);
+                        if (tid >= 0) {
+                            if (PreserveTriangleGroups) result.SetTriangleGroup(tid, gid);
+                            if (provList != null) {
+                                while (provList.Count <= tid) provList.Add(TriangleProvenance.None);
+                                provList[tid] = tp;
+                            }
+                        }
+                        continue;
+                    }
+                    // fan from a split vertex: it is on one edge, so no fan triangle is degenerate
+                    int n = poly.Count;
+                    for (int j = 1; j + 1 < n; ++j) {
+                        int tid = append_triangle(result, poly[first], poly[(first + j) % n], poly[(first + j + 1) % n], vertexPoint);
+                        if (tid >= 0) {
+                            if (PreserveTriangleGroups) result.SetTriangleGroup(tid, gid);
+                            if (provList != null) {
+                                while (provList.Count <= tid) provList.Add(TriangleProvenance.None);
+                                provList[tid] = tp;
+                            }
+                        }
                     }
                 }
-                if (first < 0) {
-                    if (simple == false || result.AppendTriangle(poly[0], poly[1], poly[2]) < 0)
-                        append_triangle(result, poly[0], poly[1], poly[2], vertexPoint);
-                    continue;
+                if (provList != null) {
+                    var prov = new TriangleProvenance[result.MaxTriangleID];
+                    for (int i = 0; i < prov.Length; ++i)
+                        prov[i] = i < provList.Count ? provList[i] : TriangleProvenance.None;
+                    ResultProvenance = prov;
                 }
-                // fan from a split vertex: it is on one edge, so no fan triangle is degenerate
-                int n = poly.Count;
-                for (int j = 1; j + 1 < n; ++j)
-                    append_triangle(result, poly[first], poly[(first + j) % n], poly[(first + j + 1) % n], vertexPoint);
             }
 
             steps.LapMicroseconds("assembly.triangles");
@@ -6518,13 +7055,15 @@ namespace g3
         int[] resultPointId;
 
         [MethodImpl(JitHints.Optimize)]
-        void append_triangle(DMesh3 result, int a, int b, int c, List<int> vertexPoint)
+        internal int append_triangle(DMesh3 result, int a, int b, int c, List<int> vertexPoint)
         {
             // (a triangle that would run an edge of the mesh the same way as the triangle there is not added there
             // either: the pieces' corners can be joined around both ends of an edge where they are not neighbours)
-            if (runs_existing(result, a, b) == false && runs_existing(result, b, c) == false && runs_existing(result, c, a) == false
-                && result.AppendTriangle(a, b, c) >= 0)
-                return;
+            if (runs_existing(result, a, b) == false && runs_existing(result, b, c) == false && runs_existing(result, c, a) == false) {
+                int tid0 = result.AppendTriangle(a, b, c);
+                if (tid0 >= 0)
+                    return tid0;
+            }
             // (an edge with more than two triangles that could not be split, or one that the triangle would run the
             // same way as the triangle there: kept, with copies of as few of its vertices as possible, so that it keeps
             // the neighbours it can have and no vertex is left without triangles)
@@ -6534,8 +7073,14 @@ namespace g3
                 bool ok = true;
                 for (int k = 0; k < 3 && ok; ++k) {
                     int k1 = (k + 1) % 3;
-                    if ((mask & (1 << k)) == 0 && (mask & (1 << k1)) == 0)
-                        ok = can_add_edge(result, f[k], f[k1]);
+                    if ((mask & (1 << k)) == 0 && (mask & (1 << k1)) == 0) {
+                        // (two corners that are the same vertex and both keep it: AppendTriangle refuses the triangle, so a mask that copies the third one only would lose it)
+                        ok = f[k] != f[k1] && can_add_edge(result, f[k], f[k1]);
+                    }
+                    // (a vertex that keeps its place gets one more triangle: not past the 32,766 of a short count, #1693; AppendTriangle would refuse the triangle
+                    // and it would be lost. The vertex that is full gets a copy, like those at an edge that cannot be added; the mask 7 copies all three)
+                    if (ok && (mask & (1 << k)) == 0)
+                        ok = result.vertex_refs_fit(f[k], 1);
                 }
                 if (ok == false)
                     continue;
@@ -6543,14 +7088,436 @@ namespace g3
                 for (int k = 0; k < 3; ++k) {
                     g[k] = f[k];
                     if ((mask & (1 << k)) != 0) {
+                        // (a vertex that is full: the triangles after this one that cannot stay at it go to the same copy while it has room, so that they share one seam,
+                        // not one flap each; any other vertex gets a copy of its own for each triangle, as before)
+                        bool full = result.vertex_refs_fit(f[k], 1) == false;
+                        int copy;
+                        if (full && fullVertexCopies != null && fullVertexCopiesOf == result && fullVertexCopies.TryGetValue(f[k], out copy) && result.vertex_refs_fit(copy, 1)) {
+                            g[k] = copy;
+                            continue;
+                        }
                         g[k] = result.AppendVertex(result.GetVertex(f[k]));
                         vertexPoint.Add(vertexPoint[f[k]]);
+                        if (full) {
+                            if (fullVertexCopies == null || fullVertexCopiesOf != result) {
+                                fullVertexCopies = new Dictionary<int, int>();
+                                fullVertexCopiesOf = result;
+                            }
+                            fullVertexCopies[f[k]] = g[k];
+                        }
                     }
                 }
-                result.AppendTriangle(g[0], g[1], g[2]);
-                return;
+                int tid = result.AppendTriangle(g[0], g[1], g[2]);
+                if (tid < 0)
+                    DroppedTriangles++;       // (no known input: the copies are new vertices, so it cannot be refused for a count; counted, not hidden)
+                return tid;
+            }
+            DroppedTriangles++;
+            return DMesh3.InvalidID;
+        }
+
+        // output TriangleGroup id for input triangle (meshIndex, tid), preserving the input mesh's group (0 if ungrouped)
+        // plus GroupOffsets[meshIndex] when configured
+        int output_group_of(PreparedInput[] prepared, int meshIndex, int tid)
+        {
+            int offset = (GroupOffsets != null && meshIndex < GroupOffsets.Length) ? GroupOffsets[meshIndex] : 0;
+            DMesh3 src = prepared[meshIndex].Source;
+            int raw = src.HasTriangleGroups ? src.GetTriangleGroup(tid) : 0;
+            return offset + raw;
+        }
+
+        // exact input provenance of arrangement input triangle arrTriIdx with assembly orientation flip isFlipped
+        TriangleProvenance provenance_of(PreparedInput[] prepared, int arrTriIdx, bool isFlipped)
+        {
+            ExactMeshArrangement.InputTriangle it = arr.Triangles[arrTriIdx];
+            int m = it.Mesh, tid = it.Tid;
+            bool inputFlipped = false;
+            if (prepared[m].Input != prepared[m].Source) {
+                Index3i orig = prepared[m].Source.GetTriangle(tid);
+                Index3i used = prepared[m].Input.GetTriangle(tid);
+                inputFlipped = orig.a != used.a || orig.b != used.b || orig.c != used.c;
+            }
+            return new TriangleProvenance { MeshIndex = m, SourceTriangle = tid, Reversed = isFlipped ^ inputFlipped };
+        }
+
+        // ResultProvenance after SafeRounding: untouched triangles keep their exact pre-rounding provenance directly
+        // (and restore their group if try_zip rolled back without a group id); triangles edited or created by
+        // MeshRoundingRepair pick the candidate pre-rounding provenance at their vertices whose input triangle is
+        // nearest to the edited triangle's centroid (computed per-candidate in a local frame shifted to tv.a and scaled
+        // by an exact power of two, preferring consistently oriented candidates on near-coincident opposite-facing faces).
+        internal void rederive_provenance(PreparedInput[] prepared, Index3i[] beforeTris, TriangleProvenance[] beforeProv)
+        {
+            int maxT = Result.MaxTriangleID;
+            int nBefore = beforeTris.Length < beforeProv.Length ? beforeTris.Length : beforeProv.Length;
+            var prov = new TriangleProvenance[maxT];
+            for (int i = 0; i < maxT; ++i)
+                prov[i] = TriangleProvenance.None;
+            Dictionary<int, List<TriangleProvenance>> atVertex = null;
+            List<TriangleProvenance> allUniqueBefore = null;
+            var cands = new List<TriangleProvenance>();
+            for (int tid = 0; tid < maxT; ++tid) {
+                if (Result.IsTriangle(tid) == false)
+                    continue;
+                Index3i tv = Result.GetTriangle(tid);
+                if (tid < nBefore && beforeProv[tid].IsValid) {
+                    Index3i bt = beforeTris[tid];
+                    if (bt.a == tv.a && bt.b == tv.b && bt.c == tv.c) {
+                        prov[tid] = beforeProv[tid];
+                        if (PreserveTriangleGroups)
+                            Result.SetTriangleGroup(tid, output_group_of(prepared, beforeProv[tid].MeshIndex, beforeProv[tid].SourceTriangle));
+                        continue;
+                    }
+                }
+                if (atVertex == null) {
+                    atVertex = new Dictionary<int, List<TriangleProvenance>>();
+                    for (int b = 0; b < nBefore; ++b) {
+                        TriangleProvenance bp = beforeProv[b];
+                        if (bp.IsValid == false || beforeTris[b].a < 0)
+                            continue;
+                        Index3i bt = beforeTris[b];
+                        for (int k = 0; k < 3; ++k) {
+                            int v = k == 0 ? bt.a : (k == 1 ? bt.b : bt.c);
+                            List<TriangleProvenance> list;
+                            if (atVertex.TryGetValue(v, out list) == false)
+                                atVertex[v] = list = new List<TriangleProvenance>();
+                            add_unique_prov(list, bp);
+                        }
+                    }
+                }
+                cands.Clear();
+                for (int k = 0; k < 3; ++k) {
+                    int v = k == 0 ? tv.a : (k == 1 ? tv.b : tv.c);
+                    List<TriangleProvenance> list;
+                    if (atVertex.TryGetValue(v, out list))
+                        for (int j = 0; j < list.Count; ++j)
+                            add_unique_prov(cands, list[j]);
+                }
+                if (cands.Count == 0) {
+                    if (allUniqueBefore == null) {
+                        allUniqueBefore = new List<TriangleProvenance>();
+                        var seen = new HashSet<TriangleProvenance>();
+                        for (int b = 0; b < beforeProv.Length; ++b)
+                            if (beforeProv[b].IsValid && seen.Add(beforeProv[b]))
+                                allUniqueBefore.Add(beforeProv[b]);
+                    }
+                    for (int i = 0; i < allUniqueBefore.Count; ++i)
+                        cands.Add(allUniqueBefore[i]);
+                }
+                if (cands.Count == 0)
+                    continue;
+
+                Vector3d p0 = Result.GetVertex(tv.a), p1 = Result.GetVertex(tv.b), p2 = Result.GetVertex(tv.c);
+                Vector3d e1 = new Vector3d(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+                Vector3d e2 = new Vector3d(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z);
+                Vector3d cRel = new Vector3d((e1.x + e2.x) / 3.0, (e1.y + e2.y) / 3.0, (e1.z + e2.z) / 3.0);
+                double triScale = max_abs_vec(e1);
+                double e2Scale = max_abs_vec(e2);
+                if (e2Scale > triScale) triScale = e2Scale;
+                Vector3d rn = scaled_cross(e1, e2);
+
+                double[] dists = new double[cands.Count];
+                bool[] aligned = new bool[cands.Count];
+                double minDist = double.PositiveInfinity;
+                for (int i = 0; i < cands.Count; ++i) {
+                    Vector3d va = Vector3d.Zero, vb = Vector3d.Zero, vc = Vector3d.Zero;
+                    prepared[cands[i].MeshIndex].Source.GetTriVertices(cands[i].SourceTriangle, ref va, ref vb, ref vc);
+                    Vector3d sa = new Vector3d(va.x - p0.x, va.y - p0.y, va.z - p0.z);
+                    Vector3d sb = new Vector3d(vb.x - p0.x, vb.y - p0.y, vb.z - p0.z);
+                    Vector3d sc = new Vector3d(vc.x - p0.x, vc.y - p0.y, vc.z - p0.z);
+                    double d = cand_point_triangle_dist(cRel, sa, sb, sc);
+                    dists[i] = d;
+                    if (d < minDist)
+                        minDist = d;
+                    Vector3d sn = scaled_cross(new Vector3d(vb.x - va.x, vb.y - va.y, vb.z - va.z), new Vector3d(vc.x - va.x, vc.y - va.y, vc.z - va.z));
+                    if (cands[i].Reversed)
+                        sn = new Vector3d(-sn.x, -sn.y, -sn.z);
+                    aligned[i] = (rn.x * sn.x + rn.y * sn.y + rn.z * sn.z) >= 0;
+                }
+
+                // Prefer candidates with matching orientation when near-coincident opposite-facing faces tie within rounding drift.
+                double orientTol = Rounding != null ? Rounding.MaxLength : 0.0;
+                double scaleTol = (triScale > 0 && double.IsInfinity(triScale) == false) ? ldexp_exact(triScale, -40) : 0.0;
+                if (scaleTol > orientTol) orientTol = scaleTol;
+                double alignCeiling = double.IsInfinity(minDist) ? double.PositiveInfinity : minDist + orientTol;
+                bool hasAlignedNear = false;
+                for (int i = 0; i < cands.Count; ++i)
+                    if (aligned[i] && double.IsNaN(dists[i]) == false && dists[i] <= alignCeiling) {
+                        hasAlignedNear = true;
+                        break;
+                    }
+
+                TriangleProvenance best = TriangleProvenance.None;
+                double bestD = double.PositiveInfinity;
+                for (int i = 0; i < cands.Count; ++i) {
+                    if (hasAlignedNear && aligned[i] == false)
+                        continue;
+                    double d = dists[i];
+                    if (double.IsNaN(d))
+                        continue;
+                    if (best.IsValid == false || d < bestD || (d == bestD && compare_prov(cands[i], best) < 0)) {
+                        bestD = d;
+                        best = cands[i];
+                    }
+                }
+                if (best.IsValid == false)
+                    best = cands[0];
+                prov[tid] = best;
+                if (PreserveTriangleGroups)
+                    Result.SetTriangleGroup(tid, output_group_of(prepared, best.MeshIndex, best.SourceTriangle));
+            }
+            ResultProvenance = prov;
+        }
+
+        // TriangleGroups after SafeRounding when PreserveTriangleGroups is true and TrackFaceProvenance is false:
+        // restores exact groups for any triangle edited or zipped by MeshRoundingRepair (for example try_zip appends
+        // without a group id). Untouched triangles keep their pre-rounding group in O(1).
+        internal void rederive_groups(Index3i[] beforeTris, Vector3d[] beforeVerts, int[] beforeGroup)
+        {
+            int maxT = Result.MaxTriangleID;
+            Dictionary<int, List<int>> atVertex = null;
+            var cands = new List<int>();
+            for (int tid = 0; tid < maxT; ++tid) {
+                if (Result.IsTriangle(tid) == false)
+                    continue;
+                Index3i tv = Result.GetTriangle(tid);
+                if (tid < beforeTris.Length) {
+                    Index3i bt = beforeTris[tid];
+                    if (bt.a == tv.a && bt.b == tv.b && bt.c == tv.c) {
+                        Result.SetTriangleGroup(tid, beforeGroup[tid]);
+                        continue;
+                    }
+                }
+                if (atVertex == null) {
+                    atVertex = new Dictionary<int, List<int>>();
+                    for (int b = 0; b < beforeTris.Length; ++b) {
+                        Index3i bt = beforeTris[b];
+                        if (bt.a < 0)
+                            continue;
+                        for (int k = 0; k < 3; ++k) {
+                            int v = k == 0 ? bt.a : (k == 1 ? bt.b : bt.c);
+                            List<int> list;
+                            if (atVertex.TryGetValue(v, out list) == false)
+                                atVertex[v] = list = new List<int>();
+                            list.Add(b);
+                        }
+                    }
+                }
+                cands.Clear();
+                for (int k = 0; k < 3; ++k) {
+                    int v = k == 0 ? tv.a : (k == 1 ? tv.b : tv.c);
+                    List<int> list;
+                    if (atVertex.TryGetValue(v, out list))
+                        for (int j = 0; j < list.Count; ++j)
+                            add_unique_int(cands, list[j]);
+                }
+                if (cands.Count == 0) {
+                    for (int b = 0; b < beforeTris.Length; ++b)
+                        if (beforeTris[b].a >= 0)
+                            cands.Add(b);
+                }
+                if (cands.Count == 0)
+                    continue;
+                Vector3d p0 = Result.GetVertex(tv.a), p1 = Result.GetVertex(tv.b), p2 = Result.GetVertex(tv.c);
+                Vector3d cRel = new Vector3d(((p1.x - p0.x) + (p2.x - p0.x)) / 3.0, ((p1.y - p0.y) + (p2.y - p0.y)) / 3.0, ((p1.z - p0.z) + (p2.z - p0.z)) / 3.0);
+                int bestIdx = -1;
+                double bestD = double.PositiveInfinity;
+                for (int i = 0; i < cands.Count; ++i) {
+                    Index3i bt = beforeTris[cands[i]];
+                    Vector3d va = beforeVerts[bt.a], vb = beforeVerts[bt.b], vc = beforeVerts[bt.c];
+                    Vector3d sa = new Vector3d(va.x - p0.x, va.y - p0.y, va.z - p0.z);
+                    Vector3d sb = new Vector3d(vb.x - p0.x, vb.y - p0.y, vb.z - p0.z);
+                    Vector3d sc = new Vector3d(vc.x - p0.x, vc.y - p0.y, vc.z - p0.z);
+                    double d = cand_point_triangle_dist(cRel, sa, sb, sc);
+                    if (double.IsNaN(d))
+                        continue;
+                    if (bestIdx < 0 || d < bestD || (d == bestD && (beforeGroup[cands[i]] < beforeGroup[bestIdx] || (beforeGroup[cands[i]] == beforeGroup[bestIdx] && cands[i] < bestIdx)))) {
+                        bestD = d;
+                        bestIdx = cands[i];
+                    }
+                }
+                if (bestIdx < 0)
+                    bestIdx = cands[0];
+                Result.SetTriangleGroup(tid, beforeGroup[bestIdx]);
             }
         }
+
+        static void add_unique_prov(List<TriangleProvenance> list, TriangleProvenance p)
+        {
+            for (int i = 0; i < list.Count; ++i)
+                if (list[i].Equals(p))
+                    return;
+            list.Add(p);
+        }
+
+        static void add_unique_int(List<int> list, int x)
+        {
+            for (int i = 0; i < list.Count; ++i)
+                if (list[i] == x)
+                    return;
+            list.Add(x);
+        }
+
+        internal static int compare_prov(TriangleProvenance a, TriangleProvenance b)
+        {
+            if (a.MeshIndex != b.MeshIndex) return a.MeshIndex < b.MeshIndex ? -1 : 1;
+            if (a.SourceTriangle != b.SourceTriangle) return a.SourceTriangle < b.SourceTriangle ? -1 : 1;
+            if (a.Reversed != b.Reversed) return a.Reversed ? 1 : -1;
+            return 0;
+        }
+
+        static double max_abs_vec(Vector3d v)
+        {
+            if (double.IsNaN(v.x) || double.IsNaN(v.y) || double.IsNaN(v.z))
+                return double.NaN;
+            double ax = v.x < 0 ? -v.x : v.x;
+            double ay = v.y < 0 ? -v.y : v.y;
+            double az = v.z < 0 ? -v.z : v.z;
+            double m = ax > ay ? ax : ay;
+            return az > m ? az : m;
+        }
+
+        // Exact unbiased binary exponent e so that 2^e <= m < 2^(e+1) for positive finite m (including subnormals).
+        internal static int ilogb_pos(double m)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(m);
+            int exp = (int)((bits >> 52) & 0x7FFL);
+            if (exp == 0) {
+                bits = BitConverter.DoubleToInt64Bits(m * 18014398509481984.0); // 2^54
+                exp = (int)((bits >> 52) & 0x7FFL);
+                return exp - 1023 - 54;
+            }
+            return exp - 1023;
+        }
+
+        // Exact power-of-two scaling across the full double exponent range (including subnormals).
+        internal static double ldexp_exact(double x, int shift)
+        {
+            if (x == 0 || shift == 0)
+                return x;
+            while (shift > 512) {
+                x *= BitConverter.Int64BitsToDouble((long)(1023 + 512) << 52);
+                shift -= 512;
+            }
+            while (shift < -512) {
+                x *= BitConverter.Int64BitsToDouble((long)(1023 - 512) << 52);
+                shift += 512;
+            }
+            return x * BitConverter.Int64BitsToDouble((long)(shift + 1023) << 52);
+        }
+
+        static Vector3d scale_vec_pow2(Vector3d v, int shift)
+        {
+            return new Vector3d(ldexp_exact(v.x, shift), ldexp_exact(v.y, shift), ldexp_exact(v.z, shift));
+        }
+
+        // Power-of-two scaled cross product (immune to overflow/underflow across full double range).
+        internal static Vector3d scaled_cross(Vector3d u, Vector3d v)
+        {
+            double mu = max_abs_vec(u), mv = max_abs_vec(v);
+            if (mu <= 0 || mv <= 0 || double.IsNaN(mu) || double.IsNaN(mv) || double.IsInfinity(mu) || double.IsInfinity(mv))
+                return Vector3d.Zero;
+            Vector3d su = scale_vec_pow2(u, -ilogb_pos(mu));
+            Vector3d sv = scale_vec_pow2(v, -ilogb_pos(mv));
+            return new Vector3d(su.y * sv.z - su.z * sv.y, su.z * sv.x - su.x * sv.z, su.x * sv.y - su.y * sv.x);
+        }
+
+        // Euclidean distance from p to closed triangle (a, b, c) with per-candidate exact power-of-two scaling
+        // (exact under 2^k scaling, immune to subnormal/mixed-scale underflow and overflow).
+        internal static double cand_point_triangle_dist(Vector3d p, Vector3d a, Vector3d b, Vector3d c)
+        {
+            double m = max_abs_vec(p);
+            double ma = max_abs_vec(a); if (ma > m) m = ma;
+            double mb = max_abs_vec(b); if (mb > m) m = mb;
+            double mc = max_abs_vec(c); if (mc > m) m = mc;
+            if (double.IsNaN(m + ma + mb + mc) || double.IsInfinity(m))
+                return double.PositiveInfinity;
+            if (m == 0)
+                return 0.0;
+            int e = ilogb_pos(m);
+            double dsq = point_triangle_dist_sq(scale_vec_pow2(p, -e), scale_vec_pow2(a, -e), scale_vec_pow2(b, -e), scale_vec_pow2(c, -e));
+            if (double.IsNaN(dsq))
+                return double.PositiveInfinity;
+            return dsq <= 0 ? 0.0 : ldexp_exact(Math.Sqrt(dsq), e);
+        }
+
+        internal static double min_vertex_dist_sq(Vector3d p, Vector3d a, Vector3d b, Vector3d c)
+        {
+            double dax = p.x - a.x, day = p.y - a.y, daz = p.z - a.z;
+            double da = dax * dax + day * day + daz * daz;
+            double dbx = p.x - b.x, dby = p.y - b.y, dbz = p.z - b.z;
+            double db = dbx * dbx + dby * dby + dbz * dbz;
+            double dcx = p.x - c.x, dcy = p.y - c.y, dcz = p.z - c.z;
+            double dc = dcx * dcx + dcy * dcy + dcz * dcz;
+            double m = da < db ? da : db;
+            return dc < m ? dc : m;
+        }
+
+        // squared distance from point p to closed triangle (a, b, c) (Ericson, Real-Time Collision Detection §5.1.5)
+        // with every denominator guarded so degenerate/coincident/collinear triangles never divide 0/0.
+        internal static double point_triangle_dist_sq(Vector3d p, Vector3d a, Vector3d b, Vector3d c)
+        {
+            double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+            double acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
+            double apx = p.x - a.x, apy = p.y - a.y, apz = p.z - a.z;
+            double d1 = abx * apx + aby * apy + abz * apz;
+            double d2 = acx * apx + acy * apy + acz * apz;
+            if (d1 <= 0 && d2 <= 0)
+                return apx * apx + apy * apy + apz * apz;
+
+            double bpx = p.x - b.x, bpy = p.y - b.y, bpz = p.z - b.z;
+            double d3 = abx * bpx + aby * bpy + abz * bpz;
+            double d4 = acx * bpx + acy * bpy + acz * bpz;
+            if (d3 >= 0 && d4 <= d3)
+                return bpx * bpx + bpy * bpy + bpz * bpz;
+
+            double vc = d1 * d4 - d3 * d2;
+            double denom1 = d1 - d3;
+            if (vc <= 0 && d1 >= 0 && d3 <= 0 && denom1 > 0) {
+                double v = d1 / denom1;
+                double dx = apx - v * abx, dy = apy - v * aby, dz = apz - v * abz;
+                return dx * dx + dy * dy + dz * dz;
+            }
+
+            double cpx = p.x - c.x, cpy = p.y - c.y, cpz = p.z - c.z;
+            double d5 = abx * cpx + aby * cpy + abz * cpz;
+            double d6 = acx * cpx + acy * cpy + acz * cpz;
+            if (d6 >= 0 && d5 <= d6)
+                return cpx * cpx + cpy * cpy + cpz * cpz;
+
+            double vb = d5 * d2 - d1 * d6;
+            // (denom2 = |ac|^2 and denom3 = |bc|^2 in exact arithmetic, so a guard that fails means c == a or c == b: for c == a, ac is exactly the zero vector,
+            // d2 = d4 = d6 = 0 and the vertex a / b regions and the edge ab region above have returned; for c == b, ac equals ab bit for bit, so d2 == d1, d4 == d3, d6 == d5 and vc == 0 and the same regions return: the guards only keep the
+            // division safe and removing them changes no result)
+            double denom2 = d2 - d6;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0 && denom2 > 0) {
+                double w = d2 / denom2;
+                double dx = apx - w * acx, dy = apy - w * acy, dz = apz - w * acz;
+                return dx * dx + dy * dy + dz * dz;
+            }
+
+            double va = d3 * d6 - d5 * d4;
+            double denom3 = (d4 - d3) + (d5 - d6);
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0 && denom3 > 0) {
+                double w = (d4 - d3) / denom3;
+                double dx = bpx - w * (c.x - b.x), dy = bpy - w * (c.y - b.y), dz = bpz - w * (c.z - b.z);
+                return dx * dx + dy * dy + dz * dz;
+            }
+
+            double sum = va + vb + vc;
+            if (sum <= 0)
+                return min_vertex_dist_sq(p, a, b, c);
+            double denom = 1.0 / sum;
+            double fv = vb * denom;
+            double fw = vc * denom;
+            double fx = apx - fv * abx - fw * acx;
+            double fy = apy - fv * aby - fw * acy;
+            double fz = apz - fv * abz - fw * acz;
+            return fx * fx + fy * fy + fz * fz;
+        }
+
+        // (append_triangle) the copy that takes the triangles of a full vertex of the result being built, per vertex; reset by Compute
+        Dictionary<int, int> fullVertexCopies;
+        DMesh3 fullVertexCopiesOf;
 
         // a triangle can run a -> b: no edge (a, b) yet, or one with one triangle that runs it b -> a
         [MethodImpl(JitHints.Optimize)]

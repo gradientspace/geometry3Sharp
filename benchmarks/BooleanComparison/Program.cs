@@ -87,6 +87,7 @@ static class Program
             case "chain-ab": return ChainExact.Abc(args.Skip(1).ToArray(), "ab");
             case "chain-ab-proc": return ChainExact.Procedural(args.Skip(1).ToArray(), "ab");
             case "synth": return Synthetic.Write(args[1]);
+            case "nesting-cost": return NestingCost.Run(args.Skip(1).ToArray());
             case "knot": return Knot.Run(args.Skip(1).ToArray());
             case "run": return Run(args[1], args[2], args[3], args[4]);
             case "run-pipeline": return RunPipeline(args[1], args[2], args[3], args[4], args.Length > 5 ? args[5] : "default");
@@ -94,7 +95,11 @@ static class Program
             case "eval": return Eval(args[1]);
             case "nary": return Nary.Run(args.Skip(1).ToArray());
             case "certify": return Certify.Run(args.Skip(1).ToArray());
+            case "region-compare": return RegionCompareCases.Run(args.Skip(1).ToArray());
             case "coplanar-clip": return CoplanarClip.Run(args.Skip(1).ToArray());
+#if !NETFRAMEWORK
+            case "pipeline-cert": return PipelineCertBench.Run(args.Skip(1).ToArray());
+#endif
             case "profile": return Profile.Run(args.Skip(1).ToArray());
             case "seam-levers": return SeamLevers.Run(args.Skip(1).ToArray());
             case "indirect": return IndirectBench.Run(args.Skip(1).ToArray());

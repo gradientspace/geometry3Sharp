@@ -76,8 +76,26 @@ namespace geometry3Sharp.Tests
             return ms.ToArray();
         }
 
+        // a font (PolygonFont2d.ReadFont, #1615): two characters, one with a hole
+        static byte[] WriteFont()
+        {
+            var font = new PolygonFont2d();
+            var square = new Polygon2d(new[] { new Vector2d(0, 0), new Vector2d(4, 0), new Vector2d(4, 4), new Vector2d(0, 4) });
+            var hole = new Polygon2d(new[] { new Vector2d(1, 1), new Vector2d(1, 3), new Vector2d(3, 3), new Vector2d(3, 1) });
+            var withHole = new GeneralPolygon2d(square); withHole.AddHole(hole, false, false);
+            font.AddCharacter("A", new[] { withHole });
+            font.AddCharacter("B", new[] { new GeneralPolygon2d(square), new GeneralPolygon2d(hole) });
+            var ms = new MemoryStream();
+            var w = new BinaryWriter(ms);
+            PolygonFont2d.Store(font, w);
+            w.Flush();
+            return ms.ToArray();
+        }
+
         static byte[] Write(string extension, bool binary)
         {
+            if (extension == "font")
+                return WriteFont();
             if (IsPoly(extension))
                 return WritePoly(extension, binary);
             DMesh3 mesh = MeshFormatTestUtil.AttributeSphere(new Vector3d(1, 2, 3));
@@ -219,7 +237,9 @@ namespace geometry3Sharp.Tests
                     // the format reader itself: StandardMeshReader turns every exception into GenericReaderError,
                     // which would hide crashes (with the invariant culture StandardMeshReader sets)
                     System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
-                    if (extension == "poly-obj")
+                    if (extension == "font")
+                        PolygonFont2d.ReadFont(new MemoryStream(data, false));      // (no IOReadResult: it returns or throws)
+                    else if (extension == "poly-obj")
                         result = PolyMeshIO.ReadOBJ(new StreamReader(new MemoryStream(data, false), Encoding.UTF8), ReadOptions.Defaults, out poly);
                     else if (extension == "poly-ply")
                         result = PolyMeshIO.ReadPLY(new BinaryReader(new MemoryStream(data, false)), ReadOptions.Defaults, out poly);
@@ -338,6 +358,10 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void MutatedFiles_ReadSafely_G3Mesh() => AssertMutatedFilesReadSafely("g3mesh", true, false);
 
+        // .font (#1615: the reader allocated from the character name length and the polygon count of the file)
+        [Fact]
+        public void MutatedFiles_ReadSafely_Font() => AssertMutatedFilesReadSafely("font", true, false);
+
         // a result reported as Ok has finite coordinates (ReadOptions.AllowNonFiniteCoordinates is false by default)
         [Theory]
         [MemberData(nameof(Formats))]
@@ -420,6 +444,51 @@ namespace geometry3Sharp.Tests
                 string failure = CheckTriangleFile(kind, Encoding.ASCII.GetString(data));
                 if (failure != "") failures.Add($"{kind} seed {seed} ({what}): {failure}");
                 if (failure.StartsWith("no result")) break;
+            }
+            Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+        }
+
+        // ---- the Boolean certificate (CertificateFile, step B of the certifying-Booleans study) ----
+
+        /// <summary>
+        /// Mutated certificate bytes (the same mutations as the mesh formats): reading them never throws, never hangs and
+        /// never allocates more than a few times the input; the stand-alone checker answers with a reason or accepts.
+        /// </summary>
+        [Fact]
+        public void MutatedCertificates_ReadSafely()
+        {
+            var a = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 4 }.Generate().MakeDMesh();
+            var b = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 4 }.Generate().MakeDMesh();
+            MeshTransforms.Translate(b, new Vector3d(0.5, 0.25, 0.125));
+            BooleanCertificate cert = BooleanCertificate.Run(a, b, ExactMeshBoolean.Operations.Union, out ExactMeshBoolean eb, x => x.RegionClipping = false);   // (the file format has no regions)
+            byte[] valid = CertificateFile.Write(cert);
+            var inputs = new List<DMesh3> { a, b };
+            Assert.Equal("", CertificateFile.Check(valid, inputs, eb.Result));
+            var failures = new List<string>();
+            // (a check takes about 30 ms: a third of the cases of a mesh format keep the test under 5 s)
+            for (int seed = 0; seed < Math.Max(1, CasesPerFormat / 3); ++seed) {
+                var rand = new Random(seed * 7919 + 4242);
+                byte[] data = Mutate(valid, false, rand, out string what);
+                string failure = "";
+                long allocated = 0;
+                bool finished = Timed.Finishes(() => {
+                    try {
+#if NETCOREAPP
+                        long before = GC.GetAllocatedBytesForCurrentThread();
+#endif
+                        // (Read itself: only FormatException is a refusal; Check would hide any other exception)
+                        try { CertificateFile.Read(data, inputs, eb.Result); } catch (FormatException) { }
+#if NETCOREAPP
+                        // (the reader's allocation, not the checker's: a valid file with large integers costs the checker more)
+                        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+#endif
+                        CertificateFile.Check(data, inputs, eb.Result);
+                    }
+                    catch (Exception e) { failure = e.GetType().Name + ": " + e.Message; }
+                }, TimeBudget);
+                if (finished == false) failure = "no result in the time budget";
+                else if (failure == "" && allocated > 200L * valid.Length + 4_000_000) failure = $"{allocated} bytes allocated for {data.Length} bytes";
+                if (failure != "") failures.Add($"seed {seed} ({what}): {failure}");
             }
             Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
         }

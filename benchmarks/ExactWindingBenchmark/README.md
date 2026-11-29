@@ -30,12 +30,14 @@ the subsequent batch of random queries in `[-1.5, 1.5]^3`. Grid times include ca
 
 ### Grid evaluation (`MeshWindingNumberGrid`, including cache build)
 
-| case | mode | grid | legacy ms | exact row-ray ms | FWN ms | max \|exact-legacy\| |
-|---|---|---|---|---|---|---|
-| closed sphere 20k | FullGrid | 64^3 | 5021.6 | 9.2 (545.0x) | 420.9 | 2.21E-009 |
-| open sphere 20k | FullGrid | 64^3 | 2989.4 | 500.3 (6.0x) | 261.3 | 7.45E-009 |
-| closed sphere 20k | NarrowBand | 64^3 | 1680.7 | 209.6 (8.0x) | 370.9 | 2.21E-009 |
-| open sphere 20k | NarrowBand | 64^3 | 1138.2 | 296.1 (3.8x) | 289.1 | 7.45E-009 |
+| case | mode | grid | legacy ms | exact row-ray ms | FWN ms | max \|exact-legacy\| | max \|exact-legacy\|, off-surface nodes |
+|---|---|---|---|---|---|---|---|
+| closed sphere 20k | FullGrid | 64^3 | 5021.6 | 9.2 (545.0x) | 420.9 | 5.00E-001 | 2.01E-015 |
+| open sphere 20k | FullGrid | 64^3 | 2989.4 | 500.3 (6.0x) | 261.3 | 5.00E-001 | 0 |
+| closed sphere 20k | NarrowBand | 64^3 | 1680.7 | 209.6 (8.0x) | 370.9 | 5.00E-001 | 2.01E-015 |
+| open sphere 20k | NarrowBand | 64^3 | 1138.2 | 296.1 (3.8x) | 289.1 | 5.00E-001 | 7.65E-002 |
+
+(Timing columns are from the 2026-11-21 run; the two difference columns were measured on 2026-11-24 after the on-surface change, one round, on a loaded 12-processor Windows machine.) One node of the 64^3 grid lies exactly on a triangle of the sphere (node (34, 34, 2), p = (7.170353200081081e-11, 7.170353200081081e-11, -0.9997025727508673); two more on the closed sphere): the exact cache gives the principal value there, 0.5 on the closed sphere (0.4181034 on the open one), the legacy cache the rounded own-triangle term (1.0 and 0.9181034), so the difference is 0.5 and the first difference column is 0.5 in all four rows. The second column leaves out the nodes within 1e-8 of the mesh (a squared point-triangle distance has about 1e-17 of cancellation noise, so a node exactly on the mesh measures up to 3e-10) and shows that every other node agrees to 2e-15. The one exception, 7.65e-2 on the open sphere in NarrowBand mode, is a node at distance 6e-2 from the mesh that the narrow band does not compute in this run: NarrowBand computes the nodes within a cell of the mesh and then only follows crossings of the iso value (0.5) from node to node; every other node is filled along its row, with 0 on the outside (`fill_spans`). The node on the mesh used to read 0.918 (above the iso value, so the front grew on the outer side); its principal value 0.418 is below it, so the front grows on the inner side instead, and this outer node is filled with 0 where its winding number is 0.0765. Both are on the same side of the iso value, so the contour is the same; FullGrid computes every node and agrees: 0.
 
 ### Downstream adoption (`FastWindingNumber` vs opt-in exact winding)
 
@@ -87,3 +89,26 @@ rim-and-build timing of the table above; the clause terms are now written only f
   over linear boundary summation (**2.1x–4.9x** faster than `FastWindingNumber`) with **100%** exact threshold parity.
 - **Disconnected soups** (`|∂M| >= F` and `F > 64`): automatically switches to the flat packed direct solid-angle sum,
   still **2.9x** faster per query than the legacy hierarchical cache.
+
+## Edge angle near open edges (2026-11-24)
+
+`dotnet run --project benchmarks/ExactWindingBenchmark/ExactWindingBenchmark.csproj -c Release -- 15 near-edge` runs only this
+section. Before / after of the accurate edge angle (`boundary_edge_angle_x`, design note "The accuracy of the edge angle"),
+exact `DMeshAABBTree3.WindingNumber`, 2000 queries per case, median of 15 rounds, Windows 11 x64, .NET 10 (not the container of the
+tables above, so the absolute times differ from them; compare the before and after columns of one case). "Near" = a random point of a random
+boundary edge plus 10^-3 .. 10^-14 in a random direction.
+
+| case | tris | us / query before (master) | us / query after | sum of the values before | after |
+|---|---|---|---|---|---|
+| closed sphere 20k, random | 20172 | 0.41 | 0.40 | 308 | 308 (same bits) |
+| open sphere 20k, random (away from the edges) | 14126 | 7.80 | 7.92 | 216.93695380309467 | 216.93695380309467 (same bits) |
+| open sphere 20k, near the boundary edges | 14126 | 8.64 | 18.86 | 612.891220238622 | 612.8910033301383 (the old sum is off by 2.2e-4) |
+| open box, query grid in the plane of its rim (every query exactly on the yz line of rim edges) | 10 | 0.31 | 0.36 | 512 | 512 (same bits) |
+
+(Median of 15 rounds, one machine, re-run of all columns in one session; the run to run noise is about 10 %: a first run of the box
+case gave 0.52 and the sphere rows move by 0.3 us.) The closed mesh has no boundary edge (unchanged; the difference is noise).
+Away from the edges the rounded path takes one more comparison per edge (inside the noise) and returns the same bits. Near the
+edges, 10 us more per query: the edges of such a point that are within a factor 45 of cancellation (p near the open segment), about
+one or two of them, take the accurate path (about 10 us each). A point exactly on the yz line of an edge (the box grid) does not enter
+the integer evaluation: an earlier revision of this change sent it through it (the same box case 0.64 us, the sphere near-edge case
+21.8 us before the accurate evaluation was shortened by `lenBits` from the bit length and the removal of the precision loop).

@@ -36,6 +36,15 @@ referenced by `tests/geometry3Sharp.Tests` on net10.0 only with `PrivateAssets="
 in `ExactBooleanPropertyTests.CsCheck.cs`. No code is copied from it and it is not a dependency of the library
 package. 4.9.1 (2026-09-17, targets net8.0) rather than 5.0.0, which was a week old when it was added (2026-10-24).
 
+## Browser demos (`demos/G3Demos`)
+
+Not part of the library or its package; no code taken over.
+
+| Component | Licence and use |
+|---|---|
+| three.js 0.170.0 (https://github.com/mrdoob/three.js) | MIT; loaded at runtime from a pinned jsDelivr URL (import map in `wwwroot/index.html`), not in the repository; `OrbitControls` from its `examples/jsm` |
+| Blazor WebAssembly (`Microsoft.AspNetCore.Components.WebAssembly` 10.0.15, https://github.com/dotnet/aspnetcore) | MIT; NuGet package reference of the demo project |
+
 ## Build-time analyzers (`BannedSymbols.txt`, `tools/analyzers/G3ExactCodeAnalyzers`)
 
 Build-time only, not shipped in the package. `Microsoft.CodeAnalysis.BannedApiAnalyzers` (MIT, NuGet) enforces the
@@ -131,6 +140,41 @@ ported or distributed with geometry3Sharp. Background: Solovyev et al., [*Rigoro
 Floating-Point Round-off Errors with Symbolic Taylor Expansions*](https://soarlab.org/2015/04/fm2015-sjrg/),
 FM 2015. The smoke example does not certify any geometry predicate.
 
+`tools/PredicateCompiler/SymbolicTaylorVerify.cs` (`PredicateCompiler --verify-filters`, test/tool only, zero external
+dependencies) implements reverse-mode Symbolic Taylor error estimation with branch-and-bound for global box-max
+consistency checks plus sampled pointwise rational checks, from the papers only (no FPTaylor OCaml code read or
+ported): A. Solovyev, M. S. Baranowski, I. Briggs, C. Jacobsen, Z. Rakamarić and G. Gopalakrishnan, *Rigorous Estimation
+of Floating-Point Round-Off Errors with Symbolic Taylor Expansions*, ACM TOPLAS 40(4), art. 20, 2018; exact IEEE-754
+directed-rounding helpers use Knuth's TwoSum and Dekker's TwoProd as summarized in J. R. Shewchuk, *Adaptive Precision
+Floating-Point Arithmetic and Fast Robust Geometric Predicates*, DCG 18(3), 1997.
+
+## Symbolic Taylor round-off bounds study (`benchmarks/SymbolicTaylorBoundsProbe`, research probe only)
+
+Implemented from the papers only in pure C# (no FPTaylor, Gappa, or external code read or ported). The study:
+[docs/research/SYMBOLIC_TAYLOR_ERROR_BOUNDS_2026-11.md](../research/SYMBOLIC_TAYLOR_ERROR_BOUNDS_2026-11.md).
+
+| Part | Source |
+|---|---|
+| Symbolic Taylor round-off expansion (first-order sensitivities + rigorous second-order remainder + interval branch-and-bound) | A. Solovyev, M. S. Baranowski, I. Briggs, C. Jacobsen, Z. Rakamarić, G. Gopalakrishnan, [*Rigorous Estimation of Floating-Point Round-off Errors with Symbolic Taylor Expansions*](https://soarlab.org/publications/2018_toplas_sbbjrg/), ACM TOPLAS 41(1), art. 2, 2018 |
+| Exact local rounding model `|fl(z) - z| <= u |fl(z)|` and sign-filter omission of root rounding | C.-P. Jeannerod, S. M. Rump, *On relative errors of floating-point operations: optimal bounds and applications*, Math. Comp. 87, 2018; J. R. Shewchuk, *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates*, DCG 18, 1997, section 4.2 |
+| Prior art on formal floating-point error certification (paper text only; no code read) | F. de Dinechin, C. Lauter, G. Melquiond, *Certifying the floating-point implementation of an elementary function using Gappa*, IEEE Trans. Computers 60(2), 2011 |
+
+## PDD research probe (`benchmarks/PddProbe`, research probe only)
+
+Implemented from the papers only: no reference code read. The `average-minimum-distance` package shows a CC BY-NC-SA 4.0
+badge (LICENSE file not read), so it is not a source under the license policy. The study:
+[docs/research/PDD_PROBE_2026-11.md](../research/PDD_PROBE_2026-11.md).
+
+| Part | Source |
+|---|---|
+| Pointwise Distance Distributions, AMD, EMD between PDDs (definitions, continuity and completeness statements) | D. Widdowson, V. Kurlin, [*Pointwise Distance Distributions for Detecting Near-Duplicates in Finite and Periodic Point Sets*](https://arxiv.org/abs/2108.04798) (title as cited in UNTAPPED_SCIENCE_GEOMETRY_2026-11.md), arXiv:2108.04798 v4, 2025 (to appear in SIAM J. Appl. Math.; conference version NeurIPS 2022); paper text CC BY-NC-ND 4.0, read only |
+| Local and global distance distributions as lower bounds of the Gromov-Wasserstein distance (prior art, cited by the PDD paper) | F. Mémoli, *Gromov-Wasserstein distances and the metric approach to object matching*, Found. Comput. Math. 11, 2011 |
+| D2 baseline (histogram of distances of surface point pairs) | R. Osada, T. Funkhouser, B. Chazelle, D. Dobkin, *Shape distributions*, ACM TOG 21(4), 2002 |
+| Exact EMD with uniform weights as an assignment problem; Hungarian algorithm with potentials | H. W. Kuhn, *The Hungarian method for the assignment problem*, Naval Res. Logist. Q. 2, 1955; J. Munkres, J. SIAM 5(1), 1957; R. Jonker, A. Volgenant, Computing 38, 1987 |
+| Eigenvalues of a symmetric 3x3 matrix (trigonometric form) | O. K. Smith, *Eigenvalues of a symmetric 3 x 3 matrix*, Comm. ACM 4(4), 1961 |
+| Moment invariants (the lead after the stop) | F. A. Sadjadi, E. L. Hall, *Three-dimensional moment invariants*, IEEE TPAMI 2(2), 1980; C.-H. Lo, H.-S. Don, *3-D moment forms*, IEEE TPAMI 11(10), 1989 |
+| SplitMix64 | G. L. Steele, D. Lea, C. H. Flood, *Fast splittable pseudorandom number generators*, OOPSLA 2014 |
+
 ## Error bound audit (`tools/ErrorBoundAudit`, test/tool only)
 
 Implemented from the papers and the book, no code taken over; Python standard library only. The audit:
@@ -200,3 +244,12 @@ papers and documentation only; no external implementation code was read or run.
 | Fork | Taken over |
 |---|---|
 | [Digital-Production-Aachen/DAPComputationalGeometry](https://github.com/Digital-Production-Aachen/DAPComputationalGeometry) (Boost-1.0), delta `8f185f1`..`158507b` | Nothing: audited 2026-11-01, no bug fix applies to this code ([audit result](../design/DAP_BUGFIX_AUDIT.md#audit-result-2026-11-01)). A later port of one of its features is listed here with the DAP commit and file |
+
+## Targeted Mesh Regression Benchmark
+
+[`benchmarks/TargetedMeshRegression`](../../benchmarks/TargetedMeshRegression/README.md) constructs procedural meshes and runs runtime-only ABC inputs (GitHub-hosted runners only) through the production CLI. It uses the published solid-angle formula for occupancy probes and independently computes axis-aligned Boolean references.
+
+| Source | Use and attribution |
+|---|---|
+| [Van Oosterom and Strackee, 1983](https://doi.org/10.1109/TBME.1983.325207) | Solid angle of a plane triangle for occupancy samples. |
+| [ABC, Koch et al., CVPR 2019](https://doi.org/10.1109/CVPR.2019.00983), [per-file STEP mirror](https://concept-collection.github.io/abc-step-1000/) | Six STEP solids fetched on GitHub-hosted runners. The model copyright remains with the original creators. Only scalar/result rows leave the job. CadQuery and Open Cascade are external numerical references. |

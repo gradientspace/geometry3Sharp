@@ -128,6 +128,13 @@ namespace gs
         /// coarser than the budget needs. Input points and segments have no area: an input of only points or segments is not coarsened.
         /// A budget far below the input's detail gives an alpha up to the size of the input (MaxEstimatedTriangles = 1: about the
         /// bounding box diagonal), a wrap of a few triangles around it; there is no lower bound.
+        /// The estimate has an offset band (issue #1593; EstimatedRimTriangles, RimDensity, SharpDensity, SheetOffsetDensity): the rim of an open
+        /// sheet or thin plate, the sharp edges of a solid and a sheet at a small Offset need triangles of the offset's size, which no density of
+        /// Alpha has. Measured at the defaults: result / EstimatedTriangles 0.79 for an open curved sheet (7.8 before the band), 0.84 for a plate
+        /// 1 x 1 x 1e-4 (4.0), 0.96 for two cubes with a gap of 1e-2 at relative alpha 5 (6.7), 0.82 at alpha / offset = 50 (4.8 at 25); closed
+        /// solids 0.5 to 1.3. Alpha and Offset are coarsened together until the estimate with the band is the budget. A closed solid without sharp
+        /// edges, at the size of its Alpha, has no band and the estimate it had. A part thin in two directions (a rod, a wire) counts as a plate
+        /// (the estimate is then too high, a coarser wrap than needed, never too low); the thin test needs a consistently oriented surface.
         /// </summary>
         public int MaxEstimatedTriangles = 0;
         /// <summary>
@@ -139,13 +146,36 @@ namespace gs
         /// </summary>
         public double MaxAlphaCoarsening = 0;
         /// <summary>
-        /// Density of the size estimate: EstimatedTriangles = EstimateDensity * (area of the input triangles, open components twice, with MaxEstimatedTriangles > 0 only) / Alpha^2. Measured (issue #694;
+        /// Density of the size estimate: EstimatedTriangles = EstimateDensity * (area of the input triangles, open components twice) / Alpha^2 + EstimatedRimTriangles. Measured (issue #694;
         /// relative alpha 50 to 200): closed solids (sphere, boxes, a plate of 1/100 thickness) 1.35 to 1.7 triangles per area / Alpha^2, so
         /// the estimate is about twice their size; a closed surface of zero volume (a sphere flattened onto a plane: the wrap covers both
         /// sheets, at the double density of zero thickness, see TraverseByEmptyBall) 3.0 to 3.3, about the estimate; an open sheet (a disc:
-        /// the wrap covers its two sides, twice its area) 6.0 to 6.6, which EstimatedTriangles counts for open components (twice the area) when MaxEstimatedTriangles > 0.
+        /// the wrap covers its two sides, twice its area) 6.0 to 6.6, which EstimatedTriangles counts for open components (twice the area).
         /// </summary>
         public const double EstimateDensity = 3.0;
+        /// <summary>
+        /// Triangles per unit of rim length / Offset (issue #1593): the wrap goes around the boundary of an open sheet (and the rim of a thin
+        /// plate) at the radius of the offset, with triangles of the offset's size. Measured on a curved sheet at alpha 0.012 to 0.12 and
+        /// alpha / offset 4 to 50: 0.7 to 1.0 (the fit result = a / alpha^2 + b / alpha, b = 1.0 L / offset at ratio 50); 1.2 is above it.
+        /// </summary>
+        public static readonly double RimDensity = 1.2;
+        /// <summary>
+        /// Triangles per unit of sharp edge length / Offset of a closed solid (dihedral turn above 45 degrees): the empty ball touches a
+        /// convex edge from outside. Measured: two cubes with a gap of 1e-2 at alpha 0.28 and offset 1.2e-3: 986 triangles, 12 of edge length, 0.14; cubes
+        /// at smaller alpha (alpha / offset up to 50) show no rim term at all (result about 0.5 of the bulk estimate), so this only covers the first case.
+        /// </summary>
+        public static readonly double SharpDensity = 0.15;
+        /// <summary>
+        /// A sheet (open component, or half the area of a thin closed one) needs, beyond the bulk, SheetOffsetDensity * area / alpha^2 *
+        /// (alpha / offset - SheetOffsetRatio) triangles: the wrap at the distance of the offset from a flat sheet follows it with triangles of
+        /// about alpha * offset size. Measured on the curved sheet (area 1.04; 512 and 2048 triangles give the same): the sheet part of the
+        /// result is (1.3 + 0.51 alpha / offset) * area / alpha^2 at alpha / offset 4 to 50, the bulk estimate (both sides) 6 area / alpha^2.
+        /// </summary>
+        public static readonly double SheetOffsetDensity = 0.6;
+        /// <summary> see SheetOffsetDensity </summary>
+        public static readonly double SheetOffsetRatio = 8.0;
+        /// <summary> the ratio Alpha / Offset the estimate's offset band is computed with at most (a tiny offset would make the band infinite or, for an input with no sheet, 0 times infinite) </summary>
+        public static readonly double MaxOffsetRatio = 1e6;
         /// <summary>
         /// Refine at the non-manifold spots of the carved surface before the manifold step (default true): the outside
         /// cells that the manifold step would move inside get a Steiner point on the offset surface, and the refinement
@@ -260,13 +290,18 @@ namespace gs
         /// <summary> the alpha and offset used (absolute) </summary>
         public double UsedAlpha, UsedOffset;
         /// <summary>
-        /// the estimated size of the result at the requested alpha, set by Compute() whether or not MaxEstimatedTriangles is on; 0 before,
-        /// and for an input Compute() rejects before the alpha is known. With MaxEstimatedTriangles &gt; 0 it is EstimateDensity * area of the
-        /// input triangles, open components counted twice / alpha^2; without a budget it is the one-sided estimate
-        /// EstimateDensity * area / alpha^2 (the open components are not looked for, which costs time in proportion to the input's triangle count, benchmarks/OpenSoupWrapBenchmark:
-        /// an open input's wrap is then about twice as large as this). Input segments and points are not counted
+        /// the estimated size of the result at the requested alpha, set by Compute() whether or not MaxEstimatedTriangles is on (since #1593 it
+        /// does not depend on it); 0 before, and for an input Compute() rejects before the alpha is known. It is EstimateDensity * area of the input
+        /// triangles, open components counted twice / alpha^2, plus EstimatedRimTriangles. The open components are looked for always, which costs
+        /// time in proportion to the input's triangle count (benchmarks/OpenSoupWrapBenchmark). Input segments and points are not counted. An upper
+        /// bound on the procedural sheets, plates and cubes of issue #1593 (result / estimate 0.5 to 1.3 on closed solids, 0.4 to 1.0 on those), see MaxEstimatedTriangles
         /// </summary>
         public double EstimatedTriangles;
+        /// <summary>
+        /// the part of EstimatedTriangles that is the offset band (issue #1593): the sheets close to the input and the rims and sharp edges, set
+        /// by Compute() together with it; 0 for a closed solid without sharp edges and for a thick one at a small alpha / Offset
+        /// </summary>
+        public double EstimatedRimTriangles;
         /// <summary> the factor by which MaxEstimatedTriangles scaled alpha and offset (1: not coarsened) </summary>
         public double AlphaCoarsening = 1;
         /// <summary> time per phase, for diagnostics </summary>
@@ -399,7 +434,7 @@ namespace gs
             Result = null;
             Error = null;
             PhaseMilliseconds.Clear();
-            Counts.Clear();
+            Counts.Clear(); manifoldWork = 0;
             CornerPinchPoints = 0;
             phaseTimer.Restart();
             Status = setup();
@@ -517,7 +552,7 @@ namespace gs
 
         WrapStatus setup()
         {
-            EstimatedTriangles = 0;
+            EstimatedTriangles = 0; EstimatedRimTriangles = 0;
             AlphaCoarsening = 1;
             var tris = new List<Vector3d>();
             var pts = new List<Vector3d>();
@@ -561,16 +596,39 @@ namespace gs
             double area = 0;
             for (int i = 0; i + 2 < tris.Count; i += 3)
                 area += 0.5 * (tris[i + 1] - tris[i]).Cross(tris[i + 2] - tris[i]).Length;
+            // an open input is wrapped on both sides (issue #1113): the area of its open components counts twice. The offset band (issue
+            // #1593): where the wrap goes around a rim or a sharp edge at the radius of the offset, and over a sheet at a distance of the
+            // offset, it needs triangles of the offset's size, which no density of alpha has. EstimatedTriangles is
+            //   EstimateDensity * (area + open area) / alpha^2                                                        (the bulk)
+            // + SheetOffsetDensity * sheet area * max(0, alpha / offset - SheetOffsetRatio) / alpha^2                  (flat sheets close to the input)
+            // + (RimDensity * (open boundary + rim of the thin components) + SharpDensity * other sharp edges) / offset      (the rims)
+            // with the sheet area the open area and half the area of the thin closed components (plates). The analysis costs time in proportion to the
+            // input's triangle count (benchmarks/OpenSoupWrapBenchmark), so the wrap itself does not depend on it. A closed solid without sharp edges
+            // adds 0.0 for each term: bit for bit the estimate of before.
             // (divided twice: alpha^2 underflows below about 1e-162, and an infinite estimate must still be coarsened)
-            // an open input is wrapped on both sides (issue #1113): the area of its open components counts twice, so that a budget means
-            // the same on open and closed input (a closed input adds 0.0 to the area: bit for bit the estimate of before). The open
-            // area costs time in proportion to the input's triangle count (benchmarks/OpenSoupWrapBenchmark), so it is computed only for the budget; without one EstimatedTriangles
-            // is the one-sided estimate (the wrap itself does not depend on it)
-            double effectiveArea = MaxEstimatedTriangles > 0 ? area + AlphaWrapEstimate.OpenArea(tris, alpha) : area;
-            EstimatedTriangles = alpha > 0 ? EstimateDensity * effectiveArea / alpha / alpha : 0;
+            AlphaWrapEstimate.EstimateTerms terms = alpha > 0 ? AlphaWrapEstimate.Terms(tris, alpha) : new AlphaWrapEstimate.EstimateTerms();
+            double effectiveArea = area + terms.OpenArea;
+            double sheetArea = terms.OpenArea + 0.5 * terms.ThinArea;
+            // (the ratio alpha / offset, which MaxEstimatedTriangles keeps, at most MaxOffsetRatio: a tiny or subnormal offset makes it infinite, and
+            // 0 * infinity is NaN, which silently switches the budget off; a rim and a band need a positive offset)
+            double ratio = offset > 0 && alpha > 0 ? Math.Min(alpha / offset, MaxOffsetRatio) : 0;
+            double bandArea = sheetArea > 0 ? sheetArea * Math.Max(0.0, ratio - SheetOffsetRatio) * SheetOffsetDensity : 0;
+            double rimLength = ratio > 0 ? RimDensity * (terms.OpenBoundary + terms.ThinRim) + SharpDensity * terms.ThickSharp : 0;
+            double rim = rimLength > 0 ? rimLength * ratio / alpha : 0;
+            EstimatedTriangles = alpha > 0 ? EstimateDensity * effectiveArea / alpha / alpha + bandArea / alpha / alpha + rim : 0;
+            EstimatedRimTriangles = alpha > 0 ? bandArea / alpha / alpha + rim : 0;
             if (MaxEstimatedTriangles > 0 && EstimatedTriangles > MaxEstimatedTriangles) {
-                // the alpha whose estimate is the budget, sqrt(density * area / budget): it does not depend on the requested alpha
-                double coarse = Math.Sqrt(EstimateDensity * effectiveArea / MaxEstimatedTriangles);
+                // the alpha whose estimate is the budget: the bulk and the band go with 1 / alpha^2 and the rims with 1 / alpha (alpha
+                // and offset are scaled together), P / k^2 + R / k = budget for the factor k on the requested alpha; without a rim
+                // or band term the old sqrt(density * area / budget), bit for bit
+                double coarse;
+                if (EstimatedRimTriangles > 0) {
+                    // (c = alpha * k: c^2 budget - rim alpha c - (density area + band) = 0, without a division by alpha^2)
+                    double budget = MaxEstimatedTriangles, rimAlpha = rimLength * ratio, bulkArea = EstimateDensity * effectiveArea + bandArea;
+                    coarse = (rimAlpha + Math.Sqrt(rimAlpha * rimAlpha + 4 * budget * bulkArea)) / (2 * budget);
+                } else {
+                    coarse = Math.Sqrt(EstimateDensity * effectiveArea / MaxEstimatedTriangles);
+                }
                 double cap = MaxAlphaCoarsening > 0 ? Math.Max(1.0, MaxAlphaCoarsening) : double.PositiveInfinity;
                 if (coarse / alpha > cap) {
                     // (limited: the requested alpha times the cap, so the result follows the requested alpha, not only the area)
@@ -1240,23 +1298,153 @@ namespace gs
             return EmptyBallRadius(dt.GetVertex(f.a), dt.GetVertex(f.b), dt.GetVertex(f.c), from, to);
         }
 
+        const double MinNormal = 2.2250738585072014e-308; // 2^-1022
+        const double FastFacetMin = 7.888609052210118e-31; // 2^-100: s^5 >= 2^-500 >> MinNormal
+        const double FastFacetMax = 1.2676506002282294e30; // 2^100:  s^5 <= 2^500 << MaxValue
+        const double FastW2Min = 1.1830521861667747e-271;  // 2^-900: FastFacetMin * FastW2Min = 2^-1000 >> MinNormal
+
+        static int Pow2Exp(double v)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(v);
+            int biased = (int)((bits >> 52) & 0x7FFL);
+            if (biased != 0)
+                return biased - 1023;
+            long sbits = BitConverter.DoubleToInt64Bits(v * 18014398509481984.0); // 2^54
+            return (int)((sbits >> 52) & 0x7FFL) - 1023 - 54;
+        }
+
+        static Vector3d ScaleVec(Vector3d v, int n)
+        {
+            return new Vector3d(ExactPoint3.ScaleB(v.x, n), ExactPoint3.ScaleB(v.y, n), ExactPoint3.ScaleB(v.z, n));
+        }
+
+        static double SafeLength(Vector3d d)
+        {
+            double d2 = d.LengthSquared;
+            if (d2 >= 4 * MinNormal && !double.IsInfinity(d2))
+                return Math.Sqrt(d2);
+            double m = Math.Max(Math.Abs(d.x), Math.Max(Math.Abs(d.y), Math.Abs(d.z)));
+            if (double.IsNaN(m))
+                return double.NaN;
+            if (m == 0)
+                return 0;
+            if (double.IsInfinity(m))
+                return double.PositiveInfinity;
+            int e = Pow2Exp(m);
+            Vector3d ds = ScaleVec(d, -e);
+            return ExactPoint3.ScaleB(Math.Sqrt(ds.LengthSquared), e);
+        }
+
+        static double SafeHypot(double a, double b)
+        {
+            double a2 = a * a, b2 = b * b, sum = a2 + b2;
+            if (!double.IsInfinity(sum) && (a == 0 || a2 >= 4 * MinNormal) && (b == 0 || b2 >= 4 * MinNormal))
+                return Math.Sqrt(sum);
+            double m = Math.Max(Math.Abs(a), Math.Abs(b));
+            if (double.IsNaN(m))
+                return double.NaN;
+            if (m == 0)
+                return 0;
+            if (double.IsInfinity(m))
+                return double.PositiveInfinity;
+            int e = Pow2Exp(m);
+            double sa = ExactPoint3.ScaleB(a, -e), sb = ExactPoint3.ScaleB(b, -e);
+            return ExactPoint3.ScaleB(Math.Sqrt(sa * sa + sb * sb), e);
+        }
+
+        // Circumcenter offset x = fc - a and outward unit normal nrm of facet (a, b, d).
+        // Ordinary scales execute the exact unscaled formula bit-for-bit; extreme scales, mixed exponents, and slivers rescale by exact powers of two.
+        static bool FacetCircumcenter(Vector3d a, Vector3d b, Vector3d d, out Vector3d x, out Vector3d nrm)
+        {
+            Vector3d u = b - a, v = d - a;
+            double s = Math.Max(u.MaxAbs, v.MaxAbs);
+            if (s >= FastFacetMin && s <= FastFacetMax) {
+                Vector3d w = u.Cross(v);
+                double w2 = w.LengthSquared;
+                if (w2 >= FastW2Min && !double.IsInfinity(w2)) {
+                    Vector3d xf = (u.LengthSquared * v.Cross(w) + v.LengthSquared * w.Cross(u)) / (2 * w2);
+                    if (xf.IsFinite) {
+                        x = xf;
+                        nrm = w / Math.Sqrt(w2);
+                        return true;
+                    }
+                }
+            }
+            if (!a.IsFinite || !b.IsFinite || !d.IsFinite) {
+                x = new Vector3d(double.NaN); nrm = new Vector3d(double.NaN);
+                return false;
+            }
+            int preShift = 0;
+            if (!u.IsFinite || !v.IsFinite) {
+                u = 0.5 * b - 0.5 * a;
+                v = 0.5 * d - 0.5 * a;
+                preShift = 1;
+            }
+            double su = u.MaxAbs, sv = v.MaxAbs;
+            if (!(su > 0) || !(sv > 0)) {
+                x = new Vector3d(double.NaN); nrm = new Vector3d(double.NaN);
+                return false;
+            }
+            int eu = Pow2Exp(su), ev = Pow2Exp(sv);
+            Vector3d us = ScaleVec(u, -eu), vs = ScaleVec(v, -ev);
+            Vector3d ws = us.Cross(vs);
+            double wm = ws.MaxAbs;
+            if (!(wm > 0)) {
+                x = new Vector3d(double.NaN); nrm = new Vector3d(double.NaN);
+                return false;
+            }
+            int wExp = Pow2Exp(wm);
+            Vector3d wn = ScaleVec(ws, -wExp);
+            double wn2 = wn.LengthSquared;
+            double denom = 2 * wn2;
+            Vector3d n1 = us.LengthSquared * vs.Cross(wn);
+            Vector3d n2 = vs.LengthSquared * wn.Cross(us);
+            int shift1 = eu + preShift - wExp, shift2 = ev + preShift - wExp;
+            if (Math.Abs(eu - ev) > 60 && Math.Max(shift1, shift2) <= 1000) {
+                x = ScaleVec(n1 / denom, shift1) + ScaleVec(n2 / denom, shift2);
+            } else if (eu >= ev) {
+                x = ScaleVec((n1 + ScaleVec(n2, ev - eu)) / denom, shift1);
+            } else {
+                x = ScaleVec((ScaleVec(n1, eu - ev) + n2) / denom, shift2);
+            }
+            nrm = wn / Math.Sqrt(wn2);
+            return true;
+        }
+
+        static double SafePlaneSignedOffset(Vector3d p, Vector3d a, Vector3d x, Vector3d fc, Vector3d nrm)
+        {
+            if (fc.IsFinite) {
+                Vector3d diff = p - fc;
+                if (diff.IsFinite) {
+                    double t = diff.Dot(nrm);
+                    if (!double.IsInfinity(t))
+                        return t;
+                }
+            }
+            if (!p.IsFinite || !a.IsFinite || !x.IsFinite)
+                return double.NaN;
+            return 4.0 * ((0.25 * p - 0.25 * a) - 0.25 * x).Dot(nrm);
+        }
+
         /// <summary>
         /// (tests) the smallest radius of the balls through a, b, d whose centers lie on the segment [from, to] of the
         /// triangle's normal line through its circumcenter (Phi(f) of facet_empty_ball)
         /// </summary>
         internal static double EmptyBallRadius(Vector3d a, Vector3d b, Vector3d d, Vector3d from, Vector3d to)
         {
-            Vector3d u = b - a, v = d - a, w = u.Cross(v);
-            double w2 = w.LengthSquared;
-            Vector3d x = (u.LengthSquared * v.Cross(w) + v.LengthSquared * w.Cross(u)) / (2 * w2);
-            double R = x.Length;
-            Vector3d fc = a + x, nrm = w / Math.Sqrt(w2);
-            double t0 = (from - fc).Dot(nrm), t1 = (to - fc).Dot(nrm);
+            if (!FacetCircumcenter(a, b, d, out Vector3d x, out Vector3d nrm))
+                return double.NaN;
+            double R = SafeLength(x);
+            if (double.IsInfinity(R) || double.IsNaN(R))
+                return R;
+            Vector3d fc = a + x;
+            double t0 = SafePlaneSignedOffset(from, a, x, fc, nrm);
+            double t1 = SafePlaneSignedOffset(to, a, x, fc, nrm);
             // (a flat facet: no finite normal; NaN compares false and gives the circumradius, as before)
             if (!(Math.Min(t0, t1) > 0) && !(Math.Max(t0, t1) < 0))
                 return R;
             double t = Math.Min(Math.Abs(t0), Math.Abs(t1));
-            return Math.Sqrt(R * R + t * t);
+            return SafeHypot(R, t);
         }
 
         /// <summary>
@@ -1266,9 +1454,9 @@ namespace gs
         {
             Index3i f = dt.FacetVertices(c, i);
             Vector3d a = dt.GetVertex(f.a), b = dt.GetVertex(f.b), d = dt.GetVertex(f.c);
-            Vector3d u = b - a, v = d - a, w = u.Cross(v);
-            Vector3d x = (u.LengthSquared * v.Cross(w) + v.LengthSquared * w.Cross(u)) / (2 * w.LengthSquared);
-            return x.Length;
+            if (!FacetCircumcenter(a, b, d, out Vector3d x, out _))
+                return double.NaN;
+            return SafeLength(x);
         }
 
         /// <summary>
@@ -1279,10 +1467,8 @@ namespace gs
         {
             Index3i f = dt.FacetVertices(c, i);
             Vector3d a = dt.GetVertex(f.a), b = dt.GetVertex(f.b), d = dt.GetVertex(f.c);
-            Vector3d u = b - a, v = d - a, w = u.Cross(v);
-            double w2 = w.LengthSquared;
-            Vector3d nrm = w / Math.Sqrt(w2);       // outwards of c
-            Vector3d fc = a + (u.LengthSquared * v.Cross(w) + v.LengthSquared * w.Cross(u)) / (2 * w2);
+            FacetCircumcenter(a, b, d, out Vector3d x, out Vector3d nrm); // nrm outwards of c
+            Vector3d fc = a + x;
             to = clamp_center(circumcenter(c, g), fc, nrm, -1);
             int n = dt.Neighbour(c, i);
             if (n < 0)
@@ -2200,6 +2386,7 @@ namespace gs
                 }
             }
             Counts["manifold_flips"] = flips;
+            Counts["manifold_star_work"] = manifoldWork;
             Counts["manifold_vertex_checks"] = processed;
             return WrapStatus.Success;
         }
@@ -2403,6 +2590,17 @@ namespace gs
                 // several inside components, one outside: move one outside cell inside, preferring one that
                 // joins inside components, then small cells and cells without a box corner (which would put
                 // the corner on the result)
+                int outsideComps = 0;
+                bool allExterior = true;
+                for (int k = 0; k < compLabel.Count; ++k)
+                    if (compLabel[k] == Outside) { outsideComps++; if (!compExterior[k]) allExterior = false; }
+                manifoldWork += n;
+                if (nIn > 1 && !ReferenceFixStar && (outsideComps == 1 || allExterior)) {
+                    // the same moves, one cell at a time, without recomputing the components of the star for each (issue #1607)
+                    int r = join_inside_components(v, w, nIn, allExterior, ref flipped);
+                    if (r >= 0) return flipped;
+                    continue;       // the outside may have split: the general step again, on the labels as they are
+                }
                 int best = -1;
                 bool bestCorner = false, bestJoins = false;
                 double bestVolume = 0;
@@ -2434,6 +2632,363 @@ namespace gs
                 flipped++;
             }
             return flipped;
+        }
+
+        // scratch of join_inside_components
+        readonly List<int> ufParent = new List<int>();
+        readonly List<JoinCandidate> joinHeap = new List<JoinCandidate>();
+        int[] joinVersion = new int[0], visStamp = new int[0], visOwner = new int[0];
+        int visStampValue;
+        readonly List<int> bfsQueue = new List<int>();
+
+        internal struct JoinCandidate
+        {
+            public bool Corner, Joins;
+            public double Volume;
+            public int K, Version;
+        }
+
+        // a before b in the order of preferred_flip, the local index breaking ties (the first cell wins, as in a scan in local order)
+        internal static bool before(in JoinCandidate a, in JoinCandidate b)
+        {
+            if (a.Corner != b.Corner) return !a.Corner;
+            if (a.Joins != b.Joins) return a.Joins;
+            if (a.Volume != b.Volume) return a.Volume < b.Volume;
+            return a.K < b.K;
+        }
+
+        void heap_push(JoinCandidate c)
+        {
+            var h = joinHeap;
+            h.Add(c);
+            int i = h.Count - 1;
+            while (i > 0) {
+                int parent = (i - 1) / 2;
+                if (!before(h[i], h[parent])) break;
+                (h[i], h[parent]) = (h[parent], h[i]);
+                i = parent;
+            }
+        }
+
+        JoinCandidate heap_pop()
+        {
+            var h = joinHeap;
+            JoinCandidate top = h[0];
+            int last = h.Count - 1;
+            h[0] = h[last];
+            h.RemoveAt(last);
+            int i = 0;
+            while (true) {
+                int l = 2 * i + 1, r = l + 1, m = i;
+                if (l < h.Count && before(h[l], h[m])) m = l;
+                if (r < h.Count && before(h[r], h[m])) m = r;
+                if (m == i) break;
+                (h[i], h[m]) = (h[m], h[i]);
+                i = m;
+            }
+            return top;
+        }
+
+        int uf_find(int a)
+        {
+            while (ufParent[a] != a) { ufParent[a] = ufParent[ufParent[a]]; a = ufParent[a]; }
+            return a;
+        }
+
+        // the key of the outside cell local[k] as a candidate to move inside (the loop of fix_star scanned all cells for it); false if it has
+        // no inside neighbour in the star. The inside components are the union-find sets of comp[]
+        bool join_candidate(int k, int v, int w, out JoinCandidate cand)
+        {
+            int c = local[k];
+            int firstIn = -1, joins = 0, touches = 0;
+            for (int i = 0; i < 4; ++i) {
+                int cvx = dt.CellVertex(c, i);
+                if (cvx == v || cvx == w) continue;
+                int m = dt.Neighbour(c, i);
+                if (m < 0 || label[m] != Inside || !local_index(m, out int mk)) continue;
+                touches = 1;
+                int root = uf_find(comp[mk]);
+                if (firstIn < 0) firstIn = root;
+                else if (root != firstIn) joins = 1;
+            }
+            cand = new JoinCandidate { K = k };
+            if (touches == 0) return false;
+            cand.Corner = has_corner(c);
+            cand.Joins = joins == 1;
+            cand.Volume = dt.CellVolume(c);
+            return true;
+        }
+
+        /// <summary>
+        /// The branch of fix_star for several inside components and one outside component, in one pass: moves the outside cell that
+        /// preferred_flip picks inside, again and again, until the inside is one component. The same moves in the same order as
+        /// recomputing star_components and scanning every cell after each move (which made the step quadratic in the size of the star,
+        /// issue #1607), by a union-find over the inside components and a heap of the candidates. Keys only get worse by a merge of
+        /// inside components (joins goes from true to false), so a popped entry is checked against its current key and pushed again
+        /// if it changed; the keys of the neighbours of a moved cell are renewed. After every move the outside must still be one
+        /// component (a search from the moved cell's outside neighbours), otherwise it returns -1 and fix_star continues with the
+        /// general step on the labels. Returns 0 when done (the step of fix_star returns).
+        /// </summary>
+        int join_inside_components(int v, int w, int nIn, bool allExterior, ref int flipped)
+        {
+            int n = local.Count;
+            manifoldWork += n;
+            ufParent.Clear();
+            for (int k = 0; k < compLabel.Count; ++k) ufParent.Add(k);
+            if (joinVersion.Length < n) { joinVersion = new int[Math.Max(n, 2 * joinVersion.Length)]; visStamp = new int[joinVersion.Length]; visOwner = new int[joinVersion.Length]; visStampValue = 0; }
+            Array.Clear(joinVersion, 0, n);
+            joinHeap.Clear();
+            int outsideCount = 0;
+            for (int k = 0; k < n; ++k) {
+                if (label[local[k]] != Outside) continue;
+                outsideCount++;
+                if (join_candidate(k, v, w, out JoinCandidate cand)) heap_push(cand);
+            }
+            var nbrs = new int[3];
+            if (allExterior) build_outside_tree(v, w);
+            while (true) {
+                int best = -1;
+                while (joinHeap.Count > 0) {
+                    JoinCandidate top = heap_pop();
+                    if (top.Version != joinVersion[top.K] || label[local[top.K]] != Outside) continue;
+                    if (!join_candidate(top.K, v, w, out JoinCandidate now)) continue;
+                    if (now.Corner != top.Corner || now.Joins != top.Joins) { now.Version = top.Version; heap_push(now); continue; }
+                    best = top.K;
+                    break;
+                }
+                if (best < 0)
+                    return 0;
+                int nn = join_flip(best, v, w, ref nIn, nbrs, ref flipped);
+                outsideCount--;
+                joinVersion[best]++;
+                if (outsideCount == 0)
+                    return 0;
+                if (allExterior) {
+                    // the outside components all touch the box boundary and count as one; a piece cut off from it by the move would be
+                    // a component of its own, and fix_star would move all of it inside (the other outside components stay). The pieces in
+                    // the order of the local cells, as that step moves them
+                    deadCells.Clear();
+                    outside_pieces_cut_off(best, v, w, deadCells);
+                    if (deadCells.Count > 0) {
+                        if (deadCells.Count == outsideCount)
+                            return -1;      // no outside component left that touches the boundary: the general step
+                        deadCells.Sort();
+                        var none = new int[3];
+                        foreach (int dk in deadCells) {
+                            join_flip(dk, v, w, ref nIn, none, ref flipped);
+                            joinVersion[dk]++;
+                            outsideCount--;
+                        }
+                    }
+                } else if (!outside_stays_connected(v, w, nbrs, nn))
+                    return -1;
+                if (nIn == 1)
+                    return 0;
+                // the keys of the outside neighbours changed (a new inside neighbour)
+                for (int j = 0; j < nn; ++j) {
+                    int k = nbrs[j];
+                    if (label[local[k]] != Outside) continue;
+                    joinVersion[k]++;
+                    if (join_candidate(k, v, w, out JoinCandidate cand)) { cand.Version = joinVersion[k]; heap_push(cand); }
+                }
+            }
+        }
+
+        readonly List<int> deadCells = new List<int>();
+
+        // moves the outside cell local[k] inside: its inside neighbours' components and it become one component (nIn is updated), its
+        // outside neighbours (local indices) are returned in nbrs, their number as the result
+        int join_flip(int k, int v, int w, ref int nIn, int[] nbrs, ref int flipped)
+        {
+            int c = local[k];
+            label[c] = Inside;
+            flippedCells.Add(c);
+            flipped++;
+            int distinct = 0, rootIn = -1, nn = 0;
+            for (int i = 0; i < 4; ++i) {
+                int cvx = dt.CellVertex(c, i);
+                if (cvx == v || cvx == w) continue;
+                int m = dt.Neighbour(c, i);
+                if (m < 0 || !local_index(m, out int mk)) continue;
+                if (label[m] == Inside) {
+                    int root = uf_find(comp[mk]);
+                    if (rootIn < 0) { rootIn = root; distinct = 1; }
+                    else if (root != rootIn) { ufParent[root] = rootIn; distinct++; }
+                } else if (nn < nbrs.Length) {
+                    nbrs[nn++] = mk;
+                }
+            }
+            if (rootIn < 0) { rootIn = ufParent.Count; ufParent.Add(rootIn); }
+            comp[k] = rootIn;
+            nIn = nIn + 1 - distinct;
+            return nn;
+        }
+
+        // a spanning forest of the outside cells of the star, rooted at the cells with a facet on the box boundary (treeParent[k] is -1 for such a
+        // root, else the local index of the neighbour towards a root): while it exists, every outside cell is in a component that touches the boundary
+        int[] treeParent = new int[0], treeMark = new int[0];
+        int treeMarkValue;
+
+        void build_outside_tree(int v, int w)
+        {
+            int n = local.Count;
+            if (treeParent.Length < n) { treeParent = new int[Math.Max(n, 2 * treeParent.Length)]; treeMark = new int[treeParent.Length]; treeMarkValue = 0; }
+            if (++treeMarkValue >= int.MaxValue - 2) { Array.Clear(treeMark, 0, treeMark.Length); treeMarkValue = 1; }
+            var q = bfsQueue;
+            q.Clear();
+            for (int k = 0; k < n; ++k) {
+                int c = local[k];
+                if (label[c] != Outside) continue;
+                for (int i = 0; i < 4; ++i) {
+                    int cvx = dt.CellVertex(c, i);
+                    if (cvx == v || cvx == w) continue;
+                    if (dt.Neighbour(c, i) < 0) { treeParent[k] = -1; treeMark[k] = treeMarkValue; q.Add(k); break; }
+                }
+            }
+            for (int h = 0; h < q.Count; ++h) {
+                int u = q[h], c = local[u];
+                for (int i = 0; i < 4; ++i) {
+                    int cvx = dt.CellVertex(c, i);
+                    if (cvx == v || cvx == w) continue;
+                    int m = dt.Neighbour(c, i);
+                    if (m < 0 || label[m] != Outside || !local_index(m, out int mk) || treeMark[mk] == treeMarkValue) continue;
+                    treeMark[mk] = treeMarkValue; treeParent[mk] = u;
+                    q.Add(mk);
+                }
+            }
+            manifoldWork += q.Count;
+        }
+
+        /// <summary>
+        /// Test hook: fix_star moves the cells of the one-outside-component case one at a time with a full recomputation of the star's
+        /// components each (the step before issue #1607) instead of join_inside_components; the result is the same
+        /// </summary>
+        internal bool ReferenceFixStar;
+        // the cells visited by fix_star: the components of its stars, and in join_inside_components its set up, the forest's construction, the
+        // re-attachment after a move and the searches that decide whether the outside stays connected: Counts["manifold_star_work"].
+        // There is no bound that is linear in the moves for every input: a move cuts a subtree of the forest (or, with one non-exterior
+        // outside component, searches until the pieces meet or run out), and a fallback to the general step recomputes the star. Measured:
+        // 4.7, 7.5 and 9.5 cells per move on the point-limit sphere at 20000, 40000 and 80000 points (3.2 at 5000, 20 at 160000 with few moves), 20 to 85 on small stars of random soups, 4 to 13
+        // times less than the old step's visits on those
+        long manifoldWork;
+
+        readonly List<int> detached = new List<int>(), reattach = new List<int>();
+
+        // the outside cell local[xk] was moved inside: the cells whose way to the boundary led through it (its subtree of the forest) look
+        // for another one, from the cells next to the rest of the forest outward; those without one are the pieces that the move cut
+        // off from the boundary (all the cells of such a component were in the subtree), added to dead (local indices)
+        void outside_pieces_cut_off(int xk, int v, int w, List<int> dead)
+        {
+            var det = detached;
+            det.Clear();
+            int cx = local[xk];
+            for (int i = 0; i < 4; ++i) {
+                int cvx = dt.CellVertex(cx, i);
+                if (cvx == v || cvx == w) continue;
+                int m = dt.Neighbour(cx, i);
+                if (m < 0 || label[m] != Outside || !local_index(m, out int mk)) continue;
+                if (treeParent[mk] == xk) det.Add(mk);
+            }
+            if (det.Count == 0) return;
+            manifoldWork += det.Count;
+            for (int h = 0; h < det.Count; ++h) {
+                int u = det[h], c = local[u];
+                for (int i = 0; i < 4; ++i) {
+                    int cvx = dt.CellVertex(c, i);
+                    if (cvx == v || cvx == w) continue;
+                    int m = dt.Neighbour(c, i);
+                    if (m < 0 || label[m] != Outside || !local_index(m, out int mk)) continue;
+                    if (treeParent[mk] == u) det.Add(mk);
+                }
+            }
+            // (mark the detached cells with treeMarkValue + 1, those attached again with + 2)
+            int detMark = treeMarkValue + 1, attMark = treeMarkValue + 2;
+            foreach (int u in det) treeMark[u] = detMark;
+            var q = reattach;
+            q.Clear();
+            foreach (int u in det) {
+                int c = local[u];
+                for (int i = 0; i < 4; ++i) {
+                    int cvx = dt.CellVertex(c, i);
+                    if (cvx == v || cvx == w) continue;
+                    int m = dt.Neighbour(c, i);
+                    if (m < 0 || label[m] != Outside || !local_index(m, out int mk)) continue;
+                    if (treeMark[mk] == detMark || treeMark[mk] == attMark) continue;
+                    treeParent[u] = mk; treeMark[u] = attMark; q.Add(u);
+                    break;
+                }
+            }
+            for (int h = 0; h < q.Count; ++h) {
+                int u = q[h], c = local[u];
+                for (int i = 0; i < 4; ++i) {
+                    int cvx = dt.CellVertex(c, i);
+                    if (cvx == v || cvx == w) continue;
+                    int m = dt.Neighbour(c, i);
+                    if (m < 0 || label[m] != Outside || !local_index(m, out int mk)) continue;
+                    if (treeMark[mk] != detMark) continue;
+                    treeParent[mk] = u; treeMark[mk] = attMark; q.Add(mk);
+                }
+            }
+            manifoldWork += q.Count;
+            foreach (int u in det)
+                if (treeMark[u] == detMark) dead.Add(u);
+            // (back to the value of the forest's cells: the marks above are values above it)
+            foreach (int u in det) treeMark[u] = treeMarkValue;
+        }
+
+        // after the move of a cell: are its outside neighbours nbrs[0..nn) in one component of the outside cells of the star (which was
+        // one component with the cell)? Searches from each of them in turn (one cell per search and round); if the search of a group of
+        // them is exhausted while another group is not reached, it is no longer one component
+        bool outside_stays_connected(int v, int w, int[] nbrs, int nn)
+        {
+            if (nn == 1) return true;
+            if (nn == 0) return false;
+            if (++visStampValue == int.MaxValue) { Array.Clear(visStamp, 0, visStamp.Length); visStampValue = 1; }
+            var queues = new List<int>[nn];
+            var heads = new int[nn];
+            var group = new int[nn];
+            for (int j = 0; j < nn; ++j) {
+                queues[j] = new List<int> { nbrs[j] };
+                group[j] = j;
+                visStamp[nbrs[j]] = visStampValue; visOwner[nbrs[j]] = j;
+            }
+            Func<int, int> find = null;
+            find = (a) => group[a] == a ? a : (group[a] = find(group[a]));
+            int groups = nn;
+            while (groups > 1) {
+                bool progressed = false;
+                for (int j = 0; j < nn && groups > 1; ++j) {
+                    if (heads[j] >= queues[j].Count) continue;
+                    progressed = true;
+                    int kk = queues[j][heads[j]++];
+                    int c = local[kk];
+                    for (int i = 0; i < 4; ++i) {
+                        int cvx = dt.CellVertex(c, i);
+                        if (cvx == v || cvx == w) continue;
+                        int m = dt.Neighbour(c, i);
+                        if (m < 0 || label[m] != Outside || !local_index(m, out int mk)) continue;
+                        if (visStamp[mk] == visStampValue) {
+                            int a = find(visOwner[mk]), b = find(j);
+                            if (a != b) { group[a] = b; groups--; }
+                        } else {
+                            visStamp[mk] = visStampValue; visOwner[mk] = j;
+                            queues[j].Add(mk);
+                        }
+                    }
+                }
+                if (groups == 1) break;
+                if (!progressed) { for (int j = 0; j < nn; ++j) manifoldWork += queues[j].Count; return false; }
+                // a group with all its searches exhausted while another exists: split
+                for (int g = 0; g < nn; ++g) {
+                    if (find(g) != g) continue;
+                    bool alive = false;
+                    for (int j = 0; j < nn && !alive; ++j)
+                        if (find(j) == g && heads[j] < queues[j].Count) alive = true;
+                    if (!alive) { for (int j = 0; j < nn; ++j) manifoldWork += queues[j].Count; return false; }
+                }
+            }
+            for (int j = 0; j < nn; ++j) manifoldWork += queues[j].Count;
+            return true;
         }
 
         /// <summary>

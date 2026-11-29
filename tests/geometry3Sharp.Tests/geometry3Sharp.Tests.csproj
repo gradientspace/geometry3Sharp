@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFrameworks>net10.0</TargetFrameworks>
@@ -79,7 +79,7 @@
   <ItemGroup Condition="'$(UseNuGetG3)' == 'true'">
     <Compile Remove="BaselineHarnessTests.cs" />
   </ItemGroup>
-  <!-- the analyzers of the exact code (ExactCodeAnalyzerTests, DeterminismScopeAnalyzerTests; Roslyn, net10.0 only) -->
+  <!-- the analyzers of the exact code (ExactCodeAnalyzerTests, DeterminismScopeAnalyzerTests, DeterminismStage1ObligationTests; Roslyn, net10.0 only) -->
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' And '$(UseNuGetG3)' != 'true'">
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
     <ProjectReference Include="..\..\tools\analyzers\G3ExactCodeAnalyzers\G3ExactCodeAnalyzers.csproj" />
@@ -87,12 +87,14 @@
   <ItemGroup Condition="'$(TargetFramework)' != 'net10.0' Or '$(UseNuGetG3)' == 'true'">
     <Compile Remove="ExactCodeAnalyzerTests.cs" />
     <Compile Remove="DeterminismScopeAnalyzerTests.cs" />
+    <Compile Remove="DeterminismStage1ObligationTests.cs" />
   </ItemGroup>
   <!-- the predicate compiler (tools/PredicateCompiler): GeneratedPredicatesTests checks its bounds, the kernels against
        them and the design doc's table (.NET only: the compiler uses BigInteger.GetBitLength) -->
   <ItemGroup Condition="'$(UseNuGetG3)' != 'true' And '$(TargetFramework)' == 'net10.0'">
     <Compile Include="..\..\tools\PredicateCompiler\Compiler.cs" Link="PredicateCompiler\Compiler.cs" />
     <Compile Include="..\..\tools\PredicateCompiler\Monomials.cs" Link="PredicateCompiler\Monomials.cs" />
+    <Compile Include="..\..\tools\PredicateCompiler\SymbolicTaylorVerify.cs" Link="PredicateCompiler\SymbolicTaylorVerify.cs" />
     <None Include="..\..\tools\PredicateCompiler\doubles.spec" Link="PredicateCompiler\doubles.spec" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\docs\design\EXACT_FALLBACK_MONOMIALS.md" Link="PredicateCompiler\EXACT_FALLBACK_MONOMIALS.md" CopyToOutputDirectory="PreserveNewest" />
     <!-- (the condition: tools/new_tests_on_base.py builds these tests against the base's library, which has no such file) -->
@@ -102,6 +104,9 @@
     <None Include="..\..\tools\PredicateCompiler\indirect.spec" Link="PredicateCompiler\indirect.spec" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\docs\design\INDIRECT_PREDICATES.md" Link="PredicateCompiler\INDIRECT_PREDICATES.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\math\Generated\IndirectPredicates.cs" Link="PredicateCompiler\IndirectPredicates.cs.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\tools\PredicateCompiler\bisector.spec" Link="PredicateCompiler\bisector.spec" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\tools\PredicateCompiler\bisector.spec')" />
+    <None Include="..\..\docs\design\BISECTOR_PREDICATES.md" Link="PredicateCompiler\BISECTOR_PREDICATES.md" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\docs\design\BISECTOR_PREDICATES.md')" />
+    <None Include="..\..\math\Generated\BisectorPredicates.cs" Link="PredicateCompiler\BisectorPredicates.cs.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\math\Generated\BisectorPredicates.cs')" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' != 'net10.0' Or '$(UseNuGetG3)' == 'true'">
     <Compile Remove="GeneratedPredicatesTests.cs" />

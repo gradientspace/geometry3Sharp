@@ -57,6 +57,8 @@
     <Compile Remove="tools\**" />
     <!-- optional packages with their own dependencies (addons/*/*.csproj) -->
     <Compile Remove="addons\**" />
+    <!-- the browser demos (demos/G3Demos, a Blazor WebAssembly app that references this project) -->
+    <Compile Remove="demos\**" />
   </ItemGroup>
 
   <ItemGroup>
@@ -67,8 +69,16 @@
     <InternalsVisibleTo Include="MeshRepairBenchmark" />
     <InternalsVisibleTo Include="TetMeshBenchmark" />
     <InternalsVisibleTo Include="ReducerBenchmark" />
+    <!-- the crossover of gParallel.ForRange (benchmarks/ParallelTinyLoops) -->
+    <InternalsVisibleTo Include="ParallelTinyLoops" />
+    <!-- the hand mutants of the sheet extension (benchmarks/SheetExtensionProbe) -->
+    <InternalsVisibleTo Include="SheetExtensionProbe" />
     <!-- predicate counts of the self-intersection checks (benchmarks/SelfIntersectionBenchmark) -->
     <InternalsVisibleTo Include="SelfIntersectionBenchmark" />
+    <!-- the internal variants and diagnostics of RemeshQualityPass (benchmarks/RemeshQualityBenchmark post=) -->
+    <InternalsVisibleTo Include="RemeshQualityBenchmark" />
+    <!-- the doubling series of coplanar fans with RegionClipping (benchmarks/CoplanarRegionClipping, #1630) -->
+    <InternalsVisibleTo Include="CoplanarRegionClipping" />
     <!-- the floor switch of refinement on the grid (benchmarks/Meshing2Benchmark gridcounts) -->
     <InternalsVisibleTo Include="Meshing2Benchmark" />
     <!-- the statistics and the A/B switch of the volume check (benchmarks/MeshRepairBenchmark, BENCH_IOU_CELLS) -->

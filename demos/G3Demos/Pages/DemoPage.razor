@@ -1,0 +1,918 @@
+@using gs
+@using g3.Clipper2
+@using Microsoft.AspNetCore.Components.Forms
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="shell">
+    <header>
+        <h1>geometry3Sharp in the browser</h1>
+        <nav>
+            @foreach (var (key, label) in tabs) {
+                <button class="tab @(tab == key ? "active" : "")" id="tab-@key" @onclick="() => SwitchTab(key)">@label</button>
+            }
+        </nav>
+        <span class="runtime">@runtimeInfo</span>
+    </header>
+
+    <div class="body">
+        <aside class="params">
+            @* Shared client-side upload card (files stay purely in browser memory — zero server/repo storage) *@
+            @if (tab is not ("mesh2d" or "terrain")) {
+                <div class="upload-box">
+                    <div class="upload-head">
+                        <strong>Local mesh (in-browser)</strong>
+                        @if (uploadedA != null && uploadedA.IsValid) {
+                            <button class="link-btn" @onclick="ClearUpload">clear</button>
+                        }
+                    </div>
+                    <InputFile id="mesh-upload" OnChange="OnUploadA" accept="@UploadedMesh.AcceptAttribute" />
+                    <label class="check small"><input type="checkbox" @bind="recenterUpload" /> recenter to origin (UTM/large coords)</label>
+                    @if (uploadedA != null) {
+                        <div class="upload-info @(uploadedA.IsValid ? "good" : "bad")">@uploadedA.Summary</div>
+                        @if (uploadedA.IsValid && uploadedA.IsLarge) {
+                            <div class="upload-info warn">Large mesh: auto-run paused, click Run when ready.</div>
+                        }
+                    }
+                    @if (tab == "boolean" && bp.Engine != "chain") {
+                        <div class="upload-sub">
+                            <span class="muted">Optional operand B:</span>
+                            <InputFile id="mesh-upload-b" OnChange="OnUploadB" accept="@UploadedMesh.AcceptAttribute" />
+                            @if (uploadedB != null) {
+                                <div class="upload-info @(uploadedB.IsValid ? "good" : "bad")">@uploadedB.Summary</div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (tab == "boolean") {
+                <h2>Exact Boolean</h2>
+                <label>Engine
+                    <select @bind="bp.Engine" @bind:after="Changed">
+                        <option value="pipeline">SolidBooleanPipeline</option>
+                        <option value="exact">ExactMeshBoolean</option>
+                        <option value="imprint">ExactMeshImprint (cut B into A)</option>
+                        <option value="chain">Lazy ExactMesh chain (N-ary plate + bores)</option>
+                    </select></label>
+                @if (bp.Engine == "chain") {
+                    <label>Ring bores in chain: @bp.ChainBores
+                        <input type="range" min="1" max="8" @bind="bp.ChainBores" @bind:event="onchange" @bind:after="Changed" /></label>
+                } else {
+                    @if (bp.Engine != "imprint") {
+                        <label>Operation
+                            <select @bind="bp.Operation" @bind:after="Changed">
+                                <option value="@ExactMeshBoolean.Operations.Union">Union</option>
+                                <option value="@ExactMeshBoolean.Operations.Intersection">Intersection</option>
+                                <option value="@ExactMeshBoolean.Operations.Difference">Difference A - B</option>
+                            </select></label>
+                    }
+                    <label>Operand A
+                        <select @bind="bp.ShapeA" @bind:after="Changed">
+                            <option value="box">box [-0.5, 0.5]^3</option>
+                            <option value="flange">bored flange (2 orthogonal bores)</option>
+                            <option value="gear">spur gear (12 teeth)</option>
+                            <option value="l-bracket">L-bracket with bore</option>
+                            <option value="trefoil">trefoil knot tube</option>
+                            @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                        </select></label>
+                    <label>Operand B
+                        <select @bind="bp.ShapeB" @bind:after="Changed">
+                            <option value="box">box (top face coplanar with A)</option>
+                            <option value="sphere">sphere</option>
+                            <option value="pocket">pocket cutter</option>
+                            <option value="keyway">keyway slot cutter</option>
+                            @if (HasUploadedMesh(uploadedB)) { <option value="uploaded">uploaded B: @uploadedB.FileName</option> }
+                        </select></label>
+                    <label>Resolution (edge vertices): @bp.Resolution
+                        <input type="range" min="2" max="24" @bind="bp.Resolution" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Overlap into A: @bp.Overlap.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="-0.2" max="0.6" step="0.01" @bind="bp.Overlap" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Fine offset
+                        <select @bind="bp.GapSign" @bind:after="Changed">
+                            <option value="0">none (exact)</option>
+                            <option value="1">+ gap 10^-k</option>
+                            <option value="-1">- overlap 10^-k</option>
+                        </select></label>
+                    <label>k (fine offset 10^-k): @bp.GapExp
+                        <input type="range" min="1" max="15" @bind="bp.GapExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Rotation of B about z: @bp.RotZDeg deg
+                        <input type="range" min="-45" max="45" step="0.5" @bind="bp.RotZDeg" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Near-coplanar tilt 10^-k rad (0 = off): @bp.TiltExp
+                        <input type="range" min="0" max="15" @bind="bp.TiltExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Pipeline TargetFraction (0 = no reduction): @bp.TargetFraction.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0" max="1" step="0.05" @bind="bp.TargetFraction" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="bp.CheckInclusionExclusion" @bind:after="Changed" /> inclusion-exclusion check (3 runs)</label>
+                    <label class="check"><input type="checkbox" @bind="bp.CheckScaleInvariance" @bind:after="Changed" /> 2^k invariance check</label>
+                }
+                <label>Scale 2^k: @bp.ScaleExp
+                    <input type="range" min="-30" max="30" @bind="bp.ScaleExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="bp.ShowInputs" @bind:after="Changed" /> show inputs (ghosted)</label>
+            }
+
+            @if (tab == "repair") {
+                <h2>MeshRobustRepair</h2>
+                <label>Shape
+                    <select @bind="rp.Shape" @bind:after="Changed">
+                        <option value="sphere">sphere</option>
+                        <option value="box">box</option>
+                        <option value="torus">torus</option>
+                        <option value="flange">bored flange (functional bore checks)</option>
+                        <option value="rib">thin-rib housing</option>
+                        <option value="gear">spur gear</option>
+                        <option value="assembly">housing + bolt (2 bodies)</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Resolution: @rp.Resolution
+                    <input type="range" min="3" max="24" @bind="rp.Resolution" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="rp.Unweld" @bind:after="Changed" /> unwelded (soup)</label>
+                <label>Flip every k-th triangle (0 = none): @rp.FlipEvery
+                    <input type="range" min="0" max="20" @bind="rp.FlipEvery" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Holes (triangles removed): @rp.Holes
+                    <input type="range" min="0" max="40" @bind="rp.Holes" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Jitter 10^-k of the size (0 = none): @rp.JitterExp
+                    <input type="range" min="0" max="14" @bind="rp.JitterExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Top-plate crack gap 10^-k (0 = none): @rp.CrackExp
+                    <input type="range" min="0" max="10" @bind="rp.CrackExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Duplicate faces: @rp.DuplicatePercent %
+                    <input type="range" min="0" max="50" @bind="rp.DuplicatePercent" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="rp.OverlappingShell" @bind:after="Changed" /> overlapping second shell (self-intersections)</label>
+                <label>Crossing fins: @rp.Fins
+                    <input type="range" min="0" max="10" @bind="rp.Fins" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Seed: @rp.Seed
+                    <input type="range" min="1" max="20" @bind="rp.Seed" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="rp.MeasureLostArea" @bind:after="Changed" /> MeasureLostArea</label>
+                <label>View
+                    <select @bind="rp.View" @bind:after="Changed">
+                        <option value="both">before (orange) | after (blue)</option>
+                        <option value="before">before</option>
+                        <option value="after">after</option>
+                    </select></label>
+            }
+
+            @if (tab == "remesh") {
+                <h2>Remesher &amp; Reducer</h2>
+                <label>Mode
+                    <select @bind="mp.Mode" @bind:after="Changed">
+                        <option value="remesh">Isotropic Remesher</option>
+                        <option value="simplify">Certified Simplification (Reducer + MaxDeviation)</option>
+                    </select></label>
+                <label>Input
+                    <select @bind="mp.Shape" @bind:after="Changed">
+                        <option value="box">coarse box (2 triangles per face)</option>
+                        <option value="twisted">twisted bar</option>
+                        <option value="sphere">sphere</option>
+                        <option value="torus">coarse torus</option>
+                        <option value="flange">bored flange</option>
+                        <option value="gear">spur gear</option>
+                        <option value="l-bracket">L-bracket</option>
+                        <option value="genus2">genus-2 double torus</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                @if (mp.Mode == "simplify") {
+                    <label>Target fraction: @mp.ReduceFraction.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.05" max="0.9" step="0.05" @bind="mp.ReduceFraction" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>MaxDeviation / diag (0 = off): @mp.MaxDeviationRel.ToString("F4", CultureInfo.InvariantCulture)
+                        <input type="range" min="0" max="0.03" step="0.001" @bind="mp.MaxDeviationRel" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="mp.SafePreset" @bind:after="Changed" /> PreventSelfIntersections</label>
+                } else {
+                    <label>Target edge / diagonal: @mp.RelativeEdge.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.015" max="0.2" step="0.005" @bind="mp.RelativeEdge" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Passes: @mp.Passes
+                        <input type="range" min="0" max="40" @bind="mp.Passes" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="mp.PreventNormalFlips" @bind:after="Changed" /> PreventNormalFlips</label>
+                    <label class="check"><input type="checkbox" @bind="mp.SafePreset" @bind:after="Changed" /> ApplySafePreset()</label>
+                    <label class="check"><input type="checkbox" @bind="mp.PreserveFeatures" @bind:after="Changed" /> preserve features + pin sharp vertices</label>
+                    <label>Crease angle: @mp.CreaseAngle deg
+                        <input type="range" min="10" max="90" @bind="mp.CreaseAngle" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="mp.Project" @bind:after="Changed" /> project onto the input</label>
+                    <label class="check"><input type="checkbox" @bind="mp.QualityPass" @bind:after="Changed" /> RemeshQualityPass (worst-first post-pass)</label>
+                }
+                <label>Scale 2^k: @mp.ScaleExp
+                    <input type="range" min="-30" max="30" @bind="mp.ScaleExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="mp.CheckScaleInvariance" @bind:after="Changed" /> 2^k invariance check</label>
+            }
+
+            @if (tab == "wrap") {
+                <h2>MeshAlphaWrap / PassageWrap</h2>
+                <label>Input
+                    <select @bind="wp.Shape" @bind:after="Changed">
+                        <option value="sphere-holes">sphere with single-triangle holes</option>
+                        <option value="sheet">open curved sheet</option>
+                        <option value="points">point cloud (torus)</option>
+                        <option value="outlier-cloud">trefoil point cloud + 5% outliers</option>
+                        <option value="thin-plate">thin plate</option>
+                        <option value="two-boxes">two cubes with a gap</option>
+                        <option value="assembly">housing + bolt assembly</option>
+                        <option value="bored-block">block with a bore (PassageWrap)</option>
+                        <option value="flange-pins">flange with 2 orthogonal pins (PassageWrap)</option>
+                        @if (uploadedA != null && uploadedA.IsValid) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                @if (wp.Shape is not ("bored-block" or "flange-pins")) {
+                    <label>RelativeAlpha (alpha = diagonal / x): @wp.RelativeAlpha
+                        <input type="range" min="3" max="200" step="1" @bind="wp.RelativeAlpha" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>RelativeOffset (offset = diagonal / x): @wp.RelativeOffset
+                        <input type="range" min="20" max="5000" step="10" @bind="wp.RelativeOffset" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>MaxAlphaCoarsening (0 = no limit): @wp.MaxCoarsening
+                        <input type="range" min="0" max="4" step="0.25" @bind="wp.MaxCoarsening" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                <label>Budget, MaxEstimatedTriangles / MaxTriangles (0 = off): @wp.Budget
+                    <input type="range" min="0" max="200000" step="2000" @bind="wp.Budget" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="wp.PullPinchPoints" @bind:after="Changed" /> PullPinchPoints</label>
+                @if (wp.Shape == "sphere-holes") {
+                    <label>Holes: @wp.Holes
+                        <input type="range" min="0" max="40" @bind="wp.Holes" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (wp.Shape is "sphere-holes" or "sheet" or "thin-plate") {
+                    <label>Resolution: @wp.Resolution
+                        <input type="range" min="3" max="24" @bind="wp.Resolution" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (wp.Shape is "points" or "outlier-cloud") {
+                    <label>Points: @wp.Points
+                        <input type="range" min="100" max="20000" step="100" @bind="wp.Points" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Noise 10^-k (0 = none): @wp.NoiseExp
+                        <input type="range" min="0" max="12" @bind="wp.NoiseExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (wp.Shape is "thin-plate" or "two-boxes") {
+                    <label>@(wp.Shape == "thin-plate" ? "Thickness" : "Gap") 10^-k: @wp.ThinExp
+                        <input type="range" min="1" max="12" @bind="wp.ThinExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (wp.Shape == "bored-block") {
+                    <label>Bore radius: @wp.BoreRadius.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.05" max="0.9" step="0.01" @bind="wp.BoreRadius" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Pin radius: @wp.PinRadius.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.01" max="0.9" step="0.01" @bind="wp.PinRadius" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                <label>Scale 2^k: @wp.ScaleExp
+                    <input type="range" min="-30" max="30" @bind="wp.ScaleExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="wp.CheckScaleInvariance" @bind:after="Changed" /> 2^k invariance check</label>
+            }
+
+            @if (tab == "contour") {
+                <h2>Contouring, Offset &amp; TPMS</h2>
+                <label>Operation
+                    <select @bind="cp.Mode" @bind:after="Changed">
+                        <option value="tpms">TpmsLattice (box or domain mesh)</option>
+                        <option value="offset">MeshOffset (certified offset / inset)</option>
+                        <option value="adc-csg">AdaptiveDualContouring (CSG drilled sphere)</option>
+                        <option value="loft-stack">ContourLoftStack (1-to-2 branching Y-junction)</option>
+                        <option value="dc-box">DualContouring, box SDF</option>
+                        <option value="dc-sphere">DualContouring, sphere</option>
+                        <option value="mc-sphere">MarchingCubes, sphere</option>
+                    </select></label>
+                @if (cp.Mode == "tpms") {
+                    <label>Domain
+                        <select @bind="cp.TpmsDomain" @bind:after="Changed">
+                            <option value="box">box [-1,1]^3</option>
+                            <option value="sphere">sphere</option>
+                            <option value="torus">torus</option>
+                            <option value="flange">bored flange</option>
+                            @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                        </select></label>
+                    <label>Type
+                        <select @bind="cp.Type" @bind:after="Changed">
+                            @foreach (var t in Enum.GetValues<g3.TpmsType>()) { <option value="@t">@t</option> }
+                        </select></label>
+                    <label>Style
+                        <select @bind="cp.Style" @bind:after="Changed">
+                            @foreach (var t in Enum.GetValues<g3.TpmsStyle>()) { <option value="@t">@t</option> }
+                        </select></label>
+                    <label>Periods across domain: @cp.Cells
+                        <input type="range" min="1" max="6" @bind="cp.Cells" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Divisions per period: @cp.Divisions
+                        <input type="range" min="4" max="36" @bind="cp.Divisions" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>VolumeFraction: @cp.VolumeFraction.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.04" max="0.96" step="0.02" @bind="cp.VolumeFraction" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="cp.TwoLevelSheet" @bind:after="Changed" /> TwoLevelSheet (thin-wall marching tets)</label>
+                    <label class="check"><input type="checkbox" @bind="cp.Enclosure" @bind:after="Changed" /> Enclosure (certified, box only)</label>
+                }
+                @if (cp.Mode == "offset") {
+                    <label>Shape
+                        <select @bind="cp.OffsetShape" @bind:after="Changed">
+                            <option value="box">box 1 x 0.7 x 0.5</option>
+                            <option value="l-bracket">L-bracket (concave + bore)</option>
+                            <option value="flange">bored flange</option>
+                            <option value="torus">torus</option>
+                            @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                        </select></label>
+                    <label>Distance (negative: inset): @cp.Distance.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="-0.2" max="0.3" step="0.005" @bind="cp.Distance" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>RelativeCellSize: @cp.RelativeCellSize.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.1" max="0.5" step="0.05" @bind="cp.RelativeCellSize" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Rotation about z: @cp.RotateDeg deg
+                        <input type="range" min="0" max="90" step="1" @bind="cp.RotateDeg" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (cp.Mode == "adc-csg") {
+                    <label>Finest cell size: @cp.CellSize.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.04" max="0.2" step="0.01" @bind="cp.CellSize" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Octree QEF Tolerance (cells): @cp.AdaptiveTolerance.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0" max="1.0" step="0.05" @bind="cp.AdaptiveTolerance" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (cp.Mode == "loft-stack") {
+                    <label>Contour ring vertices: @cp.LoftSides
+                        <input type="range" min="8" max="40" step="2" @bind="cp.LoftSides" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (cp.Mode is "dc-box" or "dc-sphere" or "mc-sphere") {
+                    <label>Cell size: @cp.CellSize.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.02" max="0.3" step="0.005" @bind="cp.CellSize" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Field shift 10^-k (0 = grid aligned): @cp.ShiftExp
+                        <input type="range" min="0" max="15" @bind="cp.ShiftExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                <label>Scale 2^k: @cp.ScaleExp
+                    <input type="range" min="-30" max="30" @bind="cp.ScaleExp" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="cp.CheckScaleInvariance" @bind:after="Changed" /> 2^k invariance check</label>
+            }
+
+            @if (tab == "quad") {
+                <h2>Quad Remeshing</h2>
+                <label>Input
+                    <select @bind="qp.Shape" @bind:after="Changed">
+                        <option value="torus">torus</option>
+                        <option value="sphere">sphere</option>
+                        <option value="box">subdivided sharp box</option>
+                        <option value="l-bracket">L-bracket (creases + bore)</option>
+                        <option value="gear">spur gear</option>
+                        <option value="twisted">twisted bar</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Target quad edge / diagonal: @qp.RelativeEdge.ToString("F3", CultureInfo.InvariantCulture)
+                    <input type="range" min="0.03" max="0.2" step="0.005" @bind="qp.RelativeEdge" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="qp.PureQuads" @bind:after="Changed" /> PureQuads (stage 3B integer flow)</label>
+                <label class="check"><input type="checkbox" @bind="qp.PreserveCreases" @bind:after="Changed" /> PreserveCreases (sharp CAD edges)</label>
+                <label>Crease angle: @qp.CreaseAngle deg
+                    <input type="range" min="15" max="80" @bind="qp.CreaseAngle" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>SizeAdaptation
+                    <select @bind="qp.SizeAdaptation" @bind:after="Changed">
+                        @foreach (var m in Enum.GetValues<SizeAdaptationMode>()) { <option value="@m">@m</option> }
+                    </select></label>
+                <label>CurvatureAlignment: @qp.CurvatureAlignment.ToString("F1", CultureInfo.InvariantCulture)
+                    <input type="range" min="0" max="2" step="0.2" @bind="qp.CurvatureAlignment" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="qp.ShowCrossField" @bind:after="Changed" /> show CrossField ticks</label>
+            }
+
+            @if (tab == "geodesic") {
+                <h2>Geodesics &amp; Intrinsic</h2>
+                <label>Surface
+                    <select @bind="gp.Shape" @bind:after="Changed">
+                        <option value="torus">torus</option>
+                        <option value="sheet">wavy saddle sheet</option>
+                        <option value="genus2">genus-2 double torus</option>
+                        <option value="l-bracket">L-bracket</option>
+                        <option value="sphere">sphere</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Distance method
+                    <select @bind="gp.Method" @bind:after="Changed">
+                        <option value="exact">PolyhedralGeodesicDistance (exact MMP)</option>
+                        <option value="intrinsic-heat">Heat method + Intrinsic refinement</option>
+                        <option value="heat">Heat method (plain mesh)</option>
+                    </select></label>
+                <label>Source vertex: @((int)(gp.SeedFraction * 100))%
+                    <input type="range" min="0" max="1" step="0.02" @bind="gp.SeedFraction" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Path target vertex: @((int)(gp.TargetFraction * 100))%
+                    <input type="range" min="0" max="1" step="0.02" @bind="gp.TargetFraction" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Iso-contour bands (0 = smooth): @gp.Isolines
+                    <input type="range" min="0" max="24" @bind="gp.Isolines" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label class="check"><input type="checkbox" @bind="gp.ShowPath" @bind:after="Changed" /> shortest geodesic path (red)</label>
+                <label class="check"><input type="checkbox" @bind="gp.ShowBezier" @bind:after="Changed" /> geodesic Bezier curve (amber)</label>
+                @if (gp.Method != "exact") {
+                    <label class="check"><input type="checkbox" @bind="gp.CompareHeatVsExact" @bind:after="Changed" /> compare heat vs exact</label>
+                }
+            }
+
+            @if (tab == "tet") {
+                <h2>Tetrahedral Meshing</h2>
+                <label>Input
+                    <select @bind="tp.Shape" @bind:after="Changed">
+                        <option value="box">box 1 x 0.7 x 0.5</option>
+                        <option value="sphere">sphere</option>
+                        <option value="flange">bored flange</option>
+                        <option value="l-bracket">L-bracket</option>
+                        <option value="torus">torus</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>RelativeAlpha (surface spacing): @tp.RelativeAlpha
+                    <input type="range" min="6" max="32" step="2" @bind="tp.RelativeAlpha" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>TargetEdgeLength / diag (0 = auto): @tp.TargetEdgeRel.ToString("F2", CultureInfo.InvariantCulture)
+                    <input type="range" min="0" max="0.25" step="0.05" @bind="tp.TargetEdgeRel" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>GradingFactor (0 = off): @tp.GradingFactor.ToString("F2", CultureInfo.InvariantCulture)
+                    <input type="range" min="0" max="1" step="0.1" @bind="tp.GradingFactor" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>CreaseAngleDegrees (0 = off): @tp.CreaseAngle deg
+                    <input type="range" min="0" max="60" step="5" @bind="tp.CreaseAngle" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Cutaway axis
+                    <select @bind="tp.SliceAxis" @bind:after="Changed">
+                        <option value="y">Y slice (cutaway interior)</option>
+                        <option value="x">X slice</option>
+                        <option value="z">Z slice</option>
+                        <option value="none">none (full exterior)</option>
+                    </select></label>
+                @if (tp.SliceAxis != "none") {
+                    <label>Cutaway position: @((int)(tp.SliceFraction * 100))%
+                        <input type="range" min="0.15" max="1" step="0.05" @bind="tp.SliceFraction" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="tp.ShowSurfaceGhost" @bind:after="Changed" /> ghost outer surface</label>
+                }
+            }
+
+            @if (tab == "analysis") {
+                <h2>Analysis &amp; Inspection</h2>
+                <label>Measurement
+                    <select @bind="ap.Mode" @bind:after="Changed">
+                        <option value="thickness">MeshWallThickness</option>
+                        <option value="curvature-mean">MeshCurvature (Mean H)</option>
+                        <option value="curvature-gauss">MeshCurvature (Gaussian K)</option>
+                        <option value="deviation">MeshDeviation + certified Hausdorff</option>
+                        <option value="primitive-fit">PrimitiveFit3 (RANSAC)</option>
+                    </select></label>
+                <label>Shape
+                    <select @bind="ap.Shape" @bind:after="Changed">
+                        <option value="rib">thin-rib housing</option>
+                        <option value="flange">bored flange</option>
+                        <option value="torus">torus</option>
+                        <option value="gear">spur gear</option>
+                        <option value="l-bracket">L-bracket</option>
+                        <option value="sphere">sphere</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                @if (ap.Mode == "thickness") {
+                    <label>Method
+                        <select @bind="ap.ThicknessMethod" @bind:after="Changed">
+                            @foreach (var m in Enum.GetValues<MeshWallThickness.Methods>()) { <option value="@m">@m</option> }
+                        </select></label>
+                }
+                @if (ap.Mode == "deviation") {
+                    <label>Perturbation / diag: @ap.PerturbAmount.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.005" max="0.08" step="0.005" @bind="ap.PerturbAmount" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label class="check"><input type="checkbox" @bind="ap.CertifiedHausdorff" @bind:after="Changed" /> certified Hausdorff interval</label>
+                }
+                @if (ap.Mode == "primitive-fit") {
+                    <label>Primitive
+                        <select @bind="ap.FitPrimitive" @bind:after="Changed">
+                            @foreach (var pr in Enum.GetValues<PrimitiveFit3.Primitives>()) { <option value="@pr">@pr</option> }
+                        </select></label>
+                    <label>Inlier tolerance / diag: @ap.PerturbAmount.ToString("F3", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.002" max="0.05" step="0.002" @bind="ap.PerturbAmount" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+            }
+
+            @if (tab == "uv") {
+                <h2>UV Atlas &amp; Flattening</h2>
+                <label>Shape
+                    <select @bind="up.Shape" @bind:after="Changed">
+                        <option value="torus">torus</option>
+                        <option value="sphere">sphere</option>
+                        <option value="l-bracket">L-bracket</option>
+                        <option value="genus2">genus-2 double torus</option>
+                        <option value="flange">bored flange</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Method
+                    <select @bind="up.Method" @bind:after="Changed">
+                        @foreach (var m in Enum.GetValues<UVAtlasGenerator.Methods>()) { <option value="@m">@m</option> }
+                    </select></label>
+                <label>View
+                    <select @bind="up.ViewMode" @bind:after="Changed">
+                        <option value="3d">3D checkerboard + red seams</option>
+                        <option value="2d">2D packed UV chart layout</option>
+                    </select></label>
+                <label>MaxAreaDistortion: @up.MaxAreaDistortion.ToString("F2", CultureInfo.InvariantCulture)
+                    <input type="range" min="0.1" max="1.0" step="0.05" @bind="up.MaxAreaDistortion" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>MaxConformalDistortion: @up.MaxConformalDistortion.ToString("F2", CultureInfo.InvariantCulture)
+                    <input type="range" min="1.05" max="2.0" step="0.05" @bind="up.MaxConformalDistortion" @bind:event="onchange" @bind:after="Changed" /></label>
+            }
+
+            @if (tab == "mesh2d") {
+                <h2>2D Meshing &amp; Clipper2</h2>
+                <label>Scenario
+                    <select @bind="m2p.Mode" @bind:after="Changed">
+                        <option value="quality-holes">QualityMesh2: plate with 3 holes + divider</option>
+                        <option value="quality-gear">QualityMesh2: 10-tooth gear profile + bore</option>
+                        <option value="quality-channel">QualityMesh2: L-plate with narrow slot</option>
+                        <option value="clipper-ops">Clipper2Polygons: union, setback &amp; parcel diff</option>
+                    </select></label>
+                @if (m2p.Mode == "clipper-ops") {
+                    <label>Setback offset distance: @m2p.OffsetDistance.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.02" max="0.35" step="0.01" @bind="m2p.OffsetDistance" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>JoinType
+                        <select @bind="m2p.JoinType" @bind:after="Changed">
+                            <option value="@JoinType.Miter">Miter</option>
+                            <option value="@JoinType.Round">Round</option>
+                            <option value="@JoinType.Bevel">Bevel</option>
+                            <option value="@JoinType.Square">Square</option>
+                        </select></label>
+                } else {
+                    <label>MinAngle: @m2p.MinAngle deg
+                        <input type="range" min="10" max="33" step="1" @bind="m2p.MinAngle" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>MaxArea: @m2p.MaxArea.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.04" max="0.8" step="0.02" @bind="m2p.MaxArea" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+            }
+
+            @if (tab == "terrain") {
+                <h2>Terrain &amp; Point Clouds</h2>
+                <label>Mode
+                    <select @bind="terp.Mode" @bind:after="Changed">
+                        <option value="slope">TerrainSlopeDesign (certified cut/fill pad)</option>
+                        <option value="tin">TerrainGridTin (error-certified DGM-to-TIN)</option>
+                        <option value="csf">ClothSimulationFilter (LiDAR ground filter)</option>
+                    </select></label>
+                @if (terp.Mode == "slope") {
+                    <label>Slope ratio 1 : @terp.SlopeRatio.ToString("F1", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.5" max="3.0" step="0.25" @bind="terp.SlopeRatio" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Pad elevation (m): @terp.PadElevation.ToString("F1", CultureInfo.InvariantCulture)
+                        <input type="range" min="-2" max="10" step="0.5" @bind="terp.PadElevation" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Direction
+                        <select @bind="terp.Direction" @bind:after="Changed">
+                            @foreach (var d in Enum.GetValues<TerrainSlopeDesign.Directions>()) { <option value="@d">@d</option> }
+                        </select></label>
+                    <label class="check"><input type="checkbox" @bind="terp.UtmLocalFrame" @bind:after="Changed" /> UTM coordinates + LocalFrame</label>
+                }
+                @if (terp.Mode == "tin") {
+                    <label>Guaranteed max error Epsilon (m): @terp.TinEpsilon.ToString("F2", CultureInfo.InvariantCulture)
+                        <input type="range" min="0.02" max="0.8" step="0.02" @bind="terp.TinEpsilon" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                @if (terp.Mode == "csf") {
+                    <label>ClothResolution (m): @terp.ClothResolution.ToString("F1", CultureInfo.InvariantCulture)
+                        <input type="range" min="1.0" max="5.0" step="0.5" @bind="terp.ClothResolution" @bind:event="onchange" @bind:after="Changed" /></label>
+                    <label>Rigidness: @terp.Rigidness
+                        <input type="range" min="1" max="3" @bind="terp.Rigidness" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+            }
+
+            @if (tab == "deform") {
+                <h2>Mesh Deformation</h2>
+                <label>Method
+                    <select @bind="dp.Method" @bind:after="Changed">
+                        <option value="arap">ArapMeshDeformer (rotation-invariant)</option>
+                        <option value="biharmonic">BiharmonicMeshDeformer (smooth elastic)</option>
+                    </select></label>
+                <label>Shape
+                    <select @bind="dp.Shape" @bind:after="Changed">
+                        <option value="bar">subdivided bar</option>
+                        <option value="cylinder">remeshed cylinder</option>
+                        <option value="torus">torus</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Handle motion
+                    <select @bind="dp.Motion" @bind:after="Changed">
+                        <option value="bend">bend (+Z lift)</option>
+                        <option value="twist">twist about X</option>
+                        <option value="stretch">stretch along X</option>
+                    </select></label>
+                <label>Amount: @dp.Amount.ToString("F2", CultureInfo.InvariantCulture)
+                    <input type="range" min="-0.9" max="0.9" step="0.05" @bind="dp.Amount" @bind:event="onchange" @bind:after="Changed" /></label>
+                @if (dp.Method == "arap") {
+                    <label>MaxIterations: @dp.MaxIterations
+                        <input type="range" min="5" max="80" step="5" @bind="dp.MaxIterations" @bind:event="onchange" @bind:after="Changed" /></label>
+                }
+                <label class="check"><input type="checkbox" @bind="dp.ShowRestGhost" @bind:after="Changed" /> ghost rest shape</label>
+            }
+
+            <div class="buttons">
+                <button id="run" @onclick="RunNow" disabled="@busy">Run</button>
+                <label class="check"><input type="checkbox" @bind="autoRun" /> run on change</label>
+            </div>
+            <div class="buttons">
+                <label class="check"><input type="checkbox" @bind="wireframe" @bind:after="StyleChanged" /> wireframe</label>
+                <label class="check"><input type="checkbox" @bind="flat" @bind:after="StyleChanged" /> flat shading</label>
+            </div>
+
+            <div class="clip-box">
+                <label>Viewer clip plane
+                    <select @bind="clipAxis" @bind:after="ClipChanged">
+                        <option value="">off</option>
+                        <option value="x">clip X</option>
+                        <option value="y">clip Y</option>
+                        <option value="z">clip Z</option>
+                    </select></label>
+                @if (!string.IsNullOrEmpty(clipAxis)) {
+                    <input type="range" min="0.05" max="1" step="0.02" @bind="clipFraction" @bind:event="oninput" @bind:after="ClipChanged" />
+                }
+            </div>
+
+            @if (result != null && (result.ExportMesh != null || result.ExportPolyMesh != null || result.ExportCustomFactory != null)) {
+                <div class="export-box">
+                    <span class="muted">Export result:</span>
+                    <div class="buttons">
+                        @if (result.ExportPolyMesh != null) {
+                            <button class="mini" @onclick="ExportPolyObj">OBJ (quads)</button>
+                        }
+                        @if (result.ExportCustomFactory != null) {
+                            <button class="mini" @onclick="ExportCustom">@result.ExportCustomName</button>
+                        }
+                        @if (result.ExportMesh != null) {
+                            <button class="mini" @onclick='() => ExportMesh("obj")'>OBJ</button>
+                            <button class="mini" @onclick='() => ExportMesh("stl")'>STL</button>
+                            <button class="mini" @onclick='() => ExportMesh("glb")'>GLB</button>
+                        }
+                    </div>
+                    @if (!string.IsNullOrEmpty(exportMessage)) {
+                        <div class="upload-info muted">@exportMessage</div>
+                    }
+                </div>
+            }
+        </aside>
+
+        <main>
+            <canvas id="view" @ref="canvas"></canvas>
+            @if (!string.IsNullOrEmpty(result?.ColorLegend)) {
+                <div class="legend">@result.ColorLegend</div>
+            }
+            <div id="headline" class="headline @StateClass(result?.HeadlineState ?? RowState.Info)"
+                 data-state="@(busy ? "busy" : result == null ? "idle" : "done")" data-tab="@tab">
+                @if (busy) { <span>Computing in WebAssembly ...</span> }
+                else if (error != null) { <span>Exception: @error</span> }
+                else if (result != null) { <span>@result.Headline</span> }
+            </div>
+        </main>
+
+        <aside class="status" id="status">
+            @if (result != null) {
+                @foreach (var g in result.Groups) {
+                    <section>
+                        <h3>@g.Title</h3>
+                        <table>
+                            @foreach (var r in g.Rows) {
+                                <tr class="@StateClass(r.State)"><td>@r.Name</td><td>@r.Value</td></tr>
+                            }
+                        </table>
+                    </section>
+                }
+            }
+        </aside>
+    </div>
+</div>
+
+@code {
+    readonly (string, string)[] tabs = {
+        ("boolean", "Exact Boolean"),
+        ("repair", "Robust repair"),
+        ("remesh", "Remeshing"),
+        ("wrap", "Alpha wrap"),
+        ("contour", "Contouring & TPMS"),
+        ("quad", "Quad remesh"),
+        ("geodesic", "Geodesics"),
+        ("tet", "Tet mesh"),
+        ("analysis", "Analysis"),
+        ("uv", "UV Atlas"),
+        ("mesh2d", "2D & Clipper2"),
+        ("terrain", "Terrain & CSF"),
+        ("deform", "Deformation")
+    };
+    string tab = "boolean";
+    BooleanParams bp = new BooleanParams();
+    RepairParams rp = new RepairParams();
+    RemeshParams mp = new RemeshParams();
+    WrapParams wp = new WrapParams();
+    ContourParams cp = new ContourParams();
+    QuadParams qp = new QuadParams();
+    GeodesicParams gp = new GeodesicParams();
+    TetParams tp = new TetParams();
+    AnalysisParams ap = new AnalysisParams();
+    UvParams up = new UvParams();
+    Mesh2dParams m2p = new Mesh2dParams();
+    TerrainParams terp = new TerrainParams();
+    DeformParams dp = new DeformParams();
+
+    UploadedMesh uploadedA, uploadedB;
+    bool recenterUpload = true;
+    string clipAxis = "";
+    double clipFraction = 0.6;
+    string exportMessage = "";
+
+    readonly Dictionary<string, DemoResult> results = new Dictionary<string, DemoResult>();
+    DemoResult result;
+    string error;
+    bool busy, autoRun = true, wireframe = false, flat = true, pending;
+    ElementReference canvas;
+    IJSObjectReference viewer;
+    string runtimeInfo = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription + ", "
+        + System.Runtime.InteropServices.RuntimeInformation.OSDescription;
+
+    static string StateClass(RowState s) => s switch { RowState.Good => "good", RowState.Bad => "bad", RowState.Warn => "warn", _ => "" };
+    static bool HasUploadedMesh(UploadedMesh u) => u != null && u.IsValid && !u.IsPointCloud;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        viewer = await JS.InvokeAsync<IJSObjectReference>("import", "./js/viewer.js");
+        await viewer.InvokeAsync<bool>("init", canvas);
+        await RunNow();
+    }
+
+    async Task OnUploadA(InputFileChangeEventArgs e)
+    {
+        if (e.FileCount == 0) return;
+        uploadedA = await ReadUploaded(e.File);
+        if (uploadedA.IsValid) {
+            if (uploadedA.IsLarge) autoRun = false;
+            SelectUploadedForCurrentTab();
+            if (autoRun) await RunNow();
+        }
+        StateHasChanged();
+    }
+
+    async Task OnUploadB(InputFileChangeEventArgs e)
+    {
+        if (e.FileCount == 0) return;
+        uploadedB = await ReadUploaded(e.File);
+        if (uploadedB.IsValid) {
+            if (uploadedB.IsPointCloud) {
+                uploadedB.Error = "Operand B must be a triangle mesh (point clouds are supported in Alpha wrap).";
+            } else {
+                if (uploadedB.IsLarge) autoRun = false;
+                bp.ShapeB = "uploaded";
+                if (autoRun) await RunNow();
+            }
+        }
+        StateHasChanged();
+    }
+
+    async Task<UploadedMesh> ReadUploaded(IBrowserFile file)
+    {
+        try {
+            if (file.Size > UploadedMesh.MaxUploadBytes)
+                return new UploadedMesh { FileName = file.Name, Error = $"File exceeds {UploadedMesh.MaxUploadBytes / (1024 * 1024)} MB limit." };
+            using var ms = new MemoryStream();
+            await file.OpenReadStream(UploadedMesh.MaxUploadBytes).CopyToAsync(ms);
+            return UploadedMesh.Parse(file.Name, ms.ToArray(), recenterUpload);
+        } catch (Exception ex) {
+            return new UploadedMesh { FileName = file.Name, Error = ex.Message };
+        }
+    }
+
+    void ResetTriangleUploads()
+    {
+        if (bp.ShapeA == "uploaded") bp.ShapeA = "box";
+        if (rp.Shape == "uploaded") rp.Shape = "sphere";
+        if (mp.Shape == "uploaded") mp.Shape = "box";
+        if (cp.TpmsDomain == "uploaded") cp.TpmsDomain = "box";
+        if (cp.OffsetShape == "uploaded") cp.OffsetShape = "box";
+        if (qp.Shape == "uploaded") qp.Shape = "torus";
+        if (gp.Shape == "uploaded") gp.Shape = "torus";
+        if (tp.Shape == "uploaded") tp.Shape = "box";
+        if (ap.Shape == "uploaded") ap.Shape = "rib";
+        if (up.Shape == "uploaded") up.Shape = "torus";
+        if (dp.Shape == "uploaded") dp.Shape = "bar";
+    }
+
+    void SelectUploadedForCurrentTab()
+    {
+        if (uploadedA == null || !uploadedA.IsValid) return;
+        if (uploadedA.IsPointCloud) {
+            ResetTriangleUploads();
+            wp.Shape = "uploaded";
+            return;
+        }
+        switch (tab) {
+            case "boolean": bp.ShapeA = "uploaded"; break;
+            case "repair": rp.Shape = "uploaded"; rp.Unweld = false; rp.FlipEvery = 0; rp.Holes = 0; break;
+            case "remesh": mp.Shape = "uploaded"; break;
+            case "wrap": wp.Shape = "uploaded"; break;
+            case "contour":
+                if (cp.Mode == "offset") cp.OffsetShape = "uploaded";
+                else cp.TpmsDomain = "uploaded";
+                break;
+            case "quad": qp.Shape = "uploaded"; break;
+            case "geodesic": gp.Shape = "uploaded"; break;
+            case "tet": tp.Shape = "uploaded"; break;
+            case "analysis": ap.Shape = "uploaded"; break;
+            case "uv": up.Shape = "uploaded"; break;
+            case "deform": dp.Shape = "uploaded"; break;
+        }
+    }
+
+    async Task ClearUpload()
+    {
+        uploadedA = null; uploadedB = null;
+        ResetTriangleUploads();
+        if (bp.ShapeB == "uploaded") bp.ShapeB = "box";
+        if (wp.Shape == "uploaded") wp.Shape = "sphere-holes";
+        await RunNow();
+    }
+
+    async Task SwitchTab(string key)
+    {
+        tab = key;
+        exportMessage = "";
+        if (results.TryGetValue(key, out var r)) {
+            result = r; error = null;
+            await Show();
+        } else {
+            await RunNow();
+        }
+    }
+
+    async Task Changed()
+    {
+        if (!autoRun) return;
+        if (busy) { pending = true; return; }
+        await RunNow();
+    }
+
+    async Task StyleChanged()
+    {
+        if (viewer == null) return;
+        await viewer.InvokeVoidAsync("setStyle", wireframe, flat);
+        await Show();
+    }
+
+    async Task ClipChanged()
+    {
+        if (viewer == null) return;
+        await viewer.InvokeVoidAsync("setClipPlane", clipAxis, clipFraction);
+    }
+
+    async Task ExportMesh(string ext)
+    {
+        if (viewer == null || result?.ExportMesh == null) return;
+        try {
+            var (bytes, mime, name, err) = UploadedMesh.ExportMesh(result.ExportMesh, $"g3-{tab}", ext);
+            if (err != null) { exportMessage = err; return; }
+            await viewer.InvokeVoidAsync("downloadBytes", name, mime, bytes);
+            exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        } catch (Exception ex) {
+            exportMessage = "Export failed: " + ex.Message;
+        }
+    }
+
+    async Task ExportPolyObj()
+    {
+        if (viewer == null || result?.ExportPolyMesh == null) return;
+        try {
+            var (bytes, mime, name, err) = UploadedMesh.ExportPolyMeshObj(result.ExportPolyMesh, $"g3-{tab}-quads");
+            if (err != null) { exportMessage = err; return; }
+            await viewer.InvokeVoidAsync("downloadBytes", name, mime, bytes);
+            exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        } catch (Exception ex) {
+            exportMessage = "Export failed: " + ex.Message;
+        }
+    }
+
+    async Task ExportCustom()
+    {
+        if (viewer == null || result?.ExportCustomFactory == null) return;
+        try {
+            string text = result.ExportCustomFactory();
+            if (string.IsNullOrEmpty(text)) { exportMessage = "Export produced empty content."; return; }
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            string name = result.ExportCustomName ?? $"g3-{tab}.txt";
+            await viewer.InvokeVoidAsync("downloadBytes", name, "text/plain", bytes);
+            exportMessage = $"Downloaded {name} ({bytes.Length / 1024.0:F1} KB)";
+        } catch (Exception ex) {
+            exportMessage = "Export failed: " + ex.Message;
+        }
+    }
+
+    async Task RunNow()
+    {
+        if (busy || viewer == null) return;
+        busy = true; error = null; exportMessage = "";
+        StateHasChanged();
+        await Task.Delay(30);
+        try {
+            do {
+                pending = false;
+                result = tab switch {
+                    "repair" => RepairDemo.Compute(rp, uploadedA),
+                    "remesh" => RemeshDemo.Compute(mp, uploadedA),
+                    "wrap" => WrapDemo.Compute(wp, uploadedA),
+                    "contour" => ContourDemo.Compute(cp, uploadedA),
+                    "quad" => QuadDemo.Compute(qp, uploadedA),
+                    "geodesic" => GeodesicDemo.Compute(gp, uploadedA),
+                    "tet" => TetDemo.Compute(tp, uploadedA),
+                    "analysis" => AnalysisDemo.Compute(ap, uploadedA),
+                    "uv" => UvDemo.Compute(up, uploadedA),
+                    "mesh2d" => Mesh2dDemo.Compute(m2p),
+                    "terrain" => TerrainDemo.Compute(terp),
+                    "deform" => DeformDemo.Compute(dp, uploadedA),
+                    _ => BooleanDemo.Compute(bp, uploadedA, uploadedB)
+                };
+                results[tab] = result;
+            } while (pending);
+        } catch (Exception e) {
+            error = e.GetType().Name + ": " + e.Message;
+            Console.Error.WriteLine("demo exception: " + e);
+            result = null;
+        }
+        busy = false;
+        await Show();
+        StateHasChanged();
+    }
+
+    async Task Show()
+    {
+        if (viewer == null) return;
+        try {
+            var meshes = result?.Meshes ?? new List<RenderMesh>();
+            await viewer.InvokeAsync<int>("setMeshes", meshes, result?.FitKey ?? "", result?.FitMode ?? "3d");
+        } catch (Exception ex) {
+            error = "Viewer error: " + ex.Message;
+            Console.Error.WriteLine("viewer interop exception: " + ex);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (viewer != null) await viewer.DisposeAsync();
+    }
+}

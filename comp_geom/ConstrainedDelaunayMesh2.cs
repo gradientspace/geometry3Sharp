@@ -56,6 +56,36 @@ namespace g3
             return Snapped(input, SnapTolerance, cancellationToken, (snapped, snap) => new Builder(snapped, ResolveCrossings, cancellationToken) { OuterRingsCollapsed = snap?.OuterRingsCollapsed ?? false, SnapRounded = snap != null }.Run());
         }
 
+        /// <summary>
+        /// Finds a double-precision point certified strictly inside a closed ring under exact even-odd parity (spec I4, F-49, F-50, decision D10).
+        /// Accepts rings in either orientation, with or without a repeated closing vertex.
+        /// Every point returned with <c>true</c> is strictly inside the ring; returns <c>false</c> when the ring has no interior,
+        /// no binary64 point lies strictly inside it, or only isolated sub-ULP diagonal lattice points exist off the probed scanlines.
+        /// </summary>
+        /// <param name="ring">The ring vertices in order.</param>
+        /// <param name="point">When this method returns <c>true</c>, a point strictly inside <paramref name="ring"/>; otherwise default.</param>
+        /// <returns><c>true</c> if a strictly interior double-precision point was found; otherwise <c>false</c>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="ring"/> is null.</exception>
+        /// <exception cref="ArgumentException">A coordinate is NaN, infinite, or exceeds <see cref="DelaunayMesh2.CoordinateLimit"/>.</exception>
+        public static bool TryGetInteriorPoint(IReadOnlyList<Vector2d> ring, out Vector2d point)
+            => RingInterior2.TryGetInteriorPoint(ring, out point);
+
+        /// <summary>
+        /// Finds a double-precision point certified strictly inside an indexed closed ring under exact even-odd parity (spec I4, F-49, F-50, decision D10).
+        /// Accepts rings in either orientation, with or without a repeated closing vertex.
+        /// Every point returned with <c>true</c> is strictly inside the ring; returns <c>false</c> when the ring has no interior,
+        /// no binary64 point lies strictly inside it, or only isolated sub-ULP diagonal lattice points exist off the probed scanlines.
+        /// </summary>
+        /// <param name="points">The point table referenced by <paramref name="ringIndices"/>.</param>
+        /// <param name="ringIndices">Vertex indices into <paramref name="points"/> forming the ring in order.</param>
+        /// <param name="point">When this method returns <c>true</c>, a point strictly inside the ring; otherwise default.</param>
+        /// <returns><c>true</c> if a strictly interior double-precision point was found; otherwise <c>false</c>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="points"/> or <paramref name="ringIndices"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">An index in <paramref name="ringIndices"/> is outside <paramref name="points"/>.</exception>
+        /// <exception cref="ArgumentException">A referenced coordinate is NaN, infinite, or exceeds <see cref="DelaunayMesh2.CoordinateLimit"/>.</exception>
+        public static bool TryGetInteriorPoint(IReadOnlyList<Vector2d> points, IReadOnlyList<int> ringIndices, out Vector2d point)
+            => RingInterior2.TryGetInteriorPoint(points, ringIndices, out point);
+
         /// <summary> runs the mesher on the snap-rounded input (D14) if a snap tolerance is set, and maps the result back to the input points </summary>
         internal static ConstrainedTriangulation2Result Snapped(ConstrainedMesh2Input input, double tolerance, CancellationToken cancel,
             Func<ConstrainedMesh2Input, SnapRounding2, ConstrainedTriangulation2Result> run)
@@ -520,19 +550,31 @@ namespace g3
                 // in input order: reverse the stack once
                 var pending = new Stack<Piece>(work);
                 // Each crossing of two input segments makes at most one vertex, so more new vertices than pairs of sources mean the
-                // rounded crossings feed on each other; and the steps per vertex are bounded. Both limits only stop a runaway.
+                // rounded crossings feed on each other. Collinear overlaps can split k overlapping intervals on one line O(k^2) times
+                // without creating vertices (#1400), while every split strictly shortens the piece (exact collinearity or Shortens).
+                // So a runaway can occur only via repeated Cross calls without progress, or an unbounded run of splits without finishing
+                // a piece (a LIFO split chain of a single piece visits each vertex at most once).
                 long m = sources.Count, vertexLimit = m * (m - 1) / 2 + 2 * m + 1000, steps = 0;
+                nodingCrosses = 0; nodingConsecutiveSplits = 0;
                 while (pending.Count > 0) {
                     if ((++steps & 255) == 0) cancel.ThrowIfCancellationRequested();
                     long made = k.VertexCount - (k.N + 1);
-                    if (made > vertexLimit || steps > 64L * (m + n + made) + 100000)
+                    long crossLimit = 64L * (m + n + made) + 100000;
+                    long splitRunLimit = 2L * (n + made) + 1000;
+                    if (made > vertexLimit || nodingCrosses > crossLimit || nodingConsecutiveSplits > splitRunLimit)
                         return Fail(Triangulation2FailureKind.NodingLimit, null, "noding did not settle: " + made + " vertices made in " + steps + " steps");
                     var piece = pending.Pop();
+                    if (StallNodingModeForTests == 1) { ++nodingConsecutiveSplits; pending.Push(piece); continue; }
+                    if (StallNodingModeForTests == 2) { ++nodingCrosses; nodingConsecutiveSplits = 0; pending.Push(piece); continue; }
                     var failure = InsertPiece(piece, pending);
                     if (failure != null) return failure;
                 }
                 return null;
             }
+
+            long nodingCrosses, nodingConsecutiveSplits;
+            /// <summary> tests only: 1 = simulate an endless split run, 2 = simulate endless crossings; verifies NodingLimit still stops runaways </summary>
+            [ThreadStatic] internal static int StallNodingModeForTests;
 
             /// <summary> v is within the tolerance of the open segment u-w and of every source of the piece </summary>
             bool Near(int v, int u, int w, List<int> src)
@@ -616,6 +658,7 @@ namespace g3
 
             void Split(int v, Piece piece, Stack<Piece> pending)
             {
+                ++nodingConsecutiveSplits;
                 pending.Push(new Piece { U = v, W = piece.W, Sources = piece.Sources });
                 pending.Push(new Piece { U = piece.U, W = v, Sources = new List<int>(piece.Sources) });
             }
@@ -623,7 +666,7 @@ namespace g3
             internal ConstrainedTriangulation2Result InsertPiece(Piece piece, Stack<Piece> pending)
             {
                 int u = piece.U, w = piece.W;
-                if (u == w) return null;
+                if (u == w) { nodingConsecutiveSplits = 0; return null; }
                 int existing = k.FindEdge(u, w);
                 if (existing >= 0) {
                     if (k.Seg[existing] < 0) {
@@ -645,6 +688,7 @@ namespace g3
                         var list = k.Sources[k.Seg[existing]];
                         foreach (int src in piece.Sources) if (!list.Contains(src)) list.Add(src);
                     }
+                    nodingConsecutiveSplits = 0;
                     return null;
                 }
                 // the triangle at u whose wedge holds the direction to w
@@ -665,11 +709,11 @@ namespace g3
                     if (Near(a, u, w, piece.Sources) && Shortens(a, u, w)) { Split(a, piece, pending); return null; }
                     if (Near(b, u, w, piece.Sources) && Shortens(b, u, w)) { Split(b, piece, pending); return null; }
                 }
-                var crossed = new List<long>();
+                var crossed = crossedHalfEdges;
+                crossed.Clear();
                 while (true) {
-                    int right = k.V[h], left = k.V[Next(h)];
                     if (k.Seg[h] >= 0) return Cross(piece, h, pending);
-                    crossed.Add(((long)right << 32) | (uint)left);
+                    crossed.Add(h);
                     int g = k.H[h];
                     int v = k.V[Next(Next(g))];
                     if (v == w) break;
@@ -679,8 +723,11 @@ namespace g3
                 }
                 int edge = k.RecoverEdge(u, w, crossed);
                 k.SetConstraint(edge, k.NewConstraint(piece.Sources));
+                nodingConsecutiveSplits = 0;
                 return null;
             }
+
+            readonly List<int> crossedHalfEdges = new List<int>();
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
 
@@ -694,13 +741,15 @@ namespace g3
             /// <summary> the piece crosses the constrained edge of half-edge h: split both at the rounded crossing </summary>
             ConstrainedTriangulation2Result Cross(Piece piece, int h, Stack<Piece> pending)
             {
+                ++nodingCrosses;
+                nodingConsecutiveSplits = 0;
                 int u = piece.U, w = piece.W, r = k.V[h], l = k.V[Next(h)];
                 var x = Intersection(k.Point(u), k.Point(w), k.Point(r), k.Point(l));
                 if (!resolve) return Fail(Triangulation2FailureKind.CrossingConstraints, x, "constraints cross and ResolveCrossings is off");
                 var other = k.Unconstrain(h);
                 // without its constraint the edge r-l may not be Delaunay: restore that before inserting, since Lawson's insertion
                 // assumes a constrained Delaunay triangulation (review of M2: a non-Delaunay edge survived otherwise)
-                k.RestoreDelaunay(new[] { ((long)r << 32) | (uint)l });
+                k.RestoreDelaunayEdge(h);
                 int before = k.VertexCount;
                 // a vertex within the tolerance of the crossing and of every source of both pieces takes its place (O11): three segments
                 // through one point that is not a double would otherwise leave a triangle a few ulps wide (found with M3)
@@ -1112,8 +1161,8 @@ namespace g3
                 }
                 // every source is in the cells it passes through; one that passes within the tube of u is in u's cell or in a cell
                 // across a border within the tube (review of M2: the star of u can hide a source)
-                double x = ux / gridCell, y = uy / gridCell, r = tube / gridCell;
-                long x0 = MathUtil.ToLongSaturating(Math.Floor(x - r)), x1 = MathUtil.ToLongSaturating(Math.Floor(x + r)), y0 = MathUtil.ToLongSaturating(Math.Floor(y - r)), y1 = MathUtil.ToLongSaturating(Math.Floor(y + r));
+                double x = ux / gridCellX, y = uy / gridCellY, rx = tube / gridCellX, ry = tube / gridCellY;
+                long x0 = MathUtil.ToLongSaturating(Math.Floor(x - rx)), x1 = MathUtil.ToLongSaturating(Math.Floor(x + rx)), y0 = MathUtil.ToLongSaturating(Math.Floor(y - ry)), y1 = MathUtil.ToLongSaturating(Math.Floor(y + ry));
                 for (long cx = x0; cx <= x1; ++cx)
                     for (long cy = y0; cy <= y1; ++cy) {
                         int at = Array.BinarySearch(cellKeys, (cx << 32) ^ (cy & 0xffffffff));
@@ -1139,8 +1188,8 @@ namespace g3
                 if (!(scaledTolerance > 0)) return false;
                 if (cellKeys == null) BuildGrid();
                 if (cellKeys.Length == 0) return false;
-                double x = Scaled(px - gridX) / gridCell, y = Scaled(py - gridY) / gridCell, r = scaledTolerance / gridCell;
-                long x0 = MathUtil.ToLongSaturating(Math.Floor(x - r)), x1 = MathUtil.ToLongSaturating(Math.Floor(x + r)), y0 = MathUtil.ToLongSaturating(Math.Floor(y - r)), y1 = MathUtil.ToLongSaturating(Math.Floor(y + r));
+                double x = Scaled(px - gridX) / gridCellX, y = Scaled(py - gridY) / gridCellY, rx = scaledTolerance / gridCellX, ry = scaledTolerance / gridCellY;
+                long x0 = MathUtil.ToLongSaturating(Math.Floor(x - rx)), x1 = MathUtil.ToLongSaturating(Math.Floor(x + rx)), y0 = MathUtil.ToLongSaturating(Math.Floor(y - ry)), y1 = MathUtil.ToLongSaturating(Math.Floor(y + ry));
                 double tol2 = scaledTolerance * scaledTolerance;
                 for (long cx = x0; cx <= x1; ++cx)
                     for (long cy = y0; cy <= y1; ++cy) {
@@ -1171,7 +1220,7 @@ namespace g3
             long[] cellKeys;
             int[] cellStart, cellSources;
             double[] sax, say, sbx, sby;
-            double gridX, gridY, gridCell;
+            double gridX, gridY, gridCellX, gridCellY;
 
             void BuildGrid()
             {
@@ -1185,8 +1234,9 @@ namespace g3
                 }
                 if (minX > maxX) { cellKeys = new long[0]; return; }
                 gridX = minX; gridY = minY;
-                double extent = Math.Max(Scaled(maxX - minX), Scaled(maxY - minY));
-                gridCell = Math.Max(extent / Math.Max(1, Math.Sqrt(m)), 64 * scaledTolerance);
+                double side = Math.Max(1, Math.Sqrt(m));
+                gridCellX = Math.Max(Scaled(maxX - minX) / side, 64 * scaledTolerance);
+                gridCellY = Math.Max(Scaled(maxY - minY) / side, 64 * scaledTolerance);
                 var keys = new List<long>(4 * m);
                 var values = new List<int>(4 * m);
                 for (int s = 0; s < m; ++s) {
@@ -1194,7 +1244,7 @@ namespace g3
                     if (q.Hull) { sax[s] = double.NaN; continue; }
                     sax[s] = Scaled(q.AX - gridX); say[s] = Scaled(q.AY - gridY); sbx[s] = Scaled(q.BX - gridX); sby[s] = Scaled(q.BY - gridY);
                     int source = s;
-                    Traverse(sax[s] / gridCell, say[s] / gridCell, sbx[s] / gridCell, sby[s] / gridCell, key => { keys.Add(key); values.Add(source); });
+                    Traverse(sax[s] / gridCellX, say[s] / gridCellY, sbx[s] / gridCellX, sby[s] / gridCellY, key => { keys.Add(key); values.Add(source); });
                 }
                 var ka = keys.ToArray(); var va = values.ToArray();
                 Array.Sort(ka, va);

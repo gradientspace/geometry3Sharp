@@ -1260,6 +1260,50 @@ operations each (`perf/near_pending_boxes_report.py`, rows in `perf/near_pending
   between −13 and +4 %). The two operations above that, 119829 intersection (+19 %) and sphere_60 intersection
   (+15 %), take 0.1-0.3 s, 0.04 s of it rounding.
 
+## Separating axes in the rounding's full pair search (2026-11-27)
+
+`MeshRoundingRepair.intersecting_pairs_all` tests every box neighbour of a rounded triangle with the pair test. On
+results with long thin triangles on tilted faces a query has hundreds of box neighbours and none intersects. Now the
+four axes of every triangle (normal and in-plane edge normals) and its interval on each are computed once per search
+(`intersection/TriangleSeparatingAxes.cs`, 160 bytes per triangle for the time of the search; none above 6 710 886 triangles, a 1 GiB array, so below the object limit of every runtime), and a pair that is
+strictly apart along one of the eight axes of its two triangles skips the pair test. The margin of the comparison is
+derived in the class comment and in `docs/design/SNAP_ROUNDING_3D.md` section 5.3; the pairs found, and so the result,
+are the same. Lever 1 of the rounding cost study (`docs/research/ROUNDING_COST_2026-11.md` section 5, owner go
+2026-11-22), redone on master 4d2c8b1c5 after the joint stage (#1429 was 1 100 commits behind).
+
+**What was measured, and why not the old command.** The old command (`profile --repeat 3 --median --safe-rounding`, one
+process per case and side in turn, 4 cores) was started on 2026-11-27 and abandoned: the machine ran at 100 % processor
+load from other sessions, and the rows moved by +-40 % between runs of the same build (gear_500 intersection 10.5 s
+against 14.7 s, cyl_8000 intersection rounding 7.1 s against 15.6 s; hashes
+equal). The table below is instead the rounding repair alone, in process, with the switch
+`MeshRoundingRepair.NoSeparatingAxesOnThisThread` (the same build on both sides): the unrepaired rounded result of the
+union (`SafeRounding = false`) is repaired by `MeshRoundingRepair.Apply` (`SharedPositionsTouch`), five times with and
+five times without the axes in turn, on a copy each time; minimum and median in ms; serial (`SerialOnThisThread`) and
+parallel (12 cores shared with the load above, so read the minimum). The result of every pair of runs is the same
+(`same=True`, the text of the repaired mesh). Raw rows and the throw-away harness (`ApplyTiming.cs.txt`, a test of
+`tests/geometry3Sharp.Tests` that is not committed) in `perf/first_search_axes_2026-11-27/`. The cases are the ones of
+the study: `SnapRoundingExperiment gen` procedural meshes and the Thingi10K raw meshes 519511, 1517923, 668056, 119829
+(`BooleanComparison export`, the rotated copy), under `D:\work\Thingi10K-full\dataset\raw_meshes`.
+
+| case (union) | triangles | pairs the axes drop | serial without | serial with | parallel without | parallel with |
+|---|---:|---:|---:|---:|---:|---:|
+| gear_500 | 169 410 | 50.9 M | 10 979 | 6 522 (-41 %) | 2 878 | 1 868 (-35 %) |
+| fins_400 | 473 930 | 102.1 M | 45 036 | 29 426 (-35 %) | 8 801 | 5 969 (-32 %) |
+| 519511 | 519 736 | 82.3 M | 42 980 | 23 446 (-45 %) | 5 337 | 2 934 (-45 %) |
+| 1517923 | 200 018 | 15.6 M | 3 975 | 3 158 (-21 %) | 805 | 544 (-32 %) |
+| 668056 | 282 214 | 11.9 M | 4 004 | 4 161 (+4 %) | 1 586 | 1 084 (-32 %) |
+| plate_24 | 162 476 | 1.4 M | 3 207 | 3 054 (-5 %) | 1 842 | 1 330 (-28 %) |
+| cyl_8000 | 88 034 | 59.6 M | 34 612 | 34 132 (-1 %) | 4 628 | 5 040 (+9 %) |
+| 119829 | 252 702 | 0.3 M | 4 027 | 4 157 (+3 %) | 2 045 | 2 081 (+2 %) |
+| sphere_60 (control) | 61 880 | 16 k | 325 | 400 (+75 ms) | 113 | 130 (+17 ms) |
+
+- The gain is the same size as in the first PR (rounding -12.5 % over 48 operations there) where a query has hundreds of
+  box neighbours: the repair of gear_500, fins_400 and 519511 takes a third to a half less. Where the repair is
+  dominated by edits (cyl_8000: 59 M pairs dropped, 34 s serial) the gain is inside the noise.
+- The cost of the axes where nothing is dropped is the sphere_60 row: 75 ms serial, 17 ms parallel, for 62 k triangles.
+- The medians are noisier than the minima (the load); the serial rows of 668056 and 119829 and the parallel row of
+  cyl_8000 are inside that noise.
+
 ## Speed levers on seam inputs (`seam-levers`, 2026-11-22)
 
 Upper-bound probes of the study [EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md](../../docs/research/EXACT_BOOLEAN_SPEED_LEVERS_2026-11.md)
@@ -1410,3 +1454,143 @@ Headline (4 cores, the checker serial, shared container; ratios to the boolean):
 0.4-2.7 (3.4-8.4 with many coplanar input triangles), BigInteger 14-100; the stages 1-2 checker as built 16-570; `NotCleanReason` on the
 result 0.1-0.6. Coplanar clip: `IntrTriangle3Triangle3.Find` equals the rounded exact polygon in 120 000 pairs; `IntrTriangle2Triangle2`
 is off by up to 4e9 ulps on nearly parallel edges. The tables and their reading are in the note.
+
+### The pipeline certificate (`pipeline-cert`; spike 2026-11-25, phase 1)
+
+`PipelineCertBench.cs` measures the harness `tests/geometry3Sharp.Tests/Harness/PipelineCertificate.cs` (the exact stage's checker, the
+`NotCleanReason` check and the #1488-style rounding checks, verdicts Certified / NotCertifiable / Rejected) on the procedural audit corpus
+(`benchmarks/SolidBooleanAudit/Corpus.cs`, linked), on `SolidBooleanPipeline` runs with the boolean captured by `ConfigureBoolean`, and on a
+seeded sample of Thingi10K pairs (the `export` pairing). Note: [PIPELINE_CERTIFICATE_SPIKE_2026-11.md](../../docs/research/PIPELINE_CERTIFICATE_SPIKE_2026-11.md);
+output in `perf/pipeline_cert_*.txt`.
+
+```
+dotnet run -c Release -- pipeline-cert procedural | pipeline | pipeline-repair id | extras
+dotnet run -c Release -- pipeline-cert thingi <dataset>/raw_meshes 300 5000 [seed]     # BOOLCMP_ONLY_IDS=a,b: some models only
+dotnet run -c Release -- pipeline-cert diag <dataset>/raw_meshes/<id>.stl Union         # coverage at growing split depths
+```
+
+### Certificate size and the whole checker (`certify size`; study 2026-11-24)
+
+For [CERTIFYING_BOOLEANS_2026-11.md](../../docs/research/CERTIFYING_BOOLEANS_2026-11.md). `CertifySize.cs` counts the size of a
+Boolean certificate in two formats (R: rational corners as the test checker reads them; S: each corner as its construction from input
+ids) and times every part of the test checker C0-C5 (with C2) against the boolean, on the 84 runs of the fuzzer's closed families
+(seeds 0-3, three operations; `BooleanFuzzCases.cs` and its helpers are linked in) and the 17 + 4 cases above.
+
+```
+dotnet run -c Release -- certify size 3 4          # -> perf/certify_size.txt (before step A), perf/certify_size_step_a.txt (after)
+dotnet run -c Release -- certify size 1 0 "torus+torus linked|fine box"   # only the cases whose name contains one of the |-separated parts (seeds 0: no fuzz runs)
+```
+
+Headline (4 cores, the checker serial): certificate R 0.6-4.0 times the input mesh's bytes (S 0.5-3.4), labels 0.07-0.4; all 105
+runs certify or are inconclusive by the documented limits (4 runs with sliver triangles not covered, 1 with removed parts); the checker as
+built 1.1-118 times the boolean on the fuzz runs (median 9.6), 2-2350 on the procedural cases, the outliers above 20 s in C2's in-plane
+straddle loop and in C5 on tori. Step B adds `certify file [reps] [seeds] [filter]` (certificate bytes against the output, write / read / stand-alone check times, verdict equal to the in-process one; `perf/certify_file_step_b.txt`). Step A (box filters in C2 and a double filter in C5, test code only) removed both: see section 8 of the note.
+
+### The checker on Thingi10K (`certify thingi`; 2026-11-25)
+
+For [CERTIFICATE_HARDENING_2026-11.md](../../docs/research/CERTIFICATE_HARDENING_2026-11.md). `CertifyThingi.cs` runs one case
+(all three operations) through `ExactMeshBoolean` with the certificate recorded and then `BooleanCertificate.Check`, and writes one
+JSON row per operation: model ids, sizes, status, verdict (certified, uncovered, removed parts, rejected with its clause, not
+applicable), times. No mesh or derived mesh is written. The driver `data/certify_thingi.py` plans the cases from the committed lists
+(self-unions of `clean_models.csv` in a SplitMix64 order with seed 20261125, the first pairs of `pairs.csv`, the first pairs per
+variant of `contact_pairs.csv`, each model at most `--max-tris` triangles), fetches the models at run time, and runs one process per
+case with a timeout:
+
+```
+python3 data/certify_thingi.py plan cases.jsonl --self 20 --pairs 20 --contact 3 --max-tris 20000
+python3 data/certify_thingi.py fetch <dir> cases.jsonl          # models -> <dir>/meshes (huggingface; outside the repository)
+python3 data/certify_thingi.py run cases.jsonl <dir> out.jsonl --timeout 900
+python3 data/certify_thingi.py summary out.jsonl
+# one case by hand; split=N sets SplitDepth, nocheck times the boolean alone, clauses times C0..C5 on stderr
+dotnet run -c Release -- certify thingi contact <a.stl> <b.stl> ulp-shift-few 0 1 0 ops=union clauses
+```
+
+The reusable entry point is `CertifyThingi.CertifyRow(a, b, op, split, noCheck, clauses)`: two meshes and an operation in, one
+verdict row out (the meshes are not changed, nothing is written). The row, one JSON object per operation (the command adds `kind`,
+`a`, `b` and `variant`, the driver `case` and `wall_s`):
+
+| Key | Meaning |
+|---|---|
+| `op` | `union`, `intersection` or `difference` |
+| `trisA`, `trisB`, `inputs_clean` | input triangles; both inputs clean by `MeshRobustRepair.NotCleanReason` |
+| `t_bool_ms`, `status`, `result_tris` | the boolean's time, `Status` and result triangles |
+| `t_check_ms`, `pieces`, `uncovered` | the checker's time (`Check()`), the arrangement's pieces, triangles C5 could not prove covered |
+| `verdict` | `certified`, `uncovered` (no violation, coverage not proven), `removed parts` (the rounding removed parts, listed), `rejected`, `not applicable`, `boolean failed`, `boolean exception`, `checker exception`, `boolean only` (`nocheck`), `error` (load or placement), `timeout` / `process failed` (driver) |
+| `clause`, `message` | the failing clause of a rejection (`C0`, `C1`, `C2`, `C3/C4`, `C5`), and `Check()`'s text (at most 400 characters) |
+| `split` | `SplitDepth`, where it was set |
+
+## Region clipping corpus gate (`region-compare`; E' stage 4, #1630, 2026-11-27)
+
+The gate before `ExactMeshBoolean.RegionClipping` becomes the default ([design/COPLANAR_REGION_CLIPPING.md](../../docs/design/COPLANAR_REGION_CLIPPING.md)): each
+operation with and without the switch, one JSON row per operation (`tests/geometry3Sharp.Tests/Harness/RegionClippingCompare.cs`, no mesh in a row). Gate per row: the same
+Status, the same `NotCleanReason`, the exact difference of the two results empty both ways (where both are clean and not empty), the certifying checker on the result with the
+switch on (where it applies), and the time with and without (reported, not gated). Verdict `same`, or the first thing that differs.
+
+```
+BooleanComparison region-compare fuzz <family|all> <from> <count>   the BooleanFuzzCases families (closed families and the open one), seeds [from, from + count)
+BooleanComparison region-compare audit [class]                      the procedural audit corpus (benchmarks/SolidBooleanAudit/Corpus.cs), the operands as given
+BooleanComparison region-compare thingi self|pair|contact ...       as `certify thingi` (the cases of data/certify_thingi.py plan)
+python3 data/certify_thingi.py run <cases> <dir> <out> --command region-compare    one process per case, a timeout per case
+python3 data/certify_thingi.py summary --region <rows>...           the counts by verdict, the differences, the time with and without by size
+```
+
+Contact cases without an exact placement (2026-11-27): the first corpus run had 9 contact cases that were never compared (`inexact transform`: translation not exact 6, contact shift not exact 2,
+embedding depth not exact 1; a placement is exact only if every sum is: two plane coordinates of 53 significant bits, or a coordinate far below the shift, break it). In `region-compare thingi` (and
+only there: `ContactTransforms.Build(..., snapOnInexact: true)`; the other tools keep the error row) a face-contact or partial-overlap case with no exact placement is retried with both
+normalized meshes snapped to the grid 2^-46 (the coordinates are below 1, so every sum, shift and depth is then exact: multiples of 2^-46, of 2^-48 for the embedded B). The coordinates of a
+planar face are equal before and after, so the faces stay in one plane and keep their contact (the semantics: face, embedded, depth); the row carries `snapped` and `inexact_before`, and the
+summary counts the snapped cases. A case that still has no exact placement after the snap stays an error row. Unit tests: `ThingiContactTransformTests` (one per kind, the opt-in, the
+grid).
+
+Re-run controls and the log (2026-11-27): the workflow prints the whole report and every row that is not `same` (with `exact`, `exact_tris`, `min_edge`, `round_res`, `repair_tol`,
+the message and, for a failing case, the last 20 lines of the tool's stderr) to the job log as well as the step summary; `run` keeps those stderr lines in the row (`stderr_tail`) and prints
+them; the inputs `procedural` (on/off), `thingi_kinds` (a comma list of self, pairs, contact) and `contact_variants` (a comma list; plan `--variants`) make a re-run cheaper.
+Tests: `test_certify_thingi.py` (python3 -m unittest discover -s benchmarks/BooleanComparison -p 'test_certify_thingi.py').
+
+The run is `.github/workflows/region-clipping-corpus.yml` (workflow_dispatch; the Thingi10K models are fetched at run time on GitHub-hosted runners, nothing is committed;
+the rows go to the artifacts and the job summary; `run` and `summary --region` exit non-zero on any verdict other than `same` and `not compared (not clean)`, so a difference, a
+timeout or an error makes the job red). The procedural corpora are also a test, `RegionClippingCorpusTests` (6 seeds per family in the PR tier, 300 per family in the Nightly tier).
+
+Rows and verdicts. Per fuzz case: the three operations, and for closed inputs three predicates that read the exact winding numbers (`pred-only-first`, `pred-only-second`,
+`pred-both-once`): a crossing counted twice changes only the magnitude of a winding number, which the thresholds of the three operations never see, so only these rows kill a
+mutant of the one-crossing rule (the family `flatedge` puts centroids on flat diagonals). Verdict `same`; `not compared (not clean)` when the status and the reason agree but the
+results are not clean (open inputs, self-intersections): the surfaces are not compared, and the summary counts these apart; otherwise the first difference. The certificate is
+checked on a third run (the checker's class: Intersection without the early-out, the certificate recorded), not on the timed runs; the summary tallies its outcomes.
+
+Local run (2026-11-27, 4 cores, no network, so no Thingi10K): all 8 fuzz families (the seven closed ones, `open`, `flatedge`), seeds 0..119, 6,120 rows: 5,822 `same`, 297 `not compared
+(not clean)`, **1 `surface differs`**: `fuzz-slab-52` with `pred-only-second`; the audit corpus, 60 rows: 53 `same`, 7 `not compared`. Time 5.6 s without the switch, 4.7 s with.
+The difference (a known open difference pending the owner's decision, not an accepted one): `slab #52` is a slab of thickness 2^-42 on the top face of a box, and the predicate "inside the slab and
+outside the box" selects exactly it. Both results are clean, and the certificate of the result with the switch on covers it, but the rounded results differ (6 and 4 triangles; the exact
+difference has 6). The informational column `exact` says why: the two UNROUNDED results are `equal` (same faces, another triangulation: the 12 triangles of each differ, their face
+outlines per oriented plane do not). The slab is 500 times above the rounding resolution of the coordinates (2.3e-13 against 4.4e-16) and about twice the displacement the rounding
+repair may use (RoundingUlpFactor 256 ulps, 1.1e-13), so the repair collapses it, differently for the two triangulations. The nightly test keeps it as a documented exception
+(`RoundingSensitive`); the dispatch run does not.
+
+The column `exact` (rows that differ only): `equal` or `differs`, from the two unrounded results of both runs (the assembled mesh with the exact vertices, as sets of exact oriented
+triangles; if the triangles differ, the outlines of the faces per oriented plane: another triangulation of the same faces is `equal`, with `exact_note`). The verdict and the exit code
+are those of the rounded results (the owner's gate); `exact` is information. The row also carries `min_edge` (the smallest edge of the unrounded result), `round_res` (the rounding
+resolution of its coordinates) and `repair_tol` (the displacement the rounding repair may use); the summary tallies `exact` over the differing rows and prints the three numbers per row.
+
+## Nesting check of MeshWindingNumberBoolean (`nesting-cost`; #1609, #1661, 2026-11-26)
+
+`DOTNET_TieredCompilation=0 BooleanComparison nesting-cost [rounds]` times `Compute()` of a union with the nesting check off
+(`NestingCheck` false) and on, for an input of two shells that lie apart and for an input with an outward shell inside another
+(spheres of 12 x 12 x 6 and 24 x 24 x 6 faces plus a far sphere as B, `GridResolution` 48). A warm-up round per row, then the best of
+7 rounds (the default; tiered JIT left the first row at 80 to 100 ms in the runs with it, so it is switched off). `nesting phase` is
+`PhaseMilliseconds["nesting"]`, which is there only if the check found a nested outward shell (the reading and its volume IoU ran);
+the default `MinVolumeIoU` refuses this input, so its `Compute()` is the check alone.
+
+| shell triangles | input | check | Compute ms | nesting phase ms | refused |
+|---|---|---|---|---|---|
+| 2904 | two apart shells | off | 26 | - | no |
+| 2904 | two apart shells | on | 29 | - | no |
+| 2904 | nested outward shell | off | 34 | - | no |
+| 2904 | nested outward shell | on | 26 | 25 | yes |
+| 12696 | two apart shells | off | 53 | - | no |
+| 12696 | two apart shells | on | 55 | - | no |
+| 12696 | nested outward shell | off | 82 | - | no |
+| 12696 | nested outward shell | on | 62 | 60 | yes |
+
+Without a nested shell the check is the cheap box test (`MayHaveNestedShells`) and is within the noise of the run (about 3 ms).
+With one, the check costs about 25 ms at 2904 and 60 ms at 12696 triangles. In the refused case it is cheaper than the union it replaces
+(34 and 82 ms); where the IoU is above the threshold the check is paid on top of the union. Run to run the rows vary by 5 to 10 ms.

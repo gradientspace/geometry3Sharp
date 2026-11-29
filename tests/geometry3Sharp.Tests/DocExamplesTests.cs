@@ -176,6 +176,50 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void BooleanVolumeGradientExample_RealizedAndOtherOneSidedDerivative()
+        {
+            double[] r = g3.Examples.BooleanVolumeGradientExample.TouchingBoxes(out string error);
+            Assert.True(r != null, error);
+            Assert.Equal(1.25, r[0], 12);     // volume of the union
+            Assert.Equal(0.25, r[1], 12);     // the realized branch: the union merges the touching boxes
+            Assert.Equal(0.0, r[2], 12);      // the other branch: separated
+        }
+
+        [Fact]
+        public void BooleanVolumeOptimizerExample_GrowsTheUnionToTheTargetVolume()
+        {
+            // (the optimizer's convergence, invariance, determinism and failures: BooleanVolumeOptimizerTests)
+            var r = g3.Examples.BooleanVolumeOptimizerExample.GrowUnion();
+            Assert.True(r.Reason == g3.Examples.BooleanVolumeOptimizerExample.StopReason.Converged, r.Error);
+            Assert.Equal(1.3, r.Iterations[r.Iterations.Count - 1].Volume, 8);
+            Assert.True(r.Final.IsClosed());
+            Assert.Equal(1.3, Volume(r.Final), 6);
+        }
+
+        [Fact]
+        public void BooleanAttributeTransferExample_GroupsProvenanceAndAttributesOnTheResult()
+        {
+            BooleanAttributeTransferExample.Output o = BooleanAttributeTransferExample.Run();
+            Assert.NotNull(o);
+            Assert.Equal(0, o.RefusedCorners);
+            Assert.True(o.Result.HasTriangleGroups && o.Result.HasVertexUVs && o.Result.HasVertexNormals && o.Result.HasVertexColors);
+            Assert.True(o.SplitVertices > 0);       // the creases of the boxes and the A/B interface split vertices
+            bool fromA = false, fromB = false;
+            foreach (int tid in o.Result.TriangleIndices()) {
+                TriangleProvenance tp = o.Provenance[tid];
+                Assert.True(tp.IsValid);
+                int g = o.Result.GetTriangleGroup(tid);
+                if (tp.MeshIndex == 0) { fromA = true; Assert.InRange(g, 10, 15); Assert.False(tp.Reversed); }
+                else { fromB = true; Assert.InRange(g, 100, 105); Assert.True(tp.Reversed); }   // B's faces bound the cavity of the difference
+                // a transferred normal has unit length (per-face normals of the boxes; the Reversed facets point into the cavity)
+                Index3i tv = o.Result.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k)
+                    Assert.InRange((double)o.Result.GetVertexNormal(tv[k]).Length, 0.999, 1.001);
+            }
+            Assert.True(fromA && fromB);
+        }
+
+        [Fact]
         public void ExactMeshBooleanExample_ExactVolumesAndClosedResults()
         {
             // cube 1, bar 0.5 x 0.5 x 2 of which 0.25 lies inside the cube
@@ -214,6 +258,31 @@ namespace geometry3Sharp.Tests
             Assert.True(result.IsClosed());
             // x in [0.5, 1.5] is inside two of the boxes
             Assert.Equal(1.0, Volume(result), 12);
+        }
+
+        [Fact]
+        public void UnionTreeExample_TreeAndOneCallAgreeInVolume()
+        {
+            List<DMesh3> balls = UnionTreeExample.MakeBalls();
+            DMesh3 one = UnionTreeExample.UnionOneCall(balls);
+            DMesh3 tree = UnionTreeExample.UnionTree(balls);
+            Assert.NotNull(one);
+            Assert.NotNull(tree);
+            foreach (DMesh3 m in new[] { one, tree }) {
+                Assert.True(m.IsClosed());
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            }
+            Assert.True(Volume(one) > Volume(balls[0]) && Volume(one) < 8 * Volume(balls[0]));
+            Assert.Equal(Volume(one), Volume(tree), 9);
+            // 8 balls: the boxes of all overlap all 7 others, but a ball overlaps only 6 (the opposite corner is 1.3 * sqrt(3) = 2.25 > 2
+            // away): the box degree over-counts
+            Assert.Equal(7.0, UnionTreeExample.MeanBoxOverlapDegree(balls), 12);
+            int ballPairs = 0;
+            for (int i = 0; i < balls.Count; ++i)
+                for (int j = i + 1; j < balls.Count; ++j)
+                    if (balls[i].GetBounds().Center.Distance(balls[j].GetBounds().Center) < 2.0)
+                        ++ballPairs;
+            Assert.Equal(6.0, 2.0 * ballPairs / balls.Count, 12);
         }
 
         [Fact]
@@ -265,6 +334,40 @@ namespace geometry3Sharp.Tests
             Assert.False(usedSolidify);
             Assert.Equal("self-intersections", reason);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(result));
+        }
+
+        // an unwelded box soup: a clean solid whichever stage ends the repair (here the repair welds it; the wrap path with the
+        // switches: VarifoldCreaseInputTests.RobustRepair_SharpFeaturesOnSoups_RunsTheVarifoldSource)
+        [Fact]
+        public void MeshRepairExample_RobustRepairKeepingCreases_GivesACleanSolid()
+        {
+            DMesh3 box = AlphaWrapFeaturePassTests.PolyCube(4, 3, 2, (x, y, z) => true);
+            var soup = new DMesh3();
+            foreach (int t in box.TriangleIndices()) {
+                Index3i v = box.GetTriangle(t);
+                int a = soup.AppendVertex(box.GetVertex(v.a)), b = soup.AppendVertex(box.GetVertex(v.b)), c = soup.AppendVertex(box.GetVertex(v.c));
+                soup.AppendTriangle(a, b, c);
+            }
+            DMesh3 result = MeshRepairExample.RobustRepairKeepingCreases(soup, out bool wrapped, 60);
+            Assert.NotNull(result);
+            Assert.False(wrapped);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(result));
+            Assert.InRange(Volume(result), 24 - 1e-9, 24 + 1e-9);
+        }
+
+        [Fact]
+        public void MeshRepairExample_LostAreaShareIsTheWallOfABox()
+        {
+            // the unit box (area 6) and a slab through it from wall to wall: two interior faces of area 1 are lost, the box is the result
+            DMesh3 input = new TrivialBox3Generator() { Box = new Box3d(new Vector3d(.5, .5, .5), new Vector3d(.5, .5, .5)) }.Generate().MakeDMesh();
+            MeshEditor.Append(input, new TrivialBox3Generator() { Box = new Box3d(new Vector3d(.5, .5, .5), new Vector3d(.5, .05, .5)) }.Generate().MakeDMesh());
+            int lost;
+            double maxDistance;
+            double share = MeshRepairExample.LostAreaShare(input, out lost, out maxDistance);
+            Assert.Equal(2.0 / 8.4, share, 9);
+            Assert.Equal(4, lost);
+            Assert.InRange(maxDistance, 0.4, 0.4501);
+            Assert.Equal(0.0, MeshRepairExample.LostAreaShare(Sphere(1, Vector3d.Zero), out lost, out maxDistance));
         }
 
         [Fact]
@@ -356,6 +459,62 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void RemeshCertificateExample_ResultInBand_CertificateHolds()
+        {
+            DMesh3 cyl = new CappedCylinderGenerator() { BaseRadius = 0.5f, TopRadius = 0.5f, Height = 1, Slices = 24, NoSharedVertices = false }.Generate().MakeDMesh();
+            DMesh3 m = new DMesh3(cyl);
+            double band = 0.005, d = band * cyl.CachedBounds.DiagonalLength;
+            RemeshCertificate c = RemeshCertificateExample.Run(m, 0.12, band);
+            Assert.True(m.TriangleCount > cyl.TriangleCount);
+            Assert.True(c.HausdorffResultToInput <= d * (1 + 1e-9), $"{c.HausdorffResultToInput / d}");
+            Assert.True(c.Closed && c.Manifold && c.SelfIntersectingPairs == 0 && c.NestingPreserved);
+            Assert.Equal(MeshTopologySummary.Changes.None, c.TopologyChanges);
+            Assert.Equal(c.HausdorffInputToResult <= d, c.WithinBand);
+        }
+
+        [Fact]
+        public void CurvatureSizingExample_FinerOnTheRoundEdges_Clean()
+        {
+            // a box with rounded edges: cube grid points p -> clamp(p, -a, a) + r normalize(p - clamp(p, -a, a))
+            Vector3d a = new Vector3d(0.8, 0.5, 0.25);
+            double r = 0.25;
+            DMesh3 m = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, a + new Vector3d(r, r, r)), EdgeVertices = 11, NoSharedVertices = false }.Generate().MakeDMesh();
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                var c = new Vector3d(Math.Max(-a.x, Math.Min(a.x, p.x)), Math.Max(-a.y, Math.Min(a.y, p.y)), Math.Max(-a.z, Math.Min(a.z, p.z)));
+                if ((p - c).Length > 0) m.SetVertex(v, c + r * (p - c).Normalized);
+            }
+            DMesh3 input = new DMesh3(m), plain = new DMesh3(m);
+            double target = 0.08 * input.CachedBounds.DiagonalLength;
+            CurvatureSizingExample.Run(m, target, 1e-3, walls: true);
+            // the same remesh without the fields
+            var rem = new Remesher(plain);
+            rem.SetTargetEdgeLength(target);
+            rem.SetProjectionTarget(MeshProjectionTarget.Auto(input));
+            MeshConstraintUtil.PreserveBoundaryAndFeatures(rem, 30);
+            rem.ApplySafePreset();
+            for (int pass = 0; pass < 10; ++pass) rem.BasicRemeshPass();
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            Assert.True(RemeshCertificate.Compute(input, m).Passed);
+            // finer than the same remesh without the fields (the round edges are refined, the flat faces keep the target)
+            Assert.True(m.TriangleCount > plain.TriangleCount, $"{m.TriangleCount} {plain.TriangleCount}");
+        }
+
+        [Fact]
+        public void RemeshQualityExample_NeverLowersTheMinAngle_StaysInBand()
+        {
+            DMesh3 box = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 0.6, 0.3)), NoSharedVertices = false }.Generate().MakeDMesh();
+            DMesh3 m = new DMesh3(box);
+            RemeshQualityResult r = RemeshQualityExample.Run(m, 0.15);
+            Assert.Equal(RemeshQualityStatus.Improved, r.Status);
+            Assert.True(r.MinAngleAfter >= r.MinAngleBefore && r.Worst1PercentAfter > r.Worst1PercentBefore, $"{r.Worst1PercentBefore} -> {r.Worst1PercentAfter}");
+            Assert.True(r.StartWithinBand && r.ResultWithinBand);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            var hd = new MeshHausdorffDistance(m, box) { Symmetric = false, Tolerance = 0.01 * r.CertifiedBand };
+            Assert.True(hd.Compute() && hd.UpperBound <= 1.01 * r.CertifiedBand);
+        }
+
+        [Fact]
         public void SimplificationExample_ReducesToCountAndRespectsMaxDeviation()
         {
             DMesh3 mesh = Sphere(1, Vector3d.Zero, 20);
@@ -431,6 +590,53 @@ namespace geometry3Sharp.Tests
             Assert.True(op.Status == ExactMeshBoolean.BooleanStatus.Success, op.Status + " " + op.Error);
             Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(op.Result));
             Assert.Equal(volume, Volume(op.Result), 9);
+        }
+
+        [Fact]
+        public void SheetExtensionExample_ShortRimIsContinued_DeepRimIsDiagnosedAndRefused()
+        {
+            // the cube [0,4]^3 and the sheet z = 2 (normals up), wider than the cube in y and ending 0.1 short of the face x = 4 (1.3 % of the diagonal)
+            SheetExtensionExample.Outcome shortRim = SheetExtensionExample.Run(SweptCutCube(), SweptCutSheet(-1, -1, 3.9, 5, 1, 5, 2));
+            Assert.Equal(ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece, shortRim.PlainRefusal);
+            Assert.Equal(MeshSheetExtension.ExtensionStatus.Success, shortRim.Status);
+            Assert.Single(shortRim.Diagnosis.Runs);
+            Assert.Equal(4.0, shortRim.Diagnosis.InsideLength, 9);
+            Assert.InRange(shortRim.Diagnosis.MaxDepthRelative, 0.0129, 0.0135);
+            Assert.True(shortRim.ExtendedSheet.TriangleCount > 2);
+            Assert.NotNull(shortRim.Cut);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(shortRim.Cut));
+            Assert.Equal(32, Volume(shortRim.Cut), 9);          // the upper half, as the sheet that crosses fully
+            // the same sheet ending in the middle of the cube is too deep (50 % of the diagonal): diagnosed, not extended, nothing cut
+            SheetExtensionExample.Outcome deep = SheetExtensionExample.Run(SweptCutCube(), SweptCutSheet(-1, -1, 2, 5, 1, 1, 2));
+            Assert.Equal(ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece, deep.PlainRefusal);
+            Assert.True(deep.Diagnosis.Runs[0].NoExitWithinLimit);
+            Assert.True(deep.Diagnosis.MaxDepthRelative > 0.2);
+            Assert.Null(deep.ExtendedSheet);
+            Assert.Null(deep.Cut);
+            // a sheet that cuts as it is is cut as it is
+            SheetExtensionExample.Outcome plain = SheetExtensionExample.Run(SweptCutCube(), SweptCutSheet(-1, -1, 5, 5, 1, 1, 2));
+            Assert.Equal(ExactMeshBoolean.SheetRefusal.None, plain.PlainRefusal);
+            Assert.Null(plain.Diagnosis);
+            Assert.Equal(32, Volume(plain.Cut), 9);
+        }
+
+        [Fact]
+        public void SheetExtensionExample_InThePipeline_ContinuesAShortStatedSheet_AndReportsIt()
+        {
+            SolidBooleanPipeline p = SheetExtensionExample.RunInPipeline(SweptCutCube(), SweptCutSheet(-1, -1, 3.9, 5, 1, 5, 2));
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, p.Status);
+            Assert.Equal(SolidBooleanResultKind.Solid, p.Report.ResultKind);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(p.Result));
+            Assert.Equal(32, Volume(p.Result), 9);
+            SolidBooleanSheetExtension e = Assert.Single(p.Report.SheetExtensions);
+            Assert.True(e.Applied);
+            Assert.True(e.InResult);
+            Assert.True(e.AddedArea > 0);
+            Assert.Equal("SheetExtension", Assert.Single(p.Report.Route).Name);
+            // too deep: refused as without the option
+            SolidBooleanPipeline deep = SheetExtensionExample.RunInPipeline(SweptCutCube(), SweptCutSheet(-1, -1, 2, 5, 1, 1, 2));
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.BooleanFailed, deep.Status);
+            Assert.Equal(MeshSheetExtension.ExtensionStatus.DepthAboveLimit, Assert.Single(deep.Report.SheetExtensions).Status);
         }
 
         [Fact]
@@ -745,6 +951,40 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void SolidBooleanPipelineExample_RefusesAnInventedLid()
+        {
+            SolidBooleanPipeline pipeline = SolidBooleanPipelineExample.RefuseAnInventedLid();
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.VerificationFailed, pipeline.Status);
+            Assert.Null(pipeline.Result);
+            Assert.Contains("NoInventedSurface", pipeline.Error);
+            Assert.Equal(1.0 / 30, pipeline.Report.InventedSurfaceShare, 12);
+            Assert.Equal("Verification", pipeline.Report.Route[pipeline.Report.Route.Count - 1].Name);
+            Assert.Equal(0.0, pipeline.Report.RoundingVolumeChange);
+        }
+
+        [Fact]
+        public void SolidBooleanPipelineExample_ReadsTheResultKind()
+        {
+            DMesh3 a = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)), EdgeVertices = 6 }.Generate().MakeDMesh();
+            Func<double, DMesh3> b = into => new GridBox3Generator() { Box = new Box3d(new Vector3d(0.85 - into, 0.1, 0.2), new Vector3d(0.35, 0.3, 0.3)), EdgeVertices = 6 }.Generate().MakeDMesh();
+            var I = ExactMeshBoolean.Operations.Intersection;
+            Assert.Equal("empty: the exact result is empty", SolidBooleanPipelineExample.ReadTheResultKind(new SolidBooleanPipeline(a, b(0), I)));
+            string removed = SolidBooleanPipelineExample.ReadTheResultKind(new SolidBooleanPipeline(a, b(1e-12), I));
+            Assert.StartsWith("empty after the rounding removed 1 component(s) of volume ", removed);
+            // a union of a box with a second input that overlaps itself: a clean solid, and the input is named
+            DMesh3 twice = new TrivialBox3Generator() { Box = new Box3d(new Vector3d(0.5, 0, 0), new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh();
+            MeshEditor.Append(twice, new TrivialBox3Generator() { Box = new Box3d(new Vector3d(0.8, 0, 0), new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh());
+            Assert.Equal("a clean solid; input(s) 1 overlap themselves or are inside out",
+                SolidBooleanPipelineExample.ReadTheResultKind(new SolidBooleanPipeline(new DMesh3(a), twice, ExactMeshBoolean.Operations.Union)));
+            // a failed run says why and has no kind
+            DMesh3 open = new TrivialBox3Generator() { Box = new Box3d(new Vector3d(0.5, 0, 0), new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh();
+            open.RemoveTriangle(0);
+            var failing = new SolidBooleanPipeline(a, open, ExactMeshBoolean.Operations.Union);
+            Assert.StartsWith("OpenInput: ", SolidBooleanPipelineExample.ReadTheResultKind(failing));
+            Assert.Equal(SolidBooleanResultKind.None, failing.Report.ResultKind);
+        }
+
+        [Fact]
         public void SolidBooleanPipelineExample_UnionsAndImprintsCleanly()
         {
             SolidBooleanPipeline pipeline = SolidBooleanPipelineExample.UnionAndReduce();
@@ -999,6 +1239,13 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(cv.FillVolume);
             Assert.Equal(0.0, cv.OutsideCutVolume, 9);
             Assert.Equal(0.0, cv.OutsideFillVolume, 9);
+
+            TerrainCellVolumes blocks = TerrainToolsExample.CellBlockVolumes();
+            Assert.Equal(2, blocks.BandCount);
+            Assert.Equal(50.0, blocks.BlockCutVolume.Take(4).Sum(), 9);          // band [8, 10]: all the cut
+            Assert.Equal(0.0, blocks.BlockFillVolume.Take(4).Sum(), 9);
+            Assert.Equal(50.0, blocks.BlockFillVolume.Skip(4).Sum(), 9);         // band [10, 12]: all the fill
+            Assert.Equal(0.0, blocks.BlockCutVolume.Skip(4).Sum(), 9);
 
             int groundCount;
             ClothSimulationFilter csf = TerrainToolsExample.ClassifyGround(out groundCount);
