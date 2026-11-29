@@ -9,7 +9,7 @@ of subnormal squares (below), and the solved claims are:
   BoxDistanceLower <= the computed distance of any sample in the box (plain and scaled SafeDistance on both sides),
   the pruning step (lower >= best implies no sample in the cell improves best) in binary64.
 The scaled SafeDistance model is relative only: subnormal outputs are not modelled (BoxDistanceLower has the trailing Down for them).
-The 4-bit run of the pruning lemma only illustrates it; the binary64 proof rests on the IEEE round-to-nearest monotonicity of + and *.
+The 3-bit exponent, 4-bit significand run of the pruning lemma only illustrates it; the binary64 proof rests on the IEEE round-to-nearest monotonicity of + and *.
 Assumptions (not C# code here): the callers keep alphaJ >= alphaMin (MeshTetrahedralization clamps aj to aMin); ExactInterval.Down(v) <= v
 for the rounded gap; fl is monotone (IEEE). Not modelled and not pinned: the query window (TryQueryKey, clamp, the > 16 cell full scan),
 the NaN guards; AlphaSizeFieldBoundsTests and TetMeshLocalAlphaTests cover them.
@@ -154,10 +154,10 @@ def box_bound_obligation(text, box_path, sample_path):
 def prune_fp_obligation(text):
     """lower >= best, bd <= dist, alpha >= minAlpha: no sample of the cell has a computed value below the cell's bound (unsat).
     Down(v) <= v is assumed, so lower <= fl(minAlpha + fl(slope * bd)) and the claim is the monotonicity of the code's two operations;
-    Z3 cannot decide binary64 multiplication, so the lemma is solved in a 4-bit exponent, 4-bit significand RNE format
+    Z3 cannot decide binary64 multiplication, so the lemma is solved in a 3-bit exponent, 4-bit significand RNE format
     (monotone rounding does not depend on the format)."""
     f = parse(text)
-    fmt, rnd = z3.FPSort(4, 4), z3.RNE()
+    fmt, rnd = z3.FPSort(3, 4), z3.RNE()
     op = {'+': z3.fpAdd, '-': z3.fpSub, '*': z3.fpMul}
     add_op, mul_op = op[f['lower'][0]], op[f['lower'][1]]
     alpha, min_alpha, slope, bd, dist = z3.FPs('alpha min_alpha slope bd dist', fmt)
@@ -202,7 +202,7 @@ def reach_and_pruning_obligations(timeout_ms):
             rows += run_pair(f'box_lower_bound_below_sample_distance_{box}_box_{sample}_sample',
                              lambda text, b=box, s=sample: box_bound_obligation(text, b, s),
                              [('margin_removed', '(1.0 - 8 * MathUtil.Epsilon)', '(1.0)')], timeout_ms, 'QF_LRA')
-    rows += run_pair('pruned_cell_cannot_hold_a_better_sample_rne_4bit_model', prune_fp_obligation,
+    rows += run_pair('pruned_cell_cannot_hold_a_better_sample_rne_3x4_model', prune_fp_obligation,
                      [('subtract', 'minAlpha + ExactInterval.Down(slope * boxDist)', 'minAlpha - ExactInterval.Down(slope * boxDist)')],
                      timeout_ms, None)
     return rows

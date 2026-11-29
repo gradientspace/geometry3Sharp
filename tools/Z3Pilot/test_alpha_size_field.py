@@ -1,4 +1,5 @@
 """Check the AlphaSizeField model and reject source drift."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,12 +8,22 @@ import alpha_size_field
 from check_pilot_obligations import ROOT, run_test, source_contract
 
 
+_RUN = {}
+
+
+def _cached_run(timeout_ms):
+    # one model run shared by the tests of this file (the rows are solved once)
+    if 'result' not in _RUN:
+        _RUN['result'] = alpha_size_field.run(timeout_ms)
+    return _RUN['result']
+
+
 class AlphaSizeFieldTests(TestCase):
     def test_size_field_obligations(self):
-        run_test(self, alpha_size_field.run, 'Z3_ALPHA_SIZE_FIELD_REPORT')
+        run_test(self, _cached_run, 'Z3_ALPHA_SIZE_FIELD_REPORT')
 
     def test_every_unsat_obligation_has_a_mutated_rerun_that_is_sat(self):
-        rows = alpha_size_field.run(30000)['obligations']
+        rows = _cached_run(int(os.environ.get('Z3_PILOT_TIMEOUT_MS', '120000')))['obligations']
         unsat = [row['name'] for row in rows if row['expected'] == 'unsat']
         self.assertGreaterEqual(len(unsat), 9)
         for name in unsat:
