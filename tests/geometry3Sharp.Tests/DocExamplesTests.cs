@@ -197,6 +197,29 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void BooleanAttributeTransferExample_GroupsProvenanceAndAttributesOnTheResult()
+        {
+            BooleanAttributeTransferExample.Output o = BooleanAttributeTransferExample.Run();
+            Assert.NotNull(o);
+            Assert.Equal(0, o.RefusedCorners);
+            Assert.True(o.Result.HasTriangleGroups && o.Result.HasVertexUVs && o.Result.HasVertexNormals && o.Result.HasVertexColors);
+            Assert.True(o.SplitVertices > 0);       // the creases of the boxes and the A/B interface split vertices
+            bool fromA = false, fromB = false;
+            foreach (int tid in o.Result.TriangleIndices()) {
+                TriangleProvenance tp = o.Provenance[tid];
+                Assert.True(tp.IsValid);
+                int g = o.Result.GetTriangleGroup(tid);
+                if (tp.MeshIndex == 0) { fromA = true; Assert.InRange(g, 10, 15); Assert.False(tp.Reversed); }
+                else { fromB = true; Assert.InRange(g, 100, 105); Assert.True(tp.Reversed); }   // B's faces bound the cavity of the difference
+                // a transferred normal has unit length (per-face normals of the boxes; the Reversed facets point into the cavity)
+                Index3i tv = o.Result.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k)
+                    Assert.InRange((double)o.Result.GetVertexNormal(tv[k]).Length, 0.999, 1.001);
+            }
+            Assert.True(fromA && fromB);
+        }
+
+        [Fact]
         public void ExactMeshBooleanExample_ExactVolumesAndClosedResults()
         {
             // cube 1, bar 0.5 x 0.5 x 2 of which 0.25 lies inside the cube
@@ -436,6 +459,20 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void RemeshCertificateExample_ResultInBand_CertificateHolds()
+        {
+            DMesh3 cyl = new CappedCylinderGenerator() { BaseRadius = 0.5f, TopRadius = 0.5f, Height = 1, Slices = 24, NoSharedVertices = false }.Generate().MakeDMesh();
+            DMesh3 m = new DMesh3(cyl);
+            double band = 0.005, d = band * cyl.CachedBounds.DiagonalLength;
+            RemeshCertificate c = RemeshCertificateExample.Run(m, 0.12, band);
+            Assert.True(m.TriangleCount > cyl.TriangleCount);
+            Assert.True(c.HausdorffResultToInput <= d * (1 + 1e-9), $"{c.HausdorffResultToInput / d}");
+            Assert.True(c.Closed && c.Manifold && c.SelfIntersectingPairs == 0 && c.NestingPreserved);
+            Assert.Equal(MeshTopologySummary.Changes.None, c.TopologyChanges);
+            Assert.Equal(c.HausdorffInputToResult <= d, c.WithinBand);
+        }
+
+        [Fact]
         public void RemeshQualityExample_NeverLowersTheMinAngle_StaysInBand()
         {
             DMesh3 box = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 0.6, 0.3)), NoSharedVertices = false }.Generate().MakeDMesh();
@@ -553,6 +590,25 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ExactMeshBoolean.SheetRefusal.None, plain.PlainRefusal);
             Assert.Null(plain.Diagnosis);
             Assert.Equal(32, Volume(plain.Cut), 9);
+        }
+
+        [Fact]
+        public void SheetExtensionExample_InThePipeline_ContinuesAShortStatedSheet_AndReportsIt()
+        {
+            SolidBooleanPipeline p = SheetExtensionExample.RunInPipeline(SweptCutCube(), SweptCutSheet(-1, -1, 3.9, 5, 1, 5, 2));
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, p.Status);
+            Assert.Equal(SolidBooleanResultKind.Solid, p.Report.ResultKind);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(p.Result));
+            Assert.Equal(32, Volume(p.Result), 9);
+            SolidBooleanSheetExtension e = Assert.Single(p.Report.SheetExtensions);
+            Assert.True(e.Applied);
+            Assert.True(e.InResult);
+            Assert.True(e.AddedArea > 0);
+            Assert.Equal("SheetExtension", Assert.Single(p.Report.Route).Name);
+            // too deep: refused as without the option
+            SolidBooleanPipeline deep = SheetExtensionExample.RunInPipeline(SweptCutCube(), SweptCutSheet(-1, -1, 2, 5, 1, 1, 2));
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.BooleanFailed, deep.Status);
+            Assert.Equal(MeshSheetExtension.ExtensionStatus.DepthAboveLimit, Assert.Single(deep.Report.SheetExtensions).Status);
         }
 
         [Fact]
