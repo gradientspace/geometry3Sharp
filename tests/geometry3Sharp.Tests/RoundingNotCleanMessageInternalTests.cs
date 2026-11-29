@@ -88,5 +88,123 @@ namespace geometry3Sharp.Tests
             Assert.Contains("0 contacts made by the rounding left; the smallest edit", op.Error);
             Assert.DoesNotContain("resolvable component", op.Error);
         }
+
+        // the unrounded union of the box and the cube of 2^-10: the repair removes the cube (VolumeChanged), nothing else is left
+        static DMesh3 UnroundedUnion()
+        {
+            double e = Math.Pow(2, -10);
+            var eb = new ExactMeshBoolean(Box(0, 0, 0, 1024, 1024, 1024), Box(1100, 0, 0, 1100 + e, e, e), Ops.Union) { SafeRounding = false };
+            Assert.True(eb.Compute());
+            return eb.Result;
+        }
+
+        // a cube of half edge h at c with a needle (a vertex 1e-10 along an edge): edited, thin by a bound of 1e-4 of the diagonal and holding
+        // real volume for its area, so it is kept and counted as ScaleDisparity
+        static DMesh3 NeedleCube(Vector3d c, double h, double needle = 1e-10)
+        {
+            DMesh3 cube = new TrivialBox3Generator() { Box = new Box3d(c, h * Vector3d.One) }.Generate().MakeDMesh();
+            int eid = cube.EdgeIndices().First();
+            Index2i ev = cube.GetEdgeV(eid);
+            Vector3d p = cube.GetVertex(ev.a), q = cube.GetVertex(ev.b);
+            Assert.Equal(MeshResult.Ok, cube.SplitEdge(eid, out DMesh3.EdgeSplitInfo split));
+            cube.SetVertex(split.vNew, p + needle * (q - p).Normalized);
+            return cube;
+        }
+
+        const double Bound = 1e-4;
+
+        static MeshRoundingRepair.RemovedComponentInfo Info(bool resolvable, Vector3d at, int triangles = 6) => new MeshRoundingRepair.RemovedComponentInfo {
+            Triangles = triangles, Reason = MeshRoundingRepair.RemovalReasons.VolumeChanged, Thickness = 1.8e-6, Resolvable = resolvable,
+            Bounds = new AxisAlignedBox3d(at - Vector3d.One, at + Vector3d.One) };
+
+        /// <summary>
+        /// the head is given only where nothing but removed components that their coordinates resolve remains: each other term of the guard
+        /// alone, set, takes it away; the first component that is resolvable is named, not the first listed
+        /// </summary>
+        [Fact]
+        public void DescribeBlocker_HeadOnlyWhereNothingElseRemains_AndNamesTheFirstResolvable()
+        {
+            Vector3d a = new Vector3d(10, 20, 30), b = new Vector3d(-4, 5, 6);
+            Func<MeshRoundingRepair> make = () => {
+                var r = new MeshRoundingRepair(new DMesh3()) { RemovedResolvable = 1 };
+                r.RemovedComponentInfos.Add(Info(false, a));
+                r.RemovedComponentInfos.Add(Info(true, b));
+                return r;
+            };
+            make().DescribeBlocker(out string head, out string at);
+            Assert.Equal("1 resolvable component removed (VolumeChanged, 6 triangles, thickness 1.8E-06) at -4 5 6: ", head);
+            Assert.Equal("", at);
+            var blockers = new List<Action<MeshRoundingRepair>> {
+                r => r.RemainingIntersections = 1, r => r.RemainingDegenerate = 1, r => r.RemainingFalseContacts = 1, r => r.ScaleDisparity = 1,
+                r => r.ScaleNotFinite = true, r => r.OutsideRange = true, r => r.RemovedResolvable = 0 };
+            for (int k = 0; k < blockers.Count; k++) {
+                MeshRoundingRepair r = make();
+                blockers[k](r);
+                r.DescribeBlocker(out head, out _);
+                Assert.True(head == "", "blocker " + k);
+            }
+            // two resolvable ones: counted, the first named
+            MeshRoundingRepair two = make();
+            two.RemovedComponentInfos.Add(Info(true, a, 8));
+            two.RemovedResolvable = 2;
+            two.DescribeBlocker(out head, out _);
+            Assert.Equal("2 resolvable components removed, the first (VolumeChanged, 6 triangles, thickness 1.8E-06) at -4 5 6: ", head);
+        }
+
+        /// <summary>
+        /// one instance, several meshes: a located case, then an empty mesh (nothing located again, no place in the text); a kept component
+        /// (ScaleDisparity), then a removed one: each gives what a fresh instance gives
+        /// </summary>
+        [Fact]
+        public void ReusedRepair_ResetsTheLocation()
+        {
+            DMesh3 removed = UnroundedUnion();
+            var reused = new MeshRoundingRepair(new DMesh3(removed)) { MaxDisplacement = Bound };
+            Assert.False(reused.Apply());
+            Assert.True(reused.RemainingDefectLocated);
+            Vector3d first = reused.RemainingDefectAt;
+            reused.Mesh = new DMesh3();
+            Assert.True(reused.Apply());
+            Assert.False(reused.RemainingDefectLocated);
+            Assert.Equal(Vector3d.Zero, reused.RemainingDefectAt);
+            reused.DescribeBlocker(out string head, out string at);
+            Assert.Equal("", head);
+            Assert.Equal("", at);
+            // (kept component first, then the removed one)
+            var kept = new DMesh3(new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 10 }.Generate().MakeDMesh());
+            new MeshEditor(kept).AppendMesh(NeedleCube(new Vector3d(3, 0, 0), 0.5e-3, 1e-12));
+            reused.Mesh = kept;
+            Assert.False(reused.Apply());
+            Assert.Equal(1, reused.ScaleDisparity);
+            Assert.InRange(reused.RemainingDefectAt.x, 2.99, 3.01);
+            reused.Mesh = new DMesh3(removed);
+            Assert.False(reused.Apply());
+            var fresh = new MeshRoundingRepair(new DMesh3(removed)) { MaxDisplacement = Bound };
+            Assert.False(fresh.Apply());
+            Assert.Equal(0, reused.ScaleDisparity);
+            Assert.Equal(fresh.RemainingDefectAt, reused.RemainingDefectAt);
+            Assert.Equal(first, reused.RemainingDefectAt);
+            Assert.True(reused.RemainingDefectLocated);
+        }
+
+        /// <summary>
+        /// a component kept for ScaleDisparity and a removed one that its coordinates resolve, in one mesh: the kept one gives the place
+        /// (as the counts say first), and the head, which is for the removed components alone, is empty
+        /// </summary>
+        [Fact]
+        public void ScaleDisparityAndRemoved_TheKeptComponentGivesThePlace_NoHead()
+        {
+            DMesh3 m = UnroundedUnion();
+            new MeshEditor(m).AppendMesh(NeedleCube(new Vector3d(1300, 500, 500), 0.1));
+            var r = new MeshRoundingRepair(m) { MaxDisplacement = Bound };
+            Assert.False(r.Apply());
+            Assert.Equal(1, r.ScaleDisparity);
+            Assert.Equal(1, r.RemovedResolvable);
+            Assert.Equal(new Vector3d(1300, 500, 500), r.RemainingDefectAt);
+            Assert.NotEqual(r.RemovedComponentInfos[0].Bounds.Center, r.RemainingDefectAt);
+            r.DescribeBlocker(out string head, out string at);
+            Assert.Equal("", head);
+            Assert.StartsWith(", eg at 1300 500 500", at);
+        }
     }
 }
