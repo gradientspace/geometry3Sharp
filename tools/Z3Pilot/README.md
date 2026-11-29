@@ -919,8 +919,18 @@ and uses Z3 linear real arithmetic to check that the bound covers the corner err
 places every exact corner on the indicated side of the separation threshold. The two strict discard
 comparisons each have satisfiable assumptions. The model assumes binary64 round-to-nearest with separate
 multiplication and addition. Outward rounding and extension from the corners to the box are mathematical
-arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites.
+arguments described in CCD. The SHA-256 pins include the strict axis discard at both call sites (in `evaluate`,
+whose span also holds the threshold selection and the `UpdateTClip` call, and in the root test), and `UpdateTClip`.
+A pin starts at a marker that occurs once in the file, so it cannot match another occurrence of the same line.
 The enclosure uses `ExactInterval.Up` and the convex-combination bridge in the CCD design.
+
+The linear t-clipping (`UpdateTClip`) is checked as four real obligations (QF_NRA), one per discard: for the exact
+ratio the code computes, any `a` below `alphaLo` (above `alphaHi`) puts the exact corner coordinate
+`(1 - a) g0 + a g1` strictly beyond `ms`, given the filter enclosure `g >= lo - e` and the threshold `>= ms + e`.
+The outward rounding of the ratio (`.Lo` and `.Hi` of an `ExactInterval` quotient) only gives the direction of
+the inequality `alpha <= ratio` (`alpha >= ratio`) and is not modelled further. Three `mutant_tclip_*` rows keep
+the goal of the first obligation and mutate one term (the threshold dropped from the numerator, the closed end
+`a <= alpha`, `e` dropped from the threshold): each must be satisfiable.
 
 Removing the absolute term gives a subnormal regression case. With edge-edge inputs and all parameters
 equal to 1/2, the float corner is zero and the exact corner is −3/2 subnormal spacings. The weakened bound
@@ -1156,6 +1166,22 @@ Run `python3 tools/Z3Pilot/alpha_wrap_carving.py` (or `python3 -m unittest disco
 - **Rescaled `FacetCircumcenter`** (lemmas over the reals, no premises on the code; the pinned span ties them to it): lemma A, over 3-vectors: the exact numerators and denominator equal the scaled-form `n1`, `n2`, `denom` times `Eu^3 Ev^2 Ew`, `Eu^2 Ev^3 Ew`, `Eu^2 Ev^2 Ew^2`; lemma B: the three branches (separate shifts, `eu >= ev`, `eu < ev`) with `shift = e + preShift - wExp` give the exact value. Mutated reruns (a wrong `n1`/`n2`/`denom`, a dropped `preShift`, a reversed `ScaleVec(n, ev - eu)`) are sat.
 - **Parallel `carve_rounds_loop` conflict-selection soundness (`QF_UFLIA`):** separates `Plan.Reads` from evaluation reads `{g.C, g.N} U Plan.Reads` and proves write-write disjointness in Phase 4, forward read-after-write disjointness (serial replay lemma), reachability of shared-outside carvings, cavity-boundary closure preventing a later `GateInsert` from deleting an earlier `GateCarve`'s outside neighbor, and four negative-control mutants proving `round_marked(g.C)`, `round_marked(g.N)`, `round_mark(g.C)` on carvings, and the `Plan.Reads` check are each necessary (`AssignInsertIds` runs serially and supplies disjoint fresh cell IDs); the cavity-closure obligation also has a mutant without the closure. **Assumption, not pinned:** the evaluation of a gate (`evaluate`, `facet_empty_ball`, `dual_edge`) reads only `{g.C, g.N} U Plan.Reads` and `PlanInsert`'s walk adds every cell it reads to `Plan.Reads` (the report lists it under `assumptions`).
 - **Binary64 guard replays:** the constants are read from the C# source; each witness (degree-5 numerator overflow `2^210` / underflow `2^-220`, mixed exponents `u = 2^-55, v = 2^-455`, thin sliver `h = 2^-540`, `R^2 + t^2` overflow `2^600`, subnormal `R^2` below `4 * MinNormal`) fails unscaled and is rejected by the mirrored fast-path guard of `FacetCircumcenter` / `SafeHypot`; an ordinary pair is accepted. They do not execute the scaled arithmetic; spans that are pinned but not modelled (the round-loop spans, `ApplyInsert`, the rest of `FacetCircumcenter`) are pinned for drift detection only; `Pow2Exp`, `ScaleVec`, `SafeLength` and `SafePlaneSignedOffset` are not pinned (the C# tests cover them).
+
+* `alpha_wrap_estimate.py` has code obligations, lemmas and replays for `AlphaWrapEstimate` and the coarsening block of
+  `MeshAlphaWrap`. Code obligations read their constants from the pinned C# and have a rerun on a one-change copy that goes sat:
+  `Cell` quotients stay below `2^53` and the `9e18` clamp on the fast and normalized path (reruns on one-change copies of the source: limit `1e18`, the clamps); `NormBits` gives
+  equal coordinates one key (fixed expectation; rerun without the zero normalization); a `0.61 alpha` cube is not thin, a
+  `0.2 alpha` slab is thin, a slit longer than `4 alpha` has an opening diagonal above `OpeningFactor * alpha` (reruns: `ThinFactor` 0.9 / 0.1, `OpeningFactor` 5). Lemmas (named
+  `lemma_*`) are constant-free or premise-only and do not follow the code: scale invariance of the thin and open decisions, and
+  that the limited branch of the coarsening block never exceeds `alpha * cap` (comparison direction read from the C#).
+  The `binary64` replays are Python mirrors of `PrepareFrame`, `SafeLength`, `SafeUnit` and `Cell` (UTM + `1e-12`, `2^52` vs `1e18`,
+  `2^-360`, `2^350`, `2^±600`, the `40118` budget cliff), not runs of the C#. Code that is pinned by an anchor and not named here
+  (`Analyze`, the call sites, the branch conditions of `IsOpenWidth` / `IsThinThickness`, the formulas of `coarse`, the early checks of
+  `PrepareFrame`) is pinned for drift detection only.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_estimate.py -v
+```
 
 ## Bisector predicates and their symbolic perturbation (`bisector_sos.py`, certified remeshing stage 1b)
 
