@@ -1,141 +1,335 @@
-"""Boundary obligations for edge flips, winding culling and cancelled batches."""
-import hashlib
+"""Boundary obligations for edge flips, winding culling and cancelled batches.
+
+What is checked, by kind:
+
+* ``lemma_*`` rows are real-arithmetic or finite-model facts that do not read a constant or operator from the C#
+  (they hold for any threshold); they say what the argument needs, not that the code is right.
+* The other rows read a constant, an operator or a guard from the pinned C# text (the model is rebuilt from the text),
+  and each unsat row has a ``<name>_control_*`` row that rebuilds the model from a one-change copy of that text and
+  must come out sat (the unit test enforces the pairing).
+* Pinned code that no row models (``RefCountVector.increment``, ``SortedOrder``) is pinned for drift detection only.
+
+Assumptions not shown here: a stored vertex count is a ``short`` that FlipEdge increments once per receiving vertex
+(the pinned FlipEdge text is the only link); the culling boxes enclose each triangle's exact geometry; ``SortedOrder``
+returns a permutation; ``CancellationToken`` never goes from cancelled back to running. The obligations are over the
+integers and reals, the winding classification itself and the exactness of the boxes are outside the proof.
+"""
 import re
 
-import z3 as z
+import z3
 
-from pilot import ROOT, check
+from check_pilot_obligations import ROOT, check_expr, report, source
 
 SHORT_MAX = 2**15 - 1
-BLOCK_SIZE = 1024
+
+ANCHORS = [
+    ('core/RefCountVector.cs', 'public int increment(', 'public void decrement(',
+     'b36a21df3cff492da1c146595d3da942feb9d6a7589e19243d23b1d2374c43b2'),
+    ('mesh/DMesh3.cs', 'internal bool vertex_refs_fit(', 'public virtual void BeginUnsafeVerticesInsert',
+     '4cecbeda8ed248a0a4c3c795c4190bc89a05fd769b5d579049ce9771511c5219'),
+    ('mesh/DMesh3_edge_operators.cs', 'public MeshResult FlipEdge(int eab', 'void debug_fail(',
+     'd596df0daf8e10416e85a63d7f6d291818b9468baeca729b0beec3526d75f8c5'),
+    ('mesh_ops/ExactMeshArrangement.cs', 'void cull(List<AxisAlignedBox3d>[]', 'internal int CullTests',
+     '349c16fc1e938b6a926d050701596313f688e7c7a9c69897d2035c294b8cfc4c'),
+    ('mesh_ops/ExactMeshArrangement.cs', 'static bool overlaps(double[] b, int i', '[ThreadStatic] static int[] queryStack',
+     'fbc751949850c3bf7788105abb3a983b3e9ef138fb5d273b44ac67edade4d52f'),
+    ('mesh_ops/ExactMeshArrangement.cs', 'public bool Any(AxisAlignedBox3d query)', '/// <summary> call f for every box',
+     '172a3efd48dbfcad1e36aa7e410c79dc7428ad939f11c57a3e0ce6c65e9255af'),
+    ('spatial/MeshBatchQueries.cs', 'const int BlockSize =', 'public static BatchStatus IntersectBatch',
+     '5837ed9d4679e7653d90d27a708d762cb68d3235e2dec3b03f78808e70773630'),
+    ('spatial/MeshBatchQueries.cs', 'static BatchStatus Execute(', 'internal static int[] RayOrder(',
+     '84084e6c2e38acef84766ca0f75c1a7b86a2b8b060c5484d42013e656e79a504'),
+    ('spatial/MeshBatchQueries.cs', 'static int[] SortedOrder(', 'static double HitParameter(',
+     'ad799dbb5a99231ad036db2a1052ecd3d6f311f32b5ed98cbbe57e62c1ad3640'),
+]
 
 
-def pin(path, start, end, fingerprint):
-    source = (ROOT / path).read_text(encoding='utf-8-sig')
-    first = source.index(start)
-    last = source.index(end, first + len(start))
-    section = re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', source[first:last]))
-    if hashlib.sha256(section.encode()).hexdigest() != fingerprint:
-        raise ValueError(f'{path}: review the follow-up model near {start}')
+def text_of(path, start, end):
+    t = (ROOT / path).read_text(encoding='utf-8-sig')
+    left = t.index(start)
+    return t[left:t.index(end, left + len(start))]
 
 
-def refcounts():
-    pin('core/RefCountVector.cs', 'public int increment(', 'public bool allocate_at(', '1a14906abfed1452cdb889892b44df3df1f58d8e4761c83e12c79c4c8dab5c23')
-    pin('mesh/DMesh3_edge_operators.cs', 'public MeshResult FlipEdge(int eab', 'void debug_fail(', '7b86090d22beb41d51f2e7f438315114cb863d374f50dc8faf2c9c39a8d46b75')
-    c, d = z.BitVecs('c_before d_before', 16)
-    c_new, d_new = c + 1, d + 1
-    valid = [c > 0, d > 0]
-    over_capacity = z.Or(c == SHORT_MAX, d == SHORT_MAX)
-    # Sign extension after the increment is the stored Int16 result.
-    # Extending before increment is a nonwrapping exact reference.
-    incorrect = z.Or(c_new <= 0, d_new <= 0,
-                     z.SignExt(1, c_new) != z.SignExt(1, c) + 1,
-                     z.SignExt(1, d_new) != z.SignExt(1, d) + 1)
-    # A and B each begin with two local triangles plus the vertex's
-    # own reference. Removing one triangle cannot free either vertex.
-    a, b = z.Ints('a_before b_before')
-    a_b = [3 <= a, a <= SHORT_MAX, 3 <= b, b <= SHORT_MAX]
-    return [
-        ('valid_refcount_wraps_on_flip', valid + [c == SHORT_MAX],
-         z.And(c_new == -(2**15), incorrect), 'sat'),
-        ('candidate_capacity_guard_allows_an_invalid_flip_increment',
-         valid + [z.Not(over_capacity)], incorrect, 'unsat'),
-        ('counter_corruption_before_the_capacity_boundary', valid,
-         z.Xor(over_capacity, incorrect), 'unsat'),
-        ('decrement_can_free_an_original_diagonal_endpoint', a_b,
-         z.Or(a - 1 < 2, b - 1 < 2), 'unsat'),
+def anchor(path, start):
+    return next(a for a in ANCHORS if a[0] == path and a[1] == start)
+
+
+def span(path, start):
+    a = anchor(path, start)
+    return text_of(path, a[1], a[2])
+
+
+def source_contract():
+    for a in ANCHORS:
+        source(*a)
+
+
+def row(name, premises, goal, expected, timeout_ms):
+    result = check_expr(name, premises, goal, expected, timeout_ms)
+    solver = z3.Solver()
+    solver.add(*premises)
+    result['assumptions_result'] = str(solver.check())
+    return result
+
+
+# ---------------------------------------------------------------- flip refcount capacity
+
+def parse_fit(text):
+    m = re.search(r'rawRefCount\(vid\)\s*\+\s*add\s*(<=|<)\s*short\.MaxValue(?:\s*\+\s*(\d+))?', text)
+    if not m:
+        raise ValueError('vertex_refs_fit: unknown form, review the model')
+    return m.group(1), int(m.group(2) or 0)
+
+
+def parse_flip_guards(flip_text):
+    """The (vertex, add) pairs that FlipEdge tests before its first topology change; it must return Failed_HitValenceLimit."""
+    head = flip_text[:flip_text.index('set_triangle(')]
+    m = re.search(r'if\s*\(([^;]*?)\)\s*return MeshResult\.Failed_HitValenceLimit;', head, re.S)
+    if not m:
+        return set()
+    return {(v, int(a)) for v, a in re.findall(r'vertex_refs_fit\((\w+),\s*(\d+)\)\s*==\s*false', m.group(1))}
+
+
+def refcount_rows(timeout_ms, fit_text=None, flip_text=None, prefix=''):
+    fit_text = fit_text or span('mesh/DMesh3.cs', 'internal bool vertex_refs_fit(')
+    flip_text = flip_text or span('mesh/DMesh3_edge_operators.cs', 'public MeshResult FlipEdge(int eab')
+    op, extra = parse_fit(fit_text)
+    guards = parse_flip_guards(flip_text)
+    limit = SHORT_MAX + extra
+    c, d = z3.Ints('c_count d_count')
+    valid = [c >= 1, c <= SHORT_MAX, d >= 1, d <= SHORT_MAX]
+
+    def fit(v, add):
+        return v + add <= limit if op == '<=' else v + add < limit
+
+    premises = list(valid)
+    for name, var in (('c', c), ('d', d)):
+        if (name, 1) in guards:
+            premises.append(fit(var, 1))
+    # The flip gives c and d one more triangle each; a stored count above short.MaxValue wraps.
+    wraps = z3.Or(c + 1 > SHORT_MAX, d + 1 > SHORT_MAX)
+    return [row(prefix + 'guarded_flip_never_pushes_a_count_past_short_max', premises, wraps, 'unsat', timeout_ms)]
+
+
+def refcount_obligations(timeout_ms):
+    rows = refcount_rows(timeout_ms)
+    flip = span('mesh/DMesh3_edge_operators.cs', 'public MeshResult FlipEdge(int eab')
+    fit = span('mesh/DMesh3.cs', 'internal bool vertex_refs_fit(')
+    base = 'guarded_flip_never_pushes_a_count_past_short_max'
+    # One-change copies of the source text.
+    no_d = flip.replace(' || vertex_refs_fit(d, 1) == false', '', 1)
+    no_c = flip.replace('vertex_refs_fit(c, 1) == false || ', '', 1)
+    loose = fit.replace('<= short.MaxValue', '<= short.MaxValue + 1', 1)
+    for label, kw in (('no_guard_for_d', dict(flip_text=no_d)), ('no_guard_for_c', dict(flip_text=no_c)),
+                      ('limit_one_above_short_max', dict(fit_text=loose))):
+        assert (kw.get('flip_text') or kw.get('fit_text')) not in (flip, fit), label
+        control = refcount_rows(timeout_ms, prefix=base + '_control_' + label + ':', **kw)[0]
+        control['name'] = base + '_control_' + label
+        control['expected'] = 'sat'
+        rows.append(control)
+    # 16-bit lemma: an increment of a positive stored short is exact unless the count is short.MaxValue.
+    x = z3.BitVec('stored_count', 16)
+    rows.append(row('lemma_short_increment_wraps_exactly_at_short_max', [x > 0],
+                    z3.Xor(z3.SignExt(1, x + 1) != z3.SignExt(1, x) + 1, x == SHORT_MAX), 'unsat', timeout_ms))
+    return rows
+
+
+# ---------------------------------------------------------------- winding culling
+
+def parse_overlap_ops(text):
+    """The comparison operators of `overlaps` for each axis: (low-side test op, high-side test op)."""
+    m = re.search(r'return\s*!\(\s*b\[o \+ 3\]\s*(<=|<)\s*x0\s*\|\|\s*b\[o\]\s*(>=|>)\s*x1\s*\|\|\s*'
+                  r'b\[o \+ 4\]\s*(<=|<)\s*y0\s*\|\|\s*b\[o \+ 1\]\s*(>=|>)\s*y1\s*\|\|\s*'
+                  r'b\[o \+ 5\]\s*(<=|<)\s*z0\s*\|\|\s*b\[o \+ 2\]\s*(>=|>)\s*z1\s*\)', text)
+    if not m:
+        raise ValueError('overlaps: unknown form, review the model')
+    ops = m.groups()
+    pairs = [(ops[i], ops[i + 1]) for i in (0, 2, 4)]
+    if len(set(pairs)) != 1:
+        raise ValueError('overlaps: axes differ, review the model')
+    return pairs[0]
+
+
+def parse_cull_ops(text):
+    m = re.search(r'missesMeshBox\s*=\s*meshBox\.Max\.x\s*(<=|<)\s*bx\.Min\.x\s*\|\|\s*bx\.Max\.x\s*(<=|<)\s*meshBox\.Min\.x', text)
+    if not m:
+        raise ValueError('cull: unknown missesMeshBox form, review the model')
+    return m.groups()
+
+
+def cmp(op, a, b):
+    return {'<': a < b, '<=': a <= b, '>': a > b, '>=': a >= b}[op]
+
+
+def contact_rows(timeout_ms, overlaps_text=None, cull_text=None, prefix=''):
+    overlaps_text = overlaps_text or span('mesh_ops/ExactMeshArrangement.cs', 'static bool overlaps(double[] b, int i')
+    cull_text = cull_text or span('mesh_ops/ExactMeshArrangement.cs', 'void cull(List<AxisAlignedBox3d>[]')
+    lo_op, hi_op = parse_overlap_ops(overlaps_text)
+    low, high, q0, q1, p = z3.Reals('box_low box_high query_low query_high shared_point')
+    # a point shared by the closed box and the closed query interval on one axis
+    contact = [low <= high, q0 <= q1, low <= p, p <= high, q0 <= p, p <= q1]
+    # overlaps() = !(b.max < q.min || b.min > q.max) per axis; a rejection on one axis rejects the box
+    rejected = z3.Or(cmp(lo_op, high, q0), cmp(hi_op, low, q1))
+    m_low, m_high = parse_cull_ops(cull_text)
+    meshes = z3.Or(cmp(m_low, high, q0), cmp(m_high, q1, low))   # meshBox.Max < bx.Min || bx.Max < meshBox.Min
+    return [row(prefix + 'overlap_test_never_rejects_a_closed_contact', contact, rejected, 'unsat', timeout_ms),
+            row(prefix + 'cull_mesh_box_test_never_culls_a_closed_contact', contact, meshes, 'unsat', timeout_ms)]
+
+
+def union_find_rows(timeout_ms, cull_text=None, prefix=''):
+    """The union-find of cull(): the smaller triangle index is the root, find halves paths. Four nodes, find(3) unrolled."""
+    cull_text = cull_text or span('mesh_ops/ExactMeshArrangement.cs', 'void cull(List<AxisAlignedBox3d>[]')
+    m = re.search(r'while \(parent\[x\] != x\) \{\s*parent\[x\] = (parent\[parent\[x\]\]|x);', cull_text)
+    link = re.search(r'if \(ra < rb\) parent\[(\w+)\] = (\w+); else parent\[(\w+)\] = (\w+);', cull_text)
+    if not m or not link:
+        raise ValueError('union-find: unknown form, review the model')
+    halving = m.group(1)
+    N = 4
+    parent = z3.Array('parent', z3.IntSort(), z3.IntSort())
+    valid = [z3.And(0 <= z3.Select(parent, i), z3.Select(parent, i) <= i) for i in range(N)]
+
+    def root(arr, x):
+        for _ in range(N):
+            x = z3.Select(arr, x)
+        return x
+
+    def find(arr, x):
+        for _ in range(N):
+            px = z3.Select(arr, x)
+            if halving == 'x':
+                arr = z3.If(px != x, z3.Store(arr, x, x), arr)
+            else:
+                arr = z3.If(px != x, z3.Store(arr, x, z3.Select(arr, px)), arr)
+                x = z3.If(px != x, z3.Select(arr, x), x)
+        return arr, x
+
+    x0 = z3.Int('start')
+    after, r = find(parent, x0)
+    pres = valid + [0 <= x0, x0 < N]
+    bad_find = z3.Or(r != root(parent, x0), z3.Select(after, r) != r,
+                     z3.Or([z3.Select(after, i) > i for i in range(N)]),
+                     z3.Or([root(after, i) != root(parent, i) for i in range(N)]))
+    # link: ra, rb distinct roots; `if (ra < rb) parent[A] = B; else parent[C] = D`
+    ra, rb = z3.Ints('root_a root_b')
+    pres_link = valid + [0 <= ra, ra < N, 0 <= rb, rb < N, ra != rb,
+                         z3.Select(parent, ra) == ra, z3.Select(parent, rb) == rb]
+    names = {'ra': ra, 'rb': rb}
+    A, B, C, D = (names[g] for g in link.groups())
+    linked = z3.If(ra < rb, z3.Store(parent, A, B), z3.Store(parent, C, D))
+    bad_link = z3.Or(z3.Or([z3.Select(linked, i) > i for i in range(N)]),
+                     root(linked, ra) != z3.If(ra < rb, ra, rb), root(linked, rb) != z3.If(ra < rb, ra, rb))
+    return [row(prefix + 'path_halving_keeps_roots_and_the_smaller_index_order', pres, bad_find, 'unsat', timeout_ms),
+            row(prefix + 'smaller_root_link_keeps_the_smaller_index_order', pres_link, bad_link, 'unsat', timeout_ms)]
+
+
+def winding_obligations(timeout_ms):
+    rows = contact_rows(timeout_ms)
+    ov = span('mesh_ops/ExactMeshArrangement.cs', 'static bool overlaps(double[] b, int i')
+    cull = span('mesh_ops/ExactMeshArrangement.cs', 'void cull(List<AxisAlignedBox3d>[]')
+    loose_ov = ov.replace('b[o + 3] < x0', 'b[o + 3] <= x0', 1).replace('b[o + 4] < y0', 'b[o + 4] <= y0', 1) \
+                 .replace('b[o + 5] < z0', 'b[o + 5] <= z0', 1)
+    loose_cull = cull.replace('meshBox.Max.x < bx.Min.x', 'meshBox.Max.x <= bx.Min.x', 1)
+    assert loose_ov != ov and loose_cull != cull
+    controls = [
+        ('overlap_test_never_rejects_a_closed_contact_control_touching_rejected',
+         contact_rows(timeout_ms, overlaps_text=loose_ov)[0]),
+        ('cull_mesh_box_test_never_culls_a_closed_contact_control_touching_culled',
+         contact_rows(timeout_ms, cull_text=loose_cull)[1]),
     ]
-
-
-def winding_geometry():
-    path = 'mesh_ops/ExactMeshArrangement.cs'
-    pin(path, 'void cull(List<AxisAlignedBox3d>[]', 'internal int CullTests', '349c16fc1e938b6a926d050701596313f688e7c7a9c69897d2035c294b8cfc4c')
-    pin(path, 'static bool overlaps(double[] b, int i', '[ThreadStatic] static int[] queryStack', 'fbc751949850c3bf7788105abb3a983b3e9ef138fb5d273b44ac67edade4d52f')
-    pin(path, 'public bool Any(AxisAlignedBox3d query)', '/// <summary> call f for every box', '172a3efd48dbfcad1e36aa7e410c79dc7428ad939f11c57a3e0ce6c65e9255af')
-    a, b, c, u, v, p = z.Reals('vertex_a vertex_b vertex_c bary_u bary_v point')
-    low, high, q0, q1 = z.Reals('box_low box_high query_low query_high')
-    # If all three triangle coordinates lie in their interval, so
-    # does the coordinate of every point on the closed triangle.
-    triangle = [z.And(low <= t, t <= high) for t in (a, b, c)]
+    for name, control in controls:
+        control['name'] = name
+        control['expected'] = 'sat'
+        rows.append(control)
+    rows += union_find_rows(timeout_ms)
+    halving_x = cull.replace('parent[x] = parent[parent[x]];', 'parent[x] = x;', 1)
+    swapped = cull.replace('if (ra < rb) parent[rb] = ra; else parent[ra] = rb;',
+                           'if (ra < rb) parent[ra] = rb; else parent[rb] = ra;', 1)
+    assert halving_x != cull and swapped != cull
+    for name, text, index in (('path_halving_keeps_roots_and_the_smaller_index_order_control_halving_sets_x_to_itself',
+                               halving_x, 0),
+                              ('smaller_root_link_keeps_the_smaller_index_order_control_larger_root_stays',
+                               swapped, 1)):
+        control = union_find_rows(timeout_ms, cull_text=text)[index]
+        control['name'] = name
+        control['expected'] = 'sat'
+        rows.append(control)
+    # Real-arithmetic lemmas (no constant of the C#). Premise: each box encloses its triangle's exact geometry.
+    a, b, c, u, v, p = z3.Reals('vertex_a vertex_b vertex_c bary_u bary_v point')
+    low, high = z3.Reals('lemma_box_low lemma_box_high')
+    triangle = [z3.And(low <= t, t <= high) for t in (a, b, c)]
     triangle += [u >= 0, v >= 0, u + v <= 1, p == (1 - u - v) * a + u * b + v * c]
-    # The 1D statements apply independently on x, y and z. A single
-    # disjoint coordinate suffices to reject an AABB overlap.
-    disjoint = z.Or(high < q0, low > q1)
-    parent_low, parent_high = z.Reals('parent_low parent_high')
-    enclosing = [parent_low <= low, low <= high, high <= parent_high,
-                 q0 <= q1, low <= q1, high >= q0]
-
-    i, parent, grandparent = z.Ints('triangle_id parent grandparent')
-    lower_root, higher_root = z.Ints('lower_root higher_root')
-    root_before, root_at_parent, root_at_grandparent = z.Ints('root_before root_at_parent root_at_grandparent')
-    rank = [i > parent, parent >= grandparent, grandparent >= 0,
-            root_before == root_at_parent, root_at_parent == root_at_grandparent]
-    return [
-        ('finite_triangle_can_leave_its_closed_aabb', triangle, z.Or(p < low, p > high), 'unsat'),
-        ('strictly_disjoint_slab_can_contain_triangle_point', triangle + [disjoint],
-         z.And(q0 <= p, p <= q1), 'unsat'),
-        ('overlapping_child_can_be_dropped_by_parent_box', enclosing,
-         z.Or(parent_high < q0, parent_low > q1), 'unsat'),
-        ('touching_slab_mutant_can_drop_contact', [low < high, high == q0, q0 < q1],
-         z.And(z.Not(disjoint), high <= q0), 'sat'),
-        ('path_halving_can_increase_rank_or_change_root', rank,
-         z.Or(grandparent >= i, root_before != root_at_grandparent), 'unsat'),
-        ('smaller_root_link_can_violate_decrease', [0 <= lower_root, lower_root < higher_root],
-         lower_root >= higher_root, 'unsat'),
-    ]
+    rows.append(row('lemma_triangle_point_stays_in_the_closed_coordinate_interval', triangle,
+                    z3.Or(p < low, p > high), 'unsat', timeout_ms))
+    q0, q1 = z3.Reals('lemma_query_low lemma_query_high')
+    parent_low, parent_high = z3.Reals('lemma_parent_low lemma_parent_high')
+    rows.append(row('lemma_enclosing_node_box_keeps_every_overlapping_child',
+                    [parent_low <= low, low <= high, high <= parent_high, q0 <= q1, low <= q1, high >= q0],
+                    z3.Or(parent_high < q0, parent_low > q1), 'unsat', timeout_ms))
+    return rows
 
 
-def cancellation():
-    path = 'spatial/MeshBatchQueries.cs'
-    pin(path, 'const int BlockSize =', 'public static BatchStatus IntersectBatch', '5837ed9d4679e7653d90d27a708d762cb68d3235e2dec3b03f78808e70773630')
-    pin(path, 'static BatchStatus Execute(', 'internal static int[] RayOrder(', '84084e6c2e38acef84766ca0f75c1a7b86a2b8b060c5484d42013e656e79a504')
-    pin(path, 'static int[] SortedOrder(', 'static double HitParameter(', 'ad799dbb5a99231ad036db2a1052ecd3d6f311f32b5ed98cbbe57e62c1ad3640')
+# ---------------------------------------------------------------- cancellation and result slots
 
-    n, i, j = z.Ints('n loop_index other_loop_index')
-    pre_cancelled = z.Bool('pre_cancelled')
-    observed = z.Array('observed_cancellation_at_block_entry', z.IntSort(), z.BoolSort())
-    order = z.Array('order', z.IntSort(), z.IntSort())
-    inverse = z.Array('inverse_order', z.IntSort(), z.IntSort())
-    ci, cj = z.Select(observed, i / BLOCK_SIZE), z.Select(observed, j / BLOCK_SIZE)
-    a, b = z.Select(order, i), z.Select(order, j)
-    domain = [0 <= i, i < n, 0 <= j, j < n,
-              z.Select(inverse, a) == i, z.Select(inverse, b) == j]
-    writes_i = z.And(z.Not(pre_cancelled), z.Not(ci))
-    writes_j = z.And(z.Not(pre_cancelled), z.Not(cj))
-    # A completed block runs its callbacks with no further token
-    # reads. The status flag only records an observation before a block.
-    late = z.Bool('token_cancelled_after_last_block_entry')
-    first_observation = z.Select(observed, 0)
-    next_observation = z.Select(observed, 1)
-    one_block = [n == BLOCK_SIZE, z.Not(pre_cancelled), z.Not(first_observation), late]
-    two_blocks = [n == BLOCK_SIZE + 1, z.Not(pre_cancelled),
-                  z.Not(first_observation), next_observation]
-    return [
-        ('pre_cancelled_batch_can_write', domain + [pre_cancelled], writes_i, 'unsat'),
-        ('skipped_slot_can_be_written_by_a_different_admitted_index', domain + [ci, writes_j], a == b, 'unsat'),
-        ('two_admitted_indices_can_alias_one_slot', domain + [i != j, writes_i, writes_j], a == b, 'unsat'),
-        ('late_token_can_leave_valid_index_unwritten_in_one_admitted_block',
-         domain + one_block, z.Not(writes_i), 'unsat'),
-        ('observed_second_block_cancellation_can_admit_that_block',
-         domain + two_blocks + [i >= BLOCK_SIZE], writes_i, 'unsat'),
-        ('late_token_with_all_writes_and_ok_is_reachable', domain + one_block, writes_i, 'sat'),
-        ('second_block_skip_leaves_first_admitted', domain + two_blocks + [i == 0, j == BLOCK_SIZE],
-         z.And(writes_i, z.Not(writes_j)), 'sat'),
-    ]
+def cancellation_model(execute_text=None):
+    """Three serial blocks of Execute: the token state seen at each block entry, and what the block and the status do."""
+    execute_text = execute_text or span('spatial/MeshBatchQueries.cs', 'static BatchStatus Execute(')
+    early = re.search(r'if \(options\.Cancel\.IsCancellationRequested\)\s*return BatchStatus\.Cancelled;', execute_text)
+    skips = re.search(r'if \(cancel\.IsCancellationRequested\) \{[^}]*?return;', execute_text)
+    records = re.search(r'if \(cancel\.IsCancellationRequested\) \{\s*Volatile\.Write\(ref cancelled, 1\);', execute_text)
+    blocks = 3
+    pre = z3.Bool('cancelled_before_the_call')
+    seen = [z3.Bool(f'token_cancelled_at_entry_of_block_{b}') for b in range(blocks)]
+    # a cancelled token stays cancelled
+    monotone = [z3.Implies(seen[b], seen[b + 1]) for b in range(blocks - 1)] + [z3.Implies(pre, seen[0])]
+    runs = [z3.Not(seen[b]) if skips else z3.BoolVal(True) for b in range(blocks)]
+    admitted = [z3.And(z3.Not(pre), runs[b]) if early else runs[b] for b in range(blocks)]
+    status_cancelled = z3.Or(pre if early else z3.BoolVal(False),
+                             *[seen[b] if records else z3.BoolVal(False) for b in range(blocks)])
+    return pre, seen, monotone, admitted, status_cancelled
 
 
-PILOTS = dict(refcounts=refcounts, winding_geometry=winding_geometry, cancellation=cancellation)
+def cancellation_rows(timeout_ms, execute_text=None, prefix=''):
+    pre, seen, monotone, admitted, status_cancelled = cancellation_model(execute_text)
+    ok_but_skipped = z3.And(z3.Not(status_cancelled), z3.Or([z3.Not(a) for a in admitted]))
+    return [row(prefix + 'ok_status_means_every_block_wrote_its_slots', monotone, ok_but_skipped, 'unsat', timeout_ms)]
+
+
+def cancellation_obligations(timeout_ms):
+    rows = cancellation_rows(timeout_ms)
+    execute = span('spatial/MeshBatchQueries.cs', 'static BatchStatus Execute(')
+    base = 'ok_status_means_every_block_wrote_its_slots'
+    unrecorded = execute.replace('Volatile.Write(ref cancelled, 1);', '', 1)
+    assert unrecorded != execute
+    control = cancellation_rows(timeout_ms, execute_text=unrecorded)[0]
+    control['name'] = base + '_control_skip_not_recorded_in_the_status'
+    control['expected'] = 'sat'
+    rows.append(control)
+    # Reachability in the same model: a late token (after the last block entry) leaves Ok with every slot written; a
+    # token seen at the second block entry gives Cancelled with the first block written (the 1,025-query replay).
+    pre, seen, monotone, admitted, status_cancelled = cancellation_model()
+    rows.append(row('reachable_ok_status_with_every_block_admitted',
+                    monotone + [z3.Not(status_cancelled)] + admitted, z3.Not(pre), 'sat', timeout_ms))
+    rows.append(row('reachable_second_block_skip_leaves_the_first_block_written',
+                    monotone + [status_cancelled, admitted[0], z3.Not(admitted[1])], z3.Not(pre), 'sat', timeout_ms))
+    # Index lemma under the permutation premise on SortedOrder (pinned for drift detection only).
+    i, j = z3.Ints('admitted_index other_index')
+    order = z3.Array('order', z3.IntSort(), z3.IntSort())
+    inverse = z3.Array('inverse_order', z3.IntSort(), z3.IntSort())
+    perm = [z3.Select(inverse, z3.Select(order, i)) == i, z3.Select(inverse, z3.Select(order, j)) == j]
+    rows.append(row('lemma_distinct_indices_write_distinct_slots_under_a_permutation', perm + [i != j],
+                    z3.Select(order, i) == z3.Select(order, j), 'unsat', timeout_ms))
+    return rows
 
 
 def run(timeout_ms=120000):
-    reports = {}
-    for pilot, spec in PILOTS.items():
-        rows = []
-        for name, assumptions, bad, expected in spec():
-            _, _, row = check(name, assumptions, bad, timeout_ms)
-            row['expected'] = expected
-            rows.append(row)
-        reports[pilot] = dict(passed=all(row['result'] == row['expected'] for row in rows),
-                              obligations=rows)
-    return dict(z3=z.get_version_string(), passed=all(r['passed'] for r in reports.values()),
-                pilots=reports)
+    source_contract()
+    pilots = {}
+    for name, spec in (('refcounts', refcount_obligations), ('winding_geometry', winding_obligations),
+                       ('cancellation', cancellation_obligations)):
+        pilots[name] = report(spec(timeout_ms))
+    return dict(z3=z3.get_version_string(), passed=all(p['passed'] for p in pilots.values()), pilots=pilots,
+                assumptions=['stored vertex counts are shorts that FlipEdge increments once for each of c and d',
+                             'the culling boxes enclose each triangle exactly',
+                             'SortedOrder returns a permutation (pinned for drift detection only)',
+                             'a cancelled token never runs again',
+                             'RefCountVector.increment is pinned for drift detection only'])

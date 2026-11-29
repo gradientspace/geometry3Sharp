@@ -28,6 +28,7 @@ on:
       - 'mesh_ops/ExactMeshArrangement.cs'
       # pilot 4: the termination of the midpoint split of the AABB tree build (split_termination.py, its source contract)
       - 'spatial/DMeshAABBTree.cs'
+      - 'mesh/DMesh3.cs'
       - 'mesh/DMesh3_edge_operators.cs'
       - 'spatial/MeshBatchQueries.cs'
       # pilot 7: the separating-axis prefilter prototype (separating_axis.py, its source contract)

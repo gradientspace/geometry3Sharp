@@ -1031,36 +1031,38 @@ python3 -m unittest discover -s tools/Z3Pilot -p 'test_adaptive_range.py' -v
 
 ## Edge capacity, winding culling and cancellation follow-up
 
-`topology_winding_batch_followups.py` extends the obligations in PR #1668.
-It works on the current library source independently of that PR.
+`topology_winding_batch_followups.py` builds on the pilots of #1668 (merged) and works on the current library source.
+Rows named `lemma_*` are finite-model or real-arithmetic facts that read no constant or operator from the C#. Every
+other unsat row rebuilds its model from the pinned C# text (a constant, an operator or a guard) and has a
+`<name>_control_*` row that rebuilds it from a one-change copy of the text and must be sat; the unit test enforces the
+pairing and that every assumption set is satisfiable. Pinned code that no row models (`RefCountVector.increment`,
+`SortedOrder`) is pinned for drift detection only. The obligations are over the integers and reals: the stored count
+is assumed to be a `short` that `FlipEdge` increments once for each of its two receiving vertices, and the culling
+boxes are assumed to enclose each triangle's exact geometry.
 
-* **Flip refcount capacity.** In a Release .NET replay, a valid open fan
-  of 32,766 faces has a center reference count of 32,767. Flipping
-  an outer fan edge shared with one extra triangle returns `Ok`. The
-  center count becomes −32,768 and `IsVertex` returns false. The solver
-  checks that the capacity boundary is exactly the point at which
-  either of the two increments goes wrong. A candidate preflight
-  can return the existing `Failed_HitValenceLimit` before changing
-  topology if either receiving vertex has count `short.MaxValue`.
-  The proof PR leaves the production change open.
-* **Winding culling geometry.** The finite closed-box implications
-  now have solver checks. Any point of a triangle lies in its vertex
-  AABB, a separated slab excludes the triangle from the query, and
-  an enclosing tree node cannot hide an overlapping child. Touching
-  must remain an overlap. The union-find model checks rank decrease
-  and root preservation for path halving. The geometric bridge uses
-  local constancy of winding off the closed operand surface: paths
-  inside a free triangle and through a shared vertex stay off that
-  surface. The exact winding at the chosen representative remains
-  the premise of the final classification.
-* **Cancellation and original result slots.** Check that only admitted
-  blocks write and that a skipped block's slots cannot be written by
-  other blocks under the index-permutation contract. A serial .NET
-  replay uses reverse sort keys and cancels from the first callback.
-  With 1,024 queries it returns `Ok` after all 1,024 writes, since no
-  block observes cancellation. With 1,025 it returns `Cancelled` and
-  writes only slots 1 through 1,024. Final status records an observed
-  cancellation and blocks already admitted run to completion.
+* **Flip refcount capacity (fixed in #1692).** A valid open fan of 32,766 faces gave its center a count of 32,767, and
+  flipping an outer edge shared with one more triangle wrapped the count to -32,768 (#1684). `FlipEdge` now returns
+  `Failed_HitValenceLimit` before changing topology when `vertex_refs_fit(c, 1)` or `vertex_refs_fit(d, 1)` fails
+  (`mesh/DMesh3_edge_operators.cs`). `guarded_flip_never_pushes_a_count_past_short_max` reads the operator and the
+  `short.MaxValue` offset of `vertex_refs_fit` and the guarded vertices of `FlipEdge` from the text. Its controls drop
+  the guard for `d`, drop the guard for `c`, and allow `short.MaxValue + 1`. `lemma_short_increment_wraps_exactly_at_short_max`
+  is the 16-bit fact.
+* **Winding culling.** `overlap_test_never_rejects_a_closed_contact` and
+  `cull_mesh_box_test_never_culls_a_closed_contact` read the comparison operators of `overlaps` and of
+  `missesMeshBox`; the controls turn `<` into `<=` so that touching is rejected or culled. The union-find rows model
+  `find` (path halving) and the link of `cull` on four nodes: halving keeps every root and the order
+  `parent[i] <= i`, and linking the larger root below the smaller keeps both; the controls make halving set `x` to
+  itself and link the other way round. The box lemmas (a triangle point stays in the closed interval of its
+  box, an enclosing node box keeps an overlapping child) hold under the stated premise that the boxes enclose the
+  exact triangle. The geometric bridge uses local constancy of winding off the closed operand surface; the exact winding
+  at the chosen representative remains the premise of the final classification.
+* **Cancellation and result slots.** `ok_status_means_every_block_wrote_its_slots` models three serial blocks of
+  `Execute` with the token state seen at each block entry (a cancelled token stays cancelled): the early return, the
+  skip and the status flag are read from the text, and the control drops the `Volatile.Write(ref cancelled, 1)`.
+  Two reachability rows show the 1,024-query `Ok` and the 1,025-query `Cancelled` shapes. A serial .NET replay with
+  reverse sort keys and a cancel from the first callback returned `Ok` with 1,024 queries and `Cancelled` with
+  1,025, leaving slot 0 unwritten. `lemma_distinct_indices_write_distinct_slots_under_a_permutation` holds under the
+  permutation premise on `SortedOrder`.
 
 ```sh
 python3 -m unittest discover -s tools/Z3Pilot -p test_topology_winding_batch_followups.py -v
