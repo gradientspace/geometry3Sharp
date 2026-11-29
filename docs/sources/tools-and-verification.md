@@ -244,3 +244,12 @@ papers and documentation only; no external implementation code was read or run.
 | Fork | Taken over |
 |---|---|
 | [Digital-Production-Aachen/DAPComputationalGeometry](https://github.com/Digital-Production-Aachen/DAPComputationalGeometry) (Boost-1.0), delta `8f185f1`..`158507b` | Nothing: audited 2026-11-01, no bug fix applies to this code ([audit result](../design/DAP_BUGFIX_AUDIT.md#audit-result-2026-11-01)). A later port of one of its features is listed here with the DAP commit and file |
+
+## Targeted Mesh Regression Benchmark
+
+[`benchmarks/TargetedMeshRegression`](../../benchmarks/TargetedMeshRegression/README.md) constructs procedural meshes and runs runtime-only ABC inputs (GitHub-hosted runners only) through the production CLI. It uses the published solid-angle formula for occupancy probes and independently computes axis-aligned Boolean references.
+
+| Source | Use and attribution |
+|---|---|
+| [Van Oosterom and Strackee, 1983](https://doi.org/10.1109/TBME.1983.325207) | Solid angle of a plane triangle for occupancy samples. |
+| [ABC, Koch et al., CVPR 2019](https://doi.org/10.1109/CVPR.2019.00983), [per-file STEP mirror](https://concept-collection.github.io/abc-step-1000/) | Six STEP solids fetched on GitHub-hosted runners. The model copyright remains with the original creators. Only scalar/result rows leave the job. CadQuery and Open Cascade are external numerical references. |

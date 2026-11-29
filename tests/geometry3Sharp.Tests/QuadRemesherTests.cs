@@ -147,7 +147,7 @@ namespace geometry3Sharp.Tests
             DPolyMesh r = qr.Result;
             // the four corners of the patch are vertices of the result (a corner is a lattice point)
             foreach (var (x, y) in new[] { (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0) }) {
-                Vector3d c = new Vector3d(x, y, 0.15 * Math.Sin(3 * x) * Math.Cos(2 * y));
+                Vector3d c = new Vector3d(x, y, 0.15 * PortableMath.Sin(3 * x) * PortableMath.Cos(2 * y));     // (CrossFieldShapes.OpenPatch)
                 double best = double.MaxValue;
                 for (int v = 0; v < r.VertexCount; ++v) best = Math.Min(best, (r.GetVertex(v) - c).Length);
                 Assert.True(best < 1e-9, "corner " + x + "," + y + ": distance " + best);
@@ -204,13 +204,13 @@ namespace geometry3Sharp.Tests
         }
 
         // a long strip 1 x (ny / 48): the boundary vertices of the two long sides face each other across interior edges
-        static DMesh3 Strip(int ny)
+        internal static DMesh3 Strip(int ny)
         {
             var m = new DMesh3();
             int nx = 48;
             int[,] ids = new int[nx + 1, ny + 1];
             for (int j = 0; j <= ny; ++j)
-                for (int i = 0; i <= nx; ++i) ids[i, j] = m.AppendVertex(new Vector3d((double)i / nx, (double)j / nx, 0.1 * Math.Sin(2 * i / (double)nx)));
+                for (int i = 0; i <= nx; ++i) ids[i, j] = m.AppendVertex(new Vector3d((double)i / nx, (double)j / nx, 0.1 * PortableMath.Sin(2 * i / (double)nx)));
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i) {
                     m.AppendTriangle(ids[i, j], ids[i + 1, j], ids[i + 1, j + 1]);
@@ -667,6 +667,7 @@ namespace geometry3Sharp.Tests
         [InlineData("sphere")]
         [InlineData("cap")]
         [InlineData("patch")]
+        [InlineData("torus")]       // #1674: the default path repairs the crossing edges of the graph (the torus had a hole): the repair is deterministic too
         public void Result_IsTheSameSerialAndParallelAndRepeated(string name)
         {
             // small chunks: every colour is split into many parallel work items
@@ -698,16 +699,23 @@ namespace geometry3Sharp.Tests
         public static IEnumerable<object[]> Frames() => Similarity.Names();
 
         [Theory, MemberData(nameof(Frames))]
-        public void Result_IsInvariantUnderSimilarities(string name)
+        public void Result_IsInvariantUnderSimilarities(string name) { CheckInvariantUnderSimilarity("box", name, 0.9); }
+
+        // the torus: the closed result of the repair of the crossing edges (#1674): closed (Euler characteristic 0) under every frame too
+        [Theory, MemberData(nameof(Frames))]
+        public void TorusResult_IsInvariantUnderSimilarities(string name) { CheckInvariantUnderSimilarity("torus", name, 0.85); }
+
+        static void CheckInvariantUnderSimilarity(string shape, string name, double minQuads)
         {
             Similarity sim = Similarity.ByName(name);
-            DMesh3 m = Shape("box");
-            DPolyMesh baseResult = Run("box").Result;
+            DMesh3 m = Shape(shape);
+            DPolyMesh baseResult = Run(shape).Result;
             DMesh3 t = Invariance.Transformed(m, sim);
             var cf = new CrossField(t);
             Assert.Equal(CrossFieldStatus.Success, cf.Compute());
             var qr = new QuadRemesher(t) { Field = cf, TargetEdgeLength = sim.Scale * S };
             Assert.Equal(QuadRemeshStatus.Success, qr.Compute());
+            if (shape == "torus") { PolyMeshMetrics bm = CheckResult(baseResult, "base"); Assert.Equal(0, bm.BoundaryVertices); Assert.Equal(0, bm.EulerCharacteristic); }
             if (sim.IsExact) {
                 // a power of two scale: the same polygon mesh bit for bit, scaled
                 AssertSame(baseResult, qr.Result, sim.Scale);
@@ -715,7 +723,8 @@ namespace geometry3Sharp.Tests
                 // rotations and translations change the rounding: the same kind of mesh, the same size
                 PolyMeshMetrics a = CheckResult(baseResult, "base"), b = CheckResult(qr.Result, name);
                 Assert.InRange(b.Faces, 0.9 * a.Faces, 1.1 * a.Faces);
-                Assert.True(b.QuadFraction >= 0.9, name + ": quads " + b.QuadFraction);
+                Assert.True(b.QuadFraction >= minQuads, name + ": quads " + b.QuadFraction);
+                if (shape == "torus") { Assert.Equal(0, b.BoundaryVertices); Assert.Equal(0, b.EulerCharacteristic); }
                 double h = OneSidedHausdorff(qr.Result, t);
                 Assert.True(h <= 0.5 * sim.Scale * S, name + ": Hausdorff " + h);
             }
