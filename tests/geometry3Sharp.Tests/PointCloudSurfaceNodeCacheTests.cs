@@ -49,13 +49,15 @@ namespace geometry3Sharp.Tests
             && !System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework");
 
         // the dense cache of every node against the band-only memo of before (DenseNodeLimit 0: the path of master, kept for grids above the
-        // limit), in process: the same mesh bit for bit on every platform, n = 1000 with the default cube and n = 4000 with a cube twice the
-        // default (the time rule). Also the hash of master's mesh (0b445b1f), on Linux x64 net10.0 only: the normals stage and the wrap use the
-        // platform's libm (#1843), so the bits elsewhere are not those of the pin
+        // limit), in process: the same mesh bit for bit on every platform. Small inputs (the time rule: two runs each): n = 400 with the default
+        // cube, n = 1000 with a cube twice the default. Also the hash of master's mesh (0b445b1f), on Linux x64 net10.0 only: the normals stage
+        // and the wrap use the platform's libm (#1843), so the bits elsewhere are not those of the pin. And the speed-up itself: with the dense
+        // cache the field is evaluated about once per lattice node (at most 1.1 times: two threads can evaluate the same node), with the band-only
+        // memo the wrap-only nodes are evaluated up to four times each (1.8 to 2.4 times the nodes here, asserted above 1.5)
         [Theory]
-        [InlineData(1000, 0.0, 0x07380696503F85EEUL)]
-        [InlineData(4000, 0.0436, 0xBF1BA4B312770B20UL)]
-        public void DenseCache_GivesTheMeshOfTheBandMemo(int n, double cube, ulong masterHash)
+        [InlineData(400, 0.0, 0xBF2F7AF550211507UL)]
+        [InlineData(1000, 0.08, 0x5F2E4166B7F1728FUL)]
+        public void DenseCache_GivesTheMeshOfTheBandMemo_EvaluatingEachNodeOnce(int n, double cube, ulong masterHash)
         {
             List<Vector3d> pts = Sphere(n);
             var dense = new PointCloudSurface(pts) { CubeSize = cube };
@@ -67,24 +69,30 @@ namespace geometry3Sharp.Tests
             ulong h = Hash(dense.Result);
             Assert.Equal(Hash(band.Result), h);
             if (PinnedPlatform) Assert.True(h == masterHash, "hash " + h.ToString("X16"));
+            Assert.True(dense.LatticeNodes > 0 && dense.LatticeNodes == band.LatticeNodes);
+            Assert.True(dense.LatticeEvaluations <= 1.1 * dense.LatticeNodes, "dense: " + dense.LatticeEvaluations + " evaluations for " + dense.LatticeNodes + " nodes");
+            Assert.True(band.LatticeEvaluations > 1.5 * band.LatticeNodes, "band memo: " + band.LatticeEvaluations + " evaluations for " + band.LatticeNodes + " nodes");
         }
 
         // parallel equals serial with the shared node array (threads that compute the same node store the same bits), and Compute twice on one
-        // instance gives the same mesh (the array belongs to the run). A cube twice the default
+        // instance gives the same mesh and counts (the array and the counters belong to the run). n = 400, a cube twice the default
         [Fact]
         public void ParallelEqualsSerial_AndReuse()
         {
-            List<Vector3d> pts = Sphere(1000);
-            var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.08 };
-            Assert.True(parallel.Compute());
+            List<Vector3d> pts = Sphere(400);
+            var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.2 };
+            Assert.True(parallel.Compute(), parallel.Status + " " + parallel.Error);
             ulong h = Hash(parallel.Result);
-            var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.08 };
+            long nodes = parallel.LatticeNodes;
+            var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.2 };
             Assert.True(serial.Compute());
             Assert.Equal(h, Hash(serial.Result));
+            Assert.Equal(nodes, serial.LatticeEvaluations);         // (serial: exactly once per node)
             Assert.True(parallel.Compute());
             Assert.True(parallel.DenseNodeCache);
             Assert.Equal(h, Hash(parallel.Result));
-            Assert.Equal(serial.GridNodes, parallel.GridNodes);
+            Assert.Equal(nodes, parallel.LatticeNodes);
+            Assert.True(parallel.LatticeEvaluations <= 1.1 * nodes);
         }
     }
 }
