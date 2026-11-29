@@ -51,6 +51,7 @@ on:
       - 'mesh_generators/DualContouring.cs'
       - 'mesh_ops/ContouringTopologyCertificate.cs'
       - 'math/ExactSlopeKernel.cs'
+      - 'comp_geom/Delaunay3.cs'
       - 'mesh_ops/TerrainSlopeMap.cs'
       - 'tools/ErrorBoundAudit/range_callers.py'
       # pilot 9: the segment test and the wide bound of the Antipodal sum (antipodal_segment.py, its source contract)
@@ -139,6 +140,7 @@ jobs:
           Z3_SATURATING_CONVERSIONS_REPORT: z3-saturating-conversions-report.json
           Z3_INTRINSIC_FLIP_REPORT: z3-intrinsic-flip-report.json
           Z3_CONTINUOUS_COLLISION_REPORT: z3-continuous-collision-report.json
+          Z3_ALPHA_WRAP_ROUNDS_CONFLICTS_REPORT: z3-alpha-wrap-rounds-conflicts-report.json
           Z3_MAY_MEET_BOX_REPORT: z3-may-meet-box-report.json
           Z3_SLOPE_APPROX_REPORT: z3-slope-approx-report.json
           Z3_LIMB_NEGATION_REPORT: z3-limb-negation-report.json
@@ -176,6 +178,7 @@ jobs:
             z3-saturating-conversions-report.json
             z3-intrinsic-flip-report.json
             z3-continuous-collision-report.json
+            z3-alpha-wrap-rounds-conflicts-report.json
             z3-may-meet-box-report.json
             z3-slope-approx-report.json
             z3-limb-negation-report.json

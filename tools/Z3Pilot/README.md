@@ -875,6 +875,26 @@ absolute error of at most `2^-1075`. Additions and subtractions of doubles are e
 - Not encoded at all: Shewchuk's termination theorems, the 25.65 degree value as a number (`arcsin(sqrt 3 / 4) = 25.659 degrees` is a numeric
   fact, not checked by Z3), and every termination argument of #394 and rule C beyond the inequalities above (they are measured, not proved).
 
+* `alpha_wrap_rounds_conflicts.py` checks parallel round reservation properties, livelock-freedom,
+  worst-case hub deferral amplification, and candidate conflict-set relaxations (A, B, C, and A+C)
+  for `MeshAlphaWrap.carve_rounds_loop` and `Delaunay3` round insertion (`#774`,
+  `docs/design/ALPHA_WRAP_ROUNDS.md`). The reservation sets of the four gate classes are a
+  hand-written model; the nine source anchors (`carve_rounds_loop`, `PlanInsert` read set,
+  `AssignInsertIds`, `ApplyInsert`) only detect drift of the transcribed spans and do not prove the
+  model equals the code. Write-write disjointness, read-after-write absence and the cavity-closure
+  argument are obligations of `alpha_wrap_carving.py` and are not repeated here. Rows named `lemma_*`
+  (first gate never deferred, accounting identity of a round) hold by construction of the model. Every
+  other unsat row has a sat control that mutates one policy flag of the model, enforced by the unit
+  test: same-cell carves without pop dedup, facet-slot disjointness on shared outer neighbours under
+  Relaxation A, the Insert + Carve duplicate push, adjacent cavities (Relaxation B) and Relaxation C
+  alone versus A+C. The 4-gate progress rows show `kept + consumed >= 1` and `deferred <= live - 1`.
+  Three 4-facet-per-tetrahedron Python replays are mirrors, not executions of the C#. Full 3D Delaunay
+  geometry, `WorkerTeam` thread scheduling, and corpus wall times remain outside this pilot.
+
+```sh
+python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_wrap_rounds_conflicts.py -v
+```
+
 ## Split termination (pilot 4, `split_termination.py`, QA 2.0 T14, 2026-11-12)
 
 The termination of the midpoint split of the `DMeshAABBTree3` top-down build (`split_tri_set_midpoint`), the rule that #451 broke: with
