@@ -3,7 +3,7 @@
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 1)
 - **Kind:** Phase 1 — ready to start (no pre-implementation spike needed)
 - **Tier:** S (1A test-only hygiene) + M/L (1B `SolidBooleanPipeline.Verification` v2: touches `mesh_ops/ExactMeshBoolean.cs` and adds a sound `ExactInterval` enclosure for `ExactQuantities`, so it triggers the incremental mutation gate and a bounds review per `AGENTS.md`)
-- **Plan status:** draft, 2026-11-28 (Berlin).
+- **Plan status:** draft, 2026-11-28 (Berlin); PR #1760 (open, 2026-11-29) implements it.
 
 ## Current state
 
@@ -16,7 +16,7 @@
 ## Goal
 
 1. **Stage 1A (internal QA hygiene):** Keep `BooleanCertificate` / `CertificateFile` current with `#1744` (`RegionClipping` flag) and tighten `CheckSameChain` multiset cancellation.
-2. **Stage 1B (production value):** Extend `SolidBooleanPipeline.Verification` with three fast, honest, conceptually airtight runtime checks (`ExactQuantities`, `TopologyPreservation`, `InputIntentGuard`) that guard real CAD and MCP workflows at ~0.1–0.6× boolean cost without making unprovable isotopy claims.
+2. **Stage 1B (production value):** Extend `SolidBooleanPipeline.Verification` with three fast, honest runtime checks (each limited to what it can show; see the study) (`ExactQuantities`, `TopologyPreservation`, `InputIntentGuard`) that guard real CAD and MCP workflows at ~0.1–0.6× boolean cost without making unprovable isotopy claims.
 
 ## Scope
 
