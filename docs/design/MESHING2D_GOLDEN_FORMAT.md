@@ -82,6 +82,7 @@ A description is a list of steps, read from the left. A point is numbered at its
 | `triangle_area(a b c max_area)` | per-triangle area limit on an existing triangulation (spec I8, F-33): triangles whose centroid lies inside the closed input triangle `(a, b, c)` must have area at most `max_area` |
 | `no_noding`, `conforming` | options: crossing segments must fail with a status; empty circumcircles also across segments |
 | `mode(constrained)` | M3 constrained-quality mode (`Conforming = false`); canonical input text adds `mode constrained`. These inputs have separate hashes and golden rows. |
+| `reduce_steiner`, `smooth(n)` | post-refinement Steiner-point reduction (O14) and `n` Steiner-point smoothing passes (O15); canonical input text adds `reduce_steiner 1` / `smoothing_passes <n>` only when active. |
 
 Without an outer ring the domain is the convex hull of the points. A hole does not fill back what another hole removed, and overlapping
 outer rings unite. Decisions on these semantics are open ([MESHING2D_DECISIONS.md](MESHING2D_DECISIONS.md)); the
@@ -121,6 +122,8 @@ size_constant <value|->                           # the largest edge; a size tha
 resolve_crossings <0|1>
 conforming <0|1>
 mode constrained                                  # optional: only when set
+reduce_steiner 1                                  # optional: only when set (O14)
+smoothing_passes <n>                              # optional: only when positive (O15)
 triangle_areas <r>                                # optional: only when non-empty
 <a> <b> <c> <max_area>                            # r lines; a, b, c are input point indices
 end
@@ -128,8 +131,8 @@ end
 
 The line `mode constrained` marks the constrained quality mode (owner decision 2026-11-02): quality without O2, judged as
 constrained Delaunay. It is written only when set, so every other input keeps its text and its `input_sha256`; it contradicts
-`conforming 1`, which a reader rejects. In a generator the mode is `mode(constrained)`. The `triangle_areas <r>` section is
-likewise written only when non-empty, preserving every other input's `input_sha256`.
+`conforming 1`, which a reader rejects. In a generator the mode is `mode(constrained)`. The optional `reduce_steiner 1`,
+`smoothing_passes <n>`, and `triangle_areas <r>` lines follow the same rule (omitted when off/zero/empty so existing input hashes are unchanged).
 
 Worked example: the input `literal(0 0, 1 0, 0 1)` has this canonical text, with a final line end,
 

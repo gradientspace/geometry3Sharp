@@ -127,6 +127,6 @@ oracle self-check: 502 checks passed
 | F-63 | Terrain simplification bound | deferred |  | Q5: it belongs to TerrainGreedyTIN (roadmap C2(D)) |
 | F-64/a | Smoothing a finished mesh | deferred |  | Q4: O16 is out of the first version |
 | F-64/b | Bounded Voronoi after smoothing | deferred |  | Q1: Voronoi output is out of the first version |
-| F-64/c | Steiner point smoothing stays valid at 2^20 | pending | m4.steiner-postprocess | O15: beyond this brief |
+| F-64/c | Steiner point smoothing stays valid at 2^20 | covered | f-64/c | O15: 5 smoothing passes at 2^20 offset |
 | F-65 | Grid: rounding flips nothing | pending | m4.grid | O12: beyond this brief |
 | F-66 | Public polygon fixtures (earcut, delaunator, poly2tri) | blocked |  | no mesh files in the repository; needs a fetch script pinned by URL and hash and a licence check per fixture. GOLDEN_FORMAT section 2 has the slot for them |
