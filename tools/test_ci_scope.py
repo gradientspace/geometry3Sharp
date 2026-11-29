@@ -410,6 +410,11 @@ class Scope(unittest.TestCase):
         self.assertTrue(c.scope([".github/workflows/pages.yml", ".github/workflows/ci.yml"])["library"])
         self.assertTrue(c.scope([".github/workflows/docs.yml"])["library"])
 
+    def test_the_remesh_quality_workflow_is_not_library(self):
+        # the manual Thingi10K remesh benchmark runs the benchmark only, no library test
+        self.assertFalse(c.scope([".github/workflows/remesh-quality.yml"])["library"])
+        self.assertTrue(c.scope([".github/workflows/remesh-quality.yml", "mesh/Remesher.cs"])["library"])
+
     def test_demos_are_not_library(self):
         # the browser demos (demos/G3Demos) only reference the library: a change there runs no library suite, and the quick
         # stage does not map its file names (eg Demos/Core.cs) to test classes
