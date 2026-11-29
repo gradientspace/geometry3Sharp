@@ -565,6 +565,8 @@ namespace gs
             return t0;
         }
 
+        // Each rounding step is bracketed outward (box Down/Up in box_entry, lo/hi, the reciprocal bracket, the product): every layer alone
+        // covers the error of its own step, so the layers are defence in depth; removing one is not observable, removing all is.
         static bool clip(double mn, double mx, double o, double dir, double invLo, double invHi, ref double t0, ref double t1)
         {
             if (dir == 0)
