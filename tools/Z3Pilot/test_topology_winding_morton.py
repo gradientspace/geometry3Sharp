@@ -34,8 +34,9 @@ class TopologyWindingMortonTests(unittest.TestCase):
                         self.assertIn(row['name'].split('__mutant_')[0], names, row['name'])
                     elif row['expected'] == 'unsat' and not row['name'].startswith('lemma_'):
                         self.assertTrue(any(k.startswith(row['name'] + '__mutant_') for k in names), row['name'])
-                    if row['expected'] == 'unsat':
-                        self.assertTrue(any(k.endswith('premises_satisfiable') for k in names), name)
+                    if row['expected'] == 'unsat' and row.get('has_premises') and '__mutant_' not in row['name']:
+                        self.assertIn('premises_satisfiable__' + row['name'], names)
+                        self.assertEqual(names['premises_satisfiable__' + row['name']]['result'], 'sat')
 
     def test_source_drift_is_detected(self):
         for path, anchors, before, after in (

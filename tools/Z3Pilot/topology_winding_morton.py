@@ -5,8 +5,12 @@ read their constants from the C# text where that is cheap (the Spread3 and Sprea
 rest of each model is a transcription whose drift is caught by the source anchors (`source_contract`). Every
 `unsat` row that is not a `lemma_*` has at least one `<name>__mutant_*` row: the same obligation rebuilt on a
 model with one change of the code (slot order, a dropped owner update, an unsorted diagonal, a changed mask,
-...), which must be `sat`. The unit test enforces this pairing. Each premise set has its own `*_premises_satisfiable`
-row, so no obligation holds only because its premises are contradictory.
+...), which must be `sat`. The unit test enforces this pairing. Each `unsat` obligation with premises has its own
+`premises_satisfiable__<name>` row (generated, sat), so none holds only because its premises are contradictory.
+The two flip rows `lemma_vertex_edge_lists_match_new_diagonal` and `lemma_stored_diagonal_endpoints_are_sorted` are true by
+the model's own definition of the new diagonal (they are lemmas, their mutants only show that the definition is not
+vacuous); the code is tied to the model only by the anchors. `lemma_q10_can_leave_ten_bit_domain` is a hand argument
+run in a (5, 6) float format: it does not prove the binary64 conversion, and `MathUtil.ToIntSaturating` is not pinned.
 
 What is not shown. The early return `Failed_HitValenceLimit` of FlipEdge and SetTriangle (a vertex count is a short, #1684) is a refusal before any change and is not modelled: the flip rows are about the successful path. Spans that are anchored but not modelled are only drift detectors: `Array.Sort(keys, order)`
 returns a permutation of `order` (assumed, not modelled), the exact ray behind `cull_outside` certifies that a point is
@@ -62,7 +66,15 @@ BATCH_ANCHORS = [
 
 
 def rows_of(timeout_ms, items):
-    return [check_expr(name, premises, goal, expected, timeout_ms) for name, premises, goal, expected in items]
+    """Check every item; an unsat obligation with premises also gets a `premises_satisfiable__<name>` row (sat)."""
+    rows = []
+    for name, premises, goal, expected in items:
+        row = check_expr(name, premises, goal, expected, timeout_ms)
+        row['has_premises'] = bool(premises)
+        rows.append(row)
+        if expected == 'unsat' and premises and '__mutant_' not in name:
+            rows.append(check_expr(f'premises_satisfiable__{name}', [], z.And(*premises), 'sat', timeout_ms))
+    return rows
 
 
 def paired(name, premises, goal_of, timeout_ms, mutants):
@@ -174,8 +186,8 @@ def mesh_flip(timeout_ms):
             ('wrong_cyclic_triangle_edge_slot', Flip.slot_mismatch, ['slot_order']),
             ('reciprocal_edge_triangle_incidence_differs', Flip.ownership_mismatch, ['drop_replace_owner_eca']),
             ('outside_triangle_owner_lost', Flip.outer_owner_lost, ['overwrite_outside']),
-            ('vertex_edge_lists_disagree_with_diagonal', Flip.vertex_lists_mismatch, ['stale_vertex_lists']),
-            ('stored_diagonal_endpoints_are_not_sorted', Flip.unsorted, ['unsorted_diagonal']),
+            ('lemma_vertex_edge_lists_match_new_diagonal', Flip.vertex_lists_mismatch, ['stale_vertex_lists']),
+            ('lemma_stored_diagonal_endpoints_are_sorted', Flip.unsorted, ['unsorted_diagonal']),
             ('vertex_reference_count_update_differs', Flip.refcount_mismatch, ['refcount_sign']),
             ('outer_edge_direction_changes', Flip.orientation_mismatch, ['reversed_second_face'])):
         items.append((name, base.valid, goal(base), 'unsat'))
@@ -357,8 +369,8 @@ def batch_morton(timeout_ms):
         quantized = z.fpToSBV(z.RTZ(), z.fpMul(RN, x, z.FPVal(1024, small)), z.BitVecSort(32))
         return quantized if mutant == 'min_1023_removed' else z.If(quantized < 1023, quantized, z.BitVecVal(1023, 32))
 
-    items.append(('q10_premises_satisfiable', x_range, q10(None) == 1023, 'sat'))
-    items += paired('q10_can_leave_ten_bit_domain', x_range, lambda m: z.Or(q10(m) < 0, q10(m) > 1023), timeout_ms,
+    items.append(('lemma_q10_premises_satisfiable', x_range, q10(None) == 1023, 'sat'))
+    items += paired('lemma_q10_can_leave_ten_bit_domain', x_range, lambda m: z.Or(q10(m) < 0, q10(m) > 1023), timeout_ms,
                     ['min_1023_removed'])
 
     # Block scheduling of Execute: blocks = (int)(((long)n + BlockSize - 1) / BlockSize); block b visits

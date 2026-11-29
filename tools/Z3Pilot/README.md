@@ -1186,7 +1186,7 @@ arithmetic steps. The benchmark separately exercises the full carving.
 model is tied to the code by source anchors (hash of a span, so a change fails the pilot until reviewed) and, for the
 Spread3/Spread2 masks and the block size, by reading the constants from the C# text. Every `unsat` row that is not a
 `lemma_*` has `<name>__mutant_*` rows: the same obligation on a model with one change of the code, which must be `sat`
-(the unit test enforces the pairing and a `*_premises_satisfiable` row per pilot).
+(the unit test enforces the pairing and a generated `premises_satisfiable__<name>` row for every `unsat` obligation with premises). The flip rows `lemma_vertex_edge_lists_match_new_diagonal` and `lemma_stored_diagonal_endpoints_are_sorted` follow from the model's own definition of the new diagonal, so they are lemmas.
 
 * **Successful DMesh3 edge flip.** In an already valid oriented two-triangle neighborhood: ordered edge slots,
   reciprocal triangle owners, outside-face owners, diagonal vertex lists, the sorted stored diagonal, reference count
@@ -1202,7 +1202,7 @@ Spread3/Spread2 masks and the block size, by reading the constants from the C# t
   closed mesh. Assumed, not modelled: `cull_outside` drops only points that the exact ray certifies as outside a closed
   mesh of `against`.
 * **Batch Morton keys and block scheduling.** Both spread masks and the six-axis key against direct bit placement, the
-  absence of bits above bit 59, `Unit` in binary64 (free quotient: the branches, not the division) and `Q10` for any x in [0, 1] (`fpToSBV` truncation of `x * 1024`, in a (5, 6) float format: the power-of-two scaling and the truncation do not depend on the significand width) and the integer
+  absence of bits above bit 59, `Unit` in binary64 (free quotient: the branches, not the division) and `Q10` for any x in [0, 1] (`fpToSBV` truncation of `x * 1024`, in a (5, 6) float format; the row is `lemma_q10_...`: that the result does not depend on the significand width is a hand argument, so it does not prove the binary64 conversion, and `MathUtil.ToIntSaturating` is not pinned) and the integer
   partition of every legal query count into blocks, with no int32 overflow of `b * BlockSize`. Mutants: a dropped mask
   bit, a z coordinate shifted by 3, a `Unit` without the NaN branch or without the lower clamp, a `Q10` without the `Math.Min(1023, ...)`, a floored block count, a
   block count rounded up twice and an inclusive block end. `Array.Sort(keys, order)` returning a permutation (so that
