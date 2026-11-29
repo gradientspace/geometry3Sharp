@@ -254,12 +254,20 @@ class Program
                 if (cellBudget != null) robust.SampleCellsChildBudget = int.Parse(cellBudget);
                 robust.BenchmarkSortVolumeSamplesByMorton = Environment.GetEnvironmentVariable("BENCH_IOU_PACKED_MORTON") == "1";
                 r["packed_morton"] = robust.BenchmarkSortVolumeSamplesByMorton;
+#if NETCOREAPP3_0_OR_GREATER
                 long allocatedBefore = volumeProbeOnly ? GC.GetTotalAllocatedBytes(true) : 0;
+#else
+                long allocatedBefore = 0;   // (net48 has no GC.GetTotalAllocatedBytes: robust_apply_allocated_bytes is -1 there)
+#endif
                 long applyStart = volumeProbeOnly ? Stopwatch.GetTimestamp() : 0;
                 ok = robust.Apply();
                 if (volumeProbeOnly) {
                     long applyTicks = Stopwatch.GetTimestamp() - applyStart;
+#if NETCOREAPP3_0_OR_GREATER
                     long applyAllocated = GC.GetTotalAllocatedBytes(true) - allocatedBefore;
+#else
+                    long applyAllocated = -1;
+#endif
                     r["robust_apply_ms"] = applyTicks * 1000.0 / Stopwatch.Frequency;
                     r["robust_apply_allocated_bytes"] = applyAllocated;
                 }
