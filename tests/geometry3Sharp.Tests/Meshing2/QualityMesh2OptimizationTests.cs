@@ -198,7 +198,9 @@ namespace geometry3Sharp.Tests
             input.SteinerLimit = 30000;
 
             bool prevTags = QualityMesh2.Refiner.CheckTagsForTests;
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
             QualityMesh2.Refiner.CheckTagsForTests = true;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
             try {
                 var report = Judge(input, out var output);
                 Assert.Equal(Mesh2Status.Success, output.Status);
@@ -206,6 +208,27 @@ namespace geometry3Sharp.Tests
                 Assert.True(report.Ok, report.ToString());
             } finally {
                 QualityMesh2.Refiner.CheckTagsForTests = prevTags;
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
+        }
+
+        [Fact]
+        public void VertexSourceCache_GridReroutesWithDefaultRules_ValidatesEveryCacheHit()
+        {
+            // Grid reroutes onto existing free Steiner vertices or snapped hot vertices change a vertex's incident
+            // constraint sources under default production rules; CheckVertexSourcesForTests verifies every cache hit.
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                foreach (int seed in new[] { 0, 1, 2, 3, 5, 7, 11, 15, 19, 23, 29, 31, 42, 56, 73 }) {
+                    var input = StarPolygonFuzz.Make(seed);
+                    var output = new QualityMesh2Candidate().Run(input);
+                    Assert.Equal(Mesh2Status.Success, output.Status);
+                    var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+                    Assert.True(report.Ok, "seed " + seed + ": " + report);
+                }
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
             }
         }
 
@@ -241,9 +264,11 @@ namespace geometry3Sharp.Tests
 
             bool prevDel = QualityMesh2.Refiner.CheckDeletionForTests;
             bool prevTags = QualityMesh2.Refiner.CheckTagsForTests;
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
             long delBefore = QualityMesh2.Refiner.DeletedForTests;
             QualityMesh2.Refiner.CheckDeletionForTests = true;
             QualityMesh2.Refiner.CheckTagsForTests = true;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
             try {
                 var report = Judge(input, out var output);
                 Assert.Equal(Mesh2Status.Success, output.Status);
@@ -254,6 +279,7 @@ namespace geometry3Sharp.Tests
             } finally {
                 QualityMesh2.Refiner.CheckDeletionForTests = prevDel;
                 QualityMesh2.Refiner.CheckTagsForTests = prevTags;
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
             }
         }
 
@@ -289,7 +315,9 @@ namespace geometry3Sharp.Tests
             input.SteinerLimit = 30000;
 
             bool prevTags = QualityMesh2.Refiner.CheckTagsForTests;
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
             QualityMesh2.Refiner.CheckTagsForTests = true;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
             try {
                 var report = Judge(input, out var output);
                 Assert.Equal(Mesh2Status.Success, output.Status);
@@ -297,6 +325,7 @@ namespace geometry3Sharp.Tests
                 Assert.True(report.Ok, $"snap {snap}: {report}");
             } finally {
                 QualityMesh2.Refiner.CheckTagsForTests = prevTags;
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
             }
         }
 

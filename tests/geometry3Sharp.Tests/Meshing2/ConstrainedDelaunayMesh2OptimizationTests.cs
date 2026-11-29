@@ -243,6 +243,75 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void CoverSubsegment_SourceAt99PercentTubeFarAlongLongSegment_PropagatesAndRejectsOutsideTube()
+        {
+            // Outer ring [0, 128]^2 => magnitude = 128 (exact power of two), actualTol = 128 * 2^-41 = 2^-34, tube = 2^-33.
+            // Long tilted 3-4-5 segment S from (2, 2) to (122, 92) (dx = 120, dy = 90, L = 150, unit normal = (-0.6, 0.8)).
+            // Place a short subsegment T_in near the far end of S (t in [0.90, 0.96]) offset by 0.99 * tube (= 1.98 * actualTol > actualTol)
+            // so MergeNearPoints keeps its endpoints distinct from S, and T_out on the opposite side at 1.05 * tube (strictly outside tube).
+            // A tightened perpendicular filter in CoverSubsegment/ConsiderCoverSource (e.g. perpFactor < 0.99^2 * tube2) fails to propagate S onto T_in.
+            double tol = 128.0 * ConstrainedDelaunayMesh2.AutoToleranceFactor;
+            double tube = 2.0 * tol;
+            double nx = -0.6, ny = 0.8;
+            double p0x = 110.0, p0y = 83.0;     // t = 0.90 along (2, 2) -> (122, 92)
+            double p1x = 117.2, p1y = 88.4;     // t = 0.96 along (2, 2) -> (122, 92)
+            var inA = new Vector2d(p0x + 0.99 * tube * nx, p0y + 0.99 * tube * ny);
+            var inB = new Vector2d(p1x + 0.99 * tube * nx, p1y + 0.99 * tube * ny);
+            var outA = new Vector2d(p0x - 1.05 * tube * nx, p0y - 1.05 * tube * ny);
+            var outB = new Vector2d(p1x - 1.05 * tube * nx, p1y - 1.05 * tube * ny);
+
+            var input = new ConstrainedMesh2Input {
+                Points = {
+                    new Vector2d(0, 0), new Vector2d(128, 0), new Vector2d(128, 128), new Vector2d(0, 128), // 0..3
+                    new Vector2d(2, 2), new Vector2d(122, 92),                                              // 4..5 (long segment S)
+                    inA, inB,                                                                               // 6..7 (0.99 * tube)
+                    outA, outB                                                                              // 8..9 (1.05 * tube)
+                }
+            };
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false, 1));
+            input.Segments.Add(new Mesh2Segment(4, 5, marker: 42, locked: true));
+            input.Segments.Add(new Mesh2Segment(6, 7, marker: 7, locked: false));
+            input.Segments.Add(new Mesh2Segment(8, 9, marker: 9, locked: false));
+
+            var res = new ConstrainedDelaunayMesh2().Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            var m = res.Mesh;
+            Assert.NotNull(m);
+            Assert.True(m.TriangleCount > 0);
+            int vInA = m.InputToVertex[6], vInB = m.InputToVertex[7];
+            int vOutA = m.InputToVertex[8], vOutB = m.InputToVertex[9];
+            int vS0 = m.InputToVertex[4], vS1 = m.InputToVertex[5];
+            Assert.NotEqual(vInA, vS0);
+            Assert.NotEqual(vInB, vS1);
+            Assert.NotEqual(vInA, vOutA);
+            Assert.NotEqual(vInB, vOutB);
+            // Verify mesh validity (finite vertices and strictly CCW triangles)
+            for (int i = 0; i < m.Vertices.Count; ++i) {
+                Assert.False(double.IsNaN(m.Vertices[i].x) || double.IsInfinity(m.Vertices[i].x));
+                Assert.False(double.IsNaN(m.Vertices[i].y) || double.IsInfinity(m.Vertices[i].y));
+            }
+            for (int i = 0; i < m.TriangleCount; ++i) {
+                var t = m.Triangles[i];
+                Assert.True(ExactPredicates.Orient2d(m.Vertices[t.a], m.Vertices[t.b], m.Vertices[t.c]) > 0);
+            }
+            // S itself stayed a single unsplit subsegment (confirming T_in received marker/lock via CoverSubsegment, not InsertPiece routing)
+            var segS = m.Subsegments.Where(s => (s.A == vS0 && s.B == vS1) || (s.A == vS1 && s.B == vS0)).ToArray();
+            Assert.Single(segS);
+
+            var segIn = m.Subsegments.Where(s => (s.A == vInA && s.B == vInB) || (s.A == vInB && s.B == vInA)).ToArray();
+            Assert.Single(segIn);
+            Assert.True(segIn[0].Locked, "Subsegment at 0.99 * tube far along long segment must inherit Lock from covering source.");
+            Assert.Equal(new[] { 7, 42 }, segIn[0].Markers);
+            Assert.Equal(0, segIn[0].Marker);
+
+            var segOut = m.Subsegments.Where(s => (s.A == vOutA && s.B == vOutB) || (s.A == vOutB && s.B == vOutA)).ToArray();
+            Assert.Single(segOut);
+            Assert.False(segOut[0].Locked, "Subsegment at 1.05 * tube must not inherit Lock from source outside tube.");
+            Assert.Equal(new[] { 9 }, segOut[0].Markers);
+            Assert.Equal(9, segOut[0].Marker);
+        }
+
+        [Fact]
         public void SingleSourceAndMultiSourceCrossings_PreserveHeightsAndProvenance()
         {
             // Collinear overlapping horizontal segments (multi-source) crossed by a vertical single-source segment,
