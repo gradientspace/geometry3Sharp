@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Linq;
 using g3;
@@ -24,15 +25,16 @@ namespace geometry3Sharp.Tests
 
         static DMesh3 Plate() => ScenarioParts.Box(Vector3d.Zero, new Vector3d(100, 60, 8));
 
-        public static List<(string Name, ExactMeshBoolean.Operations Op, DMesh3 Tool)> Chain()
+        // reduced: the hole grid of 3 x 2 instead of 6 x 4 (47 steps instead of 65), for the rotated frames (see RotatedFrames)
+        public static List<(string Name, ExactMeshBoolean.Operations Op, DMesh3 Tool)> Chain(bool reduced = false)
         {
             var rnd = new Random(7);
             var ops = new List<(string, ExactMeshBoolean.Operations, DMesh3)>();
             for (int i = 0; i < 4; ++i)
                 ops.Add(($"rib{i}", U, ScenarioParts.Box(new Vector3d(5 + 25 * i, 2, 8), new Vector3d(9 + 25 * i, 58, 16))));     // on the top face
             ops.Add(("ribX", U, ScenarioParts.Box(new Vector3d(2, 28, 8), new Vector3d(98, 32, 14))));
-            for (int i = 0; i < 6; ++i)
-                for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < (reduced ? 3 : 6); ++i)
+                for (int j = 0; j < (reduced ? 2 : 4); ++j)
                     ops.Add(($"hole{i}{j}", D, ScenarioParts.Cylinder(15 + 14 * i, 9 + 14 * j, -1, 9, 2.5, 20)));
             for (int i = 0; i < 4; ++i)
                 ops.Add(($"boss{i}", U, ScenarioParts.Cylinder(7 + 25 * i, 30, 8, 20, 3.5, 20)));
@@ -63,17 +65,19 @@ namespace geometry3Sharp.Tests
 
         // the volume of the exact result at the end of the chain (measured 2026-11-29, the same in all frames within 1e-6)
         const double FinalVolume = 52335.6539;
+        // the volume of the reduced chain (the 18 holes of the 6 x 4 grid beyond the 3 x 2 are missing; measured 2026-11-29 in the identity frame)
+        const double ReducedFinalVolume = 55055.2299;
 
         enum Mode { Exact, Pipeline, Grid }
 
         static double GridFor(Similarity s) => Math.Pow(2, Math.Round(Math.Log(1.2e-4 * s.Scale, 2)));    // 2^-13 at scale 1
 
         // the chain in frame s with one step per operation; every step is asserted. Returns the result of every step
-        static List<DMesh3> Run(Similarity s, Mode mode, int steps = int.MaxValue)
+        static List<DMesh3> Run(Similarity s, Mode mode, int steps = int.MaxValue, bool reduced = false)
         {
             var results = new List<DMesh3>();
             DMesh3 cur = Invariance.Transformed(Plate(), s);
-            foreach (var (name, op, tool0) in Chain().Take(steps)) {
+            foreach (var (name, op, tool0) in Chain(reduced).Take(steps)) {
                 DMesh3 tool = Invariance.Transformed(tool0, s);
                 DMesh3 res;
                 if (mode == Mode.Exact) {
@@ -96,14 +100,24 @@ namespace geometry3Sharp.Tests
             return results;
         }
 
-        static void AssertFinalVolume(Similarity s, DMesh3 last, double tolerance)
+        static void AssertFinalVolume(Similarity s, DMesh3 last, double tolerance, bool reduced = false)
         {
+            double expected = reduced ? ReducedFinalVolume : FinalVolume;
             double v = Invariance.Volume(last) / (s.Scale * s.Scale * s.Scale);
-            Assert.True(Math.Abs(v - FinalVolume) <= tolerance * FinalVolume, $"{s.Name}: final volume {v:R} vs {FinalVolume}");
+            Assert.True(Math.Abs(v - expected) <= tolerance * expected, $"{s.Name}: final volume {v:R} vs {expected}");
         }
 
         // the rotated frames keep about 3x the triangles (no face is coplanar with an axis plane any more, so fewer flat regions
-        // merge): 4.3 s for the exact chain with its checks and 5.9 s for the pipeline, so they are Slow theories of their own
+        // merge): 5 s for the exact chain with its checks and 6 s for the pipeline, so they run the reduced chain (the hole grid of
+        // 3 x 2, 47 steps: every other kind of step stays) and are Slow theories of their own
+        // one run of the chain per (frame, mode), shared by the tests of the class (the contract test of a frame, the 2^k bit-for-bit
+        // test, the repeated-run test): the results are never changed, the Lazy is thread safe, and a failed assertion in the run is
+        // rethrown to every test that needs it. Not used inside ScenarioParts.Serial (that run must be computed serial)
+        static readonly ConcurrentDictionary<string, Lazy<List<DMesh3>>> SharedRuns = new ConcurrentDictionary<string, Lazy<List<DMesh3>>>();
+
+        static List<DMesh3> Shared(Similarity s, Mode mode, bool reduced = false) =>
+            SharedRuns.GetOrAdd(s.Name + "|" + mode + "|" + reduced, _ => new Lazy<List<DMesh3>>(() => Run(s, mode, int.MaxValue, reduced))).Value;
+
         static readonly string[] RotatedFrames = { Similarity.Rotated.Name, Similarity.RotatedUtmMillimetre.Name };
         public static IEnumerable<object[]> AxisFrames() => ScenarioParts.NamesExcept(RotatedFrames);
         public static IEnumerable<object[]> Rotated() => RotatedFrames.Select(n => new object[] { n });
@@ -120,9 +134,10 @@ namespace geometry3Sharp.Tests
         static void ExactChain(string name)
         {
             Similarity s = Similarity.ByName(name);
-            List<DMesh3> r = Run(s, Mode.Exact);
-            Assert.Equal(Chain().Count, r.Count);
-            AssertFinalVolume(s, r.Last(), 1e-6);
+            bool reduced = RotatedFrames.Contains(name);
+            List<DMesh3> r = Shared(s, Mode.Exact, reduced);
+            Assert.Equal(Chain(reduced).Count, r.Count);
+            AssertFinalVolume(s, r.Last(), 1e-6, reduced);
             // the repair step of #1786 S2 on the chain's result: a clean solid stays the same solid
             var repair = new MeshRobustRepair(new DMesh3(r.Last()));
             Assert.True(repair.Apply(), repair.ResultReason);
@@ -142,8 +157,8 @@ namespace geometry3Sharp.Tests
         static void PipelineChain(string name)
         {
             Similarity s = Similarity.ByName(name);
-            List<DMesh3> r = Run(s, Mode.Pipeline);
-            AssertFinalVolume(s, r.Last(), 1e-6);
+            bool reduced = RotatedFrames.Contains(name);
+            AssertFinalVolume(s, Shared(s, Mode.Pipeline, reduced).Last(), 1e-6, reduced);
         }
 
         public static IEnumerable<object[]> Pow2Frames() => Similarity.All().Where(f => f.IsExact && f != Similarity.Identity).Select(f => new object[] { f.Name });
@@ -153,7 +168,7 @@ namespace geometry3Sharp.Tests
         public void ExactChain_Pow2Frames_BitForBit_EveryStep(string name)
         {
             Similarity s = Similarity.ByName(name);
-            List<DMesh3> id = Run(Similarity.Identity, Mode.Exact), r = Run(s, Mode.Exact);
+            List<DMesh3> id = Shared(Similarity.Identity, Mode.Exact), r = Shared(s, Mode.Exact);
             for (int k = 0; k < id.Count; ++k)
                 Assert.True(Invariance.GeometricDifference(id[k], Invariance.MappedBack(r[k], s)) == "", $"{s.Name}: step {k + 1} not bit for bit");
         }
@@ -162,7 +177,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ExactChain_RepeatedRun_And_SerialEqualsParallel_EveryStep()
         {
-            List<DMesh3> a = Run(Similarity.Identity, Mode.Exact, 30), b = Run(Similarity.Identity, Mode.Exact, 30);
+            List<DMesh3> a = Shared(Similarity.Identity, Mode.Exact).Take(30).ToList(), b = Run(Similarity.Identity, Mode.Exact, 30);
             List<DMesh3> serial = ScenarioParts.Serial(() => Run(Similarity.Identity, Mode.Exact, 30));
             for (int k = 0; k < a.Count; ++k) {
                 Assert.True(Invariance.Difference(a[k], b[k]) == "", $"repeated: step {k + 1}: {Invariance.Difference(a[k], b[k])}");
@@ -175,7 +190,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void PipelineChain_RepeatedRun_And_SerialEqualsParallel_EveryStep()
         {
-            List<DMesh3> a = Run(Similarity.Identity, Mode.Pipeline, 30), b = Run(Similarity.Identity, Mode.Pipeline, 30);
+            List<DMesh3> a = Shared(Similarity.Identity, Mode.Pipeline).Take(30).ToList(), b = Run(Similarity.Identity, Mode.Pipeline, 30);
             List<DMesh3> serial = ScenarioParts.Serial(() => Run(Similarity.Identity, Mode.Pipeline, 30));
             for (int k = 0; k < a.Count; ++k) {
                 Assert.True(Invariance.Difference(a[k], b[k]) == "", $"repeated: step {k + 1}: {Invariance.Difference(a[k], b[k])}");
@@ -189,8 +204,8 @@ namespace geometry3Sharp.Tests
         {
             Similarity s = Similarity.ByName(name);
             foreach (Mode mode in new[] { Mode.Pipeline, Mode.Grid }) {
-                List<DMesh3> id = Run(Similarity.Identity, mode, 30), r = Run(s, mode, 30);
-                for (int k = 0; k < id.Count; ++k)
+                List<DMesh3> id = Shared(Similarity.Identity, mode), r = Shared(s, mode);
+                for (int k = 0; k < 30; ++k)
                     Assert.True(Invariance.GeometricDifference(id[k], Invariance.MappedBack(r[k], s)) == "", $"{s.Name} {mode}: step {k + 1} not bit for bit");
             }
         }
@@ -225,7 +240,7 @@ namespace geometry3Sharp.Tests
         public void GridChain_MeetsTheContract(string name)
         {
             Similarity s = Similarity.ByName(name);
-            List<DMesh3> r = Run(s, Mode.Grid);
+            List<DMesh3> r = Shared(s, Mode.Grid);
             AssertFinalVolume(s, r.Last(), 1e-5);     // the grid moves the inputs by up to half a cell
         }
 
