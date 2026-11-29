@@ -129,7 +129,7 @@ namespace gs
                 movable[k] = true;
             }
             const double damping = 0.01;
-            double gravityStep = 0.2 * TimeStep * TimeStep;
+            double gravityStep = 0.2 * TimeStep * TimeStep * r;       // a length per step: relative to the cell size (#1854)
             double maxSpeed = 0.5 * r;
             // plus the steps to fall from the start down to the lowest collision height (deep pits)
             double minCollide = double.MaxValue;
@@ -167,7 +167,7 @@ namespace gs
                         movable[k] = false;
                     }
                 }
-                if (maxMove < 0.005 && Iterations > 10)
+                if (maxMove < 0.005 * r && Iterations > 10)
                     break;
             }
 
