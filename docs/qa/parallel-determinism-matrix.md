@@ -188,22 +188,19 @@ ClothSimulationFilter, TerrainDualContouring, AdaptiveDualContouring, MeshIterat
 4. **Mesh edit operations**: `MeshIterativeSmooth`, `MeshLoopSmooth`, `MeshPlaneCut`, `MeshMeshCut`, `MeshIsoCurves`, `MeshInsertUVPolyCurve`, `MeshSpatialSort`, `MeshICP`, `ClothSimulationFilter`.
 5. **Metrics with repeats only**: `MeshDeviation`, `MeshWallThickness`, `RemoveOccludedTriangles`, `TerrainGridTin` (add a serial run and the loop-order adversary).
 
-## 6. How the step-2 tests prove that the parallel path ran
+## 6. What the step-2 tests do not prove: that the parallel path ran
 
-A parallel == serial test is worth nothing if the "parallel" run was serial (one processor, a loop that stayed inline). The tests of
-[#1881](https://github.com/HarmenGrosseDeters/geometry3Sharp/pull/1881), #1883, #1885, #1887 and #1889 skip with a reason on one processor and
-prove the parallel path in one of two ways: a **thread witness** (a callback the operation calls from its loop, here `Implicit.Value`,
-`ScalarF`, `CancelF`, `RegionF`, `ValueF`, records the calling threads; more than one thread over the parallel runs proves it) or the
-**pool counter** (`ThreadPool.CompletedWorkItemCount` grew during the parallel runs; other tests add to it, so in a busy run it proves
-little). A mutation check (the loop replaced by its sequential form, the library restored afterwards) says which tests notice:
+A parallel == serial test is worth nothing if the "parallel" run was serial. The tests of #1881, #1883, #1885, #1887 and #1889 skip with a
+reason on one processor, compare the serial switch, the loop orders -1/1/2/3 of the schedule adversary and repeated parallel runs bit for
+bit, and **do not assert that a parallel loop ran on a second thread**. They did at first (a callback recorded the calling threads, or
+`ThreadPool.CompletedWorkItemCount` grew); #1883 went red in the full CI run because on a loaded runner a loop can run entirely on the
+calling thread (`gParallel` is caller-first: helpers join only if the pool is free), so the assertion depended on scheduling. The
+assertions were removed (2026-11-29).
 
-| Proof | Operations (tests) | Mutation check |
-|---|---|---|
-| Thread witness | MarchingCubes, MarchingCubesPro, AdaptiveDualContouring (implicit function); MeshScalarSamplingGrid, ImplicitFieldSampler3d, MeshSignedDistanceGrid (2 modes), CachingMeshSDF, WindingNumberOctree, MeshIsoCurves | killed for MarchingCubes (forced serial path) and for the 7 grid tests and MeshIsoCurves; not run for MarchingCubesPro and AdaptiveDualContouring |
-| Pool counter, killed | `CholeskyDecomposition.ComputeParallel`, `SparseSymmetricCGMultipleRHS`, MeshPlaneCut, MeshLoopSmooth, MeshWallThickness (Ray) | killed in a run of the class alone |
-| Pool counter only, survived | `DenseMatrix.Multiply`, `SymmetricSparseMatrix.Multiply`, `SparseSymmetricCG` (2), MeshIterativeSmooth (3), MeshMeshCut, MeshICP, ClothSimulationFilter, MeshSignedDistanceGrid `UseParallel`, MeshWallThickness (ShapeDiameter, InscribedSphere), RemoveOccludedTriangles, TerrainGridTin | survived: a serial-only path would pass these; the bit-for-bit comparison still holds for the paths that ran |
-| Pool counter only, not mutated | TerrainDualContouring (2) | not run |
-
-A stronger proof would need a loop counter inside `gParallel`, which is pinned by the determinism proof scope (`DeterministicApis.txt`
-lines 416-451) and would need new body hashes, a ledger line and a gate-change label. Decision of the coordinator (2026-11-29): not worth
-it for about 13 tests; this table is the record.
+What remains is the mutation evidence of the time the assertions existed: replacing the loop by its sequential form (library edited,
+then restored) was noticed by the thread witness for MarchingCubes and the grid tests and MeshIsoCurves, and by the pool counter for
+`CholeskyDecomposition.ComputeParallel`, `SparseSymmetricCGMultipleRHS`, MeshPlaneCut, MeshLoopSmooth and MeshWallThickness (Ray); it was
+not noticed for the other solver and mesh-edit tests. The tests that compare a loop order (-1/1/2/3) do exercise the item bodies in other
+orders, which is what finds an order dependence; whether the pool ran items at the same time is a property the test cannot observe.
+A deterministic proof needs a loop counter inside `gParallel` (pinned by the determinism proof scope, `DeterministicApis.txt` lines
+416-451: new body hashes, a ledger line and a gate-change label); decision of the coordinator (2026-11-29): not worth it for about 13 tests.
