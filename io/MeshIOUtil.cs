@@ -124,7 +124,7 @@ namespace g3
         /// finite as a double but not as a float (beyond float.MaxValue) counts too: the writer would store an infinity.
         /// Called before anything is written, so a refused write leaves no partial output.
         /// </summary>
-        public static bool CheckFinite(List<WriteMesh> vMeshes, WriteOptions options, bool trianglesOnly, bool attributes, bool asFloat, out IOWriteResult error)
+        internal static bool CheckFinite(List<WriteMesh> vMeshes, WriteOptions options, bool trianglesOnly, bool attributes, bool asFloat, out IOWriteResult error)
         {
             error = IOWriteResult.Ok;
             for (int mi = 0; mi < vMeshes.Count; ++mi) {
