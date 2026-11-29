@@ -962,6 +962,18 @@ python3 -m unittest discover -s tools/Z3Pilot -p 'test_step_loops.py' -v
 python3 -m unittest discover -s tools/Z3Pilot -p test_interval_segment_pilots.py -v
 ```
 
+## Alpha size field range and pruning
+
+Run `python3 tools/Z3Pilot/alpha_size_field.py` (or `python3 -m unittest discover -s tools/Z3Pilot -p test_alpha_size_field.py -v`) for the local obligations, source-drift checks (6 anchors) and binary64 replays on `mesh_ops/AlphaSizeField.cs`. Each real-arithmetic obligation reads the C# expression it is about from the source (the reach guard and radius, the thinning cube size, `ThinIndexLimit`, the margin factor of `BoxDistanceLower`, the rounding direction of its gaps, the operators of the pruning bound) and runs again on a mutated copy of that text; the rerun must be satisfiable (the `__control_` row beside each unsat row, checked by the test).
+
+- **Reach cutoff (`lemma_`, exact reals):** no sample with `alpha_m >= alpha_min` beyond `radius` can improve `alpha0`, under the code's `hasReach` guard. Assumption: the callers keep `alphaJ >= alphaMin` (`MeshTetrahedralization` clamps).
+- **Box lower bound:** with the standard model fl = exact (1 +- u), `u = 2^-53`, plus the absolute error of subnormal squares, `BoxDistanceLower^2 <= (1 - 21u) |p - x|^2` for every sample in the box and `<=` the computed distance of the sample, for each pair of plain / scaled `SafeDistance` on the box and sample side. Without the `(1 - 8 eps)` factor the rerun is satisfiable. The rounded-down gaps give `S <= T` (own obligation, rerun with `Up`; `c_i <= fl(g_i) <= |fl(p_i - x_i)|` by monotone rounding, and the sample side also charges the rounding of the difference). The scaled `SafeDistance` model is relative only: subnormal outputs are not modelled (the trailing `Down` covers them). Assumption: `ExactInterval.Down(v) <= v`. `AlphaSizeFieldBoundsTests` checks the function against exact `BigInteger` distances.
+- **Pruning step:** `lower >= best` and `bd <= dist` leave no sample of the cell with a computed value below `lower`, a monotonicity lemma of the code's `+` and `*` in RNE. Z3 cannot decide binary64 multiplication; the 4-bit exponent, 4-bit significand run only illustrates the lemma (and its rerun, `+` replaced by `-`). The binary64 proof rests on the IEEE round-to-nearest monotonicity of `+` and `*`.
+- **Thinning:** points in one cube of side `h` (from the source) perturb `At` by less than `sqrt(3) slope alpha_min / 2`; `|floor(p / h)| > ThinIndexLimit` implies the binary64 neighbour spacing exceeds `h`, so the exact-bits key of the wide axes loses no merge (rerun with a limit below `2^53`).
+- **Binary64 replays** (`SafeDistance` is mirrored in Z3 floating point): wide thinning index `2^63 > ThinIndexLimit`; subnormal `r^2` (the old `d2 <= r2` test skips an inside sample, the code takes `SafeDistance <= radius`); `r = 2^600` (`r^2`, `d^2` overflow, `SafeDistance` is finite); tiny sample distance with a normal `r^2` (the plain sqrt of the subnormal `d2` is 17 % off, `SafeDistance` is not).
+
+Not modelled and not pinned: the query window (`TryQueryKey`, the clamp, the `> 16` cell full scan), the NaN guards and `BuildBounds`; `TetMeshLocalAlphaTests` and `AlphaSizeFieldBoundsTests` cover them.
+
 ## Clipper2 frame (pilot 6, `clipper_frame.py`, QA 2.0 T10, 2026-11-12)
 
 The frame of the Clipper2 adapter (`ClipperFrame.ForBounds`): `CeilExponent` on the 64 bits of a normal number is the smallest power of two above it
