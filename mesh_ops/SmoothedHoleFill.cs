@@ -120,8 +120,8 @@ namespace gs
             AttemptCount = 0;
             Dictionary<int, Vector3f> savedNormals = (guarded && Mesh.HasVertexNormals) ? save_normals_near(useLoop) : null;
             // the unconstrained fill remeshes triangles of the input around the hole, which undo_fill cannot bring back (#1830):
-            // keep the mesh for a failed Apply (copy with the ids, normals and the other attributes)
-            DMesh3 snapshot = guarded ? null : new DMesh3(Mesh);
+            // keep the triangles and vertices around the hole for a failed Apply: only the region the remeshing reaches, not the mesh
+            RegionSnapshot snapshot = guarded ? null : new RegionSnapshot(Mesh, useLoop, SnapshotRings);
             List<double> lengths = new List<double> { TargetEdgeLength };
             if (guarded) {
                 double boundary = mean_boundary_edge(useLoop);
@@ -135,7 +135,7 @@ namespace gs
                 ++AttemptCount;
                 int fill_result = fill_once(useLoop, lengths[attempt]);
                 if (fill_result == 0) {
-                    if (snapshot != null) { Mesh.Copy(snapshot); FillTriangles = new int[0]; FillVertices = new int[0]; }
+                    if (snapshot != null) { snapshot.Restore(useLoop, FillTriangles); FillTriangles = new int[0]; FillVertices = new int[0]; }
                     return false;
                 }
                 if (fill_result < 0)
@@ -146,7 +146,7 @@ namespace gs
                 undo_fill();
             }
             if (snapshot != null)
-                Mesh.Copy(snapshot);
+                snapshot.Restore(useLoop, FillTriangles);
             if (savedNormals != null) {
                 foreach (KeyValuePair<int, Vector3f> kv in savedNormals)
                     if (Mesh.IsVertex(kv.Key))
@@ -155,6 +155,88 @@ namespace gs
             FillTriangles = new int[0];
             FillVertices = new int[0];
             return false;
+        }
+
+        // the fill reaches at most 2 rings (expansion) + 2 (second expansion) + the optimisation, the normals of one ring more
+        const int SnapshotRings = 8;
+
+        /// <summary>
+        /// The triangles (ids, corners, groups) and vertices (ids, positions, normals, colours, uvs) within a number of vertex rings
+        /// of the loop. Restore() brings the region back after a fill: ids, positions and attributes of the region as before, the
+        /// triangles and vertices the fill added removed. (Edge ids and the free-id order may differ; the edges of the loop are updated.)
+        /// </summary>
+        sealed class RegionSnapshot
+        {
+            readonly DMesh3 mesh;
+            readonly Dictionary<int, NewVertexInfo> vertices = new Dictionary<int, NewVertexInfo>();
+            readonly Dictionary<int, Index3i> triangles = new Dictionary<int, Index3i>();
+            readonly Dictionary<int, int> groups = new Dictionary<int, int>();
+
+            public RegionSnapshot(DMesh3 mesh, EdgeLoop loop, int rings)
+            {
+                this.mesh = mesh;
+                List<int> ring = new List<int>();
+                foreach (int v in loop.Vertices) if (vertices.ContainsKey(v) == false) { vertices[v] = mesh.GetVertexAll(v); ring.Add(v); }
+                for (int k = 0; k < rings; ++k) {
+                    List<int> next = new List<int>();
+                    foreach (int v in ring)
+                        foreach (int nbr in mesh.VtxVerticesItr(v))
+                            if (vertices.ContainsKey(nbr) == false) { vertices[nbr] = mesh.GetVertexAll(nbr); next.Add(nbr); }
+                    ring = next;
+                    if (ring.Count == 0) break;
+                }
+                foreach (int v in vertices.Keys)
+                    foreach (int tid in mesh.VtxTrianglesItr(v))
+                        if (triangles.ContainsKey(tid) == false) { triangles[tid] = mesh.GetTriangle(tid); groups[tid] = mesh.HasTriangleGroups ? mesh.GetTriangleGroup(tid) : -1; }
+            }
+
+            public void Restore(EdgeLoop loop, int[] fillTriangles)
+            {
+                // every triangle the fill can have changed or added: the fill triangles and the ones at the region's vertices
+                HashSet<int> current = new HashSet<int>();
+                foreach (int tid in fillTriangles) if (mesh.IsTriangle(tid)) current.Add(tid);
+                foreach (int v in vertices.Keys)
+                    if (mesh.IsVertex(v))
+                        foreach (int tid in mesh.VtxTrianglesItr(v)) current.Add(tid);
+                HashSet<int> touched = new HashSet<int>();
+                List<int> removed = new List<int>();
+                foreach (int tid in current.OrderBy(t => t)) {
+                    if (triangles.TryGetValue(tid, out Index3i t0) && mesh.GetTriangle(tid) == t0)
+                        continue;
+                    Index3i t = mesh.GetTriangle(tid);
+                    for (int j = 0; j < 3; ++j) touched.Add(t[j]);
+                    mesh.RemoveTriangle(tid, false, false);
+                    removed.Add(tid);
+                }
+                foreach (KeyValuePair<int, NewVertexInfo> kv in vertices.OrderBy(k => k.Key)) {
+                    NewVertexInfo info = kv.Value;
+                    if (mesh.IsVertex(kv.Key) == false) mesh.InsertVertex(kv.Key, ref info);
+                    else {
+                        mesh.SetVertex(kv.Key, info.v);
+                        if (info.bHaveN && mesh.HasVertexNormals) mesh.SetVertexNormal(kv.Key, info.n);
+                        if (info.bHaveC && mesh.HasVertexColors) mesh.SetVertexColor(kv.Key, info.c);
+                        if (info.bHaveUV && mesh.HasVertexUVs) mesh.SetVertexUV(kv.Key, info.uv);
+                    }
+                }
+                foreach (KeyValuePair<int, Index3i> kv in triangles.OrderBy(k => k.Key))
+                    if (mesh.IsTriangle(kv.Key) == false)
+                        mesh.InsertTriangle(kv.Key, kv.Value, groups[kv.Key]);
+                // vertices the fill added
+                foreach (int v in touched.OrderBy(x => x))
+                    if (vertices.ContainsKey(v) == false && mesh.IsVertex(v) && mesh.GetVtxEdgeCount(v) == 0)
+                        mesh.RemoveVertex(v, false, false);
+                // the loop's edges are the ones of the restored mesh
+                if (loop.Edges != null && loop.Vertices != null) {
+                    int n = loop.Vertices.Length;
+                    int[] edges = new int[loop.Edges.Length];
+                    bool ok = edges.Length == n;
+                    for (int i = 0; ok && i < n; ++i) {
+                        edges[i] = mesh.FindEdge(loop.Vertices[i], loop.Vertices[(i + 1) % n]);
+                        ok = edges[i] != DMesh3.InvalidID;
+                    }
+                    if (ok) loop.Edges = edges;
+                }
+            }
         }
 
         // the smoothing recomputes the vertex normals around the hole (a few rings outside it): keep them for a failed fill

@@ -166,6 +166,7 @@ namespace geometry3Sharp.Tests
             foreach (int t in before.TriangleIndices()) Assert.True(m.IsTriangle(t) && m.GetTriangle(t) == before.GetTriangle(t), "triangle " + t);
             Assert.True(m.CheckValidity(false, FailMode.ReturnOnly));
             Assert.Single(new MeshBoundaryLoops(m).Loops);
+            Assert.True(loop.CheckValidity(FailMode.ReturnOnly), "the loop's edges are those of the restored mesh");
             Assert.Equal(loop.Vertices.OrderBy(v => v), new MeshBoundaryLoops(m)[0].Vertices.OrderBy(v => v));
 
             // the same instance fills the same hole again with a length that works
@@ -174,6 +175,24 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, new MeshBoundaryLoops(m).Count);
             Assert.True(Invariance.AllFinite(m));
             Assert.Equal("", MeshRobustRepair.NotCleanReasons(m));
+        }
+
+        // #1830: the successful unconstrained fill is as on master (hash of the ids, coordinate bits and triangles, taken on master)
+        [Fact]
+        public void UnconstrainedFill_ThatSucceeds_IsTheMeshOfMaster()
+        {
+            DMesh3 m = UnconstrainedCap();
+            var fill = new SmoothedHoleFill(m, new MeshBoundaryLoops(m)[0]) { TargetEdgeLength = 0.1 };
+            Assert.True(fill.Apply());
+            ulong h = 14695981039346656037UL;
+            void add(long x) { h ^= (ulong)x; h *= 1099511628211UL; }
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                add(v); add(BitConverter.DoubleToInt64Bits(p.x)); add(BitConverter.DoubleToInt64Bits(p.y)); add(BitConverter.DoubleToInt64Bits(p.z));
+            }
+            foreach (int t in m.TriangleIndices()) { Index3i tr = m.GetTriangle(t); add(t); add(tr.a); add(tr.b); add(tr.c); }
+            Assert.Equal((970, 1936), (m.VertexCount, m.TriangleCount));
+            Assert.Equal(0x7FA726017604CB53UL, h);
         }
     }
 }
