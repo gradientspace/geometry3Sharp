@@ -13,7 +13,7 @@ namespace g3.Examples
     public static class RemeshedUVTransferExample
     {
         /// <summary> source: a mesh with vertex UVs. Returns the remeshed, decimated copy with transferred UVs, and its own BFF layout. </summary>
-        public static DMesh3 Run(DMesh3 source, double edgeLength, int triangles, out ParameterizationResult flat, out UVOverlap overlap)
+        public static DMesh3 Run(DMesh3 source, double edgeLength, int triangles, out ParameterizationResult flat, out UVOverlap overlap, out int refusedCorners)
         {
             // remesh a copy (the boundary stays where it is), then decimate it without self-intersections
             var mesh = new DMesh3(source);
@@ -37,7 +37,7 @@ namespace g3.Examples
             foreach (int t in mesh.TriangleIndices())
                 provenance[t] = new TriangleProvenance { MeshIndex = 0, SourceTriangle = tree.FindNearestTriangle(mesh.GetTriCentroid(t)) };
             var options = new AttributeTransferOptions { TransferNormals = false, TransferColors = false, ClampBarycentric = false };
-            MeshAttributeTransfer.Transfer(mesh, provenance, new List<DMesh3> { source }, options);
+            MeshAttributeTransfer.Transfer(mesh, provenance, new List<DMesh3> { source }, options, out refusedCorners);   // 0 on a manifold mesh
 
             // a layout of its own: BFF on the disc, and the exact overlap test
             flat = new BoundaryFirstFlattening(mesh).Compute();

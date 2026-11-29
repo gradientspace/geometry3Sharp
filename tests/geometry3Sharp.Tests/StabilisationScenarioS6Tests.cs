@@ -17,8 +17,14 @@ namespace geometry3Sharp.Tests
     /// The torus radii are off the MarchingCubes grid: where the surface passes through grid nodes MarchingCubes leaves slivers
     /// (#1599), and a source vertex on one makes PolyhedralGeodesicDistance run into WindowLimit (#1792).
     /// </summary>
-    public class StabilisationScenarioS6Tests
+    public class StabilisationScenarioS6Tests : IClassFixture<StabilisationScenarioS6Tests.Prepared>
     {
+        /// <summary> builds the shared inputs once per class, before its tests (their cost is not charged to the first test that needs them) </summary>
+        public sealed class Prepared
+        {
+            public Prepared() { foreach (string n in new[] { "contoured", "remeshed", "decimated", "offset", "repaired" }) Input(n); }
+        }
+
         static readonly ScenarioInputs.TorusImplicit Torus = new ScenarioInputs.TorusImplicit { R = 1.013, r = 0.4071 };
 
         static DMesh3 Contoured() => ScenarioInputs.ContouredTorus(Torus, 0.08);
@@ -62,7 +68,12 @@ namespace geometry3Sharp.Tests
         static DMesh3 Build(string name)
         {
             switch (name) {
-                case "contoured": return Contoured();
+                case "contoured": {
+                    DMesh3 m = Contoured();
+                    Assert.Equal("", MeshRobustRepair.NotCleanReason(m));     // closed, manifold, no slivers off the grid nodes
+                    Assert.Equal(0, m.VertexCount - m.EdgeCount + m.TriangleCount);   // a torus
+                    return m;
+                }
                 case "remeshed": { DMesh3 m = Contoured(); ScenarioInputs.Remesh(m, 0.06, 10, false); return new DMesh3(m, true); }
                 case "decimated": return Decimated();
                 case "offset": return OffsetBox();
@@ -91,9 +102,10 @@ namespace geometry3Sharp.Tests
             Assert.Equal(m.VertexCount, mc.ValidVertices);
             double deficit = m.VertexIndices().Sum(v => mc.AngleDeficit[v]);
             int chi = m.VertexCount - m.EdgeCount + m.TriangleCount;
+            // Gauss-Bonnet holds for any closed mesh: this checks that every vertex is valid and its AngleDeficit is complete, not the geometry
             Assert.True(Math.Abs(deficit / (2 * Math.PI) - chi) < 1e-9, $"sum of angle deficits / 2 pi = {deficit / (2 * Math.PI)}, chi = {chi}");
             if (name == "contoured" || name == "remeshed" || name == "decimated") {
-                // against the torus: the median error falls with the resolution (measured 0.08 to 0.18 on these inputs)
+                // against the torus (the geometry): the median error, measured 0.08 to 0.18 on these inputs, limit 0.3
                 var err = m.VertexIndices().Select(v => {
                     var (k1, k2) = ScenarioInputs.TorusCurvatures(Torus, m.GetVertex(v));
                     return Math.Max(Math.Abs(pc.K1[v] - k1), Math.Abs(pc.K2[v] - k2));
@@ -179,7 +191,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(PolyhedralGeodesicStatus.Ok, eb.Compute(new[] { 0 }));
             foreach (int v in a.VertexIndices()) { Assert.Equal(ha.Distance[v] * s, hb.Distance[v]); Assert.Equal(ea.Distance[v] * s, eb.Distance[v]); }
             var ga = new MeshGeodesicPath(a); var gb = new MeshGeodesicPath(b);
-            Assert.Equal(ga.Compute(0, 200), gb.Compute(0, 200));
+            Assert.Equal(GeodesicPathStatus.Success, ga.Compute(0, 200));
+            Assert.Equal(GeodesicPathStatus.Success, gb.Compute(0, 200));
             Assert.Equal(ga.Length * s, gb.Length);
             var oa = new MeshOffset(a, 0.1) { RelativeCellSize = 0.5 }; var ob = new MeshOffset(b, 0.1 * s) { RelativeCellSize = 0.5 };
             Assert.True(oa.Compute() && ob.Compute());
@@ -199,7 +212,8 @@ namespace geometry3Sharp.Tests
             var ea = new PolyhedralGeodesicDistance(a); var eb = new PolyhedralGeodesicDistance(b);
             Assert.Equal(PolyhedralGeodesicStatus.Ok, ea.Compute(new[] { 0 }));
             Assert.Equal(PolyhedralGeodesicStatus.Ok, eb.Compute(new[] { 0 }));
-            double tol = 1e-12 + 1024 * s.Resolution(3);
+            // the rounding of the moved coordinates: measured at most 4.7 x Resolution(3) over these frames (3.3e-15 to 6.7e-7 absolute)
+            double tol = 1e-12 + 16 * s.Resolution(3);
             foreach (int v in a.VertexIndices())
                 Assert.True(Math.Abs(eb.Distance[v] / s.Scale - ea.Distance[v]) <= tol, $"{name} vertex {v}: {eb.Distance[v] / s.Scale} vs {ea.Distance[v]}");
         }

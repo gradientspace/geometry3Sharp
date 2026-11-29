@@ -14,8 +14,14 @@ namespace geometry3Sharp.Tests
     /// modes (TerrainSafetyLines). Each step's contract (docs/guides/terrain-and-pointclouds.md, the class comments) is checked on
     /// its output, and the output is the next step's input. A second chain has no-data holes and 1:3 walls.
     /// </summary>
-    public class StabilisationScenarioS7Tests
+    public class StabilisationScenarioS7Tests : IClassFixture<StabilisationScenarioS7Tests.Inputs>
     {
+        /// <summary> builds the shared chains once per class, before its tests (their cost is not charged to the first test that needs them) </summary>
+        public sealed class Inputs
+        {
+            public Inputs() { _ = Origin.Value; _ = NoData.Value; }
+        }
+
         const int N = 81;           // 80 x 80 m, 1 m cells
         const double Eps = 0.05;    // the TIN's vertical error
 
@@ -26,12 +32,13 @@ namespace geometry3Sharp.Tests
             return z0 + slope * Math.Sqrt(dx * dx + dy * dy);
         }
 
-        static HeightGrid Grid(Vector2d origin, Func<int, int, double> z)
+        // cells of `scale` m, heights times `scale` (a similarity of the terrain)
+        static HeightGrid Grid(Vector2d origin, Func<int, int, double> z, double scale = 1)
         {
             var h = new double[N * N];
             for (int j = 0; j < N; ++j)
-                for (int i = 0; i < N; ++i) h[i + N * j] = z(i, j);
-            return new HeightGrid(h, N, N, origin.x, origin.y, 1.0);
+                for (int i = 0; i < N; ++i) h[i + N * j] = scale * z(i, j);
+            return new HeightGrid(h, N, N, origin.x, origin.y, scale);
         }
 
         static TerrainGridTin Tin(HeightGrid g, double eps)
@@ -59,23 +66,27 @@ namespace geometry3Sharp.Tests
         static bool FiniteLines(TerrainSafetyLines sl) => sl.Lines.All(l => l.All(p => ScenarioInputs.IsFinite(p.x) && ScenarioInputs.IsFinite(p.y) && ScenarioInputs.IsFinite(p.z)));
 
         // grid -> TIN -> volume difference -> cell volumes -> break lines; returns the TIN after and its longest crest
-        static (DMesh3 after, List<Vector3d> crest, TerrainVolumeDifference volume) Chain(Vector2d origin)
+        static (DMesh3 after, List<Vector3d> crest, TerrainVolumeDifference volume) Chain(Vector2d origin, double scale = 1)
         {
-            HeightGrid before = Grid(origin, (i, j) => Ground(i, j)), after = Grid(origin, (i, j) => Math.Min(Ground(i, j), Pit(i, j, -6, 1)));
-            DMesh3 tinBefore = Tin(before, Eps).Result, tinAfter = Tin(after, Eps).Result;
+            HeightGrid before = Grid(origin, (i, j) => Ground(i, j), scale), after = Grid(origin, (i, j) => Math.Min(Ground(i, j), Pit(i, j, -6, 1)), scale);
+            double eps = Eps * scale;
+            DMesh3 tinBefore = Tin(before, eps).Result, tinAfter = Tin(after, eps).Result;
 
             var exactVolume = new TerrainVolumeDifference(before.BuildMesh(), after.BuildMesh());
             Assert.True(exactVolume.Compute());
             var volume = new TerrainVolumeDifference(tinBefore, tinAfter);
             Assert.True(volume.Compute());
-            double area = (N - 1) * (N - 1);
+            double area = (N - 1) * (N - 1) * scale * scale;
             Assert.True(Math.Abs(volume.OverlapArea - area) <= 1e-9 * area, $"overlap area {volume.OverlapArea}");
-            // each TIN is within Eps of its grid: the volumes differ by at most 2 Eps over the area where they differ
-            Assert.True(Math.Abs(volume.CutVolume - exactVolume.CutVolume) <= 2 * Eps * (volume.CutArea + volume.FillArea),
+            // each TIN is within eps of its grid, so the thickness before - after differs by at most 2 eps at every point, and the cut
+            // max(0, before - after) too; it is nonzero only where one of the two pairs has cut: the volumes differ by at most 2 eps over
+            // the TINs' cut area plus the grids'
+            Assert.True(Math.Abs(volume.CutVolume - exactVolume.CutVolume) <= 2 * eps * (volume.CutArea + exactVolume.CutArea),
                 $"cut {volume.CutVolume} vs the grids' {exactVolume.CutVolume}");
-            Assert.True(volume.FillVolume <= 2 * Eps * volume.FillArea + 1e-9, $"spurious fill {volume.FillVolume} over {volume.FillArea} m2");
+            // after <= before on the grids, so the TINs' fill comes only from their error: at most 2 eps over the fill area
+            Assert.True(volume.FillVolume <= 2 * eps * volume.FillArea + 1e-9 * area * eps, $"spurious fill {volume.FillVolume} over {volume.FillArea} m2");
 
-            var cells = new TerrainCellVolumes(tinBefore, tinAfter, origin.x, origin.y, 10, 10, 8, 8);
+            var cells = new TerrainCellVolumes(tinBefore, tinAfter, origin.x, origin.y, 10 * scale, 10 * scale, 8, 8);
             Assert.True(cells.Compute());
             Assert.True(Math.Abs(cells.CutVolume.Sum() - volume.CutVolume) <= 1e-9 * volume.CutVolume, $"cells {cells.CutVolume.Sum()} vs {volume.CutVolume}");
             Assert.True(Math.Abs(cells.FillVolume.Sum() - volume.FillVolume) <= 1e-9 * Math.Max(1, volume.FillVolume));
@@ -119,13 +130,25 @@ namespace geometry3Sharp.Tests
         {
             var (after, crest, _) = OriginChain();
             const double D = 5;
-            var sl = new TerrainSafetyLines(after, new[] { crest }, D) { Mode = TerrainSafetyLines.Modes.Guaranteed };
+            var sl = new TerrainSafetyLines(after, new[] { crest }, D) { Mode = TerrainSafetyLines.Modes.Guaranteed, MaxSteinerPoints = 3 };   // no doubling rounds of the bound (time); the certificate is checked as it is
             Assert.True(sl.Compute(), sl.Status.ToString());
             Assert.NotEmpty(sl.Lines);
             Assert.True(FiniteLines(sl));
             Assert.True(sl.MinLineDistance >= D, $"MinLineDistance {sl.MinLineDistance}");
-            // not certified within the default 0.2 m excess on these slopes (documented: up to 44 % of the points above 20 cm)
-            Assert.True(sl.MaxExcess > 0 && ScenarioInputs.IsFinite(sl.MaxExcess));
+            AssertCertificate(sl, D);
+        }
+
+        // the certificate as the class defines it: certified exactly when the lines are at least D from the sources and at most
+        // ExcessTolerance beyond D along the terrain; the excess bounds are upper bounds of a distance beyond D, so not negative
+        static void AssertCertificate(TerrainSafetyLines sl, double D)
+        {
+            Assert.Equal(sl.MinLineDistance >= D && sl.MaxExcess <= sl.ExcessTolerance, sl.Certified);
+            Assert.Equal(sl.MaxExcess > sl.ExcessTolerance, sl.UncertifiedSegments > 0);
+            Assert.Equal(sl.Lines.Count, sl.Excess.Count);
+            for (int i = 0; i < sl.Lines.Count; ++i) {
+                Assert.Equal(sl.Lines[i].Count, sl.Excess[i].Count);
+                Assert.True(sl.Excess[i].All(x => x >= 0 && !double.IsNaN(x)), $"line {i}: a negative or NaN excess");
+            }
         }
 
         [Fact]
@@ -147,12 +170,12 @@ namespace geometry3Sharp.Tests
             Assert.True(max <= D + h, $"a line point at {max} horizontally (D + h = {D + h})");
         }
 
-        public static IEnumerable<object[]> Frames() => Similarity.Names2D().Where(n => (string)n[0] != "rotated z" && (string)n[0] != "rotated z, scale 1e-3, utm");
+        public static IEnumerable<object[]> Frames() => Similarity.Names2D();
 
-        // the grid lies on the axes (HeightGrid has no rotation): translations and scales of the plane, heights scaled with it
+        // the last step (safety lines) on the TIN and crest moved by every similarity of the plane (a TIN rotated about z is a terrain)
         [Theory]
         [MemberData(nameof(Frames))]
-        public void Pit_Chain_IsInvariant(string name)
+        public void Pit_SafetyLine_IsInvariant(string name)
         {
             Similarity s = Similarity.ByName(name);
             var (after, crest, _) = OriginChain();
@@ -179,16 +202,33 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // the whole chain again at UTM coordinates (grid origin 632117, 5712043): the same TIN size, crest and volumes
-        [Fact]
-        public void Pit_Chain_AtUtm_SameCrestAndVolumes()
+        // the steps before (grid -> TIN -> volumes -> cell volumes -> break lines) run again on the grids moved by the translations and
+        // scales of All2D(); a HeightGrid lies on the axes, so the rotations are left out here (the test above has them on the TIN)
+        public static IEnumerable<object[]> GridFrames() => Similarity.Names2D().Where(n => Similarity.ByName((string)n[0]).IsRotated == false);
+
+        [Theory]
+        [MemberData(nameof(GridFrames))]
+        public void Pit_GridToCrest_IsInvariant(string name)
         {
+            Similarity s = Similarity.ByName(name);
             var (after, crest, volume) = OriginChain();
-            var (afterUtm, crestUtm, volumeUtm) = Chain(new Vector2d(632117, 5712043));
-            Assert.Equal(after.TriangleCount, afterUtm.TriangleCount);
-            Assert.Equal(crest.Count, crestUtm.Count);
-            Assert.True(Math.Abs(volumeUtm.CutVolume - volume.CutVolume) <= 1e-9 * volume.CutVolume, $"cut {volumeUtm.CutVolume} vs {volume.CutVolume}");
-            Assert.True(Math.Abs(volumeUtm.FillVolume - volume.FillVolume) <= 1e-9 * Math.Max(1, volume.FillVolume));
+            var (afterMoved, crestMoved, volumeMoved) = Chain(new Vector2d(s.Translation.x, s.Translation.y), s.Scale);
+            double s3 = s.Scale * s.Scale * s.Scale;
+            if (s.IsExact) {
+                Assert.Equal(after.TriangleCount, afterMoved.TriangleCount);
+                Assert.Equal(crest.Select(p => s.Scale * p).ToList(), crestMoved);          // 2^k: the same bits
+                Assert.Equal(volume.CutVolume * s3, volumeMoved.CutVolume);
+                Assert.Equal(volume.FillVolume * s3, volumeMoved.FillVolume);
+            } else {
+                // other scales round the TIN's certified error tests differently at ties (2885 instead of 2886 triangles at 1e3): each
+                // TIN is certified on its own (Chain checks it against its grid), so the counts and the volumes agree up to that
+                Assert.InRange(afterMoved.TriangleCount, after.TriangleCount * 0.99, after.TriangleCount * 1.01);
+                // (the longest crest is not compared: one triangle more or less at a junction chains it differently, eg 45 instead of 31
+                // points at 1e3; TerrainBreakLines itself gives the same crests on the same TIN scaled by 1e3)
+                // both cut volumes are within 2 Eps x (their cut area + the grids') of the same grid volume
+                Assert.True(Math.Abs(volumeMoved.CutVolume / s3 - volume.CutVolume) <= 4 * Eps * (volume.CutArea + volumeMoved.CutArea / (s.Scale * s.Scale)),
+                    $"{name}: cut {volumeMoved.CutVolume / s3} vs {volume.CutVolume}");
+            }
         }
 
         [Fact]
@@ -217,7 +257,7 @@ namespace geometry3Sharp.Tests
             Assert.True(exact.Compute());
             Assert.True(Math.Abs(volume.OverlapArea - exact.OverlapArea) <= 1e-9 * exact.OverlapArea, $"{volume.OverlapArea} vs {exact.OverlapArea}");
             Assert.True(volume.OverlapArea < (N - 1) * (N - 1) - 50, "the holes are not in the footprint");
-            Assert.True(Math.Abs(volume.CutVolume - exact.CutVolume) <= 0.04 * (volume.CutArea + volume.FillArea));
+            Assert.True(Math.Abs(volume.CutVolume - exact.CutVolume) <= 0.04 * (volume.CutArea + exact.CutArea));     // 2 x eps, as in Chain
             var breaks = new TerrainBreakLines(tinAfter);
             Assert.True(breaks.Compute());
             return (tinAfter, breaks.Crests.OrderByDescending(c => c.Count).First());
@@ -243,11 +283,12 @@ namespace geometry3Sharp.Tests
         {
             var (after, crest) = NoData.Value;
             const double D = 12;
-            var g = new TerrainSafetyLines(new DMesh3(after), new[] { crest }, D) { Mode = TerrainSafetyLines.Modes.Guaranteed };
+            var g = new TerrainSafetyLines(new DMesh3(after), new[] { crest }, D) { Mode = TerrainSafetyLines.Modes.Guaranteed, MaxSteinerPoints = 3 };   // as above
             Assert.True(g.Compute(), g.Status.ToString());
             Assert.NotEmpty(g.Lines);
             Assert.True(FiniteLines(g));
             Assert.True(g.MinLineDistance >= D, $"MinLineDistance {g.MinLineDistance}");
+            AssertCertificate(g, D);
         }
     }
 }

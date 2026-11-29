@@ -79,7 +79,8 @@ namespace geometry3Sharp.Tests
                     Assert.Equal(ca, cb);
                     Assert.Equal(aa, ab);
                 } else {
-                    // the rounding of the moved coordinates relative to an edge (0.1): 1e-5 at UTM in millimetres
+                    // relative to the rounding of the moved coordinates (Resolution(2) = 1.3e-6 at "rotated, scale 1e-3, utm"): measured
+                    // at most 1.1 x Resolution(2) relative (Tutte's area distortion there); 100 x for margin
                     double tol = 1e-9 + 100 * s.Resolution(2);
                     Assert.True(Math.Abs(ca - cb) <= tol * ca, $"{pname} {name}: conformal {cb} vs {ca}");
                     Assert.True(Math.Abs(aa - ab) <= tol * Math.Max(aa, 1e-3), $"{pname} {name}: area {ab} vs {aa}");
@@ -119,6 +120,8 @@ namespace geometry3Sharp.Tests
         static DMesh3 DecimatedSphere(int triangles)
         {
             DMesh3 s = ScenarioInputs.BumpySphere(24, 0.15);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(s));
+            Assert.Equal(2, s.VertexCount - s.EdgeCount + s.TriangleCount);   // genus 0
             ScenarioInputs.Remesh(s, 0.06, 10, fixBoundary: false);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(s));
             DMesh3 d = ScenarioInputs.Reduce(s, triangles, fixBoundary: false);
@@ -136,9 +139,10 @@ namespace geometry3Sharp.Tests
             DMesh3 s = DecimatedSphere(1200);
             var atlas = new UVAtlasGenerator(s) { Method = method };
             bool ok = atlas.Compute();
-            // a single chart of a closed surface exceeds the distortion limits (documented: higher distortion); the layout stays valid
+            // a single chart of a closed surface has a higher distortion (documented), today above the limits (DistortionLimitExceeded);
+            // either status, the layout must be valid
             if (method == UVAtlasGenerator.Methods.SingleChart)
-                Assert.Equal(UVAtlasStatus.DistortionLimitExceeded, atlas.Status);
+                Assert.True(atlas.Status == UVAtlasStatus.Success || atlas.Status == UVAtlasStatus.DistortionLimitExceeded, atlas.Status.ToString());
             else
                 Assert.True(ok, $"{atlas.Status} {atlas.Error}");
             Assert.True(atlas.Overlap.IsInjective);

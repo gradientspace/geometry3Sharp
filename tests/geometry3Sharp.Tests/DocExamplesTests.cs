@@ -1255,13 +1255,15 @@ namespace geometry3Sharp.Tests
             for (int i = groundCount; i < csf.IsGround.Length; ++i)
                 Assert.False(csf.IsGround[i]);
         }
-            [Fact]
+
+        [Fact]
         public void RemeshedUVTransferExample_UVsSurviveRemeshAndDecimation()
         {
             DMesh3 src = ScenarioInputs.HeightGridMesh(40, 2.0, (x, y) => 0.15 * Math.Sin(3 * x) * Math.Cos(2 * y));
             src.EnableVertexUVs(Vector2f.Zero);
             foreach (int v in src.VertexIndices()) { Vector3d p = src.GetVertex(v); src.SetVertexUV(v, new Vector2f((float)p.x, (float)p.y)); }
-            DMesh3 m = RemeshedUVTransferExample.Run(src, 0.07, 600, out ParameterizationResult flat, out UVOverlap overlap);
+            DMesh3 m = RemeshedUVTransferExample.Run(src, 0.07, 600, out ParameterizationResult flat, out UVOverlap overlap, out int refused);
+            Assert.Equal(0, refused);
             Assert.True(m.TriangleCount <= 602);
             Assert.True(m.HasVertexUVs);
             foreach (int v in m.VertexIndices()) {
