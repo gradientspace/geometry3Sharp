@@ -260,25 +260,42 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void PartiallyReached_TracesTheReachedVertices_AndSaysUnreachedForTheRest()
+        public void ThinStrip_TracesOnlyWhatTheRunReached()
         {
-            var m = Grid(-1, -1e-8, 1, 1e-8, 21, 5, (x, y) => 0);          // aspect 1e8: the run leaves vertices unreached (the class remarks, limit 2)
-            int partial = 0, ok = 0;
+            // aspect 1e8 (the class remarks, limit 2): since #1792 the run ends with WindowLimit (or PartiallyReached); a trace then never claims a
+            // path: NotComputed after WindowLimit, Unreached for the unreached vertices, and an Ok only where its length matches the distance
+            var m = Grid(-1, -1e-8, 1, 1e-8, 21, 5, (x, y) => 0);
+            int limited = 0;
             foreach (int src in new[] { 10, 0 }) {
                 var g = new PolyhedralGeodesicDistance(m); var st = g.Compute(new[] { src });
-                if (st != PolyhedralGeodesicStatus.PartiallyReached) continue;
-                ++partial;
+                if (st != PolyhedralGeodesicStatus.Ok) ++limited;
                 foreach (int v in m.VertexIndices()) {
                     var r = g.TracePath(v);
-                    if (double.IsNaN(g.Distance[v])) Assert.Equal(PolyhedralGeodesicPathStatus.Unreached, r.Status);
+                    if (st == PolyhedralGeodesicStatus.WindowLimit) Assert.Equal(PolyhedralGeodesicPathStatus.NotComputed, r.Status);
+                    else if (double.IsNaN(g.Distance[v])) Assert.Equal(PolyhedralGeodesicPathStatus.Unreached, r.Status);
                     else {
-                        // an aspect ratio of 1e8 is beyond the tolerances of the unfolding (A.8): the trace may say TraceFailed, never a wrong Ok
                         Assert.True(r.Status == PolyhedralGeodesicPathStatus.Ok || r.Status == PolyhedralGeodesicPathStatus.TraceFailed);
-                        if (r.Status == PolyhedralGeodesicPathStatus.Ok) { Assert.Equal(src, r.Source); Assert.True(Math.Abs(r.Length - r.Distance) <= 1e-6 * r.Distance + 1e-6 * 2); ++ok; }
+                        if (r.Status == PolyhedralGeodesicPathStatus.Ok) Assert.True(Math.Abs(r.Length - r.Distance) <= 1e-6 * r.Distance + 1e-6 * 2);
                     }
                 }
             }
-            Assert.True(partial > 0 && ok > 10, $"{partial} partially reached runs");
+            Assert.True(limited >= 1, "the strip no longer shows the limit: the NotComputed and Unreached traces are not exercised here");
+        }
+
+        [Fact]
+        public void MaxDistance_TracesTheReachedVertices_AndSaysUnreachedForTheRest()
+        {
+            // the vertices beyond MaxDistance have no distance: their trace is Unreached, the others are paths of their distance
+            var m = Grid(1, 21, (x, y) => 0); int src = 10 * 21 + 10;
+            var g = new PolyhedralGeodesicDistance(m) { MaxDistance = 0.3 };
+            Assert.Equal(PolyhedralGeodesicStatus.Ok, g.Compute(new[] { src }));
+            int reached = 0, unreached = 0;
+            foreach (int v in m.VertexIndices()) {
+                var r = g.TracePath(v);
+                if (double.IsNaN(g.Distance[v])) { Assert.Equal(PolyhedralGeodesicPathStatus.Unreached, r.Status); ++unreached; }
+                else { Assert.Equal(PolyhedralGeodesicPathStatus.Ok, r.Status); Assert.Equal(src, r.Source); Assert.True(Math.Abs(r.Length - r.Distance) <= 1e-14 * r.Distance + 1e-15); ++reached; }
+            }
+            Assert.True(reached > 10 && unreached > 10, $"{reached} reached, {unreached} unreached");
         }
 
         [Fact]

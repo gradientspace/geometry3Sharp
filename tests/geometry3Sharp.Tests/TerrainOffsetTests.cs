@@ -161,6 +161,9 @@ namespace geometry3Sharp.Tests
             return intr.Find() ? ray.PointAt(intr.RayParameter).z : double.NaN;
         }
 
+        // Slow: a 200 x 200 m terrain of 80,000 triangles offset at a grid of 100 x 100 (2 to 3 s alone, 6.2 s in the full run); a coarser grid or terrain
+        // breaks the distance bound of the test (checked: 72 cells give 5.7 m at d = -5), so it is not made cheaper (#1773)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData(-5)]
         [InlineData(3)]

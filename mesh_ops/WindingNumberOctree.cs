@@ -261,6 +261,10 @@ namespace gs
                 rounded = CombineF(w);
             }
             float fv = (float)value, fr = (float)rounded;
+            // a small negative winding number rounds to -0: a node's own value must have the bits of a copy from a neighbour
+            // whose winding number rounded to +0 (#1878; the sign of zero otherwise followed the thread schedule)
+            if (fr == 0)
+                fr = 0;
             if (Math.Abs(fv - WindingIso) <= PropagateMargin)
                 return fv;
             if (Math.Abs(fr - WindingIso) > PropagateMargin && (fr > WindingIso) == (fv > WindingIso))
