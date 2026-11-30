@@ -1982,6 +1982,25 @@ namespace geometry3Sharp.Tests
             Assert.Equal(d, bb.Max.z, 12);
         }
 
+        [Theory]
+        [InlineData(4.0, 70.0)] [InlineData(10.0, 0.0)] [InlineData(10.0, 30.0)] [InlineData(20.0, 50.0)] [InlineData(30.0, 75.0)]
+        public void KnifeWedges_UnclampedOutward_MatchTheShiftedHalfSpaces(double dihedral, double tilt)
+        {
+            // A wedge with a knife edge of a 4 to 30 degree dihedral along x and an end cap tilted by up to 75 degrees: miters of
+            // up to 1 / sin 2 deg (29 d) at the edge and longer at its corners. With MiterLimit 1e4 nothing is clamped, and the
+            // result is the shifted half-spaces. (mutation shard mitered-offset-5: acute corners)
+            double h = 0.5 * dihedral * Math.PI / 180, t = tilt * Math.PI / 180;
+            var hs = new List<(Vector3d n, double b)> {
+                (new Vector3d(0, Math.Cos(h), Math.Sin(h)), 0), (new Vector3d(0, -Math.Cos(h), Math.Sin(h)), 0),
+                (-Vector3d.AxisZ, 1), (new Vector3d(Math.Cos(t), 0, Math.Sin(t)), 1), (-Vector3d.AxisX, 1) };
+            var faces = ConvexPolytopeOracle.Faces(hs);
+            var planes = ConvexPolytopeOracle.Active(hs, faces);
+            double d = 0.02;
+            var op = new MeshMiteredOffset { Mesh = ConvexPolytopeOracle.Mesh(faces), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = 1e4 };
+            Assert.True(op.Compute(), op.Error);
+            AssertMatchesOracle(op.Result, ConvexPolytopeOracle.Shifted(planes, d), $"knife {dihedral} / {tilt}", 1e-6);
+        }
+
         [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
