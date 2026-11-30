@@ -2002,6 +2002,57 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void ReflexSolidAndWedgeAroundOneEdge_Inward_IsTheSumOfTheInsets()
+        {
+            // Two prisms of height 1 meet only along the z axis edge: L, the square [-1,1]^2 cut to the sector 0 to 240 degrees
+            // (reflex at the edge), and W, the sector 270 to 330 degrees of it (convex). L's sector over 180 degrees gets an
+            // inward wedge at the non-manifold edge (mutation shard mitered-offset-2). The insets are disjoint, so the result is
+            // their sum: W's is its half-spaces shifted by -d; L is the union of two convex pieces, the square cut to the
+            // half-plane y >= 0 and to the half-plane on the interior side of the 240 degree ray, so its mitered inset is the
+            // union of those pieces' insets (inclusion-exclusion).
+            DMesh3 prism(Vector2d[] poly, int[][] capTris)
+            {
+                var m = new DMesh3();
+                int[] lo = poly.Select(q => m.AppendVertex(new Vector3d(q.x, q.y, 0))).ToArray();
+                int[] hi = poly.Select(q => m.AppendVertex(new Vector3d(q.x, q.y, 1))).ToArray();
+                foreach (var tri in capTris) {
+                    m.AppendTriangle(lo[tri[0]], lo[tri[2]], lo[tri[1]]);
+                    m.AppendTriangle(hi[tri[0]], hi[tri[1]], hi[tri[2]]);
+                }
+                for (int i = 0; i < poly.Length; ++i) {
+                    int j = (i + 1) % poly.Length;
+                    m.AppendTriangle(lo[i], lo[j], hi[j]);
+                    m.AppendTriangle(lo[i], hi[j], hi[i]);
+                }
+                return m;
+            }
+            Vector3d ray(double deg) => new Vector3d(Math.Cos(deg * Math.PI / 180), Math.Sin(deg * Math.PI / 180), 0);
+            // the outward normal of the face through the edge along the ray at deg, for a solid on the side of the angle inside
+            Vector3d sideNormal(double deg, double inside) { Vector3d r = ray(deg), n = new Vector3d(-r.y, r.x, 0); return n.Dot(ray(inside)) > 0 ? -n : n; }
+            Vector3d r240 = ray(240), r330 = ray(330);
+            DMesh3 L = prism(new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(-1, 1), new Vector2d(-1, -1), new Vector2d(-r240.x / r240.y, -1) },
+                new[] { new[] { 3, 4, 5 }, new[] { 3, 5, 0 }, new[] { 3, 0, 1 }, new[] { 3, 1, 2 } });
+            DMesh3 W = prism(new[] { new Vector2d(0, 0), new Vector2d(0, -1), new Vector2d(1, -1), new Vector2d(1, r330.y / r330.x) }, new[] { new[] { 0, 1, 2 }, new[] { 0, 2, 3 } });
+            var both = new DMesh3();
+            var editor = new MeshEditor(both);
+            editor.AppendMesh(L);
+            editor.AppendMesh(W);
+            double d = 0.1;
+            var op = new MeshMiteredOffset { Mesh = both, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "reflex + wedge inward");
+            double vol(IEnumerable<(Vector3d n, double b)> h) { var f = ConvexPolytopeOracle.Faces(h); return f.Count > 0 ? ConvexPolytopeOracle.Volume(f) : 0; }
+            var square = new List<(Vector3d n, double b)> { (Vector3d.AxisX, 1 - d), (-Vector3d.AxisX, 1 - d), (Vector3d.AxisY, 1 - d), (-Vector3d.AxisY, 1 - d), (Vector3d.AxisZ, 1 - d), (-Vector3d.AxisZ, -d) };
+            var ha = new[] { (-Vector3d.AxisY, -d) };
+            var hb = new[] { (sideNormal(240, 150), -d) };
+            double vL = vol(square.Concat(ha)) + vol(square.Concat(hb)) - vol(square.Concat(ha).Concat(hb));
+            var wPlanes = new List<(Vector3d n, double b)> { (Vector3d.AxisX, 1), (-Vector3d.AxisY, 1), (-Vector3d.AxisX, 0), (sideNormal(330, 300), 0), (Vector3d.AxisZ, 1), (-Vector3d.AxisZ, 0) };
+            Assert.Equal(Volume(W), vol(wPlanes), 12);
+            double vW = vol(ConvexPolytopeOracle.Shifted(wPlanes, -d));
+            Assert.Equal(vL + vW, Volume(op.Result), 9);
+        }
+
+        [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
             // Strictly convex 5-sided pyramid whose apex has two unequal oblique dual apices
