@@ -1581,11 +1581,11 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData("0 50 110 175 230 300", true)]     // three solids, all gaps below 180 degrees
-        [InlineData("0 30 40 70 200 240", true)]       // three solids, gaps of 10, 130 and 120 degrees
-        [InlineData("0 50 110 175", false)]            // two solids, an exterior gap of 185 degrees
-        [InlineData("20 60 75 120", false)]            // two solids with a narrow gap and one of 260 degrees
-        public void WedgesAroundOneEdge_NonManifoldEdge_MatchTheUnionOfThePerWedgeOracles(string angles, bool allGapsBelowPi)
+        [InlineData("0 50 110 175 230 300")]     // three solids, all gaps below 180 degrees
+        [InlineData("0 30 40 70 200 240")]       // three solids, gaps of 10, 130 and 120 degrees
+        [InlineData("0 50 110 175")]             // two solids, an exterior gap of 185 degrees
+        [InlineData("20 60 75 120")]             // two solids with a narrow gap and one of 260 degrees
+        public void WedgesAroundOneEdge_NonManifoldEdge_MatchTheUnionOfThePerWedgeOracles(string angles)
         {
             // convex wedge solids meet only along the z axis edge (0,0,0)-(0,0,1), at uneven angles: the edge has two faces
             // per solid, so the umbrellas, the radial order of its faces and the sectors over 180 degrees decide the result.

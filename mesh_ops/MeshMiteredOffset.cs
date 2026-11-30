@@ -580,7 +580,8 @@ namespace gs
                 }
             }
 
-            // 2b. Non-manifold convex edge sectors (> pi exterior on +n, > pi interior on -n).
+            // 2b. Non-manifold edge sectors: > pi interior on -n (Inward), > pi exterior on +n (DoubleSided), and in Outward mode the material sectors < pi, each the
+            // convex edge of its own solid (#1956: the union of the offsets of the solids; no wedge across a gap between two solids).
             for (int si = 0; si < nonManifoldSectors.Count; ++si) {
                 if (is_cancelled()) { fail(OffsetStatus.Cancelled, "cancelled"); return false; }
                 var s = nonManifoldSectors[si];
@@ -1565,7 +1566,7 @@ namespace gs
         /// <summary>
         /// Sorts an even-valence non-manifold edge cyclically using exact Orient3d radial order, arranges same-ray
         /// coplanar opposite-winding ties to alternate cleanly with their cyclic neighbors (handling both touching
-        /// exterior solids and cavity-touching-wall edges), links interior umbrella pairs, and collects &gt; pi sectors.
+        /// exterior solids and cavity-touching-wall edges), links interior umbrella pairs, and collects the &gt; pi sectors and the material sectors &lt; pi (own convex edges, #1956).
         /// </summary>
         static void collect_nonmanifold_sectors(Vector3d[] workVerts, Vector3d[] faceNormals, int uRef, int vRef,
             List<HalfEdgeInc> inc, Dictionary<long, List<int>> vertTriAdj, List<NonManifoldSector> sectorsOut)
@@ -1656,7 +1657,7 @@ namespace gs
                             uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false
                         });
                     } else if (sectorOrient > 0) {
-                        // (#union) a material sector of less than pi: a convex edge of its own solid, as a manifold edge of two faces
+                        // (#1956) a material sector of less than pi: a convex edge of its own solid, as a manifold edge of two faces
                         sectorsOut.Add(new NonManifoldSector {
                             uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false, ownConvex = true
                         });

@@ -77,9 +77,8 @@ namespace geometry3Sharp.Tests
         [InlineData("0 60 70 130")]        // gaps of 10 and 230 degrees
         [InlineData("0 40 50 100")]        // gaps of 10 and 260 degrees
         [InlineData("0 60 100 160")]       // gaps of 40 and 200 degrees
-        [InlineData("0 50 110 175")]       // one gap of 185 degrees
-        [InlineData("20 60 75 120")]       // a gap of 15 and one of 260 degrees
-        [InlineData("0 30 40 70 200 240")] // three solids, all gaps below 180 degrees (unchanged)
+        [InlineData("0 30 40 70 80 110")]  // three solids, gaps of 10, 10 and 250 degrees
+        [InlineData("0 60 70 180")]        // a gap of exactly 180 degrees
         public void Outward_SolidsTouchingAlongAnEdge_AreTheUnionOfTheirOffsets(string angles)
         {
             var wedges = WedgePlanes(angles);
@@ -102,6 +101,7 @@ namespace geometry3Sharp.Tests
 
         // the miter limit clamps the wedges' spikes (a bevel plane at the shared edge's corners): the solids' union of the single offsets with the same limit
         [Theory]
+        [InlineData("0 60 70 130", 4.0)]       // the default limit
         [InlineData("0 60 70 130", 1.5)]
         [InlineData("0 40 50 100", 1.2)]
         public void Outward_SolidsTouchingAlongAnEdge_WithAMiterLimit_AreTheUnionOfTheSingleOffsets(string angles, double miterLimit)
@@ -151,6 +151,31 @@ namespace geometry3Sharp.Tests
             op.Distance = D;
             Assert.True(op.Compute());
             Assert.Equal("", Invariance.Difference(first, op.Result));
+        }
+
+        // two unit cubes touching along an edge, as in the polyhedra count test
+        static DMesh3 TouchingCubes()
+        {
+            var m = new DMesh3();
+            foreach (var c in new[] { new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 0.5) }) {
+                var g = new TrivialBox3Generator { Box = new Box3d(c, new Vector3d(0.5, 0.5, 0.5)) };
+                g.Generate();
+                new MeshEditor(m).AppendMesh(g.MakeDMesh());
+            }
+            return m;
+        }
+
+        // DoubleSided is not part of the fix (#1956): it still treats solids touching along an edge as merged, as before. Pinned by the polyhedra count
+        // and the volume: these are the values of master (not derived independently); the pin is that the own-sector wedges of Outward are not
+        // emitted in this mode (with them the count is 88)
+        [Fact]
+        public void DoubleSided_SolidsTouchingAlongAnEdge_AreUnchanged()
+        {
+            var op = new MeshMiteredOffset { Mesh = TouchingCubes(), Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = D };
+            Assert.True(op.Compute(), op.Status + ": " + op.Error);
+            AssertClosedManifoldFinite(op.Result, "double sided");
+            Assert.Equal(86, op.PolyhedraCount);
+            Assert.Equal(2.384, Invariance.Volume(op.Result), 3);
         }
     }
 }
