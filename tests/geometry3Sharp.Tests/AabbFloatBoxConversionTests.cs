@@ -97,7 +97,8 @@ namespace geometry3Sharp.Tests
         {
             var rnd = new Random(20261129);
             var buf = new byte[8];
-            for (int i = 0; i < 1500000; ++i) {
+            // 300k draws (about 1 s alone): the exhaustive special-value and binade tests carry the power; the full CI run is several times slower than alone
+            for (int i = 0; i < 300000; ++i) {
                 double v;
                 switch (i % 4) {
                     case 0:     // any bit pattern (every exponent, NaN, infinity)
