@@ -586,7 +586,20 @@ namespace gs
                 var s = nonManifoldSectors[si];
                 if (patchId[s.triA] == patchId[s.triB])
                     continue;
-                if (s.isExterior && doPos) {
+                if (s.ownConvex) {
+                    // Outward: the offset of the input is the union of the offsets of its solids (also where solids touch along an edge): each
+                    // material sector of less than pi has the miter wedge of its own two faces, as a manifold convex edge
+                    if (Mode == OffsetModes.Outward && doPos
+                        && emit_edge_wedge(combined, workVerts[s.uRef], workVerts[s.vRef], s.uRef, s.vRef, workVerts[s.oppA],
+                            faceNormal[s.triA], faceNormal[s.triB], dWork, MiterLimit, isNegSide: false, s.triA, s.triB,
+                            vertUmbrellas, vertTriToUmb, faceNormal, out var ownBevel)) {
+                        polyCount++;
+                        record_vertex_convex_edge(vertPosConvexEdges, s.uRef, s.vRef, s.triA, s.triB, ownBevel, partnerNormal: null);
+                    }
+                    continue;
+                }
+                // (Outward: no wedge across the gap between two solids, that is the offset of the solids merged, not their union)
+                if (s.isExterior && doPos && Mode != OffsetModes.Outward) {
                     if (emit_edge_wedge(combined, workVerts[s.uRef], workVerts[s.vRef], s.uRef, s.vRef, workVerts[s.oppA],
                         faceNormal[s.triA], faceNormal[s.triB], dWork, MiterLimit, isNegSide: false, s.triA, s.triB,
                         vertUmbrellas, vertTriToUmb, faceNormal, out var bevelPlane)) {
@@ -851,6 +864,8 @@ namespace gs
         {
             public int uRef, vRef, triA, triB, oppA;
             public bool isExterior;
+            // a material sector of less than pi between two faces of one solid (Outward mode): the convex edge of that solid alone
+            public bool ownConvex;
         }
 
         struct ConvexEdgeInfo
@@ -1639,6 +1654,11 @@ namespace gs
                     if (sectorOverPi) {
                         sectorsOut.Add(new NonManifoldSector {
                             uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false
+                        });
+                    } else if (sectorOrient > 0) {
+                        // (#union) a material sector of less than pi: a convex edge of its own solid, as a manifold edge of two faces
+                        sectorsOut.Add(new NonManifoldSector {
+                            uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false, ownConvex = true
                         });
                     }
                 } else if (curFwd && !nxtFwd) {
