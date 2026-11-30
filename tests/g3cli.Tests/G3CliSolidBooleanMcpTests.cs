@@ -312,7 +312,7 @@ namespace g3cli.Tests
             Assert.Equal(ResultCodes.Ok, S(r2["result"]["structuredContent"]["code"]));
             AssertValidClosedSolid(okOut, 12.0);
 
-            // Server-level defaultTimeoutMs also cancels cleanly, and explicit timeout_ms=0 overrides it
+            // Server-level defaultTimeoutMs also cancels cleanly, and explicit timeout_ms=0 cannot lift it (the server limit is a cap)
             var timedServer = Server(defaultTimeoutMs: 1);
             JsonObject r3 = Handle(timedServer, Call(3, "solid_boolean", new JsonObject() {
                 ["a"] = s1Path, ["b"] = s2Path, ["output"] = cancelOut, ["op"] = "union"
@@ -321,10 +321,11 @@ namespace g3cli.Tests
 
             string overrideOut = m.Path_("to_override.obj");
             JsonObject r4 = Handle(timedServer, Call(4, "solid_boolean", new JsonObject() {
-                ["a"] = m.Cube, ["b"] = m.Shifted, ["output"] = overrideOut, ["op"] = "union", ["timeout_ms"] = 0
+                ["a"] = s1Path, ["b"] = s2Path, ["output"] = overrideOut, ["op"] = "union", ["timeout_ms"] = 0
             }));
-            Assert.False(B(r4["result"]["isError"]), r4.ToJsonString());
-            AssertValidClosedSolid(overrideOut, 12.0);
+            Assert.True(B(r4["result"]["isError"]), r4.ToJsonString());
+            Assert.Equal(ResultCodes.Cancelled, S(r4["result"]["structuredContent"]["code"]));
+            Assert.False(File.Exists(overrideOut));
 
             // Negative timeout_ms is invalid_arguments
             JsonObject r5 = Handle(server, Call(5, "solid_boolean_diagnose", new JsonObject() {
@@ -491,7 +492,7 @@ namespace g3cli.Tests
             JsonObject edgeMapped = Commands.MapRemediationParameterDelta(edgeRem, 2, 0);
             Assert.Equal("grid_before_fallback,grid_after_rounding_not_clean", S(edgeMapped["automatic_steps"]));
             Assert.Equal("sheet", S(edgeMapped["input_roles"]));
-            Assert.Equal("", S(edgeMapped["unknown_custom_option"]));
+            Assert.False(edgeMapped.ContainsKey("unknown_custom_option"));      // only inputSchema keys are emitted
             Assert.Equal("not_a_number", S(edgeMapped["max_deviation"]));
         }
 

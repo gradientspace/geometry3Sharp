@@ -37,7 +37,8 @@ namespace g3cli
             });
             c.Params.Add(new Param("more", ParamType.String, "further input mesh files, separated by ';' (in the order a, b, these)"));
             c.Params.Add(new Param("input_roles", ParamType.String,
-                "optional per-input roles separated by ',' or ';' ('solid' or 'sheet', e.g. 'solid,sheet'); omitted entries stay unstated so Difference auto-routes open tools"));
+                "optional per-input roles separated by ',' or ';' ('solid' or 'sheet', e.g. 'solid,sheet'), in input order; no empty entries. " +
+                "Only trailing entries can be omitted: inputs after the last entry stay unstated, so a Difference auto-routes open tools there"));
             c.Params.Add(new Param("uncut_side", ParamType.String,
                 "for Difference with sheets: side of components of 'a' untouched by any sheet (SolidBooleanPipeline.UncutSide)") {
                 Default = "refuse", Enum = new[] { "refuse", "outside", "inside" }
@@ -120,12 +121,13 @@ namespace g3cli
                 c.Params.Add(new Param("max_pieces", ParamType.Integer,
                     "optional ExactMeshBoolean.MaxPieces piece budget override (0 = library default)") { Default = 0 });
                 c.Params.Add(new Param("diagnose_only", ParamType.Boolean,
-                    "run fast O(V+T) SolidBooleanPipeline.Diagnose() only without running the boolean or writing output") { Default = false });
+                    "run fast O(V+T) SolidBooleanPipeline.Diagnose() only without running the boolean or writing output; " +
+                    "'output' and 'policy' are refused with it (invalid_arguments)") { Default = false });
                 c.Params.Add(SelfIntersections());
                 c.Params.Add(Binary());
             }
             c.Params.Add(new Param("timeout_ms", ParamType.Integer,
-                "optional cooperative cancellation timeout in milliseconds (0 = no timeout; overrides MCP --timeout-ms default)"));
+                "optional cooperative cancellation timeout in milliseconds (0 = no extra limit); over MCP the server's --timeout-ms still applies, the shorter one wins"));
         }
 
         static Command SolidBoolean()
@@ -158,9 +160,24 @@ namespace g3cli
             return c;
         }
 
+        /// <summary>
+        /// Test seam: called on the calling thread with the configured pipeline right before Diagnose() or Compute()
+        /// (after the file reads and their cancellation checks), so a test can cancel the token while the pipeline runs.
+        /// Thread-static, so parallel tests do not see each other's hooks; null in production.
+        /// </summary>
+        [ThreadStatic]
+        internal static Action<SolidBooleanPipeline> SolidBooleanBeforeRunHook;
+
         static JsonObject RunSolidBooleanCore(Args args, bool forceDiagnoseOnly)
         {
             bool diagnoseOnly = forceDiagnoseOnly || (args.Has("diagnose_only") && args.Bool("diagnose_only"));
+            if (diagnoseOnly && !forceDiagnoseOnly) {
+                // diagnose_only writes nothing and applies no acceptance policy: refuse the parameters it would ignore
+                if (args.Has("output"))
+                    throw new CommandException(ResultCodes.InvalidArguments, "'output' cannot be combined with 'diagnose_only' (diagnose_only writes no file)");
+                if (args.Has("policy"))
+                    throw new CommandException(ResultCodes.InvalidArguments, "'policy' cannot be combined with 'diagnose_only' (diagnose_only applies no acceptance policy)");
+            }
             string outputPath = (!diagnoseOnly && args.Has("output")) ? args.String("output") : null;
             if (!diagnoseOnly) {
                 if (string.IsNullOrWhiteSpace(outputPath))
@@ -290,6 +307,7 @@ namespace g3cli
                     pipe.ConfigureBoolean = b => b.MaxPieces = maxPieces;
             }
 
+            SolidBooleanBeforeRunHook?.Invoke(pipe);
             if (diagnoseOnly) {
                 bool wouldSucceed = pipe.Diagnose();
                 var diagOut = new JsonObject() {
@@ -302,7 +320,7 @@ namespace g3cli
                     ["pipeline_status"] = ToSnake(pipe.Status.ToString()),
                     ["error"] = pipe.Error,
                     ["input_diagnostics"] = SerializeInputDiagnostics(pipe.Report.InputDiagnostics),
-                    ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles),
+                    ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles, autoSteps),
                     ["warnings"] = Warnings(warnings),
                 };
                 if (pipe.Status == SolidBooleanPipeline.PipelineStatus.Cancelled) {
@@ -329,7 +347,7 @@ namespace g3cli
                     ["result_kind"] = ToSnake(pipe.Report.ResultKind.ToString()),
                     ["report"] = SerializeSolidBooleanReport(pipe.Report),
                     ["input_diagnostics"] = SerializeInputDiagnostics(pipe.Report.InputDiagnostics),
-                    ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles),
+                    ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles, autoSteps),
                     ["warnings"] = Warnings(warnings),
                 };
                 throw new CommandException(failCode,
@@ -351,7 +369,7 @@ namespace g3cli
                         ["result_kind"] = ToSnake(pipe.Report.ResultKind.ToString()),
                         ["report"] = SerializeSolidBooleanReport(pipe.Report),
                         ["input_diagnostics"] = SerializeInputDiagnostics(pipe.Report.InputDiagnostics),
-                        ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles),
+                        ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles, autoSteps),
                         ["warnings"] = Warnings(warnings),
                     };
                     throw new CommandException(ResultCodes.PolicyRefused,
@@ -373,7 +391,7 @@ namespace g3cli
                 ["empty_result"] = pipe.Result.TriangleCount == 0,
                 ["report"] = SerializeSolidBooleanReport(pipe.Report),
                 ["input_diagnostics"] = SerializeInputDiagnostics(pipe.Report.InputDiagnostics),
-                ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles),
+                ["remediations"] = SerializeRemediations(pipe.Report.Remediations, files.Count, maxPieces, roles, autoSteps),
                 ["mesh"] = MeshReport.Metrics(pipe.Result, args.Bool("self_intersections")),
                 ["warnings"] = Warnings(warnings),
             };
@@ -426,7 +444,8 @@ namespace g3cli
                 c.Params.Add(Binary());
             }
             c.Params.Add(new Param("timeout_ms", ParamType.Integer,
-                "optional cooperative cancellation timeout in milliseconds (0 = no timeout)"));
+                "optional timeout in milliseconds (0 = no extra limit), checked between steps only (file reads, before and after the extension, " +
+                "before the write): it does not stop a running extension (MeshSheetExtension takes no cancellation token)"));
         }
 
         static Command SheetExtend()
@@ -623,9 +642,14 @@ namespace g3cli
 
         static List<ExactMeshBoolean.InputRole> ParseInputRoles(string text, int maxCount, string paramName)
         {
-            string[] parts = text.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0)
+            string[] parts = text.Split(new[] { ',', ';' });
+            if (parts.All(p => p.Trim().Length == 0))
                 throw new CommandException(ResultCodes.InvalidArguments, $"'{paramName}' contains no roles (expected 'solid' or 'sheet')");
+            for (int i = 0; i < parts.Length; ++i) {
+                if (parts[i].Trim().Length == 0)
+                    throw new CommandException(ResultCodes.InvalidArguments,
+                        $"'{paramName}': entry {i} is empty (every entry must be 'solid' or 'sheet'; only trailing entries can be omitted)");
+            }
             if (parts.Length > maxCount)
                 throw new CommandException(ResultCodes.InvalidArguments, $"'{paramName}' has {parts.Length} entries, at most {maxCount}");
             var roles = new List<ExactMeshBoolean.InputRole>(parts.Length);
@@ -727,13 +751,23 @@ namespace g3cli
         }
 
         /// <summary>
-        /// Maps a SolidBooleanRemediation's ParameterDelta (C# member names) 1-to-1 to solid_boolean CLI/MCP parameter names and typed JSON values.
+        /// Maps a SolidBooleanRemediation's ParameterDelta (C# member names) to solid_boolean CLI/MCP parameter names and typed JSON values.
+        /// Only parameters of the solid_boolean inputSchema are emitted; a key without one (none today) is left out and, if
+        /// <paramref name="unmapped"/> is given, recorded there under its C# name. The values are the full new parameter values for
+        /// the current call: AutomaticSteps flags are OR-ed into <paramref name="currentAutomaticSteps"/> (null: the delta's flags alone),
+        /// ConfigureBoolean=MaxPieces doubles <paramref name="currentMaxPieces"/>, and InputRoles keeps <paramref name="currentRoles"/>.
+        /// InputRoles is not 1-to-1 with 3+ inputs: input_roles is a list in input order with no "unstated" entry, so to state the
+        /// role of input k every input before k must be stated too; positions before k that the current call left unstated are
+        /// filled with "solid" (what an unstated closed input is). An open tool that a Difference auto-routed there loses its
+        /// auto-routing; the caller restates it as "sheet" if that is what it is (docs/mesh-commands.md).
         /// </summary>
         internal static JsonObject MapRemediationParameterDelta(
             SolidBooleanRemediation r,
             int inputCount,
             int currentMaxPieces = 0,
-            IReadOnlyList<ExactMeshBoolean.InputRole> currentRoles = null)
+            IReadOnlyList<ExactMeshBoolean.InputRole> currentRoles = null,
+            SolidBooleanPipeline.AutomaticStepModes? currentAutomaticSteps = null,
+            JsonObject unmapped = null)
         {
             var delta = new JsonObject();
             if (r?.ParameterDelta == null)
@@ -747,11 +781,24 @@ namespace g3cli
                 bool.TryParse(s, out bool v) ? (JsonNode)v : (s ?? "");
             static string SafeSnake(string s) =>
                 string.IsNullOrEmpty(s) ? "" : ToSnake(s);
-            static string SafeFlagsSnake(string s)
+            static string AutomaticStepsValue(string s, SolidBooleanPipeline.AutomaticStepModes? current)
             {
-                if (string.IsNullOrEmpty(s)) return "";
-                return string.Join(",", s.Split(new[] { ',', '|', ';' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(p => ToSnake(p.Trim())));
+                // the call's flags OR the delta's flags, in enum order; a name that is no flag is kept at the end (ParseAutomaticSteps rejects it)
+                var mode = current ?? SolidBooleanPipeline.AutomaticStepModes.None;
+                var unknown = new List<string>();
+                foreach (string p in (s ?? "").Split(new[] { ',', '|', ';' }, StringSplitOptions.RemoveEmptyEntries)) {
+                    string t = p.Trim();
+                    if (Enum.TryParse(t, false, out SolidBooleanPipeline.AutomaticStepModes f) && Enum.IsDefined(typeof(SolidBooleanPipeline.AutomaticStepModes), f))
+                        mode |= f;
+                    else if (t.Length > 0 && !unknown.Contains(ToSnake(t)))
+                        unknown.Add(ToSnake(t));
+                }
+                var flags = new List<string>();
+                foreach (SolidBooleanPipeline.AutomaticStepModes f in Enum.GetValues(typeof(SolidBooleanPipeline.AutomaticStepModes)))
+                    if (f != SolidBooleanPipeline.AutomaticStepModes.None && (mode & f) == f)
+                        flags.Add(ToSnake(f.ToString()));
+                flags.AddRange(unknown);
+                return flags.Count == 0 ? "none" : string.Join(",", flags);
             }
 
             foreach (var kv in r.ParameterDelta.OrderBy(k => k.Key, StringComparer.Ordinal)) {
@@ -821,7 +868,7 @@ namespace g3cli
                         delta["min_thickness"] = ParseDoubleNode(val);
                         break;
                     case "AutomaticSteps":
-                        delta["automatic_steps"] = SafeFlagsSnake(val);
+                        delta["automatic_steps"] = AutomaticStepsValue(val, currentAutomaticSteps);
                         break;
                     case "InputGrid":
                         delta["input_grid"] = ParseDoubleNode(val);
@@ -832,8 +879,8 @@ namespace g3cli
                                 ? Math.Min((long)int.MaxValue, (long)currentMaxPieces * 2L)
                                 : 2000000L;
                             delta["max_pieces"] = (int)Math.Max(2000000L, doubled);
-                        } else if (val.Length > 0) {
-                            delta[SafeSnake(val)] = true;
+                        } else if (unmapped != null) {
+                            unmapped[key] = val;
                         }
                         break;
                     case "SheetExtension":
@@ -846,8 +893,9 @@ namespace g3cli
                         delta["separate_self_contacts"] = ParseDoubleNode(val);
                         break;
                     default:
-                        if (key.Length > 0)
-                            delta[SafeSnake(key)] = SafeSnake(val);
+                        // not a solid_boolean parameter: never emit a key outside the inputSchema
+                        if (unmapped != null && key.Length > 0)
+                            unmapped[key] = val;
                         break;
                 }
             }
@@ -858,7 +906,8 @@ namespace g3cli
             List<SolidBooleanRemediation> remediations,
             int inputCount,
             int currentMaxPieces,
-            IReadOnlyList<ExactMeshBoolean.InputRole> currentRoles = null)
+            IReadOnlyList<ExactMeshBoolean.InputRole> currentRoles,
+            SolidBooleanPipeline.AutomaticStepModes currentAutomaticSteps)
         {
             var arr = new JsonArray();
             if (remediations == null) return arr;
@@ -867,16 +916,21 @@ namespace g3cli
                 if (r.Metrics != null)
                     foreach (var kv in r.Metrics.OrderBy(k => k.Key, StringComparer.Ordinal))
                         metrics[kv.Key] = MeshReport.Num(kv.Value);
-                arr.Add(new JsonObject() {
+                var unmapped = new JsonObject();
+                JsonObject delta = MapRemediationParameterDelta(r, inputCount, currentMaxPieces, currentRoles, currentAutomaticSteps, unmapped);
+                var item = new JsonObject() {
                     ["action_id"] = r.ActionId,
                     ["risk"] = ToSnake(r.Risk.ToString()),
                     ["requires_intent_confirmation"] = r.RequiresIntentConfirmation,
                     ["target_input"] = r.TargetInput,
-                    ["parameter_delta"] = MapRemediationParameterDelta(r, inputCount, currentMaxPieces, currentRoles),
+                    ["parameter_delta"] = delta,
                     ["assumption"] = r.Assumption,
                     ["metrics"] = metrics,
                     ["witness_point"] = r.HasWitnessPoint ? MeshReport.Vec(r.WitnessPoint) : null,
-                });
+                };
+                if (unmapped.Count > 0)
+                    item["unmapped_parameter_delta"] = unmapped;
+                arr.Add(item);
             }
             return arr;
         }

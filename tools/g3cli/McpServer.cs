@@ -148,16 +148,12 @@ namespace g3cli
             try {
                 Args args = cmd.ParseJson(arguments);
                 args.IsMcp = true;
-                if (args.Has("timeout_ms")) {
-                    // Commands.Run validates timeout_ms >= 0 and applies the CancellationTokenSource
-                    result = Commands.Run(cmd, args);
-                } else if (defaultTimeoutMs > 0) {
-                    using var cts = new CancellationTokenSource(defaultTimeoutMs);
+                // The operator's --timeout-ms caps every call: a per-call timeout_ms (validated >= 0 by Commands.Run) is linked
+                // to it, so the shorter one wins, and timeout_ms = 0 adds no extra limit (it cannot switch the server limit off).
+                using var cts = defaultTimeoutMs > 0 ? new CancellationTokenSource(defaultTimeoutMs) : null;
+                if (cts != null)
                     args.Cancellation = cts.Token;
-                    result = Commands.Run(cmd, args);
-                } else {
-                    result = Commands.Run(cmd, args);
-                }
+                result = Commands.Run(cmd, args);
             } catch (CommandException e) {
                 result = Commands.Error(cmd.Name, e);
             }
