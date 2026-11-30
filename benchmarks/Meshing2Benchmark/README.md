@@ -553,6 +553,21 @@ meshes the cases with `QualityMesh2` (default and constrained quality) and integ
 size) over the output; it prints the triangles per unit of I for ours and for the reference counts of MESHING2D_GRADING.md.
 Results and reading: [GEOGRAM_MEASUREMENTS_2026-11.md](../../docs/research/GEOGRAM_MEASUREMENTS_2026-11.md), item 2.
 
+## Quality statistics per angle bound (2026-11-30, grading step 0)
+
+`dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained] [--reduce] [--smooth n]`
+meshes each case with `QualityMesh2` at its own minimum angle and at 20, 30 and 33 degrees (`AngleStats.cs`) and prints per run:
+triangles and vertices, the reference row where one is recorded (only the rows of
+[MESHING2D_REFERENCE_COMPARISON.md](../../docs/design/MESHING2D_REFERENCE_COMPARISON.md) section 3 and
+[MESHING2D_GRADING.md](../../docs/design/MESHING2D_GRADING.md) section 1) and the ratio to it, the smallest, median smallest and
+largest angle, the share of triangles with a smallest angle below 20 / 30 degrees and a largest angle above 90 / 120 / 150 degrees,
+for the cluster cases the vertices per octave of distance from the cluster (octaves from 4 eps to 1/4), the mesher time (median of
+`--repeats`) and the oracle's verdict. Cases: the catalogue rows named, and procedural inputs `p/cluster-k` (f-11's three points at
+2^-k), `p/pair-k` (two points 2^-k apart), `p/slit-k` (a hole 2^-k wide), `p/random-n` (n random integer points), `p/comb-n` (n
+teeth). `--reduce` and `--smooth` switch on the existing post-passes O14 and O15. Raw output:
+[perf/angles-2026-11-30-net10.txt](perf/angles-2026-11-30-net10.txt) (master cfdc5540; default mode, constrained mode, then
+`--reduce`). Every run is judged ok. The reading is in [MESHING2D_GRADING.md](../../docs/design/MESHING2D_GRADING.md) section 5.
+
 ## The planar-map stress measurement (2026-11-22)
 
 `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- planarmap [--kinds soup,bundle,pencil-exact,pencil-near,junction-ulp,junction-tiny,overlap-exact,overlap-near,tchain] [--sizes small,large|<n>] [--tolerances 0,9.5367431640625e-07] [--repeats 3] [--judge [--judge-limit 40000]]`
