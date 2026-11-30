@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Linq;
 using g3;
 using gs;
@@ -33,16 +32,8 @@ namespace geometry3Sharp.Tests
             public NeedsCoresFact() { if (Environment.ProcessorCount < 2) Skip = "the parallel path needs at least 2 processors"; }
         }
 
-        // proof that the parallel path ran: the implicit function records the threads that call it
-        sealed class Witness : BoundedImplicitFunction3d
-        {
-            readonly BoundedImplicitFunction3d inner;
-            readonly ConcurrentDictionary<int, bool> threads = new ConcurrentDictionary<int, bool>();
-            public Witness(BoundedImplicitFunction3d inner) { this.inner = inner; }
-            public double Value(ref Vector3d pt) { threads[Environment.CurrentManagedThreadId] = true; return inner.Value(ref pt); }
-            public AxisAlignedBox3d Bounds() => inner.Bounds();
-            public int Threads => threads.Count;
-        }
+        // (no assertion that the parallel loop ran on a second thread: on a loaded runner a loop can run entirely on the calling thread, so it
+        // would depend on scheduling, #1883. The loop-order adversary (SerialOrderOnThisThread) covers the schedules instead.)
 
         static BoundedImplicitFunction3d Blob()
         {
@@ -70,14 +61,13 @@ namespace geometry3Sharp.Tests
         [NeedsCoresFact]
         public void Generate_ParallelEqualsSerial_LoopOrdersAndRepeatedRuns()
         {
-            var w = new Witness(Blob());
-            DMesh3 serial = Run(w, false);
+            BoundedImplicitFunction3d blob = Blob();
+            DMesh3 serial = Run(blob, false);
             AssertResult(serial);
             foreach (int order in Orders)
-                Assert.Equal("", Invariance.Difference(serial, Serial(order, () => Run(w, true))));
+                Assert.Equal("", Invariance.Difference(serial, Serial(order, () => Run(blob, true))));
             for (int k = 0; k < 6; ++k)
-                Assert.Equal("", Invariance.Difference(serial, Run(w, true)));
-            Assert.True(w.Threads > 1, "the parallel path never ran on a second thread");
+                Assert.Equal("", Invariance.Difference(serial, Run(blob, true)));
         }
 
         // the loop orders alone (one thread): they need no second core, so they also run where the test above is skipped

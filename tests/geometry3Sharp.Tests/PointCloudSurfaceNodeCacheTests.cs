@@ -81,18 +81,21 @@ namespace geometry3Sharp.Tests
         {
             List<Vector3d> pts = Sphere(400);
             var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.2 };
-            Assert.True(parallel.Compute(), parallel.Status + " " + parallel.Error);
+            Assert.True(parallel.Compute(), "parallel Compute: " + parallel.Status + " " + parallel.Error);
             ulong h = Hash(parallel.Result);
             long nodes = parallel.LatticeNodes;
             var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.2 };
-            Assert.True(serial.Compute());
+            Assert.True(serial.Compute(), "serial Compute: " + serial.Status + " " + serial.Error);
             Assert.Equal(h, Hash(serial.Result));
             Assert.Equal(nodes, serial.LatticeEvaluations);         // (serial: exactly once per node)
-            Assert.True(parallel.Compute());
-            Assert.True(parallel.DenseNodeCache);
+            Assert.True(parallel.Compute(), "parallel Compute, second run on the instance: " + parallel.Status + " " + parallel.Error);
+            Assert.True(parallel.DenseNodeCache, "the dense node cache was not used (the grid is small enough for it)");
             Assert.Equal(h, Hash(parallel.Result));
             Assert.Equal(nodes, parallel.LatticeNodes);
-            Assert.True(parallel.LatticeEvaluations <= 1.1 * nodes);
+            // (parallel: every node is evaluated at least once; two threads can evaluate the same node before either stores it, so there is
+            // no upper bound that does not depend on the schedule, #1940: the exact count is the serial assertion above)
+            Assert.True(nodes <= parallel.LatticeEvaluations,
+                "parallel evaluations " + parallel.LatticeEvaluations + " are fewer than the " + nodes + " lattice nodes");
         }
     }
 }
