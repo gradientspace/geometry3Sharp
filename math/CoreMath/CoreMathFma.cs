@@ -305,7 +305,12 @@ namespace g3.CoreMathPort
             double xl, xh, sl, sh, vl, vh;
             (xh, xl) = dekkerProd(x, y);
 
-            if (!IsNormalD(xh))
+            // |xh| < 2^-969 (biased exponent below 54): the partial products of the Dekker split (al*bl, al*bh) fall into the subnormal range,
+            // so the error term xl is inexact. xl + sl can still be a normal number (z large), and a tie that depends on the sign of the true
+            // error term then rounds the wrong way (1 ulp off). Such products go to Fallback. For |xh| >= 2^-969 xl is exact
+            // (and the overflow of the split gives NaN, which fails the IsNormalD(vh) test below), so vh needs no bound of its own: it only has
+            // to be normal for the 0.875 / 1.125 correction.
+            if (!IsNormalD(xh) || ((Polyfill.DoubleToUInt64Bits(xh) >> 52) & 0x7ff) < 54)
             {
                 return double.NaN;
             }
