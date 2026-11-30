@@ -1852,6 +1852,47 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1.8 * 1.8 * 1.8, Volume(nested.Result), 9);
         }
 
+        [Theory]
+        [InlineData(0.1)] [InlineData(0.25)]
+        public void DoubleSided_OpenFanAroundOneVertex_IsTheUnionOfSlabsAndCreaseMiters(double d)
+        {
+            // An open fan around the origin: the floor z = 0 (unit square), a wall x = 0 (unit square) and a triangle in y = 0
+            // over the floor's edge, (0,0,0) (1,0,0) (1,0,1); the wall and the triangle meet only at the origin, so it is a
+            // boundary vertex with three face normals and two creases convex on the same side (below): its corner polyhedron
+            // (the cube [-d,0]^3) is cut away by the rim plane of the wall's free edge (mutation shards mitered-offset-2 and -5,
+            // the boundary edges and rim planes). Thickened by +/-d it is the union of the three slabs and the two 90 degree
+            // crease miters (d x d squares below the creases); the corner octant stays empty. The oracle volume by
+            // inclusion-exclusion over these convex pieces.
+            var m = new DMesh3();
+            void quad(Vector3d a, Vector3d b, Vector3d c, Vector3d e)
+            {
+                int ia = m.AppendVertex(a), ib = m.AppendVertex(b), ic = m.AppendVertex(c), id = m.AppendVertex(e);
+                m.AppendTriangle(ia, ib, ic);
+                m.AppendTriangle(ia, ic, id);
+            }
+            quad(Vector3d.Zero, new Vector3d(1, 0, 0), new Vector3d(1, 1, 0), new Vector3d(0, 1, 0));
+            quad(Vector3d.Zero, new Vector3d(0, 1, 0), new Vector3d(0, 1, 1), new Vector3d(0, 0, 1));
+            m.AppendTriangle(m.AppendVertex(Vector3d.Zero), m.AppendVertex(new Vector3d(1, 0, 1)), m.AppendVertex(new Vector3d(1, 0, 0)));
+            var op = new MeshMiteredOffset { Mesh = m, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = d };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "fan");
+            Assert.Equal(10 + 2 + 1, op.PolyhedraCount);    // two prisms per triangle, the two crease wedges and the corner (cut by the rims)
+            List<(Vector3d n, double b)> box(Vector3d lo, Vector3d hi) => new List<(Vector3d n, double b)> {
+                (Vector3d.AxisX, hi.x), (-Vector3d.AxisX, -lo.x), (Vector3d.AxisY, hi.y), (-Vector3d.AxisY, -lo.y), (Vector3d.AxisZ, hi.z), (-Vector3d.AxisZ, -lo.z) };
+            var pieces = new List<List<(Vector3d n, double b)>> {
+                box(new Vector3d(0, 0, -d), new Vector3d(1, 1, d)), box(new Vector3d(-d, 0, 0), new Vector3d(d, 1, 1)),
+                new List<(Vector3d n, double b)> { (Vector3d.AxisY, d), (-Vector3d.AxisY, d), (-Vector3d.AxisZ, 0), (Vector3d.AxisX, 1), (new Vector3d(-1, 0, 1).Normalized, 0) },
+                box(new Vector3d(-d, 0, -d), new Vector3d(0, 1, 0)), box(new Vector3d(0, -d, -d), new Vector3d(1, 0, 0)) };
+            double vo = 0;
+            for (int mask = 1; mask < (1 << pieces.Count); ++mask) {
+                var sets = Enumerable.Range(0, pieces.Count).Where(i => (mask & (1 << i)) != 0).ToList();
+                vo += (sets.Count % 2 == 1 ? 1 : -1) * ConvexPolytopeOracle.Volume(ConvexPolytopeOracle.Faces(sets.SelectMany(i => pieces[i])));
+            }
+            Assert.Equal(vo, Volume(op.Result), 9);
+            var tree = new DMeshAABBTree3(op.Result, true);
+            Assert.True(tree.WindingNumber(new Vector3d(-0.5 * d, -0.5 * d, -0.5 * d)) < 0.5, "the corner octant outside the fan is filled");
+        }
+
         [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
