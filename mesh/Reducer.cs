@@ -976,6 +976,25 @@ namespace g3
             return siHit;
         }
 
+        /// <summary>
+        /// (tests) PreventSelfIntersections: a collapse is skipped if the vertex it keeps would have more triangles than this and than either end of the
+        /// edge had (default 64). The check of a collapse tests every triangle around the kept vertex against the candidates of the grid, so
+        /// its cost grows with that valence; on a flat regular lattice (every collapse has zero error) the collapses pile up on the same
+        /// vertices and build stars of 150 and more triangles, which made one reduction of 71,708 triangles take 726 s (2 s without the
+        /// check; #1975). With the limit the same reduction takes 8 s and the stars stop at 64. Meshes whose collapses stay below the limit
+        /// are reduced as before, bit for bit; int.MaxValue switches it off.
+        /// </summary>
+        internal int SelfIntersectionValenceLimit = 64;
+
+        // would collapsing the edge (a, b) with the triangle t1 on its other side (-1 on a boundary edge) leave a vertex with too many
+        // triangles? (each removed triangle is one of both ends' triangles: va + vb - 2 x removed)
+        internal bool collapse_exceeds_valence(int a, int b, int t1)
+        {
+            int va = mesh.GetVtxTriangleCount(a), vb = mesh.GetVtxTriangleCount(b);
+            int removed = t1 == DMesh3.InvalidID ? 1 : 2;
+            return va + vb - 2 * removed > Math.Max(SelfIntersectionValenceLimit, Math.Max(va, vb));
+        }
+
         List<Index3i> siNewIds = new List<Index3i>();
         List<Triangle3d> siNewTris = new List<Triangle3d>();
         bool siHit;
@@ -2081,6 +2100,10 @@ namespace g3
                     retVal = ProcessResult.Ignored_ExceedsDeviation;
                     goto skip_to_end;
                 }
+            }
+            if (PreventSelfIntersections && (collapse_exceeds_valence(a, b, t1) || (twinEdge >= 0 && collapse_exceeds_valence(ta, tb, tT1)))) {
+                retVal = ProcessResult.Ignored_CannotCollapse;
+                goto skip_to_end;
             }
             if (PreventSelfIntersections && (twinEdge >= 0 ? collapse_creates_intersection(a, b, iKeep, vNewPos, ta, tb, iKeep == b ? tb : ta) : collapse_creates_intersection(a, b, iKeep, vNewPos))) {
                 retVal = ProcessResult.Ignored_CreatesIntersection;
