@@ -34,10 +34,10 @@ The spike's two requirements, once the decision above is made:
 
 The formal [EXACT_MESH_PARTITION.md](../design/EXACT_MESH_PARTITION.md) spec is written and awaiting owner sign-off before code:
 1. **Stage 3A (`4A-1` — Patch-Level Cell-Graph DFS Winding Propagation):**
-   - Radial sort ONLY on patch-boundary edges (`ConstraintEdges` where $\ge 2$ patches meet) with connected-chain curve deduplication + **filtered degree-4 `Orient3d` fast path** (fallback to `ExactMeshBoolean.radial_order` on reflex creases, degree $\ge 5$, or ties).
+   - Radial sort ONLY on patch-boundary edges (edges of representative pieces with degree $\neq 2$, agreeing half-edge directions, or differing canonical stack signatures $\Delta$) with connected-chain curve deduplication + **filtered degree-4 `Orient3d` fast path** (fallback to `ExactMeshBoolean.radial_order` on reflex creases, degree $\ge 5$, or ties).
    - Exact per-component anchoring (1 exact `patch_winding` ray per connected cell-graph component — no max-X geometric heuristic).
-   - Iterative deterministic DFS with a single `int[N]` state + $O(1)$ incremental `nonZeroCount` (zero $O(C \cdot N)$ memory!).
-   - Activation gate (`closedMeshes.Count >= 3`, `arr.CulledCount == 0`, `openMeshes.Count == 0 && sheetRole == null`, patches above threshold) → `0%` overhead on binary booleans; bit-identical output on `ExactMeshBoolean`.
+   - Iterative deterministic DFS with a single `int[nm]` state + $O(1)$ incremental `nonZeroCount` (zero $O(C \cdot N)$ memory!).
+   - Activation gate (`nm >= CellGraphMinMeshes` [default 3], `firsts.Count >= CellGraphMinPatches` [default 64], `arr.CulledCount == 0`, `openMeshes.Count == 0 && sheetRole == null`) → `0%` overhead on binary booleans; bit-identical output on `ExactMeshBoolean`.
 2. **Stage 3B (`2B` — `ExactMeshPartition`):**
    - Input: `IReadOnlyList<DMesh3> inputs` + `PartitionMaterialRule` (`LowestIndexWins`, `HighestIndexWins`, `ExactOccupancyMask`, or `Custom` with `Func<int[], int> MaterialOf`).
    - Output: exact cellular complex (per-material exact volume intervals `MaterialVolumeInterval`, oriented interface sheets `(BackMaterial, FrontMaterial)`), plus conformal rounded `NTMesh3` export (Policy R2 + `shared=3` collapse/refusal) and per-material watertight `DMesh3` extraction.

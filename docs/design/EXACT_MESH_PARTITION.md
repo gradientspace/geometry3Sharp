@@ -1,6 +1,6 @@
 # Design Specification: Patch Cell-Graph DFS (`4A-1`) & Multi-Material Cellular Complexes (`2B` — `ExactMeshPartition`)
 
-> **Status:** Draft — written and awaiting owner sign-off before Tier-L implementation (2026-11-29, Berlin).
+> **Status:** Draft — revised after coordinator review and awaiting owner sign-off before Tier-L implementation (2026-11-30, Berlin).
 > **Tier:** L (touches `mesh_ops/ExactMeshBoolean.cs`, adds `mesh_ops/ExactMeshPartition.cs`; requires bounds/combinatorial review, independent oracle acceptance, and mutation gate).
 > **Owner decisions recorded (2026-11-29):**
 > - The 2026-11-16 boolean speed stop was lifted completely, so `4A-1` inside `ExactMeshBoolean` is no longer blocked by it.
@@ -19,11 +19,11 @@ Unify exact arrangement cell-graph classification across two tightly coupled cap
 2. **Stage 3B (`2B`):** Add **`g3.ExactMeshPartition`** to compute conformal multi-material cellular complexes from $N$ closed input meshes and a winding-vector material rule, exposing synchronized unrounded exact volume intervals (`MaterialVolumeInterval`, computed internally with `ExactInterval`), a conformal non-manifold `NTMesh3` complex, and closed 2-manifold per-material `DMesh3` extractions with bit-identical shared interfaces — rounded to `double` via **Sheet-Decomposed Coupled Rounding (Policy R2)** with explicit `shared = 3` thin-cell collapse or honest `RoundingNotClean` refusal with witness.
 
 ### Scope
-- `mesh_ops/ExactMeshBoolean.cs`: `4A-1` patch-boundary radial ordering (connected-chain curve dedup + filtered degree-4 `Orient3d` fast path + fallback to `radial_order`), per-component exact `patch_winding` anchoring, iterative deterministic `int[N]` DFS with incremental `nonZeroCount`, behind an activation gate with zero binary-boolean overhead; extract a shared static provenance re-derivation helper from `rederive_provenance` for reuse by `ExactMeshPartition`.
+- `mesh_ops/ExactMeshBoolean.cs`: `4A-1` patch-boundary radial ordering (connected-chain curve dedup + filtered degree-4 `Orient3d` fast path + fallback to `radial_order`), per-component exact `patch_winding` anchoring, iterative deterministic `int[nm]` DFS with incremental `nonZeroCount`, behind an activation gate with zero binary-boolean overhead; extract a shared static provenance re-derivation helper `RederiveProvenance` *(new)* from `rederive_provenance` for reuse by `ExactMeshPartition`.
 - `mesh_ops/ExactMeshPartition.cs` (new): multi-material arrangement classification, cell/sheet data model, exact unrounded per-material volume intervals (`MaterialVolumeInterval`), per-sheet exact planar simplification, Policy R2 coupled rounding, `shared = 3` thin-cell collapse / witness refusal, conformal `NTMesh3` complex export, and per-material closed 2-manifold `DMesh3` extraction.
-- `tests/geometry3Sharp.Tests/`: `ExactMeshPartitionTests.cs`, `4A-1` tests matching existing `stryker-mesh-boolean-*.json` filters, and a committed `benchmarks/` mode for reproducible A/B measurements.
-- `tests/mutation/`: span-only updates to `stryker-mesh-boolean-*.json` via `python3 tests/mutation/resplit.py apply`, plus a new `stryker-mesh-partition.json` shard config for `ExactMeshPartition.cs`.
-- Docs & determinism ledgers: `docs/guides/booleans-and-imprint.md`, `docs/sources/exact-arithmetic-and-booleans.md`, `DeterministicApis.txt`, and `docs/design/DETERMINISM_PROOF.md` (for any newly called `NTMesh3` members in exact code).
+- `tests/geometry3Sharp.Tests/`: `ExactMeshPartitionTests.cs`, `4A-1` tests matching existing `stryker-mesh-boolean-*.json` filters, and a committed `benchmarks/` mode for reproducible A/B measurements (including large 48–192 ball scaling runs).
+- `tests/mutation/` & `.github/workflows/mutation.yml`: span-only updates to `stryker-mesh-boolean-*.json` via `python3 tests/mutation/resplit.py apply`, plus a new `stryker-mesh-partition.json` shard config and coordinated `.github/workflows/mutation.yml` `paths`/matrix entry (per `AGENTS.md`).
+- Docs & determinism ledgers: `docs/guides/booleans-and-imprint.md`, `docs/sources/exact-arithmetic-and-booleans.md`, `.editorconfig` (explicit `G3D0001-9` file list), `DeterministicApis.txt`, and `docs/design/DETERMINISM_PROOF.md` (for any newly called `NTMesh3` members in exact code).
 
 ### Non-Goals
 - Do **not** rewrite `MeshRoundingRepair` on top of `NTMesh3`.
@@ -42,37 +42,41 @@ Per-patch exact ray casting (`ExactMeshBoolean.patch_winding`) scales as $\appro
 
 In Spike `2B-0` Part A (uncommitted local scratch probe on `master` `2959dfaa`, `dense104` 192 balls, 861,508 pieces, [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md) §4 & [boolean-multimaterial-partition-spike-2b0.md](../plans/boolean-multimaterial-partition-spike-2b0.md)):
 - Exact agreement against per-patch `patch_winding`: **`mis = 0`, `unv = 0`** across all **861,508 pieces**.
-- Iterative DFS propagation itself: **`50.9 ms`** (single `int[N]` state, zero $O(C \cdot N)$ allocation).
+- Iterative DFS propagation itself: **`50.9 ms`** (single `int[nm]` state, zero $O(C \cdot N)$ allocation).
 - Curve-level deduplication reduced `radial_order` calls from `265,756` to `119,200` (`5,297 ms` vs. `13,574 ms` old winding = `2.6×` faster), with unfiltered `BigInteger` `radial_order` taking `5,246 ms` (99% of `4A-1` time) — establishing why the filtered degree-4 `Orient3d` fast path (§2.4) is a locked requirement.
 
 ### 2.2 Activation Gate
-`4A-1` activates inside `ExactMeshBoolean.classify` **only** when **all** of the following hold:
-1. `closedMeshes.Count >= 3` (**0% overhead on binary booleans** — the 2-mesh path stays bit-for-bit untouched).
-2. `firsts.Count >= CellGraphMinPatches` (default `64`; exposed `internal` for differential testing at any $N \ge 1$).
-3. `arr.CulledCount == 0` (`ExactMeshBoolean.Compute` enables `arr.CullOutsideOf` for `Difference` and `Intersection` whenever `inputs.Count > 1`; when any triangle was culled, the arrangement output is no longer a closed cell complex, so `4A-1` must not run).
-4. `openMeshes.Count == 0 && sheetRole == null` (every active input is a closed solid; `ExactMeshBoolean.classify` reads `patchWinding[find(i)]` for open/sheet representative pieces too, so mixed open/sheet runs stay on the existing per-patch `patch_winding` + `open_winding` path).
+`4A-1` activates inside `ExactMeshBoolean.classify` (using `classify`'s existing variables `nm = arr.Meshes.Count`, `openMeshes`, `ExactWinding[]`, and `sheetRole`) **only** when **all** of the following hold:
+1. `nm >= CellGraphMinMeshes` *(new `internal int CellGraphMinMeshes = 3`)*: defaults to `3` (**0% overhead on binary booleans** — the 2-mesh path stays bit-for-bit untouched), while differential tests can lower both `CellGraphMinMeshes` and `CellGraphMinPatches` to exercise any $N \ge 1$ (e.g. self-intersecting single meshes and 2-mesh coplanar stacks).
+2. `firsts.Count >= CellGraphMinPatches` *(new `internal int CellGraphMinPatches = 64`)*.
+3. `arr.CulledCount == 0`: in `ExactMeshBoolean.Compute` (`ExactMeshBoolean.cs:1079`), `arr.CullOutsideOf` is enabled when `CullOutsideA && WindingPredicate is null && (Operation == Operations.Difference || Operation == Operations.Intersection)` (with `inputs.Count > 1` and closed first mesh). Whenever any triangle was actually culled (`arr.CulledCount > 0`), the arrangement output is no longer a closed cell complex, so `4A-1` must not run.
+4. `openMeshes.Count == 0 && sheetRole == null`: every active input `m ∈ [0, nm)` has `ExactWinding[m] == true` (every input is a closed solid; `ExactMeshBoolean.classify` reads `patchWinding[find(i)]` for open/sheet representative pieces too, so mixed open/sheet runs stay on the existing per-patch `patch_winding` + `open_winding` path).
 
-*Bit-identity contract:* Whenever `4A-1` activates, `patchWinding[find(i)]` populated for every `join_pieces` root `i` in `firsts` must be **entry-for-entry identical** to `patch_winding(i, stack[i], closedTree, noOpen, candidates)`, so downstream keep/flip decisions, certificates, simplification, rounding, and assembled `DMesh3` outputs are **bit-identical** to `4A-1` OFF.
+*Bit-identity contract:* Whenever `4A-1` activates, `patchWinding[find(r)]` populated for every `join_pieces` root `r` in `firsts` must be **entry-for-entry identical** to the sparse `int[]` returned by `patch_winding(r, stack[r], closedTree, noOpen, candidates)` — i.e. alternating `[m0, w0, m1, w1, ...]` pairs for all `m` with `w[m] != 0` in ascending `m` order (and `noWinding` / `Array.Empty<int>()` when `nonZeroCount == 0`) — converted directly from the DFS's dense `int[nm]` state `w` (§2.6). Downstream keep/flip decisions, certificates, simplification, rounding, and assembled `DMesh3` outputs are therefore **bit-identical** to `4A-1` OFF.
 
-### 2.3 Coplanar-Stack Wall Representation
+### 2.3 Coplanar-Stack Wall Representation & Mapping to `join_pieces`
 To handle arbitrary coplanar overlaps (beyond the non-coplanar `dense104` spike):
-- In `ExactMeshBoolean.classify`, overlapping coplanar arrangement pieces share one `representative[i] == true` piece with `stack[i]` (a `List<int>` of input triangle indices in `arr.Triangles`, or `null` when piece `i` has no coplanar overlap).
+- In `ExactMeshBoolean.classify`, overlapping coplanar arrangement pieces share one `representative[i] == true` piece with `stack[i]` (a `List<int>` of input triangle indices in `arr.Triangles`, or `null` when piece `i` has no coplanar overlap). Throughout §2.3–§2.6, **edge degree counts representative pieces (`representative[i] == true`) only**; non-representative duplicates hidden inside `stack[i]` are never inserted into the cell-graph edge table.
 - **Exact `RegionClipping` stack deduplication:** Under default `RegionClipping = true`, a centroid lying on a flat edge of a coplanar region can match two input triangles of the same region in `stack[i]`, which represents one crossing. Just as `ExactMeshBoolean.classify` skips `ti` in `stack[i]` whenever `region_listed_before(stack[i], ti)` is true, `4A-1` applies `region_listed_before` when building each representative piece's wall delta $\Delta$ so flat-edge region overlaps are never double-counted.
 - For each representative piece `i`, compute its canonical sorted sparse stack delta $\Delta(i) = \{ (m_r, s_r) \}$: one entry per distinct closed mesh present in piece `i` (and its deduplicated `stack[i]`), summing relative orientation signs $s \in \{+1, -1\}$ (computed via exact `ExactLimbSigns.Dot` against the representative's source normal, matching `ExactMeshBoolean.classify`) if a self-overlapping closed mesh appears more than once in the same stack.
-- Patches are formed by union-find across degree-2 edges $(u, v)$ whose two incident representative pieces $a, b$:
-  1. Have **opposite half-edge directions** along $(u, v)$ (`runs(a, u, v) != runs(b, u, v)` — guarding against a balanced degree-4 pinch where 2 of 4 pieces are hidden in coplanar stacks, leaving 2 same-direction representative pieces), **and**
-  2. Carry the **exact same canonical stack signature** $\Delta(a) = \Delta(b)$.
-  Any edge failing either condition (or with degree $\neq 2$) is a **patch-boundary edge**.
-- Crossing patch `pid` from its **front** side (`2 * pid`) to its **back** side (`2 * pid + 1`) adds $\Delta(\text{pid})$ to the winding vector `w`; crossing back-to-front subtracts $\Delta(\text{pid})$.
+- **Cell-graph patches (`cgPatch` *(new)*) vs. `join_pieces` patches:**
+  - `ExactMeshBoolean.join_pieces` (existing) merges pieces across non-`ConstraintEdges` where a mesh has exactly two pieces with `same_stack`. That grouping is used by `classify` to index `patchWinding[find(r)]` for each root `r` in `firsts` (where every `r` in `firsts` has `representative[r] == true`).
+  - `4A-1` builds its own cell-graph patches `cgPatch[i]` over representative pieces (`representative[i] == true`) by union-find across undirected edges $(u, v)$ where **exactly 2 representative pieces** $a, b$ meet and:
+    1. They have **opposite half-edge directions** along $(u, v)$ (`runs(a, u, v) != runs(b, u, v)` — guaranteeing consistent orientation across the entire `cgPatch` and guarding against a balanced degree-4 pinch where 2 of 4 pieces are hidden in coplanar stacks, leaving 2 same-direction representative pieces), **and**
+    2. They carry the **exact same canonical stack signature** $\Delta(a) = \Delta(b)$.
+    Every edge of representative pieces failing either condition (or with representative-piece degree $\neq 2$) is a **patch-boundary edge**.
+  - **Mapping `cgPatch` back to `join_pieces` (`firsts`):** Because two representative pieces in the same `cgPatch` always have opposite half-edge directions along every merged edge, every piece `i` in `cgPatch` `pid` has a consistent front side `2 * pid` and back side `2 * pid + 1` (relative to `firstPiece[pid]` *(new)*, the lowest-indexed representative piece in `pid`). Each `join_pieces` root `r` in `firsts` is a representative piece (`representative[r] == true`), so `pid = cgPatch[r]` is unique, `r`'s front side is `2 * pid`, and the winding vector `w` of the cell containing side `2 * pid` equals `r`'s exact front-side winding vector — regardless of whether `cgPatch` is finer or coarser than `join_pieces`!
+- Crossing cell-graph patch `pid` from its **front** side (`2 * pid`) to its **back** side (`2 * pid + 1`) adds $\Delta(\text{pid})$ to the winding vector `w`; crossing back-to-front subtracts $\Delta(\text{pid})$.
 
 ### 2.4 Patch-Boundary Radial Sort, Connected-Chain Dedup & Filtered Degree-4 `Orient3d` Fast Path
 Along every patch-boundary edge $e = (u, v)$ (oriented canonically so `arr.ComparePoints(u, v) < 0`):
 - **Degree 2:** No geometric test needed; pair the two half-sides directly by half-edge direction (`runs(t, u, v)`).
 - **Degree 4 — Connected-Chain Curve Deduplication:**
-  - Group degree-4 patch-boundary edges whose 4 incident `patchId`s are all distinct into connected **degree-2 curve chains**: two degree-4 edges sharing a vertex $w$ belong to the same chain **only** when $w$ has degree 2 among all patch-boundary edges and both edges carry the exact same unordered set of 4 distinct `patchId`s (so no 5th patch or patch-boundary junction meets $w$).
+  - Group degree-4 patch-boundary edges whose 4 incident `cgPatch` IDs are all distinct into connected **degree-2 curve chains**: two degree-4 edges sharing a vertex $w$ belong to the same chain **only** when $w$ has degree 2 among **all** patch-boundary edges (of any degree) and both edges carry the exact same unordered set of 4 distinct `cgPatch` IDs (so no 5th patch, boundary junction, or extra patch-boundary edge meets $w$).
   - Compute the exact radial order **once** on the chain's first edge $e_0$, and propagate that cyclic permutation along consecutive edges $e_k$ of the chain (reversing the permutation whenever `ComparePoints` flips edge traversal direction relative to the directed chain).
-  - *Why connected-chain scoped (not global 4-tuple cache):* Two disconnected curve components on a self-touching/pinched solid can share the exact same directed 4-tuple of patches with opposite cyclic orders. Scoping dedup strictly to degree-2 connected chains between junction vertices makes reuse unconditionally sound, while any separate chain falls through cheaply to the 1-`Orient3d` Fast Case 1 below.
-  - **Self-touching guard:** Edges where two of the 4 pieces belong to the **same patch** are excluded from chaining and evaluated explicitly.
+  - **Soundness argument (review obligation next to §2.5 Part B — not formalised in Z3):** At every interior vertex $w$ of such a chain, all arrangement triangles incident to $w$ have already been split along every intersection by `ExactMeshArrangement`, so no two triangles cross away from the chain. Because $w$ has degree 2 among all patch-boundary edges and the two incident boundary edges $e_{k-1} = (u', w)$, $e_k = (w, v')$ share the same 4 distinct `cgPatch` IDs, each of the 4 patches forms a single oriented 2-manifold fan of representative pieces glued across opposite-direction interior edges around $w$ (no other boundary edge meets $w$). On a sufficiently small 2-sphere $S_\varepsilon(w)$ centered at $w$, the two chain edges puncture $S_\varepsilon(w)$ at two points $p_{k-1}, p_k$, and the 4 patch fans trace 4 pairwise-disjoint simple arcs on $S_\varepsilon(w)$ connecting $p_{k-1}$ to $p_k$. By planarity of $S_\varepsilon(w)$ (Jordan curve separation), 4 disjoint simple arcs joining two points on a sphere induce opposite cyclic orders around their two endpoints (equivalently, the **same** right-hand cyclic order along the directed curve $e_{k-1} \to e_k$, and the reversed cyclic order whenever `ComparePoints` orients $e_k$ oppositely to the chain direction).
+  - *Why connected-chain scoped (not global 4-tuple cache):* Two disconnected curve components on a self-touching/pinched solid can share the exact same 4-tuple of patches with opposite cyclic orders. Scoping dedup strictly to degree-2 connected chains between junction vertices avoids that bug while any separate chain falls through cheaply to the 1-`Orient3d` Fast Case 1 below.
+  - **Self-touching guard:** Edges where two of the 4 pieces belong to the **same `cgPatch`** are excluded from chaining and evaluated explicitly.
 - **Degree 4 — Filtered `Orient3d` Fast Path (Zero New Error Bounds):**
   Let the 4 incident pieces at directed edge $U \to V$ (`arr.ComparePoints(u, v) < 0`) have opposite vertices $P_0, P_1, P_2, P_3$.
   - Evaluate in the arrangement's normalized coordinate frame using the **already-proven** `ExactMeshBoolean.orient3d_filtered_err(ref uPos, ref vPos, ref paPos, ref pbPos, eu, ev, ea, eb)` with `ExactMeshArrangement.ApproxError` (bypassed immediately to fallback whenever `DisableFilters == true`).
@@ -98,7 +102,7 @@ Along every patch-boundary edge $e = (u, v)$ (oriented canonically so `arr.Compa
 - **Degree $\neq 2, 4$ (including all degree $\ge 5$ edges) or any fallback:** Call existing exact `ExactMeshBoolean.radial_order(arr, tris, edgeList, u, v, reportTies: false)`.
 
 ### 2.5 2D $\to$ 3D Geometric Lifting Argument (Explicit Scope Separation)
-This subsection makes explicit the boundary between what Z3 proves mechanically and the 3D projection argument to be verified in design review (as required by [boolean-multimaterial-partition-spike-2b0.md](../plans/boolean-multimaterial-partition-spike-2b0.md) and [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md) §5):
+This subsection makes explicit the boundary between what Z3 proves mechanically and the geometric/topological arguments to be verified in design review (as required by [boolean-multimaterial-partition-spike-2b0.md](../plans/boolean-multimaterial-partition-spike-2b0.md) and [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md) §5):
 
 #### Part A — What Z3 Mechanically Proves (2D `cross2` Model)
 In `tools/Z3Pilot/boolean_next_phase_spikes.py` (33 total obligations across all spikes; Family 1 has `2 UNSAT + 10 SAT`, `0 UNKNOWN` on `z3-solver==4.15.4.0`), Z3 proves in exact real arithmetic (`QF_NRA`) over 2D vectors in $\mathbb{R}^2$ with $\mathbf{a}_1 = (1, 0)$ fixed and an independent non-circular angular total order `strictly_before_from_pos_x(p, q)` ($0 < \theta(p) < \theta(q) < 2\pi$):
@@ -112,8 +116,8 @@ In `tools/Z3Pilot/boolean_next_phase_spikes.py` (33 total obligations across all
 3. **Degree-5 counterexample (`deg5_pentagram_double_wrap_mutant`: `SAT`):**
    For $n = 5$ rays, 5 consecutive $\operatorname{cross}_2 > 0$ inequalities do **not** imply single-turn CCW order (pentagram double-wrap), proving why the fast path must be restricted strictly to degree 4.
 
-#### Part B — 3D `Orient3d` Lifting Argument (For Design Review — Not Formalised in Z3)
-We bridge from actual 3D arrangement vertices $U, V, P_0, P_1, P_2, P_3 \in \mathbb{R}^3$ and `orient3d_filtered_err` to Part A's 2D model in five elementary steps:
+#### Part B — 3D `Orient3d` Lifting & Chain-Reuse Arguments (For Design Review — Not Formalised in Z3)
+We bridge from actual 3D arrangement vertices $U, V, P_0, P_1, P_2, P_3 \in \mathbb{R}^3$ and `orient3d_filtered_err` to Part A's 2D model in five elementary steps (plus obligation 6 for connected-chain propagation):
 
 1. **Right-handed edge-aligned orthonormal frame:**
    Since `arr.ComparePoints(u, v) < 0`, the exact endpoints satisfy $U \neq V$, so $\mathbf{a} = V - U$ has strictly positive length $L = \|\mathbf{a}\| > 0$ and unit axis $\hat{\mathbf{e}}_3 = \mathbf{a} / L$.
@@ -138,22 +142,26 @@ We bridge from actual 3D arrangement vertices $U, V, P_0, P_1, P_2, P_3 \in \mat
 5. **Floating-point filter soundness (zero new error bounds):**
    `ExactMeshBoolean.orient3d_filtered_err` already bounds both input-coordinate approximation error (`ExactMeshArrangement.ApproxError` in normalized coordinates) and floating-point determinant evaluation error via Hadamard's inequality and the permanent bound. Whenever `turn(i, j)` returns `+1` or `-1` (never `-2`), the exact determinant $\det(V - U, P_i - U, P_j - U)$ is guaranteed to have that strict sign. Whenever any filter call is undecided (`-2`) or `DisableFilters` is set, the fast path aborts and delegates to `ExactMeshBoolean.radial_order`.
 
+6. **Connected-chain cyclic-order invariance (review obligation, §2.4):**
+   The spherical-link Jordan separation argument in §2.4 guarantees that along a degree-2 chain of distinct-patch degree-4 patch-boundary edges (no extra patch-boundary edge at interior vertices, no self-touching patch), the directed cyclic order is invariant across every interior vertex. In addition to review sign-off, the test suite (§5) will include a differential check comparing connected-chain dedup ON vs. OFF against un-deduplicated `ExactMeshBoolean.radial_order`.
+
 ### 2.6 Component Anchoring & Iterative DFS
+- *Why §2.6 does not call `ExactMeshCells.Build`:* `ExactMeshCells.Build` builds a per-triangle edge table over **all** arrangement triangles (`861,508` pieces in `dense104` 192 balls) and calls unfiltered `BigInteger` `ExactMeshBoolean.radial_order` on every non-manifold edge. `4A-1` collapses coplanar-stack patches first (§2.3) so interior patch edges are never sorted, and replaces `radial_order` on degree-4 patch-boundary edges with connected-chain dedup + the filtered degree-4 `Orient3d` fast path (§2.4), while keeping the **exact same wedge-gluing convention** as `ExactMeshCells.Build`.
 1. **Cell union-find:** For every patch-boundary edge, glue patch sides `2 * pid` (front) and `2 * pid + 1` (back) using the exact cyclic radial order (identical wedge convention to `ExactMeshCells.Build`: adjacent ordered entries `p` and next `q` join `(dp > 0 ? 2 * pp : 2 * pp + 1)` with `(dq > 0 ? 2 * pq + 1 : 2 * pq)`). Compact cells into `0 .. numCells - 1` deterministically by lowest side index.
 2. **Deterministic adjacency:** Build per-cell adjacency lists `adj[c]` sorted deterministically by `(patchId, side)`.
 3. **Exact per-component anchoring (1 `patch_winding` ray per connected cell-graph component — zero heuristics):**
    - Scan `c = 0 .. numCells - 1` in ascending order. Whenever cell `c` is not yet visited:
-     - Pick the lowest-indexed patch `pid` incident to `c`, evaluate **1 exact anchor `patch_winding`** on `firstPiece[pid]` (reusing `ExactMeshBoolean.patch_winding` verbatim, which gives the exact winding vector on the **front** side `2 * pid` of `pid`), and seed `w` for `c` (adding $\Delta(\text{pid})$ if `c` is the back side `2 * pid + 1` of `pid`).
+     - Pick the lowest-indexed `cgPatch` `pid` incident to `c`, evaluate **1 exact anchor `patch_winding`** on `firstPiece[pid]` *(new)* (reusing `ExactMeshBoolean.patch_winding` verbatim, which returns the sparse `(m, w)` winding vector on the **front** side `2 * pid` of `pid`), unpack it into the dense `int[nm]` array `w` (initializing `nonZeroCount`), and if `c` is the back side `2 * pid + 1` of `pid`, add $\Delta(\text{pid})$ to `w`.
      - *Why no zero-ray max-$x$ shortcut:* An incident face at a max-$x$ vertex can have $n_x < 0$ whose $+x$ side enters the interior of even a single convex tetrahedron, and on non-convex solids an overhang can enclose an extreme face. Using 1 exact `patch_winding` call per connected cell-graph component eliminates the heuristic completely at negligible cost (typically 1 ray for a whole dense cluster, +1 per nested cavity or disjoint shell, versus hundreds of thousands of rays before) and is unconditionally exact for convex, non-convex, inverted, and self-intersecting solids.
 4. **Iterative deterministic DFS with $O(N)$ state:**
-   - Maintain a single mutable `int[numClosed]` winding array `w`, an $O(1)$ incremental `nonZeroCount` counter (for fast union occupancy queries), and an explicit stack of `(cell, adjIdx, undoPatch, undoSign)` frames — zero recursion-depth risk and zero $O(C \cdot N)$ cell-vector memory.
-   - Upon visiting cell `c`, record `patchWinding[find(firstPiece)]` (matching `ExactMeshBoolean.classify`'s `join_pieces` root indexing and front-side winding convention!) for every `join_pieces` root whose patch's front side lies in `c`.
+   - Maintain a single mutable `int[nm]` winding array `w`, an $O(1)$ incremental `nonZeroCount` counter, and an explicit stack of `(cell, adjIdx, undoPatch, undoSign)` frames — zero recursion-depth risk and zero $O(C \cdot N)$ cell-vector memory.
+   - Upon visiting cell `c`, convert dense `w` into `patch_winding`'s sparse `int[]` format (`noWinding` when `nonZeroCount == 0`, else an `int[2 * nonZeroCount]` array of `(m, w[m])` pairs for `w[m] != 0` in ascending `m` order — allocating the array once per visited cell and sharing it across all `join_pieces` roots whose front side lies in `c`), and assign `patchWinding[find(r)]` for every `join_pieces` root `r` in `firsts` whose `cgPatch[r]` front side `2 * cgPatch[r]` belongs to cell `c`.
    - Total exact rays drop from $O(\text{Patches})$ to **$O(\text{ConnectedComponents})$**, preserving 100% exactness for arbitrary nesting depth, cavities, and self-intersecting solids.
 
 ### 2.7 Exactness Obligations (`4A-1`)
 - **O1 (No new error bound):** Every filtered sign uses `ExactMeshBoolean.orient3d_filtered_err` with `ExactMeshArrangement.ApproxError`; any undecided result falls back to `BigInteger` `radial_order`.
-- **O2 (Degree-4 sufficiency & 3D lifting):** Z3 proves the 2D `cross2` guards (`deg4_flat_1orient_sufficient`, `deg4_crease_4orient_sufficient`, `deg5_pentagram_double_wrap_mutant`); §2.5 Part B provides the 3D `Orient3d` and opposite-half-plane lifting argument for review.
-- **O3 (Coplanar stacks & `RegionClipping`):** Patches never merge across differing canonical `(mesh, summedSign)` stack signatures or same-direction degree-2 edges; `region_listed_before` prevents double-counting flat-edge region overlaps; crossing a patch adds/subtracts its exact sparse stack delta.
+- **O2 (Degree-4 sufficiency, 3D lifting & chain reuse):** Z3 proves the 2D `cross2` guards (`deg4_flat_1orient_sufficient`, `deg4_crease_4orient_sufficient`, `deg5_pentagram_double_wrap_mutant`); §2.5 Part B provides the 3D `Orient3d`, opposite-half-plane, and connected-chain invariance arguments for review.
+- **O3 (Coplanar stacks & `RegionClipping`):** Cell-graph patches never merge across differing canonical `(mesh, summedSign)` stack signatures or same-direction degree-2 representative-piece edges; `region_listed_before` prevents double-counting flat-edge region overlaps; crossing a patch adds/subtracts its exact sparse stack delta.
 - **O4 (Arbitrary nesting, overhangs & cavities):** Every connected cell-graph component is anchored by 1 exact `patch_winding` call (zero geometric shortcuts).
 - **O5 (Determinism):** Canonical edge ordering (`ComparePoints`), connected-chain dedup, deterministic cell IDs, sorted adjacency lists, and iterative DFS yield identical output independent of thread scheduling.
 
@@ -169,19 +177,27 @@ public enum PartitionMaterialRule
     LowestIndexWins = 0,     // lowest i with w[i] > 0 -> material id i + 1, else 0 (void)
     HighestIndexWins = 1,    // highest i with w[i] > 0 -> material id i + 1, else 0 (void)
     ExactOccupancyMask = 2,  // distinct non-zero occupancy tuple (w[i] > 0) -> deterministic id 1..K
-    Custom = 3               // caller supplies Func<int[], int> MaterialOf (0 = void, >0 = material id)
+    Custom = 3               // caller supplies Func<int[], int> MaterialOf (0 = void, >0 = material id; MaterialOf(0..0) must be 0)
 }
 
 public enum PartitionStatus
 {
-    Ok = 0,
+    Success = 0,
     InvalidInput = 1,
     OpenInput = 2,
-    RoundingNotClean = 3,
-    Cancelled = 4
+    NotComputed = 3,
+    RoundingNotClean = 4,
+    BudgetExceeded = 5,
+    Cancelled = 6,
+    InconsistentOrientation = 7,
+    SelfIntersectingInconsistent = 8
 }
 
-/// <summary> Certified double enclosure [Lo, Hi] of an exact unrounded material volume. </summary>
+/// <summary>
+/// Certified double enclosure [Lo, Hi] of an exact unrounded material volume (Lo <= V_exact <= Hi).
+/// Mid and HalfWidth are uncertified double convenience helpers; callers needing a certified upper bound
+/// should read Lo and Hi directly.
+/// </summary>
 public readonly struct MaterialVolumeInterval
 {
     public double Lo { get; }
@@ -191,18 +207,32 @@ public readonly struct MaterialVolumeInterval
     public double HalfWidth { get { return 0.5 * Hi - 0.5 * Lo; } }
 }
 
+/// <summary> Self-contained 3D witness for an unresolvable shared=3 collapsed double face (valid even when StrictRounding fails and Complex is null). </summary>
+public readonly struct SharedThreeWitness
+{
+    public Vector3d A { get; }
+    public Vector3d B { get; }
+    public Vector3d C { get; }
+    public Index2i SheetA { get; }                                // (BackMaterial, FrontMaterial) of first colliding sheet
+    public Index2i SheetB { get; }                                // (BackMaterial, FrontMaterial) of second colliding sheet
+    public SharedThreeWitness(Vector3d a, Vector3d b, Vector3d c, Index2i sheetA, Index2i sheetB)
+    { A = a; B = b; C = c; SheetA = sheetA; SheetB = sheetB; }
+}
+
 public sealed class ExactMeshPartition
 {
     // Inputs & configuration
     public IReadOnlyList<DMesh3> Inputs { get; }
     public PartitionMaterialRule Rule { get; set; } = PartitionMaterialRule.LowestIndexWins;
-    public Func<int[], int> MaterialOf { get; set; }              // required iff Rule == Custom; must return >= 0
+    public Func<int[], int> MaterialOf { get; set; }              // required iff Rule == Custom; must return >= 0 and MaterialOf(zeros) == 0
+    public ExactMeshBoolean.OrientationModes Orientation { get; set; } = ExactMeshBoolean.OrientationModes.Refuse;
+    public int MaxPieces { get; set; } = 0;                       // 0 = unlimited; mirrors ExactMeshBoolean.MaxPieces
     public bool SimplifyFlatRegions { get; set; } = true;
-    public bool RegionClipping { get; set; } = true;
+    internal bool RegionClipping { get; set; } = true;            // internal, matching ExactMeshBoolean.RegionClipping (ExactMeshBoolean.cs:912)
     public bool SafeRounding { get; set; } = true;
     public bool StrictRounding { get; set; } = false;
     public bool AbsorbThinCells { get; set; } = true;
-    public double MaxDisplacement { get; set; } = 1e-5;           // fraction of complex bounding-box diagonal
+    public double RoundingMaxDisplacement { get; set; } = 1e-5;   // fraction of largest connected component's diagonal (matches ExactMeshBoolean.RoundingMaxDisplacement)
     public bool TrackFaceProvenance { get; set; } = false;
     public CancellationToken Cancellation { get; set; }
 
@@ -213,13 +243,13 @@ public sealed class ExactMeshPartition
     // Execution
     public bool Compute();
 
-    // Status & diagnostics
-    public PartitionStatus Status { get; }
+    // Status & diagnostics (Status starts at PartitionStatus.NotComputed before Compute())
+    public PartitionStatus Status { get; } = PartitionStatus.NotComputed;
     public string Error { get; }
     public bool RoundingClean { get; }
     public int[] MaterialIds { get; }                             // sorted distinct non-zero material IDs present
     public IReadOnlyList<int> AbsorbedCells { get; }              // cell IDs absorbed due to sub-ulp thickness
-    public IReadOnlyList<Index3i> SharedThreeWitnesses { get; }   // unresolvable shared=3 vertex triples if !RoundingClean
+    public IReadOnlyList<SharedThreeWitness> SharedThreeWitnesses { get; } // 3D witnesses for unresolvable shared=3 faces if !RoundingClean
     public Dictionary<string, long> Counts { get; }
     public Dictionary<string, long> PhaseMilliseconds { get; }
 
@@ -227,7 +257,7 @@ public sealed class ExactMeshPartition
     public NTMesh3 Complex { get; }                               // conformal non-manifold complex (1 shared vertex per junction)
     public Index2i[] InterfaceMaterials { get; }                  // per Complex tid: (BackMaterial, FrontMaterial), Back > Front >= 0
     public TriangleProvenance[] ResultProvenance { get; }         // non-null iff TrackFaceProvenance == true (aligned with Complex.MaxTriangleID)
-    public Dictionary<int, MaterialVolumeInterval> ExactMaterialVolumes { get; } // certified [Lo, Hi] computed on unrounded E_s
+    public Dictionary<int, MaterialVolumeInterval> ExactMaterialVolumes { get; } // certified [Lo, Hi] computed on unrounded E_s (recomputed if cells absorbed)
     public Dictionary<int, bool[]> OccupancyMaskOfMaterial { get; }     // populated when Rule == ExactOccupancyMask
 
     // Per-material closed 2-manifold extraction (bit-identical shared interfaces, outward normals)
@@ -238,24 +268,32 @@ public sealed class ExactMeshPartition
 *API compatibility:* Purely additive public types in `namespace g3` (keeping `internal struct ExactInterval` internal); zero breaking changes to upstream `1.0.324`.
 
 ### 3.2 Cell/Sheet Data Model & Exact Construction (Unrounded $E_s$)
-1. **Input validation:** Verify every input mesh is non-null, finite (no NaN/Infinity coordinates), and closed (using the same watertightness check as `ExactMeshBoolean.prepare_input`; any open mesh sets `Status = PartitionStatus.OpenInput`). Validate `MaterialOf != null` iff `Rule == Custom`, and `MaxDisplacement >= 0` finite. Empty input lists or all-empty closed meshes succeed cleanly with an empty `Complex` and empty `MaterialIds`.
-2. **Exact arrangement:** Run `ExactMeshArrangement(Inputs)` with `SelfIntersections = true` and `RegionClipping = this.RegionClipping`.
+1. **Input validation & `prepare_input` semantics:**
+   - Verify `Inputs != null`, every input mesh is non-null and finite (no `NaN`/`Infinity` coordinates), `MaxPieces >= 0`, `RoundingMaxDisplacement >= 0` and finite, and `MaterialOf != null` iff `Rule == Custom`.
+   - For `Rule == Custom`, invoke `MaterialOf(new int[Inputs.Count])` up-front and **require it to return `0`** (the unbounded exterior cell has winding vector `0…0` and must be void so all material regions are bounded and volume additivity holds; a nonzero or negative return fails immediately with `PartitionStatus.InvalidInput`).
+   - Run the same input preparation as `ExactMeshBoolean.prepare_input` using `this.Orientation` (default `Refuse`):
+     - **Closedness & orientation:** An input must be closed in the winding-number sense (after optional reorientation when `Orientation == AreaMajority` or `ByNesting`). Inconsistently oriented closed-modulo-2 inputs fail with `PartitionStatus.InconsistentOrientation` (or `SelfIntersectingInconsistent` under `ByNesting` when self-intersecting); remaining open inputs fail with `PartitionStatus.OpenInput`.
+     - **Inverted inputs:** Under default `Orientation = Refuse` (and `AreaMajority`), consistently oriented inside-out shells are **not** reoriented (`w = -1`, so `w[i] > 0` is false and the shell contributes void, matching `ExactMeshBoolean` semantics). Under `Orientation = ByNesting`, embedded inverted shells are reoriented outward.
+     - **Degenerate & duplicate inputs:** Zero-area (degenerate) triangles are ignored by `prepare_input` (matching `ExactMeshBoolean`; an input with no non-degenerate triangles is treated as empty/closed). Duplicate/identical inputs (or duplicated faces within an input) are valid under winding-number semantics (e.g., two identical inputs $M_0 = M_1$ yield $w = (1, 1)$ inside, resolved deterministically by `Rule`: `LowestIndexWins` $\to 1$, `HighestIndexWins` $\to 2$, `ExactOccupancyMask` $\to (true, true)$).
+   - Empty input lists or all-empty closed meshes succeed cleanly (`PartitionStatus.Success`) with an empty `Complex`, empty `MaterialIds`, and `RoundingClean = true`.
+2. **Exact arrangement:** Run `ExactMeshArrangement(Inputs)` with `SelfIntersections = true`, `RegionClipping = this.RegionClipping`, and `MaxPieces = this.MaxPieces` (failing cleanly with `PartitionStatus.BudgetExceeded` if the piece budget is exceeded).
 3. **Cell-graph classification (reusing `4A-1`):**
-   - Form patches by canonical coplanar-stack signature (applying `region_listed_before` and the opposite-direction degree-2 merge guard from §2.3), glue patch sides into 3D cells via `4A-1`'s boundary-edge radial sort (including connected-chain dedup and the filtered degree-4 `Orient3d` fast path), and run iterative deterministic DFS (with 1 exact `patch_winding` anchor per connected cell-graph component) to evaluate `cellMat[c] = EvalMaterial(w)` for every 3D cell `c`.
-   - For `Rule == Custom`, validate `cellMat[c] >= 0` (a negative return fails cleanly with `Status = PartitionStatus.InvalidInput`).
+   - Form `cgPatch`es by canonical coplanar-stack signature (applying `region_listed_before` and the opposite-direction degree-2 representative-piece merge guard from §2.3), glue patch sides into 3D cells via `4A-1`'s boundary-edge radial sort (including connected-chain dedup and the filtered degree-4 `Orient3d` fast path), and run iterative deterministic DFS (with 1 exact `patch_winding` anchor per connected cell-graph component) to evaluate `cellMat[c] = EvalMaterial(w)` *(new helper)* for every 3D cell `c`.
+   - For `Rule == Custom`, validate `cellMat[c] >= 0` for every cell (a negative return fails cleanly with `PartitionStatus.InvalidInput`; the unbounded cell has `w == 0…0`, already validated to return `0`).
    - For `Rule == ExactOccupancyMask`, sort distinct non-zero boolean occupancy tuples lexicographically before assigning deterministic material IDs `1 .. K` so IDs do not depend on traversal order.
 4. **Exact unrounded per-material volumes (`MaterialVolumeInterval` via internal `ExactInterval`):**
-   - Before any `double` rounding, compute `ExactMaterialVolumes[m]` in a single pass over all kept interface pieces $(p, \text{BackMat}, \text{FrontMat})$ from unrounded exact points `arr.Exact(id)` using local-origin-shifted `ExactInterval` summation (reusing the internal interval helpers in `BooleanVolumeGradient` / `math/ExactIntervals.cs`), storing the certified `[Lo, Hi]` endpoints in `MaterialVolumeInterval`.
+   - Compute `ExactMaterialVolumes[m]` in a single pass over all kept interface pieces $(p, \text{BackMat}, \text{FrontMat})$ from unrounded exact points `arr.Exact(id)` using local-origin-shifted `ExactInterval` summation (reusing the internal interval helpers in `BooleanVolumeGradient` / `math/ExactIntervals.cs`), storing the certified `[Lo, Hi]` endpoints in `MaterialVolumeInterval`.
    - Each piece oriented with `BackMat > FrontMat` contributes $+\Delta V(p)$ to `BackMat` and (if `FrontMat > 0`) $-\Delta V(p)$ to `FrontMat`.
-   - **Exact additivity:** Every interior interface cancels identically between its two adjacent materials, so $\sum_{m > 0} V(m)$ encloses $V(\bigcup \{x : \text{MaterialOf}(w(x)) > 0\})$ within certified interval bounds.
+   - **Exact additivity:** Because the unbounded cell is always void (`0`) and every interior interface cancels identically between its two adjacent materials, $\sum_{m > 0} V(m)$ encloses $V(\bigcup \{x : \text{EvalMaterial}(w(x)) > 0\})$ within certified interval bounds.
+   - **Synchronization after `AbsorbThinCells`:** If Stage 2 (§3.3) absorbs one or more sub-ulp thin cells and updates `cellMat`, `ExactMaterialVolumes` is **recomputed from unrounded `arr.Exact(id)` vertices on the final `cellMat`** so `ExactMaterialVolumes`, `MaterialIds`, `Complex`, and `ExtractMaterial(m)` always refer to the exact same partition and preserve exact additivity.
 5. **Interface sheet extraction & canonical orientation:**
    - Keep representative piece $i$ iff `cellMat[front] != cellMat[back]`.
    - Orient each kept piece canonically so `BackMaterial > FrontMaterial` (outer boundaries against void `0` always have outward normals).
-   - Group kept pieces into **interface sheets** keyed by ordered pair `(BackMaterial, FrontMaterial)` (`Back > Front >= 0`). Every sheet is a 2-manifold surface whose boundary edges lie strictly on **junction curves** (edges shared by $\ge 3$ sheets or self-contacts of one sheet).
+   - Group kept pieces into **interface sheets** keyed by ordered pair `(BackMaterial, FrontMaterial)` (`Back > Front >= 0`). Every sheet is a surface whose boundary edges lie strictly on **junction curves** (edges shared by $\ge 3$ sheets), and a sheet may also contain **self-contact non-manifold edges or pinch vertices** where two sheets of the same `(BackMat, FrontMat)` pair touch along an edge/vertex (handled by the manifold split in §3.3 Stage 1 below).
 6. **Per-sheet exact planar simplification:**
    - When `SimplifyFlatRegions == true`, run `ExactPlanarSimplify` **independently on each interface sheet** (never passing per-piece sheet keys into `SetGroupKeys(int[])`, because `ExactPlanarSimplify.SetGroupKeys` indexes by input triangle `source[i]`, and a single input triangle can span multiple interface sheets).
    - Enable `EnablePreserveSources()` (PR `#1764`) when `TrackFaceProvenance == true`.
-   - *Conformal preservation:* Within each sheet, every junction curve (and every quad-corner vertex) is an open boundary edge (or non-manifold vertex) of that sheet. Because `ExactPlanarSimplify.fan()` removes only strictly interior vertices whose incident triangles form a closed 2-manifold fan with matching keys, **every junction curve and quad-corner vertex stays fixed and conformal automatically**, without modifying `ExactPlanarSimplify`.
+   - *Conformal preservation:* Within each sheet, every junction curve, quad-corner vertex, and self-contact non-manifold edge/pinch vertex is either an open boundary edge or a non-manifold edge/vertex of that sheet. Because `ExactPlanarSimplify.fan()` removes only strictly interior vertices whose incident triangles form a closed 2-manifold fan with matching keys, **every junction curve, quad-corner, and self-contact vertex stays fixed and conformal automatically**, without modifying `ExactPlanarSimplify`.
 
 ### 3.3 Sheet-Decomposed Coupled Rounding (Policy R2) & `shared = 3` Handling
 
@@ -267,40 +305,50 @@ In Spike `2B-0` Part B (9 adversarial fixtures $\times$ 6 frames = 54 cases, unc
 
 ```mermaid
 flowchart TD
-    A["Kept Interface Sheets S_{b,f} (exact vertex IDs)"] --> B["Stage 1: Per-Sheet Interior Repair<br/>MeshRoundingRepair per sheet with FixedHard = true on junction vertices"]
+    A["Kept Interface Sheets S_{b,f} (exact vertex IDs)"] --> B["Stage 1: Manifold Split + Per-Sheet Interior Repair<br/>Split any sheet self-contact edges into manifold DMesh3s;<br/>run MeshRoundingRepair with FixedHard = true on junction &amp; self-contact vertices"]
     B --> C["Global Exact Audit (TriangleBoxTree + ExactTriangleIntersection)<br/>Detect IsDegenerate and IntersectsBeyondShared"]
     C -->|"0 degs and 0 crossings"| G["Build Conformal NTMesh3 Complex<br/>RoundingClean = true"]
-    C -->|"defects present"| D["Stage 2: Policy R2 Coupled Seam-Vertex Moves<br/>Move all incident sheets together (26 dirs x pow2 ladder)<br/>bounded by MaxDisplacement * diag, checked via TriangleBoxTree"]
+    C -->|"defects present"| D["Stage 2: Policy R2 Coupled Seam-Vertex Moves<br/>Move all incident sheets &amp; split copies together (26 dirs x pow2 ladder)<br/>bounded by RoundingMaxDisplacement * maxCompDiag, checked via TriangleBoxTree"]
     D -->|"re-audit: 0 degs and 0 crossings"| G
     D -->|"shared=3 collapsed double-faces?"| E{"AbsorbThinCells and<br/>cell thickness/vol below resolution?"}
-    E -->|"Yes"| F["Absorb thin cell into higher-priority neighbor,<br/>record in AbsorbedCells, re-run from Stage 1"]
-    E -->|"No"| H["Record SharedThreeWitnesses, RoundingClean = false<br/>StrictRounding ? fail(RoundingNotClean) : return with !RoundingClean"]
+    E -->|"Yes"| F["Absorb thin cell into deterministic neighbor,<br/>record in AbsorbedCells, recompute ExactMaterialVolumes, re-run from Stage 1"]
+    E -->|"No"| H["Record SharedThreeWitnesses (3D coords + sheet keys), RoundingClean = false<br/>StrictRounding ? fail(RoundingNotClean) : return with !RoundingClean"]
 ```
 
 Engineering requirements for the production implementation:
 1. **When `SafeRounding == false`:** Emit rounded double coordinates (`arr.PointsToVectors`), run the global exact audit to set `RoundingClean` and `SharedThreeWitnesses`, fail with `PartitionStatus.RoundingNotClean` if `!RoundingClean && StrictRounding`, else build `Complex`.
-2. **$O(F \log F)$ global audit & local 1-ring checks:** Use `TriangleBoxTree` (never $O(F^2)$ nested loops) for global audits and for checking candidate coupled seam-vertex moves in $O(\text{deg}(v) \cdot \log F)$.
-3. **Power-of-two scale-invariant step ladder in Policy R2:**
-   - Derive the base step using `ExactMeshBoolean.ilogb_pos` / `ExactMeshBoolean.ldexp_exact` relative to `orig.MaxAbs` and `diag` (avoiding `Math.Max(1.0, orig.MaxAbs)` so $2^k$ scales remain strictly invariant down to tiny scales).
-   - Fixed deterministic 26-direction table, ascending global vertex ID order, at most 4 passes, and a hard cap on cumulative displacement `<= MaxDisplacement * diag` measured from the original rounded position (no multi-pass drift).
-   - Where a short junction edge (`< MaxDisplacement * diag`) causes a degenerate sliver that no pure vertex move clears, permit **coupled junction-edge collapse** simultaneously across all incident sheets iff every incident sheet preserves its manifold link condition and global exact non-intersection holds.
-4. **Explicit `shared = 3` detection, `AbsorbThinCells`, and honest witness refusal:**
-   - Scan all surviving triangles for unordered vertex triples `(a, b, c)` appearing on $\ge 2$ distinct sheets (or duplicated with opposite orientation).
-   - If `AbsorbThinCells == true`: locate the closed cell `c` bounded between the collapsed sheets; if its exact volume interval (or bounding thickness) is below resolution (`<= MaxDisplacement * diag` thickness or zero double volume), deterministically reassign `cellMat[c]` to the adjacent material chosen by the active priority rule (removing the degenerate wafer's interface pair, merging adjacent same-material cells, and recording `c` in `AbsorbedCells`), then re-run per-sheet simplification + Policy R2 (bounded by a finite cap $\le \text{numCells}$).
-   - If `AbsorbThinCells == false`, or a non-thin cell or non-`shared = 3` defect remains unresolvable: set `RoundingClean = false`, populate `SharedThreeWitnesses` (with sorted deterministic `Index3i` vertex triples for any `shared = 3` faces), and if `StrictRounding == true`, return `false` with `Status = PartitionStatus.RoundingNotClean` and a descriptive `Error`.
-5. **Provenance preservation:** When `TrackFaceProvenance == true`, carry provenance across Stage 1 using a shared static helper factored out of `ExactMeshBoolean.rederive_provenance` (taking a `DMesh3` and its before-rounding triangles/provenance) and across Stage 2 (coupled vertex moves preserve triangle connectivity 1:1).
+2. **Stage 1 manifold decomposition for self-contact sheets:** Because a `DMesh3` cannot store non-manifold edges, any interface sheet `(BackMat, FrontMat)` containing a self-contact non-manifold edge or pinch vertex is deterministically split along its self-contact edges/vertices into manifold `DMesh3` copies (using the same deterministic edge/vertex splitting as `ExactMeshBoolean.assemble`), keeping a `localVid -> globalExactVid` map. Both junction-curve vertices **and** split self-contact seam vertices are marked `FixedHard = true` during Stage 1 `MeshRoundingRepair`, so no split copy drifts apart; Stage 2 moves all incident sheets and split copies referencing the same `globalExactVid` together before re-welding into the conformal `NTMesh3` `Complex`.
+3. **Displacement bound (`RoundingMaxDisplacement`):** Relative to the **largest connected component's** bounding-box diagonal of the complex (`maxCompDiag`, matching `ExactMeshBoolean.RoundingMaxDisplacement` / `MeshRoundingRepair` so an isolated distant component cannot inflate the tolerance of a smaller component).
+4. **$O(F \log F)$ global audit & local 1-ring checks:** Use `TriangleBoxTree` (never $O(F^2)$ nested loops) for global audits and for checking candidate coupled seam-vertex moves in $O(\text{deg}(v) \cdot \log F)$.
+5. **Power-of-two scale-invariant step ladder in Policy R2:**
+   - Derive the base step using `ExactMeshBoolean.ilogb_pos` / `ExactMeshBoolean.ldexp_exact` relative to `orig.MaxAbs` and `maxCompDiag` (avoiding `Math.Max(1.0, orig.MaxAbs)` so $2^k$ scales remain strictly invariant down to tiny scales).
+   - Fixed deterministic 26-direction table, ascending global vertex ID order, at most 4 passes, and a hard cap on cumulative displacement `<= RoundingMaxDisplacement * maxCompDiag` measured from the original rounded position (no multi-pass drift).
+   - Where a short junction edge (`< RoundingMaxDisplacement * maxCompDiag`) causes a degenerate sliver that no pure vertex move clears, permit **coupled junction-edge collapse** simultaneously across all incident sheets iff every incident sheet preserves its manifold link condition and global exact non-intersection holds.
+6. **Explicit `shared = 3` detection, `AbsorbThinCells`, and honest witness refusal:**
+   - Scan all surviving triangles for unordered global vertex triples `(a, b, c)` appearing on $\ge 2$ distinct sheets (or duplicated with opposite orientation).
+   - If `AbsorbThinCells == true`: locate the closed cell `c` bounded between the collapsed sheets; if its exact volume interval (or bounding thickness) is below resolution (`<= RoundingMaxDisplacement * maxCompDiag` thickness or zero double volume), deterministically reassign `cellMat[c]` to an adjacent material from the set $N(c)$ of distinct materials of cells sharing the collapsed `shared = 3` interface pair with `c` (excluding `cellMat[c]`):
+     - `LowestIndexWins`: smallest nonzero material ID in $N(c)$ (or `0` if all neighbors are void).
+     - `HighestIndexWins`: largest nonzero material ID in $N(c)$ (or `0` if all neighbors are void).
+     - `ExactOccupancyMask` and `Custom`: neighbor in $N(c)$ with the **largest shared interface area** with `c` (measured in the normalized frame; ties broken by smallest nonzero material ID, choosing void `0` only when all neighbors in $N(c)$ are void).
+     Record `c` in `AbsorbedCells`, recompute `ExactMaterialVolumes` on the updated unrounded `cellMat`, and re-run per-sheet simplification + Policy R2 (bounded by a finite cap $\le \text{numCells}$).
+   - If `AbsorbThinCells == false`, or a non-thin cell or non-`shared = 3` defect remains unresolvable: set `RoundingClean = false`, populate `SharedThreeWitnesses` (with self-contained `SharedThreeWitness` 3D coordinates and `(SheetA, SheetB)` keys, sorted deterministically — valid even when `StrictRounding == true` leaves `Complex == null`), and if `StrictRounding == true`, return `false` with `Status = PartitionStatus.RoundingNotClean` and a descriptive `Error`.
+7. **Provenance preservation:** When `TrackFaceProvenance == true`, carry provenance across Stage 1 using a shared static helper `RederiveProvenance` *(new)* factored out of `ExactMeshBoolean.rederive_provenance` (taking a `DMesh3` and its before-rounding triangles/provenance) and across Stage 2 (coupled vertex moves preserve triangle connectivity 1:1).
 
 ### 3.4 Output Views, Conformality & Failure Modes
 - **`Complex` (`NTMesh3`):**
-  - Constructed from the final global vertex array and surviving sheet triangles; every junction vertex appears once, every interface triangle appears once with `InterfaceMaterials[tid] = new Index2i(backMat, frontMat)` (`backMat > frontMat >= 0`), and `Complex.TriangleGroups` carries a deterministic sheet ID.
+  - Constructed from the final global vertex array and surviving sheet triangles; every junction vertex appears once, every interface triangle appears once with `InterfaceMaterials[tid] = new Index2i(backMat, frontMat)` (`backMat > frontMat >= 0`), and `Complex.EnableTriangleGroups()` + `Complex.SetTriangleGroup(tid, sheetId)` assigns a deterministic sheet ID (read via `Complex.GetTriangleGroup(tid)`).
 - **`ExtractMaterial(int materialId)` (`DMesh3`):**
   - Collects every `Complex` triangle with `BackMaterial == materialId` (kept forward) or `FrontMaterial == materialId` (reversed `(a, c, b)`), copying the **bit-identical `Vector3d` coordinates** from `Complex`.
   - If a single material touches itself along a non-manifold edge or pinch vertex (e.g. checkerboard cubes of the same material), applies the same deterministic vertex/edge splitting used by `ExactMeshBoolean.assemble` so `ExtractMaterial(m)` is always closed and 2-manifold.
   - **Shared interface conformality:** For any two adjacent materials $a < b$ without self-pinch, every shared interface triangle in `ExtractMaterial(a)` has a bit-identical vertex-coordinate twin with exact opposite winding in `ExtractMaterial(b)`.
 - **Failure modes (explicit status contracts):**
-  - `InvalidInput`: null input list/mesh, non-finite vertex coordinate (with vertex witness in `Error`), `Rule == Custom` with `MaterialOf == null`, custom `MaterialOf` returning `< 0`, or invalid `MaxDisplacement`.
-  - `OpenInput`: any input mesh has boundary edges or non-closed topology.
-  - `RoundingNotClean`: `StrictRounding == true` and global exact audit finds remaining degeneracies, crossings, or unabsorbed `shared = 3` faces (`RoundingClean == false`, witnesses populated).
+  - `NotComputed`: initial status before `Compute()` is called.
+  - `InvalidInput`: null input list/mesh, non-finite vertex coordinate (with vertex witness in `Error`), `Rule == Custom` with `MaterialOf == null` or `MaterialOf(zeros) != 0`, custom `MaterialOf` returning `< 0`, or invalid `MaxPieces` / `RoundingMaxDisplacement`.
+  - `InconsistentOrientation`: `Orientation == Refuse` and a closed-modulo-2 input has flipped triangles.
+  - `SelfIntersectingInconsistent`: `Orientation == ByNesting` and a self-intersecting input has inconsistently oriented components.
+  - `OpenInput`: any input mesh is not closed in the winding-number sense (after optional reorientation per `Orientation`).
+  - `BudgetExceeded`: `MaxPieces > 0` and the exact arrangement piece count exceeds `MaxPieces`.
+  - `RoundingNotClean`: `StrictRounding == true` and global exact audit finds remaining degeneracies, crossings, or unabsorbed `shared = 3` faces (`RoundingClean = false`, `Complex = null`, `SharedThreeWitnesses` populated with 3D coordinates and sheet keys).
   - `Cancelled`: `Cancellation.IsCancellationRequested` observed during arrangement, classification, or rounding; leaves no stale prior results.
 
 ---
@@ -308,42 +356,45 @@ Engineering requirements for the production implementation:
 ## 4. Determinism, Analyzer Scope & Mutation Tooling Plan
 
 - **Exact-code & determinism analyzers (`G3E0001-3`, `G3D0001-9`):**
-  - Both `mesh_ops/ExactMeshBoolean.cs` and `mesh_ops/ExactMeshPartition.cs` fall under `mesh_ops/ExactMesh*.cs` in `.editorconfig` (no `float`, no FMA, no unapproved parallel loops).
+  - `mesh_ops/ExactMeshBoolean.cs` and `mesh_ops/ExactMeshPartition.cs` both match `mesh_ops/ExactMesh*.cs` in `.editorconfig` (line 34) for `G3E0001-3` / `RS0030` (no `float`, no FMA, no unapproved parallel loops).
+  - Because `.editorconfig` line 58 lists `G3D0001-9` determinism-proof files individually rather than by wildcard, **`mesh_ops/ExactMeshPartition.cs` must be explicitly added to the `G3D0001-9` file list in `.editorconfig`** (and to the `CS1591` XML documentation ratchet list in `.editorconfig` line 69).
   - All hash collections used for output order are sorted deterministically by `ComparePoints` or integer IDs before emitting vertices, triangles, or DFS order.
-  - Any `NTMesh3` members called from `ExactMeshPartition.cs` (e.g. `AppendVertex`, `AppendTriangle`, `SetTriangleGroup`, `EnableTriangleGroups`) will be audited and listed in `DeterministicApis.txt` and `docs/design/DETERMINISM_PROOF.md`.
+  - Any `NTMesh3` members called from `ExactMeshPartition.cs` (e.g. `AppendVertex`, `AppendTriangle`, `EnableTriangleGroups`, `SetTriangleGroup`, `GetTriangleGroup`) will be audited and listed in `DeterministicApis.txt` and `docs/design/DETERMINISM_PROOF.md`.
 - **Mutation shards (`AGENTS.md`):**
   - `ExactMeshBoolean.cs` (`4A-1`): covered by existing `stryker-mesh-boolean-*.json` shards (line spans updated via `python3 tests/mutation/resplit.py apply`; new `4A-1` test class/method names match existing shard `test-case-filter`s).
-  - `ExactMeshPartition.cs` (`2B`): add a new `tests/mutation/stryker-mesh-partition.json` shard config (auto-discovered by `select_shards.py`; baseline seeded on `master` after merge per `CLAUDE.md` cost controls).
+  - `ExactMeshPartition.cs` (`2B`): add a new `tests/mutation/stryker-mesh-partition.json` shard config **and** coordinate the corresponding `paths` / matrix addition in `.github/workflows/mutation.yml` with the coordinator (per `AGENTS.md`, since `mutation.yml` edits gate every PR; baseline seeded on `master` after merge per `CLAUDE.md`).
 
 ---
 
 ## 5. Acceptance & Test Plan (Tier L — per `docs/design/ACCEPTANCE_STRATEGY.md`)
 
 1. **Stage 3A (`4A-1`) Differential Oracle & Benchmark:**
-   - Differential check (`4A-1` forced ON vs OFF) across: `dense104` (12, 24, 48, 96 balls), coplanar stacks (including oppositely oriented coplanar faces to exercise §2.5 Fast Case 1's oriented-normal guard, and `RegionClipping` flat-edge stacks), nested concentric shells/cavities, disjoint multi-component meshes, non-union operations (`Intersection`, `Difference`, `AtLeast(k)`, `XOR`, including `arr.CulledCount > 0` gate fallback), and `Similarity.All()`.
-   - Gate: `0` classification mismatches, **bit-identical** `Result` and `CertificateKeep` on every case, `0%` overhead on binary booleans, and reproducible before/after numbers in `benchmarks/` on `dense104` 96–192 balls.
+   - **Fast PR xUnit differential tests ($\le 5$ s per test):** `4A-1` forced ON (lowering `CellGraphMinMeshes` / `CellGraphMinPatches`) vs. OFF across: `dense104` (`6`, `12`, `24` balls), coplanar stacks (including oppositely oriented coplanar faces to exercise §2.5 Fast Case 1's oriented-normal guard, and `RegionClipping` flat-edge stacks), connected-chain dedup ON vs. OFF against un-deduplicated `radial_order`, nested concentric shells/cavities, disjoint multi-component meshes, non-union operations (`Intersection`, `Difference`, `AtLeast(k)`, `XOR`, including `arr.CulledCount > 0` gate fallback), and `Similarity.All()`.
+   - **Large scaling differential & timing in `benchmarks/` (and optional `[Trait("Category", "Nightly")]`):** `dense104` at `48`, `96`, and `192` balls (reproducible before/after numbers in `benchmarks/` without breaching the 5 s PR unit-test cap).
+   - Gate: `0` classification mismatches, **bit-identical** `Result` and `CertificateKeep` on every case, and `0%` overhead on binary booleans (`nm == 2`).
 2. **Stage 3B (`2B`) Two-Clause Acceptance Bar & Independent Oracle:**
-   - **Clause 1 ($\ge 98\%$ clean conformal on resolvable, non-collapsed junctions):** Across multi-material fixtures (3-mat ortho boxes, acute wedges `15° / 5° / 1° / 0.1°`, 4-mat quad spheres, nested concentric shells cut by a wedge, 8-mat dense rotated boxes, flush coplanar strata, all 4 `PartitionMaterialRule` modes, and `Similarity.All()` including `Pow2Small`, `Pow2Large`, and rotated UTM `5.5e6`):
-     - Independent pairwise `ExactMeshBoolean` CSG oracle: exact symmetric difference empty both ways for every `ExtractMaterial(m)`.
-     - Certified `MaterialVolumeInterval` volume additivity: $\sum_{m > 0} V(m)$ overlaps $V(\bigcup_i M_i)$.
-     - Conformal shared interfaces: bit-identical vertex coordinates and exact reversed-twin triangles between adjacent extracted materials.
-     - Cleanliness: `MeshRobustRepair.NotCleanReason(ExtractMaterial(m)) == ""` for every material $m$, and `0` degeneracies / `0` crossings under exact `ExactTriangleIntersection` on `Complex`.
+   - **Clause 1 ($\ge 98\%$ clean conformal on resolvable, non-collapsed junctions):** Across multi-material fixtures (3-mat ortho boxes, acute wedges `15° / 5° / 1° / 0.1°`, 4-mat quad spheres, nested concentric shells cut by a wedge, 8-mat dense rotated boxes, flush coplanar strata, self-contacting same-material checkerboards, all 4 `PartitionMaterialRule` modes, and `Similarity.All()` including `Pow2Small`, `Pow2Large`, `Utm`, and `RotatedUtmMillimetre`):
+     - **Unrounded exact CSG oracle:** Compare exact unrounded per-material volume intervals (`ExactMaterialVolumes[m]`) and unrounded arrangement classification against the equivalent pairwise `ExactMeshBoolean` expression (exact `0` classification discrepancy; interval enclosures overlap).
+     - **Rounded oracle & drift check:** Because `ExactMeshPartition` (Policy R2 coupled rounding) and independent `ExactMeshBoolean` (`MeshRoundingRepair`) round independently, compare rounded `ExtractMaterial(m)` against the rounded `ExactMeshBoolean` oracle by verifying symmetric-difference volume $\le C \cdot \text{RoundingMaxDisplacement} \cdot \text{maxCompDiag} \cdot \text{Area}$ plus exact topological agreement (component count, Euler characteristic, closedness, cleanliness) — never expecting an empty exact symmetric difference between two differently rounded meshes.
+     - **Certified `MaterialVolumeInterval` volume additivity:** $\sum_{m > 0} V(m)$ overlaps $V(\bigcup \{x : \text{EvalMaterial}(w(x)) > 0\})$ (both before and after `AbsorbThinCells` recomputation).
+     - **Conformal shared interfaces:** bit-identical vertex coordinates and exact reversed-twin triangles between adjacent extracted materials.
+     - **Cleanliness:** `MeshRobustRepair.NotCleanReason(ExtractMaterial(m)) == ""` for every material $m$, and `0` degeneracies / `0` crossings under exact `ExactTriangleIntersection` on `Complex`.
    - **Clause 2 (100% honest detection on `shared = 3` collapsed double faces):**
-     - Adversarial 1-ulp coplanar wafer fixtures: with `AbsorbThinCells = false` and `StrictRounding = true`, must return `Status == PartitionStatus.RoundingNotClean`, `RoundingClean == false`, and non-empty `SharedThreeWitnesses`; with `AbsorbThinCells = true`, must absorb the sub-ulp cell cleanly, record it in `AbsorbedCells`, and produce `RoundingClean == true`.
+     - Adversarial 1-ulp coplanar wafer fixtures: with `AbsorbThinCells = false` and `StrictRounding = true`, must return `Status == PartitionStatus.RoundingNotClean`, `RoundingClean == false`, `Complex == null`, and non-empty `SharedThreeWitnesses` (with finite 3D vertex coordinates and valid sheet keys); with `AbsorbThinCells = true`, must absorb the sub-ulp cell cleanly, record it in `AbsorbedCells`, recompute `ExactMaterialVolumes`, and produce `RoundingClean == true`.
 3. **Mandatory `CLAUDE.md` Tests (Invariance, Reuse, Determinism, Hand-Mutants):**
    - **Invariance:** `Similarity.All()` (including exact bit-for-bit equality on $2^k$ scales after Policy R2's power-of-two ladder).
-   - **Reuse:** Calling `Compute()` repeatedly on one `ExactMeshPartition` instance while toggling `Rule`, `SafeRounding`, `StrictRounding`, `AbsorbThinCells`, `TrackFaceProvenance`, and invalid/open inputs clears all stale outputs and matches fresh instances bit-for-bit.
+   - **Reuse:** Calling `Compute()` repeatedly on one `ExactMeshPartition` instance while toggling `Rule`, `Orientation`, `SafeRounding`, `StrictRounding`, `AbsorbThinCells`, `TrackFaceProvenance`, and invalid/open/custom-nonzero-void inputs clears all stale outputs and matches fresh instances bit-for-bit.
    - **Determinism:** Repeated runs and serial vs. parallel runs produce bit-identical `Complex`, `InterfaceMaterials`, `ExtractMaterial(m)`, and `ExactMaterialVolumes`.
-   - **Hand-mutants:** Verify tests fail if Fast Case 1's oriented-normal guard, Fast Case 2's 4-turn guard, Policy R2 coupled seam moves, or `shared = 3` detection is broken.
+   - **Hand-mutants:** Verify tests fail if Fast Case 1's oriented-normal guard, Fast Case 2's 4-turn guard, Policy R2 coupled seam moves, `MaterialOf(zeros) == 0` guard, or `shared = 3` detection is broken.
 
 ---
 
 ## 6. Sources & Prior Art
 
-- **Zhou, Grinspun, Zorin, Jacobson (SIGGRAPH 2016):** *Mesh Arrangements for Solid Geometry* — winding-vector cellular arrangement classification and material-rule extraction (paper only; no GPL libigl/CGAL code).
+- **Zhou, Grinspun, Zorin, Jacobson (SIGGRAPH 2016):** *Mesh Arrangements for Solid Geometry* — winding-vector cellular arrangement classification and material-rule extraction (paper only; no libigl (MPL-2.0) or CGAL (GPL) code read).
 - **Shewchuk (1997):** Adaptive precision floating-point geometric predicates (`Orient3d` error analysis, already implemented in `ExactMeshBoolean.orient3d_filtered_err`).
 - **Da, Batty, Grinspun (TOG 2014):** *Multimaterial Mesh-Based Surface Tracking* — coupled multi-sheet topological invariants around triple junctions (concept only).
-- **Lévy (2024, Geogram):** Multi-operand exact arrangement cell tracking (prior-art comparison only; Policy R2 coupled rounding addresses double-rounded seam non-intersection).
+- **B. Lévy (arXiv 2405.12949 / ACM TOG 2025):** *Exact predicates, exact constructions and combinatorics for mesh CSG* — multi-operand exact arrangement cell tracking (paper/prior-art comparison only; Policy R2 coupled rounding addresses double-rounded seam non-intersection).
 
 ---
 
