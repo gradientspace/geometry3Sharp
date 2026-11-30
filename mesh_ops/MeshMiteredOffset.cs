@@ -1977,6 +1977,7 @@ namespace gs
                 for (int p = 1; p < profile.Count; ++p) {
                     if (n.Dot(profile[p]) > tol) {
                         violated = true;
+                        // Stryker disable once Statement: violated is already true, so the remaining profile points cannot change it
                         break;
                     }
                 }
@@ -1986,7 +1987,9 @@ namespace gs
                     for (int c = 0; c < clipPlanes.Count; ++c) {
                         if (clipPlanes[c].n.Dot(n) > CoplanarDotThreshold
                             && Math.Abs(n.Dot(vPos - clipPlanes[c].origin) + (d - clipPlanes[c].offset)) <= 1e-9 * d) {
+                            // Stryker disable once Boolean: a plane added twice clips the polyhedron twice by the same half-space, which is idempotent
                             dup = true;
+                            // Stryker disable once Statement: dup is already true; the remaining planes cannot unset it
                             break;
                         }
                     }
@@ -2007,6 +2010,7 @@ namespace gs
         {
             // 1. Collect deduplicated face normals and extra bevel/partner planes for this umbrella.
             var normals = new List<Vector3d>(umbrella.Count);
+            // Stryker disable once Arithmetic: initial capacity only
             var planes = new List<(Vector3d n, double rhs)>(umbrella.Count * 2 + 4);
             Vector3d vPos = workVerts[v];
             Vector3d normalSum = Vector3d.Zero;
@@ -2028,6 +2032,7 @@ namespace gs
                 return false;
 
             // Collect incident edge directions first so they can also supply a strict supporting axis for acute corners.
+            // Stryker disable once Arithmetic: initial capacity only
             var rawEdgePlanes = new List<(Vector3d dir, double rhs, double maxLenNorm)>(umbrella.Count + 2);
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
@@ -2094,6 +2099,7 @@ namespace gs
                     if (rimPlanes == null) rimPlanes = new List<Vector3d>(2);
                     bool dup = false;
                     for (int j = 0; j < rimPlanes.Count; ++j) {
+                        // Stryker disable once Boolean,Statement: a rim plane added twice clips by the same half-space twice, which is idempotent
                         if (rimPlanes[j].Dot(rimOut) > CoplanarDotThreshold) { dup = true; break; }
                     }
                     if (!dup) rimPlanes.Add(rimOut);
@@ -2141,6 +2147,7 @@ namespace gs
                     Vector3d p = poly.Verts[preUsed[i]];
                     if (nAvg.Dot(p) > miterLimit * (1.0 + 1e-5)) {
                         exceedsAlongAxis = true;
+                        // Stryker disable once Statement: exceedsAlongAxis is already true; the remaining vertices cannot unset it
                         break;
                     }
                 }
@@ -2232,6 +2239,7 @@ namespace gs
         {
             for (int i = 0; i < dirs.Count; ++i) {
                 if (dirs[i].Dot(u) > CoplanarDotThreshold)
+                    // Stryker disable once Statement: a direction added twice clips by the same plane twice, which is idempotent
                     return;
             }
             dirs.Add(u);
@@ -2243,7 +2251,9 @@ namespace gs
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
                 for (int k = 0; k < 3; ++k) {
+                    // Stryker disable once Equality: with k != 1 the loop takes f.a, f.c, f.b: the same three corners in another order
                     int w = k == 0 ? f.a : (k == 1 ? f.b : f.c);
+                    // Stryker disable once Statement: for w == v the difference is zero, safe_normalize fails and the condition below is false
                     if (w == v) continue;
                     if (safe_normalize(workVerts[w] - vPos, out Vector3d diffUnit, out _) && rimOut.Dot(diffUnit) > 1e-6)
                         return true;
