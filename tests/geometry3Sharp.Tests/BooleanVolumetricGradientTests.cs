@@ -1542,6 +1542,130 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void SkipMeshOutput_WithMoments_PowerOfTwoScales_AreBitIdentical()
+        {
+            // 2^k scales of the combination SkipMeshOutput + M1 + M2 + SE(3) pullback (the Similarity theory of
+            // ExactBooleanSkipMeshOutputTests covers V only): every value and bound scales exactly.
+            static BooleanVolumeGradient RunSkip(DMesh3 a, DMesh3 b, Ops op)
+            {
+                var bo = new ExactMeshBoolean(a, b, op) { RetainClassification = true, SkipMeshOutput = true };
+                Assert.True(bo.Compute(), bo.Error);
+                Assert.Null(bo.Result);
+                var g = new BooleanVolumeGradient(bo) { ComputeFirstMoment = true, ComputeSecondMoment = true };
+                Assert.True(g.Compute(), g.Error);
+                return g;
+            }
+            DMesh3 a0 = Fx.Unit(), b0 = Fx.RotatedBox();
+            Vector3d pivot = new Vector3d(0.5, 0.5, 0.5);
+            int checkedScales = 0;
+            foreach (Ops op in new[] { Ops.Union, Ops.Difference }) {
+                BooleanVolumeGradient g = RunSkip(a0, b0, op);
+                Assert.True(g.Volume > 0 && MathUtil.IsFinite(g.Volume) && g.CenterOfMass.IsFinite && g.InertiaTensorBound.MaxAbs < 1e-11);
+                var r0 = BooleanVolumeGradient.PullbackSE3(g.InertiaTensorGradient(3, out var i3b)[1], b0, pivot, i3b[1]);
+                foreach (Similarity s in Similarity.All().Where(x => x.IsExact && x.Scale != 1.0)) {
+                    DMesh3 bT = Invariance.Transformed(b0, s);
+                    BooleanVolumeGradient gs = RunSkip(Invariance.Transformed(a0, s), bT, op);
+                    double s1 = s.Scale, s2 = s1 * s1, s3 = s2 * s1, s4 = s2 * s2, s5 = s4 * s1;
+                    Assert.Equal(g.Volume * s3, gs.Volume);
+                    Assert.Equal(g.VolumeBound * s3, gs.VolumeBound);
+                    for (int k = 0; k < 3; ++k) {
+                        Assert.Equal(g.FirstMoment[k] * s4, gs.FirstMoment[k]);
+                        Assert.Equal(g.FirstMomentBound[k] * s4, gs.FirstMomentBound[k]);
+                        Assert.Equal(g.CenterOfMass[k] * s1, gs.CenterOfMass[k]);
+                        Assert.Equal(g.CenterOfMassBound[k] * s1, gs.CenterOfMassBound[k]);
+                    }
+                    for (int c = 0; c < 6; ++c) {
+                        Assert.Equal(g.SecondMoment[c] * s5, gs.SecondMoment[c]);
+                        Assert.Equal(g.SecondMomentBound[c] * s5, gs.SecondMomentBound[c]);
+                        Assert.Equal(g.CentralSecondMoment[c] * s5, gs.CentralSecondMoment[c]);
+                        Assert.Equal(g.CentralSecondMomentBound[c] * s5, gs.CentralSecondMomentBound[c]);
+                        Assert.Equal(g.InertiaTensor[c] * s5, gs.InertiaTensor[c]);
+                        Assert.Equal(g.InertiaTensorBound[c] * s5, gs.InertiaTensorBound[c]);
+                        Vector3d[][] iG = g.InertiaTensorGradient(c, out var iB);
+                        Vector3d[][] iGs = gs.InertiaTensorGradient(c, out var iBs);
+                        for (int m = 0; m < 2; ++m)
+                            for (int v = 0; v < iG[m].Length; ++v)
+                                for (int j = 0; j < 3; ++j) {
+                                    Assert.Equal(iG[m][v][j] * s4, iGs[m][v][j]);
+                                    Assert.Equal(iB[m][v][j] * s4, iBs[m][v][j]);
+                                }
+                    }
+                    Vector3d[][] cG = g.CenterOfMassGradient(0, out var cB);
+                    Vector3d[][] cGs = gs.CenterOfMassGradient(0, out var cBs);
+                    for (int m = 0; m < 2; ++m)
+                        for (int v = 0; v < cG[m].Length; ++v)
+                            for (int j = 0; j < 3; ++j) {
+                                Assert.Equal(cG[m][v][j], cGs[m][v][j]);
+                                Assert.Equal(cB[m][v][j], cBs[m][v][j]);
+                            }
+                    var rS = BooleanVolumeGradient.PullbackSE3(gs.InertiaTensorGradient(3, out var i3bs)[1], bT, s.Apply(pivot), i3bs[1]);
+                    for (int k = 0; k < 3; ++k) {
+                        Assert.Equal(r0.Translation[k] * s4, rS.Translation[k]);
+                        Assert.Equal(r0.TranslationBound[k] * s4, rS.TranslationBound[k]);
+                        Assert.Equal(r0.Rotation[k] * s5, rS.Rotation[k]);
+                        Assert.Equal(r0.RotationBound[k] * s5, rS.RotationBound[k]);
+                    }
+                    checkedScales++;
+                }
+            }
+            Assert.True(checkedScales >= 2, $"expected 2^k scales in Similarity.All(), got {checkedScales}");
+        }
+
+        /// <summary>
+        /// Closed-form V, M1, M2 of the housing o + [0,2]x[0,1]x[0,1] minus the 0.7 x 0.28 x 0.6 cutout box rotated by rotZ about z
+        /// and centred at t, for poses whose xy footprint lies inside the housing and whose z range [t.z - 0.3, t.z + 0.3] has
+        /// t.z - 0.3 in o.z + [0, 1] and t.z + 0.3 >= o.z + 1: the removed region is the rotated rectangle times [t.z - 0.3, o.z + 1].
+        /// Rectangle area moments: A c and A c c^T + J with J = A/12 R diag(a^2, b^2) R^T (independent of the library).
+        /// </summary>
+        static void ClosedFormHousingMinusRotatedSlab(Vector3d o, Vector3d t, double rotZ, out double V, out Vector3d M1, out BooleanVolumeGradient.Symmetric3 M2)
+        {
+            BoxMomentsExact(o.x, o.x + 2, o.y, o.y + 1, o.z, o.z + 1, out double vH, out Vector3d m1H, out var m2H);
+            double a = 0.7, b = 0.28, A = a * b;
+            double z0 = t.z - 0.3, z1 = o.z + 1.0;
+            double h = z1 - z0, iz = 0.5 * (z1 * z1 - z0 * z0), izz = (z1 * z1 * z1 - z0 * z0 * z0) / 3.0;
+            double cs = Math.Cos(rotZ), sn = Math.Sin(rotZ);
+            double jxx = A / 12 * (a * a * cs * cs + b * b * sn * sn);
+            double jyy = A / 12 * (a * a * sn * sn + b * b * cs * cs);
+            double jxy = A / 12 * (a * a - b * b) * sn * cs;
+            double cx = t.x, cy = t.y;
+            var m1R = new Vector3d(A * cx * h, A * cy * h, A * iz);
+            var m2R = new BooleanVolumeGradient.Symmetric3(
+                (A * cx * cx + jxx) * h, (A * cy * cy + jyy) * h, A * izz,
+                (A * cx * cy + jxy) * h, A * cx * iz, A * cy * iz);
+            V = vH - A * h;
+            M1 = m1H - m1R;
+            M2 = new BooleanVolumeGradient.Symmetric3(
+                m2H.XX - m2R.XX, m2H.YY - m2R.YY, m2H.ZZ - m2R.ZZ, m2H.XY - m2R.XY, m2H.XZ - m2R.XZ, m2H.YZ - m2R.YZ);
+        }
+
+        /// <summary> Checks V, M1, CoM, M2, central M2 and the inertia tensor of g against ClosedFormHousingMinusRotatedSlab within the
+        /// certified bounds plus a 1e-12 (relative) slack: the cutout's vertices are rotated in double, a few ulps off the ideal box;
+        /// a wrong moment formula is off by far more. </summary>
+        static void AssertMomentsMatchClosedForm(BooleanVolumeGradient g, Vector3d o, Vector3d t, double rotZ, string label)
+        {
+            ClosedFormHousingMinusRotatedSlab(o, t, rotZ, out double V, out Vector3d M1, out var M2);
+            Vector3d com = M1 / V;
+            var M2cm = new BooleanVolumeGradient.Symmetric3(
+                M2.XX - V * com.x * com.x, M2.YY - V * com.y * com.y, M2.ZZ - V * com.z * com.z,
+                M2.XY - V * com.x * com.y, M2.XZ - V * com.x * com.z, M2.YZ - V * com.y * com.z);
+            var I = new BooleanVolumeGradient.Symmetric3(
+                M2cm.YY + M2cm.ZZ, M2cm.XX + M2cm.ZZ, M2cm.XX + M2cm.YY, -M2cm.XY, -M2cm.XZ, -M2cm.YZ);
+            Assert.True(Math.Abs(I.XY) > 1e-3, $"{label}: Ixy must be non-trivial");
+            const double slack = 1e-12;
+            double sc = Math.Max(1.0, M2.MaxAbs);
+            AssertWithinBound(g.Volume, g.VolumeBound + slack, V, 1e-10, $"{label} V");
+            for (int k = 0; k < 3; ++k) {
+                AssertWithinBound(g.FirstMoment[k], g.FirstMomentBound[k] + slack * sc, M1[k], 1e-10 * sc, $"{label} M1[{k}]");
+                AssertWithinBound(g.CenterOfMass[k], g.CenterOfMassBound[k] + slack * sc, com[k], 1e-10 * sc, $"{label} CoM[{k}]");
+            }
+            for (int c = 0; c < 6; ++c) {
+                AssertWithinBound(g.SecondMoment[c], g.SecondMomentBound[c] + slack * sc, M2[c], 1e-10 * sc, $"{label} M2[{c}]");
+                AssertWithinBound(g.CentralSecondMoment[c], g.CentralSecondMomentBound[c] + slack, M2cm[c], 1e-10, $"{label} M2cm[{c}]");
+                AssertWithinBound(g.InertiaTensor[c], g.InertiaTensorBound[c] + slack, I[c], 1e-10, $"{label} I[{c}]");
+            }
+        }
+
+        [Fact]
         public void InverseDesign_SE3CutoutOptimization_WithSkipMeshOutput_ConvergesAndAssemblesFinalMeshOnce()
         {
             DMesh3 housing = BooleanFuzzShapes.Box(0, 0, 0, 2, 1, 1);
@@ -1560,6 +1684,26 @@ namespace geometry3Sharp.Tests
             double targetV = targetG.Volume;
             Vector3d targetCom = targetG.CenterOfMass;
             double targetIxy = targetG.InertiaTensor.XY;
+
+            // Independent closed-form oracle for the target (not from BooleanVolumeGradient): the cutout's xy footprint lies inside
+            // the housing and its z range is [0.6, 1.2], so the removed region R is the rotated 0.7 x 0.28 rectangle times z in [0.6, 1]:
+            // V = 2 - 0.7 * 0.28 * 0.4 = 1.9216. Here the moment origin is the housing corner (0, 0, 0), so the world-M2 cross terms
+            // (M1~ O^T + O M1~^T) vanish; the copy shifted by an integer offset below has a non-zero origin and checks them too.
+            DMesh3 targetCut = PoseMesh(targetT, targetW);
+            Assert.True(targetCut.CachedBounds.Min.x > 0 && targetCut.CachedBounds.Max.x < 2 && targetCut.CachedBounds.Min.y > 0 && targetCut.CachedBounds.Max.y < 1);
+            Assert.True(targetCut.CachedBounds.Min.z > 0 && targetCut.CachedBounds.Max.z > 1);
+            ClosedFormHousingMinusRotatedSlab(Vector3d.Zero, targetT, targetW.z, out double cfV, out _, out _);
+            Assert.Equal(1.9216, cfV, 14);
+            AssertMomentsMatchClosedForm(targetG, Vector3d.Zero, targetT, targetW.z, "target");
+            Vector3d shift = new Vector3d(3, -2, 1);
+            var shiftedBool = new ExactMeshBoolean(BooleanFuzzShapes.Map(housing, p => p + shift), PoseMesh(targetT + shift, targetW), Ops.Difference) {
+                RetainClassification = true, SkipMeshOutput = true
+            };
+            Assert.True(shiftedBool.Compute(), shiftedBool.Error);
+            var shiftedG = new BooleanVolumeGradient(shiftedBool) { ComputeFirstMoment = true, ComputeSecondMoment = true };
+            Assert.True(shiftedG.Compute(), shiftedG.Error);
+            Assert.True(shiftedG.MomentOrigin.x != 0 && shiftedG.MomentOrigin.y != 0 && shiftedG.MomentOrigin.z != 0, $"origin {shiftedG.MomentOrigin}");
+            AssertMomentsMatchClosedForm(shiftedG, shift, targetT + shift, targetW.z, "shifted target");
 
             Vector3d curT = new Vector3d(1.85, 0.42, 0.84);
             double curRotZ = 0.05;
@@ -1689,6 +1833,7 @@ namespace geometry3Sharp.Tests
                 Assert.True(p.IsFinite);
             double assembledVol = MeshMeasurements.VolumeArea(finalBool.Result, finalBool.Result.TriangleIndices(), finalBool.Result.GetVertex).x;
             Assert.True(Math.Abs(assembledVol - targetV) < 1e-5, $"assembled volume {assembledVol} vs target {targetV}");
+            Assert.True(Math.Abs(assembledVol - cfV) < 1e-5, $"assembled volume {assembledVol} vs closed form {cfV}");
         }
     }
 }
