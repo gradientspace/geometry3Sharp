@@ -1106,6 +1106,8 @@ namespace gs
             // boundary are constrained, so a collapse along such a straight line could leave three collinear corners, all fixed, that no later
             // pass removes. Zero-area triangles have no cotangent weights for the heat method, and PolyhedralGeodesicDistance refuses them
             remesher.PreventNormalFlips = true;
+            // (#1921) a split whose midpoint rounds onto a vertex of the cap beside the edge leaves a zero-length edge, in frames of small cells at large coordinates
+            remesher.PreventCoincidentSplits = true;
             for (int k = 0; k < 8; ++k)
                 remesher.BasicRemeshPass();
             // a last pass without smoothing collapses / flips away triangles the last smoothing made degenerate
