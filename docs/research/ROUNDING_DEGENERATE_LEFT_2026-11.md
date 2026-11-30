@@ -484,7 +484,7 @@ An independent review judged the change sound to merge after fixes. Per finding:
 ## 11. The three open states: the neck of a handle (2026-11-30)
 
 Diagnosis on master cfdc5540, after the joint stage and its extension (#1573, #1659, #1679). **No library change**; the obstruction is
-pinned by `MeshRoundingRepairTestsHandleNeck`. A design for an edit is an owner decision (11.4).
+pinned by `MeshRoundingRepairTestsHandleNeck`. The owner chose to keep the topology (option C, 11.4): a documented limit.
 
 ### 11.1 What is left
 
@@ -499,7 +499,7 @@ pinned by `MeshRoundingRepairTestsHandleNeck`. A design for an edit is an owner 
 |---|---|---|---|
 | `wave,2,2,0.2,1.8692150461303523E-09,0.3,0,D` | 32 + 96 | 1 degenerate | `Grid` 2^-40, clean |
 | `wave,2,2,0.2,2.8027567423689835E-09,0.3,100,D` | 32 + 96 | 1 degenerate | `Grid` 2^-34, RoundingNotClean |
-| `wave,2,2,0.02,8.780489247846238E-09,0.3,10000,D` | 32 + 96 | 1 degenerate | `Grid` 2^-27, success with contacts only |
+| `wave,2,2,0.02,8.780489247846238E-09,0.3,10000,D` | 32 + 96 | 1 degenerate | `Grid` 2^-27, success with contacts only (`NotCleanReason`: self-intersections) |
 
 `SmallestRejectedDrift` is finite now (0.02 to 0.08: large edits of other defects), not the cause.
 
@@ -508,8 +508,8 @@ pinned by `MeshRoundingRepairTestsHandleNeck`. A design for an edit is an owner 
 - The triangle (127*, 134, 133), `*` fixed, has edges 2.5e-10, 2.1e-9 and 2.2e-9 and area 2.3e-19; the degenerate area is 2.1e-12 and the bound 1.42e-5.
 - Its corners belong to a **cluster of five vertices** (127, 131, 133, 134, 137) within 2.3e-9 of each other. Every edge out of the
   cluster is longer than 0.2, and the cluster is joined to the rest by long slivers (areas 1e-11 to 5e-10).
-- The triangle's component is closed and of **genus 1** (V - E + F = 0), and so is the exact result's: every contraction of the repair keeps
-  the topology.
+- The triangle's component is closed and of **genus 1** (V - E + F = 0, pinned by the test). The exact result's component is of genus 1 as well, by
+  inference: every contraction of the repair passes the link condition and keeps the topology, and no component was removed here (not checked on the exact result itself).
 - **The triangles at the cluster** (21) form a surface of genus 1 with one border: Euler characteristic -1, not a disk. Their border,
   the edges opposite the cluster, is one cycle through its 9 other vertices.
 - So the cluster is the **neck of a handle about 1e-9 wide**. The edges 127-131, 131-134 and 134-127 form a 3-cycle that bounds no triangle.
@@ -547,6 +547,8 @@ The options sent to the owner:
 | C | no library change: a known limit, pinned by the test; the `Grid` retry | 1 clean, 1 with contacts only, 1 fails |
 
 Every option runs only after the joint stage, so a result that is clean today is unchanged bit for bit.
+
+**Owner decision (2026-11-30): option C.** The rounding keeps the topology; no library change. The limit and the `Grid` retry's outcome on the three cases are stated in [SAFE_ROUNDING.md](../design/SAFE_ROUNDING.md) 9.1.2, the prototype is dropped.
 
 ### 11.5 The other not-clean results
 

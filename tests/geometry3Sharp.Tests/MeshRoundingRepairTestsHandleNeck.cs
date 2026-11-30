@@ -14,7 +14,8 @@ namespace geometry3Sharp.Tests
     /// within 2.3e-9 of each other; the triangle has three of them as its corners. The triangles at the cluster form a surface of genus 1
     /// with one border (Euler characteristic -1, not a disk), so no contraction of an edge of the cluster passes the link condition, and no
     /// contraction of any connected part of it leaves a disk: every contraction that would remove the triangle changes the topology. These
-    /// tests pin that obstruction (they describe the state, not a wanted result: an edit that may close such a handle is an owner decision).
+    /// tests pin that obstruction, a documented limit (docs/design/SAFE_ROUNDING.md 9.1.2: the rounding keeps the topology, owner 2026-11-30;
+    /// the Grid retry of SolidBooleanPipeline is the fallback).
     /// </summary>
     public class MeshRoundingRepairTestsHandleNeck
     {
@@ -50,8 +51,16 @@ namespace geometry3Sharp.Tests
         // other vertices of them, and the set's star must be a disk (Euler characteristic 1): then its contraction into one vertex leaves a disk
         static bool ContractionLeavesADisk(List<Index3i> tris, HashSet<int> set, out int euler)
         {
+            return BorderIsOneCycle(tris, set, out euler, out _) && euler == 1;
+        }
+
+        // the star of the set (the triangles with a vertex in it): its Euler characteristic, and whether its border (the edges opposite the set
+        // of the triangles with one vertex in it, in their direction) is one cycle through all other vertices of the star, of length n
+        static bool BorderIsOneCycle(List<Index3i> tris, HashSet<int> set, out int euler, out int n)
+        {
             List<Index3i> star = tris.Where(t => set.Contains(t.a) || set.Contains(t.b) || set.Contains(t.c)).ToList();
             euler = Euler(star);
+            n = 0;
             var next = new Dictionary<int, int>();
             var others = new HashSet<int>();
             foreach (Index3i t in star)
@@ -64,6 +73,7 @@ namespace geometry3Sharp.Tests
                         next[t[(k + 1) % 3]] = t[(k + 2) % 3];
                     }
                 }
+            n = next.Count;
             if (next.Count < 3 || next.Count != others.Count)
                 return false;
             int first = others.First(), x = first, steps = 0;
@@ -72,7 +82,19 @@ namespace geometry3Sharp.Tests
                     return false;
                 steps++;
             } while (x != first && steps <= next.Count);
-            return x == first && steps == next.Count && euler == 1;
+            return x == first && steps == next.Count;
+        }
+
+        // the link condition of edge (a, b): the common neighbours of its ends are exactly its two opposite corners
+        static bool PassesLinkCondition(DMesh3 m, int a, int b)
+        {
+            int eid = m.FindEdge(a, b);
+            if (eid < 0)
+                return false;
+            Index2i ov = m.GetEdgeOpposingV(eid);
+            var common = new HashSet<int>(m.VtxVerticesItr(a));
+            common.IntersectWith(m.VtxVerticesItr(b));
+            return common.SetEquals(new[] { ov.a, ov.b });
         }
 
         // the vertices joined to the corners of t by paths of edges no longer than s
@@ -93,7 +115,8 @@ namespace geometry3Sharp.Tests
 
         sealed class NeckState
         {
-            public int Degenerate, ClusterSize, ComponentEuler, StarEuler, LinkEdges, DiskParts;
+            public int Degenerate, ClusterSize, ComponentEuler, ComponentBorderEdges, StarEuler, StarBorder, LinkEdges, DiskParts;
+            public bool StarBorderIsOneCycle;
             public double Area, NextArea, Diameter, Bound;
         }
 
@@ -115,18 +138,19 @@ namespace geometry3Sharp.Tests
             // the component of the triangle (closed: genus = 1 - Euler / 2)
             HashSet<int> comp = MeshRoundingRepair.connected_components(m).Select(c => new HashSet<int>(c)).First(c => c.Contains(bad));
             st.ComponentEuler = Euler(comp.Select(t => m.GetTriangle(t)));
-            ContractionLeavesADisk(tris, cluster, out st.StarEuler);
+            foreach (int t in comp) {
+                Index3i te = m.GetTriEdges(t);
+                for (int k = 0; k < 3; ++k)
+                    if (m.IsBoundaryEdge(te[k]))
+                        st.ComponentBorderEdges++;
+            }
+            // (Euler characteristic -1 and one border: genus 1; a sphere with three holes would have three borders)
+            st.StarBorderIsOneCycle = BorderIsOneCycle(tris, cluster, out st.StarEuler, out st.StarBorder);
             // every edge within the cluster: the link condition (the common neighbours of its ends are the two opposite corners)
             List<int> cl = cluster.ToList();
             for (int i = 0; i < cl.Count; ++i)
                 for (int j = i + 1; j < cl.Count; ++j) {
-                    int eid = m.FindEdge(cl[i], cl[j]);
-                    if (eid < 0)
-                        continue;
-                    Index2i ov = m.GetEdgeOpposingV(eid);
-                    var common = new HashSet<int>(m.VtxVerticesItr(cl[i]));
-                    common.IntersectWith(m.VtxVerticesItr(cl[j]));
-                    if (common.SetEquals(new[] { ov.a, ov.b }))
+                    if (PassesLinkCondition(m, cl[i], cl[j]))
                         st.LinkEdges++;
                 }
             // every part of the cluster with two vertices or more: does its contraction into one vertex leave a disk
@@ -154,7 +178,10 @@ namespace geometry3Sharp.Tests
             Assert.True(st.Diameter < 3e-9 && st.Diameter < 1e-3 * st.Bound, "diameter " + st.Diameter);
             // the component is a torus (closed, Euler characteristic 0, genus 1), the star of the cluster a genus-1 surface with one border
             Assert.Equal(0, st.ComponentEuler);
+            Assert.Equal(0, st.ComponentBorderEdges);
             Assert.Equal(-1, st.StarEuler);
+            Assert.True(st.StarBorderIsOneCycle);
+            Assert.Equal(9, st.StarBorder);
             // no edge of the cluster passes the link condition, and no part of it contracts to a disk
             Assert.Equal(0, st.LinkEdges);
             Assert.Equal(0, st.DiskParts);
@@ -181,9 +208,49 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1, st.Degenerate);
             Assert.Equal(5, st.ClusterSize);
             Assert.Equal(0, st.ComponentEuler);
+            Assert.Equal(0, st.ComponentBorderEdges);
             Assert.Equal(-1, st.StarEuler);
+            Assert.True(st.StarBorderIsOneCycle);
             Assert.Equal(0, st.LinkEdges);
             Assert.Equal(0, st.DiskParts);
+        }
+
+        // a torus on an n by m grid (closed, genus 1): vertex (i, j) is i * m + j
+        static DMesh3 Torus(int n, int m)
+        {
+            var mesh = new DMesh3();
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < m; ++j) {
+                    double u = 2 * Math.PI * i / n, v = 2 * Math.PI * j / m;
+                    mesh.AppendVertex(new Vector3d((2 + Math.Cos(v)) * Math.Cos(u), (2 + Math.Cos(v)) * Math.Sin(u), Math.Sin(v)));
+                }
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < m; ++j) {
+                    int a = i * m + j, b = (i + 1) % n * m + j, c = (i + 1) % n * m + (j + 1) % m, d = i * m + (j + 1) % m;
+                    mesh.AppendTriangle(a, b, c);
+                    mesh.AppendTriangle(a, c, d);
+                }
+            return mesh;
+        }
+
+        [Fact]
+        public void Helpers_OnATorus_TellADiskFromAnAnnulusAndPassTheLinkCondition()
+        {
+            // the positive control of the helpers the obstruction rests on: on a torus of 8 by 6 cells (Euler characteristic 0), an edge passes
+            // the link condition and contracts to a disk; a meridian (a ring of 6 vertices around the tube) has an annulus as its star (Euler
+            // characteristic 0, two borders), not a disk; and a part of the meridian (3 vertices of a path) contracts to a disk
+            DMesh3 torus = Torus(8, 6);
+            List<Index3i> tris = Triangles(torus);
+            Assert.Equal(0, Euler(tris));
+            Assert.True(PassesLinkCondition(torus, 0, 6));
+            Assert.True(ContractionLeavesADisk(tris, new HashSet<int> { 0, 6 }, out int edgeEuler));
+            Assert.Equal(1, edgeEuler);
+            var meridian = new HashSet<int>(Enumerable.Range(0, 6));
+            Assert.False(BorderIsOneCycle(tris, meridian, out int ringEuler, out _));
+            Assert.Equal(0, ringEuler);
+            Assert.False(ContractionLeavesADisk(tris, meridian, out _));
+            Assert.True(ContractionLeavesADisk(tris, new HashSet<int> { 0, 1, 2 }, out int pathEuler));
+            Assert.Equal(1, pathEuler);
         }
     }
 }
