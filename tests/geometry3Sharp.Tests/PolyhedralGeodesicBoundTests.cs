@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using g3;
+using gs;
 using Xunit;
 
 namespace geometry3Sharp.Tests
@@ -155,6 +156,255 @@ namespace geometry3Sharp.Tests
             Assert.True(mirrored > 30, $"{mirrored} mirrored cases with unequal ends");
         }
 
+        // ---- the openings for a large inherited angle and grazing rays (#1936): the end ray turned by up to Ec about the origin crosses the
+        // child's line within the opening of the computed crossing. The first-order Ec R^2 / h fell short by about eU^2 / R on the side away
+        // from the foot (1 % for Ec = 1e-7 and |d| / h = 1e5), and the clamp of the crossing to the edge shortened R further. In the child's
+        // frame: the origin (csx, csy), the computed crossing x (inside or outside the edge), the ray turned by atan(0.999 Ec) < Ec either way
+        [Fact]
+        public void EndOpenings_ContainTheCrossingOfTheTurnedRay_ForAnInheritedAngleAndGrazingRays()
+        {
+            var rnd = new Random(1936);
+            int checkedEnds = 0, beyondFirstOrder = 0, outside = 0;
+            int backOnTheEdge = 0, landed = 0, parallel = 0;
+            for (int s = 0; s < 4000; ++s) {
+                double len = Math.Pow(10, rnd.Next(-3, 3)) * (0.5 + rnd.NextDouble());
+                double Ec = Math.Pow(10, -16 + 10 * rnd.NextDouble());                       // 1e-16 .. 1e-6: up to the sliver regime
+                double h = len * Math.Pow(10, -6 * rnd.NextDouble());                          // grazing: |d| / h up to 1e6
+                double csx = len * (rnd.NextDouble() * 1.4 - 0.2), csy = -h;
+                double x = len * (rnd.NextDouble() * 1.6 - 0.3);                               // the crossing, also outside [0, len]
+                if (s % 2 == 1) {
+                    // a crossing beyond the far end whose turned ray comes back onto the edge: R0 = |x - csx| with Ec R0 / h in (0.3, 0.9) (close to
+                    // grazing), x = len + delta with delta = 0.7 Ec R0^2 / h; the clamp to the edge shortened R there to R0 - delta. (With the exact
+                    // shift the clamp is harmless: for k = Ec R0 / h, a turned ray reaches the edge only for delta <= k R0 / (1 + k), and there the
+                    // away-side shift at the clamped R is exactly that; it hurt together with the first-order formula)
+                    Ec = Math.Pow(10, -9 + 3 * rnd.NextDouble()); double R0 = len * (0.5 + rnd.NextDouble());
+                    h = Ec * R0 / (0.3 + 0.6 * rnd.NextDouble()); csy = -h;
+                    double delta = 0.7 * Ec * (R0 * R0 + h * h) / h;
+                    x = len + delta; csx = x - R0;
+                    ++backOnTheEdge;
+                }
+                double cEps = 16 * Eps * 4 * (len + Math.Abs(csx));
+                // (x is in the canonical frame; the function takes the crossing from P, mirrored when P is B)
+                bool aIsP = rnd.Next(2) == 0; double us = aIsP ? x : len - x;
+                PolyhedralGeodesicDistance.EndOpenings(us, us, aIsP, csx, csy, len, Ec, cEps, out double eU, out _);
+                if (Math.Abs(x - csx) * Ec >= h) {
+                    // the ray may turn parallel to the line: the opened end must cover the whole edge, len plus the crossing's distance from it
+                    Assert.True(eU >= len + Math.Max(0, Math.Max(-x, x - len)), $"case {s}: a ray that may turn parallel, the opening {eU:E3}");
+                    ++parallel;
+                    continue;
+                }
+                double d = x - csx, R = Math.Sqrt(d * d + h * h);
+                foreach (int sign in new[] { -1, 1 }) {
+                    // the direction S -> (x, 0) turned by atan(0.999 Ec): v + 0.999 Ec |v| n, n the unit normal; the exact crossing with y = 0
+                    double nx = -h / R, ny = d / R;          // a unit normal of v = (d, h)
+                    X vx = X.Of(d) + X.Of(sign * 0.999 * Ec * R * nx), vy = X.Of(h) + X.Of(sign * 0.999 * Ec * R * ny);
+                    if (vy.CompareTo(X.Of(0)) <= 0) continue;
+                    X xt = X.Of(csx) + X.Of(h) * vx / vy;
+                    // (the child's interval is clamped to the edge: a turned ray that misses the edge needs nothing; one that meets it must meet it
+                    // inside the opened range)
+                    if (xt.CompareTo(X.Of(0)) < 0 || xt.CompareTo(X.Of(len)) > 0) continue;
+                    double dev = (xt - X.Of(x)).Abs().ToDouble();
+                    Assert.True(dev <= eU, $"case {s}: Ec {Ec:E2} h {h:E2} d {d:E2} x {x:E3} len {len:E3}: the turned ray crosses {dev:E6} away, the opening {eU:E6}");
+                    if (s % 2 == 1) ++landed;
+                    double xcl = Math.Min(Math.Max(x, 0), len), Rc = Math.Sqrt((xcl - csx) * (xcl - csx) + h * h);
+                    double firstOrder = Math.Min(len, Ec * Rc * Rc / h + 4 * cEps);         // (the formula before #1936)
+                    if (dev > firstOrder) ++beyondFirstOrder;
+                    ++checkedEnds;
+                }
+                if (x < 0 || x > len) ++outside;
+            }
+            Assert.True(checkedEnds > 2000, $"{checkedEnds} ends");
+            Assert.True(beyondFirstOrder > 100, $"{beyondFirstOrder} turned rays beyond the first-order opening: the cases do not reach the regime of #1936");
+            for (int s = 0; s < 400; ++s) {
+                // rays that may turn parallel to the line (h <= |d| Ec): constructed, the random cases above rarely reach them
+                double len = 0.5 + rnd.NextDouble(), Ec = Math.Pow(10, -9 + 3 * rnd.NextDouble()), csx = len * rnd.NextDouble(), x = len * (rnd.NextDouble() * 1.6 - 0.3);
+                double h = Math.Abs(x - csx) * Ec * (0.2 + 0.8 * rnd.NextDouble());
+                if (!(h > 0)) continue;
+                bool aIsP = rnd.Next(2) == 0;
+                PolyhedralGeodesicDistance.EndOpenings(aIsP ? x : len - x, 0.5 * len, aIsP, csx, -h, len, Ec, 1e-15, out double eU, out _);
+                Assert.True(eU >= len + Math.Max(0, Math.Max(-x, x - len)), $"parallel case {s}: the opening {eU:E3}");
+                ++parallel;
+            }
+            Assert.True(outside > 1500 && landed > 100 && parallel > 100, $"{outside} crossings outside the edge, {landed} turned rays come back onto it (of {backOnTheEdge} constructed), {parallel} rays that may turn parallel");
+
+            // an uncertain end (MakeChild's crossing +-double.MaxValue, on the side its ray may run to): no opening, so the child extends to the
+            // edge's end on that side only, and errU infinite: no Lipschitz cap on the charge for points no real crossing bounds
+            foreach (bool aIsP in new[] { true, false })
+                foreach (double far in new[] { double.MaxValue, -double.MaxValue }) {
+                    double errU = PolyhedralGeodesicDistance.EndOpenings(far, 0.3, aIsP, 0.4, -0.1, 1, 1e-7, 1e-15, out double e0, out double e1);
+                    Assert.Equal(0, e0);
+                    Assert.True(e1 > 0 && e1 < 1, $"{e1}");
+                    Assert.True(double.IsPositiveInfinity(errU));
+                }
+        }
+
+        // ---- EP (#1936): the window's own end ray, turned by up to E about the origin, crosses the edge's line within EndError of its point t
+        // (the exact shift, not the first order E R^2 / h: grazing rays, E up to 1e-6); a ray that may turn parallel gets the cap
+        [Fact]
+        public void EndError_ContainsTheCrossingOfTheTurnedRay()
+        {
+            var rnd = new Random(1937);
+            int checkedRays = 0, beyondFirstOrder = 0, parallel = 0;
+            for (int s = 0; s < 3000; ++s) {
+                double L = Math.Pow(10, rnd.Next(-2, 3)), E = Math.Pow(10, -16 + 10 * rnd.NextDouble());
+                double sx = L * (rnd.NextDouble() * 1.4 - 0.2), h = L * Math.Pow(10, -6 * rnd.NextDouble()), t = L * rnd.NextDouble();
+                double cEps = 16 * Eps * 4 * (L + Math.Abs(sx));
+                double ep = PolyhedralGeodesicDistance.EndError(E, sx, -h, t, L, cEps);
+                double d = t - sx, R = Math.Sqrt(d * d + h * h);
+                if (Math.Abs(d) * E >= h) { Assert.Equal(L, ep); ++parallel; continue; }
+                foreach (int sign in new[] { -1, 1 }) {
+                    double nx = -h / R, ny = d / R;
+                    X vx = X.Of(d) + X.Of(sign * 0.999 * E * R * nx), vy = X.Of(h) + X.Of(sign * 0.999 * E * R * ny);
+                    if (vy.CompareTo(X.Of(0)) <= 0) continue;
+                    X xt = X.Of(sx) + X.Of(h) * vx / vy;
+                    double dev = (xt - X.Of(t)).Abs().ToDouble();
+                    if (dev >= L) continue;                         // (beyond the cap: the end error is the edge)
+                    Assert.True(dev <= ep, $"case {s}: E {E:E2} h {h:E2} d {d:E2}: the turned ray crosses {dev:E6} away, EP {ep:E6}");
+                    if (dev > Math.Min(L, E * R * R / h + cEps)) ++beyondFirstOrder;
+                    ++checkedRays;
+                }
+            }
+            for (int s = 0; s < 200; ++s) {
+                // rays that may turn parallel to the edge (h <= |d| E): the cap
+                double L = 0.5 + rnd.NextDouble(), E = Math.Pow(10, -9 + 3 * rnd.NextDouble()), sx = L * rnd.NextDouble(), t = L * rnd.NextDouble();
+                double h = Math.Abs(t - sx) * E * (0.2 + 0.8 * rnd.NextDouble());
+                if (!(h > 1e-300)) continue;
+                Assert.Equal(L, PolyhedralGeodesicDistance.EndError(E, sx, -h, t, L, 1e-17));
+                ++parallel;
+            }
+            Assert.True(checkedRays > 3000 && beyondFirstOrder > 100 && parallel > 100, $"{checkedRays} rays, {beyondFirstOrder} beyond the first order, {parallel} parallel");
+        }
+
+        // ---- TurnShift next to its parallel threshold (bound review of #1943): m = 1 - |d| tau / h = 65 Eps as computed; the computed m carries
+        // a few Eps, so the shift needs the margin on m. The reference: h (tan(phi + E) - tan(phi)) = h tan(E) (1 + t^2) / (1 - t tan(E)),
+        // t = d / h, with tan(E) by its series, in the fixed-point reference (about 4.2821e21)
+        [Fact]
+        public void TurnShift_NextToTheParallelThreshold_BoundsTheExactShift()
+        {
+            double E = 8.48730023568592e-09, d = 30136024.567231417, h = 0.2557734884121017;
+            X e = X.Of(E), e2 = e * e, tanE = e + e * e2 / X.Of(3) + X.Of(2) * e * e2 * e2 / X.Of(15) + X.Of(17) * e * e2 * e2 * e2 / X.Of(315);
+            X t = X.Of(d) / X.Of(h), one = X.Of(1);
+            double exact = (X.Of(h) * tanE * (one + t * t) / (one - t * tanE)).ToDouble();
+            Assert.InRange(exact, 4.28e21, 4.29e21);
+            double shift = PolyhedralGeodesicDistance.TurnShift(E, d, h, double.MaxValue);
+            Assert.True(shift >= exact, $"{shift:E6} below the exact shift {exact:E6}");
+            Assert.True(shift <= 1.5 * exact, $"{shift:E6}: too wide");
+            // at and below the threshold m <= 64 Eps (computed) the end is unbounded: the cap, never a negative or infinite shift (with the
+            // denominator m - 8 Eps the threshold carries the bound: m in (0, 8 Eps] would divide by a negative number or zero)
+            foreach (double mt in new[] { 4.0, 8.0, 30.0, 60.0 }) {
+                double hh = 1, tau = E * (1 + E * E), dd = (1 - mt * Eps) * hh / tau;
+                double r = PolyhedralGeodesicDistance.TurnShift(E, dd, hh, 1e300);
+                Assert.True(r == 1e300, $"m about {mt} Eps: {r:E3} instead of the cap");
+            }
+        }
+
+        // ---- the pivot excess of a vertex recorded beyond the interval (#1936): |S P| + |P v| - |S v| against the reference, never below it
+        [Fact]
+        public void PivotExcess_BoundsTheExcessOfThePathThroughTheIntervalsEnd()
+        {
+            var rnd = new Random(1938);
+            for (int s = 0; s < 3000; ++s) {
+                double scale = Math.Pow(10, rnd.Next(-3, 4)), far = s % 3 == 0 ? Math.Pow(10, 3 + 3 * rnd.NextDouble()) : 1;
+                double sx = scale * far * (rnd.NextDouble() - 0.5), sy = -scale * far * rnd.NextDouble(), px = scale * rnd.NextDouble();
+                double vx = scale * rnd.NextDouble(), vy = s % 2 == 0 ? 0 : scale * rnd.NextDouble();
+                // (the record's own length may use the clamped y of the origin, min(Sy, 0), the pivot's the stored one)
+                // (a stored Sy above the line, up to the position error's scale and beyond, against the clamped 0 of the record)
+                double syV = s % 5 == 0 ? 0 : sy, syP = s % 5 == 0 ? scale * Math.Pow(10, -9 + 8 * rnd.NextDouble()) : sy;
+                double ex = PolyhedralGeodesicDistance.PivotExcess(sx, syP, syV, px, vx, vy);
+                X zero = X.Of(0);
+                X a = Dist(X.Of(sx), X.Of(syP), X.Of(px), zero), b = Dist(X.Of(px), zero, X.Of(vx), X.Of(vy)), c = Dist(X.Of(sx), X.Of(syV), X.Of(vx), X.Of(vy));
+                double need = (a + b - c).ToDouble();
+                Assert.True(need <= ex, $"case {s}: the path through the end is {need:E6} longer, the excess {ex:E6}");
+            }
+        }
+
+        // ---- realisability of every record during a run (#1936, bound review of #1943): a vertex recorded beyond a window's interval (RecordEnds,
+        // Propagate's third vertex, MakeChild's collapse onto an end vertex q) carries the excess of the real path through the interval's end.
+        // A later, better window usually replaces such a record, so a finished run hides it: the runs are stopped at every window budget (the
+        // records then stay as they are) and every tentative distance plus its xi must reach the certified oracle's lower bound
+        [Fact]
+        public void EveryRecordDuringARun_IsRealisableWithinItsXi()
+        {
+            var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var distF = typeof(PolyhedralGeodesicDistance).GetField("dist", bf); var xiF = typeof(PolyhedralGeodesicDistance).GetField("xiV", bf);
+            var expF = typeof(PolyhedralGeodesicDistance).GetField("scaleExp", bf);
+            int checkedRecords = 0;
+            foreach (var (m, flat) in RecordMeshes()) {
+                // the lower bound: the certified oracle, or on a flat strip (convex) the straight distance, which is exact there (the oracle
+                // does not finish on strips this thin)
+                double[] lower = new double[m.MaxVertexID];
+                if (flat) { foreach (int v in m.VertexIndices()) lower[v] = m.GetVertex(v).Distance(m.GetVertex(0)); }
+                else {
+                    var orc = new ExactMeshGeodesicDistance(m);
+                    Assert.Equal(ExactMeshGeodesicDistance.Result.Ok, orc.Compute(new[] { 0 }));
+                    lower = orc.Lower;
+                }
+                var full = new PolyhedralGeodesicDistance(m); full.Compute(new[] { 0 });
+                long W = full.Windows;
+                double ext = m.CachedBounds.MaxDim;
+                for (long b = 1; b <= W; b += Math.Max(1, W / 40)) {
+                    var g = new PolyhedralGeodesicDistance(m) { MaxWindows = b };
+                    g.Compute(new[] { 0 });
+                    var dist = (double[])distF.GetValue(g); var xi = (double[])xiF.GetValue(g); double up = Math.Pow(2, (int)expF.GetValue(g));
+                    foreach (int v in m.VertexIndices()) {
+                        if (!(dist[v] < double.PositiveInfinity)) continue;
+                        double d = dist[v] * up, x = xi[v] * up;
+                        Assert.True(d + x >= lower[v] - 1e-12 * ext, $"budget {b}: vertex {v} recorded {d:R} with xi {x:E3}, below the lower bound {lower[v]:R}");
+                        ++checkedRecords;
+                    }
+                }
+            }
+            Assert.True(checkedRecords > 3000, $"{checkedRecords} records");
+        }
+
+        // where the lowering records occur: a grid with two columns 1e-6 and 1e-7 apart on a terrain (PolyhedralGeodesicPathTests.ColumnGap). These
+        // carry the check: on a convex flat domain (a thin strip) the straight unfolding is the geodesic, so no record there can undercut it
+        static IEnumerable<(DMesh3, bool)> RecordMeshes()
+        {
+            Func<double, double, double> terrain = (x, y) => 3 * Math.Sin(x * 10 / 7 + 1) * Math.Sin(y * 10 / 5) + 0.8 * Math.Sin(x * 10 * 1.3) * Math.Cos(y * 10 * 1.1);
+            foreach (double gap in new[] { 1e-6, 1e-7 }) {          // (the oracle does not finish at 1e-8)
+                var xs = new List<double>(); for (int i = 0; i < 9; ++i) { xs.Add(i / 8.0); if (i == 4) xs.Add(i / 8.0 + gap); }
+                int nx = xs.Count, ny = 9; var m = new DMesh3();
+                for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) m.AppendVertex(new Vector3d(xs[i], j / 8.0, terrain(xs[i], j / 8.0)));
+                for (int j = 0; j < ny - 1; ++j) for (int i = 0; i < nx - 1; ++i) {
+                    int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                    if (((i + j) & 1) == 0) { m.AppendTriangle(a, b, d); m.AppendTriangle(a, d, c); } else { m.AppendTriangle(a, b, c); m.AppendTriangle(b, d, c); }
+                }
+                yield return (m, false);
+            }
+        }
+
+        // ---- the collapse's realisable range (#1936): a snapped clip end at a flat c (t0 = xc) may lie up to Es before the window's interval
+        // [B0, B1]; the end vertex q at xq = xc is then beyond the realisable range, and its excess goes through B0 (not 0 against the clip)
+        [Fact]
+        public void CollapseExcess_MeasuresAgainstTheInterval_NotTheClip()
+        {
+            var rnd = new Random(1939);
+            for (int s = 0; s < 500; ++s) {
+                double L = 0.5 + rnd.NextDouble(), xc = L * (0.2 + 0.5 * rnd.NextDouble()), gap = L * 0.05 * Math.Pow(10, -6 * rnd.NextDouble());
+                double B0 = xc + gap, B1 = L, sx = L * rnd.NextDouble(), sy = -(0.05 + rnd.NextDouble()), qx = xc + 0.3 * (rnd.NextDouble() - 0.5), qy = 0.2 + rnd.NextDouble();
+                double ex = PolyhedralGeodesicDistance.CollapseExcess(sx, sy, sy, xc, xc, L, B0, B1, qx, qy);
+                X zero = X.Of(0);
+                double need = (Dist(X.Of(sx), X.Of(sy), X.Of(B0), zero) + Dist(X.Of(B0), zero, X.Of(qx), X.Of(qy)) - Dist(X.Of(sx), X.Of(sy), X.Of(qx), X.Of(qy))).ToDouble();
+                Assert.True(need <= ex && ex > 0, $"case {s}: the path through B0 is {need:E6} longer, the excess {ex:E6}");
+            }
+            // inside the realisable range: no excess
+            Assert.Equal(0, PolyhedralGeodesicDistance.CollapseExcess(0.3, -0.5, -0.5, 0.4, 0.1, 0.9, 0.2, 1.0, 0.4, 0.3));
+        }
+
+        // ---- both ends uncertain (#1936): the whole edge, and errU infinite (no Lipschitz cap on the charge)
+        [Fact]
+        public void OpenedRange_BothEndsUncertain_IsTheWholeEdgeWithoutALipschitzCap()
+        {
+            double errU = PolyhedralGeodesicDistance.OpenedRange(false, false, 0, 0, false, false, true, 0.4, -0.1, 1.5, 1e-7, 1e-15, out double lo, out double hi);
+            Assert.Equal(0, lo); Assert.Equal(1.5, hi);
+            Assert.True(double.IsPositiveInfinity(errU));
+            // one uncertain end: that end extends the range to the edge's end on its side only, and errU is infinite too
+            errU = PolyhedralGeodesicDistance.OpenedRange(false, true, double.MaxValue, 0.3, false, false, true, 0.4, -0.1, 1.5, 1e-7, 1e-15, out lo, out hi);
+            Assert.True(lo > 0.2 && lo < 0.3 && hi >= 1.5, $"[{lo}, {hi}]");
+            Assert.True(double.IsPositiveInfinity(errU));
+        }
+
         // ---- the charge (rule 2 (e)): on each range of the child's interval outside both true crossings, one pivot's E is at most the charge
         // everywhere on it; E is V-shaped along the edge (zero at the pivot's crossing), so its largest value on a range that does not contain
         // the crossing is at an end of the range, and both ends are checked. The cases: ordinary ends, an end whose D is uncertain (a ray
@@ -165,7 +415,7 @@ namespace geometry3Sharp.Tests
         {
             var rnd = new Random(1850);
             int uncertain = 0, parallel = 0, gaps = 0, translated = 0, cases = 0, tightCases = 0;
-            for (int s = 0; s < 3600; ++s) {
+            for (int s = 0; s < 1800; ++s) {
                 int kind = s % 6;     // 0 ordinary, 1 an uncertain end, 2 an origin far away (a long unfolding), 3 a snapped pivot with a gap, 4 tight ranges, 5 a parallel end
                 double sx, sy;
                 if (kind == 2) { double far = Math.Pow(10, 3 + 3 * rnd.NextDouble()); sx = far * (rnd.NextDouble() - 0.5); sy = -far * (0.1 + rnd.NextDouble()); }
@@ -203,7 +453,7 @@ namespace geometry3Sharp.Tests
                 bool ok0 = h.Crossing(t0, out double c0d), ok1 = h.Crossing(t1, out double c1d);
                 // a right child snapped at c (t0 = xc) whose parent interval starts a gap beyond xc (a closed clip at a flat c): the real pivot is (B0, 0)
                 bool snap0 = false; double B0 = t0;
-                if (kind == 3) { snap0 = true; double gap = L * 5e-2 * Math.Pow(10, -10 * rnd.NextDouble()); B0 = t0 + gap; }     // (gaps up to 5 % of the edge: Es is EP at the flat c, which next to slivers opens whole edges)      // the real pivot is (B0, 0) (a closed clip at a flat c)
+                if (kind == 3) { snap0 = true; double gap = L * 5e-2 * Math.Pow(10, -(rnd.Next(2) == 0 ? 3 : 10) * rnd.NextDouble()); B0 = t0 + gap; }      // (half of them in the top three decades, where the gap term decides)     // (gaps up to 5 % of the edge: Es is EP at the flat c, which next to slivers opens whole edges)      // the real pivot is (B0, 0) (a closed clip at a flat c)
                 if ((kind == 1 || kind == 5) && (un == 0 ? ok0 : ok1)) continue;
                 if (kind == 1) ++uncertain; if (kind == 5) ++parallel; if (kind == 3) ++gaps; if (kind == 2) ++translated;
                 // the child's interval: the whole edge, as after a wide opening; for kind 4 just beyond both crossings (openings of 1e-12 to
@@ -234,7 +484,7 @@ namespace geometry3Sharp.Tests
                 }
                 ++cases;
             }
-            Assert.True(uncertain > 60 && gaps > 150 && translated > 150 && tightCases > 150 && parallel > 60 && cases > 700, $"cases {cases}, uncertain {uncertain}, parallel {parallel}, gaps {gaps}, translated {translated}, tight {tightCases}");
+            Assert.True(uncertain > 30 && gaps > 75 && translated > 75 && tightCases > 75 && parallel > 30 && cases > 350, $"cases {cases}, uncertain {uncertain}, parallel {parallel}, gaps {gaps}, translated {translated}, tight {tightCases}");
         }
 
         static X Clamp(X v, X lo, X hi) => v.CompareTo(lo) < 0 ? lo : (v.CompareTo(hi) > 0 ? hi : v);

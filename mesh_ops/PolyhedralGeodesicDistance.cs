@@ -319,8 +319,7 @@ namespace g3
         // the point t, h its distance from the edge's line (rays nearly along the edge are badly conditioned: a large error, which only widens the clips)
         double EP(in Window w, double t, double cap)
         {
-            double h = Math.Max(Math.Abs(w.Sy), cEps), rx = t - w.Sx, rr = rx * rx + w.Sy * w.Sy;
-            return Math.Min(cap, w.E * rr / h + cEps);
+            return EndError(w.E, w.Sx, w.Sy, t, cap, cEps);
         }
 
         // ------------------------------------------------------------------ distances and the queue
@@ -578,8 +577,10 @@ namespace g3
         {
             int va = edgeA[e], vb = edgeB[e]; double L = elen[e];
             int r = root[w.Origin];
-            if (w.B0 <= EP(w, 0, L)) SetDist(va, FAt(w, 0), r, w.Xi, 3, e, side, w.Origin, w.Sx, w.Sy);
-            if (w.B1 >= L - EP(w, L, L)) SetDist(vb, FAt(w, L), r, w.Xi, 3, e, side, w.Origin, w.Sx, w.Sy);
+            // (a vertex beyond the interval, within the end error EP, may not be reached by the window's rays: its xi carries the excess of the
+            // real path through the interval's end, #1936)
+            if (w.B0 <= EP(w, 0, L)) SetDist(va, FAt(w, 0), r, w.Xi + BeyondExcess(w.Sx, w.Sy, w.Sy, 0, w.B0, w.B1, 0, 0), 3, e, side, w.Origin, w.Sx, w.Sy);
+            if (w.B1 >= L - EP(w, L, L)) SetDist(vb, FAt(w, L), r, w.Xi + BeyondExcess(w.Sx, w.Sy, w.Sy, L, w.B0, w.B1, L, 0), 3, e, side, w.Origin, w.Sx, w.Sy);
         }
 
         // ------------------------------------------------------------------ propagation
@@ -595,7 +596,11 @@ namespace g3
             double xc = sx + (cx - sx) * (-sy) / (cy - sy);
             double E = EP(w, xc, L);
             int r = root[w.Origin];
-            if (xc >= w.B0 - E && xc <= w.B1 + E) SetDist(c, w.Sigma + Hyp(cx - sx, cy - sy), r, w.Xi, 3, e, side, w.Origin, w.Sx, w.Sy);
+            if (xc >= w.B0 - E && xc <= w.B1 + E) {
+                // (as in RecordEnds; the pivot's length with the stored Sy, which realisability at the pivot uses, the record's with the clamped)
+                double ex = BeyondExcess(sx, w.Sy, sy, xc, w.B0, w.B1, cx, cy);
+                SetDist(c, w.Sigma + Hyp(cx - sx, cy - sy), r, w.Xi + ex, 3, e, side, w.Origin, w.Sx, w.Sy);
+            }
             // at a flat vertex the clips are closed (they carry the ray through it, A.6); elsewhere they are the plain clips
             double Es = flat[c] ? E : 0;
             // the ends of the clips that are rays through a vertex (pins, #1792): the split vertex c where a clip is snapped to it, and the end
@@ -659,7 +664,10 @@ namespace g3
                 if (!(xq >= t0 - Eq && xq <= t1 + Eq)) return;
                 double qxp = atP ? Px : Qx, qyp = atP ? Py : Qy;
                 bool qIsA = atP == aIsP;
-                var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = w.Sigma + Hyp(sx - qxp, sy - qyp), Xi = w.Xi + 8 * cEps, E = w.E + 16 * Eps, P = cEps };
+                // (q may lie beyond the clip, within the end error EP: then the window's rays may not reach it, and the collapsed window's xi carries
+                // the excess of the real path through the nearer clip end, as a record in RecordEnds does; bound review of #1943)
+                double qex = CollapseExcess(sx, w.Sy, sy, xq, t0, t1, w.B0, w.B1, qxp, qyp);
+                var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = w.Sigma + Hyp(sx - qxp, sy - qyp), Xi = w.Xi + 8 * cEps + qex, E = w.E + 16 * Eps, P = cEps };
                 double ww = Math.Min(len, Math.Max(8 * cEps, Math.Min(Math.Max(tolS, h), 1e-9 * extent)));
                 if (qIsA) { cw.B0 = len - ww; cw.B1 = len; } else { cw.B0 = 0; cw.B1 = ww; }
                 Finish(ref cw, e2, s2);
@@ -692,19 +700,9 @@ namespace g3
             double pinXi = (PinMayCover(p0) || PinMayCover(p1)) ? 4 * Pc : 0;
             double Ec = w.E + 16 * Eps + (double.IsPositiveInfinity(Rp) ? 0 : dHop / Math.Max(Rp, 8 * cEps));
             double lo, hi, open;
-            if (!ok0 && !ok1) { lo = 0; hi = len; errU = Ec * len; }
-            else {
-                if (!ok0) { double rrx = t0 - sx, rry = -sy; double N = dx * rry - dy * rrx; us0 = (N * ds1 > 0) ? double.MaxValue : -double.MaxValue; }
-                if (!ok1) { double rrx = t1 - sx, rry = -sy; double N = dx * rry - dy * rrx; us1 = (N * ds0 > 0) ? double.MaxValue : -double.MaxValue; }
-                // the opening of an end: the angular error of the child x R^2 / h at that end (R: the origin's distance from it). Each end
-                // gets its own (#1850): with the larger of the two on both, a short end next to a long one opened by the long end's error
-                // and reached a vertex its rays do not reach (an 18.7 % too short distance on a MarchingCubes torus). errU, the larger, is
-                // the bound of the charge below.
-                errU = EndOpenings(us0, us1, aIsP, csx, csy, len, Ec, cEps, out double eU0, out double eU1);
-                double a0 = snap0 ? us0 : us0 - eU0, a1 = snap0 ? us0 : us0 + eU0, b0 = snap1 ? us1 : us1 - eU1, b1 = snap1 ? us1 : us1 + eU1;
-
-                lo = Math.Min(Math.Min(a0, a1), Math.Min(b0, b1)); hi = Math.Max(Math.Max(a0, a1), Math.Max(b0, b1));
-            }
+            if (!ok0 && ok1) { double rrx = t0 - sx, rry = -sy; double N = dx * rry - dy * rrx; us0 = (N * ds1 > 0) ? double.MaxValue : -double.MaxValue; }
+            if (!ok1 && ok0) { double rrx = t1 - sx, rry = -sy; double N = dx * rry - dy * rrx; us1 = (N * ds0 > 0) ? double.MaxValue : -double.MaxValue; }
+            errU = OpenedRange(ok0, ok1, us0, us1, snap0, snap1, aIsP, csx, csy, len, Ec, cEps, out lo, out hi);
             if (hi < 0 || lo > len) return;
             u0 = Math.Max(0, lo); u1 = Math.Min(len, hi);
             if (!(u1 > u0)) return;
@@ -786,12 +784,84 @@ namespace g3
         internal static double EndOpenings(double us0, double us1, bool aIsP, double csx, double csy, double len, double Ec, double cEps, out double eU0, out double eU1)
         {
             double hc = Math.Max(Math.Abs(csy), cEps);
-            double x0 = Math.Min(Math.Max(us0, 0), len), x1 = Math.Min(Math.Max(us1, 0), len);
-            if (!aIsP) { x0 = len - x0; x1 = len - x1; }
-            double R0 = Hyp(x0 - csx, csy), R1 = Hyp(x1 - csx, csy);
-            eU0 = Math.Min(len, Ec * R0 * R0 / hc + 4 * cEps);
-            eU1 = Math.Min(len, Ec * R1 * R1 / hc + 4 * cEps);
-            return Math.Max(eU0, eU1);
+            // (the crossing as computed, not clamped to the edge: the shift depends on the ray's angle there, #1936)
+            // (capped where the opened end covers the whole edge: len plus the crossing's distance from the edge)
+            double x0 = aIsP ? us0 : len - us0, x1 = aIsP ? us1 : len - us1;
+            // (the cap keeps the margin 4 cEps: us - cap must land beyond the edge's end, not a few ulps inside it)
+            double cap0 = len + Math.Max(0, Math.Max(-x0, x0 - len)) + 4 * cEps, cap1 = len + Math.Max(0, Math.Max(-x1, x1 - len)) + 4 * cEps;
+            eU0 = Math.Min(cap0, TurnShift(Ec, x0 - csx, hc, cap0) + 4 * cEps);
+            eU1 = Math.Min(cap1, TurnShift(Ec, x1 - csx, hc, cap1) + 4 * cEps);
+            // An uncertain end (MakeChild sets its crossing to +-double.MaxValue, on the side its ray may run to) gets no opening: the child
+            // extends to the edge's end on that side, as before #1936 (an opening of MaxValue would have opened the whole edge). Those points
+            // are within no errU of a real crossing, so the Lipschitz cap 2 errU of the charge does not hold for them: errU is infinite then
+            // and the charge is the pivots' bound alone (before #1936 the cap used the end's finite opening, which did not bound them)
+            bool inf0 = Math.Abs(x0) >= double.MaxValue, inf1 = Math.Abs(x1) >= double.MaxValue;
+            if (inf0) eU0 = 0;
+            if (inf1) eU1 = 0;
+            return (inf0 || inf1) ? double.PositiveInfinity : Math.Max(eU0, eU1);
+        }
+
+        // The child's range before the clamp to the edge, from the two end crossings (an uncertain end at +-double.MaxValue, on the side its
+        // ray may run to) and their openings; returns errU, the Lipschitz bound of the charge. Both ends uncertain: the whole edge, and no real
+        // crossing bounds the distance of its points from the true rays, so no Lipschitz cap on the charge either (errU infinite, #1936)
+        internal static double OpenedRange(bool ok0, bool ok1, double us0, double us1, bool snap0, bool snap1, bool aIsP, double csx, double csy,
+            double len, double Ec, double cEps, out double lo, out double hi)
+        {
+            if (!ok0 && !ok1) { lo = 0; hi = len; return double.PositiveInfinity; }
+            // the opening of an end: each end its own (#1850); errU, the larger, is the bound of the charge
+            double errU = EndOpenings(us0, us1, aIsP, csx, csy, len, Ec, cEps, out double eU0, out double eU1);
+            double a0 = snap0 ? us0 : us0 - eU0, a1 = snap0 ? us0 : us0 + eU0, b0 = snap1 ? us1 : us1 - eU1, b1 = snap1 ? us1 : us1 + eU1;
+            lo = Math.Min(Math.Min(a0, a1), Math.Min(b0, b1)); hi = Math.Max(Math.Max(a0, a1), Math.Max(b0, b1));
+            return errU;
+        }
+
+        // the end error of a window's ray on its own edge (EP): the shift of the crossing with the edge's line when the ray turns by up to E
+        // about the origin (Sx, Sy), plus the rounding cEps; h floored at cEps (an origin on the line)
+        internal static double EndError(double E, double sx, double sy, double t, double cap, double cEps)
+        {
+            double h = Math.Max(Math.Abs(sy), cEps);
+            return Math.Min(cap, TurnShift(E, t - sx, h, cap) + cEps);
+        }
+
+        // The excess of the real path through the interval's end (pivot, px, 0) over the window's straight distance to the point (vx, vy):
+        // |S P| + |P v| - |S v|, with the rounding of the three lengths (8 Eps (a + b + c), as EndE). A vertex beyond the interval, within the end
+        // error, may not be reached by the window's rays; its recorded f(v) is then realisable only up to this: d(v) <= d(P) + |P v| <= f(P) + xi +
+        // |P v| (realisability at P, which lies in the interval), so d(v) - f(v) <= xi + this (#1936; no position term: the chain runs through the
+        // stored origin, as the opening charge's)
+        // (syP: the origin's y for the pivot's length, the stored Sy that realisability at P uses; syV: the one the record's own length used,
+        // the clamped min(Sy, 0) in Propagate and MakeChild's collapse)
+        internal static double PivotExcess(double sx, double syP, double syV, double px, double vx, double vy)
+        {
+            double a = Hyp(px - sx, syP), b = Hyp(vx - px, vy), c = Hyp(vx - sx, vy - syV);
+            return Math.Max(a + b - c, 0) + 8 * Eps * (a + b + c);
+        }
+
+        // The excess a record carries when its point, at t on the window's edge (the vertex (vx, vy) itself, or where the ray to it crosses the
+        // edge), lies beyond the realisable range [lo, hi]: the path through the nearer end (PivotExcess); 0 inside
+        internal static double BeyondExcess(double sx, double syP, double syV, double t, double lo, double hi, double vx, double vy) =>
+            t < lo ? PivotExcess(sx, syP, syV, lo, vx, vy) : (t > hi ? PivotExcess(sx, syP, syV, hi, vx, vy) : 0);
+
+        // MakeChild's collapse onto the end vertex q (at xq on the parent edge): the realisable range is the clip's part within the window's
+        // interval, since a snapped clip end at a flat c may lie up to Es outside the interval
+        internal static double CollapseExcess(double sx, double syP, double syV, double xq, double t0, double t1, double B0, double B1, double qx, double qy) =>
+            BeyondExcess(sx, syP, syV, xq, Math.Max(t0, B0), Math.Min(t1, B1), qx, qy);
+
+        // How far the crossing of a ray with a line moves when the ray turns by up to E about its origin (#1936). The origin is h from the
+        // line, the crossing d from the origin's foot: d = h tan(phi), and a turn by eps moves it to h tan(phi +- eps). The larger shift, on
+        // the side away from the foot, is h tau (1 + t^2) / (1 - |t| tau) with t = d / h and tau = tan(E) <= E (1 + E^2) (E <= 1): that is
+        // tau R^2 / h / (1 - |d| tau / h), R^2 = d^2 + h^2. The first-order E R^2 / h of rule 2 lacked the denominator, which next to slivers
+        // (E about 1e-7) and for grazing rays (|d| / h about 1e5) is 1 % and more. When |d| tau >= h the ray can turn parallel to the line: the
+        // shift is unbounded, cap is returned
+        internal static double TurnShift(double E, double d, double h, double cap)
+        {
+            if (!(E < 1)) return cap;
+            double tau = E * (1 + E * E), g = Math.Abs(d) * tau;
+            // (m = 1 - g / h carries up to about 6 Eps absolute: tau's three roundings, the product and the quotient. So the true m is at least
+            // m - 8 Eps, and the result's other roundings (about 8 Eps relative) are covered by 1 + 16 Eps; close to parallel, m <= 64 Eps, the
+            // end is taken as unbounded)
+            double m = 1 - g / h;
+            if (!(m > 64 * Eps)) return cap;
+            return Math.Min(cap, tau * (d * d + h * h) / h / (m - 8 * Eps) * (1 + 16 * Eps));
         }
 
         // E = a + b - c (see MakeChild) with the rounding of the three lengths (each a Hyp of rounded differences: 4 Eps relative, doubled) and

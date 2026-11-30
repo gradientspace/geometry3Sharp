@@ -207,7 +207,7 @@ namespace geometry3Sharp.Tests
                             }
                         }
             Assert.Equal(180, runs);
-            Assert.True(ok >= 130, $"{ok} of {runs} runs Ok");      // measured 140
+            Assert.True(ok >= 115, $"{ok} of {runs} runs Ok");      // measured 122 (140 before #1936: the exact end openings of the grazing rays are wider)
         }
 
         sealed class Torus : BoundedImplicitFunction3d
