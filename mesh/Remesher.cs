@@ -1070,6 +1070,7 @@ namespace g3 {
 			// if edge length is too long, we want to split it
 			bool bTriedSplit = false;
 			if ( EnableSplits && constraint.CanSplit && edge_len_sqr > maxEdgeLen*maxEdgeLen
+                    && split_midpoint_is_new(ref vA, ref vB, c, d)
                     && (!(MinTriangleQuality > 0) || has_flat_neighbour(ref vA, ref vB, c, d) == false)
                     && (PreventSelfIntersections == false || split_creates_intersection_counted(a, b, c, d, t0, t1) == false) ) {
                 // (MaxDeviation: the split itself needs no check: its halves lie in the old triangles, up to the rounding of
@@ -1107,6 +1108,22 @@ namespace g3 {
         // The edge needs to inherit the constraint on the other pre-existing edge that we kept.
         // In addition, if the edge vertices were both constrained, then we /might/
         // want to also constrain this new vertex, possibly project to constraint target. 
+        // (#1921) the midpoint of the edge, in doubles (as DMesh3.SplitEdge), is the position of a vertex that the split would put an edge to:
+        // an end of the edge or an opposite vertex. Near a cap (the opposite vertex c within rounding of the midpoint, eg 1e-3 long edges at
+        // coordinates of 5.7e6, where an ulp is 1e-9) it rounds onto c, and the split would leave a zero-length edge and two triangles of zero
+        // area that no later pass removes. The split is refused then (the edge is tried again in the next pass, after flips and collapses)
+        bool split_midpoint_is_new(ref Vector3d vA, ref Vector3d vB, int c, int d)
+        {
+            Vector3d vM = Vector3d.Lerp(vA, vB, 0.5);
+            if (vM == vA || vM == vB)
+                return false;
+            if (c != DMesh3.InvalidID && mesh.GetVertex(c) == vM)
+                return false;
+            if (d != DMesh3.InvalidID && mesh.GetVertex(d) == vM)
+                return false;
+            return true;
+        }
+
         protected virtual void update_after_split(int edgeID, int va, int vb, ref DMesh3.EdgeSplitInfo splitInfo)
         {
             bool bPositionFixed = false;
