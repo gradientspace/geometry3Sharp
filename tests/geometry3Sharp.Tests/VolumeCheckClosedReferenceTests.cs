@@ -619,6 +619,18 @@ namespace geometry3Sharp.Tests
             Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(all, 37), 0.995, out double one, samples: 40000));
         }
 
+        [Theory]
+        [InlineData(4)]
+        [InlineData(12)]
+        public void Fidelity_FarParts_VolumeMissing_OfADroppedBox_IsItsVolumeShare(int dropped)
+        {
+            DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
+            double share = MeshMeasurements.VolumeArea(closed, Components(closed)[dropped], closed.GetVertex).x / ResultChecks.Volume(closed);
+            var f = Fidelity(scene, WithoutComponent(closed, dropped));
+            Assert.True(f.Compute());
+            Assert.InRange(Math.Abs(f.VolumeMissing - share), 0, 0.015);
+        }
+
         // ---- determinism of the rounds of the fallback ----
 
         [Fact]
