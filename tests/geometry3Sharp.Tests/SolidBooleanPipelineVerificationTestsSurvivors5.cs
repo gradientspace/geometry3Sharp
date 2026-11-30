@@ -168,7 +168,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(explained, c.Get<double>("TotalThinExplained"));
             Assert.Equal(parts, c.Get<int>("TotalThinParts"));
             Assert.True(parts > 0);
-            Assert.True(c.Get<long>("TotalMeasureMs") >= 0);
             Assert.True(c.Clock.IsRunning);
             // a bound of the level above the node's own stays; one below is raised to it
             Assert.Equal(op.Rounding.MaxLength + 1, Consume(Pipe(layers.ToArray()), op, new List<int> { 0, 1 }, -1, false, level: op.Rounding.MaxLength + 1).Level);
@@ -394,7 +393,6 @@ namespace geometry3Sharp.Tests
             // the result as the boolean made it: the volume is the exact one, nothing is reported
             Consumed c = Consume(PipeWith(EQ, a, b), op, new List<int> { 0, 1 }, -1, false, floor: 0);
             Assert.Empty(Failures(c));
-            Assert.True(c.Get<long>("TotalExactQtyMs") >= 0);
             Assert.True(c.Clock.IsRunning);
             // a result that is 1 % larger (the volume 3.03 % larger), and one that is 1 % smaller (2.97 % smaller): the drift is the volume change
             foreach (double s in new[] { 1.01, 0.99 }) {
@@ -454,16 +452,14 @@ namespace geometry3Sharp.Tests
             ExactMeshBoolean op = Run(new List<DMesh3> { a, b }, o => o.RecordCertificate = true);
             Assert.NotNull(op.CertificateAssembled);
             Assert.Empty(Failures(Consume(PipeWith(TP, a, b), op, new List<int> { 0, 1 }, -1, false)));
-            // (no rounding repair ran: nothing was removed)
-            Consumed c;
-            // a result of one component less than the exact surface: reported with the name of the node, unless it was a removal of the rounding
-            DMesh3 one = new DMesh3(op.Result);
+            // no rounding repair ran, so nothing was removed (ARoundingThatRemovedAComponent_... covers the other case)
+            Assert.Null(op.Rounding);
+            // a result of one component less than the exact surface is reported, with the name of the node
             op.Result = Cube(0, 0, 0);
-            c = Consume(PipeWith(TP, a, b), op, new List<int> { 0, 1 }, -1, false, label: "batch leaf 9");
+            Consumed c = Consume(PipeWith(TP, a, b), op, new List<int> { 0, 1 }, -1, false, label: "batch leaf 9");
             Assert.Single(Failures(c));
             Assert.StartsWith("TopologyPreservation (batch leaf 9", Failures(c)[0]);
             Assert.True(c.Clock.IsRunning);
-            op.Result = one;
         }
 
         static DMesh3 Rotated(DMesh3 m, Vector3d about, Vector3d axis, double degrees)

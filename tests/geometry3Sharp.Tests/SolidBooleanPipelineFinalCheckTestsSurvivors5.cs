@@ -269,10 +269,10 @@ namespace geometry3Sharp.Tests
             Assert.Equal(4.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { cube, nextX(d), RoundingThinVolumeTests.Box(P(2 - 2 * d, 0, 0), P(3 - 2 * d, 1, 1)) }), 12);
         }
 
-        // two tiny meshes (1e-170) next to each other in a set whose scale is set by a far unit cube: their squared radii and distances are
-        // below the double range, 
+        // two tiny meshes (1e-170) next to each other in a set whose scale is set by a far unit cube: they are found overlapping, and a separated
+        // third one is not (their sizes and distances are far below the normal range of the squared values)
         [Fact]
-        public void MeanDegree_OfTinyMeshes_IsNotLostToUnderflow()
+        public void MeanDegree_OfTinyBoxes_StaysCorrectNextToAFarUnitCube()
         {
             double t = 1e-170;
             var far = RoundingThinVolumeTests.Box(P(1000, 1000, 1000), P(1001, 1001, 1001));
@@ -281,6 +281,98 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, b, far }), 12);
             var c = RoundingThinVolumeTests.Box(P(3 * t, 0, 0), P(4 * t, t, t));
             Assert.Equal(0.5, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, b, far, c }), 12);
+        }
+
+        // Two thin rods end to end whose normalized length is about 4.5e-162: the sum of their radii is near the subnormal range, where the squares
+        // of the distance of the centers (about 0.97 to 0.99 of the sum) and of the sum lose their bits. They overlap by 1 to 3 % of their length
+        // and must be found; the same rods a little apart must not
+        [Fact]
+        public void MeanDegree_OfThinRodsOverlappingEndToEnd_AtTheEdgeOfTheDoubleRange_IsNotLostToUnderflow()
+        {
+            double length = 4.6e-159, thick = 1e-3 * length;
+            var far = RoundingThinVolumeTests.Box(P(1000, 1000, 1000), P(1001, 1001, 1001));
+            Func<double, DMesh3> rod = x0 => RoundingThinVolumeTests.Box(P(x0, 0, 0), P(x0 + length, thick, thick));
+            foreach (double overlap in new[] { 0.01, 0.02, 0.03 }) {
+                DMesh3 a = rod(0), b = rod((1 - overlap) * length);
+                Assert.Equal(2.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, b, far }), 12);
+                Assert.Equal(2.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { far, b, a }), 12);
+                DMesh3 apart = rod((1 + overlap) * length);
+                Assert.Equal(0.0, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, apart, far }), 12);
+            }
+        }
+
+        // ---- asymmetric meshes: the center of the box of a mesh is not the center of its AABB ----
+
+        static DMesh3 RandomTetrahedron(Random rng, Vector3d center)
+        {
+            var m = new DMesh3();
+            Vector3d[] v = new Vector3d[4];
+            for (int i = 0; i < 4; ++i)
+                v[i] = center + P(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5) * 1.6;
+            int[] id = v.Select(m.AppendVertex).ToArray();
+            // outward orientation of the four faces
+            Vector3d mid = (v[0] + v[1] + v[2] + v[3]) / 4;
+            int[][] faces = { new[] { 0, 1, 2 }, new[] { 0, 3, 1 }, new[] { 0, 2, 3 }, new[] { 1, 3, 2 } };
+            foreach (int[] f in faces) {
+                Vector3d n = (v[f[1]] - v[f[0]]).Cross(v[f[2]] - v[f[0]]);
+                if (n.Dot(mid - v[f[0]]) > 0) m.AppendTriangle(id[f[0]], id[f[2]], id[f[1]]);
+                else m.AppendTriangle(id[f[0]], id[f[1]], id[f[2]]);
+            }
+            return m;
+        }
+
+        // the verdict of the three filters (AABB, sphere, box of ContOrientedBox3 on the raw vertices) for every pair; null if one is within a margin of its limit
+        static double? ReferenceDegreeOfMeshes(List<DMesh3> meshes, out double largestCenterShift)
+        {
+            int n = meshes.Count;
+            var boxes = new Box3d[n];
+            var radius = new double[n];
+            var aabb = new AxisAlignedBox3d[n];
+            largestCenterShift = 0;
+            for (int i = 0; i < n; ++i) {
+                Vector3d[] verts = meshes[i].VertexIndices().Select(meshes[i].GetVertex).ToArray();
+                var fit = new ContOrientedBox3(verts);
+                Assert.True(fit.ResultValid);
+                boxes[i] = fit.Box;
+                radius[i] = verts.Max(v => v.Distance(fit.Box.Center));
+                aabb[i] = meshes[i].GetBounds();
+                largestCenterShift = Math.Max(largestCenterShift, fit.Box.Center.Distance(aabb[i].Center));
+            }
+            int pairs = 0;
+            for (int i = 0; i < n; ++i)
+                for (int j = i + 1; j < n; ++j) {
+                    double overlapMin = double.MaxValue;
+                    for (int k = 0; k < 3; ++k)
+                        overlapMin = Math.Min(overlapMin, Math.Min(aabb[i].Max[k], aabb[j].Max[k]) - Math.Max(aabb[i].Min[k], aabb[j].Min[k]));
+                    double sphere = boxes[i].Center.Distance(boxes[j].Center) - (radius[i] + radius[j]);
+                    double gap = Gaps(boxes[i], boxes[j]).Max();
+                    if (Math.Abs(overlapMin) < 2e-3 || Math.Abs(sphere) < 2e-3 || Math.Abs(gap) < 2e-3)
+                        return null;
+                    if (overlapMin > 0 && sphere < 0 && gap < 0)
+                        ++pairs;
+                }
+            return 2.0 * pairs / n;
+        }
+
+        [Fact]
+        public void MeanDegree_OfTetrahedra_UsesTheCenterOfTheirBoxes_NotOnlyTheCenterOfTheirAabbs()
+        {
+            var rng = new Random(551);
+            int used = 0;
+            for (int round = 0; round < 200 && used < 6; ++round) {
+                var meshes = new List<DMesh3>();
+                for (int i = 0; i < 16; ++i)
+                    meshes.Add(RandomTetrahedron(rng, P(3 * rng.NextDouble(), 3 * rng.NextDouble(), 3 * rng.NextDouble())));
+                double shift;
+                double? expected = ReferenceDegreeOfMeshes(meshes, out shift);
+                if (!expected.HasValue || expected.Value == 0 || shift < 0.05)
+                    continue;
+                ++used;
+                Assert.Equal(expected.Value, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(meshes), 12);
+                var moved = meshes.Select(m => Moved(m, P(40, -25, 70), 1.0)).ToList();
+                Assert.Equal(expected.Value, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(moved), 12);
+            }
+            Assert.True(used >= 6, "usable sets: " + used);
         }
 
         // ---- TryGlobalScaleExp, IsFiniteBox ----
@@ -602,6 +694,7 @@ namespace geometry3Sharp.Tests
             double plain = p.Report.InventedSurfaceTolerance;
             Assert.Equal(SolidBooleanPipeline.InventedSurfaceToleranceOf(0, 2, 0), plain);
             var ext = new SortedDictionary<int, DMesh3> { { 1, Tri(P(0, 0, 0), P(4096, 0, 0), P(0, 1, 0)) } };
+            // (relies on the contract of the private field `extended`: the sheets that the run uses in place of the inputs, by input index; the run sets it, here it is set by hand)
             typeof(SolidBooleanPipeline).GetField("extended", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(p, ext);
             Assert.True((bool)measure.Invoke(p, new object[] { cube }));
             Assert.Equal(SolidBooleanPipeline.InventedSurfaceToleranceOf(0, 4096, 0), p.Report.InventedSurfaceTolerance);
