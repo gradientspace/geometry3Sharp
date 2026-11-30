@@ -283,21 +283,22 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.5, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, b, far, c }), 12);
         }
 
-        // Two thin rods end to end whose normalized length is about 4.5e-162: the sum of their radii is near the subnormal range, where the squares
-        // of the distance of the centers (about 0.97 to 0.99 of the sum) and of the sum lose their bits. They overlap by 1 to 3 % of their length
-        // and must be found; the same rods a little apart must not
+        // Two tiny cubes offset along their diagonal, normalized size about 2.6e-162: the sum of their radii (4.5e-162) is where its square, and the
+        // squared length of the distance of the centers (0.9 to 0.99 of the sum, a sum of three squares that are each rounded), are a few steps of
+        // the subnormal range. They overlap by 1 to 10 % of their edge in every axis and must be found; the same cubes apart must not
         [Fact]
-        public void MeanDegree_OfThinRodsOverlappingEndToEnd_AtTheEdgeOfTheDoubleRange_IsNotLostToUnderflow()
+        public void MeanDegree_OfTinyCubesOverlappingDiagonally_AtTheEdgeOfTheDoubleRange_IsNotLostToUnderflow()
         {
-            double length = 4.6e-159, thick = 1e-3 * length;
             var far = RoundingThinVolumeTests.Box(P(1000, 1000, 1000), P(1001, 1001, 1001));
-            Func<double, DMesh3> rod = x0 => RoundingThinVolumeTests.Box(P(x0, 0, 0), P(x0 + length, thick, thick));
-            foreach (double overlap in new[] { 0.01, 0.02, 0.03 }) {
-                DMesh3 a = rod(0), b = rod((1 - overlap) * length);
-                Assert.Equal(2.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, b, far }), 12);
-                Assert.Equal(2.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { far, b, a }), 12);
-                DMesh3 apart = rod((1 + overlap) * length);
-                Assert.Equal(0.0, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, apart, far }), 12);
+            for (int step = 0; step < 100; ++step) {
+                double s = 2.2e-159 + 0.01e-159 * step;
+                Func<double, DMesh3> cube = o => RoundingThinVolumeTests.Box(P(o, o, o), P(o + s, o + s, o + s));
+                for (int k = 1; k <= 10; ++k) {
+                    double overlap = 0.01 * k;
+                    DMesh3 a = cube(0), b = cube((1 - overlap) * s);
+                    Assert.Equal(2.0 / 3, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, b, far }), 12);
+                    Assert.Equal(0.0, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(new[] { a, cube((1 + overlap) * s), far }), 12);
+                }
             }
         }
 

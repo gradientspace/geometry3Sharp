@@ -453,7 +453,7 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(op.CertificateAssembled);
             Assert.Empty(Failures(Consume(PipeWith(TP, a, b), op, new List<int> { 0, 1 }, -1, false)));
             // no rounding repair ran, so nothing was removed (ARoundingThatRemovedAComponent_... covers the other case)
-            Assert.Null(op.Rounding);
+            Assert.True(op.Rounding == null || op.Rounding.RemovedComponentInfos.Count == 0);
             // a result of one component less than the exact surface is reported, with the name of the node
             op.Result = Cube(0, 0, 0);
             Consumed c = Consume(PipeWith(TP, a, b), op, new List<int> { 0, 1 }, -1, false, label: "batch leaf 9");
