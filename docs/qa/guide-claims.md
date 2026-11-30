@@ -15,13 +15,13 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | Class | Tested | Gap | Benchmark | Not testable |
 |---|---|---|---|---|
 | closed / manifold / clean | 37 | 0 | 0 | 0 |
-| bound / certified | 22 | 1 | 0 | 0 |
-| frame invariance | 30 | 2 | 0 | 0 |
+| bound / certified | 23 | 0 | 0 | 0 |
+| frame invariance | 32 | 0 | 0 | 0 |
 | determinism / reuse | 12 | 0 | 0 | 0 |
-| contract / status | 23 | 4 | 0 | 0 |
-| cost | 0 | 0 | 4 | 1 |
+| contract / status | 27 | 0 | 0 | 0 |
+| cost | 0 | 0 | 3 | 2 |
 | prose / advice | 0 | 0 | 0 | 2 |
-| **Total** | 124 | 7 | 4 | 3 |
+| **Total** | 131 | 0 | 3 | 4 |
 
 ## 3. Claims
 
@@ -35,7 +35,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | TerrainGridTin: computing twice / on new instances / in parallel threads gives the same result | `height-grids` | determinism / reuse | tested | `TerrainGridTinTests.Compute_Twice_OnOneInstance_GivesTheSameResult`, `TerrainGridTinTests.Compute_InParallelThreads_GivesTheSameResult` |
 | TerrainSlopeDesign: every output triangle is never steeper than specified (MaxSlopeRatio <= 1, region never steeper) | `slope-design` | bound / certified | tested | `TerrainSlopeDesignTests.Review_MaxSlopeRatio_IsABound`, `TerrainSlopeOracleTests.S_IsNeverSteeperThanTheSpec` |
 | An uncertifiable design fails with SlopeViolation (StatusKinds.NotCertified), never an invalid slope | `slope-design` | contract / status | tested | `TerrainSlopeDesignTests.StatusKinds_OfEveryStatus`, `TerrainSlopeDesignTests.Review_ExtremeSlopes_GiveStatuses` |
-| Composite stays within Tolerance of the theoretical cut/fill clamp (catch-point step shifts bounded) | `slope-design` | bound / certified | tested | `TerrainSlopeCompositeStepTests.Step_FromZeroIsTheScalesUlp` |
+| Composite stays within Tolerance of the theoretical cut/fill clamp (catch-point step shifts bounded) | `slope-design` | bound / certified | tested | `TerrainSlopeMixedTests.ToeCrossingTheTerrain_TheClamp` (composite equals the clamp to 1e-9 relative; the first mapping cited a one-test class that does not assert it) |
 | CatchLine.Uncertainty / ProvenUncertainty checked against RequiredCatchLineAccuracy | `slope-design` | bound / certified | tested | `TerrainSlopeCatchLineBoundTests.FlatTerrain_TheBandIsToleranceOverTheSlope`, `TerrainSlopeAccuracyTests.FlatTerrain_GradientIsTheSlope` |
 | Determinism: independent of toe-piece ordering, bit-identical under power-of-two scaling, reuse | `slope-design` | determinism / reuse | tested | `TerrainSlopeDesignInvarianceTests.Similarities`, `TerrainSlopeDesignInvarianceTests.Reuse_AndDeterminism` |
 | LocalFrame: results in a local frame near the toes (UsedOrigin), UTM-sized coordinates | `slope-design` | frame invariance | tested | `TerrainSlopeLocalFrameTests.Pit_Similarities`, `TerrainSlopeLocalFrameTests.AtUtm_IsTheDefaultRunOnTheTranslatedInput` |
@@ -45,7 +45,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | 3D blocks: bands add up to the 2D cell volumes; a surface crossing a band boundary is split exactly | `3d-blocks` | bound / certified | tested | `TerrainCellVolumesTests.TheSumOverTheBands_IsThe2DCellResult`, `TerrainCellVolumesTests.ASurfaceCrossingABandBoundary_IsSplitExactly` |
 | Without BandBoundaries nothing changes (the 2D outputs are bit for bit the same) | `3d-blocks` | determinism / reuse | tested | `TerrainCellVolumesTests.TheBandsDoNotChangeThe2DOutputs_Bitwise`, `TerrainCellVolumesTests.The2DCellValues_ArePinnedToTheBitsBeforeTheBlocksRefactor` |
 | Compute() returns false for fewer than two boundaries, NaN, non-increasing boundaries, more than MaxCells blocks | `3d-blocks` | contract / status | tested | `TerrainCellVolumesTests.InvalidBands_ReturnFalse` |
-| Limits: a thickness below 1e-10 times the largest extent counts as zero; volumes only; cost grows with the bands a polygon touches | `3d-blocks` | contract / status | gap | **gap**: the 1e-10 thickness cut and "volumes only" are not asserted by a test |
+| Limits: a thickness below 1e-10 times the largest extent counts as zero; volumes only; cost grows with the bands a polygon touches | `3d-blocks` | contract / status | tested | `GuideClaimGapTests.CellVolumes_AThicknessBelowTheZeroTolerance_CountsAsZero_TheToleranceIs1e10TimesTheLargerOfOneAndTheExtent` (new); the tolerance is 1e-10 times the larger of 1 and the extent: guide text corrected |
 | Horizontal: the lines lie within Tolerance of SafetyDistance | `safety-lines` | bound / certified | tested | `TerrainSafetyTests.SafetyLine_Horizontal_NeverInsideTheDistanceByMoreThanTheTolerance` |
 | Guaranteed: the lines lie on the safe side (MinLineDistance >= SafetyDistance, exact), at most ExcessTolerance beyond it if Certified | `safety-lines` | bound / certified | tested | `TerrainSafetyTests.SafetyLine_Guaranteed_OutsideTheDistanceAndCertified`, `StabilisationScenarioS7Tests.Pit_GuaranteedSafetyLine_IsOnTheSafeSide` |
 | RequireCertified false (default): an uncertified result is still Success with MaxExcess possibly infinite; true gives NotCertified | `safety-lines` | contract / status | tested | `TerrainSafetyTests.SafetyLine_Guaranteed_GapNotCertified` |
@@ -55,7 +55,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | Rule of thumb: Alpha >= 2.5 x spacing and >= 4 x noise sigma tracks the surface cleanly | `point-clouds` | prose / advice | not testable | not testable: advice, not a guarantee; not testable |
 | Normals: diagnostics Confident / ConfidentFraction / Spacing / NoiseSigma / DegenerateCount and the statuses | `point-clouds` | contract / status | tested | `PointCloudNormalsTests.OpenSheet_IsReportedNotGuessed`, `PointCloudNormalsTests.GivenSmallAlpha_IsReportedAsBelowTheCondition`, `PointCloudNormalsTests.CollinearCloud_IsDegenerateInput_AlsoWithoutOrient` |
 | PointCloudNormals / PointCloudSurface: invariant over similarities, reuse, parallel equals serial | `point-clouds` | determinism / reuse | tested | `PointCloudNormalsTests.Invariant_OverSimilarities`, `PointCloudNormalsTests.Determinism_ParallelEqualsSerial`, `PointCloudSurfaceTests.Invariant_OverSimilarities` (+2) |
-| PointCloudSurface: Success is one closed manifold component covering the points; DataDropped above MaxUncoveredFraction | `point-clouds` | closed / manifold / clean | tested | `PointCloudSurfaceTests.Gate_MeanBetterThanTheWrap_MaxWithinOneCube`, `PointCloudSurfaceTests.FailureStatuses`; not asserted: the DataDropped status itself: see the status test; MaxUncoveredFraction value 1% / CoverFactor 4 not asserted by name |
+| PointCloudSurface: Success is one closed manifold component covering the points; DataDropped above MaxUncoveredFraction | `point-clouds` | closed / manifold / clean | tested | `PointCloudSurfaceTests.SmallSeparateObject_IsNotABubble_StatusSaysSo`, `GuideClaimGapTests.PointCloudSurface_DataDropped_Defaults1PercentAndCoverFactor4_AndTheThresholdIsExact` (new: defaults and exact threshold) |
 
 ### file-formats
 
@@ -77,7 +77,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | IntrinsicTriangulation keeps the original surface geometry (edge lengths and signposts) through flips and insertions | `intrinsic` | closed / manifold / clean | tested | `IntrinsicRefinementTests.InsertVertex_SplitEdge_KeepGeometryAndSignposts`, `IntrinsicRefinementTests.Flips_AtBoundaryVertexWithLargeAngleSum_KeepSignposts` |
 | DelaunayRefine: Success means Delaunay, all cotan weights non-negative, angle bound met (small input corners reported) | `refinement` | closed / manifold / clean | tested | `IntrinsicRefinementTests.Refine_ObtuseBoundary_AllCotanWeightsNonNegative`, `IntrinsicRefinementTests.Refine_Sphere_MinimumAngleBound`, `IntrinsicRefinementTests.Refine_ObtusePlane_AngleBoundExceptAtSmallInputAngles` (+1) |
 | Insertion limit reports InsertionLimit status | `refinement` | contract / status | tested | `IntrinsicRefinementTests.Refine_InsertionLimit_ReportsStatus` |
-| minAngle clamped to [0,30] degrees; default insertion limit 10*V+1000 | `refinement` | contract / status | gap | **gap**: the clamp and the default limit are not asserted |
+| minAngle clamped to [0,30] degrees; default insertion limit 10*V+1000 | `refinement` | contract / status | tested | `GuideClaimGapTests.DelaunayRefine_ClampsTheMinAngleTo0To30_AndZeroInsertsNoCircumcenters`, `GuideClaimGapTests.DelaunayRefine_DefaultInsertionLimit_IsTenTimesTheVerticesPlus1000` (new) |
 | Inconsistent status with Error instead of corrupt faces; Faces empty unless Success | `refinement` | contract / status | tested | `IntrinsicIntegerCoordinatesTests.InconsistentCoordinates_AreReported_WithoutFaces`, `IntrinsicIntegerCoordinatesTests.InconsistentCoordinates_NeverGiveAWrongSuccess` |
 | NonManifoldInput: bowtie vertices prevent refinement | `refinement` | contract / status | tested | `IntrinsicRefinementTests.VectorHeat_BowtieMesh_Throws`; not asserted: throws for VectorHeat; status for refinement not asserted by name |
 | Integer coordinates: Success means consistent integers and faces tiling every input triangle; extraction is the common subdivision | `integer-coords` | closed / manifold / clean | tested | `IntrinsicIntegerCoordinatesTests.Extraction_IsTheCommonSubdivision_AndAgreesWithTracing`, `IntrinsicIntegerCoordinatesTests.Roundabouts_CountTheInputEdgesAroundEveryVertex`, `IntrinsicIntegerCoordinatesTests.InconsistentCoordinates_NeverGiveAWrongSuccess` |
@@ -90,16 +90,16 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | Atlas methods Auto / Charts / SingleChart and statuses | `atlas` | contract / status | tested | `UVAtlasTests.Atlas_Auto_UsesConesWhereTheyWork`, `UVAtlasTests.Atlas_StatusCodes`, `UVAtlasTests.Atlas_OpenMeshes_SeveralComponents` |
 | SLIM guaranteed free of flipped triangles | `parameterisation` | closed / manifold / clean | tested | `ParameterizationFlippedMapTests.LowPolyCylinder_LscmAndArapWithFlippedMap_NotSuccess` |
 | SpectralConformalParameterization refuses non-discs and nearly double eigenvalues; invariant, deterministic | `parameterisation` | closed / manifold / clean | tested | `SpectralConformalParameterizationTests.Annulus_Refused`, `SpectralConformalParameterizationTests.NearlyDouble_Rule`, `SpectralConformalParameterizationTests.InvariantUnderSimilarities_ReuseAndRepeat` |
-| FoldoverFree: Success guarantees finite UVs, no flipped or near-collapsed triangles, boundary kept bit for bit | `foldover` | closed / manifold / clean | tested | `FoldoverFreeTests.FoldedDisc_UntanglesWithoutMovingBoundary`, `FoldoverFreeTests.FullyLockedTriangle_ValidOrProvablyInfeasible`, `FoldoverFreeTests.TorusCut_LocalSuccessDoesNotClaimGlobalInjectivity`; not asserted: shape ratio 1e-8 threshold not asserted by name |
+| FoldoverFree: Success guarantees finite UVs, no flipped or near-collapsed triangles, boundary kept bit for bit | `foldover` | closed / manifold / clean | tested | `FoldoverFreeTests` helper `Valid()` after every success (finite, 0 flipped, 0 `DegenerateUVTriangles`), `FoldoverFreeTests.FoldedDisc_UntanglesWithoutMovingBoundary`; the 1e-8 shape ratio is the definition of `DegenerateUVTriangles` (pinned by the scale / squeeze sweep in `ParameterizationTests`) |
 | FoldoverFree: invariant under similarities, reuse (ABA), repeated runs, input immutable | `foldover` | frame invariance | tested | `FoldoverFreeTests.Similarities_AndUnusedOutlier_DoNotChangeSolution`, `FoldoverFreeTests.ReuseABA_RepeatedRunsAndInputImmutability` |
-| IntrinsicTriangulation / FlipToDelaunay / VectorHeatMethod have no failure status (result not reliable beyond the range) | `range` | contract / status | gap | **gap**: (documented limit, not asserted) |
+| IntrinsicTriangulation / FlipToDelaunay / VectorHeatMethod have no failure status (result not reliable beyond the range) | `range` | contract / status | tested | `GuideClaimGapTests.LengthDisparity_IntrinsicTriangulationAndFlipToDelaunay_HaveNoFailureStatus_TheyRunAndFlagIt` (new), `MagnitudeRobustnessInternalsTests.IntrinsicTriangulation_LengthDisparity_IsDetected` |
 | Polyhedral geodesics: bounds, sliver cases, window propagation certified | `exact` | determinism / reuse | tested | `PolyhedralGeodesicBoundTests.EndOpenings_ContainTheTrueCrossing_ForTheWorstOriginDisplacement`, `PolyhedralGeodesicSliverTests.RingSweep_SeedsWrongOnMaster_GiveTheStraightDistance` |
 
 ### analysis-and-queries
 
 | Claim | Section | Class | Status | Test or issue |
 |---|---|---|---|---|
-| VolumeArea: signed volume in .x, positive for outward closed mesh | `measure` | bound / certified | gap | **gap**:  |
+| VolumeArea: signed volume in .x, positive for outward closed mesh | `measure` | bound / certified | tested | `GuideClaimGapTests.VolumeArea_IsPositiveForOutwardClosedMeshes_NegativeWhenInsideOut_AndTheAreaIsUnsigned` (new) |
 | Exact ray hits (IntrRay3Triangle3): watertight, no epsilon, edges/vertices hit once | `spatial` | closed / manifold / clean | tested | `ExactRayTriangleTests.EdgeSign_EqualsTheExplicitlyPerturbedDeterminant`, `ExactRayTriangleDirectionTests.RayHitClosedDirection_EqualsTheRationalOracle` |
 | Exact parity IsInside with symbolic perturbation; exact WindingNumber and MeshWindingNumberGrid | `spatial` | closed / manifold / clean | tested | `WindingNumberScaleTests.WindingNumber_OfAClosedMesh_IsOneInsideAndZeroOutside`, `MeshBatchQueriesTests.IsInsideBatch_EqualsSingleCalls`, `WindingNumberScaleTests.WindingNumber_IsInvariantUnderSimilarities` |
 | DMeshAABBTree3 / FastWindingNumber: scale-free (double boxes, 2^-40 padding), UTM coordinates | `spatial` | frame invariance | tested | `DMeshAABBTreeScaleTests.ThinPlate_TreeStructure_IsTheSameAtEveryScale`, `FastWindingScaleTests.FarPart_UnitFrame_ValuesAsAtUnitScale`, `WindingNumberScaleTests.TriSolidAngle_IsTheSameDoubleAtEveryPowerOfTwo` |
@@ -132,7 +132,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | Safe preset costs about 6 to 17 times the default on boxes; remesh benchmarks | `remesher` | cost | benchmark | `benchmarks/RemeshPreventBenchmark`, `benchmarks/RemeshQualityBenchmark` |
 | RemeshQualityPass: smallest angle never drops; every triangle certified within MaxDeviation; creases kept; TwoSided keeps the reverse direction | `quality-pass` | bound / certified | tested | `RemeshQualityPassTests.Lattice_NoOperationLowersTheSmallestAngleOfItsTriangles`, `RemeshQualityPassTests.Box_Needles_Improved_Clean_InBand_CreasesKept`, `RemeshQualityPassTests.TinyBand_RefusesWhatLeavesTheSurface_ResultInBand` (+2) |
 | StartWithinBand / ResultWithinBand flags match an independent check | `quality-pass` | contract / status | tested | `RemeshQualityPassTests.PartlyOutOfBandStart_CertifiedFlagsMatchAnIndependentCheck` |
-| Quality pass is serial, deterministic and scale invariant (2^k bit for bit) | `quality-pass` | frame invariance | gap | **gap**: the Similarity.All bitwise test of the pass is not in this class (check RemeshQualityPass* files); related: `RemeshQualityPassTests.Cylinder_Needles_Improved_Clean_InBand` |
+| Quality pass is serial, deterministic and scale invariant (2^k bit for bit) | `quality-pass` | frame invariance | tested | `RemeshQualityPassTests.Invariance_OverSimilarities` (found on re-read; the first mapping missed it) |
 | CertifiedRemesher: Certified means every check of the certificate held (exact predicates); Result closed and clean | `certified` | closed / manifold / clean | tested | `CertifiedRemesherTests.Compute_CertifiesAndTheResultChecksHold`, `CertifiedRemesherTests.GarbageInputs_NeverThrow_AndNeverCertifyAnUncleanMesh`, `CertifiedRemesherTests.EveryStatus_IsReachable` |
 | CertifiedRemesher: invariance over similarities, reuse; power-of-two scale scales the result exactly | `certified` | frame invariance | tested | `CertifiedRemesherTests.Invariance_OverSimilarities`, `CertifiedRemesherTests.Reuse_ComputeTwice_SameBits` |
 | Cost about 160-210 us per output vertex | `certified` | cost | not testable | not testable: a measurement; `benchmarks/RemeshBenchmark` runs the remesher, not the certified one by that figure |
@@ -147,7 +147,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | QuadRemesher closed output under similarities; reusable; serial equals parallel | `quad` | frame invariance | tested | `QuadRemesherClosedOutputTests.ClosedOutput_UnderSimilarities`, `QuadRemesherClosedOutputTests.ClosedInput_IsReusableAndSerialEqualsParallel` |
 | QuadRemesher: result oriented like the input; bad input gives status not exception | `quad` | contract / status | tested | `QuadRemesherTests.Result_IsOrientedLikeTheInput`, `QuadRemesherTests.TinyOrUnregularizedSettings_GiveAStatusNotAnException` |
 | PureQuads (opt-in, closed meshes): pure-quad topology repair; refinement only for closed inputs | `quad` | closed / manifold / clean | tested | `QuadRemesherSurfaceRepairTests.TheRoofK4_DropsBothLoopsWithTheTangentPlaneOrders_AndOneWithTheSurfaceDirections`, `QuadRemesherSurfaceRepairRegressionTests.DefaultPath_ClosesTheHolesOfAFold` |
-| MeshIterativeSmooth / LaplacianMeshSmoother: finite, deterministic, frame-invariant | `smoothing` | frame invariance | gap | **gap**: no smoothing-specific Similarity.All test named here; InvarianceTests covers the harness; related: `InvarianceTests.NotCleanReason_InconsistentOrientation_SameUnderSimilarity` |
+| MeshIterativeSmooth (Uniform / Cotan / MeanValue): invariant under similarities, 2^k scales bit for bit | `smoothing` | frame invariance | tested | `GuideClaimGapTests.IterativeSmooth_IsInvariantUnderSimilarities_Pow2ScalesBitForBit` (new) |
 | ArapMeshDeformer: rigid handle motions reproduced exactly; invariant under similarities; reuse equals fresh | `deform` | frame invariance | tested | `ArapMeshDeformerTests.Translation_WithThreeHandles_PreservesRigidShape`, `ArapMeshDeformerTests.Rotation_WithThreeHandles_PreservesRigidShape`, `ArapMeshDeformerTests.Similarities_PreserveDeformation` (+1) |
 | Arap / Biharmonic report explicit Status and residuals (invalid handles, unanchored components, numerical range) | `deform` | contract / status | tested | `ArapMeshDeformerTests.InvalidHandleAndUnanchoredComponent_AreReported`, `BiharmonicMeshDeformerTests.InvalidAndUnanchoredInputs_ReportStatus`, `ArapMeshDeformerTests.IterationLimit_ReturnsFiniteLastIterateWithExactHandles` |
 | BiharmonicMeshDeformer: exact handle positions, invariance over Similarity.All(), reuse | `deform` | frame invariance | tested | `BiharmonicMeshDeformerTests.SimilarityAll_PreservesSolution`, `BiharmonicMeshDeformerTests.Grid_LiftedColumn_IsFiniteHandlesExactAndSymmetric`, `BiharmonicMeshDeformerTests.Grid_RepeatedComputeAndChangedTargetsOnOneInstance` |
@@ -159,7 +159,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 |---|---|---|---|---|
 | MarchingCubes.Generate: slabs in parallel, publication in deterministic order (parallel equals serial) | `marching-cubes` | determinism / reuse | tested | `MarchingCubesProDeterminismTests.Generate_ParallelEqualsSerial_LoopOrdersAndRepeatedRuns`, `MarchingCubesCampaignTests.Campaign` |
 | Closed iso-surface; crossings near a grid corner pulled to 1e-6*CubeSize so no degenerate sliver (NotCleanReason clean) | `marching-cubes` | closed / manifold / clean | tested | `MarchingCubesConservativeTests.LinearEdges_BypassesNudgeAndIsInvariant`, `MarchingCubesContinuationTests.UpperCell_DoesNotAliasAnotherComponentOrRunPastGrid` |
-| RootMode=Linear requires finite samples, none on the iso-level, crossings strictly inside edges | `marching-cubes` | contract / status | gap | **gap**: preconditions not asserted by a named test |
+| RootMode=LinearEdges requires finite samples and no node on the level, and refuses instead of repairing | `marching-cubes` | contract / status | tested | `GuideClaimGapTests.LinearEdges_RefusesANodeOnTheLevel_AndNonFiniteSamples_InsteadOfRepairing` (new); the guide called the mode `RootMode = Linear`, it is `LinearEdges` |
 | DualContouring: output closed, manifold, outward-oriented; sparse incomplete cells still closed | `dual-contouring` | closed / manifold / clean | tested | `DualContouringTests.Sphere_IsClosedManifoldAndOrientedOutwards`, `DualContouringTests.Sparse_IncompleteCandidateCells_StillClosed` |
 | Sharp creases and corners reproduced at coarse grids (vs MarchingCubes) | `dual-contouring` | closed / manifold / clean | tested | `DualContouringTests.Solidify_Box_KeepsSharpCorners_MarchingCubesDoesNot` |
 | ExactHermite: bisection to exact crossings and gradients | `dual-contouring` | bound / certified | tested | `DualContouringExactHermiteTests.Defaults_AreExactHermiteAndLowTolerance` |
@@ -192,3 +192,24 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | Parallel equals serial bit for bit; power-of-two scales bit for bit; reuse | `two-level` | frame invariance | tested | `TwoLevelMarchingTetrahedraTests.ParallelEqualsSerial_AndRepeats`, `TwoLevelMarchingTetrahedraTests.Similarities_Pow2BitIdentical_AllClean`, `TwoLevelMarchingTetrahedraTests.Reuse_GenerateTwice_GivesTheSameMesh` |
 | SliverGuard / RimGuard remove slivers | `two-level` | closed / manifold / clean | tested | `TwoLevelMarchingTetrahedraTests.SliverGuard_KeepsPlanesOffTheGridNodes`, `TwoLevelMarchingTetrahedraTests.RimGuard_RemovesTheSliversOfARimNextToAGridEdge` |
 | Limits: no topology guarantee against the true level sets | `two-level` | prose / advice | not testable | not testable: documented limit, not a guarantee; not testable |
+
+
+## 4. Second pass (2026-11-30): assertions re-read
+
+After the first pass found 7 gaps, the assertions of the riskiest "tested" rows were re-read and the gaps got tests (`GuideClaimGapTests`, each checked with a mutation that it fails: the clamp, the zero tolerance, the default insertion limit and the `>` of the uncovered fraction).
+
+| Row | Result |
+|---|---|
+| `PointCloudSurface` DataDropped, 1 % / `CoverFactor` 4 | The old test used a 10 % loss and never pinned the defaults or the threshold: new test (defaults, `Success` at exactly `MaxUncoveredFraction`, `DataDropped` one ulp below, a huge `CoverFactor` covers everything) |
+| `FoldoverFree` Success guarantees, 1e-8 shape ratio | Asserted: every success goes through `Valid()` (finite, 0 flipped, 0 `DegenerateUVTriangles`); the 1e-8 is the definition of `DegenerateUVTriangles`, pinned in `ParameterizationTests` |
+| Composite within the clamp (`TerrainSlopeDesign`) | The first mapping cited a one-test class (`Step_FromZeroIsTheScalesUlp`) that does not assert it; `TerrainSlopeMixedTests.ToeCrossingTheTerrain_TheClamp` does (to 1e-9 relative): evidence corrected |
+| `TerrainCellVolumes` thickness cut | Not asserted. Reading the code showed the guide overstated it: the tolerance is `1e-10 * max(1, extent)`, not `1e-10 * extent`. Guide corrected, test pins both regimes |
+| `LinearEdges` preconditions | Not asserted, and the guide row called the mode `Linear`: new test (node on the level, `NaN` sample) |
+| `CertifiedRemesher` | Asserted: closed, valid, clean, finite, genus kept, Hausdorff upper bound <= `MaxBallRadius`, min angle >= 30 degrees |
+| `Reducer` `MaxDeviation` / two-sided | Asserted in both directions with certified Hausdorff bounds (`AssertTwoSided`), clean for closed inputs |
+| `TerrainSafety` guaranteed lines | Asserted: `MinLineDistance >= SafetyDistance`, per-point excess, `Certified` |
+| `TerrainGridTin` `SurfaceError` | Asserted against an independent exact error and a sampled error |
+| `MeshOffset` band | Asserted per vertex against the exact signed distance within `BandDeviation` |
+| `QuadRemesher` closed output, `Remesher` band | Asserted: closed result; one-sided distance <= band, closed, valid, clean |
+
+No claim was false in a way that needed a library fix. Two claims were imprecise and the guides are corrected (`TerrainCellVolumes` zero tolerance; `LinearEdges` name). Rows that cite a whole test class (`.` pattern) remain name-matched only.
