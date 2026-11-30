@@ -338,13 +338,28 @@ namespace geometry3Sharp.Tests
             Assert.Contains(pOpen.Report.Remediations, r => r.ActionId == "set_input_repair_auto" && r.TargetInput == 0 && r.HasWitnessPoint);
             Assert.Contains(pOpen.Report.Remediations, r => r.ActionId == "thicken_open_sheet" && r.TargetInput == 1);
 
-            // 3. Open cutting sheet on Difference tool -> emits set_input_role_sheet
+            // 3. Open cutting sheet on Difference tool: default auto sheet route succeeds in both Diagnose() and Compute(),
+            // emitting an advisory set_input_role_sheet remediation; stating InputRoles = { Solid, Solid } still refuses OpenInput.
             var pSheet = new SolidBooleanPipeline(closed, sheet, D);
-            Assert.False(pSheet.Diagnose());
-            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, pSheet.Status);
+            Assert.True(pSheet.Diagnose(), pSheet.Status + ": " + pSheet.Error);
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, pSheet.Status);
             Assert.Equal(4, pSheet.Report.InputDiagnostics[1].BoundaryEdgeCount);
             Assert.Equal(1, pSheet.Report.InputDiagnostics[1].BoundaryLoopCount);
-            Assert.Contains(pSheet.Report.Remediations, r => r.ActionId == "set_input_role_sheet" && r.TargetInput == 1);
+            Assert.Contains(pSheet.Report.Remediations, r => r.ActionId == "set_input_role_sheet" && r.TargetInput == 1 && r.RequiresIntentConfirmation);
+            AssertRunRemediationsValid(pSheet.Report.Remediations);
+
+            var pSheetCompute = new SolidBooleanPipeline(closed, sheet, D);
+            Assert.True(pSheetCompute.Compute(), pSheetCompute.Status + ": " + pSheetCompute.Error);
+            Assert.NotNull(pSheetCompute.Result);
+            Assert.True(pSheetCompute.Result.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(pSheetCompute.Result));
+
+            var pSheetStatedSolid = new SolidBooleanPipeline(closed, sheet, D) {
+                InputRoles = new List<ExactMeshBoolean.InputRole> { ExactMeshBoolean.InputRole.Solid, ExactMeshBoolean.InputRole.Solid }
+            };
+            Assert.False(pSheetStatedSolid.Diagnose());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, pSheetStatedSolid.Status);
+            Assert.Contains(pSheetStatedSolid.Report.Remediations, r => r.ActionId == "set_input_role_sheet" && r.TargetInput == 1);
 
             // 4. Flipped triangles (2 of 12 flipped)
             var pFlip = new SolidBooleanPipeline(closed, flipped, U);
@@ -401,6 +416,12 @@ namespace geometry3Sharp.Tests
             flipped.ReverseTriOrientation(0);
             DMesh3 insideOut = RemBox(Vector3d.Zero, new Vector3d(2, 2, 2), invert: true);
 
+            // Reproducer for DropThinInsideOut invariance across Similarity.All():
+            // inverted 20x20x1e-6 sliver + 0.001^3 solid box, unioned with a positive box.
+            DMesh3 sliverWithSolid = RemBox(new Vector3d(0, 0, 0), new Vector3d(20.0, 20.0, 1e-6), invert: true);
+            MeshEditor.Append(sliverWithSolid, RemBox(new Vector3d(5.0, 5.0, 1.0), new Vector3d(5.001, 5.001, 1.001)));
+            DMesh3 companionBox = RemBox(new Vector3d(10.0, 10.0, 10.0), new Vector3d(11.0, 11.0, 11.0));
+
             SolidBooleanInputDiagnosis[] refDiags = {
                 SolidBooleanPipeline.DiagnoseInput(closed, 0),
                 SolidBooleanPipeline.DiagnoseInput(open, 1),
@@ -452,6 +473,12 @@ namespace geometry3Sharp.Tests
                         }
                     }
                 }
+
+                // Full pipeline Diagnose() invariance on the DropThinInsideOut sliver reproducer
+                var pSliver = new SolidBooleanPipeline(Invariance.Transformed(sliverWithSolid, s), Invariance.Transformed(companionBox, s), U);
+                Assert.True(pSliver.Diagnose(), $"{s.Name}: sliver Diagnose failed ({pSliver.Status}: {pSliver.Error})");
+                Assert.Single(pSliver.Report.DroppedInsideOutComponents);
+                Assert.False(pSliver.Report.InputDiagnostics[0].IsInsideOut);
             }
         }
 
@@ -753,9 +780,9 @@ namespace geometry3Sharp.Tests
             foreach (int vid in fresh.Result.VertexIndices())
                 Assert.Equal(fresh.Result.GetVertex(vid), p.Result.GetVertex(vid));
 
-            // Determinism of Diagnose() and Remediations on repeated runs
-            var d1 = new SolidBooleanPipeline(a, open, D);
-            var d2 = new SolidBooleanPipeline(a, open, D);
+            // Determinism of Diagnose() and Remediations on repeated runs (Union OpenInput refusal + Difference auto-sheet advisory)
+            var d1 = new SolidBooleanPipeline(a, open, U);
+            var d2 = new SolidBooleanPipeline(a, open, U);
             Assert.False(d1.Diagnose());
             Assert.False(d2.Diagnose());
             Assert.Equal(d1.Report.InputDiagnostics.Count, d2.Report.InputDiagnostics.Count);
@@ -763,6 +790,13 @@ namespace geometry3Sharp.Tests
             Assert.Equal(d1.Report.InputDiagnostics[1].BoundaryLength, d2.Report.InputDiagnostics[1].BoundaryLength);
             Assert.Equal(d1.Report.Remediations.Select(r => r.ActionId).ToArray(),
                          d2.Report.Remediations.Select(r => r.ActionId).ToArray());
+
+            var ds1 = new SolidBooleanPipeline(a, open, D);
+            var ds2 = new SolidBooleanPipeline(a, open, D);
+            Assert.True(ds1.Diagnose(), ds1.Error);
+            Assert.True(ds2.Diagnose(), ds2.Error);
+            Assert.Equal(ds1.Report.Remediations.Select(r => r.ActionId).ToArray(),
+                         ds2.Report.Remediations.Select(r => r.ActionId).ToArray());
         }
 
         static DMesh3 RemKleinBottle(int m = 8, int n = 8, double r = 2.0)
@@ -1053,6 +1087,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, pDiag.Status);
             Assert.Single(pDiag.Report.DroppedInsideOutComponents);
             Assert.Equal(0, pDiag.Report.DroppedInsideOutComponents[0].Input);
+            Assert.False(pDiag.Report.InputDiagnostics[0].IsInsideOut);
+            Assert.True(pDiag.Report.InputDiagnostics[0].SignedVolume > 0);
             Assert.Equal(vBefore, input0.VertexCount);
             Assert.Equal(tBefore, input0.TriangleCount);
 
@@ -1062,6 +1098,25 @@ namespace geometry3Sharp.Tests
             Assert.True(pComp.Result.IsClosed());
             Assert.Equal("", MeshRobustRepair.NotCleanReason(pComp.Result));
             Assert.Single(pComp.Report.DroppedInsideOutComponents);
+
+            // Should-fix B: positive net volume (9^3 box) + thin inverted sliver outside it ->
+            // both Diagnose() and Compute() must report 1 dropped component identically.
+            DMesh3 posWithSliver = RemBox(Vector3d.Zero, new Vector3d(9, 9, 9));
+            MeshEditor.Append(posWithSliver, RemBox(new Vector3d(20, 0, 0), new Vector3d(40, 20, 1e-6), invert: true));
+            Assert.False(SolidBooleanPipeline.DiagnoseInput(posWithSliver, 0).IsInsideOut);
+
+            var pPosDiag = new SolidBooleanPipeline(posWithSliver, input1, U);
+            Assert.True(pPosDiag.Diagnose(), pPosDiag.Status + ": " + pPosDiag.Error);
+            Assert.Single(pPosDiag.Report.DroppedInsideOutComponents);
+            Assert.Equal(0, pPosDiag.Report.DroppedInsideOutComponents[0].Input);
+            Assert.False(pPosDiag.Report.InputDiagnostics[0].IsInsideOut);
+
+            var pPosComp = new SolidBooleanPipeline(posWithSliver, input1, U);
+            Assert.True(pPosComp.Compute(), pPosComp.Status + ": " + pPosComp.Error);
+            Assert.NotNull(pPosComp.Result);
+            Assert.True(pPosComp.Result.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(pPosComp.Result));
+            Assert.Single(pPosComp.Report.DroppedInsideOutComponents);
 
             // Control: when the inverted sliver is the ONLY component of input 0, DropThinInsideOut keeps it,
             // so both Diagnose() and Compute() still refuse with InsideOutInput.

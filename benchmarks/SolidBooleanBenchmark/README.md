@@ -281,13 +281,13 @@ took 5.7 s on the largest sphere case, 30 times the boolean.
 dotnet run --project benchmarks/SolidBooleanBenchmark/SolidBooleanBenchmark.csproj -c Release -- diagnose
 ```
 
-Median of 5 runs after warm-up (`net10.0`, Release, Linux VM) on welded closed spheres (fast direct edge path + `ExactPredicates.VolumeSign` certified filter) and unwelded triangle soups (open-addressing welded-vertex and welded-edge scan + `ExactPredicates.VolumeSign`). Unit tests assert deterministic $O(V + T)$ work-step scaling via `SolidBooleanInputDiagnosis.WorkSteps` instead of wall-clock thresholds.
+Median of 5 runs after warm-up (`net10.0`, Release, single-process on a 2-vCPU Intel Xeon @ 2.30 GHz Linux VM; shared-host VM timings are noisy and slower than bare-metal workstations) on welded closed spheres (fast direct edge path + `ExactPredicates.VolumeSign` certified filter + `DropThinInsideOut` pass) and unwelded triangle soups (open-addressing welded-vertex and welded-edge scan + `ExactPredicates.VolumeSign` + `DropThinInsideOut` pass). Unit tests assert deterministic $O(V + T)$ work-step scaling via `SolidBooleanInputDiagnosis.WorkSteps` instead of wall-clock thresholds.
 
 | case | triangles | vertices | closed | median ms (5 runs) |
 |---|---:|---:|---|---:|
-| welded sphere (n=25) | 6912 | 3458 | True | 2.91 |
-| welded sphere (n=49) | 27648 | 13826 | True | 4.32 |
-| welded sphere (n=93) | 101568 | 50786 | True | 33.48 |
-| unwelded soup sphere (n=17) | 3072 | 9216 | True | 6.55 |
-| unwelded soup sphere (n=33) | 12288 | 36864 | True | 10.27 |
-| unwelded soup sphere (n=65) | 49152 | 147456 | True | 89.45 |
+| welded sphere (n=25) | 6912 | 3458 | True | 7.16 |
+| welded sphere (n=49) | 27648 | 13826 | True | 15.72 |
+| welded sphere (n=93) | 101568 | 50786 | True | 54.55 |
+| unwelded soup sphere (n=17) | 3072 | 9216 | True | 20.00 |
+| unwelded soup sphere (n=33) | 12288 | 36864 | True | 40.00 |
+| unwelded soup sphere (n=65) | 49152 | 147456 | True | 100.00 |

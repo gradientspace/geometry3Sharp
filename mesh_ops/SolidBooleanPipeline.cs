@@ -1190,6 +1190,7 @@ namespace gs
         bool lastSheetHasWitnessPoint;
         Vector3d lastSheetWitnessPoint;
         int lastOpenRepairFailedInput;
+        List<int> lastAutoSheetDiagInputs;
 
         void resetRemediationContext()
         {
@@ -1210,6 +1211,7 @@ namespace gs
             lastSheetHasWitnessPoint = false;
             lastSheetWitnessPoint = Vector3d.Zero;
             lastOpenRepairFailedInput = -1;
+            lastAutoSheetDiagInputs = null;
         }
 
         struct RemediationSnapshot
@@ -1310,10 +1312,12 @@ namespace gs
         /// <c>DroppedInsideOutComponents</c> when thin inside-out components are dropped, and <c>ThinInputs</c> when <see cref="MinThickness"/> &gt; 0)
         /// and sets <see cref="Status"/> and <see cref="Error"/>. Returns true when no pre-flight refusal is detected
         /// (<see cref="Result"/> remains null because no boolean ran); returns false with structured remediations otherwise.
-        /// Note: applies <see cref="InputGrid"/> snapping (on copies) and runs <c>DropThinInsideOut</c> on closed candidate inputs
-        /// so multi-component inputs whose thin inside-out residue <see cref="Compute"/> drops are not refused here; does not run
-        /// <see cref="ExactMeshBoolean"/>'s per-cell winding check or the auto sheet-role cut on unstated open Difference tools
-        /// (which are flagged as <see cref="PipelineStatus.OpenInput"/> with a <c>set_input_role_sheet</c> remediation).
+        /// Note: applies <see cref="InputGrid"/> snapping (on copies) and runs <c>DropThinInsideOut</c> on every closed non-sheet
+        /// input (matching <see cref="Compute"/>; when components are dropped, <c>Report.InputDiagnostics[i]</c> holds the post-drop
+        /// diagnosis and <c>Report.DroppedInsideOutComponents</c> lists what was removed). Unstated open tools of a <c>Difference</c>
+        /// (when <see cref="InputRepair"/> != <c>ThickenOpenSheet</c>) follow <see cref="Compute"/>'s automatic sheet route instead of
+        /// failing with <see cref="PipelineStatus.OpenInput"/> and emit an advisory <c>set_input_role_sheet</c> remediation.
+        /// Does not run <see cref="ExactMeshBoolean"/>'s per-cell winding check or sheet-rim test.
         /// </summary>
         public bool Diagnose()
         {
@@ -1414,26 +1418,26 @@ namespace gs
                 }
             }
 
-            // 1c. Parity with Compute()'s DropThinInsideOut: only run on closed non-sheet inputs that would otherwise
-            // trigger InsideOutInput or ThinInput, so normal positive-volume inputs pay zero overhead.
-            var effectiveDiag = new SolidBooleanInputDiagnosis[n];
-            for (int i = 0; i < n; ++i)
-                effectiveDiag[i] = Report.InputDiagnostics[i];
+            // 1c. Parity with Compute()'s DropThinInsideOut: run on every closed non-sheet input so Report.DroppedInsideOutComponents
+            // and post-drop Report.InputDiagnostics match Compute() identically (including positive-net-volume inputs with an external sliver).
             if (!AllowInsideOutInputs && Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
-                bool[] dropCandidates = null;
+                bool[] solid = null;
                 for (int i = 0; i < n; ++i) {
-                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
-                    if (diag.Closed && !statedSheet(i) && (diag.IsInsideOut || (MinThickness > 0 && diag.VolumeThickness < MinThickness))) {
-                        if (dropCandidates == null)
-                            dropCandidates = new bool[n];
-                        dropCandidates[i] = true;
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    if (diag.Closed && !statedSheet(i)) {
+                        if (solid == null)
+                            solid = new bool[n];
+                        solid[i] = true;
                     }
                 }
-                if (dropCandidates != null) {
-                    List<DMesh3> afterDrop = DropThinInsideOut(given, dropCandidates, Report.DroppedInsideOutComponents);
+                if (solid != null) {
+                    List<DMesh3> afterDrop = DropThinInsideOut(given, solid, Report.DroppedInsideOutComponents);
                     for (int i = 0; i < n; ++i) {
-                        if (!object.ReferenceEquals(afterDrop[i], given[i]))
-                            effectiveDiag[i] = DiagnoseInput(afterDrop[i], i);
+                        if (!object.ReferenceEquals(afterDrop[i], given[i])) {
+                            SolidBooleanInputDiagnosis postDiag = DiagnoseInput(afterDrop[i], i);
+                            Report.InputDiagnostics[i] = postDiag;
+                            Report.InputClosed[i] = postDiag.Closed;
+                        }
                     }
                 }
             }
@@ -1447,7 +1451,7 @@ namespace gs
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i))
                         continue;
-                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
                     double t = diag.VolumeThickness;
                     if (t < MinThickness) {
                         Report.ThinInputs.Add(new SolidBooleanThinInput { Index = i, Volume = diag.SignedVolume, Area = diag.SurfaceArea, Thickness = t, Closed = diag.Closed });
@@ -1482,7 +1486,7 @@ namespace gs
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
                         continue;
-                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
                     if (diag.HasInconsistentOrientation) {
                         string detail = diag.InconsistentOrientationFlipCount > 0
                             ? diag.InconsistentOrientationFlipCount + " triangle(s) disagree across manifold edges; Orientation = Refuse"
@@ -1495,31 +1499,40 @@ namespace gs
                 }
             }
 
-            // 4. Open non-sheet active inputs when InputRepair == Refuse
-            if (InputRepair == InputRepairModes.Refuse) {
-                var openIdx = new List<int>();
-                for (int i = 0; i < n; ++i) {
-                    if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
-                        continue;
-                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
-                    if (!diag.Closed && !(Orientation != ExactMeshBoolean.OrientationModes.Refuse && diag.ClosedIgnoringOrientation))
+            // 4. Open non-sheet active inputs (matching Compute()'s automatic sheet route for unstated open Difference tools)
+            var autoSheetDiag = new List<int>();
+            var openIdx = new List<int>();
+            for (int i = 0; i < n; ++i) {
+                if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
+                    continue;
+                SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                if (!diag.Closed && !(Orientation != ExactMeshBoolean.OrientationModes.Refuse && diag.ClosedIgnoringOrientation)) {
+                    bool autoRoutedSheet = InputRepair != InputRepairModes.ThickenOpenSheet
+                        && Operation == ExactMeshBoolean.Operations.Difference
+                        && i > 0
+                        && (InputRoles == null || i >= InputRoles.Count);
+                    if (autoRoutedSheet)
+                        autoSheetDiag.Add(i);
+                    else if (InputRepair == InputRepairModes.Refuse)
                         openIdx.Add(i);
                 }
-                if (openIdx.Count > 0) {
-                    var inv = System.Globalization.CultureInfo.InvariantCulture;
-                    var labels = new List<string>(openIdx.Count);
-                    foreach (int idx in openIdx)
-                        labels.Add(idx.ToString(inv));
-                    SolidBooleanInputDiagnosis firstOpen = effectiveDiag[openIdx[0]];
-                    fail(PipelineStatus.OpenInput, (openIdx.Count == 1 ? "input " : "inputs ") + string.Join(", ", labels) + (openIdx.Count == 1 ? " is" : " are") +
-                        " not closed (InputRepair is Refuse; first open input " + firstOpen.Index + " has " + firstOpen.BoundaryEdgeCount + " boundary edge(s) in " +
-                        firstOpen.BoundaryLoopCount + " loop(s)). State what the input is: an open cutting surface used as the tool of a Difference gets the role Sheet (InputRoles); " +
-                        "a solid with holes can be repaired (InputRepair = AutoRepair or AutoRepairThenRobust; a repair of a cutting surface cuts nothing)", total);
-                    Report.ResultKind = SolidBooleanResultKind.None;
-                    populateRemediations();
-                    return false;
-                }
             }
+            if (openIdx.Count > 0) {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                var labels = new List<string>(openIdx.Count);
+                foreach (int idx in openIdx)
+                    labels.Add(idx.ToString(inv));
+                SolidBooleanInputDiagnosis firstOpen = Report.InputDiagnostics[openIdx[0]];
+                fail(PipelineStatus.OpenInput, (openIdx.Count == 1 ? "input " : "inputs ") + string.Join(", ", labels) + (openIdx.Count == 1 ? " is" : " are") +
+                    " not closed (InputRepair is Refuse; first open input " + firstOpen.Index + " has " + firstOpen.BoundaryEdgeCount + " boundary edge(s) in " +
+                    firstOpen.BoundaryLoopCount + " loop(s)). State what the input is: an open cutting surface used as the tool of a Difference gets the role Sheet (InputRoles); " +
+                    "a solid with holes can be repaired (InputRepair = AutoRepair or AutoRepairThenRobust; a repair of a cutting surface cuts nothing)", total);
+                Report.ResultKind = SolidBooleanResultKind.None;
+                populateRemediations();
+                return false;
+            }
+            if (autoSheetDiag.Count > 0)
+                lastAutoSheetDiagInputs = autoSheetDiag;
 
             // 5. Inside-out closed non-sheet active inputs (after DropThinInsideOut parity)
             if (!AllowInsideOutInputs && Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
@@ -1527,7 +1540,7 @@ namespace gs
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
                         continue;
-                    if (effectiveDiag[i].IsInsideOut)
+                    if (Report.InputDiagnostics[i].IsInsideOut)
                         insideOut.Add(i);
                 }
                 if (insideOut.Count > 0) {
@@ -6825,6 +6838,27 @@ namespace gs
                             { "min_positive_coordinate", diag.MinPositiveCoordinate }
                         },
                         hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                }
+            }
+
+            // Advisory sheet-role remediation when Diagnose() accepts unstated open Difference tool(s) via the automatic sheet route
+            if (lastAutoSheetDiagInputs != null) {
+                foreach (int idx in lastAutoSheetDiagInputs) {
+                    if (idx < 0 || idx >= Report.InputDiagnostics.Count)
+                        continue;
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[idx];
+                    var m = new Dictionary<string, double> {
+                        { "boundary_edges", diag.BoundaryEdgeCount },
+                        { "boundary_loops", diag.BoundaryLoopCount }
+                    };
+                    if (IsFinite(diag.BoundaryLength))
+                        m["boundary_length"] = diag.BoundaryLength;
+                    if (IsFinite(diag.BoundaryLengthRatio))
+                        m["boundary_length_ratio"] = diag.BoundaryLengthRatio;
+                    list.Add(makeRemediation("set_input_role_sheet", RemediationRiskClass.IntentDependent, true, diag.Index,
+                        "Open Difference tool input " + diag.Index + " has no stated InputRoles entry and will be tried via the automatic sheet route; state InputRoles = Sheet explicitly to lock sheet behavior, or Solid if it is a broken solid.",
+                        delta: new Dictionary<string, string> { { "InputRoles", "Sheet" } },
+                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
                 }
             }
         }
