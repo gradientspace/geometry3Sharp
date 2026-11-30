@@ -237,6 +237,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: analysis-and-queries#quality
         [Fact]
         public void PseudoNormal_InsertInHousing_UnderEverySimilarity_SameSignsAndScaledDistances()
         {
@@ -350,6 +351,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: analysis-and-queries#quality
         [Fact]
         public void CertifiedBound_ContainsVertexMaximum()
         {

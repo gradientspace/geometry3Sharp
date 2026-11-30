@@ -91,21 +91,28 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void ScaleDisparity_IsRefused_AlsoThoughTheMeshIsCleanButForTheDegenerateAreaDiagnostic()
+        public void FarPartsWithAnOpenPart_IsRefused_TheWrongStageResultIsNotTaken()
         {
-            // components far apart compared with their size: Apply() is false, the resolved mesh (closed) is in Mesh, and the pipeline does not use it
+            // components far apart compared with their size, the far one open. Before #1932 the volume check accepted, by NaN (the whole-mesh flip of the
+            // reference turned the closed spheres inside out), a repair stage result that lacked about 63 % of the two spheres (volume 1.19 against
+            // 3.08, missing share 0.634), and only that led to the ScaleDisparity path (a closed resolved mesh, not used by the pipeline). Now the
+            // stage result is refused, the open input cannot be resolved, and the run ends with "not repaired": Apply() is false either way, and the
+            // pipeline does not use a mesh.
             DMesh3 scene = RobustRepairFarPartTests.Scene(1e8, 2);
             scene.RemoveTriangle(scene.MaxTriangleID - 1);       // (a triangle of the far tetrahedron: open, so that the input needs a repair)
             var direct = new MeshRobustRepair(new DMesh3(scene)) { PassThroughCleanParts = false };
             Assert.False(direct.Apply());
-            Assert.Equal(MeshRobustRepair.ScaleDisparity, direct.ResultReason);
-            Assert.True(ExactMeshBoolean.IsWindingClosed(direct.Mesh), "setup: the refused mesh is closed");
+            Assert.Equal("not repaired", direct.ResultReason);
+            Assert.NotEqual(MeshRobustRepair.ScaleDisparity, direct.ResultReason);
+            // (no closed resolved mesh any more: Mesh is the refused 12-triangle stage result, which is not winding-closed with its far part open)
+            Assert.Equal(12, direct.Mesh.TriangleCount);
             var p = new SolidBooleanPipeline(scene, Box(new Vector3d(0.2, 0, -0.3), 0.3), U) {
                 InputRepair = SolidBooleanPipeline.InputRepairModes.AutoRepairThenRobust, SkipAutoRepairForTests = true,
                 RobustRepairSetupForTests = r => r.PassThroughCleanParts = false };
             Assert.False(p.Compute());
             Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, p.Status);
-            Assert.Contains(MeshRobustRepair.ScaleDisparity, p.Error);
+            Assert.DoesNotContain(MeshRobustRepair.ScaleDisparity, p.Error);
+            Assert.Contains("not repaired", p.Error);
             Assert.Null(p.Result);
             Assert.Empty(p.Report.RepairedInputs);
         }

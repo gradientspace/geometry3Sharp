@@ -67,6 +67,7 @@ namespace geometry3Sharp.Tests
                 AssertIdentical(sequential, RemeshSmoothOnly(true));
         }
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void Remesher_ParallelRemesh_IsDeterministic()
         {

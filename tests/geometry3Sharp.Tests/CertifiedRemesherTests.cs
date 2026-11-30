@@ -44,6 +44,7 @@ namespace geometry3Sharp.Tests
             Assert.True(R.MinAngleDeg(D) >= 30 - 1e-9, $"min angle {R.MinAngleDeg(D)}");
         }
 
+        // Guide claim: remeshing-and-deformation#certified
         [Theory]
         [InlineData("sphere")]
         [InlineData("torus")]
@@ -159,6 +160,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> SimilarityNames() => Similarity.Names();
 
+        // Guide claim: remeshing-and-deformation#certified
         [Theory]
         [MemberData(nameof(SimilarityNames))]
         public void Invariance_OverSimilarities(string name)

@@ -77,6 +77,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: file-formats#precision
         [Fact]
         public void Ascii_SmallBoxAtUtm_RoundTripIsClosedAndExact()
         {
