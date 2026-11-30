@@ -95,8 +95,8 @@ namespace gs
         public DMesh3 Mesh;
         /// <summary>
         /// optional: a computed cross field of Mesh or of a copy of it. One that was not computed successfully is FieldFailed; one whose mesh
-        /// has another MaxVertexID, vertex count or triangle count (or no mesh) is InvalidInput. Nothing else is verified: a field of another
-        /// mesh with the same ids and counts is taken
+        /// has other vertex ids or other triangles (ids and vertex indices), or no mesh, is InvalidInput. The positions are not compared: a
+        /// copy with moved vertices carries the field
         /// </summary>
         public CrossField Field;
         /// <summary> the edge length of the quads </summary>
@@ -371,6 +371,21 @@ namespace gs
             return Status;
         }
 
+        // the same vertex ids and the same triangles (ids and vertex indices): a field is indexed by them, so a copy of the mesh (moved
+        // vertices included) can carry it and a mesh with other topology cannot. O(T)
+        static bool SameIndexing(DMesh3 a, DMesh3 b)
+        {
+            if (a.MaxVertexID != b.MaxVertexID || a.VertexCount != b.VertexCount || a.MaxTriangleID != b.MaxTriangleID || a.TriangleCount != b.TriangleCount)
+                return false;
+            for (int v = 0; v < a.MaxVertexID; ++v)
+                if (a.IsVertex(v) != b.IsVertex(v)) return false;
+            for (int t = 0; t < a.MaxTriangleID; ++t) {
+                if (a.IsTriangle(t) != b.IsTriangle(t)) return false;
+                if (a.IsTriangle(t) && a.GetTriangle(t) != b.GetTriangle(t)) return false;
+            }
+            return true;
+        }
+
         static bool HasBoundary(DPolyMesh r) { return r != null && PolyMeshMetrics.Compute(r).BoundaryVertices > 0; }
 
         /// <summary>
@@ -454,7 +469,7 @@ namespace gs
             if (!cf.Success)
                 return Fail(QuadRemeshStatus.FieldFailed, cf.Status == CrossFieldStatus.NotComputed ? "the given Field was not computed (call its Compute() first)" : cf.Error);
             // the field is indexed by the vertex ids of its mesh: one of a mesh with other ids or triangles is refused (a copy of Mesh is fine)
-            if (cf.Mesh == null || cf.Mesh != Mesh && (cf.Mesh.MaxVertexID != Mesh.MaxVertexID || cf.Mesh.VertexCount != Mesh.VertexCount || cf.Mesh.TriangleCount != Mesh.TriangleCount))
+            if (cf.Mesh == null || cf.Mesh != Mesh && !SameIndexing(cf.Mesh, Mesh))
                 return Fail(QuadRemeshStatus.InvalidInput, "Field is a cross field of another mesh (other vertex ids or triangles)");
             var pf = new PositionField(Mesh, cf) {
                 TargetEdgeLength = TargetEdgeLength, Sweeps = Sweeps, Parallel = Parallel, CornerAngleDegrees = CornerAngleDegrees,

@@ -63,6 +63,22 @@ namespace geometry3Sharp.Tests
             var fh = new CrossField(holed);
             Assert.Equal(CrossFieldStatus.Success, fh.Compute());
             Assert.Equal(QuadRemeshStatus.InvalidInput, new QuadRemesher(m) { Field = fh, TargetEdgeLength = 0.25 }.Compute());
+            // the same counts and ids but one edge flipped (two triangles rewired): other topology
+            DMesh3 flipped = new DMesh3(m);
+            int e = flipped.EdgeIndices().First(eid => !flipped.IsBoundaryEdge(eid));
+            Assert.Equal(MeshResult.Ok, flipped.FlipEdge(e, out DMesh3.EdgeFlipInfo _));
+            Assert.Equal(m.TriangleCount, flipped.TriangleCount); Assert.Equal(m.MaxVertexID, flipped.MaxVertexID);
+            var ff = new CrossField(flipped);
+            Assert.Equal(CrossFieldStatus.Success, ff.Compute());
+            var qf = new QuadRemesher(m) { Field = ff, TargetEdgeLength = 0.25 };
+            Assert.Equal(QuadRemeshStatus.InvalidInput, qf.Compute());
+            Assert.Contains("another mesh", qf.Error);
+            // a copy with moved vertices (the same topology) carries the field
+            DMesh3 moved = new DMesh3(m);
+            foreach (int v in moved.VertexIndices()) moved.SetVertex(v, 1.01 * moved.GetVertex(v));
+            var fm = new CrossField(moved);
+            Assert.Equal(CrossFieldStatus.Success, fm.Compute());
+            Assert.Equal(QuadRemeshStatus.Success, new QuadRemesher(m) { Field = fm, TargetEdgeLength = 0.25 }.Compute());
         }
 
         // the bounds of the option checks are valid values: MiddleRegularization 1e-6, MismatchLimit +infinity (no filter), CollapseLength 0,
