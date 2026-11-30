@@ -634,7 +634,10 @@ namespace g3
                 double s = Math.Sin(options.MinAngle * Math.PI / 180);
                 sin2Min = s * s;
                 hasMax = options.MaxAngle.HasValue && options.MaxAngle.Value < 180;
-                if (hasMax) { maxRefine = MaxAngleBound.ForRefine(options.MaxAngle.Value); maxReport = MaxAngleBound.ForReport(options.MaxAngle.Value); }
+                if (hasMax) {
+                    maxRefine = MaxAngleBound.ForRefine(options.MaxAngle.Value); maxReport = MaxAngleBound.ForReport(options.MaxAngle.Value);
+                    areaFloor4 = 4 * JointAreaFloor(options.MinAngle, options.MaxAngle.Value);
+                }
                 tanMin = sin2Min > 0 ? Math.Sqrt(sin2Min / (1 - sin2Min)) : 0;
                 halfCot = HalfCot(sin2Min);
                 offCentres = OffCentresForBenchmarks ?? true;
@@ -655,6 +658,23 @@ namespace g3
             /// <summary> MaxAngle is set (below 180); the bound refinement splits against, and the nominal one BadTriangles reports (MaxAngleBound) </summary>
             readonly bool hasMax;
             readonly MaxAngleBound maxRefine, maxReport;
+            /// <summary> 4 A_min / L^2: the joint area floor of a triangle on a locked edge of length L under both angle bounds, 0 for none (with MaxAngle only) </summary>
+            readonly double areaFloor4;
+
+            /// <summary>
+            /// A_min / L^2 for a triangle on a locked edge of length L with all angles in [theta_min, theta_max] (docs/design/Q3_MAX_ANGLE.md,
+            /// section 3): the base angles are at least alpha = max(theta_min, 180 - 2 theta_max) and the area grows with both of them, so the
+            /// least area is that of the isosceles triangle with base angles theta_min when theta_max >= 180 - 2 theta_min, otherwise that of
+            /// the triangle with base angles alpha and 180 - theta_max - alpha. 0 when alpha is 0 (no floor)
+            /// </summary>
+            internal static double JointAreaFloor(double minDeg, double maxDeg)
+            {
+                double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
+                double eff = Math.Max(tmin, Math.PI - 2 * tmax);
+                if (!(eff > 0)) return 0;
+                if (tmax >= Math.PI - 2 * tmin) return 0.25 * Math.Tan(tmin);
+                return 0.5 * Math.Sin(eff) * Math.Sin(tmax + eff) / Math.Sin(tmax);
+            }
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
             static long Key(int a, int c) => a < c ? ((long)a << 32) | (uint)c : ((long)c << 32) | (uint)a;
@@ -1948,6 +1968,8 @@ namespace g3
                 // (2 * (q0.x * r0.y - q0.y * r0.x)) guarantees areaExempt is never true when the oracle's exact rational test is false.
                 double areaErr = (Math.Abs(q0.x * r0.y) + Math.Abs(q0.y * r0.x)) * (1.0 / (1L << 40));
                 bool areaExempt = tanMin > 0 && localLocked2 * tanMin * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
+                // with MaxAngle too the floor is the joint one (never below the one above)
+                if (!areaExempt && hasMax && areaFloor4 > 0) areaExempt = localLocked2 * areaFloor4 * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
                 double? maxArea = options.MaxArea;
                 if (k.Tag[t] > 0) {
                     var ra = b.input.Regions[k.Tag[t] - 1].MaxArea;

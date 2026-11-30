@@ -1176,7 +1176,7 @@ namespace Meshing2Acceptance
             {
                 var copy = new Mesh2Input {
                     X = input.X, Y = input.Y, Segments = input.Segments, Rings = input.Rings, Regions = input.Regions, HoleSeeds = input.HoleSeeds,
-                    MinAngleDeg = input.MinAngleDeg, MaxArea = input.MaxArea, SteinerLimit = input.SteinerLimit, SnapTolerance = input.SnapTolerance, Conforming = input.Conforming };
+                    MinAngleDeg = input.MinAngleDeg, MaxAngleDeg = input.MaxAngleDeg, MaxArea = input.MaxArea, SteinerLimit = input.SteinerLimit, SnapTolerance = input.SnapTolerance, Conforming = input.Conforming };
                 edit(copy);
                 return copy;
             }
@@ -1197,6 +1197,12 @@ namespace Meshing2Acceptance
             Accept("Steiner limit reached lifts the bound", With(steinerIn, i => { i.MinAngleDeg = 46; i.SteinerLimit = 100; }), S(o => { o.BadTriangles = allBad; o.SteinerLimitReached = true; }), M3());
             Reject("Steiner limit exceeded", Violation.SteinerLimitExceeded, With(steinerIn, i => i.SteinerLimit = 3), steinerOut, M3());
             Reject("Steiner flag without refinement", Violation.SteinerFlagWrong, steinerIn, S(o => o.SteinerLimitReached = true), M2());
+            Accept("max angle 100 degrees holds", With(steinerIn, i => i.MaxAngleDeg = 100), steinerOut, M3());
+            Accept("max angle 90 degrees holds (right angles are not above)", With(steinerIn, i => i.MaxAngleDeg = 90), steinerOut, M3());
+            Accept("max angle 180 is a no-op", With(steinerIn, i => i.MaxAngleDeg = 180), steinerOut, M3());
+            Reject("max angle 80 degrees: bad list incomplete", Violation.BadListWrong, With(steinerIn, i => i.MaxAngleDeg = 80), steinerOut, M3());
+            Accept("max angle 80 degrees: all triangles listed", With(steinerIn, i => i.MaxAngleDeg = 80), S(o => o.BadTriangles = allBad), M3());
+            Reject("max angle 80 degrees: list with a good triangle at 100", Violation.BadListWrong, With(steinerIn, i => i.MaxAngleDeg = 100), S(o => o.BadTriangles = new[] { 0 }), M3());
             Accept("area bound 1/2 holds", With(steinerIn, i => i.MaxArea = 0.5), steinerOut, M3());
             Reject("area bound 1/4 broken", Violation.AreaAboveBound, With(steinerIn, i => i.MaxArea = 0.25), steinerOut, M3());
             Reject("area bound per region broken", Violation.AreaAboveBound, With(steinerIn, i => i.Regions = new List<RegionInput> { i.Regions[0], new RegionInput { Seed = i.Regions[1].Seed, Label = 4, MaxArea = 0.25 } }), steinerOut, M3());

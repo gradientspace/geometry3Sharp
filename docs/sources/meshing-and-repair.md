@@ -283,6 +283,12 @@ Clean room ([MESHING2D_SPEC.md](../design/MESHING2D_SPEC.md)): implemented from 
 | Triangle's .node / .poly / .ele files (`tools/g3cli/TrianglePolyFormat.cs`: g3cli `mesh2d`, Meshing2Benchmark `mesh`; not in the library) | The published file format descriptions only: J. R. Shewchuk, *Triangle* file formats, https://www.cs.cmu.edu/~quake/triangle.node.html, triangle.poly.html, triangle.ele.html (layout of the files; what -p does with segments and holes). No code of Triangle or Triangle.NET read. The domain of a .poly is built from our own rings: per connected group of segments without bridges (Tarjan, *Depth-first search and linear graph algorithms*, SIAM J. Computing 1972), the outer face of the plane graph, traced by angular order, becomes an outer ring (own construction); crossings found with `SegmentQuadtree2d.QueryIntersections` |
 | Behavioural answers on snap rounding (MESHING2D_SNAP_QA.md; behaviour and test inputs only, no code) | The owner's own commits in his fork of Triangle.NET (https://github.com/HarmenGrosseDeters/Triangle.NET, ccee980..504ab65), read only by a separate clean-room comparison session, answered in specification terms and checked by the coordinator; the implementing session never read the fork |
 
+## Maximum triangle angle (`QualityMesh2.MaxAngle`, [design/Q3_MAX_ANGLE.md](../design/Q3_MAX_ANGLE.md))
+
+- Maximum-angle bounds in Delaunay refinement: Ruppert 1995 (J. Algorithms 18), Chew 1993 (Cornell TR 93-1332), Shewchuk 2002 (Computational Geometry 22), Edelsbrunner and Guoy 2002 (SoCG), Üngör 2004 (Computational Geometry 28). Implemented from the papers; best effort, no termination guarantee by the maximum angle alone.
+- The exact angle predicate (sign of a squared cosine) uses the repo's own filter-plus-`BigInteger` pattern and the correctly rounded `CoreMath.Cos`.
+- No Triangle or Triangle.NET code or documentation was used.
+
 ## Historical meshing recheck tools and data
 
 The standalone Python preparation tool in `benchmarks/Meshing2Benchmark/rechecks`

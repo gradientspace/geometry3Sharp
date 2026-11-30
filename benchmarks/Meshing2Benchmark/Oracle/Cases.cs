@@ -9,7 +9,7 @@ namespace Meshing2Acceptance
     {
         public const string Kernel = "m1.kernel", Api = "m1.api";
         public const string Cdt = "m2.cdt", Noding = "m2.noding", Snap = "m2.snap", Domain = "m2.domain", Regions = "m2.regions", RingInterior = "m2.ring-interior";
-        public const string Refine = "m3.refine", Locks = "m3.locks", RefineAgain = "m3.refine-again";
+        public const string Refine = "m3.refine", Locks = "m3.locks", RefineAgain = "m3.refine-again", MaxAngle = "m3.max-angle";
         public const string Grid = "m4.grid", Wedge = "m4.wedge", Steiner = "m4.steiner-postprocess";
         public static readonly string[] All = { Kernel, Api, Cdt, Noding, Snap, Domain, Regions, RingInterior, Refine, Locks, RefineAgain, Grid, Wedge, Steiner };
     }
