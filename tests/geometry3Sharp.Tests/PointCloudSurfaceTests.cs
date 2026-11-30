@@ -56,6 +56,8 @@ namespace geometry3Sharp.Tests
             new object[] { "noise+hole+non-uniform", 0.08, true, true },
         };
 
+        // Slow: a quality gate of 5 scenes on a 2500-point torus: 3.7 to 4.9 s alone per row; 1500 points fail the gate (tried), so the size stays (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Scenes))]
         public void Gate_MeanBetterThanTheWrap_MaxWithinOneCube(string name, double sigma, bool hole, bool nonUniform)
