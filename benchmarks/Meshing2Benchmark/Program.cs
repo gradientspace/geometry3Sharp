@@ -49,6 +49,9 @@ namespace Meshing2Acceptance
                                     run the covered catalogue rows one at a time: verdict, time; a row past the limit is reported and skipped
   perf --m2 [--sizes ...] [--kinds coastline,parcels,crossings] [--repeats 3]
                                     the same for the constrained mesher
+  angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained]
+                                    quality statistics per case and minimum angle: counts, angles, histogram, time, verdict, against
+                                    the reference rows of the design notes (MESHING2D_GRADING.md section 5)
   perf --quality [--sizes 30,60,120] [--repeats 1] [--angle 30]
                                     the quality mesher on jittered parcels (side x side rings), with a snap pixel of 1/64 cell and without
 ";
@@ -69,6 +72,8 @@ namespace Meshing2Acceptance
             if (args[0] == "mesh" && Has(args, "--no-oracle")) return Mesh(args);
             // the lfs yardstick judges nothing either (docs/research/GEOGRAM_MEASUREMENTS_2026-11.md, item 2)
             if (args[0] == "lfs") return LfsYardstick.Run(args, Arg);
+            // the quality statistics judge with the oracle unless --no-oracle; no self-check needed for the statistics alone
+            if (args[0] == "angles" && Has(args, "--no-oracle")) return AngleStats.Run(args, Arg);
             var items = SelfCheck.Run();
             var failed = items.Where(i => !i.Passed).ToList();
             foreach (var item in failed) Console.Error.WriteLine("SELF-CHECK FAILED: " + item.Name + ": " + item.Detail);
@@ -98,6 +103,7 @@ namespace Meshing2Acceptance
                     case "snapcost": return SnapCost.Run(args, Arg);
                     case "planarmap": return PlanarMapStress.Run(args, Arg);
                     case "gridcounts": return GridCounts.Run(args, Arg);
+                    case "angles": return AngleStats.Run(args, Arg);
                     default: Console.Error.WriteLine(Usage); return 2;
                 }
             } catch (FormatException e) {

@@ -22,6 +22,7 @@ namespace geometry3Sharp.Tests
             return gen.Generate().MakeDMesh();
         }
 
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Fact]
         public void Sphere_IsClosedManifoldAndOrientedOutwards()
         {
@@ -42,6 +43,7 @@ namespace geometry3Sharp.Tests
                 Assert.InRange(mesh.GetVertex(vid).Length, 0.98, 1.02);
         }
 
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Fact]
         public void SelfIntersectionFree_OnlyIfChecked()
         {
@@ -92,6 +94,7 @@ namespace geometry3Sharp.Tests
                 Assert.InRange(mesh.GetVertex(vid).Length, 0.98, 1.02);
         }
 
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Fact]
         public void Solidify_Box_KeepsSharpCorners_MarchingCubesDoesNot()
         {

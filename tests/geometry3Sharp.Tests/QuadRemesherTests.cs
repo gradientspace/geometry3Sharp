@@ -120,6 +120,7 @@ namespace geometry3Sharp.Tests
             Assert.True(m.IrregularVertices <= 2 * singular + 4 + 12, "irregular " + m.IrregularVertices + ", singular faces " + singular);
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void Result_IsOrientedLikeTheInput()
         {

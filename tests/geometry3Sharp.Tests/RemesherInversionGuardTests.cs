@@ -75,6 +75,7 @@ namespace geometry3Sharp.Tests
 
         static bool InsideOut(DMesh3 mesh) => MeshPostRepairCleanup.FindInvertedComponents(mesh).Count > 0;
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void Default_IsOn()
         {
@@ -342,6 +343,7 @@ namespace geometry3Sharp.Tests
                     }
         }
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void SameResultUnderSimilarity(string name)

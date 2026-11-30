@@ -117,6 +117,7 @@ namespace geometry3Sharp.Tests
 
         // ---- topology and closure ----
 
+        // Guide claim: contouring-and-offsets#loft-stack
         [Fact]
         public void TwoCylindersMergeIntoOne_IsASphere()
         {
@@ -414,6 +415,7 @@ namespace geometry3Sharp.Tests
             AssertFails(Loft(Slices(Sl(), Sl(Disc(8, 1, 1)), Sl()), caps: false), ContourLoftStackStatus.Unsupported);
         }
 
+        // Guide claim: contouring-and-offsets#loft-stack
         [Fact]
         public void CrossingAndTouchingContours_AreReported()
         {

@@ -72,6 +72,7 @@ namespace geometry3Sharp.Tests
             Assert.True(fit.RMSError < 2 * Noise);
         }
 
+        // Guide claim: analysis-and-queries#quality
         [Fact]
         public void Plane_WithNoiseAndOutliers()
         {

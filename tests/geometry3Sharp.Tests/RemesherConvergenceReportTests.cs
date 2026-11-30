@@ -92,6 +92,7 @@ namespace geometry3Sharp.Tests
             return records;
         }
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void PreventNormalFlips_UnconvergedPassesAreVisibleInModifiedEdgesLastPass_ConvergedHasNoInverted()
         {

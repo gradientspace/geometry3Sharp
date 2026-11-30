@@ -34,6 +34,7 @@ namespace geometry3Sharp.Tests
             return d.Sign;
         }
 
+        // Guide claim: analysis-and-queries#spatial
         [Fact]
         public void EdgeSign_EqualsTheExplicitlyPerturbedDeterminant()
         {

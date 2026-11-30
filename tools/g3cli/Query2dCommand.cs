@@ -38,6 +38,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "query2d",
+                ReadOnly = true,
                 Description = "Query the triangles of a mesh in the XY plane (a terrain or other height field) with a 2D loose quadtree " +
                     "(TriangleQuadtree2d): the height at points (exact containment, z interpolated in the triangle of the lowest id that " +
                     "contains the point; else, within 'tolerance', the height at the nearest point of the nearest triangle), the triangles whose bounding boxes meet a " +
