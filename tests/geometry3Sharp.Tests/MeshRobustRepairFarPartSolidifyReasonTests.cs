@@ -180,6 +180,21 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void TooCoarse_MergedParts_RefusedAlsoWhereTheVolumeIsKept()
+        {
+            // a unit cube and a small cube (half size 0.23) at x = 2; the result one slab from the first to the second (volume 1.13, within 25 % of
+            // the first, which most of its vertices tie to): only the merge rule refuses it
+            DMesh3 m = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
+            new MeshEditor(m).AppendMesh(MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(2, 0, 0), 0.23));
+            var parts = P(m);
+            DMesh3 slab = new TrivialBox3Generator { Box = new Box3d(new Vector3d(0.875, 0, 0), new Vector3d(1.375, 0.32, 0.32)), NoSharedVertices = false }.Generate().MakeDMesh();
+            Assert.InRange(ResultChecks.Volume(slab), 1.0, 1.25);
+            Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(parts, slab, 1));
+            // the two cubes as they are: kept
+            Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(parts, new DMesh3(m), 1));
+        }
+
+        [Fact]
         public void TooCoarse_LostPartIsLeftToTheLostPartCheck_AndBadCellsAreNotJudged()
         {
             var parts = P(Cubes(1));
