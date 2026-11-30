@@ -187,6 +187,29 @@ namespace geometry3Sharp.Tests
             Assert.True(hits > 200, hits + " hits");
         }
 
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void OnlyOneBarycentricNumeratorCancels_ThatGateRoutesItExactly(int which)
+        {
+            // (review of #1981) found by a search over structured random inputs: D . N and Q . N pass their gates, but the numerator of b1
+            // (which 1) or of b2 (which 2) alone exceeds its per-edge bound; the double barycentric was 12.7 (b1) and 41 (b2) times the bound.
+            // Both lie onto the third edge, where the joint gate routes them too: in 4M structured samples, the inputs where only the
+            // per-edge gate of b1 or b2 fires off the third edge had a double error of at most 0.05 of the bound (the gate is the proof's)
+            Vector3d[] v = which == 1
+                ? new[] { new Vector3d(-38.322701199180365, -21.52129168789257, 10.92826792374887), new Vector3d(0.15221167398000998, 0.08674996649589578, -0.03890975856670087),
+                    new Vector3d(0.6476709757222193, 0.6866997637258376, 0.9665624783218664), new Vector3d(0.6367358332881929, 0.6866997637184367, 0.9686724575194242),
+                    new Vector3d(0.6476710643195143, 0.6866996083424065, 0.9665624783142158) }
+                : new[] { new Vector3d(-0.3194812405416517, 682.3773275015204, -36.94667911009497), new Vector3d(1.1498635010816788E-06, -0.0006503949549514737, 3.601340807692789E-05),
+                    new Vector3d(0.8862380412808797, 0.34054756180408763, 0.8161161345504765), new Vector3d(0.886238051668041, 0.3405475629650204, 0.816116459934078),
+                    new Vector3d(0.8862379984563264, 0.4706535701561503, 0.8161161345505556) };
+            var tri = new Triangle3d(v[2], v[3], v[4]);
+            var q = new IntrRay3Triangle3(new Ray3d(v[0], v[1], true), tri);
+            Assert.True(ExactRayTriangleDirectionTests.Oracle(v[0], v[1], tri.V0, tri.V1, tri.V2) != ExactRayTriangle.Miss);
+            Assert.True(q.Find());
+            CheckAgainstOracle(v[0], v[1], tri, q.RayParameter, q.TriangleBaryCoords, "b" + which);
+        }
+
         [Fact]
         public void FindNearestHitTriangle_ShallowHitBeforeASteepOne_PicksTheShallowTriangle()
         {

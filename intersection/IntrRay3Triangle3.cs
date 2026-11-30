@@ -17,7 +17,8 @@ namespace g3
     /// 1 / (D . N) can overflow), a scaled component is in the subnormal range, or a quotient is not finite, they are the exact quotients, each
     /// rounded once (#1686). Where the numerator of t or of a barycentric cancels likewise (an origin near the plane), that value is
     /// the exact quotient too. On the double route the hit point lies within 2^-23 (|Origin - V0| + t |Direction|) (max norms) of the
-    /// exact one along the ray, and the point of the barycentrics within 2^-21 (|V1 - V0| + |V2 - V0| + |Origin - V0|) of it (#1705).
+    /// exact one along the ray (plus 2^-1075 |Direction| where t itself is subnormal), and the point of the barycentrics within 2^-21
+    /// (|V1 - V0| + |V2 - V0| + |Origin - V0|) of it (#1705).
     /// </summary>
     public class IntrRay3Triangle3
     {
@@ -173,8 +174,8 @@ namespace g3
             } else {
                 // t = |Q . N| / |D . N|. |fl(Q . N) - Q . N| <= 9 u SQ + 2^-1070 (as for D . N, with one more rounding of Q =
                 // Origin - V0; the underflow of N's products, at most 2^-1074 each, enters times |q_i|, so it is at most about
-                // 3 2^-1074 (|Q| + 1), which against the right-hand side 2^-24 |Q| DdN >= 2^-924 |Q| is below 2^-148 of it: the
-                // 2^-1070 covers the underflow of the three products q_i N_i and the rest is inside the slack of 9 u), SQ = sum |q_i| (|e1_j e2_k| + |e1_k e2_j|); with D . N's
+                // 3 2^-1074 (|Q| + 1); the 2^-1070 covers the underflow of the three products q_i N_i, and the rest is absorbed because
+                // it is at most 2^-147 of the right-hand side 2^-24 |Q| DdN >= 2^-924 |Q| below), SQ = sum |q_i| (|e1_j e2_k| + |e1_k e2_j|); with D . N's
                 // relative error of at most 2^-24 (the filter above), |t - t*| <= (9 u SQ + 2^-1070) / DdN + 2^-24 (1 + 2^-22) t* +
                 // 2 u t*. Where (9 u SQ + 2^-1070) |D| <= 2^-24 |Q| DdN (max norms) the hit point therefore lies within
                 // 2^-23 (|Q| + t* |D|) of the exact one along the ray: the double route. Otherwise Q . N cancels to its rounding

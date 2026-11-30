@@ -304,8 +304,10 @@ What the independent review of `gs.MeshSheetExtension` found that a caller insid
 - **A gap behind the exit below twice the least overshoot is refused** (`GapBelowResolution`): the overshoot floor of 1024 rounding units of the largest coordinate could carry a
   new point through a second wall of a very narrow slot.
 - **The gap counts an edge passed within `tolOn`** (#1704): the next surface behind the exit is the first triangle the ray hits or the first edge of the workpiece it passes
-  within `tolOn` (not an edge of an exit triangle or its one-ring, nor one within 4 `tolOn` of the exit point). A ray in the plane of a wall through the wall's edge hits the edge in
-  the identity frame and passed it 1e-16 outside in a rotated one, so its new point landed beside the obstacle there; with the tolerance both frames get the same gap.
+  within `tolOn` (not an edge with both ends within `tolOn` of an exit triangle's plane, nor one within 4 `tolOn` of the exit point). A ray in the plane of a wall through the
+  wall's edge hits the edge in the identity frame and passed it 1e-16 outside in a rotated one, so its new point landed beside the obstacle there; with the tolerance both frames
+  get the same gap. The hits themselves come from `IntrRay3Triangle3` (#1705): just above its shallow-ray threshold its double t is accurate to about 2^-27 relative, looser
+  than `tolT`, so `RayGroups` can split or merge the hits of one edge for a ray at about 2^-25 to a face (a grouping by rounding, as before, now only in that band).
 - **Groups.** New triangles take the triangle group of the rim triangle they continue; new vertices copy the normal, colour and uv of the rim vertex. A pipeline that counts groups
   as regions sees the strip as part of the sheet's group.
 - **Intent: a shell versus a sheet.** The helper cannot tell a sheet that ends short from a body with a missing face (section 7). Inside the pipeline only a sheet the caller stated

@@ -641,10 +641,15 @@ namespace gs
             // rounding put the ray on: a ray in the plane of a wall through the wall's edge hits that edge (the closed triangles), the same ray in
             // a rotated frame, tilted by the rotation's rounding, passes it 1e-16 outside and reached the next surface much later, so its new
             // point landed beside the obstacle (tolerant modelling: an entity within the tolerance of another touches it, Jackson 1995). Only
-            // the stretch the overshoot can use, up to min(gap, 2 oMax) beyond the exit. An edge with an end at a vertex of an exit triangle does
-            // not count (the exit face's own edges and their one-ring: a ray leaving the face at a small angle near its convex edge passes that
-            // edge within h sin(alpha), which is no surface ahead; counting it refused an ordinary exit beside a box edge as GapBelowResolution),
-            // nor an edge within 4 tolOn of the exit point itself. The distances are linear in the coordinates relative to p (a cross or dot
+            // the stretch the overshoot can use, up to min(gap, 2 oMax) beyond the exit (g and gap are ray parameters, oMax a length: the same
+            // while d is a unit vector, as every caller's is). A near point counts only where it lies more than tolOn off the plane of every exit
+            // triangle: the exit face's own edges (a ray leaving the face at a small angle near its convex edge passes that edge within
+            // h sin(alpha), which is no surface ahead; counting it refused an ordinary exit beside a box edge as GapBelowResolution) and an edge
+            // out of the face through a corner at the exit (closest to the ray at the exit point itself) are no surface ahead; an edge that
+            // leaves the face, also one welded to it, counts from where it is tolOn off the face: an obstacle edge running along the ray from the
+            // exit gives a gap of about tolOn / sin(alpha), whether the ray is on it, an ulp beside it or half the tolerance beside it. The
+            // parameter is that of the closest approach, not of the first point within tolOn: they differ by up to tolOn / sin of the angle
+            // between ray and edge, far below the overshoot's scale. The distances are linear in the coordinates relative to p (a cross or dot
             // product, not a difference of squares), so accurate to a few ulps of the local size, far below tolOn
             double NearPassGap(Vector3d p, Vector3d d, double g, double gap, List<int> exitTris)
             {
@@ -653,24 +658,24 @@ namespace gs
                     return gap;
                 Vector3d u = d.Normalized;
                 double dl = d.Length;
-                Vector3d X = u * (g * dl);                                         // the exit point, relative to p
                 double t0 = g * dl, t1 = (g + hi) * dl;                            // the stretch, in lengths along u
-                var box = new AxisAlignedBox3d(p + X);
+                var box = new AxisAlignedBox3d(p + u * (g * dl));
                 box.Contain(p + u * t1);
                 box.Expand(tolOn);
-                var exitVerts = new HashSet<int>();
+                var planes = new List<KeyValuePair<Vector3d, Vector3d>>();      // (a point relative to p, the unit normal) of each exit triangle
                 if (exitTris != null)
-                    foreach (int t in exitTris) { Index3i ev = W.GetTriangle(t); exitVerts.Add(ev.a); exitVerts.Add(ev.b); exitVerts.Add(ev.c); }
+                    foreach (int t in exitTris) {
+                        Vector3d n = TriNormal(W, t);
+                        if (n != Vector3d.Zero) planes.Add(new KeyValuePair<Vector3d, Vector3d>(W.GetVertex(W.GetTriangle(t).a) - p, n));
+                    }
                 double best = t1;
                 tree.DoTraversal(new DMeshAABBTree3.TreeTraversal {
                     NextBoxDF = (bx, depth) => bx.Intersects(box),
                     NextTriangleF = tid => {
                         Index3i tv = W.GetTriangle(tid);
                         for (int i = 0; i < 3; ++i) {
-                            if (exitVerts.Contains(tv[i]) || exitVerts.Contains(tv[(i + 1) % 3]))
-                                continue;
                             Vector3d ea = W.GetVertex(tv[i]) - p, eb = W.GetVertex(tv[(i + 1) % 3]) - p;
-                            double tn = NearPassOfEdge(u, X, t0, best, ea, eb);
+                            double tn = NearPassOfEdge(u, t0, best, ea, eb, planes);
                             if (tn < best) best = tn;
                         }
                     }
@@ -679,32 +684,55 @@ namespace gs
             }
 
             // the first length t in (t0, tMax) along the unit u at which the ray passes within tolOn of the segment ea-eb (relative to the ray's
-            // origin), or tMax; an edge within 4 tolOn of the exit point X does not count
-            double NearPassOfEdge(Vector3d u, Vector3d X, double t0, double tMax, Vector3d ea, Vector3d eb)
+            // origin) at a point more than tolOn off every exit plane (a point relative to p, a unit normal), or tMax
+            double NearPassOfEdge(Vector3d u, double t0, double tMax, Vector3d ea, Vector3d eb, List<KeyValuePair<Vector3d, Vector3d>> planes)
             {
                 Vector3d e = eb - ea;
                 double el2 = e.LengthSquared;
                 if (!(el2 > 0))
                     return tMax;
-                double sx = Math.Max(0, Math.Min(1, (X - ea).Dot(e) / el2));
-                if ((X - (ea + e * sx)).Length <= 4 * tolOn)
-                    return tMax;
                 double best = tMax;
                 // an end of the edge near the ray
                 foreach (Vector3d q in new[] { ea, eb }) {
                     double t = q.Dot(u);
-                    if (t > t0 && t < best && q.Cross(u).Length <= tolOn)
+                    if (t > t0 && t < best && q.Cross(u).Length <= tolOn && OffExitPlanes(q, planes))
                         best = t;
                 }
-                // the edge's interior near the ray (not nearly parallel: then its ends decide)
                 Vector3d c = u.Cross(e);
                 double cl = c.Length;
-                if (cl > 1e-8 * Math.Sqrt(el2) && Math.Abs(ea.Dot(c)) <= tolOn * cl) {
-                    double t = ea.Cross(e).Dot(c) / (cl * cl), s = ea.Cross(u).Dot(c) / (cl * cl);
-                    if (s >= 0 && s <= 1 && t > t0 && t < best)
-                        best = t;
+                if (cl > 1e-8 * Math.Sqrt(el2)) {
+                    // the edge's interior near the ray
+                    if (Math.Abs(ea.Dot(c)) <= tolOn * cl) {
+                        double t = ea.Cross(e).Dot(c) / (cl * cl), s = ea.Cross(u).Dot(c) / (cl * cl);
+                        if (s >= 0 && s <= 1 && t > t0 && t < best && OffExitPlanes(ea + e * s, planes))
+                            best = t;
+                    }
+                } else if (ea.Cross(u).Length <= tolOn && eb.Cross(u).Length <= tolOn) {
+                    // an edge along the ray, within tolOn of it: from where it is 2 tolOn off the exit planes (an end on a plane: the
+                    // fraction of the edge that takes it there)
+                    double f = 0;
+                    foreach (var pl in planes) {
+                        double da = (ea - pl.Key).Dot(pl.Value), db = (eb - pl.Key).Dot(pl.Value);
+                        if (Math.Abs(da) <= 2 * tolOn && Math.Abs(db - da) > 0) f = Math.Max(f, (2 * tolOn - Math.Abs(da)) / Math.Abs(db - da));
+                        if (Math.Abs(db) <= 2 * tolOn && Math.Abs(db - da) > 0) f = Math.Max(f, (2 * tolOn - Math.Abs(db)) / Math.Abs(db - da));
+                    }
+                    if (f < 1) {
+                        double ta = ea.Dot(u), tb = eb.Dot(u);
+                        // (the end with the smaller t is the entry; the fraction is taken from the end on the plane)
+                        double t = Math.Min(ta, tb) + f * Math.Abs(tb - ta);
+                        if (t > t0 && t < best && t <= Math.Max(ta, tb))
+                            best = t;
+                    }
                 }
                 return best;
+            }
+
+            bool OffExitPlanes(Vector3d q, List<KeyValuePair<Vector3d, Vector3d>> planes)
+            {
+                foreach (var pl in planes)
+                    if (Math.Abs((q - pl.Key).Dot(pl.Value)) <= tolOn)
+                        return false;
+                return true;
             }
 
             // the ray from p along d to its exit, with the limits and the exit test; fills g, alpha, delta, the new point P; false with a refusal
