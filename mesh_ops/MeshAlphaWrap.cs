@@ -288,7 +288,7 @@ namespace gs
         /// touches the input at every moved vertex (the guarantees of the class doc on the input, the offset band and the separation do
         /// not hold for the snapped result). The triangle shape is not kept either: at sharp convex edges of the input the wrap's rounding
         /// strip is flattened onto the edge, into slivers (measured on 66 procedural configurations, median: triangles with a smallest angle
-        /// below 5 degrees 0.5 % -> 4.3 %, with a largest above 170 degrees 0.2 % -> 3.0 %, the smallest angle down to about 0); the angle
+        /// below 5 degrees 0.5 % -> 4.2 %, with a largest above 170 degrees 0.2 % -> 2.9 %, the smallest angle down to about 0); the angle
         /// bound of the class doc does not hold. SnapReport measures the result's angles.</para>
         /// <para>What it gains: the offset error leaves most of the surface (median 98 % of the vertices on the input; accuracy spikes: the
         /// median sample distance from 1e-3 to about 1e-9 of the diagonal at Alpha = diagonal / 100, Offset 1e-3). What it does not change:
@@ -309,8 +309,8 @@ namespace gs
             /// <summary>
             /// two-sided Hausdorff distance between the snapped result and the input triangles (MeshHausdorffDistance, Symmetric, with
             /// CertifiedUpper: the interval contains the exact distance, rounding included). HausdorffConverged: the interval is narrower
-            /// than HausdorffTolerance; if not (the subdivision budget ran out: about 2 per triangle of both meshes, at least 2^19 in all,
-            /// at most 64 per triangle, which bounds the report's time), HausdorffUpper is still a certified upper bound, only looser.
+            /// than HausdorffTolerance; if not (the subdivision budget ran out: min(64 T, max(2 T, 2^19)) subdivisions for T triangles of
+            /// both meshes, which bounds the report's time), HausdorffUpper is still a certified upper bound, only looser.
             /// NaN if the distance could not be computed.
             /// </summary>
             public double HausdorffLower = double.NaN, HausdorffUpper = double.NaN;
@@ -333,8 +333,8 @@ namespace gs
         /// <summary>
         /// the subdivision budget of the snap's Hausdorff report: min(64 T, max(2 T, SnapHausdorffMinSubdivisions)) for T triangles of both
         /// meshes. Measured (net10.0, cloud container): about 25 us per subdivision, CertifiedUpper; the thin plate of 1e-4 of the diagonal at
-        /// Alpha = diagonal / 100, Offset 1e-4 (191k triangles) needs 1.36M to converge (31 s), 0.5M gives a certified upper bound of about
-        /// ten offsets in 13 s
+        /// Alpha = diagonal / 100, Offset 1e-4 (191k triangles) needs 1.36M to converge (31 s); the budget, 2^19 there, gives a certified upper
+        /// bound of about ten offsets in 8.7 s (benchmarks/WrapAccuracyProbe README)
         /// </summary>
         internal int SnapHausdorffMinSubdivisions = 1 << 19;
 
@@ -621,9 +621,12 @@ namespace gs
             phaseTimer.Restart();
             var report = new SnapToInputReport();
             DMesh3 snapped = new DMesh3(Result, true);
-            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = () => cancelled() };
+            // (a cancel seen once stays seen: CancelF need not latch, and a run whose Hausdorff report stopped on it must not read as Success)
+            bool cancelSeen = false;
+            Func<bool> cancel = () => cancelSeen || (cancelSeen = cancelled());
+            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = cancel };
             ConfigureSnap?.Invoke(pass);
-            if (!pass.Compute()) {
+            if (!pass.Compute() || cancelSeen) {
                 Result = null;
                 Status = WrapStatus.Cancelled;
                 return false;
@@ -639,9 +642,9 @@ namespace gs
                 long budget = Math.Min(64 * tris, Math.Max(2 * tris, SnapHausdorffMinSubdivisions));
                 var hd = new MeshHausdorffDistance(snapped, Mesh) {
                     Symmetric = true, CertifiedUpper = true, Tolerance = report.HausdorffTolerance,
-                    MaxSubdivisions = (int)Math.Min(int.MaxValue, budget), CancelF = () => cancelled() };
+                    MaxSubdivisions = (int)Math.Min(int.MaxValue, budget), CancelF = cancel };
                 bool computed = hd.Compute();
-                if (cancelled()) {
+                if (cancelSeen) {
                     Result = null;
                     Status = WrapStatus.Cancelled;
                     return false;
@@ -3228,7 +3231,8 @@ namespace gs
         /// <summary>
         /// The inside cells of the last successful Compute() as a tetrahedral mesh (docs/design/TET_MESHING.md, stage 0).
         /// The wrap surface is a union of facets of the triangulation, so the inside cells are a valid tetrahedral mesh of the
-        /// wrapped volume whose boundary is exactly Result (same vertex positions, no rounding). Delaunay, positive
+        /// wrapped volume whose boundary is exactly Result (same vertex positions, no rounding; with SnapToInput the boundary is the wrap
+        /// before the snap, not the snapped Result). Delaunay, positive
         /// volumes exactly, but without any quality bound in the interior. Null if there is no successful Result.
         /// </summary>
         public TetMesh3 ExtractTetMesh()

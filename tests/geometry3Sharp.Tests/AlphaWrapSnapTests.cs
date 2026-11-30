@@ -307,6 +307,59 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void RingCheck_ADegenerateRestTriangleInTheWay_RefusesTheMove()
+        {
+            // a collinear triangle (a separate part) inside the moved ring, in the box of its triangles: the exact test beyond shared vertices is not
+            // defined for it, so the move is refused rather than left untested; without it the same move is made
+            Vector3d target = new Vector3d(0.1, 0.1, 0.8);
+            Assert.True(Move(target, null, out _));
+            DMesh3 m = Octahedron();
+            m.AppendTriangle(m.AppendVertex(new Vector3d(0.0625, 0.0625, 0.5)), m.AppendVertex(new Vector3d(0.125, 0.125, 0.5)), m.AppendVertex(new Vector3d(0.1875, 0.1875, 0.5)));      // (exactly collinear in binary)
+            Assert.False(new AlphaWrapSnapPass(m, Box()).TestMove(4, target));
+        }
+
+        [Fact]
+        public void InputWithADegenerateTriangle_IsSnappedClean()
+        {
+            // a zero-area triangle on the box's top face (collinear corners) among its triangles: no target on it can make a ring degenerate
+            DMesh3 input = Box();
+            input.AppendTriangle(input.AppendVertex(new Vector3d(1, 1, 2)), input.AppendVertex(new Vector3d(2, 1.5, 2)), input.AppendVertex(new Vector3d(3, 2, 2)));
+            var on = Wrap(input, true);
+            AssertClean(on.Result, "degenerate input triangle");
+            Assert.True(on.SnapReport.MovedFullyShare >= 0.9);
+        }
+
+        [Fact]
+        public void PointLimitReached_IsNotSnapped()
+        {
+            DMesh3 input = AlphaWrapTests.Ellipsoid(1, 1, 1);
+            var off = new MeshAlphaWrap(input) { MaxSteinerPoints = 30 };
+            Assert.False(off.Compute());
+            var on = new MeshAlphaWrap(input) { MaxSteinerPoints = 30, SnapToInput = true };
+            Assert.False(on.Compute());
+            Assert.Equal(MeshAlphaWrap.WrapStatus.PointLimitReached, on.Status);
+            Assert.Null(on.SnapReport);
+            Assert.Equal("", Invariance.GeometricDifference(off.Result, on.Result));
+        }
+
+        [Fact]
+        public void Cancel_DuringTheHausdorffReport_EvenIfCancelFReturnsTrueOnlyOnce()
+        {
+            // CancelF true on one call only, the first after the snap pass (in the Hausdorff report): the cancel is seen and kept
+            bool fired = false;
+            var w = new MeshAlphaWrap(LShape()) { RelativeAlpha = RelAlpha, RelativeOffset = RelOffset, SnapToInput = true };
+            w.CancelF = () => {
+                if (!fired && w.PhaseMilliseconds.ContainsKey("snap")) { fired = true; return true; }
+                return false;
+            };
+            Assert.False(w.Compute());
+            Assert.True(fired);
+            Assert.Equal(MeshAlphaWrap.WrapStatus.Cancelled, w.Status);
+            Assert.Null(w.Result);
+            Assert.Null(w.SnapReport);
+        }
+
+        [Fact]
         public void IntersectionCheck_IsNeededOnARealWrap()
         {
             // a thin plate (1e-3 of its diagonal) at alpha d/4, offset d/300: without the exact intersection check the snap leaves self-intersections
