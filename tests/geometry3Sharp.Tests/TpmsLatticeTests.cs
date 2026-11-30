@@ -61,6 +61,7 @@ namespace geometry3Sharp.Tests
                     yield return new object[] { t, s };
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Theory]
         [MemberData(nameof(Combinations))]
         public void Compute_IsCleanAndNearTheTargetFraction(TpmsType type, TpmsStyle style)
@@ -269,6 +270,7 @@ namespace geometry3Sharp.Tests
             Assert.True(max < 0.25 * h, "max distance " + max);
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Fact]
         public void Compute_IsInvariantUnderSimilarities()
         {

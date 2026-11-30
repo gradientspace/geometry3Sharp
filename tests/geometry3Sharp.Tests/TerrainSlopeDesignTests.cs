@@ -264,6 +264,7 @@ namespace geometry3Sharp.Tests
             AssertAll(d);
         }
 
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Fact]
         public void StatusKinds_OfEveryStatus()
         {
@@ -591,6 +592,7 @@ namespace geometry3Sharp.Tests
         }
 
         // MaxSlopeRatio is an upper bound below 1 also with needles (the double ratio was 1.00104 there)
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Fact]
         public void Review_MaxSlopeRatio_IsABound()
         {

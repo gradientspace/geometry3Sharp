@@ -57,6 +57,7 @@ namespace geometry3Sharp.Tests
         };
 
         // Slow: a quality gate of 5 scenes on a 2500-point torus: 3.7 to 4.9 s alone per row; 1500 points fail the gate (tried), so the size stays (#1928)
+        // Guide claim: terrain-and-pointclouds#point-clouds
         [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Scenes))]

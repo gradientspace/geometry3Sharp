@@ -61,6 +61,7 @@ namespace geometry3Sharp.Tests
 
         // every frame succeeds with local outputs; the 2^k frames give the identity's result scaled, origin included,
         // bit for bit. The other frames pick another origin, so another local input
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Pit_Similarities(string name)

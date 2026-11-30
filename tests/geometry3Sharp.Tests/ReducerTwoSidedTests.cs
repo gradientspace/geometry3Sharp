@@ -86,6 +86,7 @@ namespace geometry3Sharp.Tests
 
         /// <summary> the one-sided reduction cuts the spikes and pulls away from the terrain's rim; the two-sided one does not </summary>
         /// (the cases are ones where the one-sided reduction provably leaves the input farther than eps: 1.015-1.18 eps)
+        // Guide claim: remeshing-and-deformation#reducer
         [Theory]
         [InlineData("spiky", 16, 1e-2)]
         [InlineData("spiky", 16, 3e-3)]
@@ -171,6 +172,7 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> invariance: the guarantee at every similarity, and the 2^k scales give the same reduction, scaled, bit for bit </summary>
+        // Guide claim: remeshing-and-deformation#reducer
         [Fact]
         public void TwoSided_Invariance()
         {

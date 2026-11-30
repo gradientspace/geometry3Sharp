@@ -73,6 +73,7 @@ namespace geometry3Sharp.Tests
             return op;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Theory]
         [InlineData("0 60 70 130")]        // gaps of 10 and 230 degrees
         [InlineData("0 40 50 100")]        // gaps of 10 and 260 degrees

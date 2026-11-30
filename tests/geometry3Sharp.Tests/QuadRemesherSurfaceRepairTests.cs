@@ -38,6 +38,7 @@ namespace geometry3Sharp.Tests
             return g;
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void TheRoofK4_DropsBothLoopsWithTheTangentPlaneOrders_AndOneWithTheSurfaceDirections()
         {

@@ -51,6 +51,7 @@ namespace geometry3Sharp.Tests
 
         static readonly int[] Exponents = { -300, -30, 0, 40, 300 };
 
+        // Guide claim: analysis-and-queries#quadtree
         [Fact]
         public void SegmentIntersects_EqualsTheExactOracle_OnGridAndAtEveryScale()
         {
