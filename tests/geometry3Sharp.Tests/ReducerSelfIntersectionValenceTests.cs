@@ -78,6 +78,8 @@ namespace geometry3Sharp.Tests
                 Assert.Equal("", Invariance.Difference(reduced, Invariance.MappedBack(moved, s)));
         }
 
+        internal static string HashOf(DMesh3 m) => Hash(m);
+
         static string Hash(DMesh3 m)
         {
             var sb = new StringBuilder();
@@ -95,7 +97,6 @@ namespace geometry3Sharp.Tests
             yield return new object[] { "flat plate (open)" };
             yield return new object[] { "wavy plate (open)" };
             yield return new object[] { "cylinder" };
-            yield return new object[] { "box inset (flat, closed)" };
         }
 
         static DMesh3 Procedural(string name)
@@ -112,7 +113,7 @@ namespace geometry3Sharp.Tests
                 case "flat plate (open)": return ScenarioInputs.HeightGridMesh(40, 1, (x, y) => 0);
                 case "wavy plate (open)": return ScenarioInputs.HeightGridMesh(40, 1, (x, y) => 0.1 * Math.Sin(5 * x) * Math.Cos(4 * y));
                 case "cylinder": return ScenarioParts.Cylinder(0, 0, 0, 1.5, 0.5, 40);
-                default: return Lattice();
+                default: throw new ArgumentException(name);
             }
         }
 
@@ -122,11 +123,23 @@ namespace geometry3Sharp.Tests
             { "wavy plate (open)", "FC0ACE150E44B1F7" }, { "cylinder", "3E22C8D2A7307642" },
         };
 
+        // an input that already has a vertex above 64 triangles (the cap centres of a cylinder of 128 slices) can reduce differently: the hash of master is
+        // 523718BFF973E17A, with the limit 9C352775C6512587; the target is reached, closed, and no valence is raised above its own (the caps keep their 67 to 128)
+        [Fact]
+        public void Cylinder128_WithCapCentresAboveTheLimit_ReducesDifferentlyFromMaster()
+        {
+            DMesh3 cyl = ScenarioParts.Cylinder(0, 0, 0, 1.5, 0.5, 128);
+            DMesh3 reduced = Reduce(cyl, cyl.TriangleCount / 2);
+            Assert.Equal(cyl.TriangleCount / 2, reduced.TriangleCount);
+            Assert.True(reduced.IsClosed());
+            Assert.True(MaxValence(reduced) <= MaxValence(cyl));
+            Assert.Equal("9C352775C6512587", Hash(reduced));
+        }
+
         [Theory]
         [MemberData(nameof(Meshes))]
         public void Output_IsTheOneOfMaster_WhereNoStarForms(string name)
         {
-            if (name == "box inset (flat, closed)") return;      // the lattice itself changes: it needs the stars
             DMesh3 m = Procedural(name);
             DMesh3 reduced = Reduce(m, Math.Max(8, m.TriangleCount / 2), !m.IsClosed());
             Assert.Equal(Pinned[name], Hash(reduced));

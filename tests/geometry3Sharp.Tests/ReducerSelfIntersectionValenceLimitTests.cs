@@ -14,6 +14,7 @@ namespace geometry3Sharp.Tests
             DMesh3 box = ScenarioParts.Box(new Vector3d(0, 0, 0), new Vector3d(1, 1, 0.6));
             var offset = new MeshOffset(box, -0.04) { RelativeCellSize = 0.5 };
             offset.Compute();
+            Assert.Equal(MeshOffset.Status.Success, offset.ResultStatus);
             return offset.Result;
         }
 
@@ -25,6 +26,16 @@ namespace geometry3Sharp.Tests
         }
 
         static int MaxValence(DMesh3 m) => m.VertexIndices().Max(v => m.GetVtxTriangleCount(v));
+
+        [Fact]
+        public void CapCentresAboveTheLimit_ChangeTheResult()
+        {
+            // an input with a vertex above the limit (the cap centres of a cylinder of 128 slices have 128 triangles) can reduce differently: the limit is the only difference
+            DMesh3 cyl = ScenarioParts.Cylinder(0, 0, 0, 1.5, 0.5, 128);
+            Assert.Equal(128, MaxValence(cyl));
+            DMesh3 limited = Reduce(cyl, cyl.TriangleCount / 2, 64), unlimited = Reduce(cyl, cyl.TriangleCount / 2, int.MaxValue);
+            Assert.NotEqual(ReducerSelfIntersectionValenceTests.HashOf(unlimited), ReducerSelfIntersectionValenceTests.HashOf(limited));
+        }
 
         [Fact]
         public void WithoutTheLimit_TheLatticeBuildsStars()
@@ -117,6 +128,23 @@ namespace geometry3Sharp.Tests
             Assert.True(r.collapse_blocked_by_valence(a, b, t1, ta, tb, tT1));
             r.SelfIntersectionValenceLimit = 78;
             Assert.False(r.collapse_blocked_by_valence(a, b, t1, ta, tb, tT1));
+        }
+
+        // the wiring in CollapseEdge: two boxes that touch along an edge (the exact union has the contact line twice, every position with a twin), reduced with
+        // PairCoincidentVertices: an edge is collapsed with its twin edge, and the limit holds for the twin's kept vertex as well. With a limit of the input's maximum
+        // valence (6) or just above it, the twin collapses that would build a larger star are skipped (a version that checked only the edge: at n = 8, limit 7 a star of 9
+        // triangles and 4 paired collapses instead of 1; also other results at n = 5, 6, 9)
+        [Theory]
+        [InlineData(5, 6)] [InlineData(6, 7)] [InlineData(8, 7)] [InlineData(9, 7)] [InlineData(4, 7)]
+        public void PairedCollapses_OfTouchingBoxes_HoldTheLimitAtBothEdges(int n, int limit)
+        {
+            DMesh3 start = ReducerPairedContactsTests.TouchingBoxes(n, new Vector3d(2, 2, 0));
+            int inputMax = MaxValence(start);
+            var m = new DMesh3(start);
+            var r = new Reducer(m) { PairCoincidentVertices = true, PreventSelfIntersections = true, MinCollapseTriangleQuality = 0.02, SelfIntersectionValenceLimit = limit };
+            r.ReduceToTriangleCount(4);
+            Assert.True(m.IsClosed());
+            Assert.True(MaxValence(m) <= Math.Max(limit, inputMax), $"n {n}, limit {limit}: max valence {MaxValence(m)} (input {inputMax}), paired {r.PairedCollapses}");
         }
 
         [Fact]

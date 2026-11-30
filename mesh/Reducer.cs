@@ -982,7 +982,7 @@ namespace g3
         /// its cost grows with that valence; on a flat regular lattice (every collapse has zero error) the collapses pile up on the same
         /// vertices and build stars of 150 and more triangles, which made one reduction of 71,708 triangles take 726 s (2 s without the
         /// check; #1975). With the limit the same reduction takes 8 s and the stars stop at 64. Meshes whose collapses stay below the limit
-        /// are reduced as before, bit for bit; int.MaxValue switches it off.
+        /// are reduced as before, bit for bit; an input that already has a vertex above the limit (the cap centres of a cylinder of 128 slices) can reduce differently; int.MaxValue switches it off.
         /// </summary>
         internal int SelfIntersectionValenceLimit = 64;
 
