@@ -168,7 +168,7 @@ pinned by a test); own `IsNormal` / `IsFinite` / `Ldexp` / `BigMul` / bit-count 
 (`Tint.Lshift` lost the bits of the low limb for shifts of 64 to 127; `Dint.Mul21` returned a product twice too large,
 which doubled the highest polynomial term of the accurate `sin` / `cos` paths), both found by the verification below; a third
 defect, found by the coverage round (#718): `asExpAccurate` tested `((ix & ~0ul) >> 12) == 0` where CORE-MATH has `(ix << 12) == 0`
-(low part of the result is a power of two), so `exp(2^-53)` was rounded to 1 instead of 1 + 2^-52; fixed to the CORE-MATH condition.
+(low part of the result is a power of two), so `exp(2^-53)` was rounded to 1 instead of 1 + 2^-52; fixed to the CORE-MATH condition. A fourth, in the software FMA (not in CORE-MATH): `FastEmulation` accepted products with |round(x*y)| < 2^-969, where the Dekker error term is inexact; a tie that depends on the sign of the true error term could then round 1 ulp the wrong way (found by a tie campaign against `CoreMathReference.Fma`, `CoreMathFmaTinyProductTests`); such products now go to the integer fallback.
 
 Not re-derived, so "correctly rounded" is an empirical claim backed by the tests below, not a proof: the error bounds of the accurate (128-bit `Dint`) paths of the port; its `Add` truncates a shifted operand and its `Mul` drops the low cross terms, where the C code rounds (the independent review). The campaign below and the hard cases are the evidence, not a proof. Dead code of the port (`Mul11`, `MulPow`, `Add11`, `MulInt64`, `Mul21Tan` and the 128-bit division, used by none of the five functions) was removed.
 
