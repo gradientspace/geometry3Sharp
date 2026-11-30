@@ -682,5 +682,17 @@ namespace geometry3Sharp.Tests
             Assert.False(Batched(q));
             Assert.True(HasBatchStep(q));
         }
+
+        [Fact]
+        public void TheFirstInput_AsTheRawRightOperandOfAMerge_IsCheckedForBeingInsideOut()
+        {
+            // input 0 is the last in Morton order (the largest x): it is the raw right operand of the merge, with the pipeline index 0
+            Func<SolidBooleanPipeline> make = () => new SolidBooleanPipeline(new List<DMesh3> {
+                    Reversed(Cube(1.0, 0, 0)), Cube(0.5, 0, 0), Cube(0, 0, 0) }, U) { BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched };
+            SolidBooleanPipeline p = make();
+            Assert.False(p.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InsideOutInput, p.Status);
+            Assert.Equal(1, p.Report.InsideOutCells);
+        }
     }
 }

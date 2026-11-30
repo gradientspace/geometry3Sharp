@@ -661,14 +661,14 @@ namespace geometry3Sharp.Tests
                 var flatIn = new DMesh3();
                 flatIn.AppendTriangle(flatIn.AppendVertex(P(8, 8.5, 1)), flatIn.AppendVertex(P(9, 8.5, 1)), flatIn.AppendVertex(P(8, 9.5, 2)));
                 var flatOut = new DMesh3();
-                flatOut.AppendTriangle(flatOut.AppendVertex(P(30, 0, 0)), flatOut.AppendVertex(P(31, 0, 0)), flatOut.AppendVertex(P(30, 1, 0)));
+                flatOut.AppendTriangle(flatOut.AppendVertex(P(30, 9, 5)), flatOut.AppendVertex(P(35, 0, 9)), flatOut.AppendVertex(P(39, 5, 0)));
                 DMesh3[] parts = order == 0 ? new[] { big, mid, tiny, side, flatIn, flatOut } : new[] { flatOut, flatIn, side, tiny, mid, big };
                 DMesh3 m = Together(parts);
                 int unused = m.AppendVertex(P(77, 77, 77));
                 SolidBooleanPipeline.ComponentSolids cs = SolidBooleanPipeline.ComponentSolids.Of(m);
                 Assert.Equal(6, cs.Count);
                 int cBig = ComponentAtVertex(cs, m, P(0, 0, 0)), cMid = ComponentAtVertex(cs, m, P(2, 2, 2)), cTiny = ComponentAtVertex(cs, m, P(4, 4, 4)),
-                    cSide = ComponentAtVertex(cs, m, P(0.5, 0.5, 0.5)), cIn = ComponentAtVertex(cs, m, P(8, 8.5, 1)), cOut = ComponentAtVertex(cs, m, P(30, 0, 0));
+                    cSide = ComponentAtVertex(cs, m, P(0.5, 0.5, 0.5)), cIn = ComponentAtVertex(cs, m, P(8, 8.5, 1)), cOut = ComponentAtVertex(cs, m, P(30, 9, 5));
                 Assert.Equal(6, new[] { cBig, cMid, cTiny, cSide, cIn, cOut }.Distinct().Count());
                 Assert.Equal(1000.0, cs.Volume[cBig], 9);
                 Assert.Equal(216.0, cs.Volume[cMid], 9);
@@ -686,7 +686,7 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(P(8, 8.5, 1), cs.Box[cIn].Min);
                 Assert.Equal(P(9, 9.5, 2), cs.Box[cIn].Max);
                 Assert.Equal(P(30, 0, 0), cs.Box[cOut].Min);
-                Assert.Equal(P(31, 1, 0), cs.Box[cOut].Max);
+                Assert.Equal(P(39, 9, 9), cs.Box[cOut].Max);
                 Assert.Equal(P(0, 0, 0), cs.Box[cBig].Min);
                 Assert.Equal(P(10, 10, 10), cs.Box[cBig].Max);
                 // the solids: a shell is its own, a cavity is the smallest shell's that holds it, a flat triangle inside a shell is inside it, outside any shell it is nobody's
@@ -699,7 +699,7 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(cMid, cs.SolidOfVertex(VertexAt(m, P(4, 4, 4))));
                 Assert.Equal(cBig, cs.SolidOfVertex(VertexAt(m, P(0.5, 0.5, 0.5))));
                 Assert.Equal(cBig, cs.SolidOfVertex(VertexAt(m, P(0, 0, 0))));
-                Assert.Equal(cOut, cs.SolidOfVertex(VertexAt(m, P(30, 0, 0))));
+                Assert.Equal(cOut, cs.SolidOfVertex(VertexAt(m, P(30, 9, 5))));
                 // (a vertex that no triangle uses is in no component and has no solid)
                 Assert.Equal(-1, cs.ComponentOfVertex[unused]);
                 Assert.Equal(-1, cs.SolidOfVertex(unused));
