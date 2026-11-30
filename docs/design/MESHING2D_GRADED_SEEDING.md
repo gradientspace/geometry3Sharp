@@ -115,8 +115,10 @@ invariance, determinism, reuse, results checked for validity) and benchmark numb
 guarantees by construction and no chaos, and it reaches 1.08× on f-11/b and 1.34× on f-40 already with the existing passes.
 
 **Stop rule for (c):** after the ODT step, measure f-11/a, f-11/b, f-40 at 20 / 30 / 33° and the corpus sample at 33° (via the
-coordinator), and Herne mesher times. Continue to a default only if f-11/a, f-11/b and f-40 are at most 1.25× the reference rows and
-the 30° / 33° counts at most 0.6× master, with no verdict worse; otherwise keep it opt-in, report the numbers and stop.
+coordinator), and Herne mesher times. Propose it as the default only if f-11/a, f-11/b and f-40 are at most 1.25× the reference rows and
+the 30° / 33° counts at most 0.6× master, with no verdict worse; otherwise keep it opt-in, report the numbers and stop. A change of
+the default changes every caller's output and is not a bug fix: it goes to the owner with these numbers and the time cost, in its
+own PR after the opt-in has merged.
 
 **(a) only as a research project** with its own design note, if (c) stops short at high angle bounds and the owner wants the spiral's
 numbers there: its upper bound is the best, but none of the papers gives the robustness our guarantees need. **(b) not now:** it gains
