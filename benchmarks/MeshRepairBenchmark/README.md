@@ -1797,6 +1797,14 @@ Limit on the budget's coarsening (`MeshAlphaWrap.MaxAlphaCoarsening`, `MeshRobus
 (then the result can be above the budget). Configurations `D` (budget 300000, cap 1.5) and `E` (cap 1.2) of `alpha_defaults.py`;
 `alpha-defaults.yml` takes an `ids` input (space-separated mesh ids of the list) for a run on a few meshes.
 
+Snap back onto the input (`MeshAlphaWrap.SnapToInput`, #1478; `BENCH_WRAP_SNAP=1` in `wrappipe`): configuration `G` of
+`alpha_defaults.py` (A + the snap). The snapped wrap is the pipeline's result, not simplified (the simplification keeps clear of the
+input, which the snapped wrap touches at every moved vertex). The row gets the snap report (`snap_vertices`, `snap_moved_fully`,
+`snap_moved_partly`, `snap_not_moved`, `snap_refused_intersection` / `_flip` / `_degenerate`, `snap_hd_lower_rel` / `snap_hd_upper_rel`
+relative to the input's diagonal, `snap_hd_converged`, `snap_min_angle`, `snap_max_angle`, `snap_below5`, `snap_above170`) and
+`snap_not_clean` (`MeshRobustRepair.NotCleanReason` of the snapped wrap); the summary's G section reports criterion (a) of the accuracy
+note (the snapped wrap clean on at least 99 % of the meshes) and the report's medians. Dispatch: `configs` = `AG`.
+
 ### Outer face classification: stall stop and incremental rounds (#1009)
 
 `fm_ms` of single meshes of the alpha-defaults run was dominated by `MeshFidelityMetrics.OuterFaces` (rounds of 8 fast winding
