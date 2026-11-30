@@ -628,5 +628,218 @@ namespace geometry3Sharp.Tests
             Assert.True(SolidBooleanPipeline.RoundingVolumeExceeds(1, 1.5, 0.25, 0.01, 0, out change));
             Assert.True(SolidBooleanPipeline.RoundingVolumeExceeds(1, 1.5, double.NaN, 0.01, 0, out change));
         }
+
+        // ---- the components of a mesh as solids, and the exact winding of a shell ----
+
+        static DMesh3 Together(params DMesh3[] meshes)
+        {
+            var all = new DMesh3();
+            foreach (DMesh3 m in meshes)
+                MeshEditor.Append(all, m);
+            return all;
+        }
+
+        static DMesh3 Cube3(double x, double y, double z, double s) => RoundingThinVolumeTests.Box(P(x, y, z), P(x + s, y + s, z + s));
+        static DMesh3 Hole(DMesh3 m, double x = double.MaxValue) { m.RemoveTriangle(m.TriangleIndices().First(tr => m.GetTriCentroid(tr).x <= x), true, false); return m; }
+        static DMesh3 Inverted(DMesh3 m) { var c = new DMesh3(m); c.ReverseOrientation(); return c; }
+
+        static int ComponentAtVertex(SolidBooleanPipeline.ComponentSolids cs, DMesh3 m, Vector3d v)
+        {
+            foreach (int id in m.VertexIndices())
+                if (m.GetVertex(id).Distance(v) < 1e-12)
+                    return cs.ComponentOfVertex[id];
+            throw new InvalidOperationException("no such vertex");
+        }
+
+        [Fact]
+        public void ComponentSolids_MeasuresEachComponent_AndAssignsACavityToTheSmallestShellThatHoldsIt()
+        {
+            // a unit-scale set in either order of its components: an outer shell (10), a solid shell inside it (6) with a cavity (2) inside that one,
+            // a cavity (1) inside the big one only, a flat triangle floating in the big one and one far away, and a vertex that no triangle uses
+            for (int order = 0; order < 2; ++order) {
+                DMesh3 big = Cube3(0, 0, 0, 10), mid = Cube3(2, 2, 2, 6), tiny = Inverted(Cube3(4, 4, 4, 2)), side = Inverted(Cube3(0.5, 0.5, 0.5, 1));
+                var flatIn = new DMesh3();
+                flatIn.AppendTriangle(flatIn.AppendVertex(P(8, 8.5, 1)), flatIn.AppendVertex(P(9, 8.5, 1)), flatIn.AppendVertex(P(8, 9.5, 2)));
+                var flatOut = new DMesh3();
+                flatOut.AppendTriangle(flatOut.AppendVertex(P(30, 0, 0)), flatOut.AppendVertex(P(31, 0, 0)), flatOut.AppendVertex(P(30, 1, 0)));
+                DMesh3[] parts = order == 0 ? new[] { big, mid, tiny, side, flatIn, flatOut } : new[] { flatOut, flatIn, side, tiny, mid, big };
+                DMesh3 m = Together(parts);
+                int unused = m.AppendVertex(P(77, 77, 77));
+                SolidBooleanPipeline.ComponentSolids cs = SolidBooleanPipeline.ComponentSolids.Of(m);
+                Assert.Equal(6, cs.Count);
+                int cBig = ComponentAtVertex(cs, m, P(0, 0, 0)), cMid = ComponentAtVertex(cs, m, P(2, 2, 2)), cTiny = ComponentAtVertex(cs, m, P(4, 4, 4)),
+                    cSide = ComponentAtVertex(cs, m, P(0.5, 0.5, 0.5)), cIn = ComponentAtVertex(cs, m, P(8, 8.5, 1)), cOut = ComponentAtVertex(cs, m, P(30, 0, 0));
+                Assert.Equal(6, new[] { cBig, cMid, cTiny, cSide, cIn, cOut }.Distinct().Count());
+                Assert.Equal(1000.0, cs.Volume[cBig], 9);
+                Assert.Equal(216.0, cs.Volume[cMid], 9);
+                Assert.Equal(-8.0, cs.Volume[cTiny], 9);
+                Assert.Equal(-1.0, cs.Volume[cSide], 9);
+                Assert.Equal(600.0, cs.Area[cBig], 9);
+                Assert.Equal(24.0, cs.Area[cTiny], 9);
+                Assert.Equal(0.0, cs.Volume[cIn], 12);
+                Assert.True(cs.Area[cIn] > 0);
+                foreach (int c in new[] { cBig, cMid, cTiny, cSide })
+                    Assert.False(cs.Open[c]);
+                Assert.True(cs.Open[cIn]);
+                Assert.True(cs.Open[cOut]);
+                // the box of a triangle has all three of its corners
+                Assert.Equal(P(8, 8.5, 1), cs.Box[cIn].Min);
+                Assert.Equal(P(9, 9.5, 2), cs.Box[cIn].Max);
+                Assert.Equal(P(30, 0, 0), cs.Box[cOut].Min);
+                Assert.Equal(P(31, 1, 0), cs.Box[cOut].Max);
+                Assert.Equal(P(0, 0, 0), cs.Box[cBig].Min);
+                Assert.Equal(P(10, 10, 10), cs.Box[cBig].Max);
+                // the solids: a shell is its own, a cavity is the smallest shell's that holds it, a flat triangle inside a shell is inside it, outside any shell it is nobody's
+                Assert.Equal(cBig, cs.Owner[cBig]);
+                Assert.Equal(cMid, cs.Owner[cMid]);
+                Assert.Equal(cMid, cs.Owner[cTiny]);
+                Assert.Equal(cBig, cs.Owner[cSide]);
+                Assert.Equal(cBig, cs.Owner[cIn]);
+                Assert.Equal(-1, cs.Owner[cOut]);
+                Assert.Equal(cMid, cs.SolidOfVertex(VertexAt(m, P(4, 4, 4))));
+                Assert.Equal(cBig, cs.SolidOfVertex(VertexAt(m, P(0.5, 0.5, 0.5))));
+                Assert.Equal(cBig, cs.SolidOfVertex(VertexAt(m, P(0, 0, 0))));
+                Assert.Equal(cOut, cs.SolidOfVertex(VertexAt(m, P(30, 0, 0))));
+                // (a vertex that no triangle uses is in no component and has no solid)
+                Assert.Equal(-1, cs.ComponentOfVertex[unused]);
+                Assert.Equal(-1, cs.SolidOfVertex(unused));
+                Assert.All(m.VertexIndices().Where(v => v != unused), v => Assert.InRange(cs.ComponentOfVertex[v], 0, 5));
+            }
+        }
+
+        static int VertexAt(DMesh3 m, Vector3d v)
+        {
+            foreach (int id in m.VertexIndices())
+                if (m.GetVertex(id).Distance(v) < 1e-12)
+                    return id;
+            throw new InvalidOperationException("no such vertex");
+        }
+
+        [Fact]
+        public void RemoveThinSolids_RemovesTheThinClosedSolids_WithTheirCavities_AndLeavesOpenOnesAndFlatOnesAlone()
+        {
+            // a thin slab with a cavity, a thick cube, a thin slab that is open (a triangle removed), an open slab with an open cavity, and a closed flat double triangle
+            DMesh3 slab = Box3(0, 0, 0, 10, 10, 0.1), cavity = Inverted(Box3(4, 4, 0.04, 1, 1, 0.02));
+            DMesh3 thick = Cube3(100, 0, 0, 5);
+            DMesh3 openSlab = Hole(Box3(200, 0, 0, 10, 10, 0.1));
+            DMesh3 openOuter = Hole(Box3(300, 0, 0, 10, 10, 0.2), 300), openCavity = Hole(Inverted(Box3(304, 4, 0.08, 1, 1, 0.04)));
+            var flat = new DMesh3();
+            int a = flat.AppendVertex(P(400, 0, 0)), b = flat.AppendVertex(P(401, 0, 0)), c = flat.AppendVertex(P(400, 1, 0));
+            flat.AppendTriangle(a, b, c);
+            flat.AppendTriangle(a, c, b);
+            DMesh3 mesh = Together(slab, cavity, thick, openSlab, openOuter, openCavity, flat);
+            SolidBooleanPipeline.ComponentSolids cs = SolidBooleanPipeline.ComponentSolids.Of(mesh);
+            Assert.Equal(7, cs.Count);
+            int cOuter = ComponentAtVertex(cs, mesh, P(300, 0, 0));
+            int cCavity = ComponentAtVertex(cs, mesh, P(304, 4, 0.08));
+            Assert.True(cs.Volume[cOuter] > 0 && cs.Volume[cCavity] < 0, "the open outer shell and its open cavity keep the sign of their volume");
+            Assert.True(cs.Open[cOuter] && cs.Open[cCavity]);
+            Assert.Equal(cOuter, cs.Owner[cCavity]);
+
+            int before = mesh.TriangleCount;
+            int removedTriangles = slab.TriangleCount + cavity.TriangleCount;
+            List<SolidBooleanThinSolid> removed = SolidBooleanPipeline.RemoveThinSolids(mesh, 0.5);
+            SolidBooleanThinSolid solid = Assert.Single(removed);
+            Assert.Equal(2, solid.Shells);
+            Assert.Equal(removedTriangles, solid.Triangles);
+            Assert.Equal(10 - 0.02, solid.Volume, 9);
+            Assert.Equal(204 + 2.08, solid.Area, 9);
+            Assert.Equal(2 * solid.Volume / solid.Area, solid.Thickness, 12);
+            Assert.True(solid.Thickness < 0.5);
+            Assert.Equal(P(5, 5, 0.05), solid.Center);
+            Assert.Equal(before - removedTriangles, mesh.TriangleCount);
+            // the thick cube, both open solids and the flat double triangle are still there
+            SolidBooleanPipeline.ComponentSolids after = SolidBooleanPipeline.ComponentSolids.Of(mesh);
+            Assert.Equal(5, after.Count);
+            // with a limit below the thickness of every solid nothing goes; with one above the cube's, the cube goes and the others stay
+            Assert.Empty(SolidBooleanPipeline.RemoveThinSolids(mesh, 1e-9));
+            List<SolidBooleanThinSolid> all = SolidBooleanPipeline.RemoveThinSolids(mesh, 100);
+            Assert.Single(all);
+            Assert.Equal(125.0, all[0].Volume, 9);
+            Assert.Equal(150.0, all[0].Area, 9);
+            Assert.Equal(4, SolidBooleanPipeline.ComponentSolids.Of(mesh).Count);
+        }
+
+        static DMesh3 Box3(double x, double y, double z, double sx, double sy, double sz) => RoundingThinVolumeTests.Box(P(x, y, z), P(x + sx, y + sy, z + sz));
+
+        [Fact]
+        public void ExactWinding_OfACube_IsOneInside_ZeroOutside_AndRefusesAPointOnTheSurface_FromEveryNearestFace()
+        {
+            DMesh3 cube = Cube3(0, 0, 0, 10);
+            int[] tris = cube.TriangleIndices().ToArray();
+            AxisAlignedBox3d box = cube.GetBounds();
+            int w;
+            // a point 1 from each of the six faces (and off the diagonals of the faces): that face is the nearest one
+            foreach (Vector3d p in new[] { P(1, 5.3, 4.1), P(9, 5.3, 4.1), P(5.3, 1, 4.1), P(5.3, 9, 4.1), P(5.3, 4.1, 1), P(5.3, 4.1, 9), P(5.3, 4.1, 5.7) }) {
+                Assert.True(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, p, out w), p.ToString());
+                Assert.Equal(1, w);
+            }
+            DMesh3 inside = Inverted(cube);
+            Assert.True(SolidBooleanPipeline.ShellIndex.ExactWinding(inside, tris, box, P(1, 5.3, 4.1), out w));
+            Assert.Equal(-1, w);
+            // outside the box: 0 without a count; on a face, an edge or a corner: no winding number
+            Assert.True(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, P(11, 5, 5), out w));
+            Assert.Equal(0, w);
+            Assert.False(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, P(5.3, 4.1, 10), out w));
+            Assert.False(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, P(10, 10, 5), out w));
+            Assert.False(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, P(0, 0, 0), out w));
+            // a point inside whose jittered rays are all through an edge or a vertex has none: 64 tries, and the first that is clean decides
+            int calls = 0;
+            Assert.False(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, P(5, 5, 1), out w, k => { ++calls; return Vector3d.Zero; }));
+            Assert.Equal(64, calls);
+            calls = 0;
+            Assert.True(SolidBooleanPipeline.ShellIndex.ExactWinding(cube, tris, box, P(5, 5, 1), out w, k => { ++calls; return k < 5 ? Vector3d.Zero : P(0.01, 0.02, 0); }));
+            Assert.Equal(6, calls);
+            Assert.Equal(1, w);
+        }
+
+        [Fact]
+        public void CrossingsAlong_CountsTheSignedCrossingsOfASegment_AndFlagsAnEdgeOrVertexHit()
+        {
+            DMesh3 cube = Cube3(0, 0, 0, 10);
+            int[] tris = cube.TriangleIndices().ToArray();
+            bool degenerate;
+            // leaving the cube: +1, entering it: -1, through it: 0
+            Assert.Equal(1, SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5.3, 4.1, 5.7), P(5.3, 4.1, 15), out degenerate));
+            Assert.False(degenerate);
+            Assert.Equal(-1, SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5.3, 4.1, 15), P(5.3, 4.1, 5.7), out degenerate));
+            Assert.Equal(0, SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5.3, 4.1, -5), P(5.3, 4.1, 15), out degenerate));
+            Assert.False(degenerate);
+            Assert.Equal(0, SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5.3, 4.1, 11), P(5.3, 4.1, 15), out degenerate));
+            // along the diagonal of a face (an edge of its two triangles), and through a corner
+            SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5, 5, -5), P(5, 5, 15), out degenerate);
+            Assert.True(degenerate);
+            SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(-5, -5, -5), P(15, 15, 15), out degenerate);
+            Assert.True(degenerate);
+            // a segment that ends in the plane of a face but beside it only crosses what it really crosses: the way out of the cube, once
+            Assert.Equal(1, SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5.3, 4.1, 5.7), P(20, 4.1, 5.7), out degenerate));
+            Assert.Equal(1, SolidBooleanPipeline.ShellIndex.CrossingsAlong(cube, tris, P(5.3, 4.1, 5.7), P(10, 20, 5.7), out degenerate));
+            Assert.False(degenerate);
+        }
+
+        [Fact]
+        public void TouchAndBoxHolds_AreThe256UnitsOfTheLargestCoordinateOfTheBox()
+        {
+            double eps = Math.Pow(2, -52);
+            // the largest coordinate may be any of the six
+            for (int k = 0; k < 6; ++k) {
+                Vector3d lo = P(-1, -2, -3), hi = P(1, 2, 3);
+                double big = 100 * (k + 1);
+                if (k < 3) lo[k] = -big; else hi[k - 3] = big;
+                Assert.Equal(256 * eps * big, SolidBooleanPipeline.ShellIndex.Touch(new AxisAlignedBox3d(lo, hi)));
+            }
+            Assert.Equal(0.0, SolidBooleanPipeline.ShellIndex.Touch(new AxisAlignedBox3d(Vector3d.Zero, Vector3d.Zero)));
+            // a cavity box that sticks out by less than the touch distance is held, by more it is not (on each side)
+            var shell = new AxisAlignedBox3d(P(1000, 1000, 1000), P(1010, 1010, 1010));
+            double touch = SolidBooleanPipeline.ShellIndex.Touch(shell);
+            for (int k = 0; k < 3; ++k)
+                foreach (int side in new[] { -1, 1 }) {
+                    Vector3d lo = P(1002, 1002, 1002), hi = P(1004, 1004, 1004);
+                    if (side < 0) lo[k] = 1000 - 0.5 * touch; else hi[k] = 1010 + 0.5 * touch;
+                    Assert.True(SolidBooleanPipeline.ShellIndex.BoxHolds(shell, new AxisAlignedBox3d(lo, hi)));
+                    if (side < 0) lo[k] = 1000 - 4 * touch; else hi[k] = 1010 + 4 * touch;
+                    Assert.False(SolidBooleanPipeline.ShellIndex.BoxHolds(shell, new AxisAlignedBox3d(lo, hi)));
+                }
+        }
     }
 }
