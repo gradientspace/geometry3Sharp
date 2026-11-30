@@ -441,6 +441,25 @@ namespace gs
             // answers are taken from the first)
             var meshInside = new MeshRepairMetrics.InsideCache();
             VolumeIoU = iou(oriented, inRef, mesh, inMesh, serial, meshInside, out VolumeMissing, out VolumeExtra);
+            if (double.IsNaN(VolumeIoU)) {
+                // no solid in the oriented reference, but closed components with a volume (turned inside out by the reversal of the
+                // whole, #1932): the reference is the solid of its closed components (the same as MeshRepairMetrics.VolumeIoU takes)
+                DMesh3 closed = MeshRepairMetrics.ClosedReference(reference);
+                if (closed != null) {
+                    var closedTree = new DMeshAABBTree3(closed, true);
+                    closedTree.FastWindingNumber(Vector3d.Zero);
+                    Func<Vector3d, bool> inClosed = (p) => closedTree.FastWindingNumber(p) > 0.5;
+                    double missing, extra;
+                    double v = iou(closed, inClosed, mesh, inMesh, serial, meshInside, out missing, out extra);
+                    if (double.IsNaN(v) == false) {
+                        oriented = closed;
+                        refTree = closedTree;
+                        VolumeIoU = v;
+                        VolumeMissing = missing;
+                        VolumeExtra = extra;
+                    }
+                }
+            }
             if (OuterSurface == false)
                 return;
             double outerArea;

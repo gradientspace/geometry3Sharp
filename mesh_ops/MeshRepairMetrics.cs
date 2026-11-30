@@ -163,14 +163,65 @@ namespace gs
                 return VolumeIoU(scaled(input, scale), scaled(result, scale), out missing, out extra, samples, seed);
             // the solid the solidify fallback sees: inside-out inputs (winding number -1 inside) count as
             // their solid, not as none
-            input = WindingContouring.OrientedCopy(input);
+            return volume_iou_oriented(WindingContouring.OrientedCopy(input), result, out missing, out extra, samples, seed, true);
+        }
+
+        // VolumeIoU of an input that is already oriented. Without a solid in it (NaN) but with closed components, and only then, the
+        // solid of its closed components (ClosedReference) is the reference (closedFallback), as there is a solid after all (#1932)
+        static double volume_iou_oriented(DMesh3 input, DMesh3 result, out double missing, out double extra, int samples, int seed, bool closedFallback)
+        {
             Func<Vector3d, bool> inside = winding_inside(input);
             double iou = volume_iou(inside, sample_region(input, result), result, out missing, out extra, samples, seed);
-            if (double.IsNaN(iou) && has_solid(inside, input, seed)) {
-                missing = extra = double.NaN;
-                return 0;
+            if (double.IsNaN(iou)) {
+                if (has_solid(inside, input, seed)) {
+                    missing = extra = double.NaN;
+                    return 0;
+                }
+                DMesh3 closed = closedFallback ? ClosedReference(input) : null;
+                if (closed != null)
+                    return volume_iou_oriented(closed, result, out missing, out extra, samples, seed, false);
             }
             return iou;
+        }
+
+        /// <summary>
+        /// The reference of the volume checks for an input whose oriented copy (WindingContouring.OrientedCopy) encloses nothing although it has
+        /// closed components of nonzero volume (#1932: the flux of far open parts decides the sign of the whole and turns the closed solids
+        /// inside out): the closed components of input only, each outward unless it is a cavity by its nesting (the components
+        /// MeshPostRepairCleanup.FindInvertedComponents flags reversed), with no global reversal. null if input has no closed component of
+        /// nonzero exact volume. Does not depend on the orientation of input as a whole.
+        /// </summary>
+        internal static DMesh3 ClosedReference(DMesh3 input)
+        {
+            if (input.TriangleCount == 0)
+                return null;
+            var comps = new MeshConnectedComponents(input);
+            comps.FindConnectedT();
+            var keep = new HashSet<int>();
+            bool volume = false;
+            foreach (var c in comps.Components) {
+                if (c.Indices.Any(t => {
+                    Index3i te = input.GetTriEdges(t);
+                    return input.IsBoundaryEdge(te.a) || input.IsBoundaryEdge(te.b) || input.IsBoundaryEdge(te.c);
+                }))
+                    continue;
+                if (MeshPostRepairCleanup.volume_sign(input, c.Indices) != 0)
+                    volume = true;
+                foreach (int t in c.Indices)
+                    keep.Add(t);
+            }
+            if (volume == false)
+                return null;
+            // (ids kept, so the components that FindInvertedComponents(input) returns apply to the copy)
+            var copy = new DMesh3(input, false, MeshComponents.None);
+            foreach (int[] comp in MeshPostRepairCleanup.FindInvertedComponents(input))
+                foreach (int tid in comp)
+                    if (keep.Contains(tid))
+                        copy.ReverseTriOrientation(tid);
+            foreach (int tid in input.TriangleIndices())
+                if (keep.Contains(tid) == false)
+                    copy.RemoveTriangle(tid, true);
+            return new DMesh3(copy, true);
         }
 
         /// <summary>
@@ -281,6 +332,27 @@ namespace gs
                     }).ToList();
                 }
                 return componentBoxes;
+            }
+
+            bool closedOnly, closedTried;
+            SolidReference closed;
+            /// <summary>
+            /// The reference of the closed components of the input (ClosedReference), for the case that this one has no solid at all, or null
+            /// if there are none or this is already that reference (#1932). Built once.
+            /// </summary>
+            internal SolidReference ClosedOnly()
+            {
+                lock (this) {
+                    if (closedTried == false) {
+                        closedTried = true;
+                        DMesh3 m = closedOnly ? null : ClosedReference(Mesh);
+                        if (m != null) {
+                            closed = new SolidReference(m, false);
+                            closed.closedOnly = true;
+                        }
+                    }
+                    return closed;
+                }
             }
 
             internal SolidReference(DMesh3 input) : this(input, true) { }
@@ -533,9 +605,16 @@ namespace gs
         done:
             if (stats != null)
                 stats.SampleTicks = timer.ElapsedTicks;
-            if (double.IsNaN(iou) && has_solid(input.Inside, input.Mesh, seed)) {
-                iou = 0;
-                return iou >= minIoU;
+            if (double.IsNaN(iou)) {
+                if (has_solid(input.Inside, input.Mesh, seed)) {
+                    iou = 0;
+                    return iou >= minIoU;
+                }
+                // no solid in the oriented copy, but closed components with a volume (their solids turned inside out by the
+                // reversal of the whole, #1932): not accepted by default, measured against the closed components
+                SolidReference closed = input.ClosedOnly();
+                if (closed != null)
+                    return VolumeIoUAtLeast(closed, result, minIoU, out iou, samples, seed, z, stats, useCells, childBudget);
             }
             return atLeast;
         }
