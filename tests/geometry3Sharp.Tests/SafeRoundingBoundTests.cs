@@ -224,7 +224,7 @@ namespace geometry3Sharp.Tests
         // the dense clusters, folded clusters, collinear pokes and slivers of SafeRoundingDegenerateInputTests at scale
         // 1e-3, rotated, near UTM coordinates (up to 5.7e6, one ulp 9.3e-10): 114 inputs whose rounding breaks more than
         // the relative bound (3.5e-8 here, 37 ulps) can repair
-        static IEnumerable<(string name, DMesh3 mesh)> UtmCases()
+        internal static IEnumerable<(string name, DMesh3 mesh)> UtmCases()
         {
             Similarity sim = Similarity.ByName("rotated, scale 1e-3, utm");
             foreach (var f in new[] { SafeRoundingDegenerateInputTests.Family.Cluster, SafeRoundingDegenerateInputTests.Family.FoldedCluster,

@@ -143,10 +143,10 @@ namespace geometry3Sharp.Tests
         // #1850: the vertex two sliver edges from the source (vertex 4; 2e-7 straight, sqrt(6) 1e-7 along the surface) got 1.992e-7 with the
         // larger end opening on both ends of a child: its short end opened by the long end's error and reached the vertex, whose distance
         // then was the window's unrealised straight unfolding, 18.7 % short. The certified oracle on the source's 2-ring (31 vertices: a
-        // path that leaves it is at least 0.1 long) checks the sliver cluster exactly, on the 2-ring alone and inside the whole torus, and
-        // the rest of the 2-ring at the xi level: a window opened past its real rays (both end crossings at one vertex) still hands its
-        // descendants an origin that is not realised, within its xi (vertex 18: 1.9e-8 short, as on master; vertex 17 was 6.4e-8 short
-        // on master and is exact now; #1850).
+        // path that leaves it is at least 0.1 long) checks the whole 2-ring against its bounds, to 1e-12 of the extent, and the sliver cluster
+        // also inside the whole torus. A window opened past its real rays (both end crossings at one vertex) handed its
+        // descendants an origin that was not realised, within its xi: with the opening of 86681aa40 vertex 18 was 1.9e-8 short (xi level; this test
+        // allowed 1e-7 of the extent there and passed), vertex 17 was 6.4e-8 short on master before #1792; the later commits of #1866 made both exact.
         [Fact]
         public void MarchingCubesTorus_TheSliverClusterMatchesTheCertifiedOracle()
         {
@@ -163,11 +163,10 @@ namespace geometry3Sharp.Tests
             var gs = new PolyhedralGeodesicDistance(sm); var gm = new PolyhedralGeodesicDistance(m);
             Assert.Equal(PolyhedralGeodesicStatus.Ok, gs.Compute(new[] { s0 }));
             Assert.Equal(PolyhedralGeodesicStatus.Ok, gm.Compute(new[] { 0 }));
-            double ext = sm.CachedBounds.MaxDim, tol = 1e-12 * ext, tolXi = 1e-7 * ext;
+            double ext = sm.CachedBounds.MaxDim, tol = 1e-12 * ext;
             foreach (int v in sm.VertexIndices()) {
-                Assert.True(gs.Distance[v] >= orc.Lower[v] - tolXi && gs.Distance[v] <= orc.Upper[v] + tol, $"2-ring vertex {v}: {gs.Distance[v]:R} outside [{orc.Lower[v]:R} - xi, {orc.Upper[v]:R}]");
+                Assert.True(gs.Distance[v] >= orc.Lower[v] - tol && gs.Distance[v] <= orc.Upper[v] + tol, $"2-ring vertex {v}: {gs.Distance[v]:R} outside [{orc.Lower[v]:R}, {orc.Upper[v]:R}]");
                 if (orc.Upper[v] >= 0.05) continue;         // the cluster: its distances do not depend on the rest of the torus
-                Assert.True(gs.Distance[v] >= orc.Lower[v] - tol, $"2-ring vertex {v}: {gs.Distance[v]:R} below {orc.Lower[v]:R}");
                 int w = sub.MapVertexToBaseMesh(v);
                 Assert.True(gm.Distance[w] >= orc.Lower[v] - tol && gm.Distance[w] <= orc.Upper[v] + tol, $"torus vertex {w}: {gm.Distance[w]:R} outside [{orc.Lower[v]:R}, {orc.Upper[v]:R}]");
             }
