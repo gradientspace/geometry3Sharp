@@ -277,6 +277,54 @@ namespace gs
         // (without it the manifold step moves the cells with box corners inside, which is what failed)
         bool forceRefineNonManifold;
 
+        /// <summary>
+        /// Opt-in (default false; off, Compute() is the one before, bit for bit): snap the result back onto the input (issue #1478). After a
+        /// successful wrap, every result vertex moves to its nearest point on the input triangles, as far as an exact check of its one ring
+        /// allows: no degenerate triangle (the threshold of MeshRobustRepair.NotCleanReason), no flipped triangle, no self-intersection
+        /// (exact), and the angle floors of the wrap's feature pass (a triangle's smallest angle stays at least min(its angle in the wrap,
+        /// 10 degrees), its largest at most max(its angle in the wrap, 150 degrees)). A refused move is tried at 1/2, 1/4 and 1/8 of the way,
+        /// up to four rounds; serial and in a fixed order, so the result does not depend on MaxThreads. The result stays closed, 2-manifold,
+        /// consistently oriented and free of self-intersections (by induction over the checked moves) and keeps the wrap's topology.
+        /// <para>What it gives up: the input is no longer strictly inside, the result no longer keeps the Offset from the input and it
+        /// touches the input at every moved vertex (the guarantees of the class doc on the input, the offset band and the separation do
+        /// not hold for the snapped result). What it gains: the offset error leaves the typical surface (measured, accuracy spikes: the
+        /// median sample distance from 1e-3 to about 1e-9 of the diagonal at Alpha = diagonal / 100, Offset 1e-3). What it does not change:
+        /// the worst point; concavities and gaps the ball did not enter stay bridged (the Alpha floor), and at sharp convex edges a share
+        /// of the Offset remains. The replacement guarantee is SnapReport: a certified two-sided Hausdorff interval between the snapped
+        /// result and the input triangles. Input points without triangles are not snap targets (an input of points only is not moved).
+        /// Measured cost: docs/guides/alpha-wrap-snap.md. The tetrahedra of ExtractTetMesh() are those of the wrap before the snap.</para>
+        /// </summary>
+        public bool SnapToInput = false;
+
+        /// <summary> the report of SnapToInput (null unless the snap ran in the last Compute()) </summary>
+        public sealed class SnapToInputReport
+        {
+            /// <summary> vertices of the result; those that reached their nearest input point, moved part of the way, or stayed </summary>
+            public int Vertices, MovedFully, MovedPartly, NotMoved;
+            /// <summary> trial moves refused, by the first check that refused them (a vertex has up to four trials per round) </summary>
+            public int RefusedDegenerate, RefusedFlip, RefusedAngle, RefusedIntersection;
+            /// <summary>
+            /// two-sided Hausdorff distance between the snapped result and the input triangles (MeshHausdorffDistance, Symmetric, with
+            /// CertifiedUpper: the interval contains the exact distance, rounding included). HausdorffConverged: the interval is narrower
+            /// than HausdorffTolerance; if not (the subdivision budget ran out), HausdorffUpper is still a certified upper bound, only
+            /// looser. NaN if the distance could not be computed.
+            /// </summary>
+            public double HausdorffLower = double.NaN, HausdorffUpper = double.NaN;
+            /// <summary> the tolerance of the Hausdorff interval (0.1 UsedOffset) </summary>
+            public double HausdorffTolerance;
+            public bool HausdorffConverged;
+            /// <summary> MovedFully / Vertices (1 for a result without vertices) </summary>
+            public double MovedFullyShare { get { return Vertices > 0 ? (double)MovedFully / Vertices : 1; } }
+        }
+
+        /// <summary> output of SnapToInput (null if it did not run) </summary>
+        public SnapToInputReport SnapReport;
+
+        /// <summary> (tests) set up the snap pass before it runs </summary>
+        internal Action<AlphaWrapSnapPass> ConfigureSnap;
+        /// <summary> the subdivision budget of the snap's Hausdorff report, per triangle of both meshes </summary>
+        internal const int SnapHausdorffSubdivisionsPerTriangle = 64;
+
         /// <summary> return true to cancel (checked during the refinement and the manifold step); null = never </summary>
         public Func<bool> CancelF = () => { return false; };
 
@@ -407,7 +455,11 @@ namespace gs
             UsedThreads = threads;
             team = threads > 1 ? new WorkerTeam(threads) : null;
             try {
-                return compute_with_retry();
+                SnapReport = null;
+                bool ok = compute_with_retry();
+                if (ok && SnapToInput)
+                    ok = snap_to_input();
+                return ok;
             } finally {
                 team?.Dispose();
                 team = null;
@@ -529,6 +581,48 @@ namespace gs
             return Status == WrapStatus.Success;
         }
 
+
+        // SnapToInput: the snap pass on Result, then the certified Hausdorff report (Status Cancelled and Result null if cancelled)
+        bool snap_to_input()
+        {
+            phaseTimer.Restart();
+            var report = new SnapToInputReport();
+            DMesh3 snapped = new DMesh3(Result, true);
+            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = () => cancelled() };
+            ConfigureSnap?.Invoke(pass);
+            if (!pass.Compute()) {
+                Result = null;
+                Status = WrapStatus.Cancelled;
+                return false;
+            }
+            end_phase("snap");
+            report.Vertices = pass.Vertices; report.MovedFully = pass.MovedFully; report.MovedPartly = pass.MovedPartly; report.NotMoved = pass.NotMoved;
+            report.RefusedDegenerate = pass.RefusedDegenerate; report.RefusedFlip = pass.RefusedFlip;
+            report.RefusedAngle = pass.RefusedAngle; report.RefusedIntersection = pass.RefusedIntersection;
+            report.HausdorffTolerance = 0.1 * UsedOffset;
+            if (Mesh != null && Mesh.TriangleCount > 0 && snapped.TriangleCount > 0) {
+                long budget = (long)SnapHausdorffSubdivisionsPerTriangle * ((long)snapped.TriangleCount + Mesh.TriangleCount);
+                var hd = new MeshHausdorffDistance(snapped, Mesh) {
+                    Symmetric = true, CertifiedUpper = true, Tolerance = report.HausdorffTolerance,
+                    MaxSubdivisions = (int)Math.Min(int.MaxValue, budget), CancelF = () => cancelled() };
+                bool computed = hd.Compute();
+                if (cancelled()) {
+                    Result = null;
+                    Status = WrapStatus.Cancelled;
+                    return false;
+                }
+                if (computed) {
+                    report.HausdorffLower = hd.LowerBound;
+                    report.HausdorffUpper = hd.UpperBound;
+                    report.HausdorffConverged = hd.Converged;
+                }
+            }
+            end_phase("snap.hausdorff");
+            Counts["snap_moved_fully"] = report.MovedFully;
+            Result = snapped;
+            SnapReport = report;
+            return true;
+        }
 
         const double RangeMin = 2.9387358770557188e-39, RangeMax = 3.402823669209385e38;   // 2^-128, 2^128
 
