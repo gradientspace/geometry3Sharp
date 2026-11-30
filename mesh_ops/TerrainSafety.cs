@@ -283,8 +283,8 @@ namespace gs
     ///     EdgeLength in tests with 75 degree faces), which would put the line too close to the crest:
     ///     the line is drawn at SafetyDistance + SafetyMargin (default 0.35 x EdgeLength). Not guaranteed:
     ///     on real crests (open pit, 1 m DGM) the heat method still overestimates by up to 1-2 m in places,
-    ///     which puts the line that much too close (#1833: on a rough 1 m grid at SafetyDistance 12, 85 of 220 line
-    ///     points lie up to 0.64 m inside it, by MeasureAlongSurface). Status Success in this mode means that the line was drawn, not that it
+    ///     which puts the line that much too close (#1833: on a rough 1 m grid at SafetyDistance 12, 74 of 210 line
+    ///     points lie up to 0.61 m inside it, by MeasureAlongSurface). Status Success in this mode means that the line was drawn, not that it
     ///     keeps the distance; Certified stays false. MeasureAlongSurface (off by default) measures how far inside the
     ///     line lies (MinLineGeodesic, LinePointsBelowSafetyDistance): a measurement with PolyhedralGeodesicDistance,
     ///     not a certificate. For a certified safe side use Guaranteed.

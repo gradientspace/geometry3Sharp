@@ -54,7 +54,7 @@ namespace geometry3Sharp.Tests
         {
             DMesh3 terrain = Rough(out int v0);
             var sl = Lines(terrain, terrain.GetVertex(v0), 12.0, true);
-            // the line lies up to 0.64 m inside the distance at 85 of its 220 points (issue #1833; the coarse bound of the issue finds 50)
+            // the line lies up to 0.61 m inside the distance at 74 of its 210 points (issue #1833; the coarse bound of the issue finds 37; figures after #1917)
             Assert.True(sl.LinePointsBelowSafetyDistance > 0, $"{sl.LinePointsBelowSafetyDistance}");
             Assert.InRange(sl.MinLineGeodesic, 10.5, 12.0 - 0.1);
             // independently: PolyhedralGeodesicDistance on the unrefined terrain from the source vertex, and at each line point
@@ -72,8 +72,8 @@ namespace geometry3Sharp.Tests
                 minLo = Math.Min(minLo, lo);
                 if (up < 12.0) below++;
             }
-            // (the measurement, 11.362 m, lies between the coarse bounds 10.49 and 11.400, and finds at least the points below
-            // SafetyDistance that the coarse upper bound finds: 85 against 50)
+            // (the measurement, 11.386 m, lies between the coarse bounds 10.68 and 11.422, and finds at least the points below
+            // SafetyDistance that the coarse upper bound finds: 74 against 37)
             Assert.InRange(sl.MinLineGeodesic, minLo - 1e-9, min + 1e-9);
             Assert.InRange(sl.LinePointsBelowSafetyDistance, below, sl.Lines.Sum(l => l.Count));
         }
