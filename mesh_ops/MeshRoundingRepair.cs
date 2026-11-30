@@ -371,8 +371,44 @@ namespace g3
         /// find that value, most of the time of such a repair; the mesh is the same)
         /// </summary>
         public double SmallestRejectedDrift;
-        /// <summary> the centroid of a defect left after the repair (a degenerate triangle, else an intersecting one) </summary>
+        /// <summary>
+        /// a location of a defect left after the repair, in the coordinates of the mesh the repair was given, by the first that applies:
+        /// the centroid of a degenerate triangle, else of an intersecting one; the first vertex of a contact made by the rounding; the
+        /// centre of the box of the first component kept for ScaleDisparity; the centre of the box of the first removed component that
+        /// counts in RemovedResolvable (RemovedComponentInfo.Bounds, when it was removed; #1805). Vector3d.Zero where no defect is
+        /// located (a defect may also lie at the origin)
+        /// </summary>
         public Vector3d RemainingDefectAt;
+        /// <summary> true where RemainingDefectAt holds a location (it is Vector3d.Zero otherwise) </summary>
+        internal bool RemainingDefectLocated;
+        /// <summary>
+        /// the two parts of the text of a strict rounding that is not clean (ExactMeshBoolean, RoundingNotClean) that depend on what blocked it
+        /// (#1805). head: where nothing but removed components that their coordinates resolve (RemovedResolvable) blocks the rounding, it names
+        /// the first of them (reason, triangles, thickness, the centre of its box), else empty. at: ", eg at x y z" where RemainingDefectAt is
+        /// located (RemainingDefectLocated), else empty (no location is claimed)
+        /// </summary>
+        internal void DescribeBlocker(out string head, out string at)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            head = "";
+            at = RemainingDefectLocated ? string.Format(inv, ", eg at {0:R} {1:R} {2:R}", new object[] { RemainingDefectAt.x, RemainingDefectAt.y, RemainingDefectAt.z }) : "";
+            if (RemovedResolvable == 0 || RemainingIntersections != 0 || RemainingDegenerate != 0 || RemainingFalseContacts != 0
+                || ScaleDisparity != 0 || ScaleNotFinite || OutsideRange)
+                return;
+            foreach (RemovedComponentInfo info in RemovedComponentInfos) {
+                if (info.Resolvable == false)
+                    continue;
+                Vector3d c = info.Bounds.Center;
+                string what = string.Format(inv, "({0}, {1} triangles, thickness {2:G3}) at {3:R} {4:R} {5:R}", new object[] { info.Reason, info.Triangles, info.Thickness, c.x, c.y, c.z });
+                head = RemovedResolvable == 1
+                    ? string.Format(inv, "1 resolvable component removed {0}: ", new object[] { what })
+                    : string.Format(inv, "{0} resolvable components removed, the first {1}: ", new object[] { RemovedResolvable, what });
+                return;
+            }
+        }
+        // the centre of the box of the first component kept for ScaleDisparity in this Apply (#1805)
+        bool scaleDisparityLocated;
+        Vector3d scaleDisparityAt;
         /// <summary> the most triangles of a strip that is zipped at once </summary>
         public int MaxStripTriangles = 64;
         // strips proposed at most per degenerate triangle (see try_strip)
@@ -916,6 +952,8 @@ namespace g3
             changed.Clear();
             SmallestRejectedDrift = double.PositiveInfinity;
             RemainingDefectAt = Vector3d.Zero;
+            RemainingDefectLocated = false;
+            scaleDisparityLocated = false;
             anyCoarse = false;
             ScaleDisparity = 0;
             ScaleNotFinite = false;
@@ -1075,14 +1113,42 @@ namespace g3
             RemainingDegenerate = bad.Count;
             List<List<int>> contactsLeft = PointIdF != null && atPosition != null ? false_contacts() : null;
             RemainingFalseContacts = contactsLeft != null ? contactsLeft.Count : 0;
-            int at = bad.Count > 0 ? bad[0] : pairs.Count > 0 ? pairs[0].a : -1;
-            if (at >= 0 && Mesh.IsTriangle(at))
+            int at = FirstDefectTriangle(bad, pairs);
+            if (at >= 0) {
                 RemainingDefectAt = Mesh.GetTriCentroid(at);
-            else if (RemainingFalseContacts > 0)
+                RemainingDefectLocated = true;
+            } else if (RemainingFalseContacts > 0) {
                 RemainingDefectAt = Mesh.GetVertex(contactsLeft[0][0]);
+                RemainingDefectLocated = true;
+            } else if (scaleDisparityLocated) {
+                RemainingDefectAt = scaleDisparityAt;
+                RemainingDefectLocated = true;
+            } else if (RemovedResolvable > 0) {
+                foreach (RemovedComponentInfo info in RemovedComponentInfos)
+                    if (info.Resolvable) {
+                        RemainingDefectAt = info.Bounds.Center;
+                        RemainingDefectLocated = true;
+                        break;
+                    }
+            }
             return IsClean;
         }
 
+
+        /// <summary>
+        /// the first triangle that is still one among the degenerate triangles, else among the first triangles of the intersecting pairs
+        /// (the lists may name a triangle that a later stage removed), or -1: where RemainingDefectAt is taken (#1805)
+        /// </summary>
+        internal int FirstDefectTriangle(List<int> bad, List<Index2i> pairs)
+        {
+            foreach (int t in bad)
+                if (Mesh.IsTriangle(t))
+                    return t;
+            foreach (Index2i pr in pairs)
+                if (Mesh.IsTriangle(pr.a))
+                    return pr.a;
+            return -1;
+        }
 
         // the passes over the defects (see Apply), until one changes nothing
         [MethodImpl(JitHints.Optimize)]
@@ -4257,6 +4323,10 @@ namespace g3
                 // rule of #1216, so that such a component is counted as it was)
                 if (tiny == false && Math.Abs(volume) >= 1e-3 * sum * Math.Sqrt(sum)) {
                     ScaleDisparity++;
+                    if (scaleDisparityLocated == false) {
+                        scaleDisparityAt = bounds.Center;
+                        scaleDisparityLocated = true;
+                    }
                     continue;
                 }
                 int[] edited = comp.ToArray();
@@ -4306,6 +4376,16 @@ namespace g3
                 foreach (int[] comp in all)
                     triangles += comp.Length;
                 if (triangles == Mesh.TriangleCount) {
+                    // (the first guard is equivalent: a component kept in the loop for its volume has triangles that are not in all, so it never gets here)
+                    if (scaleDisparityLocated == false && all.Count > 0 && all[0].Length > 0) {
+                        AxisAlignedBox3d first = AxisAlignedBox3d.Empty;
+                        foreach (int t in all[0]) {
+                            Index3i tv = Mesh.GetTriangle(t);
+                            first.Contain(pos(tv.a)); first.Contain(pos(tv.b)); first.Contain(pos(tv.c));
+                        }
+                        scaleDisparityAt = first.Center;
+                        scaleDisparityLocated = true;
+                    }
                     ScaleDisparity += all.Count;
                     KeptWhenEmptied += all.Count;
                     return 0;
