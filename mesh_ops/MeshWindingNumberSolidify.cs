@@ -148,8 +148,18 @@ namespace gs
         /// </summary>
         public bool StopIfSelfIntersecting = false;
 
-        /// <summary> return true to cancel; Compute() then returns false </summary>
+        /// <summary> return true to cancel; Compute() then returns false and Result is null (also when the cancel is first seen after the post-processing; FinishPostProcess() leaves Result null then). It is polled until it returns true once, and that is remembered for the Compute(); null counts as never cancelled </summary>
         public Func<bool> CancelF = () => { return false; };
+
+        // CancelF read through a latch: true from the first time it was true until the next Compute() / FinishPostProcess() (a CancelF that is true
+        // once is consumed by whoever polls it first, eg the post-processing, which then skips the rest; null counts as never cancelled)
+        bool cancelSeen;
+        bool Cancelled()
+        {
+            if (cancelSeen == false && CancelF != null && CancelF())
+                cancelSeen = true;
+            return cancelSeen;
+        }
 
         /// <summary>
         /// Compute the topology certificate of the contour (docs/design/CONTOURING_TOPOLOGY.md): for a clean input (closed,
@@ -270,7 +280,7 @@ namespace gs
                 Adaptive = Adaptive, FastWindingBeta = FastWindingBeta, UseExactWinding = UseExactWinding,
                 MaxRefineLevels = MaxRefineLevels, MinRefineEdges = MinRefineEdges, LocalRefinement = LocalRefinement,
                 MaxEdgeHits = MaxEdgeHits, CleanupResult = CleanupResult, ReduceTolerance = ReduceTolerance,
-                StopIfSelfIntersecting = StopIfSelfIntersecting, CancelF = CancelF, KeepRawContour = KeepRawContour,
+                StopIfSelfIntersecting = StopIfSelfIntersecting, CancelF = Cancelled, KeepRawContour = KeepRawContour,
                 ComputeTopologyCertificate = ComputeTopologyCertificate, CertificateParallel = CertificateParallel,
                 CertificateMinChunk = CertificateMinChunk, CertificateBlocks = CertificateBlocks,
                 CertificateGrowRounds = CertificateGrowRounds, MinVolumeIoU = MinVolumeIoU, NestingCheck = NestingCheck
@@ -323,6 +333,7 @@ namespace gs
 
         bool compute_unit()
         {
+            cancelSeen = false;
             gridFillIntersections = 0;
             RawContour = null;
             StoppedOnSelfIntersections = false;
@@ -365,11 +376,11 @@ namespace gs
             if (NestingCheck && Mesh.TriangleCount > 0) {
                 phase_timer.Restart();
                 int nested;
-                bool ambiguous = MeshRepairMetrics.NestingAmbiguous(Mesh, MinVolumeIoU, out nested, CancelF);
+                bool ambiguous = MeshRepairMetrics.NestingAmbiguous(Mesh, MinVolumeIoU, out nested, Cancelled);
                 ComponentsFlippedByNesting = nested;
                 if (nested > 0)
                     end_phase("nesting");
-                if (CancelF())
+                if (Cancelled())
                     return false;
                 if (ambiguous) {
                     ResultReason = NestingAmbiguous;
@@ -381,7 +392,7 @@ namespace gs
             DMesh3 contour;
             if (Adaptive && Method == Methods.DualContouring) {
                 WindingContouring wc = new WindingContouring(new DMesh3[] { Mesh }, null, FastWindingBeta, UseExactWinding) {
-                    Iso = WindingIso, MaxEdgeHits = MaxEdgeHits, CancelF = CancelF, LocalRefinement = LocalRefinement,
+                    Iso = WindingIso, MaxEdgeHits = MaxEdgeHits, CancelF = Cancelled, LocalRefinement = LocalRefinement,
                     ComputeTopologyCertificate = ComputeTopologyCertificate, CertificateParallel = CertificateParallel,
                     CertificateMinChunk = CertificateMinChunk, CertificateBlocks = CertificateBlocks, CertificateGrowRounds = CertificateGrowRounds
                 };
@@ -410,7 +421,7 @@ namespace gs
                 contour = compute_grid(cellSize);
             }
             UsedCellSize = cellSize;
-            if (CancelF() || contour == null)
+            if (Cancelled() || contour == null)
                 return false;
 
             RawContour = KeepRawContour ? new DMesh3(contour) : null;
@@ -425,13 +436,17 @@ namespace gs
                     return true;
                 }
             }
-            Result = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, CancelF, end_phase);
+            DMesh3 processed = WindingContouring.PostProcess(contour, CleanupResult, ReduceTolerance, cellSize, Cancelled, end_phase);
+            // a cancel first seen during the post-processing skipped (part of) it: the mesh is not the result, and the reason is not
+            // an empty result. Result is set after this last poll, so a CancelF that throws there leaves no result either
+            if (Cancelled())
+                return false;
             // an input with volume that gives nothing is thinner than the cells (#1831): not a success
-            if ((Result == null || Result.TriangleCount == 0) && has_volume(Mesh, bounds)) {
-                Result = null;
+            if ((processed == null || processed.TriangleCount == 0) && has_volume(Mesh, bounds)) {
                 ResultReason = EmptyResult;
                 return false;
             }
+            Result = processed;
             // the result is the certified contour only without the cleanup and the reduction
             bool postProcessed = CleanupResult || ReduceTolerance > 0;
             TopologyCertified = ContourTopologyCertified && !postProcessed;
@@ -455,7 +470,18 @@ namespace gs
             double s = finishScale;
             if (s != 1)
                 MeshRepairMetrics.ScaleVertices(Result, s);
-            Result = WindingContouring.PostProcess(Result, CleanupResult, ReduceTolerance, UsedCellSize * s, CancelF, end_phase);
+            cancelSeen = false;
+            DMesh3 finished = WindingContouring.PostProcess(Result, CleanupResult, ReduceTolerance, UsedCellSize * s, Cancelled, end_phase);
+            // a cancel (also one that the post-processing consumed) or an empty result of an input with volume: no result, as in Compute()
+            bool cancelled = Cancelled();
+            bool empty = cancelled == false && (finished == null || finished.TriangleCount == 0) && has_volume(Mesh, MeshRepairMetrics.TriangleBounds(Mesh));
+            if (cancelled || empty) {
+                Result = null;
+                if (empty) ResultReason = EmptyResult;
+                StoppedOnSelfIntersections = false;
+                return;
+            }
+            Result = finished;
             if (s != 1 && Result != null)
                 MeshRepairMetrics.ScaleVertices(Result, 1 / s);
             StoppedOnSelfIntersections = false;
@@ -494,7 +520,7 @@ namespace gs
             MeshTransforms.Translate(shifted, -center);
             shifted.AppendVertex(shifted.CachedBounds.Min - cellSize * new Vector3d(0.1371, 0.2713, 0.3891));
             WindingContouring wc = new WindingContouring(new DMesh3[] { shifted }, null, FastWindingBeta, UseExactWinding) {
-                Iso = WindingIso, MaxEdgeHits = MaxEdgeHits, CancelF = CancelF
+                Iso = WindingIso, MaxEdgeHits = MaxEdgeHits, CancelF = Cancelled
             };
 
             MeshWindingNumberGrid mwn = new MeshWindingNumberGrid(wc.Meshes[0], wc.Spatials[0], cellSize);
@@ -502,10 +528,10 @@ namespace gs
             mwn.UseFastWindingNumber = !UseExactWinding;
             if (UseExactWinding && wc.Spatials[0].GetExactWindingCache().BoundaryCount == 0)
                 mwn.ComputeMode = MeshWindingNumberGrid.ComputeModes.FullGrid;
-            mwn.CancelF = CancelF;
+            mwn.CancelF = Cancelled;
             mwn.Compute();
             WindingEvaluations = mwn.WindingEvaluations;
-            if (CancelF())
+            if (Cancelled())
                 return null;
             end_phase("winding");
 
@@ -517,7 +543,7 @@ namespace gs
             DMesh3 result;
             if (Method == Methods.DualContouring) {
                 DualContouring dc = new DualContouring() {
-                    Implicit = iso, IsoValue = WindingIso, Bounds = bounds, CellSize = cellSize, CancelF = CancelF,
+                    Implicit = iso, IsoValue = WindingIso, Bounds = bounds, CellSize = cellSize, CancelF = Cancelled,
                     QEFEigenTolerance = DualContouring.LegacyQEFEigenTolerance,   // pinned: the default changed with ExactHermite, this caller has its own HermiteF
                     Simplify = false   // pinned: uniform output
                 };
@@ -534,7 +560,7 @@ namespace gs
             } else {
                 MarchingCubes mc = new MarchingCubes() {
                     Implicit = iso, IsoValue = WindingIso, Bounds = bounds, CubeSize = cellSize,
-                    RootMode = MarchingCubes.RootfindingModes.Bisection, RootModeSteps = 5, CancelF = CancelF
+                    RootMode = MarchingCubes.RootfindingModes.Bisection, RootModeSteps = 5, CancelF = Cancelled
                 };
                 mc.Generate();
                 result = mc.Mesh;

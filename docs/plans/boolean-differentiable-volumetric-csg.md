@@ -2,9 +2,9 @@
 
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 3)
 - **Prior prototype:** [EXACT_BOOLEAN_GRADIENTS_2026-11.md](../research/EXACT_BOOLEAN_GRADIENTS_2026-11.md), `mesh_ops/BooleanVolumeGradient.cs`, `benchmarks/BooleanVolumeGradient/README.md`
-- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); steps 2–5 are unblocked by the owner's naming decision of 2026-11-29 (#1774): `ExactMeshBoolean.SkipMeshOutput`, and moments and pullbacks as additive members of `BooleanVolumeGradient`, no new class
+- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); Part 1 (additive `BooleanVolumeGradient` moments `M1`/`M2`/linear weighted integral, `PullbackSE3`/`PullbackParameters`, `g3cli --moments-gradient` / `--se3-pivot`, benchmark `moments` mode, and `BooleanVolumetricGradientTests.cs`) implemented; Part 2 (`ExactMeshBoolean.SkipMeshOutput`) deferred until after #1738 merges so `ExactMeshBoolean.cs` and its mutation shards are not resplit twice
 - **Tier:** M (builds on `ExactMeshBoolean.RetainClassification` + exact Hadamard integral formulas; no new geometric predicates or error bounds; $\nabla A$ explicitly excluded)
-- **Plan status:** spike-verified; step 1 partly done (#1755); names decided 2026-11-29 (see Interface); steps 2–5 can start. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+- **Plan status:** Part 1 implemented (2026-11-29); Part 2 (`ExactMeshBoolean.SkipMeshOutput`) queued behind #1738. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
 
 ## Current state after #1755 (step 1 partly done)
 

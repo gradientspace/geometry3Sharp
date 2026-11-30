@@ -131,7 +131,7 @@ namespace geometry3Sharp.Tests
             { "flush rim", "7cda64828b72e221" },
             { "stated short sheet", "a068af7e08159211" },
             { "routed short sheet", "fd1137064d138ece" },
-            { "routed short sheet with repair", "a86482e813c39202" },
+            { "routed short sheet with repair", "a4cdb3dee3da876e" },      // recaptured with SolidBooleanInputRepair.ResultReason (""), the only change: the other seven are unchanged
             { "two stated short sheets", "704e632acdaca692" },
             { "sheet that cuts", "642bece9ab7a9853" },
             { "stated deep sheet", "b49e1f61c966bc3a" },

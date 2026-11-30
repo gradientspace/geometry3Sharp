@@ -126,11 +126,13 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: 0.65 s alone, 7.1 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void ShapeDiameter_ScalesWithMesh_AndIsUniformOnShell()
         {
             // inner radius above sin(60 deg): every cone ray hits the inner sphere (none grazes it)
-            DMesh3 a = SphereShell(1, 0.9, 20);
+            DMesh3 a = SphereShell(1, 0.9, 12);
             DMesh3 b = new DMesh3(a);
             MeshTransforms.Scale(b, 2);     // exact in floating point
             var wa = new MeshWallThickness(a);
@@ -166,13 +168,15 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: 0.55 s alone, 5.5 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Results_DoNotDependOnTheUnit()
         {
             // the same shell in a small unit (eg meters for a mm part): the library's triangle normals treat
             // triangles below an absolute size as degenerate; the analysis must not (found on Thingi10K)
             const double s = 1e-4;
-            DMesh3 a = SphereShell(1, 0.8, 16);
+            DMesh3 a = SphereShell(1, 0.8, 10);
             DMesh3 b = new DMesh3(a);
             MeshTransforms.Scale(b, s);
             foreach (var method in new[] { MeshWallThickness.Methods.Ray, MeshWallThickness.Methods.InscribedSphere, MeshWallThickness.Methods.ShapeDiameter }) {
@@ -347,7 +351,7 @@ namespace geometry3Sharp.Tests
             // a hollow ball inside out as a whole (outer shell inverted, cavity outward): same as the correct one;
             // a correctly oriented cavity is not flipped
             foreach (bool invert in new[] { false, true }) {
-                DMesh3 shell = SphereShell(1, 0.8, 16);
+                DMesh3 shell = SphereShell(1, 0.8, 10);
                 if (invert) shell.ReverseOrientation();
                 var s = new MeshWallThickness(shell) { Method = MeshWallThickness.Methods.InscribedSphere };
                 Assert.True(s.Compute());

@@ -150,7 +150,7 @@ namespace gs
         /// <summary> the work of one CurvatureLengths call (tests: the cost does not grow with patches times vertices) </summary>
         internal sealed class CurvatureStats
         {
-            /// <summary> MeshPrincipalCurvature runs, and entries of the vertex map reset between patches </summary>
+            /// <summary> MeshPrincipalCurvature runs, and entries of the vertex map reset between patches (counted in the reset loop, one per entry written); one instance per call (the counts add up, PatchVertices is set) </summary>
             public int CurvatureRuns, Patches;
             public long MapResets, PatchVertices;
         }
@@ -226,8 +226,9 @@ namespace gs
             foreach (int[] patch in patches) {
                 if (patch.Length < 2)
                     continue;       // (one triangle: its vertex normals are its normal, k = 0)
-                foreach (int v in touched) map[v] = -1;
-                if (stats != null) { stats.MapResets += touched.Count; stats.Patches++; }
+                long resets = 0;
+                foreach (int v in touched) { map[v] = -1; resets++; }       // (counted per entry written: the work, not the list's size)
+                if (stats != null) { stats.MapResets += resets; stats.Patches++; }
                 touched.Clear();
                 foreach (int t in patch) {
                     Index3i tv = m.GetTriangle(t);
