@@ -969,7 +969,7 @@ namespace geometry3Sharp.Tests
         readonly StalledFixture stalled;
         public MeshFidelityMetricsTests(StalledFixture stalled) { this.stalled = stalled; }
 
-        // (a row per similarity, #1928: the loop over Similarity.All() took 4 s alone in one test; each row computes the identity result it compares with)
+        // (a row per similarity, #1928: the loop over Similarity.All() took 4 s alone in one test; the identity result comes from the class fixture)
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll(string name)
