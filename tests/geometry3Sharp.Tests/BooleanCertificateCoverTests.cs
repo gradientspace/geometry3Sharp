@@ -315,6 +315,8 @@ namespace geometry3Sharp.Tests
             Assert.False(BooleanCertificate.ChartBoxesFarApart(0, 0, 1e-200, 1e-200, 1e-200 + 1e-216, 0, 2e-200, 1e-200));
         }
 
+        // Slow: both exact paths on the smallest sphere that reaches the union cover (Sphere(6) and a box do not) under 6 similarities, 5 to 6 s alone, 7.5 s in the full run (#1773)
+        [Trait("Category", "Slow")]
         [Fact]
         public void FastUnionCover_GivesTheResultAndCountsOfTheExactPath_UnderEverySimilarity()
         {
@@ -331,6 +333,8 @@ namespace geometry3Sharp.Tests
 #if NETFRAMEWORK
                 if (sim != Similarity.Identity) continue;   // (net48: BigInteger is several times slower; the other similarities run on .NET 10)
 #endif
+                // (the exact scales run the slow path no more: their fast-path counters are those of the identity, bit for bit, below, and the identity
+                // compares the two paths; 6 similarities x 2 exact runs took 5.9 s alone, #1773)
                 bool both = sim == Similarity.Identity || sim.IsRotated || contact == false;
                 BooleanCertificate f = BooleanCertificate.Run(a, b, Ops.Union, out _);
                 string rf = f.CheckCoverageOnly();

@@ -44,7 +44,9 @@ namespace gs
     /// Input: a closed, consistently outward oriented mesh without self-intersections (the sign of sd comes from the exact
     /// ray-crossing parity of DMeshAABBTree3.IsInside, which is only meaningful for such meshes; repair others first, eg with
     /// MeshRobustRepair, or wrap them with MeshAlphaWrap). Open meshes (NotClosed) and inside-out ones (negative volume,
-    /// InsideOut) are refused; self-intersections are not checked here.
+    /// InsideOut) are refused, and so is an input whose winding number is outside {0, 1} somewhere (Status InvalidInput, #1832: it
+    /// overlaps itself or nests a shell in one of the same orientation; the parity sign would make a cavity there). Self-intersections
+    /// that are only contacts (touching parts) are accepted.
     ///
     /// Not promised: triangle quality. Degenerate (zero-area) triangles were measured in 1 of 32 benchmark cases (the chamfer inset
     /// at a cell of |Distance| / 8: three dual contouring vertices on a crease line in one triangle) until DualContouring's quad
@@ -65,7 +67,13 @@ namespace gs
         {
             /// <summary> Result is set: closed and manifold; see SelfIntersectionFree and BandCertified </summary>
             Success,
-            /// <summary> null or empty mesh, non-finite coordinates, or an extent outside [2^-900, 2^900] </summary>
+            /// <summary>
+            /// null or empty mesh, non-finite coordinates, an extent outside [2^-900, 2^900], or (#1832) a closed mesh whose winding
+            /// number is outside {0, 1} somewhere: it overlaps itself (eg two overlapping solids appended into one mesh) or a shell
+            /// lies inside another of the same orientation, or a component is inside out next to a larger one (winding -1; the
+            /// total volume is still positive). Resolve it first (ExactMeshBoolean.Resolve, MeshRobustRepair); touching parts
+            /// (contacts, winding 0 and 1 only), cavities and separate parts are accepted
+            /// </summary>
             InvalidInput,
             /// <summary> the mesh has boundary edges </summary>
             NotClosed,
@@ -234,6 +242,13 @@ namespace gs
             UsedCellSize = h * sInv;
             if (MeshMeasurements.VolumeArea(mesh, mesh.TriangleIndices(), mesh.GetVertex).x < 0)
                 return fail(Status.InsideOut);
+            // #1832: the sign of the field is the ray parity of the input, which is the solid only where its winding number is 0 or 1
+            // (an input that overlaps itself, or one shell nested in another of the same orientation, gets a cavity there)
+            if (CancelF()) return fail(Status.Cancelled);
+            if (SkipOverlapCheckForTests == false && OverlapsItself(mesh))
+                return fail(Status.InvalidInput);
+            phase("inputcheck");
+            if (CancelF()) return fail(Status.Cancelled);
 
             var tree = new DMeshAABBTree3(mesh, true);
             phase("setup");
@@ -823,6 +838,76 @@ namespace gs
         {
             long bits = BitConverter.DoubleToInt64Bits(x);
             return (int)((bits >> 52) & 0x7FF) - 1023;
+        }
+
+        // #1832: true if the winding number of the closed, positively oriented mesh may be outside {0, 1} somewhere (then the
+        // parity sign of the field is not the solid). Decided exactly, and only where it can be:
+        //  - one component without exact self-intersections is a simple closed surface: with a positive volume its winding is 0
+        //    and 1 (a component is edge-connected: parts joined at a bowtie vertex are two components);
+        //  - several components, none intersecting another or itself, each with a positive volume and none whose box contains
+        //    another's: no shell can lie in another, so the winding is 0 and 1 too (separate parts, eg a lattice's pieces);
+        //  - otherwise (self-intersections, which include contacts, or a component inside out or possibly nested) the one-mesh
+        //    arrangement of ExactMeshBoolean classifies the winding on both sides of every piece, with the orientation of each
+        //    component taken by area majority (as Resolve; a closed mesh with a flipped triangle is not refused before the
+        //    classification) and without rounding (only the classification is read).
+        // Refused: only a winding outside {0, 1} that the classification found, or a component that is not closed in the winding
+        // sense even after the orientation by area majority (OpenInput: a non-orientable closed surface, which cannot be embedded,
+        // so it is no solid's boundary). Undecided, the input is used as before: an exception of the arrangement (its internal
+        // invariants, eg "no non-degenerate ray found") proves nothing about the input. The other statuses that stop before the
+        // classification cannot occur here: InvalidInput (MeshOffset refused null, empty and non-finite input before), Refuse-mode
+        // InconsistentOrientation (AreaMajority), BudgetExceeded (MaxPieces 0), the sheet refusals (no roles), Cancelled (no token)
+        /// <summary> (tests) skip the #1832 check on this thread: the path before it, to compare both in one process </summary>
+        [ThreadStatic] internal static bool SkipOverlapCheckForTests;
+
+        internal static bool OverlapsItself(DMesh3 mesh)
+        {
+            if (MeshRepairMetrics.HasSelfIntersections(mesh) == false) {
+                var components = new MeshConnectedComponents(mesh);
+                components.FindConnectedT();
+                if (components.Count <= 1)
+                    return false;
+                var boxes = new List<AxisAlignedBox3d>(components.Count);
+                bool allPositive = true;
+                foreach (var c in components.Components) {
+                    var box = AxisAlignedBox3d.Empty;
+                    foreach (int t in c.Indices) {
+                        Index3i tv = mesh.GetTriangle(t);
+                        box.Contain(mesh.GetVertex(tv.a)); box.Contain(mesh.GetVertex(tv.b)); box.Contain(mesh.GetVertex(tv.c));
+                    }
+                    boxes.Add(box);
+                    if (!(MeshMeasurements.VolumeArea(mesh, c.Indices, mesh.GetVertex).x > 0))
+                        allPositive = false;
+                }
+                if (allPositive && no_box_contains_another(boxes))
+                    return false;
+            }
+            try {
+                var arrangement = new ExactMeshBoolean(new[] { mesh }, ExactMeshBoolean.Operations.Union) {
+                    Orientation = ExactMeshBoolean.OrientationModes.AreaMajority,
+                    SafeRounding = false
+                };
+                arrangement.Compute();
+                bool[] outside = arrangement.WindingOutsideZeroOneOfInput;
+                if (outside != null && outside.Length > 0)
+                    return outside[0];
+                return arrangement.Status == ExactMeshBoolean.BooleanStatus.OpenInput;
+            } catch (InvalidOperationException) {
+                return false;
+            }
+        }
+
+        // true if no box contains another (closed containment: equal boxes contain each other). Sorted by volume, a box can only
+        // contain one before it
+        static bool no_box_contains_another(List<AxisAlignedBox3d> boxes)
+        {
+            var order = Enumerable.Range(0, boxes.Count).OrderByDescending(k => boxes[k].Volume).ThenBy(k => k).ToArray();
+            for (int a = 0; a < order.Length; ++a) {
+                AxisAlignedBox3d inner = boxes[order[a]];
+                for (int b = 0; b < a; ++b)
+                    if (boxes[order[b]].Contains(inner))
+                        return false;
+            }
+            return true;
         }
 
         // 2^k for |k| <= 1022

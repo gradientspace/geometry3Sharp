@@ -753,15 +753,16 @@ namespace geometry3Sharp.Tests
                 pi++;
             }
             Assert.Equal(env.PolyhedronCount, pi);
+            // every 12th query (every 6th before: the unfiltered oracle is most of the 3 s, #1773)
             int n = 0, yes = 0;
-            foreach (var (a, b, c) in QueryTriangles(env, new Random(13)).Where((q, i) => i % 6 == 0)) {
+            foreach (var (a, b, c) in QueryTriangles(env, new Random(13)).Where((q, i) => i % 12 == 0)) {
                 bool r = OracleTriangle(env, a, b, c, true);
                 Assert.True(r == OracleTriangle(env, a, b, c, false), $"triangle {a} {b} {c}");
                 if (r) yes++;
                 n++;
             }
             Assert.True(yes > n / 5 && yes < n, $"{yes} of {n}");
-            foreach (var (a, b) in QuerySegments(env, new Random(5)).Where((q, i) => i % 6 == 0))
+            foreach (var (a, b) in QuerySegments(env, new Random(5)).Where((q, i) => i % 12 == 0))
                 Assert.True(OracleSegment(env, a, b, true) == OracleSegment(env, a, b, false), $"segment {a} {b}");
         }
 

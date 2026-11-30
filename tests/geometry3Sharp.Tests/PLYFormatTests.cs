@@ -224,22 +224,21 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Read_SkipsInvalidFaces()
+        public void Read_InvalidFace_IsAnErrorNamingTheFace()
         {
-            string ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n" +
-                "element face 3\nproperty list uchar int vertex_indices\nend_header\n" +
-                "0 0 0\n1 0 0\n0 1 0\n" +
-                "3 0 1 2\n" +   // ok
-                "2 0 1\n" +     // too few vertices
-                "3 0 1 9\n";    // index out of range
-            List<string> warnings = new List<string>();
-            PLYReader reader = new PLYReader();
-            reader.warningEvent += (msg, data) => warnings.Add(msg);
-            DMesh3Builder builder = new DMesh3Builder();
-            IOReadResult r = reader.Read(new BinaryReader(new MemoryStream(Encoding.ASCII.GetBytes(ply))), ReadOptions.Defaults, builder);
-            Assert.Equal(IOCode.Ok, r.code);
-            Assert.Equal(1, builder.Meshes[0].TriangleCount);
-            Assert.Contains(warnings, w => w.Contains("skipped 2"));
+            // (skipped with a warning, status Ok, until #1871)
+            foreach (var bad in new[] { ("2 0 1", 1), ("3 0 1 9", 1) }) {   // too few vertices, index out of range
+                string ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n" +
+                    "element face 2\nproperty list uchar int vertex_indices\nend_header\n" +
+                    "0 0 0\n1 0 0\n0 1 0\n" +
+                    "3 0 1 2\n" + bad.Item1 + "\n";
+                PLYReader reader = new PLYReader();
+                DMesh3Builder builder = new DMesh3Builder();
+                IOReadResult r = reader.Read(new BinaryReader(new MemoryStream(Encoding.ASCII.GetBytes(ply))), ReadOptions.Defaults, builder);
+                Assert.Equal(IOCode.FileParsingError, r.code);
+                Assert.Contains("face " + bad.Item2, r.message);
+                Assert.Empty(builder.Meshes);
+            }
         }
 
         [Fact]
