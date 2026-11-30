@@ -83,6 +83,13 @@ namespace gs
     /// with a disparity above that (the lost-part mode) it runs for up to 64 components, one included. The diagonals are those of axis-aligned
     /// boxes, which change under a rotation by up to a factor of sqrt(3): a decision near the ratio 13 can depend on the frame.
     ///
+    /// Parts the solidify or the wrap does not keep (#1882): the solidify grid is sized from the box of all triangles too, so where parts lie far apart a cell can be as
+    /// large as a small part, which the solidify replaces by a blob or a speck (within about a cell of it: the lost-part checks see nothing). With MinVolumeIoU &gt; 0
+    /// the solidify result is compared with the separable parts of its input (MeshRobustRepairSolidifyGuard): a part whose diagonal spans fewer than 16 cells is
+    /// not kept if the result merges it with another part or its volume differs from its own by more than 25 %. Then SolidifyReason starts with SolidifyTooCoarse
+    /// and the wrap runs; if it is not taken, Apply() is false with that reason and the solidify result in Mesh. The wrap is judged the same way with alpha for the
+    /// cell (WrapPartNotKept, also above 64 components).
+    ///
     /// Clean parts (PassThroughCleanParts, on by default): a closed component that is clean on its own and whose box meets no other component's box is passed through
     /// untouched, and only the other components go through the stages (design note, option B, stage 0); see PassThroughCleanParts. An input that is clean as a
     /// whole (NotCleanReason empty; any number of parts, their boxes may meet, eg a cavity) is returned as it is (ResultPath PassThrough), unless ConfigureRepair
@@ -520,7 +527,7 @@ namespace gs
         /// false if cancelled, if the input is empty, if its diagonal is not finite (ResultReason ScaleNotFinite), or if
         /// both the solidify fallback (eg the grid would be too large) and the alpha wrap failed; Mesh is then not replaced. Also false with
         /// LostFarPart, LostSeparatePart (a closed part) or LostFarOpenPart (an open part), the result in Mesh, if a separable part of an input
-        /// of two or more parts is not in the result (MeshRobustRepairLostParts: judged against the part's own size), or if the alpha wrap is a thin shell around an input that has a solid (ThinShellWrap, in Mesh). true otherwise, also for an unclean solidify result (when the wrap is off or failed): check ResultReason.
+        /// of two or more parts is not in the result (MeshRobustRepairLostParts: judged against the part's own size), or if the alpha wrap is a thin shell around an input that has a solid (ThinShellWrap, in Mesh), or if the solidify result does not keep a part its grid does not resolve and the wrap is not taken (SolidifyTooCoarse, in Mesh). true otherwise, also for an unclean solidify result (when the wrap is off or failed): check ResultReason.
         /// </returns>
         public bool Apply()
         {

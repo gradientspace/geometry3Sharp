@@ -206,19 +206,19 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void PlateScene_20Parts_80Components_BlobIsNotAccepted()
+        public void PlateScene_17Parts_68Components_BlobIsNotAccepted()
         {
-            // #1930, above 64 components (where WrapTooCoarse does not run): master took the wrap at alpha = diagonal / 300 (about 2.6 here), a blob
+            // #1930, above 64 components (where WrapTooCoarse does not run): master took the wrap at alpha = diagonal / 300 (about 2.2 here), a blob
             // per part with Apply() true. Now refused, the input kept
-            DMesh3 scene = PlateScene(20);
-            Assert.Equal(80, MeshConnectedComponents.Separate(scene).Length);
+            DMesh3 scene = PlateScene(17);
+            Assert.Equal(68, MeshConnectedComponents.Separate(scene).Length);
             var rr = PlateRr(scene);
             bool ok = rr.Apply();
-            double vol = ResultChecks.Volume(rr.Mesh), plates = PlatesVolume(20);
+            double vol = ResultChecks.Volume(rr.Mesh), plates = PlatesVolume(17);
             o.WriteLine($"ok={ok} reason='{rr.ResultReason}' solidify='{rr.SolidifyReason}' wrap='{rr.WrapReason}' tris={rr.Mesh.TriangleCount} vol={vol:R} plates={plates:R}");
             if (ok) {
                 Assert.Equal("", MeshRobustRepair.NotCleanReason(rr.Mesh));
-                Assert.True(MeshConnectedComponents.Separate(rr.Mesh).Length >= 20);
+                Assert.True(MeshConnectedComponents.Separate(rr.Mesh).Length >= 17);
                 Assert.InRange(vol, 0.75 * plates, 1.25 * plates);
             }
             Assert.False(ok);

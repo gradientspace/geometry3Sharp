@@ -31,9 +31,9 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void PlateScene20_WrapPartNotKept()
+        public void PlateScene17_WrapPartNotKept()
         {
-            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.PlateScene(20)) { ExactResolve = false, SolidifyResolution = 16 };
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.PlateScene(17)) { ExactResolve = false, SolidifyResolution = 16 };
             Assert.False(rr.Apply());
             Assert.Equal(MeshRobustRepair.WrapPartNotKept, rr.WrapReason);
         }
