@@ -29,6 +29,11 @@ namespace geometry3Sharp.Tests
 
         static void AssertSame(double v)
         {
+            // (a finite value beyond the float range was rounded to the wrong infinity by the old code, #1950: AabbFloatBoxRangeTests)
+            if (!double.IsInfinity(v) && Math.Abs(v) > float.MaxValue) {
+                Assert.True(DMeshAABBTree3.round_down(v) <= v && v <= DMeshAABBTree3.round_up(v));
+                return;
+            }
             Assert.Equal(Bits(OldRoundDown(v)), Bits(DMeshAABBTree3.round_down(v)));
             Assert.Equal(Bits(OldRoundUp(v)), Bits(DMeshAABBTree3.round_up(v)));
         }
