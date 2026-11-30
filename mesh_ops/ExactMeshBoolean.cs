@@ -751,7 +751,7 @@ namespace g3
         internal int CellGraphMinPatches = 64;
         internal bool CellGraphChainDedup = true;
         internal bool UsedCellGraph;
-        internal int CellGraphCells, CellGraphAnchorRays, CellGraphChainReused, CellGraphFastCase1, CellGraphFastCase2, CellGraphRadialFallbacks;
+        internal int CellGraphPatches, CellGraphCells, CellGraphAnchorRays, CellGraphChainReused, CellGraphFastCase1, CellGraphFastCase2, CellGraphRadialFallbacks;
         // for tests: the arrangement of the last Compute
         internal ExactMeshArrangement Arrangement { get { return arr; } }
         // for tests (the certifying checker, tests/geometry3Sharp.Tests/Harness/BooleanCertificate.cs): keep what the
@@ -964,7 +964,7 @@ namespace g3
             // (the meshes or the operation may have changed since the last call)
             IntersectingPairs = SelfIntersectingPairs = NonManifoldEdges = NonManifoldTriangles = DroppedTriangles = SplitNonManifoldEdges = ConflictEdges = Patches = RemovedVertices = 0;
             UsedCellGraph = false;
-            CellGraphCells = CellGraphAnchorRays = CellGraphChainReused = CellGraphFastCase1 = CellGraphFastCase2 = CellGraphRadialFallbacks = 0;
+            CellGraphPatches = CellGraphCells = CellGraphAnchorRays = CellGraphChainReused = CellGraphFastCase1 = CellGraphFastCase2 = CellGraphRadialFallbacks = 0;
             fullVertexCopies = null;
             SplitBowtieVertices = 0;
             ReorientedTriangles = Contacts = InsideOutCells = InsideOutUndecided = 0;
@@ -1208,6 +1208,7 @@ namespace g3
             Counts["antipodal_hierarchical"] = hierUsed;
             Counts["antipodal_hierarchical_fallbacks"] = hierFallbacks;
             if (UsedCellGraph) {
+                Counts["cell_graph_patches"] = CellGraphPatches;
                 Counts["cell_graph_cells"] = CellGraphCells;
                 Counts["cell_graph_anchors"] = CellGraphAnchorRays;
                 Counts["cell_graph_chain_reused"] = CellGraphChainReused;
@@ -8170,6 +8171,13 @@ namespace g3
                 int u = (int)(key >> 32), v = (int)(key & 0xFFFFFFFFL);
                 if (deg == 2) {
                     int a = repAtEdge[0], b = repAtEdge[1];
+                    // (the direction guard: a and b are the only walls at the edge, so a turn around it gives
+                    // d_a * delta(a) + d_b * delta(b) = 0 (d = +-1 the half-edge direction); with equal directions and equal
+                    // deltas both deltas are zero (two zero-net stacks, e.g. a zero-thickness input whose stacks have
+                    // representatives of opposite orientation). Merging them would change no winding number, but the merged
+                    // patch would have no consistent front side and would glue the cells on both sides of the wall into one;
+                    // the guard keeps every cell-graph patch oriented (EXACT_MESH_PARTITION.md section 2.3,
+                    // ExactBooleanCellGraphTests.DegreeTwoSameDirection_ZeroNetStacks_StayApartAndMatchPerPatch))
                     if (runs_piece(output[a], u, v) != runs_piece(output[b], u, v) && cg_same_delta(output, deltas, a, b)) {
                         cg_union(cgParent, a, b);
                         continue;
@@ -8218,6 +8226,7 @@ namespace g3
                 cgPatch[i] = pid;
             }
             int numCgPatches = firstPieceList.Count;
+            CellGraphPatches = numCgPatches;
             int[] firstPiece = firstPieceList.ToArray();
 
             // 3. Patch-boundary radial sort, connected-chain dedup, and cell union-find (§2.4, §2.6).
@@ -8286,6 +8295,9 @@ namespace g3
                         fwdVerts.Add(v);
                         bool isLoop = false;
                         int curE = eIdx, curV = v;
+                        // (only through vertices of boundary degree 2: at a junction the edge with the same 4 patches
+                        // need not keep the cyclic order (section 2.4), and bndVertEdge0 / 1 hold only two of its edges;
+                        // ExactBooleanCellGraphTests.ChainWalk_StopsAtJunctions_SameKeyThroughDegreeFourVertex)
                         while (bndVertDeg[curV] == 2) {
                             int nextE = (bndVertEdge0[curV] == curE) ? bndVertEdge1[curV] : bndVertEdge0[curV];
                             if (isChainable[nextE] == false
@@ -8499,21 +8511,45 @@ namespace g3
             }
 
             // 6. Exact per-component anchoring (1 patch_winding ray per connected cell-graph component) + iterative DFS (§2.6).
+            //    6a. The components and their start cells (the lowest cell of each), serially; integers only.
             var visited = new bool[numCells];
-            var w = new int[nm];
-            int nonZeroCount = 0;
-            var dfsStack = new CellDfsFrame[numCells];
-            var candidates = new List<int>();
-
+            var compStart = new List<int>();
+            var reach = new int[numCells];
             for (int startCell = 0; startCell < numCells; ++startCell) {
                 if (visited[startCell])
                     continue;
+                compStart.Add(startCell);
+                visited[startCell] = true;
+                int rp = 0;
+                reach[rp++] = startCell;
+                while (rp > 0) {
+                    int c = reach[--rp];
+                    for (int pos = adjOff[c]; pos < adjOff[c + 1]; ++pos) {
+                        int nc = adjTo[pos];
+                        if (visited[nc] == false) {
+                            visited[nc] = true;
+                            reach[rp++] = nc;
+                        }
+                    }
+                }
+            }
+            //    6b. One exact anchor ray per component, the components in parallel (as the per-patch path casts its rays).
+            int[][] anchorWinding = cg_anchor_rays(compStart, anchorPatch, firstPiece, stack, closedTree, noOpen);
+            if (Cancellation.IsCancellationRequested)
+                return;
+            CellGraphAnchorRays = compStart.Count;
+
+            //    6c. The DFS from each start cell in ascending order, serially.
+            Array.Clear(visited, 0, numCells);
+            var w = new int[nm];
+            int nonZeroCount = 0;
+            var dfsStack = new CellDfsFrame[numCells];
+
+            for (int comp = 0; comp < compStart.Count; ++comp) {
+                int startCell = compStart[comp];
                 if (Cancellation.IsCancellationRequested)
                     return;
-                int ap = anchorPatch[startCell];
-                int fp = firstPiece[ap];
-                int[] anchorSparse = patch_winding(fp, stack[fp], closedTree, noOpen, candidates);
-                CellGraphAnchorRays++;
+                int[] anchorSparse = anchorWinding[comp];
 
                 for (int k = 0; k < anchorSparse.Length; k += 2) {
                     int m = anchorSparse[k], val = anchorSparse[k + 1];
@@ -8567,6 +8603,24 @@ namespace g3
                     }
                 }
             }
+        }
+
+        // The exact winding numbers in front of each component's anchor patch (the lowest patch on the front side of
+        // the component's start cell): one patch_winding ray per component, each independent of the others and written
+        // to its own slot (exact integers, no reduction across threads), with a candidate list per worker; the same
+        // evaluation the per-patch path runs in parallel, one per patch. Many disjoint components (one anchor each) would
+        // otherwise cast their rays serially.
+        int[][] cg_anchor_rays(List<int> compStart, int[] anchorPatch, int[] firstPiece, List<int>[] stack,
+            TriangleBoxTree closedTree, List<int> noOpen)
+        {
+            var anchorWinding = new int[compStart.Count][];
+            gParallel.ForRange(compStart.Count, () => new List<int>(), (k, candidates) => {
+                if (Cancellation.IsCancellationRequested)
+                    return;
+                int fp = firstPiece[anchorPatch[compStart[k]]];
+                anchorWinding[k] = patch_winding(fp, stack[fp], closedTree, noOpen, candidates);
+            });
+            return anchorWinding;
         }
     }
 }

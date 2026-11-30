@@ -5,13 +5,12 @@ using Ops = g3.ExactMeshBoolean.Operations;
 namespace geometry3Sharp.Tests
 {
     /// <summary>
-    /// Stage 3A (4A-1) 24-ball dense104 differential test (tagged Slow per docs/design/EXACT_MESH_PARTITION.md §5.1).
+    /// Stage 3A (4A-1) 24-ball dense104 differential test (about 1.2 s, so not tagged Slow; docs/design/EXACT_MESH_PARTITION.md §5.1).
     /// Separate class from ExactBooleanCellGraphTests so Stryker's narrowed boolean shard filters keep fast coverage passes.
     /// </summary>
     public class ExactBooleanCellGraphSlowTests
     {
         [Fact]
-        [Trait("Category", "Slow")]
         public void Dense104_24Balls_CellGraphMatchesPerPatchBitForBit()
         {
             DMesh3[] balls = ExactBooleanCellGraphTests.MakeDense104(24);

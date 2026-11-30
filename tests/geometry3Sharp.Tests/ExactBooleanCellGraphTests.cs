@@ -506,6 +506,13 @@ namespace geometry3Sharp.Tests
             DMesh3[] xformed = raw.Select(m => Invariance.Transformed(m, s)).ToArray();
             var (on, off) = RunDifferential(xformed, Ops.Union, minMeshes: 3, minPatches: 1);
             AssertBitIdentical(on, off);
+            if (s.IsExact) {
+                // (the 2^k scales: the same result as the untransformed input, bit for bit)
+                var (onId, _) = RunDifferential(raw, Ops.Union, minMeshes: 3, minPatches: 1);
+                Assert.Equal("", Invariance.Difference(onId.Result, Invariance.MappedBack(on.Result, s)));
+                Assert.Equal(onId.CellGraphCells, on.CellGraphCells);
+                Assert.Equal(onId.CellGraphAnchorRays, on.CellGraphAnchorRays);
+            }
         }
 
         [Fact]
@@ -550,19 +557,203 @@ namespace geometry3Sharp.Tests
             Assert.Equal(firstAnchors, reused.CellGraphAnchorRays);
             Assert.Equal(firstBits, MeshBits(reused.Result));
 
-            // Serial vs parallel determinism.
-            var serial = new ExactMeshBoolean(CloneAll(balls), Ops.Union) {
-                RecordCertificate = true,
-                TrackFaceProvenance = true,
-                ArrangementSingleShard = true,
-                CellGraphMinMeshes = 3,
-                CellGraphMinPatches = 1
-            };
-            Assert.True(serial.Compute());
-            Assert.True(serial.UsedCellGraph);
-            Assert.Equal(firstBits, MeshBits(serial.Result));
-            Assert.Equal(firstCells, serial.CellGraphCells);
-            Assert.Equal(firstAnchors, serial.CellGraphAnchorRays);
+            // Serial vs parallel determinism: every parallel loop of the run serial on this thread (gParallel), in the
+            // given order and backwards.
+            foreach (int order in new[] { 0, -1 }) {
+                bool wasSerial = gParallel.SerialOnThisThread;
+                int wasOrder = gParallel.SerialOrderOnThisThread;
+                gParallel.SerialOnThisThread = true;
+                gParallel.SerialOrderOnThisThread = order;
+                try {
+                    var serial = new ExactMeshBoolean(CloneAll(balls), Ops.Union) {
+                        RecordCertificate = true,
+                        TrackFaceProvenance = true,
+                        CellGraphMinMeshes = 3,
+                        CellGraphMinPatches = 1
+                    };
+                    Assert.True(serial.Compute());
+                    Assert.True(serial.UsedCellGraph);
+                    Assert.Equal(firstBits, MeshBits(serial.Result));
+                    Assert.Equal(firstCells, serial.CellGraphCells);
+                    Assert.Equal(firstAnchors, serial.CellGraphAnchorRays);
+                } finally {
+                    gParallel.SerialOnThisThread = wasSerial;
+                    gParallel.SerialOrderOnThisThread = wasOrder;
+                }
+            }
+        }
+
+        [Fact]
+        public void DegreeTwoSameDirection_ZeroNetStacks_StayApartAndMatchPerPatch()
+        {
+            // A zero-thickness closed mesh (a flat tetrahedron: the square ABCD at z = 5, the top split by AC, the bottom
+            // by BD) is a double cover: every piece of the square is a zero-net stack of one top and one bottom triangle.
+            // The triangle order makes the representatives (the lowest source triangle of each stack) of the quadrants
+            // AOB and DOA bottom triangles and those of BOC and COD top triangles, so the edges OB and OD (O the centre)
+            // have two representative pieces with equal (zero) deltas that run the SAME way: the only edges where the
+            // direction guard of the degree-2 merge decides. It keeps the square as 2 oriented patches {AOB, DOA} and
+            // {BOC, COD}; without it they merge into 1 (no winding number changes then, see the comment at the guard, so
+            // the patch count is the observable). The two overlapping boxes give 4 patches.
+            var p = new DMesh3();
+            int A = p.AppendVertex(new Vector3d(0, 0, 5)), B = p.AppendVertex(new Vector3d(1, 0, 5));
+            int C = p.AppendVertex(new Vector3d(1, 1, 5)), D = p.AppendVertex(new Vector3d(0, 1, 5));
+            p.AppendTriangle(B, A, D);
+            p.AppendTriangle(A, B, C);
+            p.AppendTriangle(A, C, D);
+            p.AppendTriangle(B, D, C);
+            Assert.True(p.IsClosed());
+            DMesh3[] meshes = { p, MakeBox(Vector3d.Zero, Vector3d.One), MakeBox(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5)) };
+            var (on, off) = RunDifferential(meshes, Ops.Union, minMeshes: 1, minPatches: 1);
+            AssertBitIdentical(on, off);
+            Assert.Equal(4 + 2, on.CellGraphPatches);
+            Assert.Equal(on.CellGraphPatches, on.Counts["cell_graph_patches"]);
+            // (and with every input as the boolean's own winding rule: the zero-volume mesh never contributes)
+            var (onPred, offPred) = RunDifferential(meshes, Ops.Union, minMeshes: 1, minPatches: 1, predicate: w => w[1] + w[2] > 0);
+            AssertBitIdentical(onPred, offPred);
+            Assert.Equal(4 + 2, onPred.CellGraphPatches);
+        }
+
+        static DMesh3 MakeTetrahedron(Vector3d a, Vector3d b, Vector3d c, Vector3d apex)
+        {
+            var m = new DMesh3();
+            int ia = m.AppendVertex(a), ib = m.AppendVertex(b), ic = m.AppendVertex(c), id = m.AppendVertex(apex);
+            if ((b - a).Cross(c - a).Dot(apex - a) > 0) {
+                int t = ib; ib = ic; ic = t;
+            }
+            m.AppendTriangle(ia, ib, ic);
+            m.AppendTriangle(ia, id, ib);
+            m.AppendTriangle(ib, id, ic);
+            m.AppendTriangle(ic, id, ia);
+            return m;
+        }
+
+        [Fact]
+        public void ChainWalk_StopsAtJunctions_SameKeyThroughDegreeFourVertex()
+        {
+            // Box B (subdivided, so it has vertices on z = 0) crosses the top face z = 0 of box A in a square loop whose
+            // degree-4 edges all carry the same 4 patches (A inside B, A outside B, B above, B below). Tetrahedra D1, D2
+            // stand on A's top face (coplanar opposite stacks) with one base corner exactly on the loop, at the vertices
+            // w1 = (3, 2, 0) and w2 = (1, 2, 0) of B: the base edges make w1 and w2 junctions of boundary degree 4, while
+            // the loop edges on both sides of each keep the same 4-patch key. The chain walk must stop there (section
+            // 2.4): with one junction the loop is one open chain (the same reuse count as the closed loop), with two it
+            // is two chains (one reuse fewer). Walking through junctions (bndVertDeg >= 2) merges the chains again
+            // (forward walk) or never ends (backward walk, which has no loop check).
+            DMesh3 a = MakeBox(new Vector3d(0, 0, -2), new Vector3d(4, 4, 0));
+            DMesh3 b = MakeBox(new Vector3d(1, 1, -1), new Vector3d(3, 3, 1), sub: 2);
+            DMesh3 d1 = MakeTetrahedron(new Vector3d(3, 2, 0), new Vector3d(3.8, 1.6, 0), new Vector3d(3.8, 2.4, 0), new Vector3d(3.6, 2, 0.5));
+            DMesh3 d2 = MakeTetrahedron(new Vector3d(1, 2, 0), new Vector3d(0.2, 2.4, 0), new Vector3d(0.2, 1.6, 0), new Vector3d(0.4, 2, 0.5));
+
+            var (loop, loopOff) = RunDifferential(new[] { a, b }, Ops.Union, minMeshes: 1, minPatches: 1);
+            AssertBitIdentical(loop, loopOff);
+            Assert.True(loop.CellGraphChainReused > 0);
+            var (one, oneOff) = RunDifferential(new[] { a, b, d1 }, Ops.Union, minMeshes: 1, minPatches: 1);
+            AssertBitIdentical(one, oneOff);
+            Assert.Equal(loop.CellGraphChainReused, one.CellGraphChainReused);
+            var (two, twoOff) = RunDifferential(new[] { a, b, d1, d2 }, Ops.Union, minMeshes: 1, minPatches: 1);
+            AssertBitIdentical(two, twoOff);
+            Assert.Equal(loop.CellGraphChainReused - 1, two.CellGraphChainReused);
+            var (twoFirst, twoFirstOff) = RunDifferential(new[] { d1, d2, a, b }, Ops.Union, minMeshes: 1, minPatches: 1);
+            AssertBitIdentical(twoFirst, twoFirstOff);
+            Assert.Equal(loop.CellGraphChainReused - 1, twoFirst.CellGraphChainReused);
+        }
+
+        static DMesh3 MakeWedgeDirections(Vector2d d0, Vector2d d1)
+        {
+            // Closed triangular prism between the half-planes through the z axis in the directions d0 and d1 (CCW).
+            var m = new DMesh3();
+            int b0 = m.AppendVertex(new Vector3d(0, 0, -1));
+            int b1 = m.AppendVertex(new Vector3d(d0.x, d0.y, -1));
+            int b2 = m.AppendVertex(new Vector3d(d1.x, d1.y, -1));
+            int t0 = m.AppendVertex(new Vector3d(0, 0, 1));
+            int t1 = m.AppendVertex(new Vector3d(d0.x, d0.y, 1));
+            int t2 = m.AppendVertex(new Vector3d(d1.x, d1.y, 1));
+            m.AppendTriangle(b0, b2, b1);
+            m.AppendTriangle(t0, t1, t2);
+            m.AppendTriangle(b0, b1, t1);
+            m.AppendTriangle(b0, t1, t0);
+            m.AppendTriangle(b1, b2, t2);
+            m.AppendTriangle(b1, t2, t1);
+            m.AppendTriangle(b2, b0, t0);
+            m.AppendTriangle(b2, t0, t2);
+            return m;
+        }
+
+        [Theory]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        public void FastCase2_NearFlatCrease_UndecidedTurnFallsBackAndMatchesPerPatch(int pairing, bool swap)
+        {
+            // Four half-planes around the z axis, all gaps below pi (a convex degree-4 crease, no coplanar pair, so Fast
+            // Case 2) except that the directions (2, 0) and (2, 2e-30) are 1e-30 rad apart: their Orient3d is far below the
+            // filter's resolution (undecided), so the edge must fall back to radial_order. The two wedge pairings and the
+            // two mesh orders put the near-flat turn at each of the 4 positions of the Fast Case 2 check (the order
+            // starts at the edge's first piece), so accepting an undecided turn at any position is caught.
+            const double tiny = 1e-30;
+            Vector2d[] d = { new Vector2d(2, 0), new Vector2d(2, 2 * tiny), new Vector2d(-1, 1.75), new Vector2d(-1, -1.75) };
+            DMesh3 w1 = MakeWedgeDirections(d[pairing], d[pairing + 1]);
+            DMesh3 w2 = MakeWedgeDirections(d[pairing + 2], d[(pairing + 3) % 4]);
+            DMesh3[] meshes = swap ? new[] { w2, w1 } : new[] { w1, w2 };
+            var (on, off) = RunDifferential(meshes, Ops.Union, minMeshes: 1, minPatches: 1);
+            AssertBitIdentical(on, off);
+            Assert.Equal(0, on.CellGraphFastCase1);
+            Assert.Equal(0, on.CellGraphFastCase2);
+            Assert.Equal(1, on.CellGraphRadialFallbacks);
+        }
+
+        [Fact]
+        public void DisjointComponents_ParallelAnchorRays_EqualSerialAnyLoopOrderAndPerPatch()
+        {
+            // 3 meshes of 6 disjoint spheres each and a 19th sphere overlapping one of them: 18 cell-graph components, so 18 anchor
+            // rays, cast in parallel (cg_anchor_rays), each into its own slot. Repeated parallel runs, serial runs in
+            // the given order, backwards and in a seeded permutation, and the per-patch path all give the same bits.
+            var meshes = new DMesh3[3];
+            for (int m = 0; m < 3; ++m) {
+                meshes[m] = new DMesh3();
+                var editor = new MeshEditor(meshes[m]);
+                for (int k = 0; k < 6; ++k) {
+                    int idx = 3 * k + m;
+                    editor.AppendMesh(MakeSphere(new Vector3d(3.0 * (idx % 5), 3.0 * (idx / 5), 0), 1.0, 3));
+                }
+            }
+            // (sphere 17 of mesh 2 overlaps sphere 16 of mesh 1)
+            new MeshEditor(meshes[2]).AppendMesh(MakeSphere(new Vector3d(3.0 * (16 % 5) + 0.8, 3.0 * (16 / 5), 0), 1.0, 3));
+
+            var (on, off) = RunDifferential(meshes, Ops.Union, minMeshes: 3, minPatches: 1);
+            AssertBitIdentical(on, off);
+            Assert.Equal(18, on.CellGraphAnchorRays);
+            string bits = MeshBits(on.Result);
+            string prov = ProvenanceBits(on.ResultProvenance);
+            for (int rep = 0; rep < 2; ++rep) {
+                var (again, _) = RunDifferential(meshes, Ops.Union, minMeshes: 3, minPatches: 1);
+                Assert.Equal(bits, MeshBits(again.Result));
+                Assert.Equal(prov, ProvenanceBits(again.ResultProvenance));
+            }
+            foreach (int order in new[] { 0, -1, 7 }) {
+                bool wasSerial = gParallel.SerialOnThisThread;
+                int wasOrder = gParallel.SerialOrderOnThisThread;
+                gParallel.SerialOnThisThread = true;
+                gParallel.SerialOrderOnThisThread = order;
+                try {
+                    var serial = new ExactMeshBoolean(CloneAll(meshes), Ops.Union) {
+                        RecordCertificate = true,
+                        TrackFaceProvenance = true,
+                        CellGraphMinMeshes = 3,
+                        CellGraphMinPatches = 1
+                    };
+                    Assert.True(serial.Compute());
+                    Assert.True(serial.UsedCellGraph);
+                    Assert.Equal(18, serial.CellGraphAnchorRays);
+                    Assert.Equal(bits, MeshBits(serial.Result));
+                    Assert.Equal(prov, ProvenanceBits(serial.ResultProvenance));
+                    Assert.Equal(on.CertificateKeep, serial.CertificateKeep);
+                    Assert.Equal(on.CertificateFlip, serial.CertificateFlip);
+                } finally {
+                    gParallel.SerialOnThisThread = wasSerial;
+                    gParallel.SerialOrderOnThisThread = wasOrder;
+                }
+            }
         }
 
         [Fact]
