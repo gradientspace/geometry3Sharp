@@ -1270,9 +1270,12 @@ namespace g3
                     rederive_groups(beforeTris, beforeVerts, beforeGroup);
                 }
                 if (StrictRounding && Rounding.IsClean == false) {
+                    // (the head names a removed component that its coordinates resolve where nothing else remains, and the place of a defect is
+                    // given where one is located: #1805)
+                    Rounding.DescribeBlocker(out string head, out string at);
                     Error = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "rounding not clean within the bound {0:G3}: {1} intersecting pairs, {2} degenerate triangles, {7} contacts made by the rounding left, eg at {3:R} {4:R} {5:R}; the smallest edit rejected by the bound needed {6:G3}; {8} components kept that the bound took as thin (scale disparity); {10} components removed that their coordinates resolve (still defective, or changed by the repair){9}",
-                        new object[] { Rounding.MaxLength, Rounding.RemainingIntersections, Rounding.RemainingDegenerate, Rounding.RemainingDefectAt.x, Rounding.RemainingDefectAt.y, Rounding.RemainingDefectAt.z, Rounding.SmallestRejectedDrift, Rounding.RemainingFalseContacts, Rounding.ScaleDisparity, (Rounding.ScaleNotFinite ? "; the scale is not finite (a diagonal overflows), every edit rejected" : "") + (Rounding.OutsideRange ? "; the coordinates are outside the supported range (2^-200 .. 2^200), the rounding did not run" : "") + (Rounding.EvaluationLimitReached ? "; the repair stopped at its effort limit: the smallest rejected edit is the smallest of those proposed before it" : ""), Rounding.RemovedResolvable });
+                        "rounding not clean within the bound {0:G3}: {1}{2} intersecting pairs, {3} degenerate triangles, {4} contacts made by the rounding left{5}; the smallest edit rejected by the bound needed {6:G3}; {7} components kept that the bound took as thin (scale disparity); {8} components removed that their coordinates resolve (still defective, or changed by the repair){9}",
+                        new object[] { Rounding.MaxLength, head, Rounding.RemainingIntersections, Rounding.RemainingDegenerate, Rounding.RemainingFalseContacts, at, Rounding.SmallestRejectedDrift, Rounding.ScaleDisparity, Rounding.RemovedResolvable, (Rounding.ScaleNotFinite ? "; the scale is not finite (a diagonal overflows), every edit rejected" : "") + (Rounding.OutsideRange ? "; the coordinates are outside the supported range (2^-200 .. 2^200), the rounding did not run" : "") + (Rounding.EvaluationLimitReached ? "; the repair stopped at its effort limit: the smallest rejected edit is the smallest of those proposed before it" : "") });
                     Result = null;
                     ResultProvenance = null;
                     Status = BooleanStatus.RoundingNotClean;
