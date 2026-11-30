@@ -44,9 +44,15 @@ namespace geometry3Sharp.Tests
 
         internal static Mesh2Output RunChecked(Mesh2Input input)
         {
+            bool prevTags = QualityMesh2.Refiner.CheckTagsForTests;
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
             QualityMesh2.Refiner.CheckTagsForTests = true;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
             try { return new QualityMesh2Candidate().Run(input); }
-            finally { QualityMesh2.Refiner.CheckTagsForTests = false; }
+            finally {
+                QualityMesh2.Refiner.CheckTagsForTests = prevTags;
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         [Theory]

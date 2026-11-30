@@ -49,9 +49,15 @@ namespace geometry3Sharp.Tests
         public void HullWedge_HasNoCascade(double degrees, double angle)
         {
             var input = HullWedge(angle, degrees);
-            var output = new QualityMesh2Candidate().Run(input);
-            AssertValid(input, output, degrees + " at " + angle);
-            Assert.True(output.Triangles.Length <= 30, degrees + " at " + angle + ": " + output.Triangles.Length + " triangles");
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                var output = new QualityMesh2Candidate().Run(input);
+                AssertValid(input, output, degrees + " at " + angle);
+                Assert.True(output.Triangles.Length <= 30, degrees + " at " + angle + ": " + output.Triangles.Length + " triangles");
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         /// <summary> the wedge on a snap grid (a pixel of 2^-8), where its chains share pixels near the apex: valid (no pinch, no
@@ -62,9 +68,15 @@ namespace geometry3Sharp.Tests
         public void HullWedge_OnTheGrid_IsValid(double angle)
         {
             var input = HullWedge(angle, 2.6, 1.0 / 256);
-            var output = new QualityMesh2Candidate().Run(input);
-            AssertValid(input, output, "grid at " + angle);
-            Assert.True(output.Triangles.Length <= 40, "grid at " + angle + ": " + output.Triangles.Length + " triangles");
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                var output = new QualityMesh2Candidate().Run(input);
+                AssertValid(input, output, "grid at " + angle);
+                Assert.True(output.Triangles.Length <= 40, "grid at " + angle + ": " + output.Triangles.Length + " triangles");
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         public static IEnumerable<object[]> Similarities() => Similarity.All2D().Select(s => new object[] { s.Name });
