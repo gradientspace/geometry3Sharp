@@ -49,6 +49,7 @@ namespace geometry3Sharp.Tests
             MeshRoundingRepair r = op.Rounding;
             Assert.True(r.RemainingIntersections + r.RemainingDegenerate > 0, op.Error);
             Assert.Equal(0, r.RemovedResolvable);
+            Assert.Contains("2 intersecting pairs, 0 degenerate triangles, 0 contacts made by the rounding left, eg at ", op.Error);
             Assert.Equal(OldText(r), op.Error);
             Assert.DoesNotContain("resolvable component", op.Error);
             Assert.True(r.RemainingDefectLocated);
@@ -262,6 +263,24 @@ namespace geometry3Sharp.Tests
             r.DescribeBlocker(out string head, out string at);
             Assert.Equal("", head);
             Assert.Equal(string.Format(Inv, ", eg at {0:R} {1:R} {2:R}", p.x, p.y, p.z), at);
+        }
+
+        /// <summary>
+        /// the counts of the text are in their slots: with the pairs of RemainingDefect_TextIsAsBefore (2 pairs, no degenerate triangle,
+        /// no contact), a case with a tighter bound that leaves one degenerate triangle and no pair or contact; each count differs from
+        /// the others in one of the two, so that a swap of two arguments shows; compared with the text of master's format
+        /// </summary>
+        [Fact]
+        public void RemainingDegenerate_CountIsInItsSlot()
+        {
+            var (name, mesh) = SafeRoundingBoundTests.UtmCases().First(c => c.name == "Collinear k0 count 2 seed 1");
+            var op = new ExactMeshBoolean(new DMesh3(mesh), new DMesh3(), Ops.Union) { StrictRounding = true, RoundingMaxDisplacement = 1e-12 };
+            Assert.False(op.Compute(), name);
+            MeshRoundingRepair r = op.Rounding;
+            Assert.Equal(1, r.RemainingDegenerate);
+            Assert.Equal(0, r.RemainingIntersections + r.RemainingFalseContacts);
+            Assert.Contains("0 intersecting pairs, 1 degenerate triangles, 0 contacts made by the rounding left, eg at ", op.Error);
+            Assert.Equal(OldText(r), op.Error);
         }
     }
 }

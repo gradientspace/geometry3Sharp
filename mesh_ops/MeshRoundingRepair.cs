@@ -4376,6 +4376,7 @@ namespace g3
                 foreach (int[] comp in all)
                     triangles += comp.Length;
                 if (triangles == Mesh.TriangleCount) {
+                    // (the first guard is equivalent: a component kept in the loop for its volume has triangles that are not in all, so it never gets here)
                     if (scaleDisparityLocated == false && all.Count > 0 && all[0].Length > 0) {
                         AxisAlignedBox3d first = AxisAlignedBox3d.Empty;
                         foreach (int t in all[0]) {
