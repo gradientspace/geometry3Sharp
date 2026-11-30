@@ -13,12 +13,20 @@ namespace geometry3Sharp.Tests
     /// Fifth part of the value tests for the survivors of the mutation shard stryker-mesh-solid-pipeline-4 in SolidBooleanPipeline: the overlap test of two
     /// oriented boxes (ObbIntersects) against an independent separating-axis reference, the global scale exponent and the box of the batch predictor
     /// (TryGlobalScaleExp, IsFiniteBox), the mean degree and the Morton order against the exact overlap of rotated boxes, the advice of the inside-out refusal,
-    /// the tolerance of the invented-surface check and its measure, and the verdict of the rounding volume. Procedural inputs only; the name contains
+    /// the tolerance of the invented-surface check and its measure, the verdict of the rounding volume, and the component solids of a mesh (ComponentSolids,
+    /// RemoveThinSolids) with the exact winding and crossings of a shell (ShellIndex.ExactWinding, CrossingsAlong) and its box touch (Touch, BoxHolds). Procedural inputs only; the name contains
     /// "SolidBooleanPipelineFinalCheckTests" so that the test-case-filter of the solid-pipeline shards selects it.
     /// </summary>
     public class SolidBooleanPipelineFinalCheckTestsSurvivors5
     {
         const BindingFlags NS = BindingFlags.NonPublic | BindingFlags.Static;
+
+        // a private member that the test reaches by reflection: a rename fails here, by name, not with a NullReferenceException
+        static T Found<T>(T member, string name) where T : class
+        {
+            Assert.True(member != null, "the private member " + name + " of SolidBooleanPipeline is gone or renamed: update this test");
+            return member;
+        }
 
         static Vector3d P(double x, double y, double z) => new Vector3d(x, y, z);
 
@@ -381,7 +389,7 @@ namespace geometry3Sharp.Tests
         static bool ScaleExp(IReadOnlyList<DMesh3> meshes, out int e)
         {
             object[] args = { meshes, 0 };
-            bool ok = (bool)typeof(SolidBooleanPipeline).GetMethod("TryGlobalScaleExp", NS).Invoke(null, args);
+            bool ok = (bool)Found(typeof(SolidBooleanPipeline).GetMethod("TryGlobalScaleExp", NS), "TryGlobalScaleExp").Invoke(null, args);
             e = (int)args[1];
             return ok;
         }
@@ -444,7 +452,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void IsFiniteBox_NeedsEveryComponentOfTheCenterTheAxesAndTheExtentFinite()
         {
-            MethodInfo isFinite = typeof(SolidBooleanPipeline).GetMethod("IsFiniteBox", NS);
+            MethodInfo isFinite = Found(typeof(SolidBooleanPipeline).GetMethod("IsFiniteBox", NS), "IsFiniteBox");
             Func<Box3d, bool> check = b => (bool)isFinite.Invoke(null, new object[] { b });
             var good = new Box3d(P(1, 2, 3), Vector3d.AxisX, Vector3d.AxisY, Vector3d.AxisZ, P(1, 2, 3));
             Assert.True(check(good));
@@ -464,7 +472,8 @@ namespace geometry3Sharp.Tests
 
         // ---- the Morton order ----
 
-        // the 30-bit key of the definition: each center is quantized to 10 bits of its box over the centers (x the most significant bit of each triple)
+        // the 30-bit key of the definition: each center is quantized to 10 bits of its box over the centers (x the most significant bit of each triple).
+        // The quantization repeats the library's formula; what this reference checks independently is the bit interleave and the order (key, then index)
         static long ReferenceMortonKey(Vector3d c, Vector3d min, Vector3d span)
         {
             Func<double, double, double, int> q = (v, lo, sp) => sp > 0 ? Math.Min(1023, (int)Math.Floor((v - lo) / sp * 1023.0)) : 0;
@@ -602,6 +611,7 @@ namespace geometry3Sharp.Tests
         {
             const double safety = SolidBooleanPipeline.InventedSurfaceSafety, ulps = SolidBooleanPipeline.InventedSurfaceUlps;
             double ulp1 = Math.Pow(2, -52);
+            // (the exact Assert.Equal checks below pin the order of evaluation safety * (rounding + snap) on purpose: the scaling by 2^k is bit-exact only with it)
             Assert.Equal(safety * 0.5, SolidBooleanPipeline.InventedSurfaceToleranceOf(0.5, 1, 0));
             Assert.Equal(safety * ulps * ulp1, SolidBooleanPipeline.InventedSurfaceToleranceOf(0, 1, 0));
             Assert.Equal(safety * ulps * ulp1 * 4, SolidBooleanPipeline.InventedSurfaceToleranceOf(0, 4.5, 0));
@@ -610,6 +620,7 @@ namespace geometry3Sharp.Tests
             // no cell (0) and no sense of one (negative) add nothing
             Assert.Equal(safety * 0.5, SolidBooleanPipeline.InventedSurfaceToleranceOf(0.5, 1, -2));
             Assert.Equal(safety * 0.5, SolidBooleanPipeline.InventedSurfaceToleranceOf(0.5, 1, 0));
+            // (the exact comparisons pin the order of evaluation safety * (rounding + snap) on purpose: every term is a power-of-two multiple, so it is exact)
             // the exact power-of-two scaling of the inputs scales the tolerance exactly
             double t = SolidBooleanPipeline.InventedSurfaceToleranceOf(0.375, 3, 0.25);
             Assert.Equal(t * 1024, SolidBooleanPipeline.InventedSurfaceToleranceOf(0.375 * 1024, 3 * 1024, 0.25 * 1024));
@@ -618,7 +629,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void UlpOf_IsTheUnitOfTheLastPlaceOfThePowerOfTwoBelowTheValue_AndZeroWhereItHasNoSense()
         {
-            MethodInfo m = typeof(SolidBooleanPipeline).GetMethod("ulpOf", NS);
+            MethodInfo m = Found(typeof(SolidBooleanPipeline).GetMethod("ulpOf", NS), "ulpOf");
             Func<double, double> ulp = x => (double)m.Invoke(null, new object[] { x });
             Assert.Equal(Math.Pow(2, -52), ulp(1));
             Assert.Equal(Math.Pow(2, -52), ulp(1.999));
@@ -685,7 +696,7 @@ namespace geometry3Sharp.Tests
             var cts = new CancellationTokenSource();
             cts.Cancel();
             var cancelled = new SolidBooleanPipeline(new List<DMesh3> { sphere, RoundingThinVolumeTests.Box(P(5, 5, 5), P(6, 6, 6)) }, ExactMeshBoolean.Operations.Union) { Cancellation = cts.Token };
-            MethodInfo measure = typeof(SolidBooleanPipeline).GetMethod("measureInventedSurface", BindingFlags.NonPublic | BindingFlags.Instance);
+            MethodInfo measure = Found(typeof(SolidBooleanPipeline).GetMethod("measureInventedSurface", BindingFlags.NonPublic | BindingFlags.Instance), "measureInventedSurface");
             Assert.False((bool)measure.Invoke(cancelled, new object[] { sphere }));
 
             // an extended sheet is a reference too, and its coordinates count for the tolerance: the tolerance follows the largest coordinate of all
@@ -696,7 +707,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(SolidBooleanPipeline.InventedSurfaceToleranceOf(0, 2, 0), plain);
             var ext = new SortedDictionary<int, DMesh3> { { 1, Tri(P(0, 0, 0), P(4096, 0, 0), P(0, 1, 0)) } };
             // (relies on the contract of the private field `extended`: the sheets that the run uses in place of the inputs, by input index; the run sets it, here it is set by hand)
-            typeof(SolidBooleanPipeline).GetField("extended", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(p, ext);
+            Found(typeof(SolidBooleanPipeline).GetField("extended", BindingFlags.NonPublic | BindingFlags.Instance), "extended").SetValue(p, ext);
             Assert.True((bool)measure.Invoke(p, new object[] { cube }));
             Assert.Equal(SolidBooleanPipeline.InventedSurfaceToleranceOf(0, 4096, 0), p.Report.InventedSurfaceTolerance);
             Assert.True(p.Report.InventedSurfaceTolerance > plain);

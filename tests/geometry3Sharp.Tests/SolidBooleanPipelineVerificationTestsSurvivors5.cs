@@ -21,7 +21,17 @@ namespace geometry3Sharp.Tests
     {
         const ExactMeshBoolean.Operations U = ExactMeshBoolean.Operations.Union;
         const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
-        static readonly Type AccType = typeof(SolidBooleanPipeline).GetNestedType("BatchUnionAccumulator", BindingFlags.NonPublic);
+        static readonly Type AccType = Found(typeof(SolidBooleanPipeline).GetNestedType("BatchUnionAccumulator", BindingFlags.NonPublic), "SolidBooleanPipeline.BatchUnionAccumulator");
+
+        // a private member that the test reaches by reflection: a rename fails here, by name, not with a NullReferenceException
+        static T Found<T>(T member, string name) where T : class
+        {
+            Assert.True(member != null, "the private member " + name + " of SolidBooleanPipeline is gone or renamed: update this test");
+            return member;
+        }
+
+        static readonly string[] ConsumeParameters = { "op", "opActive", "checkInsideOut", "singleRawRightIndex", "isRoot", "nodeLabel", "needThinChange",
+            "batchExactFloor", "acc", "clock", "total", "levelMaxBound", "resultMesh", "thinOnly", "thinExplained" };
 
         static Vector3d P(double x, double y, double z) => new Vector3d(x, y, z);
         static DMesh3 Box(Vector3d lo, Vector3d hi) => RoundingThinVolumeTests.Box(lo, hi);
@@ -53,7 +63,7 @@ namespace geometry3Sharp.Tests
             public DMesh3 Mesh;
             public double ThinExplained, Level;
             public Stopwatch Clock;
-            public T Get<T>(string field) => (T)AccType.GetField(field).GetValue(Acc);
+            public T Get<T>(string field) => (T)Found(AccType.GetField(field), "BatchUnionAccumulator." + field).GetValue(Acc);
         }
 
         static Consumed Consume(SolidBooleanPipeline p, ExactMeshBoolean op, List<int> opActive, int raw, bool isRoot, bool needThin = false, double floor = 0,
@@ -61,13 +71,28 @@ namespace geometry3Sharp.Tests
         {
             var c = new Consumed { Pipeline = p, Acc = Activator.CreateInstance(AccType, true), Clock = Stopwatch.StartNew() };
             var total = Stopwatch.StartNew();
+            MethodInfo method = Found(typeof(SolidBooleanPipeline).GetMethod("consumeBatchOpResult", NP), "consumeBatchOpResult");
+            // (neighbouring parameters share types: a reordering in the library must fail here, not run with swapped inputs)
+            Assert.Equal(ConsumeParameters, method.GetParameters().Select(x => x.Name).ToArray());
             object[] args = { op, opActive, check ?? (opActive != null || raw >= 0), raw, isRoot, label, needThin, floor, c.Acc, c.Clock, total, level, null, false, 0.0 };
-            c.Ok = (bool)typeof(SolidBooleanPipeline).GetMethod("consumeBatchOpResult", NP).Invoke(p, args);
-            c.Level = (double)args[11];
-            c.Mesh = (DMesh3)args[12];
-            c.ThinOnly = (bool)args[13];
-            c.ThinExplained = (double)args[14];
+            Func<string, int> at = name => Array.IndexOf(ConsumeParameters, name);
+            c.Ok = (bool)method.Invoke(p, args);
+            c.Level = (double)args[at("levelMaxBound")];
+            c.Mesh = (DMesh3)args[at("resultMesh")];
+            c.ThinOnly = (bool)args[at("thinOnly")];
+            c.ThinExplained = (double)args[at("thinExplained")];
             return c;
+        }
+
+        // two overlapping rotated 1 x 1 x 1e-11 plates: their union is thinner than the length of its own rounding
+        static List<DMesh3> RotatedThinPlates()
+        {
+            Quaterniond q = Quaterniond.AxisAngleD(new Vector3d(0.3, 0.5, 0.81).Normalized, 23);
+            DMesh3 plateA = new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
+            DMesh3 plateB = new GridBox3Generator { Box = new Box3d(new Vector3d(0.1, 0.1, 2e-12), new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
+            MeshTransforms.Rotate(plateA, Vector3d.Zero, q);
+            MeshTransforms.Rotate(plateB, Vector3d.Zero, q);
+            return new List<DMesh3> { plateA, plateB };
         }
 
         static SolidBooleanPipeline Pipe(params DMesh3[] inputs) => new SolidBooleanPipeline(inputs.ToList(), U);
@@ -428,12 +453,8 @@ namespace geometry3Sharp.Tests
         {
             // two overlapping rotated 1 x 1 x 1e-11 plates: the union is thinner than the length of its own rounding, whose change of the volume is
             // that of the thin parts
-            Quaterniond q = Quaterniond.AxisAngleD(new Vector3d(0.3, 0.5, 0.81).Normalized, 23);
-            DMesh3 plateA = new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
-            DMesh3 plateB = new GridBox3Generator { Box = new Box3d(new Vector3d(0.1, 0.1, 2e-12), new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
-            MeshTransforms.Rotate(plateA, Vector3d.Zero, q);
-            MeshTransforms.Rotate(plateB, Vector3d.Zero, q);
-            List<DMesh3> plates = new List<DMesh3> { plateA, plateB };
+            List<DMesh3> plates = RotatedThinPlates();
+            DMesh3 plateA = plates[0], plateB = plates[1];
             ExactMeshBoolean op = Run(plates, o => o.RecordCertificate = true, true);
             Assert.Equal(ExactMeshBoolean.BooleanStatus.RoundingNotClean, op.Status);
             Assert.True(SolidBooleanPipeline.OnlyThinComponents(op.Rounding));
@@ -586,11 +607,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void TheRoundingVolumes_OfABatchedRun_AreTheRootsAndTheSumOfTheChangesOfAllNodes()
         {
-            Quaterniond q = Quaterniond.AxisAngleD(new Vector3d(0.3, 0.5, 0.81).Normalized, 23);
-            DMesh3 plateA = new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
-            DMesh3 plateB = new GridBox3Generator { Box = new Box3d(new Vector3d(0.1, 0.1, 2e-12), new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
-            MeshTransforms.Rotate(plateA, Vector3d.Zero, q);
-            MeshTransforms.Rotate(plateB, Vector3d.Zero, q);
+            List<DMesh3> plates = RotatedThinPlates();
+            DMesh3 plateA = plates[0], plateB = plates[1];
             var ops = new List<ExactMeshBoolean>();
             var p = new SolidBooleanPipeline(new List<DMesh3> { plateA, plateB, Cube(200, 0, 0, 2), Cube(201, 0, 0, 2) }, U) {
                 BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
