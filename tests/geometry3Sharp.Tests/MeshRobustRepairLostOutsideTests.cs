@@ -132,6 +132,38 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void Measure_KeptAndLostSamplesMixed_TheOutsideFlagsFollowTheLostSamples()
+        {
+            // the unit box's 12 triangles (kept: on the result) first, then the triangle through its top face (all lost): the flags of the lost
+            // samples are indexed by lost sample, not by sample
+            Vector3d a = new Vector3d(0.5, 0.25, 0.5), b = new Vector3d(0.5, 0.75, 0.5), c = new Vector3d(0.5, 0.5, 1.5);
+            DMesh3 input = UnitBox();
+            input.AppendTriangle(input.AppendVertex(a), input.AppendVertex(b), input.AppendVertex(c));
+            int k = MeshRobustRepairLostArea.SubdivisionsOf(0.25, 6.25 / 13, MeshRobustRepairLostArea.SubdivisionsFor(13));
+            Vector3d[] samples = MeshRobustRepairLostArea.SamplePoints(a, b, c, k);
+            int above = samples.Count(q => q.z > 1);
+            Assert.InRange(above, 1, samples.Length - 1);
+            var rep = MeshRobustRepairLostArea.Measure(input, UnitBox(), 1e-3);
+            Assert.Equal(0.25, rep.LostArea, 12);
+            Assert.Equal(0.25 * above / samples.Length, rep.LostOutsideArea, 12);
+        }
+
+        [Fact]
+        public void Measure_AcrossBatches_ParallelEqualsSerial()
+        {
+            // a sheet of 3200 triangles through the box's top face (16 samples each: more than one batch of samples), its triangles in the order
+            // of increasing height: the first batch is mostly inside the box, the second mostly above it
+            DMesh3 input = UnitBox();
+            MeshEditor.Append(input, Sheet((u, v) => new Vector3d(0.5, 0.25 + 0.5 * v, 0.25 + 1.5 * u), 40));
+            var par = MeshRobustRepairLostArea.Measure(input, UnitBox(), 1e-6, true);
+            var ser = MeshRobustRepairLostArea.Measure(input, UnitBox(), 1e-6, false);
+            Assert.True(par.Samples > par.PeakBatchSamples, "more than one batch");
+            Assert.Equal(0.75, par.LostArea, 9);
+            Assert.Equal(0.375, par.LostOutsideArea, 9);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(par.LostOutsideArea), BitConverter.DoubleToInt64Bits(ser.LostOutsideArea));
+        }
+
+        [Fact]
         public void Off_NaN_AndReuseResets()
         {
             var off = new MeshRobustRepair(BoxWithSheetThroughTop());
