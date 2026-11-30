@@ -307,6 +307,9 @@ namespace gs
     ///     true, also with RequireCertified, with Certified true, no lines and MinLineDistance double.MaxValue. It
     ///     means that no line exists and nothing was certified: check Lines.
     ///
+    /// DistanceGuaranteed says in one flag whether Success comes with the distance guarantee of the mode: true for Horizontal, for Guaranteed
+    /// if Certified, never for AlongSurface (#1833).
+    ///
     /// NoData and outliers: an edge near the sources (within the reach of the mode) with an end at NoDataValue, or
     /// steeper than MaxTerrainSlope, makes Compute fail with Status NoDataVertex or OutlierVertex and the vertices in
     /// OutlierVertices; the refinement does not start. A single vertex at z = -9999 (a nodata value) next to a source
@@ -454,6 +457,14 @@ namespace gs
         /// ExcessTolerance beyond it along the terrain
         /// </summary>
         public bool Certified;
+        /// <summary>
+        /// The lines keep the distance, certified, as far as the mode promises it: true after a successful Compute in Horizontal mode (within Tolerance of
+        /// SafetyDistance) and in Guaranteed mode only if Certified (at least SafetyDistance, at most ExcessTolerance beyond it); false in AlongSurface
+        /// mode always (no distance guarantee: a measurement by MeasureAlongSurface is not a certificate, so it does not set it) and after a Compute
+        /// that returned false. Success alone does not say it (#1833); with no lines (sources off the terrain, a distance beyond it) it is true
+        /// in Horizontal mode and, as Certified, in Guaranteed mode: there is nothing that could be wrong
+        /// </summary>
+        public bool DistanceGuaranteed;
         /// <summary> Guaranteed: points per edge used for the bound </summary>
         public int UsedSteinerPoints;
         /// <summary>
@@ -508,6 +519,7 @@ namespace gs
             Status = Statuses.Failed;
             bool ok = compute();
             Status = ok ? Statuses.Success : failStatus;
+            DistanceGuaranteed = ok && (Mode == Modes.Horizontal || (Mode == Modes.Guaranteed && Certified));
             return ok;
         }
         Statuses failStatus;
@@ -526,7 +538,7 @@ namespace gs
         {
             Lines.Clear(); Excess.Clear(); OutlierVertices.Clear();
             segments = null;
-            MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; UsedSteinerPoints = 0;
+            MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; DistanceGuaranteed = false; UsedSteinerPoints = 0;
             RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null;
             MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
         }
