@@ -247,6 +247,20 @@ namespace geometry3Sharp.Tests
             Assert.Equal(121, res.Mesh.Triangles.Count);
         }
 
+        /// <summary>
+        /// Candidates of the (2,1) move with the same smallest fan angle bit for bit (on the symmetric area-refined square): the earlier
+        /// wins. Pinned like a golden row (measured 2026-11-30: 1361 triangles; 1363 when the later one wins)
+        /// </summary>
+        [Fact]
+        public void Coarsening_CandidateTie_TheEarlierWins()
+        {
+            var input = new B().Square(1).Area(1.0 / 1024).Min(20).Build();
+            input.ConstrainedQuality = true;
+            var res = Run(input, new QualityMesh2 { MinAngle = 20, MaxArea = 1.0 / 1024, CoarseningRounds = 30 });
+            AssertOracleClean(input, res);
+            Assert.Equal(1361, res.Mesh.Triangles.Count);
+        }
+
         /// <summary> holes, regions with areas, a locked segment, the snap grid and MaxAngle: every bound kept, oracle valid </summary>
         [Fact]
         public void Coarsening_HolesRegionsAreasLockedGridAndMaxAngle_OracleValid()
