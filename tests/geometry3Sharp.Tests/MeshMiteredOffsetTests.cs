@@ -1893,6 +1893,73 @@ namespace geometry3Sharp.Tests
             Assert.True(tree.WindingNumber(new Vector3d(-0.5 * d, -0.5 * d, -0.5 * d)) < 0.5, "the corner octant outside the fan is filled");
         }
 
+        [Theory]
+        [InlineData(600)] [InlineData(400)] [InlineData(120)] [InlineData(-120)] [InlineData(-400)] [InlineData(-600)]
+        public void FarFromOrigin_PowerOfTwoScales_GiveTheScaledResultBitForBit(int exponent)
+        {
+            // A box at (1,1,1) of edge 1/32 and its copy scaled by 2^exponent (translation included, so the whole input is
+            // scaled exactly): the result is the scaled result, bit for bit (the class contract). Beyond 2^+-100 the
+            // world-coordinate cleanliness check runs on an exponent-shifted copy (extreme_world_shift: squares of 2^+-400
+            // coordinates would overflow or underflow; mutation shard mitered-offset-2).
+            DMesh3 unit = Box(Vector3d.One, Vector3d.One + new Vector3d(1.0 / 32, 1.0 / 32, 1.0 / 32));
+            double s = Math.Pow(2, exponent);
+            DMesh3 scaled = new DMesh3(unit);
+            foreach (int vid in scaled.VertexIndices())
+                scaled.SetVertex(vid, s * scaled.GetVertex(vid));
+            foreach (var mode in new[] { MeshMiteredOffset.OffsetModes.Outward, MeshMiteredOffset.OffsetModes.Inward }) {
+                var a = new MeshMiteredOffset { Mesh = unit, Mode = mode, Distance = 1.0 / 320 };
+                var b = new MeshMiteredOffset { Mesh = scaled, Mode = mode, Distance = s / 320 };
+                Assert.True(a.Compute(), a.Error);
+                Assert.True(b.Compute(), mode + " at 2^" + exponent + ": " + b.Error);
+                Assert.True(b.RoundingClean);
+                DMesh3 back = new DMesh3(b.Result);
+                foreach (int vid in back.VertexIndices())
+                    back.SetVertex(vid, back.GetVertex(vid) / s);
+                Assert.Equal("", Invariance.Difference(a.Result, back));
+            }
+        }
+
+        [Fact]
+        public void SliverRefusals_NameTheirReason_InEveryMode()
+        {
+            // (mutation shard mitered-offset-2: the sliver checks of Outward / Inward and of DoubleSided)
+            // A closed degenerate sliver tetrahedron on a cube edge breaks the surface adjacency: refused in both solid modes
+            DMesh3 edgeSliver = Box(Vector3d.Zero, Vector3d.One);
+            int sa = edgeSliver.AppendVertex(new Vector3d(1, 0, 0)), sb = edgeSliver.AppendVertex(new Vector3d(1, 1, 0));
+            int sc = edgeSliver.AppendVertex(new Vector3d(1 + 1e-13, 0.5, 0)), sd = edgeSliver.AppendVertex(new Vector3d(1 + 1e-13, 0.5, 1e-13));
+            edgeSliver.AppendTriangle(sa, sb, sc);
+            edgeSliver.AppendTriangle(sa, sd, sb);
+            edgeSliver.AppendTriangle(sb, sd, sc);
+            edgeSliver.AppendTriangle(sa, sc, sd);
+            // An exactly cancelling invalid pair is accepted in both: the offset and the inset of the cube
+            DMesh3 cancelled = Box(Vector3d.Zero, Vector3d.One);
+            int p0 = cancelled.AppendVertex(new Vector3d(0, 0, 0)), p1 = cancelled.AppendVertex(new Vector3d(0.5, 0, 0)), p2 = cancelled.AppendVertex(new Vector3d(1, 0, 0));
+            cancelled.AppendTriangle(p0, p1, p2);
+            cancelled.AppendTriangle(p0, p2, p1);
+            foreach (var (mode, volume) in new[] { (MeshMiteredOffset.OffsetModes.Outward, 1.2 * 1.2 * 1.2), (MeshMiteredOffset.OffsetModes.Inward, 0.8 * 0.8 * 0.8) }) {
+                var rejected = new MeshMiteredOffset { Mesh = edgeSliver, Mode = mode, Distance = 0.1 };
+                Assert.False(rejected.Compute());
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, rejected.Status);
+                Assert.Contains("degenerate or sliver triangles that break surface adjacency", rejected.Error);
+                var accepted = new MeshMiteredOffset { Mesh = cancelled, Mode = mode, Distance = 0.1 };
+                Assert.True(accepted.Compute(), mode + ": " + accepted.Error);
+                AssertClean(accepted.Result, mode + " cancelled pair");
+                Assert.Equal(volume, Volume(accepted.Result), 9);
+            }
+            // An open sheet with a sliver sharing edges with valid faces: refused in DoubleSided with its own reason
+            var sheet = new DMesh3();
+            int a = sheet.AppendVertex(new Vector3d(0, 0, 0)), b = sheet.AppendVertex(new Vector3d(1, 0, 0)), c = sheet.AppendVertex(new Vector3d(1, 1, 0));
+            int dd = sheet.AppendVertex(new Vector3d(0, 1, 0)), p = sheet.AppendVertex(new Vector3d(0.5, 0.5 - 1e-13, 0));
+            sheet.AppendTriangle(a, b, p);
+            sheet.AppendTriangle(b, c, p);
+            sheet.AppendTriangle(a, p, c);
+            sheet.AppendTriangle(a, c, dd);
+            var ds = new MeshMiteredOffset { Mesh = sheet, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = 0.05 };
+            Assert.False(ds.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, ds.Status);
+            Assert.Contains("open sheet contains uncancelled degenerate or sliver triangles", ds.Error);
+        }
+
         [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
