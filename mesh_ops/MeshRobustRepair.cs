@@ -1162,7 +1162,7 @@ namespace gs
             else
                 SolidifyReason = NotCleanReason(Solidify.Result, CheckSelfIntersections);
             // (#1882) a part of the input that the grid does not resolve (the grid is sized from the box of all triangles), replaced by a blob or a speck
-            List<MeshRobustRepairSolidifyGuard.Part> solidifyParts = solidified && MinVolumeIoU > 0 ? MeshRobustRepairSolidifyGuard.Parts(solidifyFrom) : null;
+            List<MeshRobustRepairSolidifyGuard.Part> solidifyParts = MinVolumeIoU > 0 ? MeshRobustRepairSolidifyGuard.Parts(solidifyFrom) : null;
             bool solidifyCoarse = solidified && solidify_too_coarse(solidifyParts);
             end_phase("solidify.check");
             if (SolidifyReason != "" && AlphaWrapFallback) {
@@ -1199,6 +1199,10 @@ namespace gs
                     if (guardInput != null && (lostPartInput != null ? few_parts(guardInput) : far_apart_parts(guardInput))
                         && wrap_too_coarse(guardInput, AlphaWrap.UsedAlpha + AlphaWrap.UsedOffset))
                         WrapReason = WrapTooCoarse;
+                    // (#1882, #1930) the same per-part guard as for the solidify, with alpha for the cell: a part below about 16 alpha that the wrap
+                    // replaces by a blob (also for more than MaxFarParts components, where the guard above does not run)
+                    else if (solidifyParts != null && MeshRobustRepairSolidifyGuard.TooCoarse(solidifyParts, AlphaWrap.Result, AlphaWrap.UsedAlpha))
+                        WrapReason = WrapPartNotKept;
                     else {
                     AlphaWrapTriangles = AlphaWrap.Result.TriangleCount;
                     DMesh3 raw = AlphaWrap.Result;
@@ -1306,6 +1310,13 @@ namespace gs
             return true;
         }
 
+        /// <summary>
+        /// WrapReason when the alpha wrap is not taken because it does not keep a part of the input that is small against alpha (#1882, #1930): the
+        /// guard of SolidifyTooCoarse with alpha for the cell size (a part whose diagonal spans fewer than 16 alpha: its volume in the wrap differs from
+        /// its own by more than 25 %, or the wrap merges it with another part). Then the solidify result is judged as when the wrap fails. Only with
+        /// MinVolumeIoU &gt; 0; for any number of components up to 4096 (the WrapTooCoarse guard stops at 64)
+        /// </summary>
+        public const string WrapPartNotKept = "wrap rejected: a part of the input is small against alpha and its volume is not kept (parts far apart compared to their size)";
         /// <summary>
         /// SolidifyReason (and ResultReason, if neither the wrap is taken) when the solidify result does not keep a part of the input that its grid
         /// does not resolve (#1882): the grid is sized from the box of all triangles, so where parts lie far apart a cell can be as large as a small
