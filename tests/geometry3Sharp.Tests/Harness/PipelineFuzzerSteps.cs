@@ -59,6 +59,9 @@ namespace geometry3Sharp.Tests
                 case MeshOffset.Status.Empty:
                     if (d < 0) return FuzzStepResult.Skip();        // the inset is beyond the thickness: documented
                     return FuzzStepResult.Fail("Empty for an outset");
+                case MeshOffset.Status.NotResolved:
+                    if (d < 0) return FuzzStepResult.Skip();        // an inset that may have left a part thinner than the grid: documented (try SuggestedCellSize)
+                    return FuzzStepResult.Fail("NotResolved for an outset");
                 case MeshOffset.Status.GridTooLarge:
                     return FuzzStepResult.Skip();
                 default:
