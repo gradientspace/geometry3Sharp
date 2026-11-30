@@ -1960,6 +1960,33 @@ namespace geometry3Sharp.Tests
             Assert.Contains("open sheet contains uncancelled degenerate or sliver triangles", ds.Error);
         }
 
+        [Theory]
+        [InlineData(1.0, 0.1)] [InlineData(2.0, 0.05)] [InlineData(3.5, 0.1)]
+        public void RazorFold_DoubleSided_IsTheSlabExtendedByTheClampedMiter(double miterLimit, double d)
+        {
+            // A sheet folded back by exactly 180 degrees along x = 0 (the unit square and the strip [0, 0.8] x [0, 1] on top of
+            // it, coplanar): thickened it is the slab x in [0, 1], z in [-d, d], extended past the fold by the miter, which is
+            // infinite at 180 degrees and clamped at MiterLimit * d: the box x in [-MiterLimit d, 1]. (mutation shard
+            // mitered-offset-2: the razor-fold wedge)
+            var fold = new DMesh3();
+            int e0 = fold.AppendVertex(new Vector3d(0, 0, 0)), e1 = fold.AppendVertex(new Vector3d(0, 1, 0)), e2 = fold.AppendVertex(new Vector3d(1, 0, 0));
+            int e3 = fold.AppendVertex(new Vector3d(1, 1, 0)), e4 = fold.AppendVertex(new Vector3d(0.8, 0, 0)), e5 = fold.AppendVertex(new Vector3d(0.8, 1, 0));
+            fold.AppendTriangle(e0, e1, e3);
+            fold.AppendTriangle(e0, e3, e2);
+            fold.AppendTriangle(e1, e0, e4);
+            fold.AppendTriangle(e1, e4, e5);
+            var op = new MeshMiteredOffset { Mesh = fold, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = d, MiterLimit = miterLimit };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "razor fold");
+            Assert.Equal(8 + 1, op.PolyhedraCount);      // two prisms per triangle and the razor-fold wedge
+            Assert.Equal((1 + miterLimit * d) * 2 * d, Volume(op.Result), 12);
+            AxisAlignedBox3d bb = op.Result.CachedBounds;
+            Assert.Equal(-miterLimit * d, bb.Min.x, 12);
+            Assert.Equal(1.0, bb.Max.x, 12);
+            Assert.Equal(-d, bb.Min.z, 12);
+            Assert.Equal(d, bb.Max.z, 12);
+        }
+
         [Fact]
         public void SimultaneousSpikeClamp_AsymmetricTwoSpikePyramid_BoundsAllObliqueApices()
         {
