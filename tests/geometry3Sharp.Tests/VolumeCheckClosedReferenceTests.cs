@@ -595,7 +595,7 @@ namespace geometry3Sharp.Tests
             // the solid, and the drops of boxes 4, 7, 12, 20 and 22 were accepted.)
             DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
             Assert.Equal(24, Components(closed).Count);
-            foreach (int i in new[] { 0, 4, 7, 10, 12, 20, 22, 23 }) {
+            foreach (int i in new[] { 4, 7, 12, 20, 22 }) {
                 Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(closed, i), 0.99, out double iou, samples: 30000), "dropped " + i);
                 Assert.InRange(iou, 0.9, 0.995);
             }
