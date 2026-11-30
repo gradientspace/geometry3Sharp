@@ -146,8 +146,12 @@ namespace gs
         /// another is flipped too: ComponentsFlippedByNesting, NestingReadingsIoU, #1609) is > 0.5, inside the result likewise. 1 = same
         /// solid. Also returns the parts of the input solid missing in the result (eg lost thin walls) and the result
         /// solid not in the input (eg filled cavities), relative to the input solid. NaN if the input encloses no
-        /// volume (eg a single open sheet), 0 if the input has no triangles, and 0 (missing and extra NaN) if the
-        /// input's solid is too small to be hit by the samples at all (then the result's solid is far larger).
+        /// volume (eg a single open sheet: it has no closed component of nonzero volume either), 0 if the input has no
+        /// triangles, and 0 (missing and extra NaN) if the input's solid is too small to be hit by the samples at all
+        /// (then the result's solid is far larger). If the oriented copy encloses nothing although the input has closed
+        /// components of nonzero volume (far open parts can decide the sign of the whole and turn the closed solids
+        /// inside out, #1932), the reference is the solid of those closed components alone (each outward unless a cavity by
+        /// its nesting, MeshPostRepairCleanup.FindInvertedComponents), so the result is not accepted by default.
         /// Estimated from samples random points (fixed seed, so repeatable) in the bounds of the triangles of both
         /// meshes, or, for meshes with up to MaxSampledComponents components, only near the components (where the
         /// winding number can reach 0.5), so components far apart are sampled as densely as a single one; small
@@ -237,8 +241,9 @@ namespace gs
         /// estimates the same IoU with less variance and fewer samples (docs/design/VOLUME_CHECK_SAMPLING.md).
         /// Otherwise (open meshes) the samples are those of VolumeIoU: with all of them (results close to minIoU) the
         /// answer and iou are those of VolumeIoU.
-        /// iou is the estimate from the samples used; NaN (and true) if the input encloses no volume,
-        /// as VolumeIoU (no solid to compare with); 0 (and false) if its solid is too small to be hit by the samples.
+        /// iou is the estimate from the samples used; NaN (and true) if the input encloses no volume (no closed
+        /// component of nonzero volume and no solid in its oriented copy), as VolumeIoU (no solid to compare with; the
+        /// closed components stand in for an oriented copy without a solid, #1932); 0 (and false) if its solid is too small to be hit by the samples.
         /// Typically 10-30x cheaper than VolumeIoU for results that clearly agree with the input.
         /// </summary>
         public static bool VolumeIoUAtLeast(DMesh3 input, DMesh3 result, double minIoU, out double iou, int samples = 100000, int seed = 1, double z = 4)

@@ -170,7 +170,10 @@ namespace gs
         /// cavity; orient the reference first if that is wanted, eg WindingContouring.OrientedCopy) and of the mesh,
         /// and the parts of the reference's solid missing in the mesh and the mesh's solid not in the reference, relative
         /// to the reference's solid. NaN (all three) if the reference encloses no volume (eg an open sheet); 0 (missing and
-        /// extra NaN) if its solid is too small to be hit by the samples
+        /// extra NaN) if its solid is too small to be hit by the samples. If the reference so reversed has no solid although it
+        /// has closed components of nonzero volume (far open parts can decide the sign of the whole and turn the closed solids
+        /// inside out, #1932), the reference is the solid of its closed components alone, each outward unless a cavity by
+        /// its nesting (as MeshRepairMetrics.VolumeIoU), for VolumeIoU and OuterVolumeIoU
         /// </summary>
         public double VolumeIoU = double.NaN, VolumeMissing = double.NaN, VolumeExtra = double.NaN;
         /// <summary>
