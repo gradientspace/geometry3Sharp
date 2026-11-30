@@ -216,15 +216,15 @@ namespace geometry3Sharp.Tests
         [Theory]
         [InlineData("f 1 2 9")]
         [InlineData("f 0 1 2")]
-        public void OBJReader_InvalidFaceIndex_WarnsInsteadOfThrowing(string badFace)
+        public void OBJReader_InvalidFaceIndex_IsAnErrorInsteadOfThrowing(string badFace)
         {
+            // (a warning and a dropped face with status Ok until #1871)
             string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n" + badFace + "\n";
             var warnings = new List<string>();
             var builder = ReadOBJ(obj, warnings, out IOReadResult result);
-            Assert.Equal(IOCode.Ok, result.code);
-            Assert.Single(builder.Meshes);
-            Assert.Equal(1, builder.Meshes[0].TriangleCount);
-            Assert.Contains(warnings, w => w.Contains("invalid triangle"));
+            Assert.Equal(IOCode.FileParsingError, result.code);
+            Assert.Contains("line 5", result.message);
+            Assert.Empty(builder.Meshes);
         }
 
         [Fact]

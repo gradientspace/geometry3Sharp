@@ -740,6 +740,8 @@ namespace geometry3Sharp.Tests
         // queries of all meshes come from one Random: a test generates the queries of the meshes before its own without judging them, so
         // that each mesh sees exactly the queries it saw in the loop over all of them (QueryMeshes_AreCoveredByTheOracleTests).
         /// <summary> the pre-filter of the oracles drops polyhedra whose box misses the query: the verdicts are those of the unfiltered oracle </summary>
+        // Slow: the unfiltered exact oracle on the sphere: 2.0 s alone, 5.8 s in the loaded full run; every 12th query already (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void QueryOracle_PreFilterChangesNoVerdict()
         {

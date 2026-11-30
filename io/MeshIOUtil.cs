@@ -140,6 +140,69 @@ namespace g3
         }
 
         /// <summary>
+        /// Writer check (#1873): true if every coordinate a writer would write is finite, else false with a WriterError naming the first
+        /// one. Positions of all vertices (of the vertices of the triangles if trianglesOnly), and the per-vertex normals,
+        /// colours and UVs that the options ask for and the mesh has (if attributes). If asFloat, a position that is
+        /// finite as a double but not as a float (beyond float.MaxValue) counts too: the writer would store an infinity.
+        /// Called before anything is written, so a refused write leaves no partial output.
+        /// </summary>
+        internal static bool CheckFinite(List<WriteMesh> vMeshes, WriteOptions options, bool trianglesOnly, bool attributes, bool asFloat, out IOWriteResult error)
+        {
+            error = IOWriteResult.Ok;
+            for (int mi = 0; mi < vMeshes.Count; ++mi) {
+                IMesh mesh = vMeshes[mi].Mesh;
+                string where = vMeshes.Count > 1 ? " of mesh " + mi : "";
+                IEnumerable<int> vertices = mesh.VertexIndices();
+                if (trianglesOnly) {
+                    HashSet<int> used = new HashSet<int>();
+                    foreach (int tid in mesh.TriangleIndices()) {
+                        Index3i t = mesh.GetTriangle(tid);
+                        used.Add(t.a); used.Add(t.b); used.Add(t.c);
+                    }
+                    List<int> sorted = new List<int>(used);
+                    sorted.Sort();
+                    vertices = sorted;
+                }
+                bool normals = attributes && options.bPerVertexNormals && mesh.HasVertexNormals;
+                bool colors = attributes && options.bPerVertexColors && mesh.HasVertexColors;
+                bool uvs = attributes && options.bPerVertexUVs && mesh.HasVertexUVs;
+                foreach (int vid in vertices) {
+                    Vector3d v = mesh.GetVertex(vid);
+                    if (IsFiniteValue(v.x, asFloat) == false || IsFiniteValue(v.y, asFloat) == false || IsFiniteValue(v.z, asFloat) == false)
+                        { error = new IOWriteResult(IOCode.WriterError, "vertex " + vid + where + " is not finite" + (asFloat ? " as a float" : "") + ": "
+                            + v.x.ToString("R", CultureInfo.InvariantCulture) + " " + v.y.ToString("R", CultureInfo.InvariantCulture) + " " + v.z.ToString("R", CultureInfo.InvariantCulture)); return false; }
+                    if (normals) {
+                        Vector3f n = mesh.GetVertexNormal(vid);
+                        if (IsFiniteValue(n.x, false) == false || IsFiniteValue(n.y, false) == false || IsFiniteValue(n.z, false) == false)
+                            { error = new IOWriteResult(IOCode.WriterError, "normal of vertex " + vid + where + " is not finite"); return false; }
+                    }
+                    if (colors) {
+                        Vector3f c = mesh.GetVertexColor(vid);
+                        if (IsFiniteValue(c.x, false) == false || IsFiniteValue(c.y, false) == false || IsFiniteValue(c.z, false) == false)
+                            { error = new IOWriteResult(IOCode.WriterError, "color of vertex " + vid + where + " is not finite"); return false; }
+                    }
+                    if (uvs) {
+                        Vector2f uv = mesh.GetVertexUV(vid);
+                        if (IsFiniteValue(uv.x, false) == false || IsFiniteValue(uv.y, false) == false)
+                            { error = new IOWriteResult(IOCode.WriterError, "uv of vertex " + vid + where + " is not finite"); return false; }
+                    }
+                }
+            }
+            return true;
+        }
+
+        static bool IsFiniteValue(double x, bool asFloat)
+        {
+            if (double.IsNaN(x) || double.IsInfinity(x))
+                return false;
+            if (asFloat) {
+                float f = (float)x;
+                return !(float.IsNaN(f) || float.IsInfinity(f));
+            }
+            return true;
+        }
+
+        /// <summary>
         /// The text of a double that reads back to the same value under a correctly rounded parser, in invariant culture: the
         /// shortest such digit string (<see cref="ShortestDecimal"/>), the same on every framework and in the layout of .NET Core
         /// 3.0 and later "R" ("0.1", "1E-05", "1.5E+20", "-0" for a negative zero). Not a number is "NaN", "Infinity",

@@ -131,6 +131,8 @@ namespace geometry3Sharp.Tests
         }
 
         // StopIfSelfIntersecting + FinishPostProcess run in the frame of Compute(): the same mesh as a Compute() without stopping, at any scale
+        // Slow: three solidifies of the thin plates per row at resolution 32: 3.0 to 3.4 s alone, 5.3 to 5.5 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData(0)]
         [InlineData(-23)]
