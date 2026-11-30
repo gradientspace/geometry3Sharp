@@ -44,6 +44,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // Guide claim: analysis-and-queries#spatial
         [Theory]
         [InlineData(1e-300)]
         [InlineData(1e-150)]

@@ -150,6 +150,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void Outward_UnitCube_PreservesSharp90DegreeCornersAndExactVolume()
         {
@@ -214,6 +215,7 @@ namespace geometry3Sharp.Tests
             Assert.True(AxisAlignedAreaShare(inOp.Result) > 1.0 - 1e-9);
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void DoubleSided_OpenCADSheets_FlatPlate_LBracket_And_OpenTopBox()
         {
@@ -283,6 +285,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void AcuteWedge_And_Tetrahedron_MiterLimit_BevelClampsSpike()
         {
@@ -1200,6 +1203,7 @@ namespace geometry3Sharp.Tests
             return maxD;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void Invariance_AllSimilarities_And_Reuse_And_Determinism()
         {
@@ -1337,6 +1341,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(det1.Result, det2.Result));
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void ErrorAndValidationPaths()
         {
@@ -1581,17 +1586,15 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData("0 50 110 175 230 300", true)]     // three solids, all gaps below 180 degrees
-        [InlineData("0 30 40 70 200 240", true)]       // three solids, gaps of 10, 130 and 120 degrees
-        [InlineData("0 50 110 175", false)]            // two solids, an exterior gap of 185 degrees
-        [InlineData("20 60 75 120", false)]            // two solids with a narrow gap and one of 260 degrees
-        public void WedgesAroundOneEdge_NonManifoldEdge_MatchTheUnionOfThePerWedgeOracles(string angles, bool allGapsBelowPi)
+        [InlineData("0 50 110 175 230 300")]     // three solids, all gaps below 180 degrees
+        [InlineData("0 30 40 70 200 240")]       // three solids, gaps of 10, 130 and 120 degrees
+        [InlineData("0 50 110 175")]             // two solids, an exterior gap of 185 degrees
+        [InlineData("20 60 75 120")]             // two solids with a narrow gap and one of 260 degrees
+        public void WedgesAroundOneEdge_NonManifoldEdge_MatchTheUnionOfThePerWedgeOracles(string angles)
         {
             // convex wedge solids meet only along the z axis edge (0,0,0)-(0,0,1), at uneven angles: the edge has two faces
             // per solid, so the umbrellas, the radial order of its faces and the sectors over 180 degrees decide the result.
-            // With every exterior gap below 180 degrees the offset is the union of the per-wedge offsets. A gap over 180 degrees
-            // is mitered between the two faces that bound it, which cuts off the miter spikes of the wedges' own sharp edges
-            // that point into it (beyond d from the input): there the result lies between the Euclidean offset and the union.
+            // The offset is the union of the per-wedge offsets, also with an exterior gap over 180 degrees (#1956).
             double[] a = angles.Split(' ').Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
             var sectors = Enumerable.Range(0, a.Length / 2).Select(i => new[] { a[2 * i], a[2 * i + 1] }).ToArray();
             var wedgePlanes = new List<List<(Vector3d n, double b)>>();
@@ -1634,12 +1637,9 @@ namespace geometry3Sharp.Tests
                 vout += (sets.Length % 2 == 1 ? 1 : -1) * vol(sets);
             }
             double vr = Volume(outward.Result), tolV = 1e-4 * Invariance.Area(outward.Result);
-            if (allGapsBelowPi)
-                Assert.True(Math.Abs(vr - vout) <= tolV, $"outward {vr:R} vs {vout:R}");
-            else
-                // (pins the current per-sector miter of a gap over 180 degrees, 0.15 to 1.7 % below the union here; which of the
-                // two is intended is open with the owner, #1951)
-                Assert.True(vr <= vout + tolV && vr < vout - 1e-3, $"outward {vr:R} vs {vout:R}");
+            // (the union of the per-wedge offsets for every row, also with a gap over 180 degrees: #1956; before, that gap was mitered between the
+            // two faces that bound it, 0.15 to 1.7 % below the union)
+            Assert.True(Math.Abs(vr - vout) <= tolV, $"outward {vr:R} vs {vout:R}");
             // sampled: every point within 0.98 d of the input is in the result, and the result lies in the union
             var inputTree = new DMeshAABBTree3(all, true);
             var resultTree = new DMeshAABBTree3(outward.Result, true);
@@ -1675,7 +1675,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(20 + 8 + 4, count(OpenTopBox(), MeshMiteredOffset.OffsetModes.DoubleSided)); // 8 creases, 4 closed corners
             DMesh3 touching = Box(Vector3d.Zero, Vector3d.One);
             new MeshEditor(touching).AppendMesh(Box(new Vector3d(1, 1, 0), new Vector3d(2, 2, 1)));
-            Assert.Equal(2 * 32 - 2, count(touching, MeshMiteredOffset.OffsetModes.Outward));   // the shared edge's sectors are under 180 degrees: no wedge there
+            Assert.Equal(2 * 32, count(touching, MeshMiteredOffset.OffsetModes.Outward));   // the shared edge: a wedge for each cube's own convex edge (#1956; the union of the offsets of the cubes)
             Assert.Equal(24, count(touching, MeshMiteredOffset.OffsetModes.Inward));
 
             void refused(DMesh3 m, MeshMiteredOffset.OffsetModes mode, MeshMiteredOffset.OffsetStatus status, string phrase)

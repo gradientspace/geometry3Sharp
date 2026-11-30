@@ -630,8 +630,11 @@ of 9 configurations, 3 of them `RemesherPro` on two procedural inputs of up to a
    **Lost-area report** (#1479, owner decision: built as the first step): `MeasureLostArea` (opt-in, default off; 40 % of the repair's time on a 99k-triangle
    sphere with a hole, `benchmarks/LostAreaBenchmark`) sets `LostArea`, `LostAreaShare`, `LostTriangleIds` and `LostAreaMaxDistance`: the input's surface (sampled, both sides of a sheet) farther than a tolerance
    from the result (twice the solidify cell, twice the wrap offset, else `RoundingMaxDisplacement` times the diagonal; `LostAreaTolerance` overrides). It reports and does not
-   judge: an interior wall removed by design and a damaged result read the same (guide `repair-and-wrapping.md`, "Lost-area report"). Open: the share of lost area outside the
-   result's solid of the diagnosis note (it separates the by-design cases from the damaged one), the acceptance option O2 (an owner decision), the reference guard O3.
+   judge: an interior wall removed by design and a damaged result read the same (guide `repair-and-wrapping.md`, "Lost-area report"). The share of lost area outside the
+   result's solid (O1 of the diagnosis note, `LostOutsideArea` / `LostOutsideShare`, 2026-11-30) is built: it separates the by-design cases (at most about 1.3 %) from the damaged ones
+   (6.8 % fin, 72 % 100040). The mechanism of the damaged mesh (a volume check against an input reference without a solid, then `Solidify`) was fixed by #1579 (#1548, the
+   oriented, welded reference): its procedural reproducers now end in the repair stage with nothing lost (pinned in `MeshRobustRepairLostOutsideTests`); 100040 itself was not
+   re-measured. Open: the acceptance option O2 (an owner decision); O3 (reference guard) is superseded by #1579 for this mechanism.
    *#1096, is the wrap or the reference wrong? Neither: the two solids differ, for two reasons the IoU cannot tell apart.* Procedural
    reproducers of open, not winding-closed, self-intersecting inputs that end in the wrap (default `MeshRobustRepair`; the exact resolve
    fails with "not closed (winding number)", the solidify with self-intersections), each with the IoU against the input

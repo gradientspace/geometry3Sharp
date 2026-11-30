@@ -109,6 +109,7 @@ namespace geometry3Sharp.Tests
             yield return new object[] { "gear", 30 };
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Theory]
         [MemberData(nameof(FailingCases))]
         public void ClosedInput_GivesAClosedOutput(string name, int passes)
@@ -210,6 +211,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void ClosedOutput_UnderSimilarities()
         {

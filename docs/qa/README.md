@@ -7,7 +7,7 @@ This directory organizes the QA strategy, test tiers, verification gates, fuzzin
 | [README.md](README.md) | Current QA baseline, fault-class history, and test tiers (Fast / Slow / Nightly) |
 | [testing-and-invariance.md](testing-and-invariance.md) | Invariance, reuse, determinism, result validation, certifying checkers, supported input range, verifiable agent checks |
 | [mutation-and-coverage.md](mutation-and-coverage.md) | Stryker mutation testing shards and changed-line coverage gate |
-| [fuzzing-and-corpora.md](fuzzing-and-corpora.md) | Fuzzing, regression corpora, failure minimization, reference parts, robustness sweep, external issue cases |
+| [fuzzing-and-corpora.md](fuzzing-and-corpora.md) | Fuzzing, regression corpora, failure minimization, reference parts, pipeline fuzzer (#1786), robustness sweep, external issue cases |
 | [ci-and-gates.md](ci-and-gates.md) | API compatibility, gate-change check, two-stage PR CI and batched master CI, scheduled runs, Windows `net48` hang diagnosis, performance & runtime watch |
 | [local-setup.md](local-setup.md) | Local .NET SDK installation and verification commands |
 | [test-gap-audit.md](test-gap-audit.md) | Test-gap audit of 2026-11-25: gaps, weak tests and edge cases of the exact Boolean, repair, predicates, remeshing and 2D meshing, with hand mutations and a ranked top 15 |
@@ -17,6 +17,7 @@ This directory organizes the QA strategy, test tiers, verification gates, fuzzin
 | [scale-position-matrix.md](scale-position-matrix.md) | Scale and position coverage matrix (2026-11-29): which public operations are tested in the `Similarity` frames (2^k bit for bit, rotation, UTM, 1e-3 / 1e3), the gaps ranked, and the absolute tolerances that do not scale with the input |
 | [parallel-determinism-matrix.md](parallel-determinism-matrix.md) | Parallel determinism matrix (2026-11-29): every public operation with a parallel path, its switch, whether parallel == serial and repeated runs are tested and how strictly, ranked hazards with file:line, two defects found (#1877, #1878) and the gaps for the follow-up tests |
 | [io-robustness-matrix.md](io-robustness-matrix.md) | Reader and writer robustness matrix (2026-11-29): what the fuzzers cover and miss per format, probed behaviour (truncation, counts, indices, culture, non-finite), ranked hazards H1-H9 and the proposed test order |
+| [guide-claims.md](guide-claims.md) | Guide claims audit (2026-11-30, #1786 part 3): for the guarantees of the terrain, geodesic / UV, file-format, remeshing, offset and analysis guides, the test that checks each, the gaps and cost claims with their benchmark |
 
 ---
 
