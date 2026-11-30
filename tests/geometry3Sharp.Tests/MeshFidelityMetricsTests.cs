@@ -12,7 +12,7 @@ namespace geometry3Sharp.Tests
     /// MeshTopologySummary: analytic cases, and the cases Hausdorff distance and volume IoU do not see
     /// (lifted half, reversed patch, bevelled edge, closed handle).
     /// </summary>
-    public class MeshFidelityMetricsTests
+    public class MeshFidelityMetricsTests : IClassFixture<MeshFidelityMetricsTests.StalledFixture>
     {
         // n x n grid of quads in [x0, x1] x [0, 1] at height z, normal +z
         static DMesh3 Plate(double x0, double x1, double z, int n)
@@ -952,14 +952,32 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1.0, f.OuterVolumeIoU);
         }
 
-        [Fact]
-        public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll()
+        // the stalled reference and its identity result: computed once in the class fixture (outside the time of the rows)
+        public sealed class StalledFixture
         {
-            DMesh3 reference = StalledReference(60, out DMesh3 box);
-            var baseF = new MeshFidelityMetrics(reference, box) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
-            Assert.True(baseF.Compute());
-            Assert.False(baseF.OuterFacesConverged);
-            foreach (Similarity s in Similarity.All()) {
+            public readonly DMesh3 Reference, Box;
+            public readonly MeshFidelityMetrics Identity;
+            public StalledFixture()
+            {
+                Reference = StalledReference(60, out Box);
+                Identity = new MeshFidelityMetrics(Reference, Box) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
+                Assert.True(Identity.Compute());
+                Assert.False(Identity.OuterFacesConverged);
+            }
+        }
+
+        readonly StalledFixture stalled;
+        public MeshFidelityMetricsTests(StalledFixture stalled) { this.stalled = stalled; }
+
+        // (a row per similarity, #1928: the loop over Similarity.All() took 4 s alone in one test; the identity result comes from the class fixture)
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll(string name)
+        {
+            DMesh3 reference = stalled.Reference, box = stalled.Box;
+            MeshFidelityMetrics baseF = stalled.Identity;
+            Similarity s = Similarity.ByName(name);
+            {
                 var f = new MeshFidelityMetrics(Invariance.Transformed(reference, s), Invariance.Transformed(box, s)) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
                 Assert.True(f.Compute(), s.Name);
                 Assert.False(f.OuterFacesConverged, s.Name);

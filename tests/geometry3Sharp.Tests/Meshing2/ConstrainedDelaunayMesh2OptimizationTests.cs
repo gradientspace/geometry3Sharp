@@ -243,6 +243,108 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void CoverSubsegment_SourceAt99PercentTubeFarAlongLongSegment_PropagatesAndRejectsOutsideTube()
+        {
+            // Use non-power-of-two domain [0, 250]^2 (magnitude = 250 < 2^8 => scale = 2^-7 = 1/128, scaled extent 1.953):
+            // 1. Long diagonal source S_long = (1, 1) -> (249, 249): scaled length = 248/128 * sqrt(2) ~= 2.74 > 2.02,
+            //    scaled l2 ~= 7.51 > 4. At 0.99 * tube offset (near t in [0.90, 0.96]), cu^2 = 0.9801 * l2 * tube^2 ~= 7.36 * tube^2
+            //    > perpFactor (4 * tube^2), so dropping '* l2' (limit = perpFactor) rejects T_longIn.
+            // 2. Short horizontal source S_short = (20, 200) -> (30, 200): scaled l2 = (10/128)^2 ~= 0.0061 << 1,
+            //    so replacing '* l2' with '* l2^3' (perpFactor * l2^3) rejects T_shortIn at 0.99 * tube.
+            // 3. Opposite-side controls at 1.05 * tube must not inherit markers or locks.
+            double tol = 250.0 * ConstrainedDelaunayMesh2.AutoToleranceFactor;
+            double tube = 2.0 * tol;
+            double invSqrt2 = Math.Sqrt(0.5);
+            double nx = -invSqrt2, ny = invSqrt2;
+            double lp0x = 224.2, lp0y = 224.2;  // t = 0.90 along (1, 1) -> (249, 249)
+            double lp1x = 239.08, lp1y = 239.08; // t = 0.96 along (1, 1) -> (249, 249)
+            var longInA = new Vector2d(lp0x + 0.99 * tube * nx, lp0y + 0.99 * tube * ny);
+            var longInB = new Vector2d(lp1x + 0.99 * tube * nx, lp1y + 0.99 * tube * ny);
+            var longOutA = new Vector2d(lp0x - 1.05 * tube * nx, lp0y - 1.05 * tube * ny);
+            var longOutB = new Vector2d(lp1x - 1.05 * tube * nx, lp1y - 1.05 * tube * ny);
+
+            var shortInA = new Vector2d(22.0, 200.0 + 0.99 * tube);
+            var shortInB = new Vector2d(28.0, 200.0 + 0.99 * tube);
+            var shortOutA = new Vector2d(22.0, 200.0 - 1.05 * tube);
+            var shortOutB = new Vector2d(28.0, 200.0 - 1.05 * tube);
+
+            var input = new ConstrainedMesh2Input {
+                Points = {
+                    new Vector2d(0, 0), new Vector2d(250, 0), new Vector2d(250, 250), new Vector2d(0, 250), // 0..3
+                    new Vector2d(1, 1), new Vector2d(249, 249),                                             // 4..5 (S_long)
+                    longInA, longInB,                                                                       // 6..7 (0.99 * tube)
+                    longOutA, longOutB,                                                                     // 8..9 (1.05 * tube)
+                    new Vector2d(20, 200), new Vector2d(30, 200),                                           // 10..11 (S_short)
+                    shortInA, shortInB,                                                                     // 12..13 (0.99 * tube)
+                    shortOutA, shortOutB                                                                    // 14..15 (1.05 * tube)
+                }
+            };
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false, 1));
+            input.Segments.Add(new Mesh2Segment(4, 5, marker: 42, locked: true));
+            input.Segments.Add(new Mesh2Segment(6, 7, marker: 7, locked: false));
+            input.Segments.Add(new Mesh2Segment(8, 9, marker: 9, locked: false));
+            input.Segments.Add(new Mesh2Segment(10, 11, marker: 52, locked: true));
+            input.Segments.Add(new Mesh2Segment(12, 13, marker: 17, locked: false));
+            input.Segments.Add(new Mesh2Segment(14, 15, marker: 19, locked: false));
+
+            var res = new ConstrainedDelaunayMesh2().Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            var m = res.Mesh;
+            Assert.NotNull(m);
+            Assert.True(m.TriangleCount > 0);
+            int vInA = m.InputToVertex[6], vInB = m.InputToVertex[7];
+            int vOutA = m.InputToVertex[8], vOutB = m.InputToVertex[9];
+            int vS0 = m.InputToVertex[4], vS1 = m.InputToVertex[5];
+            int vSh0 = m.InputToVertex[10], vSh1 = m.InputToVertex[11];
+            int vShInA = m.InputToVertex[12], vShInB = m.InputToVertex[13];
+            int vShOutA = m.InputToVertex[14], vShOutB = m.InputToVertex[15];
+            Assert.NotEqual(vInA, vS0);
+            Assert.NotEqual(vInB, vS1);
+            Assert.NotEqual(vInA, vOutA);
+            Assert.NotEqual(vInB, vOutB);
+            Assert.NotEqual(vShInA, vSh0);
+            Assert.NotEqual(vShInB, vSh1);
+            Assert.NotEqual(vShInA, vShOutA);
+            Assert.NotEqual(vShInB, vShOutB);
+            // Verify mesh validity (finite vertices and strictly CCW triangles)
+            for (int i = 0; i < m.Vertices.Count; ++i) {
+                Assert.False(double.IsNaN(m.Vertices[i].x) || double.IsInfinity(m.Vertices[i].x));
+                Assert.False(double.IsNaN(m.Vertices[i].y) || double.IsInfinity(m.Vertices[i].y));
+            }
+            for (int i = 0; i < m.TriangleCount; ++i) {
+                var t = m.Triangles[i];
+                Assert.True(ExactPredicates.Orient2d(m.Vertices[t.a], m.Vertices[t.b], m.Vertices[t.c]) > 0);
+            }
+            // Both S_long and S_short stayed single unsplit subsegments (confirming propagation via CoverSubsegment, not InsertPiece)
+            Assert.Single(m.Subsegments.Where(s => (s.A == vS0 && s.B == vS1) || (s.A == vS1 && s.B == vS0)));
+            Assert.Single(m.Subsegments.Where(s => (s.A == vSh0 && s.B == vSh1) || (s.A == vSh1 && s.B == vSh0)));
+
+            var segIn = m.Subsegments.Where(s => (s.A == vInA && s.B == vInB) || (s.A == vInB && s.B == vInA)).ToArray();
+            Assert.Single(segIn);
+            Assert.True(segIn[0].Locked, "Subsegment at 0.99 * tube far along long diagonal source must inherit Lock.");
+            Assert.Equal(new[] { 7, 42 }, segIn[0].Markers);
+            Assert.Equal(0, segIn[0].Marker);
+
+            var segOut = m.Subsegments.Where(s => (s.A == vOutA && s.B == vOutB) || (s.A == vOutB && s.B == vOutA)).ToArray();
+            Assert.Single(segOut);
+            Assert.False(segOut[0].Locked, "Subsegment at 1.05 * tube from long source must not inherit Lock.");
+            Assert.Equal(new[] { 9 }, segOut[0].Markers);
+            Assert.Equal(9, segOut[0].Marker);
+
+            var segShIn = m.Subsegments.Where(s => (s.A == vShInA && s.B == vShInB) || (s.A == vShInB && s.B == vShInA)).ToArray();
+            Assert.Single(segShIn);
+            Assert.True(segShIn[0].Locked, "Subsegment at 0.99 * tube along short source (scaled l2 << 1) must inherit Lock.");
+            Assert.Equal(new[] { 17, 52 }, segShIn[0].Markers);
+            Assert.Equal(0, segShIn[0].Marker);
+
+            var segShOut = m.Subsegments.Where(s => (s.A == vShOutA && s.B == vShOutB) || (s.A == vShOutB && s.B == vShOutA)).ToArray();
+            Assert.Single(segShOut);
+            Assert.False(segShOut[0].Locked, "Subsegment at 1.05 * tube from short source must not inherit Lock.");
+            Assert.Equal(new[] { 19 }, segShOut[0].Markers);
+            Assert.Equal(19, segShOut[0].Marker);
+        }
+
+        [Fact]
         public void SingleSourceAndMultiSourceCrossings_PreserveHeightsAndProvenance()
         {
             // Collinear overlapping horizontal segments (multi-source) crossed by a vertical single-source segment,

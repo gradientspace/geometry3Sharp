@@ -337,14 +337,16 @@ namespace g3
             bool bVtxColors = options.bPerVertexColors && mesh.HasVertexColors;
             bool bNormals = options.bPerVertexNormals && mesh.HasVertexNormals;
 
-            // use separate UV set if we have it, otherwise write per-vertex UVs if we have those
+            // per-vertex UVs (a SimpleQuadMesh has no separate UV set: UVs is the per-vertex buffer, which was dropped here, #1868)
             bool bVtxUVs = options.bPerVertexUVs && mesh.HasVertexUVs;
-            if (mesh.UVs != null)
-                bVtxUVs = false;
 
             int[] mapV = new int[mesh.MaxVertexID];
 
             int nAccumCountV = 1;       // OBJ indices always start at 1
+
+            // positions as OBJWriter writes them: the shortest text that reads back exactly, in invariant culture, the same on every
+            // framework (the default format kept 15 digits on .NET Framework and used the current culture, #1826)
+            string pos(Vector3d p) => MeshIOUtil.FormatDouble(p.x) + " " + MeshIOUtil.FormatDouble(p.y) + " " + MeshIOUtil.FormatDouble(p.z);
 
             // write vertices for this mesh
             foreach (int vi in mesh.VertexIndices()) {
@@ -352,19 +354,19 @@ namespace g3
                 Vector3d v = mesh.GetVertex(vi);
                 if (bVtxColors) {
                     Vector3d c = mesh.GetVertexColor(vi);
-                    writer.WriteLine("v {0} {1} {2} {3:F8} {4:F8} {5:F8}", v[0], v[1], v[2], c[0], c[1], c[2]);
+                    writer.WriteLine("v " + pos(v) + " " + MeshIOUtil.FormatFixed(c[0], 8) + " " + MeshIOUtil.FormatFixed(c[1], 8) + " " + MeshIOUtil.FormatFixed(c[2], 8));
                 } else {
-                    writer.WriteLine("v {0} {1} {2}", v[0], v[1], v[2]);
+                    writer.WriteLine("v " + pos(v));
                 }
 
                 if (bNormals) {
                     Vector3d n = mesh.GetVertexNormal(vi);
-                    writer.WriteLine("vn {0:F10} {1:F10} {2:F10}", n[0], n[1], n[2]);
+                    writer.WriteLine("vn " + MeshIOUtil.FormatFixed(n[0], 10) + " " + MeshIOUtil.FormatFixed(n[1], 10) + " " + MeshIOUtil.FormatFixed(n[2], 10));
                 }
 
                 if (bVtxUVs) {
                     Vector2f uv = mesh.GetVertexUV(vi);
-                    writer.WriteLine("vt {0:F10} {1:F10}", uv.x, uv.y);
+                    writer.WriteLine("vt " + MeshIOUtil.FormatFixed(uv.x, 10) + " " + MeshIOUtil.FormatFixed(uv.y, 10));
                 }
             }
 

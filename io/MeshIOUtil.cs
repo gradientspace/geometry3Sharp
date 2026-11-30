@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -43,7 +44,8 @@ namespace g3
                 return (0.1).ToString("F20", Inv) == "0.10000000000000000555"
                     && (632117.55).ToString("F15", Inv) == "632117.550000000046566"
                     && (-0.0).ToString("F2", Inv) == "-0.00"
-                    && (0.125).ToString("F2", Inv) == "0.13" && (-0.125).ToString("F2", Inv) == "-0.13";
+                    && (0.125).ToString("F2", Inv) == "0.12" && (-0.125).ToString("F2", Inv) == "-0.12"    // ties to even
+                    && (0.375).ToString("F2", Inv) == "0.38" && (2.5).ToString("F0", Inv) == "2";
             } catch (Exception) {
                 return false;
             }
@@ -53,15 +55,34 @@ namespace g3
         internal static volatile bool ForceExactFixedFormat;
 
         /// <summary>
-        /// v with the given number of decimals in invariant culture, as v.ToString("F" + decimals) on .NET Core 3.0 and later: the exact
-        /// decimal value of v rounded half away from zero, a negative value (also -0, and one that rounds to 0) with its "-". On .NET
+        /// v with the given number of decimals in invariant culture, as v.ToString("F" + decimals) on .NET 10: the exact decimal value
+        /// of v rounded to the nearest, an exact tie (of the binary value) to even, a negative value (also -0, and one that rounds to 0)
+        /// with its "-". Where the platform's "F" gives that text (probed) it is used; elsewhere, eg on .NET
         /// Framework, whose "F" keeps only 15 significant digits, the same text is computed exactly, so a writer's output is the same on
         /// every framework. Not finite, or a negative count: the platform's text (or its exception).
         /// </summary>
         internal static string FormatFixed(double v, int decimals)
         {
-            if ((PlatformFixedFormatIsExact && !ForceExactFixedFormat) || double.IsNaN(v) || double.IsInfinity(v) || decimals < 0)
-                return v.ToString("F" + decimals.ToString(Inv), Inv);
+            if (UsesPlatformFixedFormat || double.IsNaN(v) || double.IsInfinity(v) || decimals < 0 || decimals > MaxExactFixedDecimals)
+                return v.ToString(FixedFormatString(decimals), Inv);
+            return FormatFixedExact(v, decimals);
+        }
+
+        /// <summary> FormatFixed takes the platform's "F": it is exact (probed) and the tests do not force the exact path </summary>
+        internal static bool UsesPlatformFixedFormat => PlatformFixedFormatIsExact && !ForceExactFixedFormat;
+
+        /// <summary> above this count FormatFixed uses the platform's "F" (an exact double needs at most 1074 decimals; 10^count
+        /// of an absurd count would take very long) </summary>
+        internal const int MaxExactFixedDecimals = 1100;
+
+        static readonly string[] FixedFormatStrings = Enumerable.Range(0, 21).Select(d => "F" + d.ToString(Inv)).ToArray();
+
+        static string FixedFormatString(int decimals) =>
+            decimals >= 0 && decimals < FixedFormatStrings.Length ? FixedFormatStrings[decimals] : "F" + decimals.ToString(Inv);
+
+        /// <summary> the text of FormatFixed computed exactly (BigInteger), for a finite v and 0 &lt;= decimals &lt;= MaxExactFixedDecimals </summary>
+        internal static string FormatFixedExact(double v, int decimals)
+        {
             long bits = BitConverter.DoubleToInt64Bits(v);
             bool negative = bits < 0;
             int be = (int)((bits >> 52) & 0x7FF);
@@ -74,8 +95,9 @@ namespace g3
             } else {
                 System.Numerics.BigInteger den = System.Numerics.BigInteger.One << -e;
                 q = System.Numerics.BigInteger.DivRem(scaled, den, out System.Numerics.BigInteger r);
-                if (2 * r >= den)
-                    q += 1;                             // half away from zero
+                System.Numerics.BigInteger twice = 2 * r;
+                if (twice > den || (twice == den && !q.IsEven))
+                    q += 1;                             // nearest, an exact tie to even
             }
             string digits = q.ToString(Inv);
             if (digits.Length <= decimals)
@@ -115,6 +137,69 @@ namespace g3
             } catch (OverflowException) {
                 return s.TrimStart().StartsWith("-") ? double.NegativeInfinity : double.PositiveInfinity;
             }
+        }
+
+        /// <summary>
+        /// Writer check (#1873): true if every coordinate a writer would write is finite, else false with a WriterError naming the first
+        /// one. Positions of all vertices (of the vertices of the triangles if trianglesOnly), and the per-vertex normals,
+        /// colours and UVs that the options ask for and the mesh has (if attributes). If asFloat, a position that is
+        /// finite as a double but not as a float (beyond float.MaxValue) counts too: the writer would store an infinity.
+        /// Called before anything is written, so a refused write leaves no partial output.
+        /// </summary>
+        internal static bool CheckFinite(List<WriteMesh> vMeshes, WriteOptions options, bool trianglesOnly, bool attributes, bool asFloat, out IOWriteResult error)
+        {
+            error = IOWriteResult.Ok;
+            for (int mi = 0; mi < vMeshes.Count; ++mi) {
+                IMesh mesh = vMeshes[mi].Mesh;
+                string where = vMeshes.Count > 1 ? " of mesh " + mi : "";
+                IEnumerable<int> vertices = mesh.VertexIndices();
+                if (trianglesOnly) {
+                    HashSet<int> used = new HashSet<int>();
+                    foreach (int tid in mesh.TriangleIndices()) {
+                        Index3i t = mesh.GetTriangle(tid);
+                        used.Add(t.a); used.Add(t.b); used.Add(t.c);
+                    }
+                    List<int> sorted = new List<int>(used);
+                    sorted.Sort();
+                    vertices = sorted;
+                }
+                bool normals = attributes && options.bPerVertexNormals && mesh.HasVertexNormals;
+                bool colors = attributes && options.bPerVertexColors && mesh.HasVertexColors;
+                bool uvs = attributes && options.bPerVertexUVs && mesh.HasVertexUVs;
+                foreach (int vid in vertices) {
+                    Vector3d v = mesh.GetVertex(vid);
+                    if (IsFiniteValue(v.x, asFloat) == false || IsFiniteValue(v.y, asFloat) == false || IsFiniteValue(v.z, asFloat) == false)
+                        { error = new IOWriteResult(IOCode.WriterError, "vertex " + vid + where + " is not finite" + (asFloat ? " as a float" : "") + ": "
+                            + v.x.ToString("R", CultureInfo.InvariantCulture) + " " + v.y.ToString("R", CultureInfo.InvariantCulture) + " " + v.z.ToString("R", CultureInfo.InvariantCulture)); return false; }
+                    if (normals) {
+                        Vector3f n = mesh.GetVertexNormal(vid);
+                        if (IsFiniteValue(n.x, false) == false || IsFiniteValue(n.y, false) == false || IsFiniteValue(n.z, false) == false)
+                            { error = new IOWriteResult(IOCode.WriterError, "normal of vertex " + vid + where + " is not finite"); return false; }
+                    }
+                    if (colors) {
+                        Vector3f c = mesh.GetVertexColor(vid);
+                        if (IsFiniteValue(c.x, false) == false || IsFiniteValue(c.y, false) == false || IsFiniteValue(c.z, false) == false)
+                            { error = new IOWriteResult(IOCode.WriterError, "color of vertex " + vid + where + " is not finite"); return false; }
+                    }
+                    if (uvs) {
+                        Vector2f uv = mesh.GetVertexUV(vid);
+                        if (IsFiniteValue(uv.x, false) == false || IsFiniteValue(uv.y, false) == false)
+                            { error = new IOWriteResult(IOCode.WriterError, "uv of vertex " + vid + where + " is not finite"); return false; }
+                    }
+                }
+            }
+            return true;
+        }
+
+        static bool IsFiniteValue(double x, bool asFloat)
+        {
+            if (double.IsNaN(x) || double.IsInfinity(x))
+                return false;
+            if (asFloat) {
+                float f = (float)x;
+                return !(float.IsNaN(f) || float.IsInfinity(f));
+            }
+            return true;
         }
 
         /// <summary>

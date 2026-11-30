@@ -633,7 +633,9 @@ namespace g3
                 // lenses only for constrained Delaunay and up to the bound proven for them, arcsin(sqrt 3 / 4) = 25.65 degrees, ie
                 // sin^2 <= 3/16 (exact in doubles); above it the diametral circle (owner decision 2026-11-02, rule 3i)
                 lenses = LensesForBenchmarks ?? (!options.Conforming && options.MinAngle > 0 && sin2Min <= 3.0 / 16);
+                checkVertexSources = CheckVertexSourcesForTests;
             }
+            readonly bool checkVertexSources;
             bool hasSizeBound, anyLocked;
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
@@ -1973,8 +1975,9 @@ namespace g3
             }
 
             /// <summary>
-            /// benchmarks only (Meshing2Benchmark gridcounts): the floor in pixels instead of two, 0 for none, to measure what the floor
-            /// saves (MESHING2D_SNAP.md section 3g, item 6). Per thread, like the tag check switch
+            /// benchmarks and tests only (Meshing2Benchmark gridcounts, and QualityMesh2OptimizationTests to read the stale empty (-1)
+            /// vertex-source cache state below the 2-pixel grid angle floor): the floor in pixels instead of two, 0 for none, to measure
+            /// what the floor saves (MESHING2D_SNAP.md section 3g, item 6). Per thread, like the tag check switch
             /// </summary>
             [ThreadStatic] internal static double? FloorPixelsForBenchmarks;
 
@@ -2320,9 +2323,44 @@ namespace g3
                 return cachedOrigins[si];
             }
 
+            /// <summary> tests only: on every vertex-source cache hit, recompute from k.Star(v) and throw on mismatch (modeled on CheckTagsForTests) </summary>
+            [ThreadStatic] internal static bool CheckVertexSourcesForTests;
+
             void InvalidateVertexSources(int v)
             {
                 if ((uint)v < (uint)vertSrcState.Length) vertSrcState[v] = 0;
+            }
+
+            void VerifyVertSrcCache(int v, int cachedState)
+            {
+                var actual = new List<int>();
+                foreach (int e in k.Star(v)) {
+                    int c = k.Seg[e];
+                    if (c < 0) continue;
+                    var cs = k.Sources[c];
+                    for (int i = 0; i < cs.Count; ++i) {
+                        int src = cs[i];
+                        if (!actual.Contains(src)) actual.Add(src);
+                    }
+                }
+                if (cachedState == -1) {
+                    if (actual.Count != 0)
+                        throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached empty (-1), actual count " + actual.Count);
+                    return;
+                }
+                if (cachedState >= 1) {
+                    int expected = cachedState - 1;
+                    if (actual.Count != 1 || actual[0] != expected)
+                        throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached single [" + expected + "], actual [" + string.Join(",", actual) + "]");
+                    return;
+                }
+                var list = vertSrcLists[v];
+                if (cachedState != -2 || actual.Count < 2 || list == null || list.Count != actual.Count)
+                    throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached state " + cachedState + " count " + (list?.Count ?? -1) + ", actual [" + string.Join(",", actual) + "]");
+                for (int i = 0; i < actual.Count; ++i) {
+                    if (!list.Contains(actual[i]))
+                        throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached [" + string.Join(",", list) + "], actual [" + string.Join(",", actual) + "]");
+                }
             }
 
             int EnsureVertSrc(int v)
@@ -2333,7 +2371,10 @@ namespace g3
                     Array.Resize(ref vertSrcLists, cap);
                 }
                 int state = vertSrcState[v];
-                if (state != 0) return state;
+                if (state != 0) {
+                    if (checkVertexSources) VerifyVertSrcCache(v, state);
+                    return state;
+                }
                 var tmp = sourcesBufA;
                 tmp.Clear();
                 foreach (int e in k.Star(v)) {

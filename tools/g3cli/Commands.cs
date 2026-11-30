@@ -554,6 +554,8 @@ namespace g3cli
             c.Params.Add(SelfIntersections());
             c.Params.Add(Binary());
             c.Params.Add(VolumeGradientParam());
+            c.Params.Add(MomentsGradientParam());
+            c.Params.Add(Se3PivotParam());
             c.Run = args => {
                 MeshFiles.CheckWritable(args.String("output"));
                 string opName = args.String("op");
@@ -566,6 +568,23 @@ namespace g3cli
                 // (off unless given: the boolean then runs as before, without RetainClassification)
                 string gradientPath = args.Has("volume_gradient") ? args.String("volume_gradient") : null;
                 string gradientFormat = gradientPath != null ? VolumeGradientFormat(gradientPath) : null;
+                string momentsPath = args.Has("moments_gradient") ? args.String("moments_gradient") : null;
+                if (momentsPath != null)
+                    CheckMomentsGradientPath(momentsPath);
+                if (args.Has("se3_pivot") && momentsPath == null)
+                    throw new CommandException(ResultCodes.InvalidArguments, "se3_pivot is only used with moments_gradient");
+                Vector3d se3Pivot = args.Has("se3_pivot") ? ParseSe3Pivot(args.String("se3_pivot")) : Vector3d.Zero;
+                string outFull = Path.GetFullPath(args.String("output"));
+                string gradFull = gradientPath != null ? Path.GetFullPath(gradientPath) : null;
+                string momFull = momentsPath != null ? Path.GetFullPath(momentsPath) : null;
+                StringComparison pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (gradFull != null && string.Equals(outFull, gradFull, pathCmp))
+                    throw new CommandException(ResultCodes.InvalidArguments, "volume_gradient path must differ from output");
+                if (momFull != null && string.Equals(outFull, momFull, pathCmp))
+                    throw new CommandException(ResultCodes.InvalidArguments, "moments_gradient path must differ from output");
+                if (gradFull != null && momFull != null && string.Equals(gradFull, momFull, pathCmp))
+                    throw new CommandException(ResultCodes.InvalidArguments, "moments_gradient path must differ from volume_gradient");
                 var files = new List<string>() { args.String("a"), args.String("b") };
                 if (args.Has("more"))
                     files.AddRange(args.String("more").Split(';').Select(f => f.Trim()).Where(f => f.Length > 0));
@@ -595,13 +614,21 @@ namespace g3cli
                 op.SafeRounding = args.Bool("safe_rounding");
                 ApplyRoundingTolerances(op, args);
                 op.SimplifyFlatRegions = args.Bool("simplify_flat_regions");
-                op.RetainClassification = gradientPath != null;
+                op.RetainClassification = gradientPath != null || momentsPath != null;
                 if (op.Compute() == false)
                     throw new CommandException(ResultCodes.OperationFailed, "boolean failed (" + op.Status + "): " + op.Error, BooleanFailure(op));
-                // (the gradient first, to a temporary file: if it, the mesh or the move fails, neither file is left)
-                string gradientTemp = null;
+                // (the gradients first, to temporary files: if any computation, mesh write or move fails, no file is left)
+                string gradientTemp = null, momentsTemp = null;
                 JsonObject gradient = gradientPath != null ? VolumeGradient(op, meshes, gradientPath, gradientFormat, out gradientTemp) : null;
-                WriteMeshAndGradient(args.String("output"), op.Result, args.Bool("binary"), gradientTemp, gradientPath, warnings);
+                JsonObject moments = null;
+                try {
+                    if (momentsPath != null)
+                        moments = MomentsGradient(op, meshes, momentsPath, se3Pivot, out momentsTemp);
+                } catch (Exception) {
+                    if (gradientTemp != null) TryDelete(gradientTemp);
+                    throw;
+                }
+                WriteMeshAndGradient(args.String("output"), op.Result, args.Bool("binary"), gradientTemp, gradientPath, momentsTemp, momentsPath, warnings);
                 var o = new JsonObject() { ["a"] = args.String("a"), ["b"] = args.String("b"), ["output"] = args.String("output"), ["op"] = opName };
                 o["inputs"] = new JsonArray(files.Select(f => (JsonNode)f).ToArray());
                 if (opName == "at_least")
@@ -614,6 +641,8 @@ namespace g3cli
                 o["empty_result"] = op.Result.TriangleCount == 0;
                 if (gradient != null)
                     o["volume_gradient"] = gradient;
+                if (moments != null)
+                    o["moments_gradient"] = moments;
                 o["warnings"] = Warnings(warnings);
                 return o;
             };
