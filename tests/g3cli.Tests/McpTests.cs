@@ -125,6 +125,22 @@ namespace g3cli.Tests
             Assert.True(D(sc["largest_area"]) <= 0.5);
             Assert.Equal(16, D(sc["area"]), 9);
             Assert.Equal(I(sc["triangles"]), g3.StandardMeshReader.ReadMesh(terrain).TriangleCount);
+            // the maximum angle: refined to it, reported, and the argument checked
+            r = Handle(server, Call(41, "mesh2d", new JsonObject() {
+                ["geometry"] = "{\"points\": [[0,0],[10,0],[10,10],[0,10],[5,1]]}", ["output"] = m.Path_("mcp_mesh2d_max.obj"), ["min_angle"] = 20, ["max_angle"] = 100 }));
+            Assert.False(B(r["result"]["isError"]), r.ToJsonString());
+            sc = r["result"]["structuredContent"];
+            Assert.Equal(100, D(sc["max_angle"]));
+            Assert.True(D(sc["largest_angle"]) <= 100 + 1e-6, "largest " + D(sc["largest_angle"]));
+            Assert.Equal(0, I(sc["bad_triangles"]));
+            foreach (var bad in new object[] { 60.0, 181.0 }) {
+                r = Handle(server, Call(42, "mesh2d", new JsonObject() {
+                    ["geometry"] = "{\"points\": [[0,0],[4,0],[4,4],[0,4]]}", ["output"] = m.Path_("mcp_mesh2d_bad.obj"), ["max_angle"] = (double)bad }));
+                Assert.True(B(r["result"]["isError"]), "max_angle " + bad);
+            }
+            r = Handle(server, Call(43, "mesh2d", new JsonObject() {
+                ["geometry"] = "{\"points\": [[0,0],[4,0],[4,4],[0,4]]}", ["output"] = m.Path_("mcp_mesh2d_bad.obj"), ["quality"] = false, ["max_angle"] = 100.0 }));
+            Assert.True(B(r["result"]["isError"]), "max_angle needs quality");
             r = Handle(server, Call(5, "query2d", new JsonObject() { ["input"] = terrain, ["points"] = "1,1;3,2.5", ["rect"] = "0,0,4,4" }));
             Assert.False(B(r["result"]["isError"]), r.ToJsonString());
             sc = r["result"]["structuredContent"];

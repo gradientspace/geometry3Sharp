@@ -229,6 +229,23 @@ namespace g3cli
             return Math.Max(x1 - x0, y1 - y0);
         }
 
+        /// <summary> the largest angle of the triangle in degrees (for the report only; the library decides MaxAngle exactly) </summary>
+        static double LargestAngleDegrees(Vector2d a, Vector2d b, Vector2d c)
+        {
+            Vector2d[] d = { b - a, c - b, a - c };
+            double max = d.Max(e => Math.Max(Math.Abs(e.x), Math.Abs(e.y)));
+            if (max > 0) {
+                int exp = Math.ILogB(max);
+                for (int k = 0; k < 3; ++k) d[k] = new Vector2d(Math.ScaleB(d[k].x, -exp), Math.ScaleB(d[k].y, -exp));
+            }
+            double best = 0;
+            for (int k = 0; k < 3; ++k) {
+                Vector2d u = d[k], v = -d[(k + 2) % 3];
+                best = Math.Max(best, Math.Atan2(Math.Abs(u.x * v.y - u.y * v.x), u.x * v.x + u.y * v.y) * 180 / Math.PI);
+            }
+            return best;
+        }
+
         static double SmallestAngleDegrees(Vector2d a, Vector2d b, Vector2d c)
         {
             // the edge vectors scaled by a power of two (exact) to about 1, so that tiny triangles do not underflow
@@ -325,6 +342,7 @@ namespace g3cli
                 "), or .node / .ele / .poly for the Triangle files <name>.node, <name>.ele, <name>.poly (subsegments, hole points, seed regions)") { Required = true, Positional = true });
             c.Params.Add(new Param("geometry", ParamType.String, "the input as inline JSON text, instead of an input file"));
             c.Params.Add(new Param("quality", ParamType.Boolean, "refine to the quality bounds (QualityMesh2); false: the constrained Delaunay triangulation only (ConstrainedDelaunayMesh2), min_angle, max_area, steiner_limit and conforming must not be given") { Default = true });
+            c.Params.Add(new Param("max_angle", ParamType.Number, "quality: maximum angle in degrees, in (60, 180] (180 = no bound; default none). Best effort: bounded by steiner_limit, no guarantee below 90; bad_triangle_ids then lists the triangles below min_angle and those above max_angle"));
             c.Params.Add(new Param("min_angle", ParamType.Number, "quality: minimum angle in degrees, in [0, 60) (0 = no angle bound; up to about 33 converges on ordinary input)"));
             c.Params.Add(new Param("max_area", ParamType.Number, "quality: maximum triangle area (regions can set their own)"));
             c.Params.Add(new Param("steiner_limit", ParamType.Integer, "quality: most Steiner points to insert (default 10 x (points + segments) + 100000)"));
@@ -343,12 +361,14 @@ namespace g3cli
                 if (args.Has("input") == args.Has("geometry"))
                     throw new CommandException(ResultCodes.InvalidArguments, "give exactly one of input (a JSON file) and geometry (inline JSON)");
                 bool quality = args.Bool("quality");
-                string[] qualityOnly = new[] { "min_angle", "max_area", "steiner_limit", "conforming" }.Where(args.Has).ToArray();
+                string[] qualityOnly = new[] { "min_angle", "max_angle", "max_area", "steiner_limit", "conforming" }.Where(args.Has).ToArray();
                 if (quality == false && qualityOnly.Length > 0)
                     throw new CommandException(ResultCodes.InvalidArguments, string.Join(", ", qualityOnly) + " need quality (true)");
                 double minAngle = args.Has("min_angle") ? args.Number("min_angle") : 20;
                 if (!(minAngle >= 0 && minAngle < 60))
                     throw new CommandException(ResultCodes.InvalidArguments, "'min_angle' must be in [0, 60)");
+                if (args.Has("max_angle") && !(args.Number("max_angle") > 60 && args.Number("max_angle") <= 180))
+                    throw new CommandException(ResultCodes.InvalidArguments, "'max_angle' must be in (60, 180]");
                 if (args.Has("max_area") && !(args.Number("max_area") > 0))
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_area' must be > 0");
                 double snap = args.Number("snap_tolerance");
@@ -375,6 +395,7 @@ namespace g3cli
                     if (quality) {
                         var q = new QualityMesh2() { MinAngle = minAngle, ResolveCrossings = args.Bool("resolve_crossings"), SnapTolerance = snap };
                         if (args.Has("max_area")) q.MaxArea = args.Number("max_area");
+                        if (args.Has("max_angle")) q.MaxAngle = args.Number("max_angle");
                         if (args.Has("steiner_limit")) q.SteinerLimit = args.Integer("steiner_limit");
                         if (args.Has("conforming")) q.Conforming = args.Bool("conforming");
                         result = q.Compute(input);
@@ -411,7 +432,7 @@ namespace g3cli
                     map[i] = mesh.AppendVertex(new Vector3d(m2.Vertices[i].x, m2.Vertices[i].y, m2.Heights != null ? m2.Heights[i] : 0));
                     if (i >= m2.InputCount) added++;    // made by the mesher: Steiner points, crossings
                 }
-                double minAng = double.MaxValue, maxArea = 0, area = 0;
+                double minAng = double.MaxValue, maxAng = 0, maxArea = 0, area = 0;
                 // the areas are summed in units of 2^exp (a power of two near the extent of the mesh: exact), so that the products of the
                 // edge vectors neither underflow nor lose bits for tiny coordinates; one scaling back at the end
                 // (of the vertices of the triangles: a point far from the domain, in no triangle, does not enlarge the unit)
@@ -429,6 +450,7 @@ namespace g3cli
                     area += ta;
                     maxArea = Math.Max(maxArea, ta);
                     minAng = Math.Min(minAng, SmallestAngleDegrees(a, b, cc));
+                    maxAng = Math.Max(maxAng, LargestAngleDegrees(a, b, cc));
                     labels[label] = labels.TryGetValue(label, out int n) ? n + 1 : 1;
                 }
                 // (the areas back in the coordinate units; areaRelative is the total in units of the squared extent)
@@ -466,6 +488,7 @@ namespace g3cli
                 o["snap_tolerance"] = snap;
                 if (quality) {
                     o["min_angle"] = minAngle;
+                    o["max_angle"] = args.Has("max_angle") ? MeshReport.Num(args.Number("max_angle")) : null;
                     o["max_area"] = args.Has("max_area") ? MeshReport.Num(args.Number("max_area")) : null;
                 }
                 o["input_points"] = input.Points.Count;
@@ -475,6 +498,7 @@ namespace g3cli
                 o["added_vertices"] = added;
                 o["subsegments"] = m2.Subsegments.Count;
                 o["smallest_angle"] = MeshReport.Num(minAng);
+                o["largest_angle"] = MeshReport.Num(maxAng);
                 o["largest_area"] = MeshReport.Num(maxArea);
                 o["area"] = MeshReport.Num(area);
                 // the same in units of the squared extent of the mesh: independent of the scale, and not zero where the area is below the
