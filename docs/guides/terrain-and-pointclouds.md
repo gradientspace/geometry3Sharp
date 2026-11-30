@@ -99,6 +99,11 @@ Set `BandBoundaries` on a `TerrainCellVolumes` before `Compute()` to split every
 - **Guaranteed:** the lines lie on the safe side (`MinLineDistance >= SafetyDistance`, the straight 3D distance, exact). That they lie at most `ExcessTolerance` beyond it holds only if `Certified` is true: with `RequireCertified` false (the default) an uncertified result is still `Success`, with `MaxExcess` possibly infinite. Check `Certified`, or set `RequireCertified` to get `NotCertified` instead.
 - **AlongSurface:** no distance guarantee. The heat method overestimates the distance, so the line can lie inside `SafetyDistance` (on a rough 1 m grid at 12 m: up to 0.61 m at 74 of 210 points). `MeasureAlongSurface = true` measures it: `MinLineGeodesic` (the smallest distance of a line point, by `PolyhedralGeodesicDistance` on the band, refined and not remeshed, with the source points inserted) and `LinePointsBelowSafetyDistance`, valid only when `AlongSurfaceMeasured` is true (false if the measurement failed). A measurement, not a certificate (0.2 s of a 1.5 s run on an 81 x 81 grid); for a certified safe side use Guaranteed.
 
+### Refusals of the ground filter and the terrain offset
+
+- **`ClothSimulationFilter.Compute()`** returns `false` for no points, no finite point, a cloth larger than `MaxCells`, a cancel, or an invalid option: `ClothResolution` or `TimeStep` not finite and positive, `ClassThreshold` not finite and non-negative, `SlopeStep` or `SlopeStepDown` NaN (before #1786 these gave `true` with a meaningless classification). A `false` leaves no output of an earlier run (`IsGround` and `ClothHeight` null, `ClothOrigin` zero, `Iterations` 0).
+- **`TerrainOffset.Compute()`** also returns `false` for a null terrain and for a `|Distance|` below 2^-40 of the largest terrain coordinate (rounded down to a power of two): below it the stepping cannot advance (#1786). A small `Distance` under a high relief, eg 1e-5 under 3000 m, is computed (it returned `false` before).
+
 ---
 
 ## Point Cloud Processing

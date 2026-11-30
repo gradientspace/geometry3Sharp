@@ -20,8 +20,9 @@ namespace gs
     /// offset does not continue around the border (the round part of the true offset is not produced).
     ///
     /// Supported input range (docs/QA.md 2.5a): the terrain's coordinates are at most 2^200 in magnitude and its extent is in
-    /// [2^-8, 2^200] (Distance at most 2^200 too); otherwise Compute() returns false and Result is null (before, an extent
-    /// beyond 2^260 returned a wrong surface as a success).
+    /// [2^-8, 2^200] (Distance at most 2^200 too, and at least 2^-40 of the largest coordinate, rounded down to a power of two);
+    /// otherwise Compute() returns false and Result is null (before, an extent beyond 2^260 returned a wrong surface as a success).
+    /// A null terrain also returns false.
     /// </summary>
     public class TerrainOffset
     {
@@ -50,7 +51,7 @@ namespace gs
         public bool Compute()
         {
             Result = null;      // a failing Compute leaves no result of an earlier one
-            if (Terrain.TriangleCount == 0 || Distance == 0 || double.IsNaN(Distance) || double.IsInfinity(Distance))
+            if (Terrain == null || Terrain.TriangleCount == 0 || Distance == 0 || double.IsNaN(Distance) || double.IsInfinity(Distance))
                 return false;
             if (TerrainInputRange.Check(Terrain, "the terrain") != null || Math.Abs(Distance) > TerrainInputRange.MaxMagnitude)
                 return false;
@@ -59,6 +60,12 @@ namespace gs
             AxisAlignedBox3d b = AxisAlignedBox3d.Empty;
             foreach (int tid in Terrain.TriangleIndices())
                 b.Contain(Terrain.GetTriBounds(tid));
+            // a distance below 2^-40 of the largest coordinate is refused: the stepping from the terrain height could not advance
+            // (a step of a quarter of a distance below half an ulp of z leaves z unchanged; it then ran up to 2^31 steps per sample,
+            // #1786). A power of two of the coordinates, so the 2^k scales refuse the same distances.
+            double maxCoord = Math.Max(b.Min.MaxAbs, b.Max.MaxAbs);
+            if (maxCoord > 0 && Math.Abs(Distance) < ExactPoint3.ScaleB(1.0, exponent(maxCoord) - 40))
+                return false;
             // margins above and below relative to the terrain (a fixed 1 and 2 made the result depend on the scale, #1828)
             double pad = Math.Max(b.Depth, Math.Abs(Distance));
             top = b.Max.z + pad + Math.Abs(Distance);
@@ -78,6 +85,9 @@ namespace gs
 
         DMeshAABBTree3 spatial;
         double top, depth;
+
+        // the binary exponent of a positive finite x (2^e <= x < 2^(e+1)); -1023 for a subnormal x
+        static int exponent(double x) => (int)((BitConverter.DoubleToInt64Bits(x) >> 52) & 0x7FF) - 1023;
 
         // distance to the terrain and its closest point
         double distance(Vector3d p, out Vector3d closest)
@@ -114,7 +124,9 @@ namespace gs
             // line leaving the band and entering it again). Next to a high wall the exit can be the wall height away
             double zin = zs + dir * d, zout = double.NaN;
             double delta = distance(new Vector3d(x, y, zin), out c);
-            int maxSteps = MathUtil.ToIntSaturating(depth / (0.25 * d)) + 10;
+            // in double: the saturated int plus 10 wrapped to a negative count for a small Distance under a high relief, and every
+            // sample failed (#1786)
+            int maxSteps = (int)Math.Min(Math.Ceiling(depth / (0.25 * d)), int.MaxValue - 10) + 10;
             for (int k = 1; k <= maxSteps; ++k) {
                 double zk = zin + dir * Math.Max(0.25 * d, d - delta);
                 delta = distance(new Vector3d(x, y, zk), out c);

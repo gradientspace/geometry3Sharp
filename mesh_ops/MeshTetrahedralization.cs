@@ -75,7 +75,7 @@ namespace gs
         internal int CreaseSteinerLimit = -1;
         /// <summary> radius-edge bound rho (> 2 for the termination argument without the floor) </summary>
         public double MaxRadiusEdgeRatio = 2;
-        /// <summary> size bound: tets whose circumradius is larger than this are refined; 0 = none (the mesh is graded by the surface) </summary>
+        /// <summary> size bound: tets whose circumradius is larger than this are refined; 0, a negative value, NaN or +infinity = none (the mesh is graded by the surface) </summary>
         public double MaxCircumradius = 0;
         /// <summary>
         /// size control, interior only (docs/design/TET_MESHING.md 17.12): a uniform target edge length h (absolute, in the input's units);
@@ -257,6 +257,7 @@ namespace gs
         public TetTargetReport Targets;
         /// <summary> tet_splits (inserted points), refused_floor, refused_surface (undone: the cavity reached the surface), unrefined_bad_tets </summary>
         public Dictionary<string, long> Counts = new Dictionary<string, long>();
+        /// <summary> the alpha, offset and feature floor of the wrap the tets were built on; 0 when the wrap failed or was cancelled </summary>
         public double UsedAlpha, UsedOffset, UsedFloor;
 
         public MeshTetrahedralization(DMesh3 mesh)
@@ -439,6 +440,7 @@ namespace gs
             creaseCounts = new Dictionary<string, long>();
             localAlphaPasses = 0; localFineSamples = 0; localCancelled = false; localRan = false; localWrapFailedStatus = 0;
             Result = null;
+            UsedAlpha = UsedOffset = UsedFloor = 0;     // set once the wrap succeeded: a failed run keeps none of an earlier one (#1786)
             Targets = null;
             InvalidSizeSamples = 0;
             DiagnosticLines = null;
@@ -487,7 +489,10 @@ namespace gs
                 foreach (int c in dt.CellIndices())
                     dt.SetCellLabel(c, wrap.IsInsideCell(c) ? 1 : 0);
             }
-            double workLimit = MaxTrialInsertionsPerWrapVertex > 0 && MaxCircumradius <= 0 ? MaxTrialInsertionsPerWrapVertex * dt.VertexCount + 2000 : double.PositiveInfinity;
+            // the work bound is off only with an active size bound; NaN or +infinity is no size bound (the Refiner never refines for it), so
+            // the bound stays on (it was off for them, and a radius-edge bound below 1.3 then ran to MaxSteinerPoints, #1786)
+            bool sizeBound = MaxCircumradius > 0 && !double.IsInfinity(MaxCircumradius);
+            double workLimit = MaxTrialInsertionsPerWrapVertex > 0 && !sizeBound ? MaxTrialInsertionsPerWrapVertex * dt.VertexCount + 2000 : double.PositiveInfinity;
             var r = new Refiner(dt, UsedFloor, MaxRadiusEdgeRatio, MaxCircumradius, SliverDihedralDegrees, MaxSteinerPoints, CancelF) {
                 TrialLimit = workLimit,
                 Input = PeelBoundarySlivers ? Mesh : null };
