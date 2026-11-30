@@ -229,6 +229,8 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> the campaign with a random ramp per scene (TERRAIN_RAMPS.md, R1): the same properties, with the ramp's oracles </summary>
+        // Slow: 5 random scenes, each designed, repeated and checked against the oracles at several scales, 6.8 s alone (6.4 s in the full run, #1773)
+        [Trait("Category", "Slow")]
         [Fact]
         public void RampCampaign()
         {
