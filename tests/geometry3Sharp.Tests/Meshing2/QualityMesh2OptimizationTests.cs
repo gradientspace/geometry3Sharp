@@ -212,23 +212,122 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Fact]
-        public void VertexSourceCache_GridReroutesWithDefaultRules_ValidatesEveryCacheHit()
+        [Theory]
+        [InlineData(1)] // cached >= 1 (single-source vertex) -> gains rerouted segment's source
+        [InlineData(2)] // cached -2 (multi-source vertex) -> gains rerouted segment's source
+        public void VertexSourceCache_GridReroutesWithDefaultRules_ValidatesEveryCacheHit(int initialSourceCount)
         {
-            // Grid reroutes onto existing free Steiner vertices or snapped hot vertices change a vertex's incident
-            // constraint sources under default production rules; CheckVertexSourcesForTests verifies every cache hit.
-            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
-            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
-            try {
-                foreach (int seed in new[] { 0, 1, 2, 3, 5, 7, 11, 15, 19, 23, 29, 31, 42, 56, 73 }) {
-                    var input = StarPolygonFuzz.Make(seed);
-                    var output = new QualityMesh2Candidate().Run(input);
-                    Assert.Equal(Mesh2Status.Success, output.Status);
-                    var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
-                    Assert.True(report.Ok, "seed " + seed + ": " + report);
+            // Under 100% default production rules (KeepChainsApart = true, KeepPinchFree = true, default 2-pixel floor,
+            // no rule/floor overrides), ValidGridSplit allows routing a split through an input vertex (v < firstSteiner)
+            // whose pixel holds the target point:
+            //   - S_parent = (11, 25) -> (16, 10 - 2^-48) splits twice in FIFO order down to (14, 16) -> (15, 13),
+            //     whose exact line passes strictly below pixel (15, 15) = [14.5, 15.5)^2 while double rounding maps
+            //     target to (14.5, 14.5) -> pixel (15, 15).
+            //   - Locked B1 = (13, 17) -> (14, 13) blocks (14, 15); v = (15, 15) encroaches (14, 16) -> (15, 13), so
+            //     GridSplitPoint deterministically reroutes onto v = (15, 15).
+            //   - Before S_parent finishes its two FIFO splits, an acute wedge meeting S0 (56.3 deg for single; 23.2 deg
+            //     for multi) gets split by an encroacher so ApexExempt -> VertexHasSource(v, ...) populates
+            //     vertSrcState[v] with >= 1 (single) or -2 (multi) BEFORE the reroute.
+            //   - After the reroute, the above-floor skinny triangle ((15, 15), (18, 14), (38, 13)) triggers
+            //     BadByAngle -> SpansSmallAngle -> EnsureVertSrc(v): dropping InvalidateVertexSources fails
+            //     VerifyVertSrcCache on both single and multi states under default rules.
+            double by = 10.0 - ExactPoint3.ScaleB(1.0, -48);
+            var input = initialSourceCount == 1
+                ? new Mesh2Input {
+                    X = new[] { 0.0, 44.0, 44.0, 0.0, 15.0, 11.0, 16.0, 19.0, 14.0, 16.0, 13.0, 14.0, 18.0, 18.0, 38.0 },
+                    Y = new[] { 0.0, 0.0, 44.0, 44.0, 15.0, 25.0, by, 21.0, 21.0, 22.0, 17.0, 13.0, 14.0, 10.0, 13.0 }
                 }
+                : new Mesh2Input {
+                    X = new[] { 0.0, 44.0, 44.0, 0.0, 15.0, 11.0, 16.0, 15.0, 18.0, 14.0, 13.0, 14.0, 18.0, 18.0, 38.0 },
+                    Y = new[] { 0.0, 0.0, 44.0, 44.0, 15.0, 25.0, by, 22.0, 22.0, 19.0, 17.0, 13.0, 14.0, 10.0, 13.0 }
+                };
+            input.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false, 1));
+            input.Segments.Add(new SegmentInput(5, 6, 0));                     // S_parent -> reroutes onto v = (15, 15)
+            input.Segments.Add(new SegmentInput(4, 7, 0));                     // S0 incident to v
+            input.Segments.Add(initialSourceCount == 1
+                ? new SegmentInput(8, 7, 0)                                    // S2 meets S0 at (19, 21) (56.3 deg < 60 deg)
+                : new SegmentInput(4, 8, 0));                                  // S2 meets S0 at v (23.2 deg < 60 deg)
+            input.Segments.Add(new SegmentInput(10, 11, 0) { Locked = true }); // B1 blocks (14, 15)
+            input.Segments.Add(new SegmentInput(12, 13, 0) { Locked = true }); // preserves skinny triangle
+            input.Segments.Add(new SegmentInput(12, 14, 0) { Locked = true }); // preserves skinny triangle
+            input.SnapTolerance = 1.0;
+            input.MinAngleDeg = 30;
+            input.Conforming = true;
+            input.SteinerLimit = 20000;
+
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            bool prevTags = QualityMesh2.Refiner.CheckTagsForTests;
+            long prevReroutes = QualityMesh2.Refiner.ReroutesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            QualityMesh2.Refiner.CheckTagsForTests = true;
+            try {
+                var output = new QualityMesh2Candidate().Run(input);
+                Assert.Equal(Mesh2Status.Success, output.Status);
+                Assert.True(output.Triangles.Length > 0);
+                Assert.True(QualityMesh2.Refiner.ReroutesForTests > prevReroutes,
+                    $"Expected default-rules grid reroute onto vertex (15, 15) for initialSourceCount={initialSourceCount}");
+                var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+                Assert.True(report.Ok, $"initialSourceCount={initialSourceCount}: {report}");
             } finally {
                 QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+                QualityMesh2.Refiner.CheckTagsForTests = prevTags;
+            }
+        }
+
+        [Fact]
+        public void VertexSourceCache_GridRerouteOntoFreeSteinerVertex_ValidatesEmptyCacheState()
+        {
+            // Covers the third stale cache state (-1 / empty -> 1 source) under default topology rules
+            // (KeepChainsApart = true, KeepPinchFree = true):
+            //   - In sweep 1, S = (14.1, 16.0) -> (15.1, 13.0) is blocked on all envelope pixels (by locked B1, B_1414,
+            //     B2, and unlocked U crossing (15, 15)) and marked unsplittable.
+            //   - U then splits at (16, 15), freeing pixel (15, 15); the SizeFunction splits ((14, 16), (15, 13), (17, 15))
+            //     and inserts free Steiner vertex v = (15, 15) (0 incident constraints, state -1).
+            //   - In sweep 2, Encroached(S) -> ApexExempt(S, v) caches vertSrcState[v] = -1 right before SplitSegment(S)
+            //     reroutes S onto v = (15, 15).
+            //   - FloorPixelsForBenchmarks = 0 is set solely so BadByAngle queries EnsureVertSrc(v) on the 1-pixel
+            //     post-reroute triangle ((14, 16), (15, 15), (16, 15)); dropping InvalidateVertexSources fails
+            //     VerifyVertSrcCache with "cached empty (-1), actual count 1".
+            var input = new ConstrainedMesh2Input();
+            var pts = new[] {
+                new Vector2d(0, 0), new Vector2d(36, 0), new Vector2d(36, 36), new Vector2d(0, 36),
+                new Vector2d(14.1, 16.0), new Vector2d(15.1, 13.0),
+                new Vector2d(12, 15),
+                new Vector2d(13, 17), new Vector2d(14, 13), new Vector2d(19, 19),
+                new Vector2d(15.0, 13.0), new Vector2d(16.45, 18.0),
+                new Vector2d(17, 15)
+            };
+            foreach (var p in pts) input.Points.Add(p);
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false, 1));
+            input.Segments.Add(new Mesh2Segment(4, 5, 2));                     // S
+            input.Segments.Add(new Mesh2Segment(6, 5, 4, locked: true));       // B_1414
+            input.Segments.Add(new Mesh2Segment(7, 8, 5, locked: true));       // B1
+            input.Segments.Add(new Mesh2Segment(5, 9, 6, locked: true));       // B2
+            input.Segments.Add(new Mesh2Segment(10, 11, 3));                   // U
+
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            bool prevTags = QualityMesh2.Refiner.CheckTagsForTests;
+            double? prevFloor = QualityMesh2.Refiner.FloorPixelsForBenchmarks;
+            long prevReroutes = QualityMesh2.Refiner.ReroutesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            QualityMesh2.Refiner.CheckTagsForTests = true;
+            QualityMesh2.Refiner.FloorPixelsForBenchmarks = 0.0;
+            try {
+                var res = new QualityMesh2 {
+                    SnapTolerance = 1.0,
+                    MinAngle = 30,
+                    Conforming = true,
+                    SizeFunction = (x, y) => (x >= 12.5 && x <= 17.0 && y >= 13.5 && y <= 16.0) ? 2.5 : 1000.0,
+                    SteinerLimit = 10000
+                }.Compute(input);
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                AssertMeshValid(res.Mesh);
+                Assert.True(QualityMesh2.Refiner.ReroutesForTests > prevReroutes,
+                    "Expected grid reroute onto free Steiner vertex (15, 15).");
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+                QualityMesh2.Refiner.CheckTagsForTests = prevTags;
+                QualityMesh2.Refiner.FloorPixelsForBenchmarks = prevFloor;
             }
         }
 
