@@ -112,6 +112,7 @@ namespace geometry3Sharp.Tests
         // stored one, crosses the child's line within the opening eU_k of the computed crossing; errU (the Lipschitz bound of the charge) is
         // the larger. The worst displacement is perpendicular to the ray (it turns the ray about the clip end); a crossing far beyond the
         // clip end (R_c much larger than R) makes the bound tight
+        // Guide claim: geodesics-and-uv#exact
         [Fact]
         public void EndOpenings_ContainTheTrueCrossing_ForTheWorstOriginDisplacement()
         {

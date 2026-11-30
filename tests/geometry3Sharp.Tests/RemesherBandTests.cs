@@ -45,6 +45,7 @@ namespace geometry3Sharp.Tests
         /// with it every triangle stays within the band (an independent certified Hausdorff distance), the result is closed
         /// and valid, and refusals were counted
         /// </summary>
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void Band_KeepsTheResultWithinIt()
         {
@@ -320,6 +321,7 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> off by default: the remesher's results are the same as before, bit for bit, and nothing is counted </summary>
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void Off_ByDefault_NoChange()
         {

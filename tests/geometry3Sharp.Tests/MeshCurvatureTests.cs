@@ -367,6 +367,7 @@ namespace geometry3Sharp.Tests
             Assert.True(c.MixedArea[0] > 0);
         }
 
+        // Guide claim: analysis-and-queries#quality
         [Fact]
         public void Bowtie_NotValid_Finite()
         {

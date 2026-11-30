@@ -58,6 +58,7 @@ namespace geometry3Sharp.Tests
             Assert.True(Invariance.AllFinite(m));
         }
 
+        // Guide claim: contouring-and-offsets#marching-cubes
         [NeedsCoresFact]
         public void Generate_ParallelEqualsSerial_LoopOrdersAndRepeatedRuns()
         {

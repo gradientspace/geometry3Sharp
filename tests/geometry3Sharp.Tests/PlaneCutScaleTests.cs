@@ -22,6 +22,7 @@ namespace geometry3Sharp.Tests
             return cut;
         }
 
+        // Guide claim: remeshing-and-deformation#plane-cut
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Cut_SameResultUnderSimilarity(string name)
