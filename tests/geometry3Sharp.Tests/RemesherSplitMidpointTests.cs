@@ -25,7 +25,7 @@ namespace geometry3Sharp.Tests
 
         static Remesher SplitsOnly(DMesh3 m, double h)
         {
-            var r = new Remesher(m) { EnableFlips = false, EnableCollapses = false, EnableSmoothing = false };
+            var r = new Remesher(m) { EnableFlips = false, EnableCollapses = false, EnableSmoothing = false, PreventCoincidentSplits = true };
             r.SetTargetEdgeLength(h);
             return r;
         }
@@ -76,6 +76,17 @@ namespace geometry3Sharp.Tests
             r.BasicRemeshPass();
             Assert.True(m.VertexCount > 4, "no split");
             Assert.Equal(0, ZeroLengthEdges(m));
+        }
+
+        [Fact]
+        public void Default_SplitsAsBefore()
+        {
+            // the option is off by default: the 1.0.324 behaviour (the split is made, a zero-length edge is left)
+            DMesh3 m = CapMesh(Similarity.Identity);
+            var r = new Remesher(m) { EnableFlips = false, EnableCollapses = false, EnableSmoothing = false };
+            r.SetTargetEdgeLength(0.7);
+            r.BasicRemeshPass();
+            Assert.True(ZeroLengthEdges(m) > 0);
         }
 
         [Fact]
