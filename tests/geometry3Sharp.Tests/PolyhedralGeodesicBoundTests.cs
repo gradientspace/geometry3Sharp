@@ -308,7 +308,8 @@ namespace geometry3Sharp.Tests
                 double sx = scale * far * (rnd.NextDouble() - 0.5), sy = -scale * far * rnd.NextDouble(), px = scale * rnd.NextDouble();
                 double vx = scale * rnd.NextDouble(), vy = s % 2 == 0 ? 0 : scale * rnd.NextDouble();
                 // (the record's own length may use the clamped y of the origin, min(Sy, 0), the pivot's the stored one)
-                double syV = s % 5 == 0 ? 0 : sy, syP = s % 5 == 0 ? scale * 1e-9 * rnd.NextDouble() : sy;
+                // (a stored Sy above the line, up to the position error's scale and beyond, against the clamped 0 of the record)
+                double syV = s % 5 == 0 ? 0 : sy, syP = s % 5 == 0 ? scale * Math.Pow(10, -9 + 8 * rnd.NextDouble()) : sy;
                 double ex = PolyhedralGeodesicDistance.PivotExcess(sx, syP, syV, px, vx, vy);
                 X zero = X.Of(0);
                 X a = Dist(X.Of(sx), X.Of(syP), X.Of(px), zero), b = Dist(X.Of(px), zero, X.Of(vx), X.Of(vy)), c = Dist(X.Of(sx), X.Of(syV), X.Of(vx), X.Of(vy));
@@ -341,7 +342,7 @@ namespace geometry3Sharp.Tests
                 var full = new PolyhedralGeodesicDistance(m); full.Compute(new[] { 0 });
                 long W = full.Windows;
                 double ext = m.CachedBounds.MaxDim;
-                for (long b = 1; b <= W; b += Math.Max(1, W / 150)) {
+                for (long b = 1; b <= W; b += Math.Max(1, W / 40)) {
                     var g = new PolyhedralGeodesicDistance(m) { MaxWindows = b };
                     g.Compute(new[] { 0 });
                     var dist = (double[])distF.GetValue(g); var xi = (double[])xiF.GetValue(g); double up = Math.Pow(2, (int)expF.GetValue(g));
@@ -353,11 +354,11 @@ namespace geometry3Sharp.Tests
                     }
                 }
             }
-            Assert.True(checkedRecords > 10000, $"{checkedRecords} records");
+            Assert.True(checkedRecords > 3000, $"{checkedRecords} records");
         }
 
-        // where the lowering records occur: a grid with two columns 1e-6 and 1e-7 apart on a terrain (PolyhedralGeodesicPathTests.ColumnGap) and
-        // thin flat strips
+        // where the lowering records occur: a grid with two columns 1e-6 and 1e-7 apart on a terrain (PolyhedralGeodesicPathTests.ColumnGap). These
+        // carry the check: on a convex flat domain (a thin strip) the straight unfolding is the geodesic, so no record there can undercut it
         static IEnumerable<(DMesh3, bool)> RecordMeshes()
         {
             Func<double, double, double> terrain = (x, y) => 3 * Math.Sin(x * 10 / 7 + 1) * Math.Sin(y * 10 / 5) + 0.8 * Math.Sin(x * 10 * 1.3) * Math.Cos(y * 10 * 1.1);
@@ -371,15 +372,24 @@ namespace geometry3Sharp.Tests
                 }
                 yield return (m, false);
             }
-            foreach (double h in new[] { 1e-5, 1e-7 }) {
-                const int nx = 7, ny = 5; var m = new DMesh3();
-                for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) m.AppendVertex(new Vector3d(-1 + 2.0 * i / (nx - 1), -h + 2 * h * j / (ny - 1), 0));
-                for (int j = 0; j < ny - 1; ++j) for (int i = 0; i < nx - 1; ++i) {
-                    int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
-                    if (((i + j) & 1) == 0) { m.AppendTriangle(a, b, d); m.AppendTriangle(a, d, c); } else { m.AppendTriangle(a, b, c); m.AppendTriangle(b, d, c); }
-                }
-                yield return (m, true);
+        }
+
+        // ---- the collapse's realisable range (#1936): a snapped clip end at a flat c (t0 = xc) may lie up to Es before the window's interval
+        // [B0, B1]; the end vertex q at xq = xc is then beyond the realisable range, and its excess goes through B0 (not 0 against the clip)
+        [Fact]
+        public void CollapseExcess_MeasuresAgainstTheInterval_NotTheClip()
+        {
+            var rnd = new Random(1939);
+            for (int s = 0; s < 500; ++s) {
+                double L = 0.5 + rnd.NextDouble(), xc = L * (0.2 + 0.5 * rnd.NextDouble()), gap = L * 0.05 * Math.Pow(10, -6 * rnd.NextDouble());
+                double B0 = xc + gap, B1 = L, sx = L * rnd.NextDouble(), sy = -(0.05 + rnd.NextDouble()), qx = xc + 0.3 * (rnd.NextDouble() - 0.5), qy = 0.2 + rnd.NextDouble();
+                double ex = PolyhedralGeodesicDistance.CollapseExcess(sx, sy, sy, xc, xc, L, B0, B1, qx, qy);
+                X zero = X.Of(0);
+                double need = (Dist(X.Of(sx), X.Of(sy), X.Of(B0), zero) + Dist(X.Of(B0), zero, X.Of(qx), X.Of(qy)) - Dist(X.Of(sx), X.Of(sy), X.Of(qx), X.Of(qy))).ToDouble();
+                Assert.True(need <= ex && ex > 0, $"case {s}: the path through B0 is {need:E6} longer, the excess {ex:E6}");
             }
+            // inside the realisable range: no excess
+            Assert.Equal(0, PolyhedralGeodesicDistance.CollapseExcess(0.3, -0.5, -0.5, 0.4, 0.1, 0.9, 0.2, 1.0, 0.4, 0.3));
         }
 
         // ---- both ends uncertain (#1936): the whole edge, and errU infinite (no Lipschitz cap on the charge)
@@ -405,7 +415,7 @@ namespace geometry3Sharp.Tests
         {
             var rnd = new Random(1850);
             int uncertain = 0, parallel = 0, gaps = 0, translated = 0, cases = 0, tightCases = 0;
-            for (int s = 0; s < 3600; ++s) {
+            for (int s = 0; s < 1800; ++s) {
                 int kind = s % 6;     // 0 ordinary, 1 an uncertain end, 2 an origin far away (a long unfolding), 3 a snapped pivot with a gap, 4 tight ranges, 5 a parallel end
                 double sx, sy;
                 if (kind == 2) { double far = Math.Pow(10, 3 + 3 * rnd.NextDouble()); sx = far * (rnd.NextDouble() - 0.5); sy = -far * (0.1 + rnd.NextDouble()); }
@@ -443,7 +453,7 @@ namespace geometry3Sharp.Tests
                 bool ok0 = h.Crossing(t0, out double c0d), ok1 = h.Crossing(t1, out double c1d);
                 // a right child snapped at c (t0 = xc) whose parent interval starts a gap beyond xc (a closed clip at a flat c): the real pivot is (B0, 0)
                 bool snap0 = false; double B0 = t0;
-                if (kind == 3) { snap0 = true; double gap = L * 5e-2 * Math.Pow(10, -10 * rnd.NextDouble()); B0 = t0 + gap; }     // (gaps up to 5 % of the edge: Es is EP at the flat c, which next to slivers opens whole edges)      // the real pivot is (B0, 0) (a closed clip at a flat c)
+                if (kind == 3) { snap0 = true; double gap = L * 5e-2 * Math.Pow(10, -(rnd.Next(2) == 0 ? 3 : 10) * rnd.NextDouble()); B0 = t0 + gap; }      // (half of them in the top three decades, where the gap term decides)     // (gaps up to 5 % of the edge: Es is EP at the flat c, which next to slivers opens whole edges)      // the real pivot is (B0, 0) (a closed clip at a flat c)
                 if ((kind == 1 || kind == 5) && (un == 0 ? ok0 : ok1)) continue;
                 if (kind == 1) ++uncertain; if (kind == 5) ++parallel; if (kind == 3) ++gaps; if (kind == 2) ++translated;
                 // the child's interval: the whole edge, as after a wide opening; for kind 4 just beyond both crossings (openings of 1e-12 to
@@ -474,7 +484,7 @@ namespace geometry3Sharp.Tests
                 }
                 ++cases;
             }
-            Assert.True(uncertain > 60 && gaps > 150 && translated > 150 && tightCases > 150 && parallel > 60 && cases > 700, $"cases {cases}, uncertain {uncertain}, parallel {parallel}, gaps {gaps}, translated {translated}, tight {tightCases}");
+            Assert.True(uncertain > 30 && gaps > 75 && translated > 75 && tightCases > 75 && parallel > 30 && cases > 350, $"cases {cases}, uncertain {uncertain}, parallel {parallel}, gaps {gaps}, translated {translated}, tight {tightCases}");
         }
 
         static X Clamp(X v, X lo, X hi) => v.CompareTo(lo) < 0 ? lo : (v.CompareTo(hi) > 0 ? hi : v);

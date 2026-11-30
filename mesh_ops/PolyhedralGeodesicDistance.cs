@@ -579,8 +579,8 @@ namespace g3
             int r = root[w.Origin];
             // (a vertex beyond the interval, within the end error EP, may not be reached by the window's rays: its xi carries the excess of the
             // real path through the interval's end, #1936)
-            if (w.B0 <= EP(w, 0, L)) SetDist(va, FAt(w, 0), r, w.Xi + (w.B0 > 0 ? PivotExcess(w.Sx, w.Sy, w.Sy, w.B0, 0, 0) : 0), 3, e, side, w.Origin, w.Sx, w.Sy);
-            if (w.B1 >= L - EP(w, L, L)) SetDist(vb, FAt(w, L), r, w.Xi + (w.B1 < L ? PivotExcess(w.Sx, w.Sy, w.Sy, w.B1, L, 0) : 0), 3, e, side, w.Origin, w.Sx, w.Sy);
+            if (w.B0 <= EP(w, 0, L)) SetDist(va, FAt(w, 0), r, w.Xi + BeyondExcess(w.Sx, w.Sy, w.Sy, 0, w.B0, w.B1, 0, 0), 3, e, side, w.Origin, w.Sx, w.Sy);
+            if (w.B1 >= L - EP(w, L, L)) SetDist(vb, FAt(w, L), r, w.Xi + BeyondExcess(w.Sx, w.Sy, w.Sy, L, w.B0, w.B1, L, 0), 3, e, side, w.Origin, w.Sx, w.Sy);
         }
 
         // ------------------------------------------------------------------ propagation
@@ -598,7 +598,7 @@ namespace g3
             int r = root[w.Origin];
             if (xc >= w.B0 - E && xc <= w.B1 + E) {
                 // (as in RecordEnds; the pivot's length with the stored Sy, which realisability at the pivot uses, the record's with the clamped)
-                double ex = xc < w.B0 ? PivotExcess(sx, w.Sy, sy, w.B0, cx, cy) : (xc > w.B1 ? PivotExcess(sx, w.Sy, sy, w.B1, cx, cy) : 0);
+                double ex = BeyondExcess(sx, w.Sy, sy, xc, w.B0, w.B1, cx, cy);
                 SetDist(c, w.Sigma + Hyp(cx - sx, cy - sy), r, w.Xi + ex, 3, e, side, w.Origin, w.Sx, w.Sy);
             }
             // at a flat vertex the clips are closed (they carry the ray through it, A.6); elsewhere they are the plain clips
@@ -666,9 +666,7 @@ namespace g3
                 bool qIsA = atP == aIsP;
                 // (q may lie beyond the clip, within the end error EP: then the window's rays may not reach it, and the collapsed window's xi carries
                 // the excess of the real path through the nearer clip end, as a record in RecordEnds does; bound review of #1943)
-                // (against the clip's part within the window's interval: a snapped clip end at a flat c may lie up to Es outside it)
-                double rlo = Math.Max(t0, w.B0), rhi = Math.Min(t1, w.B1);
-                double qex = xq < rlo ? PivotExcess(sx, w.Sy, sy, rlo, qxp, qyp) : (xq > rhi ? PivotExcess(sx, w.Sy, sy, rhi, qxp, qyp) : 0);
+                double qex = CollapseExcess(sx, w.Sy, sy, xq, t0, t1, w.B0, w.B1, qxp, qyp);
                 var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = w.Sigma + Hyp(sx - qxp, sy - qyp), Xi = w.Xi + 8 * cEps + qex, E = w.E + 16 * Eps, P = cEps };
                 double ww = Math.Min(len, Math.Max(8 * cEps, Math.Min(Math.Max(tolS, h), 1e-9 * extent)));
                 if (qIsA) { cw.B0 = len - ww; cw.B1 = len; } else { cw.B0 = 0; cw.B1 = ww; }
@@ -837,6 +835,16 @@ namespace g3
             double a = Hyp(px - sx, syP), b = Hyp(vx - px, vy), c = Hyp(vx - sx, vy - syV);
             return Math.Max(a + b - c, 0) + 8 * Eps * (a + b + c);
         }
+
+        // The excess a record carries when its point, at t on the window's edge (the vertex (vx, vy) itself, or where the ray to it crosses the
+        // edge), lies beyond the realisable range [lo, hi]: the path through the nearer end (PivotExcess); 0 inside
+        internal static double BeyondExcess(double sx, double syP, double syV, double t, double lo, double hi, double vx, double vy) =>
+            t < lo ? PivotExcess(sx, syP, syV, lo, vx, vy) : (t > hi ? PivotExcess(sx, syP, syV, hi, vx, vy) : 0);
+
+        // MakeChild's collapse onto the end vertex q (at xq on the parent edge): the realisable range is the clip's part within the window's
+        // interval, since a snapped clip end at a flat c may lie up to Es outside the interval
+        internal static double CollapseExcess(double sx, double syP, double syV, double xq, double t0, double t1, double B0, double B1, double qx, double qy) =>
+            BeyondExcess(sx, syP, syV, xq, Math.Max(t0, B0), Math.Min(t1, B1), qx, qy);
 
         // How far the crossing of a ray with a line moves when the ray turns by up to E about its origin (#1936). The origin is h from the
         // line, the crossing d from the origin's foot: d = h tan(phi), and a turn by eps moves it to h tan(phi +- eps). The larger shift, on
