@@ -386,6 +386,18 @@ namespace gs
         /// <summary> MeasureLostArea: LostArea divided by the area of the input (NaN if not measured or the input has no area); 0 for a result that covers the whole input </summary>
         public double LostAreaShare = double.NaN;
         /// <summary>
+        /// MeasureLostArea: the part of LostArea that lies outside the result's solid (#1479): at the lost samples where the generalized winding number
+        /// of the result is at most 1/2. Lost surface inside the solid (an interior wall, the contact face of touching parts, a part inside a part) is
+        /// dropped by the definition of the solid's boundary; lost surface outside it is gone (the part of an open sheet through a solid that sticks out,
+        /// the skin of a part the stages mis-oriented). A report like LostArea, no judgment, and not zero on every correct result: on the inputs of
+        /// docs/research/ROBUST_REPAIR_AREA_LOSS_2026-11.md up to about 1.3 % of the input's area for assemblies whose interior walls were dropped by
+        /// design (triangles that straddle the parts' intersection curves). For an empty result every lost sample is outside. In the caller's units
+        /// squared; NaN if not measured. Costs one winding number query per lost sample on top of LostArea.
+        /// </summary>
+        public double LostOutsideArea = double.NaN;
+        /// <summary> MeasureLostArea: LostOutsideArea divided by the area of the input (NaN if not measured or the input has no area) </summary>
+        public double LostOutsideShare = double.NaN;
+        /// <summary>
         /// MeasureLostArea: the triangle ids (of the input as given to Apply()) with area and more than half of their samples lost, in increasing order;
         /// empty if not measured. To locate the loss: the input is the caller's, so it can be kept by copying it before Apply() (the mesh is modified in place)
         /// </summary>
@@ -605,6 +617,7 @@ namespace gs
             LastFrameScale = 1 / s;
             UsedLostAreaTolerance *= s;
             LostArea *= s * s;
+            LostOutsideArea *= s * s;
             LostAreaMaxDistance *= s;
             var done = new HashSet<DMesh3>();
             Action<DMesh3> back = (m) => {
@@ -728,7 +741,7 @@ namespace gs
 
         void reset_lost_area()
         {
-            UsedLostAreaTolerance = LostArea = LostAreaShare = LostAreaMaxDistance = double.NaN;
+            UsedLostAreaTolerance = LostArea = LostAreaShare = LostAreaMaxDistance = LostOutsideArea = LostOutsideShare = double.NaN;
             if (LostTriangleIds == null || LostTriangleIds.Count > 0)
                 LostTriangleIds = new List<int>();
         }
@@ -766,6 +779,8 @@ namespace gs
             UsedLostAreaTolerance = tol;
             LostArea = rep.LostArea;
             LostAreaShare = rep.InputArea > 0 && rep.InputArea < double.PositiveInfinity ? rep.LostArea / rep.InputArea : double.NaN;
+            LostOutsideArea = rep.LostOutsideArea;
+            LostOutsideShare = rep.InputArea > 0 && rep.InputArea < double.PositiveInfinity ? rep.LostOutsideArea / rep.InputArea : double.NaN;
             LostTriangleIds = rep.LostTriangles;
             LostAreaMaxDistance = rep.MaxDistance;
             return true;
