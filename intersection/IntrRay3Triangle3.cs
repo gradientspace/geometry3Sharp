@@ -12,9 +12,12 @@ namespace g3
     /// upstream), and a ray that starts on the triangle hits it at t = 0. No tolerance: upstream rejected rays within
     /// about 1e-8 of the plane as parallel and rounded edge tests on and near edges either way. RayParameter and TriangleBaryCoords are computed in doubles (the barycentrics clamped into the triangle),
     /// as upstream (with the direction and the edges scaled by powers of two into [1, 2), which leaves them the same doubles where no product
-    /// underflows or overflows, and the same for every 2^k scaling of the input); where that |D . N| is below 2^-900 (a shallow ray or a sliver,
-    /// where the products can be subnormal and 1 / (D . N) can overflow), a scaled component is in the subnormal range, or a quotient is not
-    /// finite, they are the exact quotients, each rounded once (#1686).
+    /// underflows or overflows, and the same for every 2^k scaling of the input); where that D . N has no reliable relative accuracy (a ray within
+    /// about 1e-8 of the triangle's plane, where D . N cancels (#1705), a sliver, |D . N| below 2^-900, where the products can be subnormal and
+    /// 1 / (D . N) can overflow), a scaled component is in the subnormal range, or a quotient is not finite, they are the exact quotients, each
+    /// rounded once (#1686). Where the numerator of t or of a barycentric cancels likewise (an origin near the plane), that value is
+    /// the exact quotient too. On the double route the hit point lies within 2^-23 (|Origin - V0| + t |Direction|) (max norms) of the
+    /// exact one along the ray, and the point of the barycentrics within 2^-21 (|V1 - V0| + |V2 - V0| + |Origin - V0|) of it (#1705).
     /// </summary>
     public class IntrRay3Triangle3
     {
@@ -147,14 +150,20 @@ namespace g3
             double DdN = Math.Abs(dir.Dot(ref normal));
             double inv = (1) / DdN;
             // The exact quotients instead of the double ones (#1686; the hit implies D . N != 0 exactly, so they exist):
+            // - a shallow ray or a sliver (#1705): D . N cancels. With E1, E2 the rounded differences and N their rounded cross
+            //   product, |fl(D . N) - D . N| <= gamma_7 S + (underflow) <= 8 u S, S = sum |d_i| (|e1_j e2_k| + |e1_k e2_j|) of
+            //   the scaled doubles, u = 2^-53 (Higham 2002, 2.2 and 3.1: two roundings of each edge, the product, the difference,
+            //   the product with d_i and two sums). Where |D . N| < 2^-26 S its relative error can exceed 2^-24: a ray within
+            //   about 1e-8 of the plane, about the rays upstream rejected as parallel;
             // - |D . N| below 2^-900: the products can be subnormal, without relative accuracy, and 1 / DdN can overflow;
             // - a scaled component in the subnormal range (an input whose components span more than about 1000 binades:
             //   the scaling rounded it);
-            // - a double quotient that is not finite (below).
+            // - t's numerator Q . N cancels too where the origin is near the plane (below), and a double quotient that is not finite.
             // Everything is computed from the scaled doubles, the same for every 2^k scaling of the input, so is the route.
-            // (Not covered: a D . N that cancels for a ray within about 1e-16 of a tilted plane is noise far above 2^-900;
-            // a separate issue, since a relative filter changes MeshSheetExtension's grazing walls)
-            if (!(DdN >= ReliableDdN) || has_subnormal(ref dir) || has_subnormal(ref edge1)
+            double S = Math.Abs(dir.x) * (Math.Abs(edge1.y * edge2.z) + Math.Abs(edge1.z * edge2.y))
+                + Math.Abs(dir.y) * (Math.Abs(edge1.z * edge2.x) + Math.Abs(edge1.x * edge2.z))
+                + Math.Abs(dir.z) * (Math.Abs(edge1.x * edge2.y) + Math.Abs(edge1.y * edge2.x));
+            if (!(DdN >= ReliableDdN) || !(DdN >= ShallowRatio * S) || has_subnormal(ref dir) || has_subnormal(ref edge1)
                 || has_subnormal(ref edge2) || has_subnormal(ref diff)) {
                 exact_parameters(ref ray, ref V0, ref V1, ref V2, h == ExactRayTriangle.AtOrigin, bary, out rayT, out b1, out b2);
                 return true;
@@ -162,6 +171,20 @@ namespace g3
             if (h == ExactRayTriangle.AtOrigin) {
                 rayT = 0;
             } else {
+                // t = |Q . N| / |D . N|. |fl(Q . N) - Q . N| <= 9 u SQ + 2^-1070 (as for D . N, with one more rounding of Q =
+                // Origin - V0, and the underflow of at most six products), SQ = sum |q_i| (|e1_j e2_k| + |e1_k e2_j|); with D . N's
+                // relative error of at most 2^-24 (the filter above), |t - t*| <= (9 u SQ + 2^-1070) / DdN + 2^-24 (1 + 2^-22) t* +
+                // 2 u t*. Where (9 u SQ + 2^-1070) |D| <= 2^-24 |Q| DdN (max norms) the hit point therefore lies within
+                // 2^-23 (|Q| + t* |D|) of the exact one along the ray: the double route. Otherwise Q . N cancels to its rounding
+                // against |Q| (an origin near the plane, along a direction whose terms in S are small: a ray along an axis in a
+                // plane through that axis), and the exact quotients
+                double SQ = Math.Abs(diff.x) * (Math.Abs(edge1.y * edge2.z) + Math.Abs(edge1.z * edge2.y))
+                    + Math.Abs(diff.y) * (Math.Abs(edge1.z * edge2.x) + Math.Abs(edge1.x * edge2.z))
+                    + Math.Abs(diff.z) * (Math.Abs(edge1.x * edge2.y) + Math.Abs(edge1.y * edge2.x));
+                if (!((NumeratorError * SQ + UnderflowError) * MaxAbs(ref dir) <= RelativeError * MaxAbs(ref diff) * DdN)) {
+                    exact_parameters(ref ray, ref V0, ref V1, ref V2, false, bary, out rayT, out b1, out b2);
+                    return true;
+                }
                 rayT = Math.Abs(diff.Dot(ref normal)) * inv;
                 if (double.IsNaN(rayT) || double.IsInfinity(rayT)) {
                     exact_parameters(ref ray, ref V0, ref V1, ref V2, false, bary, out rayT, out b1, out b2);
@@ -186,9 +209,25 @@ namespace g3
                     b1 = DdQxE2 * inv;
                     b2 = DdE1xQ * inv;
                 }
-                if (double.IsNaN(b1) || double.IsInfinity(b1) || double.IsNaN(b2) || double.IsInfinity(b2)) {
+                // |fl(D . (Q x E2)) - D . (Q x E2)| <= 9 u SB1 + 2^-1070, SB1 = sum |d_i| (|q_j e2_k| + |q_k e2_j|), and so for b2
+                // (E1 x Q, SB2). Where (9 u SB1 + 2^-1070) |E1| <= 2^-24 (|E| + |Q|) DdN (max norms, |E| = max(|E1|, |E2|)), and so
+                // for b2 with |E2|, |b1 - b1*| |E1| <= 2^-24 (|E| + |Q|) + (2^-24 (1 + 2^-22) + 2 u) b1* |E1| <= 2^-22 (|E| + |Q|):
+                // the point of the barycentrics lies within 2^-21 (|E| + |Q|) of the exact hit (also onto the third edge above).
+                // Measured along each edge, not in the barycentric itself, so that a needle at a moderate angle stays on the double
+                // route (its short edge's barycentric has the error of the long edge's scale, as before). Otherwise the exact
+                // barycentrics; t stays
+                double SB1 = Math.Abs(dir.x) * (Math.Abs(diff.y * edge2.z) + Math.Abs(diff.z * edge2.y))
+                    + Math.Abs(dir.y) * (Math.Abs(diff.z * edge2.x) + Math.Abs(diff.x * edge2.z))
+                    + Math.Abs(dir.z) * (Math.Abs(diff.x * edge2.y) + Math.Abs(diff.y * edge2.x));
+                double SB2 = Math.Abs(dir.x) * (Math.Abs(edge1.y * diff.z) + Math.Abs(edge1.z * diff.y))
+                    + Math.Abs(dir.y) * (Math.Abs(edge1.z * diff.x) + Math.Abs(edge1.x * diff.z))
+                    + Math.Abs(dir.z) * (Math.Abs(edge1.x * diff.y) + Math.Abs(edge1.y * diff.x));
+                double e1m = MaxAbs(ref edge1), e2m = MaxAbs(ref edge2), scale = (Math.Max(e1m, e2m) + MaxAbs(ref diff)) * DdN;
+                if (!((NumeratorError * SB1 + UnderflowError) * e1m <= RelativeError * scale)
+                    || !((NumeratorError * SB2 + UnderflowError) * e2m <= RelativeError * scale)
+                    || double.IsNaN(b1) || double.IsInfinity(b1) || double.IsNaN(b2) || double.IsInfinity(b2)) {
                     double t;
-                    exact_parameters(ref ray, ref V0, ref V1, ref V2, h == ExactRayTriangle.AtOrigin, true, out t, out b1, out b2);
+                    exact_parameters(ref ray, ref V0, ref V1, ref V2, true, true, out t, out b1, out b2);      // (true: the barycentrics only)
                 }
             }
             return true;
@@ -197,6 +236,13 @@ namespace g3
         // 2^-900: a |D . N| (direction and edges in [1, 2)) at or above it is a normal double whose partial products lose at
         // most 2^-1075 each (a relative 2^-175), and 1 / DdN is finite
         const double ReliableDdN = 1.1830521861667747e-271;      // 2^-900
+        // 2^-26: |D . N| at least this fraction of S (above), so its rounding error (at most 8 u S) is a relative 2^-24 at most
+        const double ShallowRatio = 1.4901161193847656e-08;      // 2^-26
+        // the bound of a rounded numerator (Q . N, D . (Q x E2), D . (E1 x Q)): 9 u times its sum of absolute terms, plus 2^-1070 for
+        // the underflow of its products; the double route where that is at most 2^-24 of the denominator (in the units of the bounds above)
+        const double NumeratorError = 9.9920072216264089e-16;    // 9 u = 9 * 2^-53
+        const double UnderflowError = 7.9050503334599447e-323;   // 2^-1070 (16 subnormal units)
+        const double RelativeError = 5.9604644775390625e-08;     // 2^-24
         const double MinNormal = 2.2250738585072014e-308;        // 2^-1022
 
         static bool has_subnormal(ref Vector3d v)

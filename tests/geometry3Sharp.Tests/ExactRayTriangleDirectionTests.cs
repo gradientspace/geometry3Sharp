@@ -60,7 +60,7 @@ namespace geometry3Sharp.Tests
         /// miss (parallel, or in the plane: the closed rule); t = (a - o) . N / (d . N); the hit point X = o + t d is in
         /// the closed triangle iff the three ((v_(i+1) - v_i) x (X - v_i)) . N are &gt;= 0. Miss for a triangle of no area.
         /// </summary>
-        static int Oracle(Vector3d o, Vector3d d, Vector3d a, Vector3d b, Vector3d c)
+        internal static int Oracle(Vector3d o, Vector3d d, Vector3d a, Vector3d b, Vector3d c)
         {
             var I = Integers(o, d, a, b, c);
             BigInteger[] O = I[0], D = I[1], A = I[2], B = I[3], C = I[4];
@@ -478,7 +478,7 @@ namespace geometry3Sharp.Tests
 
         // the exact t, b1, b2 of the ray o + t d against (a, b, c) as rationals rounded once (an independent derivation:
         // Cramer's rule on o + t d = a + b1 (b - a) + b2 (c - a))
-        static void ExactParameters(Vector3d o, Vector3d d, Vector3d a, Vector3d b, Vector3d c, out double t, out double b1, out double b2)
+        internal static void ExactParameters(Vector3d o, Vector3d d, Vector3d a, Vector3d b, Vector3d c, out double t, out double b1, out double b2)
         {
             var I = Integers(o, d, a, b, c);
             BigInteger[] O = I[0], D = I[1], A = I[2], B = I[3], C = I[4];
