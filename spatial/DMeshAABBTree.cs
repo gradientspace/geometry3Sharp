@@ -2871,8 +2871,19 @@ namespace g3
                 new Vector3f(round_down(b.Min.x), round_down(b.Min.y), round_down(b.Min.z)),
                 new Vector3f(round_up(b.Max.x), round_up(b.Max.y), round_up(b.Max.z)));
         }
-        internal static float round_down(double v) { float f = (float)v; return (f <= v) ? f : next_float(f, -1); }
-        internal static float round_up(double v) { float f = (float)v; return (f >= v) ? f : next_float(f, 1); }
+        // (a finite double beyond the float range converts to the infinity on its own side; the bound on the other side is then +-float.MaxValue, not the infinity)
+        internal static float round_down(double v)
+        {
+            float f = (float)v;
+            if (f <= v) return f;
+            return float.IsPositiveInfinity(f) ? float.MaxValue : next_float(f, -1);
+        }
+        internal static float round_up(double v)
+        {
+            float f = (float)v;
+            if (f >= v) return f;
+            return float.IsNegativeInfinity(f) ? -float.MaxValue : next_float(f, 1);
+        }
         // The bits are read and written in place: BitConverter.GetBytes allocated two arrays per call (up to about 200 B per
         // box of a NextBoxF traversal), and BitConverter.SingleToInt32Bits does not exist on netstandard2.0.
         internal static unsafe float next_float(float f, int dir)
