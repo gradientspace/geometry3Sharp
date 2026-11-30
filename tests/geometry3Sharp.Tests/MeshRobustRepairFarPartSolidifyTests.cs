@@ -182,6 +182,39 @@ namespace geometry3Sharp.Tests
             Assert.InRange(bowl, 0.8 * 2.09, 1.2 * 2.09);       // the half ball, not a shell
         }
 
+        // a cluster of four overlapping boxes (half size 0.3, one of them open) at x = at
+        internal static DMesh3 BoxCluster(double at)
+        {
+            DMesh3 m = new DMesh3();
+            for (int i = 0; i < 4; ++i) {
+                DMesh3 b = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(at + 0.4 * i, 0.1 * i, 0), 0.3);
+                if (i == 0)
+                    b.RemoveTriangle(3, true, false);
+                MeshEditor.Append(m, b);
+            }
+            return m;
+        }
+
+        [Fact]
+        public void OpenBoxClusters_68Components_WrapBlobNotAccepted()
+        {
+            // 17 clusters of 4 boxes 40 apart (68 components, above the 64 of WrapTooCoarse), each with an open box: master (and the first version
+            // of the per-part guard, which skipped the volume of an open part) took the wrap at alpha = diagonal / 300, a blob of 1.84 per cluster
+            DMesh3 scene = new DMesh3();
+            for (int k = 0; k < 17; ++k)
+                MeshEditor.Append(scene, BoxCluster(40 * k));
+            Assert.Equal(68, MeshConnectedComponents.Separate(scene).Length);
+            var rr = new MeshRobustRepair(scene) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 4 };
+            bool ok = rr.Apply();
+            o.WriteLine($"ok={ok} reason='{rr.ResultReason}' wrap='{rr.WrapReason}' vol={ResultChecks.Volume(rr.Mesh):R}");
+            if (ok) {
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(rr.Mesh));
+                foreach (DMesh3 c in MeshConnectedComponents.Separate(rr.Mesh))
+                    Assert.InRange(ResultChecks.Volume(c), 0.216, 4 * 0.216);
+            }
+            Assert.False(rr.UsedAlphaWrap);
+        }
+
         [Fact]
         public void SmallPartNearButSeparate_Kept()
         {

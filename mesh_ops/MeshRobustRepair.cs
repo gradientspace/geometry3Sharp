@@ -87,7 +87,7 @@ namespace gs
     /// large as a small part, which the solidify replaces by a blob or a speck (within about a cell of it: the lost-part checks see nothing). With MinVolumeIoU &gt; 0
     /// the solidify result is compared with the separable parts of its input (MeshRobustRepairSolidifyGuard; up to 4096 components): a part whose diagonal spans
     /// fewer than 16 coarse cells is not kept if a component of the result has surface at it and at another part (by the nearest input triangle, not the boxes), or
-    /// if its volume in the result differs from its own by more than 25 % (an open part's volume only where its openings leave it defined). Then SolidifyReason
+    /// if its volume in the result differs from its own by more than 25 % (plus, for an open part, how far the closure of its openings can move it). Then SolidifyReason
     /// starts with SolidifyTooCoarse and the wrap runs; if it is not taken, Apply() is false with that reason and the solidify result in Mesh. The wrap is judged
     /// the same way with alpha for the cell (WrapPartNotKept: the solidify result is judged instead), also above 64 components and below the ratio 13.
     ///
@@ -1346,8 +1346,8 @@ namespace gs
         /// SolidifyReason (and ResultReason, if neither the wrap is taken) when the solidify result does not keep a part of the input that its grid
         /// does not resolve (#1882): the grid is sized from the box of all triangles, so where parts lie far apart a cell can be as large as a small
         /// part, which the solidify replaces by a blob or a speck. Judged per separable part whose diagonal spans fewer than 16 coarse cells (UsedCellSize
-        /// times RefineFactor): its volume in the result differs from its own by more than 25 % (an open part only where its openings leave the volume
-        /// defined), or a component of the result has surface at it and at another part (merged). Up to 4096 components. The alpha wrap runs then, as for an unclean solidify
+        /// times RefineFactor): its volume in the result differs from its own by more than 25 % (plus, for an open part, how far the closure of its
+        /// openings can move its volume), or a component of the result has surface at it and at another part (merged). Up to 4096 components. The alpha wrap runs then, as for an unclean solidify
         /// result (its own guard, WrapTooCoarse, may refuse it); if it is not taken, Apply() is false with the solidify result in Mesh. Any unclean
         /// reason of the solidify result follows after "; ". Only with MinVolumeIoU &gt; 0
         /// </summary>

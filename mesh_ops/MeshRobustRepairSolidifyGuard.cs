@@ -17,9 +17,9 @@ namespace gs
     ///   input; the geometry, not the parts' boxes, so a part beside the box corner of another is not taken for it);
     /// - the result is too coarse if one of its components has vertices assigned to two parts of which one is judged (two parts merged), or if
     ///   the volume of the components assigned to a judged part (each to the part most of its assigned vertices belong to) differs from the part's
-    ///   own by more than VolumeBound of it. The volume is judged only where the part has one: an open part's volume (closed by the cones to a
-    ///   point) moves with that point by up to |A| D / 3, A the vector area of its surface (that of its openings) and D its diagonal; it is judged
-    ///   only if that is at most WellDefinedShare of the volume (a sphere without one triangle: yes; a hemisphere bowl: no);
+    ///   own by more than VolumeBound of it plus its Spread. An open part's volume (closed by the cones to its box centre) moves with that point by
+    ///   up to Spread = |A| D / 3, A the vector area of its surface (that of its openings) and D its diagonal: the tolerance is widened by it
+    ///   (a sphere without one triangle: about 1 %; a hemisphere bowl: more than its volume, so its solidified half ball is kept);
     /// - a judged part that no component is assigned to is left to the final lost-part check.
     /// No parallel loop; the arithmetic is sums and products of coordinates and the nearest-triangle query, exact under a scaling by 2^k (no
     /// underflow), so the decision is the same for a 2^k scaled input. Cost: one AABB tree of the input and one nearest-triangle query per vertex of
@@ -33,8 +33,6 @@ namespace gs
         internal const double VolumeBound = 0.25;
         /// <summary> a vertex of the result belongs to the part of its nearest input triangle if it is within this many cells of it (the stage moves the surface by about a cell) </summary>
         internal const double PartReachCells = 2;
-        /// <summary> an open part's volume is judged only if the cone closure can move it by at most this share (|A| D / 3 against the volume) </summary>
-        internal const double WellDefinedShare = 0.05;
         internal const int MinTriangles = MeshRobustRepairLostParts.MinTriangles;
         /// <summary> above this many components (a soup, not a scene of parts) the guard does not judge; MeshRobustRepairLostParts.MaxComponents </summary>
         internal const int MaxComponents = MeshRobustRepairLostParts.MaxComponents;
@@ -43,8 +41,8 @@ namespace gs
         {
             public AxisAlignedBox3d Box;
             public double Diagonal, Volume;
-            /// <summary> the volume is defined well enough to be judged (closed, or openings small against it) </summary>
-            public bool HasVolume;
+            /// <summary> how far the cone closure of an open part's openings can move its volume (|A| D / 3; 0 for a closed part) </summary>
+            public double Spread;
             public int Triangles;
         }
 
@@ -98,9 +96,7 @@ namespace gs
             for (int p = 0; p < count; ++p) {
                 Part part = parts[p];
                 part.Volume /= 6;
-                double spread = 0.5 * area[p].Length * part.Diagonal / 3;
-                // written so that a NaN is not judged
-                part.HasVolume = part.Volume > 0 && spread <= WellDefinedShare * part.Volume;
+                part.Spread = 0.5 * area[p].Length * part.Diagonal / 3;
             }
             return new Input() { Mesh = input, Parts = parts, PartOfTriangle = partOfTriangle };
         }
@@ -170,11 +166,11 @@ namespace gs
                 volume[p] += a.Dot(b.Cross(c));
             }
             for (int p = 0; p < parts.Count; ++p) {
-                if (judged[p] == false || reached[p] == false || parts[p].HasVolume == false)
-                    continue;       // (a part the result does not reach: the final lost-part check; a part without a defined volume: the merge only)
+                if (judged[p] == false || reached[p] == false || !(parts[p].Volume > 0))
+                    continue;       // (a part the result does not reach: the final lost-part check; a part without volume, eg a flat sheet: the merge only)
                 double v = volume[p] / 6, own = parts[p].Volume;
                 // written as !(within), so that a NaN counts as too coarse
-                if (!(Math.Abs(v - own) <= VolumeBound * own))
+                if (!(Math.Abs(v - own) <= VolumeBound * own + parts[p].Spread))
                     return true;
             }
             return false;

@@ -95,7 +95,7 @@ namespace geometry3Sharp.Tests
             var parts = P(Cubes(1)).Parts;
             Assert.Equal(2, parts.Count);
             foreach (var p in parts) {
-                Assert.True(p.HasVolume);
+                Assert.Equal(0.0, p.Spread);
                 Assert.Equal(1.0, p.Volume, 12);
                 Assert.Equal(Math.Sqrt(3), p.Diagonal, 12);
                 Assert.Equal(12, p.Triangles);
@@ -120,14 +120,30 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Parts_OpenPartVolume_JudgedOnlyWhereTheOpeningIsSmall()
+        public void Parts_OpenPartVolume_ToleranceWidenedByTheSpreadOfItsClosure()
         {
-            // a sphere without one triangle: the cone closure moves the volume by little, judged; a hemisphere bowl: by more than its volume, not judged
-            DMesh3 sphere = MeshRobustRepairFarPartSolidifyTests.SphereAndCube(10);
-            DMesh3 bowl = MeshRobustRepairFarPartSolidifyTests.BowlAndCube();
-            Assert.True(P(sphere).Parts[0].HasVolume);
-            Assert.False(P(bowl).Parts[0].HasVolume);
-            Assert.True(P(bowl).Parts[1].HasVolume);
+            // a sphere without one triangle: the cone closure moves the volume by little; a hemisphere bowl: by more than its volume; a closed cube: 0
+            var sphere = P(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(10)).Parts;
+            var bowl = P(MeshRobustRepairFarPartSolidifyTests.BowlAndCube()).Parts;
+            Assert.InRange(sphere[0].Spread, 1e-6, 0.02 * sphere[0].Volume);
+            Assert.True(bowl[0].Spread > bowl[0].Volume);
+            Assert.Equal(0.0, sphere[1].Spread);
+            Assert.Equal(0.0, bowl[1].Spread);
+            // the bowl's solidified half ball (2.09 against its cone-closed 1.59) is within the widened tolerance, a blob of twice that is not
+            Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(P(MeshRobustRepairFarPartSolidifyTests.BowlAndCube()), HalfBallAndCube(1), 1));
+            Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(P(MeshRobustRepairFarPartSolidifyTests.BowlAndCube()), HalfBallAndCube(1.6), 1));
+        }
+
+        // a closed half ball of radius r (the bowl closed by its disc) and the unit cube at x = 10
+        static DMesh3 HalfBallAndCube(double r)
+        {
+            DMesh3 m = MeshRobustRepairFarPartSolidifyTests.BowlAndCube();
+            MeshEditor.RemoveTriangles(m, m.TriangleIndices().Where(t => m.GetTriCentroid(t).x > 5).ToList());
+            new MeshEditor(m).AddTriangleFan_OrderedVertexLoop(m.AppendVertex(Vector3d.Zero), new MeshBoundaryLoops(m).Loops[0].Vertices.Reverse().ToArray());
+            MeshTransforms.Scale(m, r);
+            Assert.True(m.IsClosed());
+            new MeshEditor(m).AppendMesh(MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(10, 0, 0), 0.5));
+            return m;
         }
 
         [Fact]
