@@ -86,6 +86,11 @@ namespace geometry3Sharp.Tests
         /// a time failure is reported on the sizes below it, the larger ones are for a benchmark of their own
         /// </summary>
         public int MaxTriangles = 30000;
+        /// <summary>
+        /// run the step named ForcedStep in this frame of Similarity.All() (by name), whatever InvarianceRate and the step's index say: the
+        /// shrinker and the printed regression test use it, as the frame sampled for a chain depends on its steps
+        /// </summary>
+        public string ForcedFrame, ForcedStep;
         /// <summary> the chance that a step is also run in a frame of Similarity.All() (0 = never, 1 = every step) </summary>
         public double InvarianceRate = 0.25;
         public bool Determinism = true;
@@ -121,6 +126,12 @@ namespace geometry3Sharp.Tests
     {
         public abstract string Name { get; }
         public abstract FuzzStepResult Run(DMesh3 mesh, Random rng);
+        /// <summary>
+        /// false: the step is not run in the frames of the invariance check (the I/O round trip stores floats: at the coordinates of a UTM frame it
+        /// loses the mesh by design, and it checks the formats, not the geometry). Read-only steps are run in a frame for their contract only:
+        /// the harness compares no values of them (a documented gap: eg the curvature at 2^k scales).
+        /// </summary>
+        public virtual bool RunsInFrames => true;
 
         protected static double Extent(DMesh3 m) => m.GetBounds().MaxDim;
         protected static bool IsClosedMesh(DMesh3 m) => m.TriangleCount > 0 && m.IsClosed();
@@ -196,9 +207,9 @@ namespace geometry3Sharp.Tests
             var total = Stopwatch.StartNew();
             for (int i = 0; i < chain.Steps.Count; ++i) {
                 PipelineStepSpec spec = chain.Steps[i];
-                PipelineStep step = FindStep(spec.Name, options.Steps);
                 PipelineFailure f = null;
                 try {
+                    PipelineStep step = FindStep(spec.Name, options.Steps);
                     f = CheckStep(chain, i, step, spec, ref mesh, options, frameNames);
                 } catch (Exception e) {
                     f = new PipelineFailure { Kind = "exception", StepIndex = i, StepName = spec.Name, Detail = e.GetType().Name + ": " + e.Message };
@@ -252,21 +263,32 @@ namespace geometry3Sharp.Tests
                     if (d != "") return Fail(serial ? "serial" : "determinism", i, step, d);
                 }
             }
-            var rng = new Random(spec.Seed ^ (i * 7919 + 17));
-            if (rng.NextDouble() < options.InvarianceRate) {
-                Similarity s = Similarity.ByName(frameNames[rng.Next(frameNames.Length)]);
-                DMesh3 moved = Invariance.Transformed(mesh, s);
-                FuzzStepResult rf = RunStep(step, moved, spec.Seed, false);
-                if (rf.Error != null) return Fail("invariance", i, step, "status: " + rf.Error, s.Name);
-                if (rf.Skipped) return Fail("invariance", i, step, "refused in this frame, not in the input's", s.Name);
-                if (rf.Mesh != null) {
-                    string err = ContractError(moved, rf, rf.Mesh);
-                    if (err != null) return Fail("invariance", i, step, err, s.Name);
-                    if (s.IsExact && r.Mesh != null) {
-                        DMesh3 back = Invariance.MappedBack(rf.Mesh, s);
-                        string d = r.UnorderedIds ? Invariance.GeometricDifference(r.Mesh, back) : Invariance.Difference(r.Mesh, back);
-                        if (d != "") return Fail("invariance", i, step, "not the same mesh at a power of two: " + d, s.Name);
+            // (the frame is drawn from the step's own seed: dropping other steps from the chain does not change it)
+            var rng = new Random(spec.Seed ^ 0x2545F491);
+            string frame = null;
+            if (options.ForcedFrame != null) { if (options.ForcedStep == null || options.ForcedStep == step.Name) frame = options.ForcedFrame; }
+            else if (rng.NextDouble() < options.InvarianceRate) frame = frameNames[rng.Next(frameNames.Length)];
+            if (frame != null && step.RunsInFrames) {
+                Similarity s = Similarity.ByName(frame);
+                FuzzStepResult rf;
+                try {
+                    DMesh3 moved = Invariance.Transformed(mesh, s);
+                    rf = RunStep(step, moved, spec.Seed, false);
+                    if (rf.Error != null) return Fail("invariance", i, step, "status: " + rf.Error, s.Name);
+                    // (a refusal that depends on the numbers of the frame, eg a status that a rounding of the coordinates changes, is a no-op there;
+                    // at a power of two the frame changes no bit, so there it is a failure)
+                    if (rf.Skipped && s.IsExact) return Fail("invariance", i, step, "refused in this frame, not in the input's", s.Name);
+                    if (rf.Mesh != null) {
+                        string err = ContractError(moved, rf, rf.Mesh);
+                        if (err != null) return Fail("invariance", i, step, err, s.Name);
+                        if (s.IsExact && r.Mesh != null) {
+                            DMesh3 back = Invariance.MappedBack(rf.Mesh, s);
+                            string d = r.UnorderedIds ? Invariance.GeometricDifference(r.Mesh, back) : Invariance.Difference(r.Mesh, back);
+                            if (d != "") return Fail("invariance", i, step, "not the same mesh at a power of two: " + d, s.Name);
+                        }
                     }
+                } catch (Exception e) {
+                    return Fail("invariance", i, step, "exception: " + e.GetType().Name + ": " + e.Message, s.Name);
                 }
             }
             if (r.Mesh != null) mesh = r.Mesh;
@@ -276,17 +298,20 @@ namespace geometry3Sharp.Tests
         // ------------------------------------------------------------------ shrinking
         /// <summary>
         /// The smallest chain that still fails the same way (same kind, same step name): the steps after the failing one are dropped, then the others
-        /// are removed one at a time (repeated while that works), then the input's Size is lowered (halved, then one by one) and its Variant set to 0.
-        /// At most maxRuns runs of the chain.
+        /// are removed one at a time (repeated while that works), then the input's Size is lowered (the smallest size that still fails) and its Variant set to 0.
+        /// At most maxRuns runs of the chain and maxSeconds of wall clock (a run of a failing chain can take its step budget).
         /// </summary>
-        public static PipelineChain Shrink(PipelineChain chain, PipelineFailure failure, PipelineOptions options = null, int maxRuns = 200)
+        public static PipelineChain Shrink(PipelineChain chain, PipelineFailure failure, PipelineOptions options = null, int maxRuns = 200, double maxSeconds = 120)
         {
             options = options ?? PipelineOptions.Default;
             int runs = 0;
+            var clock = Stopwatch.StartNew();
+            // (a failure in a frame is reproduced in that frame, at the step that failed, whatever the chain looks like after the shrinking)
+            string forcedFrame = failure.Frame, forcedStep = failure.Frame != null ? failure.StepName : null;
             Func<PipelineChain, bool> fails = c => {
-                if (runs >= maxRuns) return false;
+                if (runs >= maxRuns || clock.Elapsed.TotalSeconds > maxSeconds) return false;
                 ++runs;
-                PipelineFailure f = Run(c, new PipelineOptions { StepSeconds = options.StepSeconds, InvarianceRate = options.InvarianceRate, Determinism = options.Determinism, Steps = options.Steps, MaxTriangles = options.MaxTriangles });
+                PipelineFailure f = Run(c, new PipelineOptions { StepSeconds = options.StepSeconds, InvarianceRate = forcedFrame != null ? 0 : options.InvarianceRate, Determinism = options.Determinism, Steps = options.Steps, MaxTriangles = options.MaxTriangles, ForcedFrame = forcedFrame, ForcedStep = forcedStep });
                 return f != null && f.Kind == failure.Kind && f.StepName == failure.StepName;
             };
             PipelineChain best = new PipelineChain(chain.Input, chain.Size, chain.Variant, chain.Steps.Take(failure.StepIndex + 1));
@@ -315,12 +340,17 @@ namespace geometry3Sharp.Tests
         public static string RegressionTest(PipelineChain chain, PipelineFailure failure, string issue = "#NNNN")
         {
             var sb = new StringBuilder();
-            sb.AppendLine("        // " + issue + ": pipeline fuzzer, " + failure);
+            string detail = failure.ToString().Replace("\r", " ").Replace("\n", " ");
+            string ident = new string((failure.StepName + "_" + failure.Kind).Select(ch => char.IsLetterOrDigit(ch) ? ch : '_').ToArray());
+            sb.AppendLine("        // " + issue + ": pipeline fuzzer, " + detail);
             sb.AppendLine("        [Fact]");
-            sb.AppendLine("        public void PipelineChain_" + failure.StepName + "_" + failure.Kind + "()");
+            sb.AppendLine("        public void PipelineChain_" + ident + "()");
             sb.AppendLine("        {");
             sb.AppendLine("            var chain = PipelineChain.Parse(\"" + chain + "\");");
-            sb.AppendLine("            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 1 });");
+            if (failure.Frame != null)
+                sb.AppendLine("            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { ForcedFrame = \"" + failure.Frame + "\", ForcedStep = \"" + failure.StepName + "\" });");
+            else
+                sb.AppendLine("            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 });");
             sb.AppendLine("            Assert.True(f == null, f?.ToString());");
             sb.AppendLine("        }");
             return sb.ToString();

@@ -62,6 +62,7 @@ namespace geometry3Sharp.Tests
                 case MeshOffset.Status.GridTooLarge:
                     return FuzzStepResult.Skip();
                 default:
+                    // (Failed, InvalidInput and the others are documented statuses of inputs the class cannot handle; on a clean closed solid they are findings)
                     return FuzzStepResult.Fail("status " + o.ResultStatus + " on a clean closed solid");
             }
         }
@@ -101,6 +102,7 @@ namespace geometry3Sharp.Tests
     public sealed class IoRoundTripStep : PipelineStep
     {
         public override string Name => "IoRoundTrip";
+        public override bool RunsInFrames => false;
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
             string ext = new[] { "obj", "stl", "ply" }[rng.Next(3)];
@@ -138,8 +140,9 @@ namespace geometry3Sharp.Tests
             int src = ids[rng.Next(ids.Length)];
             var g = new PolyhedralGeodesicDistance(m);
             PolyhedralGeodesicStatus st = g.Compute(new[] { src });
-            // (documented refusals: slivers, a budget, a mesh that is not a manifold surface, an unreachable part)
-            if (st != PolyhedralGeodesicStatus.Ok) return FuzzStepResult.Skip();
+            // documented refusals (slivers, a budget, a part that stays unreached) make the step a no-op; any other status is a failure
+            if (st == PolyhedralGeodesicStatus.DegenerateTriangles || st == PolyhedralGeodesicStatus.WindowLimit || st == PolyhedralGeodesicStatus.PartiallyReached) return FuzzStepResult.Skip();
+            if (st != PolyhedralGeodesicStatus.Ok) return FuzzStepResult.Fail("status " + st + " on a closed or open manifold mesh");
             Vector3d ps = m.GetVertex(src);
             double ext = Extent(m);
             if (g.Distance[src] != 0) return FuzzStepResult.Fail("the distance at the source is " + g.Distance[src]);
@@ -169,6 +172,7 @@ namespace geometry3Sharp.Tests
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
             MeshPrincipalCurvature pc = MeshPrincipalCurvature.Compute(m, rng.Next(3));
+            if (IsClosedMesh(m) && !m.VertexIndices().Any(v => pc.Valid[v])) return FuzzStepResult.Fail("no valid vertex on a closed mesh");
             foreach (int v in m.VertexIndices()) {
                 if (!pc.Valid[v]) continue;
                 if (double.IsNaN(pc.K1[v]) || double.IsNaN(pc.K2[v]) || double.IsInfinity(pc.K1[v]) || double.IsInfinity(pc.K2[v])) return FuzzStepResult.Fail("vertex " + v + ": non-finite curvature");

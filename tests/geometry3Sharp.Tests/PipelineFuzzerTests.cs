@@ -36,7 +36,7 @@ namespace geometry3Sharp.Tests
 
         // Nightly: the run is the check (hundreds of chains: a chain takes 0.85 s on average with the repeated runs and the frames, up to 13 s with
         // MeshOffset on a large input, 1500 chains are about 21 minutes, within the 90 minute budget of the job); the seeds are fixed, so a failure is
-        // reproduced by its chain text. Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles)
+        // reproduced by its chain text (a failing chain is also shrunk, 2 minutes at most each; the loop stops after 40 minutes, the job allows 90). Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles)
         [Fact]
         [Trait("Category", "Nightly")]
         public void Nightly_FixedSeedBudget()
@@ -51,8 +51,8 @@ namespace geometry3Sharp.Tests
                 PipelineFailure f = PipelineFuzzer.Run(chain, options);
                 if (f != null) failures.Add("seed " + seed + ": " + PipelineFuzzer.Report(chain, f, options));
             }
-            Assert.True(ran >= 500, "only " + ran + " chains in " + wall.Elapsed);
             Assert.True(failures.Count == 0, failures.Count + " failing chains of " + ran + ":\n" + string.Join("\n", failures));
+            Assert.True(ran >= 500, "only " + ran + " chains in " + wall.Elapsed);
         }
 
         // ------------------------------------------------------------------ the chain text and the generator
@@ -184,12 +184,20 @@ namespace geometry3Sharp.Tests
                 if (f != null) { Assert.Equal("invariance", f.Kind); Assert.NotNull(f.Frame); ++found; }
             }
             Assert.True(found > 0, "no frame found it");
+            // the frame of a failure is kept: the report forces it, whatever the other steps are
+            int failing = Enumerable.Range(0, 40).First(sd => PipelineFuzzer.Run(PipelineChain.Parse("sphere 4 0 | Absolute " + sd), o) != null);
+            var withSmooth = PipelineChain.Parse("sphere 4 0 | Smooth 1 | Absolute " + failing);
+            PipelineFailure ff = PipelineFuzzer.Run(withSmooth, new PipelineOptions { Steps = o.Steps, InvarianceRate = 1, Determinism = false });
+            Assert.NotNull(ff);
+            string report = PipelineFuzzer.Report(withSmooth, ff, o);
+            Assert.Contains("ForcedFrame", report);
+            Assert.Contains("ForcedStep = \"Absolute\"", report);
             // and a step with relative lengths only passes in every frame
             var relative = new FaultStep("Relative", (m, r) => { var c = new DMesh3(m); MeshTransforms.Translate(c, new Vector3d(m.GetBounds().MaxDim, 0, 0)); return new FuzzStepResult { Mesh = c }; });
             o = With(relative); o.InvarianceRate = 1; o.Determinism = false;
             for (int seed = 0; seed < 40; ++seed) {
                 PipelineFailure f = PipelineFuzzer.Run(PipelineChain.Parse("sphere 4 0 | Relative " + seed), o);
-                Assert.True(f == null || f.Kind != "invariance" || f.Detail.StartsWith("not the same mesh") == false, f?.ToString());
+                Assert.True(f == null, f?.ToString());
             }
         }
 

@@ -124,18 +124,6 @@ with its box). It reports the first failing step per check, not a per-operation 
 Tests: `tests/geometry3Sharp.Tests/ReferencePartsTests.cs` (the parts, mutation-checked checks, today's results pinned, invariance over
 `Similarity.All()`), `tests/g3cli.Tests/ReferencePartsCliTests.cs`; the sweep and its table: [benchmarks/ReferenceParts](../../benchmarks/ReferenceParts/README.md).
 
-## 2.10b Pipeline fuzzer (#1786, part 2)
-
-`tests/geometry3Sharp.Tests/Harness/PipelineFuzzer.cs` (steps in `PipelineFuzzerSteps.cs`, tests in `PipelineFuzzerTests.cs`) composes seeded chains of 3 to 6 steps on a procedural input (sphere, MarchingCubes torus, cylinder, box, open patch) and checks the contract of #1786 after every step.
-
-- **Chain.** A chain is a short text, `torus 8 3 | Smooth 1 | Remesh 2 | Offset 5`: the input kind, its size and shape variant, then the steps with a seed each. A step has only parameters relative to the extent of its input (edge length, offset, ratios), drawn from its seed, so the text alone reproduces a run (`PipelineChain.Parse`). `PipelineFuzzer.Generate(seed)` makes the chain of a seed.
-- **First set of steps.** `Remesher` with `ApplySafePreset`, `Reducer`, `MeshOffset` (on a clean closed solid), `MeshAutoRepair`, `MeshIterativeSmooth`, the OBJ / STL / PLY round trip, and as read-only checks `PolyhedralGeodesicDistance` (finite for the source's component, zero at the source, never below the straight distance) and `MeshPrincipalCurvature` (finite, K1 >= K2).
-- **Contract per step.** The status the step documents (a documented refusal makes the step a no-op, not a failure); finite coordinates and a non-empty result; closed in, closed out where the step keeps it; `MeshRobustRepair.NotCleanReason == ""` where it promises a solid (a checker only); a repeated run and a run with the loops serial give the same mesh; on a sampled subset of the steps (`PipelineOptions.InvarianceRate`) the step on the input transformed by a frame of `Similarity.All()` keeps the contract, and at a power of two gives the same mesh bit for bit; 20 s per step, and a step is skipped on a mesh above `PipelineOptions.MaxTriangles` (30000: a chain cannot be stopped inside a step; see #1975).
-- **Cost.** 500 chains of the nightly's seeds (half of the steps also run in a frame): 0.85 s per chain on average (up to 13 s with `MeshOffset` on a large input), so 1500 chains take about 21 minutes; the PR tier takes ten chains of 0.3 s or less.
-- **Failure.** `PipelineFuzzer.Report(chain, failure)` shrinks the chain (steps after the failing one go, then every other step that is not needed, then the input size and variant) and prints it as a regression test to paste, `PipelineChain.Parse("...")` and `PipelineFuzzer.Run`, with the issue number to fill in.
-- **Placement.** A smoke set of ten seeds in the PR tier (0.3 s each); `Nightly_FixedSeedBudget` (1500 fixed seeds from 100000, up to 40 minutes, `Category=Nightly`; the run is the check).
-- **Extending.** Derive a `PipelineStep` (`Name`, `Run` returning a `FuzzStepResult`) and add it to `PipelineFuzzer.Steps`. Steps of `ExactMeshBoolean`, `SolidBooleanPipeline` and the 2D meshers are to be added there after the open Boolean and Meshing PRs merge.
-
 ## 2.10 Robustness sweep (`RobustnessSweepTests`, findings in [ROBUSTNESS_SWEEP.md](../ROBUSTNESS_SWEEP.md))
 
 A table of public operations (mostly upstream code), each with a procedural input of size 1, its scalar
@@ -166,6 +154,18 @@ G3_SWEEP_REPORT=1 dotnet test tests/geometry3Sharp.Tests -c Release --filter "Fu
 
 To add an operation, add an `Op` to `RobustnessSweepTests.Ops`, run the report, and list its failures as
 findings.
+
+## 2.10b Pipeline fuzzer (#1786, part 2)
+
+`tests/geometry3Sharp.Tests/Harness/PipelineFuzzer.cs` (steps in `PipelineFuzzerSteps.cs`, tests in `PipelineFuzzerTests.cs`) composes seeded chains of 3 to 6 steps on a procedural input (sphere, MarchingCubes torus, cylinder, box, open patch) and checks the contract of #1786 after every step.
+
+- **Chain.** A chain is a short text, `torus 8 3 | Smooth 1 | Remesh 2 | Offset 5`: the input kind, its size and shape variant, then the steps with a seed each. A step has only parameters relative to the extent of its input (edge length, offset, ratios), drawn from its seed, so the text alone reproduces a run (`PipelineChain.Parse`). `PipelineFuzzer.Generate(seed)` makes the chain of a seed.
+- **First set of steps.** `Remesher` with `ApplySafePreset`, `Reducer`, `MeshOffset` (on a clean closed solid), `MeshAutoRepair`, `MeshIterativeSmooth`, the OBJ / STL / PLY round trip, and as read-only checks `PolyhedralGeodesicDistance` (finite for the source's component, zero at the source, never below the straight distance) and `MeshPrincipalCurvature` (finite, K1 >= K2).
+- **Contract per step.** The status the step documents (a documented refusal makes the step a no-op, not a failure); finite coordinates and a non-empty result; closed in, closed out where the step keeps it; `MeshRobustRepair.NotCleanReason == ""` where it promises a solid (a checker only); a repeated run and a run with the loops serial give the same mesh; on a sampled subset of the steps (`PipelineOptions.InvarianceRate`) the step on the input transformed by a frame of `Similarity.All()` keeps the contract (a refusal that depends on the frame's rounding is a no-op there), and at a power of two gives the same mesh bit for bit (the read-only steps and the I/O round trip, which stores floats, are not compared: a documented gap); 20 s per step, and a step is skipped on a mesh above `PipelineOptions.MaxTriangles` (30000: a chain cannot be stopped inside a step; see #1975).
+- **Cost.** 500 chains of the nightly's seeds (half of the steps also run in a frame): 0.85 s per chain on average (up to 13 s with `MeshOffset` on a large input), so 1500 chains take about 21 minutes; the PR tier takes ten chains of 0.3 s or less.
+- **Failure.** `PipelineFuzzer.Report(chain, failure)` shrinks the chain (steps after the failing one go, then every other step that is not needed, then the input size and variant, within two minutes) and prints it as a regression test to paste (a failure in a frame forces that frame and step), `PipelineChain.Parse("...")` and `PipelineFuzzer.Run`, with the issue number to fill in.
+- **Placement.** A smoke set of ten seeds in the PR tier (0.3 s each); `Nightly_FixedSeedBudget` (1500 fixed seeds from 100000, up to 40 minutes, `Category=Nightly`; the run is the check).
+- **Extending.** Derive a `PipelineStep` (`Name`, `Run` returning a `FuzzStepResult`) and add it to `PipelineFuzzer.Steps`. Steps of `ExactMeshBoolean`, `SolidBooleanPipeline` and the 2D meshers are to be added there after the open Boolean and Meshing PRs merge.
 
 ## 2.11 Hard cases from other libraries' issue trackers
 
