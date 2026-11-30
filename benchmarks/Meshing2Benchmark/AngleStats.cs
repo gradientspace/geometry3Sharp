@@ -43,6 +43,8 @@ namespace Meshing2Acceptance
             switch (p[0]) {
                 case "cluster":   // f-11's shape at 2^-k: three points at the centre of the unit square
                     return (new B().Square(1).Point(0.5, 0.5).Point(0.5 + e, 0.5).Point(0.5, 0.5 + e).Min(20).Build(), new[] { 0.5, 0.5 }, e);
+                case "area":      // the unit square refined to area 1/k (about 1.7 k triangles): the cost of coarsening by size
+                    return (new B().Square(1).Area(1.0 / k).Build(), null, 1);
                 case "pair":      // two points 2^-k apart, off centre: a single small feature
                     return (new B().Square(1).Point(0.3, 0.4).Point(0.3 + e, 0.4).Min(20).Build(), new[] { 0.3, 0.4 }, e);
                 case "slit":      // a hole of width 2^-k and length 1/2: grading across a long thin feature

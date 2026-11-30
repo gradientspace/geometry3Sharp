@@ -139,7 +139,9 @@ namespace g3
         /// not raise the star's smallest angle, only keep it above <see cref="MinAngle"/> (or not lower it where it is already below):
         /// so the result meets every bound refinement met, with fewer triangles. Runs after <see cref="ReduceSteiner"/> and before
         /// <see cref="SmoothingPasses"/>; disabled like <see cref="ReduceSteiner"/> (a size function, per-triangle areas, the Steiner
-        /// limit reached). Serial and in vertex-index order: deterministic. Measured in docs/design/MESHING2D_GRADED_SEEDING.md.
+        /// limit reached; a diagnostic says so). Serial and in vertex-index order: deterministic. Measured in
+        /// docs/design/MESHING2D_GRADED_SEEDING.md. Cost: about linear in the mesh; with 100 rounds about 0.15 / 0.8 / 5 s for
+        /// 2.4k / 10k / 43k triangles at 30 degrees, 30 s for 200k (every round visits every vertex: issue #1990).
         /// </summary>
         public int CoarseningRounds;
 
@@ -921,13 +923,18 @@ namespace g3
                 var bad = k.NonDelaunayEdges();
                 if (bad.Count > 0) k.RestoreDelaunay(bad);
                 if (options.ReduceSteiner && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) ReduceSteiner();
+                if (options.CoarseningRounds > 0 && (options.SizeFunction != null || triangleAreas != null || b.SteinerLimitReached))
+                    b.diagnostics.Add("coarsening skipped: CoarseningRounds is ignored " + (b.SteinerLimitReached ? "when the Steiner limit was reached" : "with a size function or per-triangle areas"));
                 if (options.CoarseningRounds > 0 && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) {
+                    siftAborted = false;
                     // (bounded: at most CoarseningRounds rounds, each one removal pass (O(V) frontier work) and one smoothing pass)
                     // (stops when a round changes nothing, or after two rounds in a row without a removal: the smoothing alone keeps drifting
                     // by small steps that free nothing, measured 2026-11-30)
                     for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
                         int removed = ReduceSteiner();
                         removed += SiftPass();
+                        // (a (2,1) move whose made fan is not the checked one stops the coarsening: reported, never silent)
+                        if (siftAborted) { b.diagnostics.Add("coarsening stopped: " + siftAbortReason); break; }
                         int moved = OdtSmooth();
                         idle = removed == 0 ? idle + 1 : 0;
                         if ((moved == 0 && removed == 0) || idle >= 2) break;
@@ -1263,6 +1270,13 @@ namespace g3
                 return maxArea == null || !ExceedsScaledArea(a, b, c, maxArea.Value);
             }
 
+            /// <summary> the (2,1) move skips cavities with more boundary vertices than this (as the removal caps the star degree) </summary>
+            const int MaxSiftDegree = 64;
+            bool siftAborted;
+            string siftAbortReason;
+
+            void Abort(string reason) { siftAborted = true; siftAbortReason = reason; ++SiftMismatchForTests; }
+
             /// <summary> tests only (per thread): sifts whose fan was not reproduced exactly by the deletions and the insertion (expected 0) </summary>
             [ThreadStatic] internal static int SiftMismatchForTests;
 
@@ -1283,7 +1297,8 @@ namespace g3
             /// the centroid and the other two; the one with the largest smallest fan angle wins, ties to the earlier. The fan is then made by
             /// deleting v and w and inserting q (with the fan's inner edges strictly Delaunay, the insertion's flips reproduce the fan). Pairs are taken in vertex-index order. The
             /// candidates are computed in a frame at v scaled by a power of two: an input scaled by 2^k gives the same moves scaled by 2^k.
-            /// Not on the snap grid. Returns the number of vertices removed (one per sift).
+            /// Not on the snap grid; cavities of more than 64 boundary vertices are skipped. A (2,1) move whose made fan is not the checked one
+            /// stops the coarsening for the run, with a diagnostic. Returns the number of vertices removed (one per sift).
             /// </summary>
             int SiftPass()
             {
@@ -1292,6 +1307,7 @@ namespace g3
                 var cav = siftCavity; var next = siftNext; var outerOf = siftOuter; var ring = siftRing; var cands = siftCandidates; var nbrs = siftNeighbours;
                 for (int v = firstSteiner; v < k.VertexCount; ++v) {
                     if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (siftAborted) return sifted;
                     if (v == k.Infinite || !FreeSteiner(v)) continue;
                     nbrs.Clear();
                     foreach (int e in k.Star(v)) nbrs.Add(k.V[Next(e)]);
@@ -1299,6 +1315,7 @@ namespace g3
                         int w = nbrs[ni];
                         if (w <= v || !FreeSteiner(w)) continue;
                         if (TrySift(v, w, cav, next, outerOf, ring, cands)) { ++sifted; break; }
+                        if (siftAborted) return sifted;
                     }
                 }
                 return sifted;
@@ -1318,7 +1335,7 @@ namespace g3
                         if (next.ContainsKey(a)) return false;   // (the boundary touches itself: not a simple polygon)
                         next[a] = c; outerOf[a] = e;
                     }
-                if (next.Count < 3) return false;
+                if (next.Count < 3 || next.Count > MaxSiftDegree) return false;
                 int start = int.MaxValue;
                 foreach (int a in next.Keys) if (a < start) start = a;
                 for (int cur = start; ;) {
@@ -1358,8 +1375,10 @@ namespace g3
                         int a = ring[i], c = ring[(i + 1) % ring.Count], pr = ring[(i + ring.Count - 1) % ring.Count];
                         var pa = k.Point(a); var pc = k.Point(c);
                         // (the same test as for each new triangle of the O14 removal. Its orientation part keeps q in the cavity's kernel, the
-                        // condition for the fan to be a triangulation at all; measured 2026-11-30 it never decides alone: of 7740 candidates it
-                        // refused on the angles benchmark, every one also fails another test here, so no test input can kill its mutant)
+                        // condition for the fan to be a triangulation at all. Here it is measured, not proven, never to decide alone: of 7740
+                        // candidates it refused on the angles benchmark, and in 13.7 million random and 1.2 million collinear probes of the
+                        // review, every one also failed another test; kept. For the O14 removal it is provably redundant: the star's
+                        // retriangulation by ear clipping and Lawson flips is positively oriented by construction)
                         if (!NewTriangleWithinBounds(pa, pc, q, regionMaxArea, out double s2)) { good = false; break; }
                         // the fan's inner edge q-a between the fan triangles (pr, a, q) and (a, c, q), strictly Delaunay: with a tie
                         // (cocircular) the cavity's triangulation after the deletions may keep the other diagonal, which insertion
@@ -1370,9 +1389,9 @@ namespace g3
                         bool outsideIn = !k.IsGhost(ot) && ExactPredicates.InCircle(pa, pc, q, k.Point(k.V[Prev(oe)])) > 0;
                         if (segId >= 0) {
                             if (!LockedSeg(segId) && EncroachesOn(pa, pc, q)) { good = false; break; }
-                            // (across a subsegment, conforming mode: when neither q nor the vertex o opposite encroaches the subsegment, o lies
-                            // outside the circle through its ends and q, so this test fires only where o already encroaches it, which
-                            // refinement leaves only at its exemptions; kept for those, no test input reaches one)
+                            // (across a subsegment, conforming mode: for an unlocked subsegment without lenses, when neither q nor the vertex o
+                            // opposite encroaches it, o lies outside the circle through its ends and q; but a locked subsegment skips q's
+                            // encroachment test, and there this test decides: review of #1989, locked random segments)
                             if (options.Conforming && outsideIn) { good = false; break; }
                         } else if (outsideIn) { good = false; break; }
                         minS2 = Math.Min(minS2, s2);
@@ -1381,17 +1400,20 @@ namespace g3
                 }
                 if (bestS2 < 0) return false;
                 // (both are free: the deletions cannot refuse; the fan is the unique constrained Delaunay triangulation of the cavity with q)
-                if (!k.DeleteVertex(v)) { ++SiftMismatchForTests; return false; }
-                if (!k.DeleteVertex(w)) { ++SiftMismatchForTests; return true; }
+                // (both are free and inside the domain: the deletions are not expected to refuse; if one does, or the made fan is not the
+                // checked one, the coarsening stops for this run with a diagnostic: never going on silently after a broken invariant)
+                if (!k.DeleteVertex(v)) { Abort("a free Steiner vertex could not be deleted"); return false; }
+                if (!k.DeleteVertex(w)) { Abort("the second vertex of a (2,1) move could not be deleted"); return true; }
                 { int fe = k.FindEdge(ring[0], ring[1]); if (fe >= 0) k.LocateHint(fe / 3); }
                 int qv = k.InsertPoint(best.x, best.y);
                 if (b.heights != null) b.SetHeightOnReference(qv);
                 int deg = 0;
                 foreach (int e in k.Star(qv)) {
                     ++deg;
-                    if (options.MinAngle > 0 && TriMinSin2(k.Point(k.V[e]), k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)])) < sin2Min) ++SiftMismatchForTests;
+                    // the made fan, checked again with every per-triangle bound (angles, maximum angle, area)
+                    if (!NewTriangleWithinBounds(k.Point(k.V[e]), k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]), regionMaxArea, out _)) { Abort("a triangle of a (2,1) move broke a bound"); return true; }
                 }
-                if (deg != ring.Count) ++SiftMismatchForTests;
+                if (deg != ring.Count) { Abort("a (2,1) move made another fan than the checked one"); return true; }
                 return true;
             }
 

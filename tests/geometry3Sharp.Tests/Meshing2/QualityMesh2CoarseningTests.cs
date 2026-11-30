@@ -61,6 +61,33 @@ namespace geometry3Sharp.Tests
             return bad;
         }
 
+        /// <summary> conforming mode: subsegments whose two triangles are not Delaunay across them (the opposite vertex of one in the other's circumcircle) </summary>
+        static int NotDelaunayAcross(ConstrainedMesh2 m)
+        {
+            var subs = new HashSet<(int, int)>();
+            foreach (var s in m.Subsegments) subs.Add(s.A < s.B ? (s.A, s.B) : (s.B, s.A));
+            var apex = new Dictionary<(int, int), List<int>>();
+            foreach (var t in m.Triangles) {
+                int[] v = { t.a, t.b, t.c };
+                for (int i = 0; i < 3; ++i) {
+                    int a = v[i], c = v[(i + 1) % 3];
+                    var key = a < c ? (a, c) : (c, a);
+                    if (!subs.Contains(key)) continue;
+                    if (!apex.TryGetValue(key, out var l)) apex[key] = l = new List<int>();
+                    l.Add(v[(i + 2) % 3]);
+                }
+            }
+            int bad = 0;
+            foreach (var kv in apex) {
+                if (kv.Value.Count != 2) continue;
+                Vector2d pa = m.Vertices[kv.Key.Item1], pb = m.Vertices[kv.Key.Item2], p = m.Vertices[kv.Value[0]], o = m.Vertices[kv.Value[1]];
+                // (orient a, b, p counter-clockwise, then o strictly inside the circle through a, b, p)
+                if (ExactPredicates.Orient2d(pa, pb, p) < 0) { var x = pa; pa = pb; pb = x; }
+                if (ExactPredicates.InCircle(pa, pb, p, o) > 0) ++bad;
+            }
+            return bad;
+        }
+
         static bool SameMesh(ConstrainedMesh2 a, ConstrainedMesh2 b)
         {
             if (a.Vertices.Count != b.Vertices.Count || a.Triangles.Count != b.Triangles.Count) return false;
@@ -143,6 +170,36 @@ namespace geometry3Sharp.Tests
                 sifted += plain.Mesh.Triangles.Count - res.Mesh.Triangles.Count;
             }
             Assert.True(sifted > 0);
+        }
+
+        /// <summary>
+        /// Locked and free random segments, conforming mode: a (2,1) move must not make a subsegment non-Delaunay across. At a locked
+        /// subsegment the encroachment test is skipped, so the Delaunay test across it decides (gate review of #1989: without it 31 of
+        /// 90 runs changed); the counts of these four runs are pinned
+        /// </summary>
+        [Fact]
+        public void Coarsening_LockedSegments_Conforming_NoSubsegmentMadeNonDelaunay()
+        {
+            int changed = 0;
+            var counts = new List<int>();
+            foreach (ulong seed in new ulong[] { 1, 9 })
+                foreach (double degrees in new[] { 20.0, 25.0 }) {
+                    var input = new B().Square(32).RandomSegments(32, 4, seed, locked: true).RandomSegments(32, 3, seed + 1000).RandomPoints(32, 10, seed + 77).Min(degrees).Build();
+                    input.Conforming = true;
+                    QualityMesh2.Refiner.SiftMismatchForTests = 0;
+                    var plain = Run(input, new QualityMesh2 { MinAngle = degrees, Conforming = true });
+                    var res = Run(input, new QualityMesh2 { MinAngle = degrees, Conforming = true, CoarseningRounds = 30 });
+                    Assert.Equal(0, QualityMesh2.Refiner.SiftMismatchForTests);
+                    AssertOracleClean(input, res);
+                    int before = NotDelaunayAcross(plain.Mesh), after = NotDelaunayAcross(res.Mesh);
+                    Assert.True(after <= before, "subsegments not Delaunay across: " + before + " -> " + after + ", seed " + seed + " at " + degrees);
+                    changed += plain.Mesh.Triangles.Count - res.Mesh.Triangles.Count;
+                    counts.Add(res.Mesh.Triangles.Count);
+                }
+            Assert.True(changed > 0);
+            // (pinned like golden rows, measured 2026-11-30: without the Delaunay test across a locked subsegment the moves it refuses
+            // are made, 146 / 172 / 157 / 184; a deliberate change of the moves changes these numbers)
+            Assert.Equal(new[] { 150, 174, 157, 186 }, counts.ToArray());
         }
 
         /// <summary>
@@ -254,6 +311,22 @@ namespace geometry3Sharp.Tests
             Assert.True(SmallestAngle(coarse.Mesh) >= 28.5 && SmallestAngle(coarse.Mesh) >= SmallestAngle(plain.Mesh), "smallest angle " + SmallestAngle(plain.Mesh) + " -> " + SmallestAngle(coarse.Mesh) + ", triangles " + plain.Mesh.Triangles.Count + " -> " + coarse.Mesh.Triangles.Count);
         }
 
+        /// <summary> where the coarsening does not run (a size function, a reached Steiner limit), a diagnostic says so and nothing changes </summary>
+        [Fact]
+        public void Coarsening_Skipped_IsReported()
+        {
+            var input = ConstrainedDelaunayMesh2Candidate.Convert(Cluster(20, false));
+            var sized = new QualityMesh2 { MinAngle = 20, Conforming = true, SizeFunction = (x, y) => 0.25, CoarseningRounds = 10 }.Compute(input);
+            var sizedPlain = new QualityMesh2 { MinAngle = 20, Conforming = true, SizeFunction = (x, y) => 0.25 }.Compute(input);
+            Assert.Contains(sized.Diagnostics, d => d.StartsWith("coarsening skipped", StringComparison.Ordinal));
+            Assert.True(SameMesh(sized.Mesh, sizedPlain.Mesh));
+            var limited = new QualityMesh2 { MinAngle = 20, Conforming = true, SteinerLimit = 10, CoarseningRounds = 10 }.Compute(input);
+            Assert.True(limited.Mesh.SteinerLimitReached);
+            Assert.Contains(limited.Diagnostics, d => d.StartsWith("coarsening skipped", StringComparison.Ordinal));
+            var normal = new QualityMesh2 { MinAngle = 20, Conforming = true, CoarseningRounds = 10 }.Compute(input);
+            Assert.DoesNotContain(normal.Diagnostics, d => d.StartsWith("coarsening", StringComparison.Ordinal));
+        }
+
         /// <summary> 0 rounds is the old behaviour bit for bit; one round is between none and many </summary>
         [Fact]
         public void Coarsening_ZeroRoundsUnchanged_OneRoundBounded()
@@ -268,23 +341,34 @@ namespace geometry3Sharp.Tests
                 "triangles: none " + none.Mesh.Triangles.Count + ", one round " + one.Mesh.Triangles.Count + ", 100 rounds " + many.Mesh.Triangles.Count);
         }
 
-        /// <summary> Similarity.All2D(): valid and the bound met under every frame, bit for bit the scaled result under 2^k; reuse; determinism </summary>
-        [Fact]
-        public void Coarsening_ScaleInvariance_Reuse_AndParallelDeterminism()
+        /// <summary>
+        /// Similarity.All2D(): valid and the bound met under every frame, bit for bit the scaled result under 2^k; reuse; determinism.
+        /// Conforming at 30 degrees, the constrained mode with lenses at 25, and MinAngle 0 with an area bound (the ODT-only angle rule)
+        /// </summary>
+        [Theory]
+        [InlineData(30.0, false, 0.0)]
+        [InlineData(25.0, true, 0.0)]
+        [InlineData(0.0, false, 1.0 / 64)]
+        public void Coarsening_ScaleInvariance_Reuse_AndParallelDeterminism(double degrees, bool constrained, double area)
         {
             double e = Math.Pow(2, -20);
             var basePoints = new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(0, 1), new Vector2d(0.5, 0.5), new Vector2d(0.5 + e, 0.5), new Vector2d(0.5, 0.5 + e) };
-            ConstrainedMesh2Input Make(Similarity sim) => new ConstrainedMesh2Input {
-                Points = basePoints.Select(sim.Apply2d).ToList(),
+            ConstrainedMesh2Input Make(IEnumerable<Vector2d> pts) => new ConstrainedMesh2Input {
+                Points = pts.ToList(),
                 Rings = new List<Mesh2Ring> { new Mesh2Ring(new[] { 0, 1, 2, 3 }, false) }
             };
-            QualityMesh2 Mesher() => new QualityMesh2 { MinAngle = 30, Conforming = true, CoarseningRounds = 30 };
+            QualityMesh2 Mesher() => new QualityMesh2 { MinAngle = degrees, Conforming = !constrained, CoarseningRounds = 30 };
             var mesher = Mesher();
-            var baseline = mesher.Compute(Make(Similarity.Identity));
+            ConstrainedTriangulation2Result At(QualityMesh2 m, double scale, IEnumerable<Vector2d> pts)
+            {
+                m.MaxArea = area > 0 ? area * scale * scale : (double?)null;
+                return m.Compute(Make(pts));
+            }
+            var baseline = At(mesher, 1, basePoints);
             Assert.Equal(Triangulation2Status.Success, baseline.Status);
             Assert.Empty(baseline.Mesh.BadTriangles);
             foreach (var sim in Similarity.All2D()) {
-                var res = mesher.Compute(Make(sim));
+                var res = At(mesher, sim.Scale, basePoints.Select(sim.Apply2d));
                 Assert.Equal(Triangulation2Status.Success, res.Status);
                 Assert.Empty(res.Mesh.BadTriangles);
                 if (!sim.IsExact) continue;
@@ -296,16 +380,16 @@ namespace geometry3Sharp.Tests
                 }
                 for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Mesh.Triangles[i]);
             }
-            // 2^-500 and 2^200 (the coordinate limit is 1e70): far from the frames above (the ODT frame is scaled per star)
+            // 2^-500 and 2^200 (the coordinate limit is 1e70): far from the frames above (the ODT and sift frames are scaled locally)
             foreach (int k in new[] { -500, 200 }) {
-                double s = Math.Pow(2, k);
-                var res = mesher.Compute(new ConstrainedMesh2Input { Points = basePoints.Select(p => p * s).ToList(), Rings = new List<Mesh2Ring> { new Mesh2Ring(new[] { 0, 1, 2, 3 }, false) } });
+                double s2 = Math.Pow(2, k);
+                var res = At(mesher, s2, basePoints.Select(p => p * s2));
                 Assert.Equal(baseline.Mesh.Vertices.Count, res.Mesh.Vertices.Count);
-                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s, res.Mesh.Vertices[i]);
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s2, res.Mesh.Vertices[i]);
             }
-            Assert.True(SameMesh(baseline.Mesh, mesher.Compute(Make(Similarity.Identity)).Mesh), "reuse of the instance changed the result");
+            Assert.True(SameMesh(baseline.Mesh, At(mesher, 1, basePoints).Mesh), "reuse of the instance changed the result");
             var results = new ConstrainedMesh2[4];
-            Parallel.For(0, results.Length, i => results[i] = Mesher().Compute(Make(Similarity.Identity)).Mesh);
+            Parallel.For(0, results.Length, i => results[i] = At(Mesher(), 1, basePoints).Mesh);
             foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
         }
     }

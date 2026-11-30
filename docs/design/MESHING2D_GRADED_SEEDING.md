@@ -146,7 +146,10 @@ is three passes, all in vertex-index order and checked exactly against every act
 3. one ODT smoothing pass (Chen and Xu 2004): each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres,
    by the first of the steps 1, 1/2, 1/4 that keeps its star above the minimum angle (or not lower where it is below).
 
-The rounds stop when a smoothing pass moves nothing or two rounds remove nothing, and never run more than `CoarseningRounds` times.
+The rounds stop when a round neither removes nor moves a vertex, or two rounds in a row remove nothing, and never run more than
+`CoarseningRounds` times. A (2,1) move whose made fan is not the checked one (deletion refused, another fan, a bound broken on the
+made fan) stops the coarsening for the run with a diagnostic. Cost: about linear in the mesh, 5.2 s for 43k triangles and 29.5 s for
+200k at 30° with 100 rounds (issue #1990: every round re-scans every vertex).
 Refinement never runs again after a coarsening step, so termination is that of refinement plus a bounded number of passes.
 
 **Results** (100 rounds; `benchmarks/Meshing2Benchmark/perf/angles-coarsen-2026-11-30-net10.txt`, every run judged ok, both modes):
