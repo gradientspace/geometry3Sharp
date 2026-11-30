@@ -47,6 +47,11 @@ namespace geometry3Sharp.Tests
             return mesh;
         }
 
+        static void AssertSameVector(Vector3d x, Vector3d y)
+        {
+            for (int k = 0; k < 3; ++k) Assert.Equal(BitConverter.DoubleToInt64Bits(x[k]), BitConverter.DoubleToInt64Bits(y[k]));
+        }
+
         static void CheckAllVerticesHaveAField(CrossField cf)
         {
             foreach (int v in cf.Mesh.VertexIndices()) {
@@ -117,6 +122,13 @@ namespace geometry3Sharp.Tests
             Assert.Equal(CrossFieldStatus.Success, cf.Compute());
             CheckAllVerticesHaveAField(cf);
             Assert.True(cf.VertexNormal(m3).z > 0.9);
+            // the rounds work on a snapshot: m has the mean of the normals of 3 and 4 (round 1), m2 the normal of 4 alone (round 1: m has none yet),
+            // m3 the mean of m and m2 (round 2), bit for bit; a mutant that lets the normals travel several hops per round differs
+            Vector3d n3 = cf.VertexNormal(3), n4 = cf.VertexNormal(4);
+            AssertSameVector((n3 + n4) / (n3 + n4).Length, cf.VertexNormal(m));
+            AssertSameVector(n4 / n4.Length, cf.VertexNormal(m2));
+            Vector3d s3 = cf.VertexNormal(m) + cf.VertexNormal(m2);
+            AssertSameVector(s3 / s3.Length, cf.VertexNormal(m3));
         }
 
         public static IEnumerable<object[]> Frames() => Similarity.Names();
@@ -136,7 +148,8 @@ namespace geometry3Sharp.Tests
                 if (s.IsExact)      // a power of two: the same angles bit for bit
                     Assert.Equal(BitConverter.DoubleToInt64Bits(a.VertexAngle(v)), BitConverter.DoubleToInt64Bits(b.VertexAngle(v)));
                 else {              // rotated, translated, scaled: the same cross up to rounding
-                    // (the extreme frame rounds the coordinates, 5.7e6 with a model of size 1e-3, so the midpoint m is no longer on its edge: its direction is only approximate)
+                    // (the extreme frame rounds the coordinates, 5.7e6 with a model of size 1e-3: the triangle (4, 3, m) keeps an area of 4.3e-19, which
+                    // is not degenerate, so m has the normal of its own sliver and never takes the new path: its direction is only approximate)
                     if (v == m && s == Similarity.RotatedUtmMillimetre) continue;
                     Vector3d da = s.ApplyDirection(a.VertexDirection(v)).Normalized, db = b.VertexDirection(v);
                     double c = Math.Min(1, Math.Abs(da.Dot(db)));

@@ -10,7 +10,7 @@ namespace gs
     public enum CrossFieldStatus
     {
         Success = 0,
-        /// <summary> no triangles, a connected group of vertices whose triangles are all degenerate (zero area; a single such vertex takes its normal from its neighbours, see CrossField), a vertex without a usable tangent, or non-finite coordinates </summary>
+        /// <summary> no triangles, a connected group of vertices whose triangles are all degenerate (zero area up to rounding; a vertex like that takes its normal from its neighbours, see CrossField, unless none of them has one), a vertex without a usable tangent, or non-finite coordinates </summary>
         InvalidMesh = 1,
         /// <summary> a bowtie (non-manifold) vertex; split it first (the input is not modified) </summary>
         NotManifold = 2,
@@ -60,10 +60,11 @@ namespace gs
     /// Not checked: the orientation of the triangles must be consistent, and unused vertices must have finite coordinates (they
     /// enter the bounding box that the coordinates are centered on). The accessors are valid after a successful Compute() only.
     ///
-    /// A vertex whose triangles all have exactly zero area (eg marching cubes slivers that round to zero area far from the origin) has no
-    /// normal of its own: it takes the mean of the normals of its neighbours (round by round from the vertices that have one), has no mass and
-    /// no weight in the field, and gets a field transported from its neighbours (HasField is true; the FaceDirection of its degenerate faces is zero).
-    /// Only a connected group of such vertices without any neighbour that has a normal is refused (InvalidMesh).
+    /// A vertex whose triangles are all degenerate (zero area up to rounding relative to the edge lengths, eg marching cubes slivers that round to
+    /// zero area far from the origin) has no normal of its own: it takes the mean of the normals of its neighbours (round by round from the
+    /// vertices that have one) and has no mass. Its edges keep the (mollified) cotangent weights of its degenerate triangles, typically strong, so
+    /// the field passes through it from its neighbours (HasField is true; the FaceDirection of its degenerate faces is zero). A connected group of such
+    /// vertices without any neighbour that has a normal, or a vertex whose neighbours' normals sum to exactly zero, is refused (InvalidMesh).
     ///
     /// Input: the vertex ids of Mesh that triangles use (others have no field, see HasField), manifold, orientation
     /// as DMesh3 keeps it. Several connected components get independent fields. Open boundaries are natural
@@ -212,34 +213,41 @@ namespace gs
 
             var vE_ = new Vector3d[N]; var vB = new Vector3d[N];
             var bestId = new int[N];
-            // a vertex whose triangles are all degenerate (zero area) has no normal of its own: it takes the mean of its neighbours' normals,
-            // round by round from the vertices that have one (a snapshot per round, so the result does not depend on the order). Its
-            // mass stays 0 and its edges get the weakest weight: its field is the transport of its neighbours' fields, it constrains none.
-            // Only a connected group of such vertices without any neighbour that has a normal (a degenerate component) is refused.
+            // a vertex whose triangles are all degenerate (Frame.Degenerate: zero area, relative to its edge lengths) has no normal of its own:
+            // it takes the mean of its neighbours' normals, round by round from the vertices that have one (a snapshot per round, so the
+            // result does not depend on the order; a frontier, so the work is linear). It has no mass (no curvature or mass term), and its edges
+            // are the mollified ones of ForEachCotanEdge, typically strong: the field passes through it from its neighbours. A vertex whose
+            // neighbours' normals sum to exactly zero stays without a normal, and so does a degenerate component: the mesh is refused.
             var hasN = new bool[N];
-            int missing = 0;
+            var adjStart = new int[N + 1];
+            for (int e = 0; e < E; ++e) { ++adjStart[ea[e] + 1]; ++adjStart[eb[e] + 1]; }
+            for (int i = 0; i < N; ++i) adjStart[i + 1] += adjStart[i];
+            var adj = new int[2 * E]; var fill = new int[N];
+            for (int e = 0; e < E; ++e) { adj[adjStart[ea[e]] + fill[ea[e]]++] = eb[e]; adj[adjStart[eb[e]] + fill[eb[e]]++] = ea[e]; }
+            var frontier = new List<int>(); var queued = new bool[N];
             for (int i = 0; i < N; ++i) {
                 double l = nrm[i].Length;
                 hasN[i] = l > 0 && mass[i] > 0;
-                if (hasN[i]) nrm[i] /= l; else { nrm[i] = Vector3d.Zero; ++missing; }
+                if (hasN[i]) nrm[i] /= l; else nrm[i] = Vector3d.Zero;
             }
-            while (missing > 0) {
-                var sum = new Vector3d[N];
-                var gets = new bool[N];
-                for (int e = 0; e < E; ++e) {
-                    int a = ea[e], b = eb[e];
-                    if (hasN[a] && !hasN[b]) { sum[b] += nrm[a]; gets[b] = true; }
-                    else if (hasN[b] && !hasN[a]) { sum[a] += nrm[b]; gets[a] = true; }
+            for (int i = 0; i < N; ++i)
+                if (!hasN[i]) for (int k = adjStart[i]; k < adjStart[i + 1]; ++k) if (hasN[adj[k]]) { frontier.Add(i); queued[i] = true; break; }
+            while (frontier.Count > 0) {
+                var resolved = new List<int>(); var mean = new List<Vector3d>();
+                foreach (int i in frontier) {
+                    queued[i] = false;
+                    Vector3d sum = Vector3d.Zero;
+                    for (int k = adjStart[i]; k < adjStart[i + 1]; ++k) if (hasN[adj[k]]) sum += nrm[adj[k]];
+                    double l = sum.Length;
+                    if (l > 0) { resolved.Add(i); mean.Add(sum / l); }
                 }
-                int before = missing;
-                for (int i = 0; i < N; ++i) {
-                    if (!gets[i]) continue;
-                    double l = sum[i].Length;
-                    if (!(l > 0)) continue;
-                    nrm[i] = sum[i] / l; --missing;
-                }
-                for (int i = 0; i < N; ++i) if (gets[i] && nrm[i].LengthSquared > 0) hasN[i] = true;
-                if (missing == before) break;
+                frontier = new List<int>();
+                for (int r = 0; r < resolved.Count; ++r) { nrm[resolved[r]] = mean[r]; hasN[resolved[r]] = true; }
+                foreach (int i in resolved)
+                    for (int k = adjStart[i]; k < adjStart[i + 1]; ++k) {
+                        int j = adj[k];
+                        if (!hasN[j] && !queued[j]) { queued[j] = true; frontier.Add(j); }
+                    }
             }
             for (int i = 0; i < N; ++i) {
                 if (!hasN[i]) return Fail(CrossFieldStatus.InvalidMesh, "vertex " + pm.ToVertex[i] + " has no usable normal (only degenerate triangles)");
