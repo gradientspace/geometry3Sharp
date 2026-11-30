@@ -48,8 +48,31 @@ namespace g3cli
             if (name == "version" || name == "--version")
                 return Commands.Ok("version", new JsonObject() { ["version"] = Commands.Version });
             if (name == "mcp") {
+                int timeoutMs = 0;
+                bool sawTimeout = false;
+                for (int i = 0; i < rest.Count; ++i) {
+                    string t = rest[i];
+                    if (t == "--timeout-ms" || t == "--timeout_ms") {
+                        if (sawTimeout)
+                            return Commands.Error("mcp", ResultCodes.InvalidArguments, "option --timeout-ms given twice");
+                        if (i + 1 >= rest.Count)
+                            return Commands.Error("mcp", ResultCodes.InvalidArguments, "option --timeout-ms needs a value");
+                        if (!int.TryParse(rest[++i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out timeoutMs) || timeoutMs < 0)
+                            return Commands.Error("mcp", ResultCodes.InvalidArguments, $"'timeout_ms' must be an integer >= 0, got '{rest[i]}'");
+                        sawTimeout = true;
+                    } else if (t.StartsWith("--timeout-ms=") || t.StartsWith("--timeout_ms=")) {
+                        if (sawTimeout)
+                            return Commands.Error("mcp", ResultCodes.InvalidArguments, "option --timeout-ms given twice");
+                        string val = t.Substring(t.IndexOf('=') + 1);
+                        if (!int.TryParse(val, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out timeoutMs) || timeoutMs < 0)
+                            return Commands.Error("mcp", ResultCodes.InvalidArguments, $"'timeout_ms' must be an integer >= 0, got '{val}'");
+                        sawTimeout = true;
+                    } else {
+                        return Commands.Error("mcp", ResultCodes.InvalidArguments, $"unknown option '{t}' for 'mcp' (expected --timeout-ms <ms>)");
+                    }
+                }
                 ranServer = true;
-                new McpServer(stdin ?? Console.In, stdout).Run();
+                new McpServer(stdin ?? Console.In, stdout, timeoutMs).Run();
                 return null;
             }
 
@@ -62,7 +85,7 @@ namespace g3cli
             try {
                 args = cmd.ParseCommandLine(rest);
             } catch (CommandException e) {
-                return Commands.Error(cmd.Name, e.Code, e.Message);
+                return Commands.Error(cmd.Name, e);
             }
             return Commands.Run(cmd, args);
         }
@@ -72,7 +95,7 @@ namespace g3cli
             var cmds = new JsonArray();
             foreach (Command c in Commands.All)
                 cmds.Add(new JsonObject() { ["name"] = c.Name, ["description"] = c.Description, ["usage"] = Usage(c) });
-            cmds.Add(new JsonObject() { ["name"] = "mcp", ["description"] = "Run as MCP server (JSON-RPC over stdio) with the commands above as tools.", ["usage"] = "g3cli mcp" });
+            cmds.Add(new JsonObject() { ["name"] = "mcp", ["description"] = "Run as MCP server (JSON-RPC over stdio) with the commands above as tools.", ["usage"] = "g3cli mcp [--timeout-ms <ms>]" });
             return Commands.Ok("help", new JsonObject() {
                 ["version"] = Commands.Version,
                 ["usage"] = "g3cli <command> [args] [--compact]; g3cli help <command> for the arguments",

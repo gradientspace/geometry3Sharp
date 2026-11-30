@@ -794,7 +794,7 @@ decision wins.
 |---|----------|
 | Q1 | Voronoi output (O25) is out of scope for the first version. A bounded Voronoi diagram may be derived from the finished mesh later. |
 | Q2 | Regional attributes and per-region maximum area (I6) are **in scope** (also needed for geology layer labels). |
-| Q3 | No arbitrary user predicate and no maximum-angle bound. Instead, a **size function** (target triangle size at a location) is in scope. A minimum angle θ already bounds the largest angle by 180° − 2θ. |
+| Q3 | No arbitrary user predicate. A maximum-angle bound was added on 2026-11-29 (`QualityMesh2.MaxAngle`, best effort, [Q3_MAX_ANGLE.md](Q3_MAX_ANGLE.md)). Instead of a predicate, a **size function** (target triangle size at a location) is in scope. A minimum angle θ already bounds the largest angle by 180° − 2θ. |
 | Q4 | Smoothing of a finished mesh (O16) is out of scope for the first version; Steiner-point smoothing (O15) stays. |
 | Q5 | Terrain simplification (O24) is **separate** from this work; it belongs to `TerrainGreedyTIN` (roadmap C2(D)), and F-63 becomes a test case there. |
 | Q6 | **One** robust triangulation algorithm, no algorithm choice option (O19 drops out). |

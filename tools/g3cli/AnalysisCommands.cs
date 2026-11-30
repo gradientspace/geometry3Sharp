@@ -119,6 +119,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "fidelity",
+                ReadOnly = true,
                 Description = "Compare a mesh with a reference by the evaluation metrics of MeshFidelityMetrics, which see what the Hausdorff " +
                     "distance and the volume IoU miss: precision, recall and F-score at relative distance thresholds, Chamfer distance, normal " +
                     "consistency and the share of reversed normals, edge Chamfer / precision / recall on sharp edges, volume IoU (also of the outer " +
@@ -250,6 +251,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "quality",
+                ReadOnly = true,
                 Description = "Triangle quality and topology of one mesh: distributions (worst, worst 1 % and 5 %, median) of the minimum and " +
                     "maximum angle in degrees, aspect ratio, scaled Jacobian and condition (TriangleQualityStatistics), counts over common limits, " +
                     "and components, boundary loops, Euler characteristic and genus (MeshTopologySummary).",
