@@ -237,6 +237,89 @@ namespace geometry3Sharp.Tests
                 }
         }
 
+        // ---- EP (#1936): the window's own end ray, turned by up to E about the origin, crosses the edge's line within EndError of its point t
+        // (the exact shift, not the first order E R^2 / h: grazing rays, E up to 1e-6); a ray that may turn parallel gets the cap
+        [Fact]
+        public void EndError_ContainsTheCrossingOfTheTurnedRay()
+        {
+            var rnd = new Random(1937);
+            int checkedRays = 0, beyondFirstOrder = 0, parallel = 0;
+            for (int s = 0; s < 3000; ++s) {
+                double L = Math.Pow(10, rnd.Next(-2, 3)), E = Math.Pow(10, -16 + 10 * rnd.NextDouble());
+                double sx = L * (rnd.NextDouble() * 1.4 - 0.2), h = L * Math.Pow(10, -6 * rnd.NextDouble()), t = L * rnd.NextDouble();
+                double cEps = 16 * Eps * 4 * (L + Math.Abs(sx));
+                double ep = PolyhedralGeodesicDistance.EndError(E, sx, -h, t, L, cEps);
+                double d = t - sx, R = Math.Sqrt(d * d + h * h);
+                if (Math.Abs(d) * E >= h) { Assert.Equal(L, ep); ++parallel; continue; }
+                foreach (int sign in new[] { -1, 1 }) {
+                    double nx = -h / R, ny = d / R;
+                    X vx = X.Of(d) + X.Of(sign * 0.999 * E * R * nx), vy = X.Of(h) + X.Of(sign * 0.999 * E * R * ny);
+                    if (vy.CompareTo(X.Of(0)) <= 0) continue;
+                    X xt = X.Of(sx) + X.Of(h) * vx / vy;
+                    double dev = (xt - X.Of(t)).Abs().ToDouble();
+                    if (dev >= L) continue;                         // (beyond the cap: the end error is the edge)
+                    Assert.True(dev <= ep, $"case {s}: E {E:E2} h {h:E2} d {d:E2}: the turned ray crosses {dev:E6} away, EP {ep:E6}");
+                    if (dev > Math.Min(L, E * R * R / h + cEps)) ++beyondFirstOrder;
+                    ++checkedRays;
+                }
+            }
+            for (int s = 0; s < 200; ++s) {
+                // rays that may turn parallel to the edge (h <= |d| E): the cap
+                double L = 0.5 + rnd.NextDouble(), E = Math.Pow(10, -9 + 3 * rnd.NextDouble()), sx = L * rnd.NextDouble(), t = L * rnd.NextDouble();
+                double h = Math.Abs(t - sx) * E * (0.2 + 0.8 * rnd.NextDouble());
+                if (!(h > 1e-300)) continue;
+                Assert.Equal(L, PolyhedralGeodesicDistance.EndError(E, sx, -h, t, L, 1e-17));
+                ++parallel;
+            }
+            Assert.True(checkedRays > 3000 && beyondFirstOrder > 100 && parallel > 100, $"{checkedRays} rays, {beyondFirstOrder} beyond the first order, {parallel} parallel");
+        }
+
+        // ---- TurnShift next to its parallel threshold (bound review of #1943): m = 1 - |d| tau / h = 65 Eps as computed; the computed m carries
+        // a few Eps, so the shift needs the margin on m. The reference: h (tan(phi + E) - tan(phi)) = h tan(E) (1 + t^2) / (1 - t tan(E)),
+        // t = d / h, with tan(E) by its series, in the fixed-point reference (about 4.2821e21)
+        [Fact]
+        public void TurnShift_NextToTheParallelThreshold_BoundsTheExactShift()
+        {
+            double E = 8.48730023568592e-09, d = 30136024.567231417, h = 0.2557734884121017;
+            X e = X.Of(E), e2 = e * e, tanE = e + e * e2 / X.Of(3) + X.Of(2) * e * e2 * e2 / X.Of(15) + X.Of(17) * e * e2 * e2 * e2 / X.Of(315);
+            X t = X.Of(d) / X.Of(h), one = X.Of(1);
+            double exact = (X.Of(h) * tanE * (one + t * t) / (one - t * tanE)).ToDouble();
+            Assert.InRange(exact, 4.28e21, 4.29e21);
+            double shift = PolyhedralGeodesicDistance.TurnShift(E, d, h, double.MaxValue);
+            Assert.True(shift >= exact, $"{shift:E6} below the exact shift {exact:E6}");
+            Assert.True(shift <= 1.5 * exact, $"{shift:E6}: too wide");
+        }
+
+        // ---- the pivot excess of a vertex recorded beyond the interval (#1936): |S P| + |P v| - |S v| against the reference, never below it
+        [Fact]
+        public void PivotExcess_BoundsTheExcessOfThePathThroughTheIntervalsEnd()
+        {
+            var rnd = new Random(1938);
+            for (int s = 0; s < 3000; ++s) {
+                double scale = Math.Pow(10, rnd.Next(-3, 4)), far = s % 3 == 0 ? Math.Pow(10, 3 + 3 * rnd.NextDouble()) : 1;
+                double sx = scale * far * (rnd.NextDouble() - 0.5), sy = -scale * far * rnd.NextDouble(), px = scale * rnd.NextDouble();
+                double vx = scale * rnd.NextDouble(), vy = s % 2 == 0 ? 0 : scale * rnd.NextDouble();
+                double ex = PolyhedralGeodesicDistance.PivotExcess(sx, sy, px, vx, vy);
+                X zero = X.Of(0);
+                X a = Dist(X.Of(sx), X.Of(sy), X.Of(px), zero), b = Dist(X.Of(px), zero, X.Of(vx), X.Of(vy)), c = Dist(X.Of(sx), X.Of(sy), X.Of(vx), X.Of(vy));
+                double need = (a + b - c).ToDouble();
+                Assert.True(need <= ex, $"case {s}: the path through the end is {need:E6} longer, the excess {ex:E6}");
+            }
+        }
+
+        // ---- both ends uncertain (#1936): the whole edge, and errU infinite (no Lipschitz cap on the charge)
+        [Fact]
+        public void OpenedRange_BothEndsUncertain_IsTheWholeEdgeWithoutALipschitzCap()
+        {
+            double errU = PolyhedralGeodesicDistance.OpenedRange(false, false, 0, 0, false, false, true, 0.4, -0.1, 1.5, 1e-7, 1e-15, out double lo, out double hi);
+            Assert.Equal(0, lo); Assert.Equal(1.5, hi);
+            Assert.True(double.IsPositiveInfinity(errU));
+            // one uncertain end: that end extends the range to the edge's end on its side only, and errU is infinite too
+            errU = PolyhedralGeodesicDistance.OpenedRange(false, true, double.MaxValue, 0.3, false, false, true, 0.4, -0.1, 1.5, 1e-7, 1e-15, out lo, out hi);
+            Assert.True(lo > 0.2 && lo < 0.3 && hi >= 1.5, $"[{lo}, {hi}]");
+            Assert.True(double.IsPositiveInfinity(errU));
+        }
+
         // ---- the charge (rule 2 (e)): on each range of the child's interval outside both true crossings, one pivot's E is at most the charge
         // everywhere on it; E is V-shaped along the edge (zero at the pivot's crossing), so its largest value on a range that does not contain
         // the crossing is at an end of the range, and both ends are checked. The cases: ordinary ends, an end whose D is uncertain (a ray
