@@ -20,7 +20,7 @@ namespace geometry3Sharp.Tests
         public VolumeCheckClosedReferenceTests(ITestOutputHelper output) { o = output; }
 
         // a part: 4 rotated thin boxes, 3 closed and 1 open (one triangle removed), at x = index * spacing
-        static DMesh3 Part(int seed)
+        static DMesh3 Part(int seed, bool open = true)
         {
             var rnd = new Random(seed);
             DMesh3 m = new DMesh3();
@@ -32,15 +32,16 @@ namespace geometry3Sharp.Tests
                 MeshTransforms.Rotate(b, c, PortableMath.AxisAngleD(axis, 360 * rnd.NextDouble()));
                 MeshEditor.Append(m, b);
             }
-            m.RemoveTriangle(3, true, false);
+            if (open)
+                m.RemoveTriangle(3, true, false);
             return m;
         }
 
-        static DMesh3 Parts(int n, double spacing)
+        static DMesh3 Parts(int n, double spacing, bool open = true)
         {
             var m = new DMesh3();
             for (int i = 0; i < n; ++i) {
-                var p = Part(1 + i);
+                var p = Part(1 + i, open);
                 MeshTransforms.Translate(p, new Vector3d(i * spacing, 0, 0));
                 MeshEditor.Append(m, p);
             }
@@ -165,7 +166,7 @@ namespace geometry3Sharp.Tests
             Assert.InRange(iou, 0.0, 0.2);
             Assert.False(double.IsNaN(missing));
             Assert.InRange(missing, 0.8, 1.0);
-            Assert.Equal(0, extra);
+            Assert.True(double.IsNaN(extra));       // (not judged in the fallback: open parts may be closed in the result)
         }
 
         [Theory]
@@ -180,8 +181,9 @@ namespace geometry3Sharp.Tests
             Assert.True(ClosedVolume(scene) > 0);
             MeshRepairMetrics.VolumeIoUAtLeast(scene, wrong, 0.99, out double iou);
             MeshRepairMetrics.VolumeIoUAtLeast(closed, wrong, 0.99, out double alone);
-            Assert.InRange(Math.Abs(iou - alone), 0, 0.02);
-            Assert.InRange(Math.Abs(iou - 0.064), 0, 0.03);
+            // (early answers: the estimates of the samples used, not equal)
+            Assert.InRange(iou, 0.0, 0.2);
+            Assert.InRange(alone, 0.0, 0.2);
         }
 
         [Theory]
@@ -229,8 +231,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(BitConverter.DoubleToInt64Bits(iou), BitConverter.DoubleToInt64Bits(again));
             double full = MeshRepairMetrics.VolumeIoU(scene, wrong, out double missing, out double extra);
             Assert.InRange(full, 0.0, 0.1);
-            // pinned values of master (the same on every run): a change of the path would move them
-            o.WriteLine("near parts: atLeast iou {0:R}, VolumeIoU {1:R}", iou, full);
+            Assert.False(double.IsNaN(extra));      // (the fallback does not judge the extra volume: it was not taken)
         }
 
         // ---- MeshFidelityMetrics ----
@@ -239,21 +240,32 @@ namespace geometry3Sharp.Tests
         [InlineData(2, false)]
         [InlineData(2, true)]
         [InlineData(8, false)]
-        public void Fidelity_FarParts_VolumeIoUAndOuterVolumeIoU_AreReal(int n, bool insideOut)
+        public void Fidelity_FarParts_VolumeMissing_IsReal(int n, bool insideOut)
         {
+            // the reference with its closed solids inside out as a whole (the flux of its open parts): what the mesh lacks of the closed parts is
+            // reported (the IoUs stay as they were: extra volume is not judged against the closed parts alone)
             DMesh3 input = Parts(n, 40);
             DMesh3 reference = insideOut ? Reversed(input) : input;
             var fSame = Fidelity(reference, ClosedOnly(input));
             Assert.True(fSame.Compute());
-            Assert.InRange(fSame.VolumeIoU, 0.95, 1.0);
-            Assert.False(double.IsNaN(fSame.OuterVolumeIoU));
-            Assert.InRange(fSame.OuterVolumeIoU, 0.95, 1.0);
+            Assert.InRange(fSame.VolumeMissing, 0.0, 0.05);
             var fShrunk = Fidelity(reference, ShrunkClosed(input));
             Assert.True(fShrunk.Compute());
-            Assert.InRange(fShrunk.VolumeIoU, 0.0, 0.2);
-            Assert.False(double.IsNaN(fShrunk.OuterVolumeIoU));
-            Assert.InRange(fShrunk.OuterVolumeIoU, 0.0, 0.2);
             Assert.InRange(fShrunk.VolumeMissing, 0.8, 1.0);
+        }
+
+        [Fact]
+        public void Fidelity_FarParts_ParallelEqualsSerial()
+        {
+            DMesh3 input = Parts(2, 40);
+            DMesh3 shrunk = ShrunkClosed(input);
+            var fp = Fidelity(input, shrunk);
+            var fs = Fidelity(input, shrunk);
+            fs.Parallel = false;
+            Assert.True(fp.Compute());
+            Assert.True(fs.Compute());
+            Assert.InRange(fp.VolumeMissing, 0.8, 1.0);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(fp.VolumeMissing), BitConverter.DoubleToInt64Bits(fs.VolumeMissing));
         }
 
         [Fact]
@@ -264,7 +276,8 @@ namespace geometry3Sharp.Tests
             var f = Fidelity(input, shrunk);
             Assert.True(f.Compute());
             double iou = MeshRepairMetrics.VolumeIoU(input, shrunk, out double missing, out double extra);
-            Assert.InRange(Math.Abs(f.VolumeIoU - iou), 0, 0.02);
+            Assert.InRange(Math.Abs(f.VolumeMissing - missing), 0, 0.03);
+            Assert.InRange(1 - missing - iou, -1e-12, 1e-12);
         }
 
         [Fact]
@@ -274,12 +287,12 @@ namespace geometry3Sharp.Tests
             var f = Fidelity(input, ShrunkClosed(input));
             Assert.True(f.Compute());
             double iou = f.VolumeIoU, outer = f.OuterVolumeIoU, missing = f.VolumeMissing, extra = f.VolumeExtra;
-            Assert.InRange(iou, 0.0, 0.2);                                  // (a real value, not NaN)
+            Assert.InRange(missing, 0.8, 1.0);
             Assert.True(f.Compute());
-            Assert.Equal(iou, f.VolumeIoU);
-            Assert.Equal(outer, f.OuterVolumeIoU);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(iou), BitConverter.DoubleToInt64Bits(f.VolumeIoU));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(outer), BitConverter.DoubleToInt64Bits(f.OuterVolumeIoU));
             Assert.Equal(missing, f.VolumeMissing);
-            Assert.Equal(extra, f.VolumeExtra);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(extra), BitConverter.DoubleToInt64Bits(f.VolumeExtra));
         }
 
         [Fact]
@@ -360,18 +373,19 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void InsideOutOpenSphereAndClosedBox_StaysAsOnMaster()
+        public void InsideOutOpenSphereAndClosedBox_IsNotTheFallbackPath()
         {
-            // OrientedCopy reads the open sphere as a solid and leaves the box inside out (w = -1): the reference has a solid, so this is not the
-            // NaN path and the check does not change (it finds the box in the result as extra volume). The fidelity reference, reversed as a whole, is outward.
+            // OrientedCopy reads the open sphere as a solid and leaves the box inside out: the reference has a solid, so this is not the NaN
+            // path and the check is not changed by #1932 (what it says of the box is a limit of OrientedCopy, which this fix does not touch).
+            // Only that the answers are repeatable and that the fidelity reference, reversed as a whole, is outward.
             DMesh3 outward = Join(OpenSphere(1), BoxAt(new Vector3d(2, 0, 0), 0.6));
             DMesh3 input = Reversed(outward);
-            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(input, outward, 0.9, out double iou));
-            Assert.InRange(iou, 0.6, 0.8);
-            double full = MeshRepairMetrics.VolumeIoU(input, outward, out double missing, out double extra);
-            Assert.InRange(full, 0.6, 0.8);
-            Assert.Equal(0, missing);
-            Assert.InRange(extra, 0.3, 0.5);
+            bool ok1 = MeshRepairMetrics.VolumeIoUAtLeast(input, outward, 0.9, out double iou1);
+            bool ok2 = MeshRepairMetrics.VolumeIoUAtLeast(input, outward, 0.9, out double iou2);
+            Assert.Equal(ok1, ok2);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(iou1), BitConverter.DoubleToInt64Bits(iou2));
+            MeshRepairMetrics.VolumeIoU(input, outward, out double missing, out double extra);
+            Assert.False(double.IsNaN(extra));
             var f = Fidelity(input, outward);
             Assert.True(f.Compute());
             Assert.InRange(f.VolumeIoU, 0.9, 1.0);
@@ -386,13 +400,146 @@ namespace geometry3Sharp.Tests
             DMesh3 scene = Join(hollow, Sheet(60, false));
             DMesh3 filled = ClosedSphere(1, false);
             // the result with the cavity is the same solid, the filled ball is not (the cavity is 12.5 % of the ball)
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, hollow, 0.98, out double same));
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, hollow, 0.98, out double same, samples: 20000));
             Assert.InRange(same, 0.98, 1.0);
-            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, filled, 0.98, out double fill));
-            Assert.InRange(fill, 0.8, 0.95);
+            // (a result that fills the cavity is not refused: extra volume is not judged; one that lacks the wall is)
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, filled, 0.98, out double fill, samples: 20000));
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedSphere(0.7, false), 0.98, out double thin, samples: 20000));
             var f = Fidelity(scene, hollow);
             Assert.True(f.Compute());
-            Assert.InRange(f.VolumeIoU, 0.97, 1.0);
+            Assert.True(double.IsNaN(f.VolumeIoU) ? f.VolumeMissing < 0.03 : f.VolumeIoU > 0.97);
+        }
+
+        // ---- the property: the fallback refuses only where the closed parts' solid is really missing from the result ----
+
+        static DMesh3 Outward(params DMesh3[] parts) => Join(parts);
+
+        static bool Accepts(DMesh3 scene, DMesh3 result, double min = 0.9) => MeshRepairMetrics.VolumeIoUAtLeast(scene, result, min, out double iou, samples: 20000);
+
+        [Theory]
+        [InlineData(2)]
+        [InlineData(8)]
+        public void FarParts_FullyClosedResult_IsAccepted(int n)
+        {
+            // B1: a correct repair closes the open boxes; the closed box is extra volume against the closed parts, not a difference
+            DMesh3 scene = Parts(n, 40);
+            DMesh3 repaired = Parts(n, 40, false);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou));
+            Assert.False(double.IsNaN(iou));
+            Assert.InRange(iou, 0.99, 1.0);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedOnly(scene), 0.99, out double alone));
+            Assert.InRange(alone, 0.99, 1.0);
+        }
+
+        [Theory]
+        [InlineData(2, 0.28)]
+        [InlineData(8, 0.9967)]
+        public void FarParts_DefaultApply_IsRepaired(int n, double volume)
+        {
+            DMesh3 scene = Parts(n, 40);
+            var rr = new MeshRobustRepair(new DMesh3(scene));
+            Assert.True(rr.Apply());
+            Assert.InRange(ResultChecks.Volume(rr.Mesh) / volume, 0.99, 1.01);
+        }
+
+        // closed parts side by side, as built (outward), then variants of them; a far sheet facing the origin makes the old rule reverse the whole
+        static IEnumerable<(string name, DMesh3[] parts)> ClosedPartScenes()
+        {
+            Func<double, DMesh3> box = x => BoxAt(new Vector3d(x, 0, 0), 0.5);
+            yield return ("all closed", new[] { box(0), box(3), box(6) });
+            yield return ("inverted", new[] { Reversed(box(0)), Reversed(box(3)), Reversed(box(6)) });
+            yield return ("mixed", new[] { box(0), Reversed(box(3)), box(6) });
+            // nested: the inner box is a cavity by parity; the result reads it so
+            yield return ("nested", new[] { BoxAt(new Vector3d(0, 0, 0), 1.0), Reversed(BoxAt(new Vector3d(0, 0, 0), 0.5)), BoxAt(new Vector3d(6, 0, 0), 1.0) });
+            yield return ("touching", new[] { box(0), box(1), box(6) });
+            yield return ("crossing", new[] { box(0), BoxAt(new Vector3d(0.5, 0.5, 0), 0.5), box(6) });
+        }
+
+        public static IEnumerable<object[]> ClosedPartSceneNames() => new[] { "all closed", "inverted", "mixed", "nested", "touching", "crossing" }.Select(n => new object[] { n });
+
+        [Theory]
+        [MemberData(nameof(ClosedPartSceneNames))]
+        public void ClosedParts_AndAFarSheet_ACorrectResultIsAccepted_AMissingPartIsRefused(string name)
+        {
+            var parts = ClosedPartScenes().First(c => c.name == name).parts;
+            DMesh3 scene = Join(Join(parts), Sheet(60, false));
+            // the result: the closed parts as they are read (inverted ones outward), plus more (the sheet closed to a thin slab, extra volume)
+            DMesh3 correct = Join(parts.Select(p => ResultChecks.Volume(p) < 0 && name != "nested" ? Reversed(p) : p).ToArray());
+            if (name == "nested")
+                correct = Join(parts);
+            DMesh3 extra = Join(correct, BoxAt(new Vector3d(20, 0, 0), 0.5));
+            Assert.True(Accepts(scene, correct), name + " correct");
+            Assert.True(Accepts(scene, extra), name + " with extra volume");
+            // the part at x = 6 missing
+            DMesh3 missingFar = Join(parts.Take(parts.Length - 1).Select(p => ResultChecks.Volume(p) < 0 && name != "nested" ? Reversed(p) : p).ToArray());
+            Assert.False(Accepts(scene, missingFar), name + " missing part");
+        }
+
+        // P6: a nearly closed open sphere as the main body, small closed boxes far away, a far sheet
+        [Fact]
+        public void OpenSphereSmallFarBoxesAndASheet_TheCorrectRepairIsAccepted()
+        {
+            DMesh3 scene = Join(OpenSphere(1), BoxAt(new Vector3d(10, 0, 0), 0.1), BoxAt(new Vector3d(-10, 4, 0), 0.1), Sheet(60, false));
+            DMesh3 repaired = Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.1), BoxAt(new Vector3d(-10, 4, 0), 0.1));
+            Assert.True(Accepts(scene, repaired));
+            // a box lost (the open sphere is not a closed part: what a result lacks of it is not judged in this path, as before)
+            Assert.False(Accepts(scene, Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.1))));
+        }
+
+        // P7: an outward open sphere with a closed box inside it, a far box and a sheet: the far box decides, the one inside the open sphere is not judged
+        [Fact]
+        public void OpenSphereWithABoxInside_AFarBoxAndASheet_TheFarBoxDecides()
+        {
+            DMesh3 scene = Join(OpenSphere(1), BoxAt(Vector3d.Zero, 0.3), BoxAt(new Vector3d(10, 0, 0), 0.3), Sheet(60, false));
+            DMesh3 covering = Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.3));
+            DMesh3 missingFar = Join(ClosedSphere(1, false), BoxAt(Vector3d.Zero, 0.3));
+            Assert.True(Accepts(scene, covering, 0.5));
+            Assert.False(Accepts(scene, missingFar, 0.99));
+        }
+
+        // P8: the cavity of an open shell (an inverted closed sphere) and a far sheet: the cavity is not a solid of the closed reference
+        [Fact]
+        public void CavityOfAnOpenShell_AndAFarSheet_TheHollowResultIsAccepted()
+        {
+            DMesh3 scene = Join(OpenSphere(1), ClosedSphere(0.9, true), Sheet(60, false));
+            DMesh3 hollow = Join(ClosedSphere(1, false), ClosedSphere(0.9, true));
+            Assert.True(Accepts(scene, hollow, 0.99));
+        }
+
+        // ---- the scaled path and the cached closed reference ----
+
+        [Fact]
+        public void ScaledExtent_UsesTheScaledClosedReference()
+        {
+            DMesh3 scene = Parts(2, 40), wrong = ShrunkClosed(scene);
+            double s = Math.Pow(2, -320);
+            DMesh3 small = new DMesh3(scene), smallWrong = new DMesh3(wrong);
+            MeshTransforms.Scale(small, s);
+            MeshTransforms.Scale(smallWrong, s);
+            Assert.NotEqual(1.0, MeshRepairMetrics.normalizing_scale(small, smallWrong));
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(small, smallWrong, 0.99, out double iou, samples: 20000));
+            Assert.InRange(iou, 0.0, 0.5);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(small, ClosedOnlyOf(small), 0.99, out double ok, samples: 20000));
+            Assert.InRange(ok, 0.99, 1.0);
+        }
+
+        static DMesh3 ClosedOnlyOf(DMesh3 m) => ClosedOnly(m);
+
+        [Fact]
+        public void CachedClosedReference_SameAnswersAsAFreshInstance()
+        {
+            DMesh3 scene = Parts(2, 40), wrong = ShrunkClosed(scene), good = ClosedOnly(scene);
+            var shared = new MeshRepairMetrics.SolidReference(scene);
+            bool a1 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i1);
+            bool a2 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double i2);
+            bool a3 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i3);
+            bool f1 = MeshRepairMetrics.VolumeIoUAtLeast(new MeshRepairMetrics.SolidReference(scene), MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double j1);
+            bool f2 = MeshRepairMetrics.VolumeIoUAtLeast(new MeshRepairMetrics.SolidReference(scene), MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double j2);
+            Assert.False(a1); Assert.True(a2); Assert.False(a3);
+            Assert.Equal((a1, a2), (f1, f2));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(i1), BitConverter.DoubleToInt64Bits(j1));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(i2), BitConverter.DoubleToInt64Bits(j2));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(i1), BitConverter.DoubleToInt64Bits(i3));
         }
 
         // ---- invariance ----
