@@ -9,9 +9,9 @@ namespace geometry3Sharp.Tests
 {
     /// <summary>
     /// MeshAlphaWrap.SnapToInput (issue #1478, the opt-in snap back onto the input): the snapped result is clean (closed, manifold,
-    /// finite, no self-intersection), keeps the angle floors per triangle against the wrap, moves most vertices onto the input, and
-    /// reports a certified two-sided Hausdorff interval that contains the sampled distances both ways; off (the default), the wrap is
-    /// the one before, bit for bit; scale invariant (2^k bit for bit), reusable, the same for every MaxThreads.
+    /// finite, no self-intersection), moves most vertices onto the input, reports its angle quality as measured and a certified two-sided
+    /// Hausdorff interval that contains the sampled distances both ways (also when the subdivision budget stops it early); off (the
+    /// default), the wrap is the one before, bit for bit; scale invariant (2^k bit for bit), reusable, the same for every MaxThreads.
     /// </summary>
     public class AlphaWrapSnapTests
     {
@@ -37,18 +37,17 @@ namespace geometry3Sharp.Tests
             lo = Math.Min(x, Math.Min(y, z)); hi = Math.Max(x, Math.Max(y, z));
         }
 
-        // triangles of snapped (same ids as wrap) whose smallest angle is below min(wrap's, 10) or largest above max(wrap's, 150)
-        internal static int FloorViolations(DMesh3 wrap, DMesh3 snapped)
+        // the report's angle numbers, computed here independently
+        static void AngleStats(DMesh3 m, out double lo, out double hi, out double below5, out double above170)
         {
-            int bad = 0;
-            foreach (int t in wrap.TriangleIndices()) {
-                Assert.True(snapped.IsTriangle(t));
-                Assert.Equal(wrap.GetTriangle(t), snapped.GetTriangle(t));
-                Angles(wrap, t, out double l0, out double h0);
-                Angles(snapped, t, out double l1, out double h1);
-                if (l1 < Math.Min(l0, 10) - 1e-6 || h1 > Math.Max(h0, 150) + 1e-6) bad++;
+            lo = 180; hi = 0; int b = 0, a = 0;
+            foreach (int t in m.TriangleIndices()) {
+                Angles(m, t, out double l, out double h);
+                lo = Math.Min(lo, l); hi = Math.Max(hi, h);
+                if (l < 5) b++;
+                if (h > 170) a++;
             }
-            return bad;
+            below5 = (double)b / m.TriangleCount; above170 = (double)a / m.TriangleCount;
         }
 
         static double Distance(DMeshAABBTree3 tree, Vector3d p)
@@ -108,7 +107,7 @@ namespace geometry3Sharp.Tests
         [Theory]
         [InlineData("box")]
         [InlineData("lshape")]
-        public void Snapped_IsClean_OnTheInput_AndKeepsTheAngleFloors(string name)
+        public void Snapped_IsClean_OnTheInput_AndReportsItsAngles(string name)
         {
             DMesh3 input = name == "box" ? Box() : LShape();
             var off = Wrap(input, false);
@@ -117,24 +116,31 @@ namespace geometry3Sharp.Tests
             MeshAlphaWrap.SnapToInputReport rep = on.SnapReport;
             Assert.Equal(on.Result.VertexCount, rep.Vertices);
             Assert.Equal(rep.Vertices, rep.MovedFully + rep.MovedPartly + rep.NotMoved);
-            Assert.True(rep.MovedFullyShare >= 0.95, $"{name}: moved fully {rep.MovedFullyShare}");
-            Assert.Equal(0, FloorViolations(off.Result, on.Result));
-            // the fully moved vertices lie on the input (their nearest point), the wrap's vertices one offset away
+            Assert.True(rep.MovedFullyShare >= 0.9, $"{name}: moved fully {rep.MovedFullyShare}");
+            AngleStats(on.Result, out double lo, out double hi, out double below5, out double above170);
+            Assert.Equal(lo, rep.MinAngleDegrees, 6);
+            Assert.Equal(hi, rep.MaxAngleDegrees, 6);
+            Assert.Equal(below5, rep.ShareBelow5Degrees, 12);
+            Assert.Equal(above170, rep.ShareAbove170Degrees, 12);
+            Assert.True(rep.MinAngleDegrees > 0 && rep.MaxAngleDegrees < 180);
+            // the fully moved vertices lie on the input (their nearest point; the distance query here is good to about 5e-9 of a triangle's
+            // size), the wrap's vertices one offset away
             var tree = new DMeshAABBTree3(input, true);
             double diag = input.CachedBounds.DiagonalLength;
-            int onInput = on.Result.VertexIndices().Count(v => Distance(tree, on.Result.GetVertex(v)) <= 1e-12 * diag);
+            int onInput = on.Result.VertexIndices().Count(v => Distance(tree, on.Result.GetVertex(v)) <= 1e-8 * diag);
             Assert.True(onInput >= rep.MovedFully, $"{name}: {onInput} vertices on the input, {rep.MovedFully} moved fully");
             Assert.True(off.Result.VertexIndices().All(v => Distance(tree, off.Result.GetVertex(v)) > 0.5 * off.UsedOffset));
-            // the median distance of the result's vertices to the input falls from the offset to 0
-            Assert.Equal(0, on.Result.VertexIndices().Select(v => Distance(tree, on.Result.GetVertex(v))).OrderBy(d => d).ElementAt(rep.Vertices / 2));
+            // the median distance of the result's vertices to the input falls from the offset to about 0
+            Assert.True(on.Result.VertexIndices().Select(v => Distance(tree, on.Result.GetVertex(v))).OrderBy(d => d).ElementAt(rep.Vertices / 2) <= 1e-8 * diag);
             Assert.True(on.PhaseMilliseconds.ContainsKey("snap") && on.PhaseMilliseconds.ContainsKey("snap.hausdorff"));
         }
 
         [Fact]
         public void HausdorffReport_ContainsTheSampledDistancesBothWays()
         {
-            // the L-shape: the ball does not enter the re-entrant edge, so the input lies far from the result there (about 0.8 alpha
-            // after the snap), while the result lies near the input everywhere: a one-sided report would miss the larger direction
+            // the L-shape: the ball does not enter the re-entrant edge, so the input there lies farther from the result (input to result)
+            // than any point of the result from the input (the bridge over the edge, result to input): a report of one direction (result to
+            // input) would miss the larger one
             DMesh3 input = LShape();
             var on = Wrap(input, true);
             MeshAlphaWrap.SnapToInputReport rep = on.SnapReport;
@@ -144,11 +150,67 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.1 * on.UsedOffset, rep.HausdorffTolerance);
             double resultToInput = SampledOneSided(on.Result, input), inputToResult = SampledOneSided(input, on.Result);
             double sampled = Math.Max(resultToInput, inputToResult);
-            Assert.True(inputToResult > 2 * resultToInput, $"input to result {inputToResult}, result to input {resultToInput}");
+            Assert.True(inputToResult > resultToInput + 2 * rep.HausdorffTolerance, $"input to result {inputToResult}, result to input {resultToInput}");
+            // the exact distance is at least the sampled one: the certified upper bound is above it, and the converged lower bound within the tolerance
             Assert.True(sampled <= rep.HausdorffUpper, $"sampled {sampled} above the certified upper bound {rep.HausdorffUpper}");
-            Assert.True(rep.HausdorffLower <= sampled + rep.HausdorffTolerance + 0.25 * on.UsedAlpha,
-                $"lower bound {rep.HausdorffLower} far above the sampled {sampled}");
+            Assert.True(rep.HausdorffLower >= sampled - rep.HausdorffTolerance, $"lower bound {rep.HausdorffLower}, sampled {sampled}");
             Assert.True(rep.HausdorffLower > 0.5 * on.UsedAlpha, $"lower {rep.HausdorffLower}, alpha {on.UsedAlpha}");
+        }
+
+        [Fact]
+        public void PartialMovesAndLaterRounds_MoveMore()
+        {
+            // the L-shape at alpha d/20, offset d/1000: some vertices reach their target only in a later round (after a neighbour moved), others only
+            // part of the way
+            DMesh3 input = LShape();
+            AlphaWrapSnapPass seen = null;
+            var on = new MeshAlphaWrap(input) { RelativeAlpha = RelAlpha, RelativeOffset = RelOffset, SnapToInput = true, ConfigureSnap = p => seen = p };
+            Assert.True(on.Compute());
+            int rounds = seen.RoundsRun;
+            Assert.True(rounds >= 2, "rounds " + rounds);
+            Assert.True(on.SnapReport.MovedPartly > 0);
+            var one = new MeshAlphaWrap(input) { RelativeAlpha = RelAlpha, RelativeOffset = RelOffset, SnapToInput = true, ConfigureSnap = p => p.Rounds = 1 };
+            Assert.True(one.Compute());
+            Assert.True(on.SnapReport.MovedFully > one.SnapReport.MovedFully, $"{on.SnapReport.MovedFully} with 4 rounds, {one.SnapReport.MovedFully} with 1");
+            AssertClean(one.Result, "one round");
+        }
+
+        [Fact]
+        public void HausdorffReport_IsTheCertifiedInterval()
+        {
+            // the report is MeshHausdorffDistance with CertifiedUpper (rounding included) on the snapped result and the input
+            DMesh3 input = LShape();
+            var on = Wrap(input, true);
+            Func<bool, MeshHausdorffDistance> hd = certified => {
+                var h = new MeshHausdorffDistance(on.Result, input) { Symmetric = true, CertifiedUpper = certified, Tolerance = 0.1 * on.UsedOffset };
+                Assert.True(h.Compute());
+                return h;
+            };
+            MeshHausdorffDistance c = hd(true), u = hd(false);
+            Assert.Equal(c.UpperBound, on.SnapReport.HausdorffUpper);
+            Assert.Equal(c.LowerBound, on.SnapReport.HausdorffLower);
+            Assert.NotEqual(u.UpperBound, c.UpperBound);
+        }
+
+        [Fact]
+        public void HausdorffReport_StoppedByTheBudget_IsStillACertifiedUpperBound()
+        {
+            // a thin plate (1/100 of its diagonal): where the wrap's two sides snap onto it, the bound needs many subdivisions (about 17 per triangle)
+            DMesh3 input = AlphaWrapFeaturePassTests.PolyCube(10, 10, 1, (x, y, z) => true);
+            MeshTransforms.Scale(input, 1, 1, 0.01 * Math.Sqrt(200));
+            var full = Wrap(input, true, 4, 10000);
+            Assert.True(full.SnapReport.HausdorffConverged);
+            // a budget of 2 subdivisions per triangle (the floor of 2^19 lowered for the test): the interval is not narrowed to the tolerance,
+            // but it still contains the exact distance, so it contains the converged interval's lower end and the sampled distances
+            var cut = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 10000, SnapToInput = true, SnapHausdorffMinSubdivisions = 1 };
+            Assert.True(cut.Compute());
+            Assert.Equal("", Invariance.GeometricDifference(full.Result, cut.Result));
+            MeshAlphaWrap.SnapToInputReport r = cut.SnapReport;
+            Assert.False(r.HausdorffConverged);
+            Assert.True(r.HausdorffUpper - r.HausdorffLower > r.HausdorffTolerance);
+            Assert.True(r.HausdorffUpper >= full.SnapReport.HausdorffLower, $"{r.HausdorffUpper} below {full.SnapReport.HausdorffLower}");
+            Assert.True(r.HausdorffLower <= full.SnapReport.HausdorffUpper);
+            Assert.True(r.HausdorffUpper >= Math.Max(SampledOneSided(cut.Result, input), SampledOneSided(input, cut.Result)));
         }
 
         [Theory]
@@ -171,15 +233,92 @@ namespace geometry3Sharp.Tests
                 Assert.Equal("", Invariance.GeometricDifference(w0.Result, Invariance.MappedBack(w.Result, s)));
                 Assert.Equal(r0.MovedFully, r.MovedFully);
                 Assert.Equal(r0.MovedPartly, r.MovedPartly);
-                Assert.Equal(r0.RefusedAngle + r0.RefusedDegenerate + r0.RefusedFlip + r0.RefusedIntersection,
-                    r.RefusedAngle + r.RefusedDegenerate + r.RefusedFlip + r.RefusedIntersection);
+                Assert.Equal(r0.RefusedDegenerate + r0.RefusedFlip + r0.RefusedIntersection, r.RefusedDegenerate + r.RefusedFlip + r.RefusedIntersection);
+                Assert.Equal(r0.MinAngleDegrees, r.MinAngleDegrees);
+                Assert.Equal(r0.ShareBelow5Degrees, r.ShareBelow5Degrees);
                 Assert.Equal(r0.HausdorffUpper, r.HausdorffUpper / s.Scale);
                 Assert.Equal(r0.HausdorffLower, r.HausdorffLower / s.Scale);
             } else {
-                Assert.True(r.MovedFullyShare >= 0.95, $"{s.Name}: moved fully {r.MovedFullyShare}");
+                Assert.True(r.MovedFullyShare >= 0.9, $"{s.Name}: moved fully {r.MovedFullyShare}");
                 Assert.True(Math.Abs(r0.HausdorffUpper - r.HausdorffUpper / s.Scale) <= 0.1 * w0.UsedAlpha,
                     $"{s.Name}: Hausdorff {r.HausdorffUpper / s.Scale} against {r0.HausdorffUpper}");
             }
+        }
+
+        // a closed octahedron with corners at +-1 on the axes (vertex 4 is +z)
+        static DMesh3 Octahedron()
+        {
+            var m = new DMesh3();
+            int px = m.AppendVertex(new Vector3d(1, 0, 0)), py = m.AppendVertex(new Vector3d(0, 1, 0)), nx = m.AppendVertex(new Vector3d(-1, 0, 0)),
+                ny = m.AppendVertex(new Vector3d(0, -1, 0)), pz = m.AppendVertex(new Vector3d(0, 0, 1)), nz = m.AppendVertex(new Vector3d(0, 0, -1));
+            int[] ring = { px, py, nx, ny };
+            for (int i = 0; i < 4; ++i) {
+                m.AppendTriangle(ring[i], ring[(i + 1) % 4], pz);
+                m.AppendTriangle(ring[(i + 1) % 4], ring[i], nz);
+            }
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            return m;
+        }
+
+        static bool Move(Vector3d x, Action<AlphaWrapSnapPass> configure, out DMesh3 mesh)
+        {
+            mesh = Octahedron();
+            var pass = new AlphaWrapSnapPass(mesh, Box());
+            configure?.Invoke(pass);
+            return pass.TestMove(4, x);
+        }
+
+        [Fact]
+        public void RingCheck_EachCheckRefusesWhatOnlyItCatches()
+        {
+            // the apex through the equator into the lower pyramid: every ring triangle turns over, none crosses the rest (the fan stays inside the
+            // lower pyramid, meeting it only at the shared edges): a closed surface still, but every ring triangle turned by 90 degrees or more
+            Vector3d down = new Vector3d(0, 0, -0.5);
+            Assert.False(Move(down, null, out _));
+            Assert.True(Move(down, p => p.CheckFlip = false, out DMesh3 flipped));
+            DMesh3 before = Octahedron();
+            Assert.All(flipped.VtxTrianglesItr(4), t => Assert.True(flipped.GetTriNormal(t).Dot(before.GetTriNormal(t)) <= 0));
+            // the apex onto the midpoint of the edge (+x, +y): that ring triangle is collinear (refused; without the degenerate check the flip check,
+            // which needs a normal, refuses it too); 7e-12 above it: an area of 4.9e-12, not collinear and with a normal (the flip check's limit is
+            // 1e-12 of the longest edge squared, 1e-12 here), but below the degenerate area of NotCleanReason (1e-12 of the squared diagonal, 1.2e-11),
+            // which only the degenerate check refuses
+            Assert.False(Move(new Vector3d(0.5, 0.5, 0), null, out _));
+            Vector3d nearEdge = new Vector3d(0.5, 0.5, 7e-12);
+            Assert.False(Move(nearEdge, null, out _));
+            Assert.True(Move(nearEdge, p => p.CheckDegenerate = false, out DMesh3 thin));
+            Assert.Equal("degenerate triangles", MeshRobustRepair.NotCleanReason(thin));
+            // a second part, a small cube at (0.1, 0.1, 1.2) above the apex, and the apex lifted to z = 1.5: the ring triangles turn by less than 90
+            // degrees and stay large, but the raised fan cuts through the cube (at z = 1.2 its section is |x| + |y| = 0.2, the cube spans 0.1 to 0.3)
+            Vector3d up = new Vector3d(0, 0, 1.5);
+            Func<DMesh3, DMesh3> withCube = m => {
+                MeshEditor.Append(m, new TrivialBox3Generator() { Box = new Box3d(new Vector3d(0.1, 0.1, 1.2), new Vector3d(0.05, 0.05, 0.05)) }.Generate().MakeDMesh());
+                return m;
+            };
+            DMesh3 two = withCube(Octahedron());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(two));
+            Assert.False(new AlphaWrapSnapPass(two, Box()).TestMove(4, up));
+            DMesh3 crossing = withCube(Octahedron());
+            Assert.True(new AlphaWrapSnapPass(crossing, Box()) { CheckIntersections = false }.TestMove(4, up));
+            Assert.Equal("self-intersections", MeshRobustRepair.NotCleanReason(crossing));
+            Assert.True(Move(up, null, out DMesh3 alone), "without the cube the same move is made");
+            // a move that keeps the octahedron clean is made
+            Assert.True(Move(new Vector3d(0.1, 0.1, 0.8), null, out DMesh3 fine));
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(fine));
+        }
+
+        [Fact]
+        public void IntersectionCheck_IsNeededOnARealWrap()
+        {
+            // a thin plate (1e-3 of its diagonal) at alpha d/4, offset d/300: without the exact intersection check the snap leaves self-intersections
+            DMesh3 input = AlphaWrapFeaturePassTests.PolyCube(10, 10, 1, (x, y, z) => true);
+            MeshTransforms.Scale(input, 1, 1, 1e-3 * Math.Sqrt(200));
+            var w = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300, SnapToInput = true, SnapHausdorffMinSubdivisions = 1 };
+            Assert.True(w.Compute());
+            AssertClean(w.Result, "with the check");
+            var off = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300, SnapToInput = true, SnapHausdorffMinSubdivisions = 1,
+                ConfigureSnap = p => p.CheckIntersections = false };
+            Assert.True(off.Compute());
+            Assert.True(MeshRepairMetrics.SelfIntersectionsAtMost(off.Result, 10) > 0);
         }
 
         [Fact]

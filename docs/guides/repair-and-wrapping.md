@@ -198,6 +198,24 @@ To keep the alpha and seal the holes instead, fill short boundary loops on the w
 
 ---
 
+### Snap back onto the input (`SnapToInput`, opt-in)
+
+The wrap keeps the `Offset` from the input everywhere, so even a clean closed input comes back about one offset larger. `SnapToInput = true` (default false; off, `Compute()` is the one before, bit for bit) moves every result vertex to its nearest point on the input triangles after the wrap, as far as an exact check of its one ring allows (#1478; spikes: [ALPHA_WRAP_ACCURACY_2026-11.md](../research/ALPHA_WRAP_ACCURACY_2026-11.md)).
+
+- **The check:** a move is kept only if no ring triangle becomes degenerate (the area threshold of `MeshRobustRepair.NotCleanReason`) or turns by 90 degrees or more, and no ring triangle intersects another triangle beyond shared vertices and edges (exact). A refused move is tried at 1/2, 1/4 and 1/8 of the way, up to four rounds, serial and in a fixed order. The result stays closed, 2-manifold, consistently oriented and free of self-intersections, with the topology of the wrap.
+- **What it gives up:** the input is no longer strictly inside; the result touches it at every moved vertex and no longer keeps the `Offset` (the class doc's guarantees on the input, the offset band and the separation do not hold). Do not use it where the wrap must enclose the input, eg as an envelope or as a shell to union with the input without coincident faces; the sharp-feature pass of `MeshRobustRepair` (above) keeps that contract.
+- **Triangle quality degrades at sharp convex edges:** the wrap rounds such an edge with a strip about one offset wide, and the snap flattens it onto the edge, into slivers. There are no angle floors (owner decision 2026-11-30): with the feature pass's floors only a median of 86 % of the vertices reached the input, against 98 % without. `SnapReport` measures the result's `MinAngleDegrees`, `MaxAngleDegrees`, `ShareBelow5Degrees` and `ShareAbove170Degrees`. Measured on 66 procedural configurations (medians): triangles with a smallest angle below 5 degrees 0.5 % -> 4.2 %, with a largest above 170 degrees 0.2 % -> 2.9 %, the smallest angle 2.6 -> 0.08 degrees. If the quality matters, remesh the result afterwards.
+- **What it gains:** the offset error leaves most of the surface: a median of 98 % of the vertices end on the input (`SnapReport.MovedFully`), and the median sample distance falls from about 1e-3 to about 1e-9 of the diagonal (Thingi10K, `Alpha` = diagonal / 100, `Offset` 1e-3). **What it does not change:** the worst point. Concavities and gaps the ball did not enter stay bridged (the `Alpha` floor, about 0.8 `Alpha` at a re-entrant right-angled edge), and at sharp convex edges a share of the `Offset` remains.
+- **The replacement guarantee (`SnapReport.HausdorffLower` / `HausdorffUpper`):** a certified two-sided Hausdorff interval between the snapped result and the input triangles (`MeshHausdorffDistance`, `CertifiedUpper`: rounding included), to a tolerance of 0.1 `UsedOffset` (`HausdorffTolerance`).
+  - The subdivisions are capped at about 2 per triangle of both meshes (at least 2^19 in all, at most 64 per triangle), which bounds the report's time.
+  - Where the cap stops it, `HausdorffConverged` is false and `HausdorffUpper` is still a certified upper bound, only looser: 17 of 66 configurations, all thin plates, cylinders or offsets of 1e-4 of the diagonal, with an upper bound up to about 20 times the lower one.
+- **Cost (66 procedural configurations, `benchmarks/WrapAccuracyProbe` mode `snaplib`):**
+  - The snap itself: a median of 0.8 times the wrap's time.
+  - The Hausdorff report: a median of 0.5 s, at most 8.7 s (a 191k-triangle wrap of a thin plate, whose wrap and snap take 4.4 s and 3.6 s).
+- **Inputs:** input points without triangles are not snap targets; a points-only input is not moved and has no Hausdorff report (NaN). `ExtractTetMesh()` gives the tetrahedra of the wrap before the snap. The snap runs only on a successful wrap (`Success`); a cancel during it (`CancelF`) gives `Cancelled` and no result.
+
+Example: [AlphaWrapExample.cs](../examples/AlphaWrapExample.cs) (`WrapAndSnap`).
+
 ## `PassageWrap` (Clearance-Certified Wrapping)
 
 - **Namespace & classes:** `gs.PassageWrap`, `gs.PassagePin`

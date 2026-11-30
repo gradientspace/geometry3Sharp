@@ -12,18 +12,17 @@ namespace gs
     ///   - has no degenerate triangle (area at least 1e-12 of the squared diagonal of the wrap's triangles, the threshold of
     ///     MeshRobustRepair.NotCleanReason, and not collinear by ExactTriangleIntersection.IsDegenerate),
     ///   - has no flipped triangle (each new normal at less than 90 degrees from the old one),
-    ///   - keeps the angle floors of the wrap's feature pass (AlphaWrapFeaturePass): each new triangle's smallest angle is at
-    ///     least min(old, MinAngleFloorDegrees) and its largest at most max(old, MaxAngleCeilingDegrees), against the triangle
-    ///     before the move,
     ///   - intersects neither itself nor the rest of the mesh beyond shared vertices and edges (exact,
     ///     TriangleTriangleFilter.IntersectsBeyondShared against a TriangleHashGrid of the current mesh; a degenerate rest
     ///     triangle in the box refuses the move).
     /// A refused move is tried at 1/2, 1/4 and 1/8 of the way; up to Rounds rounds over the vertices that have not reached
     /// their target, in vertex id order, serial: deterministic. Every kept move keeps the mesh closed, 2-manifold (vertex
-    /// positions only), oriented and free of self-intersections, by induction over the moves. The angle floors hold per
-    /// triangle against the wrap: the smallest angle of a result triangle is at least min(its wrap angle, MinAngleFloorDegrees),
-    /// its largest at most max(its wrap angle, MaxAngleCeilingDegrees) (each move keeps min(old, floor), so the minimum over
-    /// the moves is kept). Relative thresholds only: scaling by 2^k gives the scaled result bit for bit.
+    /// positions only), oriented and free of self-intersections, by induction over the moves. Relative thresholds only:
+    /// scaling by 2^k gives the scaled result bit for bit.
+    /// No angle floors (owner decision on #1478, 2026-11-30): the wrap rounds a sharp convex edge with a strip about one offset
+    /// wide, and snapping flattens that strip onto the edge, so its triangles must become slivers; a floor stops those vertices
+    /// short (per-triangle floors of the feature pass: a median of 86 % of the vertices moved fully on 66 procedural configurations,
+    /// against 98 % without). The angle quality is measured and reported instead (MeshAlphaWrap.SnapToInputReport).
     /// What it gives up: the input is no longer strictly inside (the result touches it at every moved vertex), the offset band
     /// and the "no contact with the input" property of the wrap; nothing checks the input here.
     /// </summary>
@@ -33,16 +32,15 @@ namespace gs
         readonly DMesh3 input;
         internal Func<bool> CancelF = () => false;
 
-        internal double MinAngleFloorDegrees = 10, MaxAngleCeilingDegrees = 150;
         internal int Rounds = 4;
         static readonly double[] Fractions = { 1.0, 0.5, 0.25, 0.125 };
         /// <summary> (tests) switch off a check, to show that a test needs it </summary>
-        internal bool CheckFlip = true, CheckDegenerate = true, CheckAngles = true, CheckIntersections = true;
+        internal bool CheckFlip = true, CheckDegenerate = true, CheckIntersections = true;
 
         // outputs
         internal int Vertices, MovedFully, MovedPartly, NotMoved, RoundsRun;
         /// <summary> refused trial moves by the first check that refused them </summary>
-        internal int RefusedDegenerate, RefusedFlip, RefusedAngle, RefusedIntersection;
+        internal int RefusedDegenerate, RefusedFlip, RefusedIntersection;
 
         DMeshAABBTree3 inputTree;
         TriangleHashGrid grid;
@@ -61,7 +59,7 @@ namespace gs
         internal bool Compute()
         {
             Vertices = MovedFully = MovedPartly = NotMoved = RoundsRun = 0;
-            RefusedDegenerate = RefusedFlip = RefusedAngle = RefusedIntersection = 0;
+            RefusedDegenerate = RefusedFlip = RefusedIntersection = 0;
             Vertices = Mesh.VertexCount;
             if (Mesh.TriangleCount == 0 || input == null || input.TriangleCount == 0) {
                 NotMoved = Vertices;
@@ -70,9 +68,7 @@ namespace gs
             if (inputTree == null || !inputTree.IsValid) {
                 inputTree = new DMeshAABBTree3(input, true);
             }
-            double diag = MeshRepairMetrics.TriangleBounds(Mesh).DiagonalLength;
-            minArea = 1e-12 * diag * diag;
-            grid = AlphaWrapFeaturePass.BuildGrid(Mesh);
+            Prepare();
 
             int nv = Mesh.MaxVertexID;
             var start = new Vector3d[nv];
@@ -113,6 +109,21 @@ namespace gs
             return true;
         }
 
+        // the degenerate area and the grid of the current mesh
+        void Prepare()
+        {
+            double diag = MeshRepairMetrics.TriangleBounds(Mesh).DiagonalLength;
+            minArea = 1e-12 * diag * diag;
+            grid = AlphaWrapFeaturePass.BuildGrid(Mesh);
+        }
+
+        /// <summary> (tests) the checked move of vertex vid to x on Mesh as it is (true: moved) </summary>
+        internal bool TestMove(int vid, Vector3d x)
+        {
+            Prepare();
+            return try_move(vid, x);
+        }
+
         // the nearest point of the input triangles (NaN if the input has none in reach)
         Vector3d nearest(Vector3d p)
         {
@@ -143,10 +154,6 @@ namespace gs
                 }
                 if (CheckFlip && (!AlphaWrapFeaturePass.UnitNormal(o, out no) || !AlphaWrapFeaturePass.UnitNormal(nt, out nn) || !(nn.Dot(no) > 0))) {
                     RefusedFlip++; return false;
-                }
-                if (CheckAngles && (AlphaWrapFeaturePass.MinAngle(nt) < Math.Min(AlphaWrapFeaturePass.MinAngle(o), MinAngleFloorDegrees) - 1e-9
-                    || AlphaWrapFeaturePass.MaxAngle(nt) > Math.Max(AlphaWrapFeaturePass.MaxAngle(o), MaxAngleCeilingDegrees) + 1e-9)) {
-                    RefusedAngle++; return false;
                 }
                 ids.Add(tv); tris.Add(nt); removed.Add(t);
             }

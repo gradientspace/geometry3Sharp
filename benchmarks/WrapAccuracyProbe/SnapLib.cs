@@ -1,4 +1,4 @@
-// Mode "snaplib" (issue #1478): the library's opt-in MeshAlphaWrap.SnapToInput (with the angle floors) against the wrap
+// Mode "snaplib" (issue #1478): the library's opt-in MeshAlphaWrap.SnapToInput (no angle floors, owner decision 2026-11-30) against the wrap
 // without it and against the probe's safe snap (SnapBack.Safe, no angle floors). One line per input, alpha and offset:
 //   moved fully (library, probe), clean by NotCleanReason, self-intersections (independent count), the smallest and largest
 //   angle of the wrap and of the snapped result, the certified Hausdorff interval of the report, wrap and snap times.
@@ -55,7 +55,9 @@ static class SnapLib
                     r["moved_partly"] = rep.MovedPartly;
                     r["not_moved"] = rep.NotMoved;
                     r["refused_degenerate"] = rep.RefusedDegenerate; r["refused_flip"] = rep.RefusedFlip;
-                    r["refused_angle"] = rep.RefusedAngle; r["refused_intersection"] = rep.RefusedIntersection;
+                    r["refused_intersection"] = rep.RefusedIntersection;
+                    r["report_min_angle"] = rep.MinAngleDegrees; r["report_max_angle"] = rep.MaxAngleDegrees;
+                    r["report_below5"] = rep.ShareBelow5Degrees; r["report_above170"] = rep.ShareAbove170Degrees;
                     r["h_lower_rel"] = rep.HausdorffLower / diag; r["h_upper_rel"] = rep.HausdorffUpper / diag; r["h_converged"] = rep.HausdorffConverged;
                     string why = MeshRobustRepair.NotCleanReason(s.Result);
                     r["verdict"] = why == "" ? "clean" : why;
