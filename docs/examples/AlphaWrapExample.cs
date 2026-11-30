@@ -32,6 +32,23 @@ namespace g3.Examples
         }
 
         /// <summary>
+        /// Wraps a box and snaps the wrap back onto it (SnapToInput, opt-in): the result touches the input (it no longer encloses it
+        /// strictly) and SnapReport certifies how far apart the two surfaces are (a two-sided Hausdorff interval) and measures the
+        /// triangle quality, which degrades at the box's sharp edges.
+        /// </summary>
+        public static MeshAlphaWrap.SnapToInputReport WrapAndSnap(out DMesh3 result)
+        {
+            DMesh3 box = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(2, 1, 0.5)) }.Generate().MakeDMesh();
+            var wrap = new MeshAlphaWrap(box) { RelativeAlpha = 20, RelativeOffset = 1000, SnapToInput = true };
+            if (!wrap.Compute())
+                throw new InvalidOperationException($"MeshAlphaWrap failed: {wrap.Status}");
+            result = wrap.Result;
+            MeshAlphaWrap.SnapToInputReport report = wrap.SnapReport;
+            // report.MovedFullyShare: the share of vertices on the box; report.HausdorffUpper: the result and the box are at most this far apart
+            return report;
+        }
+
+        /// <summary>
         /// Wraps a hollow tube while certifying that a cylindrical passage pin of radius 0.35 fits cleanly
         /// through the bore. PassageWrap selects the coarsest certified alpha and verifies clearance afterwards.
         /// </summary>

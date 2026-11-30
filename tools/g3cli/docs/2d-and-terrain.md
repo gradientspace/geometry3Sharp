@@ -36,8 +36,8 @@ Only `points` is required; vertex indices are 0-based:
 - `segments`: constraints (`"locked": true` prevents splitting during refinement).
 - `regions`: labeled by `seed` or `ring` (last wins on overlap) with optional per-region `max_area`.
 - `heights`: one `z` per point, interpolated onto Steiner vertices (defaults to `0`).
-- **Options:** `--quality false`, `--min-angle`, `--max-area`, `--steiner-limit`, `--conforming true`, `--resolve-crossings false`, `--snap-tolerance t`, `--poly-heights`.
-- **Output & additive fields:** Mesh lies in XY counterclockwise with labels as triangle groups (OBJ `g mmGroup<label>`). Reports `triangles`, `vertices`, `added_vertices`, `smallest_angle`, `largest_area`, `area`, `area_relative`, `bad_triangles`, `bad_triangle_ids` (first 100), `steiner_limit_reached`, `conforming`, `resolve_crossings`, `steiner_limit`, `labels`, and `diagnostics_count` (details in `warnings`).
+- **Options:** `--quality false`, `--min-angle`, `--max-angle` (in (60, 180], best effort, bounded by `--steiner-limit`; with it `bad_triangle_ids` lists the triangles below `--min-angle` and those above it), `--max-area`, `--steiner-limit`, `--conforming true`, `--resolve-crossings false`, `--snap-tolerance t`, `--poly-heights`.
+- **Output & additive fields:** Mesh lies in XY counterclockwise with labels as triangle groups (OBJ `g mmGroup<label>`). Reports `triangles`, `vertices`, `added_vertices`, `smallest_angle`, `largest_angle`, `largest_area`, `area`, `area_relative`, `bad_triangles`, `bad_triangle_ids` (first 100), `steiner_limit_reached`, `conforming`, `resolve_crossings`, `steiner_limit`, `labels`, and `diagnostics_count` (details in `warnings`).
 
 ### Triangle files (`.poly`, `.node`, `.ele`)
 

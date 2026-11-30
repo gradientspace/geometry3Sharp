@@ -144,7 +144,7 @@ A sheet meant as a through cut can end a little short of the workpiece's surface
 | `CurveRule`, `CoplanarContact`, `MeetsSheet`, `MeetsItself`, `MeetsOtherTool` | the exact checks of the strip: it pierces a pin or wall between two rim vertices, lies in a face's plane, or meets the sheet, itself or another tool |
 | `BowtieVertex`, `NoDirection`, `SheetNotSurface`, `WorkpieceNotClosed`, `InvalidInput` | the input: a rim vertex with more than two rim edges (no per-wedge points are built), cancelling normals, an edge used by more than two triangles or a seam at a rim edge, an open workpiece, empty or non-finite input |
 | `SheetRoleRefused`, `CutFailed`, `CutNotClean`, `UncertaintyAboveLimit` | the last check: the sheet role refuses the extended sheet (`Report.SheetReason`), the cut failed or is not clean, or `U` relative to the smaller part is above `MaxUOverSmallerPart` (off by default) |
-| `GapBelowResolution` | the next surface behind an exit is closer than twice the least overshoot (a very narrow slot): the new point could not be kept short of it |
+| `GapBelowResolution` | the next surface behind an exit (a triangle the ray hits, or an edge it passes within the tolerance `tolOn`) is closer than twice the least overshoot (a very narrow slot): the new point could not be kept short of it |
 
 `NoExit`, `ImprintFailed`, `ConstructionFailed` and `CutFailed` are defensive: no input is known that produces them (a point inside a closed workpiece has an exit; the imprint, the append and the cut of finite inputs do not fail), and they are never Success. Every refusal has a witness: `Report.Witness` (text), `WitnessPoint`, the free edge and the rim vertex of the sheet it is about (`WitnessEdge`, `WitnessVertex`), and the run (`Report.Runs[i].Refusal`).
 
