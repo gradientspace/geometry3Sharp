@@ -1434,9 +1434,8 @@ namespace gs
                     List<DMesh3> afterDrop = DropThinInsideOut(given, solid, Report.DroppedInsideOutComponents);
                     for (int i = 0; i < n; ++i) {
                         if (!object.ReferenceEquals(afterDrop[i], given[i])) {
-                            SolidBooleanInputDiagnosis postDiag = DiagnoseInput(afterDrop[i], i);
-                            Report.InputDiagnostics[i] = postDiag;
-                            Report.InputClosed[i] = postDiag.Closed;
+                            // (Report.InputClosed keeps the value before the drop, like Compute(): dropping whole closed components leaves a closed input closed)
+                            Report.InputDiagnostics[i] = DiagnoseInput(afterDrop[i], i);
                         }
                     }
                 }

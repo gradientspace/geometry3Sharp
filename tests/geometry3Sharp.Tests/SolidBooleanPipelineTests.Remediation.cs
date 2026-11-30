@@ -1094,6 +1094,9 @@ namespace geometry3Sharp.Tests
 
             var pComp = new SolidBooleanPipeline(input0, input1, U);
             Assert.True(pComp.Compute(), pComp.Status + ": " + pComp.Error);
+            // Report.InputClosed after a drop: Diagnose() reports what Compute() reports (the value before the drop; the drop removes whole closed components)
+            Assert.Equal(pComp.Report.InputClosed, pDiag.Report.InputClosed);
+            Assert.True(pDiag.Report.InputClosed[0]);
             Assert.NotNull(pComp.Result);
             Assert.True(pComp.Result.IsClosed());
             Assert.Equal("", MeshRobustRepair.NotCleanReason(pComp.Result));
@@ -1380,6 +1383,63 @@ namespace geometry3Sharp.Tests
             Assert.Contains(comp.Report.Remediations, r => r.TargetInput == 2);
             Assert.DoesNotContain(comp.Report.Remediations, r => r.TargetInput == 1);
             AssertRunRemediationsValid(comp.Report.Remediations);
+        }
+
+        [Fact]
+        public void Diagnose_OpenFirstInputOfDifference_IsNeverAutoSheet_MatchesCompute()
+        {
+            // Kills the mutant that drops the "i > 0" guard of Diagnose()'s automatic sheet route: only a tool (input >= 1) can take
+            // that route, never the workpiece (input 0), so an open input 0 of a Difference is an OpenInput in both Diagnose() and Compute().
+            DMesh3 openWork = RemOpenBoxMissingTop(Vector3d.Zero, new Vector3d(2, 2, 2));
+            DMesh3 tool = RemBox(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 3.0));
+
+            var diag = new SolidBooleanPipeline(openWork, tool, D);
+            Assert.False(diag.Diagnose());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, diag.Status);
+            Assert.DoesNotContain(diag.Report.Remediations, r => r.ActionId == "set_input_role_sheet");
+
+            var comp = new SolidBooleanPipeline(openWork, tool, D);
+            Assert.False(comp.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, comp.Status);
+            Assert.DoesNotContain(comp.Report.Remediations, r => r.ActionId == "set_input_role_sheet");
+        }
+
+        [Fact]
+        public void Diagnose_ThickenOpenSheet_SuggestsNoSheetRole_MatchesCompute()
+        {
+            // Kills the mutant that drops the "InputRepair != ThickenOpenSheet" guard of Diagnose()'s automatic sheet route: with
+            // ThickenOpenSheet the open tool is thickened (not routed as a sheet), so the advisory "set_input_role_sheet" is not given.
+            DMesh3 work = RemBox(Vector3d.Zero, new Vector3d(2, 2, 2));
+            DMesh3 sheet = RemFlatSheet(1.0, -1.0, 3.0);
+
+            var diag = new SolidBooleanPipeline(work, sheet, D) { InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet };
+            bool diagOk = diag.Diagnose();
+            var comp = new SolidBooleanPipeline(work, sheet, D) { InputRepair = SolidBooleanPipeline.InputRepairModes.ThickenOpenSheet };
+            bool compOk = comp.Compute();
+
+            Assert.True(compOk, comp.Status + ": " + comp.Error);
+            Assert.True(diagOk, diag.Status + ": " + diag.Error);
+            Assert.DoesNotContain(diag.Report.Remediations, r => r.ActionId == "set_input_role_sheet");
+            Assert.DoesNotContain(comp.Report.Remediations, r => r.ActionId == "set_input_role_sheet");
+        }
+
+        [Fact]
+        public void Diagnose_OpenToolWithRimInsideWorkpiece_IsOptimistic_ComputeRefuses()
+        {
+            // Documented limit, not a contract to keep: Diagnose() does not test whether an unstated open tool's rim ends inside the
+            // workpiece (that needs the cut itself). It gives the optimistic answer (Success + the advisory set_input_role_sheet);
+            // Compute() tries the sheet route, the sheet role refuses (RimInsideWorkpiece) and the open tool is then refused as OpenInput.
+            DMesh3 work = RemBox(Vector3d.Zero, new Vector3d(2, 2, 2));
+            DMesh3 openTool = RemOpenBoxMissingTop(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5));
+
+            var diag = new SolidBooleanPipeline(work, openTool, D);
+            Assert.True(diag.Diagnose(), diag.Status + ": " + diag.Error);
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, diag.Status);
+            Assert.Contains(diag.Report.Remediations, r => r.ActionId == "set_input_role_sheet" && r.TargetInput == 1);
+
+            var comp = new SolidBooleanPipeline(work, openTool, D);
+            Assert.False(comp.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, comp.Status);
         }
     }
 }
