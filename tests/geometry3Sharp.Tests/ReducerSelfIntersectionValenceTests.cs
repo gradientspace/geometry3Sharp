@@ -123,6 +123,18 @@ namespace geometry3Sharp.Tests
             { "wavy plate (open)", "FC0ACE150E44B1F7" }, { "cylinder", "3E22C8D2A7307642" },
         };
 
+        // a disc with 160 fixed boundary vertices reduced to 160 triangles: 158 is the polygon without interior vertices, which only stars around a few vertices reach
+        // (master: 160 triangles with a star of 142; the limit stops the stars at 64 and the reduction at 164, and StabilisationScenarioS5Tests takes that into account)
+        [Fact]
+        public void FixedBoundaryDisc_ReducedToThePolygonLimit_StopsAtTheStarLimit()
+        {
+            DMesh3 m = ScenarioInputs.HeightGridMesh(40, 2.0, (x, y) => 0.15 * Math.Sin(3 * x) * Math.Cos(2 * y));
+            ScenarioInputs.Remesh(m, 0.04, 10, fixBoundary: true);
+            DMesh3 disc = ScenarioInputs.Reduce(new DMesh3(m, true), 160, fixBoundary: true);
+            Assert.InRange(disc.TriangleCount, 158, 170);
+            Assert.True(MaxValence(disc) <= 64, "max valence " + MaxValence(disc));
+        }
+
         // an input that already has a vertex above 64 triangles (the cap centres of a cylinder of 128 slices) can reduce differently: the hash of master is
         // 523718BFF973E17A, with the limit 9C352775C6512587; the target is reached, closed, and no valence is raised above its own (the caps keep their 67 to 128)
         [Fact]
