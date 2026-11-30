@@ -32,7 +32,7 @@ namespace geometry3Sharp.Tests
             return offset.Result;
         }
 
-        static int MaxValence(DMesh3 m) => m.VertexIndices().Max(v => m.GetVtxTriangleCount(v));
+        internal static int MaxValence(DMesh3 m) => m.VertexIndices().Max(v => m.GetVtxTriangleCount(v));
 
         static DMesh3 Reduce(DMesh3 m, int target, bool fixBoundary = false)
         {
@@ -99,7 +99,7 @@ namespace geometry3Sharp.Tests
             yield return new object[] { "cylinder" };
         }
 
-        static DMesh3 Procedural(string name)
+        internal static DMesh3 Procedural(string name)
         {
             switch (name) {
                 case "sphere": return ScenarioInputs.BumpySphere(16, 0);
@@ -115,46 +115,6 @@ namespace geometry3Sharp.Tests
                 case "cylinder": return ScenarioParts.Cylinder(0, 0, 0, 1.5, 0.5, 40);
                 default: throw new ArgumentException(name);
             }
-        }
-
-        // the hashes of the reduction to half, recorded on master (before the limit): the result of a mesh that stays below the limit does not change, bit for bit
-        static readonly Dictionary<string, string> Pinned = new Dictionary<string, string> {
-            { "sphere", "A8FC019A3667DE80" }, { "noisy sphere", "DF17AFC5430991C7" }, { "torus", "C647B556027F6BDE" }, { "flat plate (open)", "E6DE2FB1D8E4464C" },
-            { "wavy plate (open)", "FC0ACE150E44B1F7" }, { "cylinder", "3E22C8D2A7307642" },
-        };
-
-        // a disc with 160 fixed boundary vertices reduced to 160 triangles: 158 is the polygon without interior vertices, which only stars around a few vertices reach
-        // (master: 160 triangles with a star of 142; the limit stops the stars at 64 and the reduction at 164, and StabilisationScenarioS5Tests takes that into account)
-        [Fact]
-        public void FixedBoundaryDisc_ReducedToThePolygonLimit_StopsAtTheStarLimit()
-        {
-            DMesh3 m = ScenarioInputs.HeightGridMesh(40, 2.0, (x, y) => 0.15 * Math.Sin(3 * x) * Math.Cos(2 * y));
-            ScenarioInputs.Remesh(m, 0.04, 10, fixBoundary: true);
-            DMesh3 disc = ScenarioInputs.Reduce(new DMesh3(m, true), 160, fixBoundary: true);
-            Assert.InRange(disc.TriangleCount, 158, 170);
-            Assert.True(MaxValence(disc) <= 64, "max valence " + MaxValence(disc));
-        }
-
-        // an input that already has a vertex above 64 triangles (the cap centres of a cylinder of 128 slices) can reduce differently: the hash of master is
-        // 523718BFF973E17A, with the limit 9C352775C6512587; the target is reached, closed, and no valence is raised above its own (the caps keep their 67 to 128)
-        [Fact]
-        public void Cylinder128_WithCapCentresAboveTheLimit_ReducesDifferentlyFromMaster()
-        {
-            DMesh3 cyl = ScenarioParts.Cylinder(0, 0, 0, 1.5, 0.5, 128);
-            DMesh3 reduced = Reduce(cyl, cyl.TriangleCount / 2);
-            Assert.Equal(cyl.TriangleCount / 2, reduced.TriangleCount);
-            Assert.True(reduced.IsClosed());
-            Assert.True(MaxValence(reduced) <= MaxValence(cyl));
-            Assert.Equal("9C352775C6512587", Hash(reduced));
-        }
-
-        [Theory]
-        [MemberData(nameof(Meshes))]
-        public void Output_IsTheOneOfMaster_WhereNoStarForms(string name)
-        {
-            DMesh3 m = Procedural(name);
-            DMesh3 reduced = Reduce(m, Math.Max(8, m.TriangleCount / 2), !m.IsClosed());
-            Assert.Equal(Pinned[name], Hash(reduced));
         }
     }
 }

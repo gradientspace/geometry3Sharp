@@ -37,6 +37,29 @@ namespace geometry3Sharp.Tests
             Assert.NotEqual(ReducerSelfIntersectionValenceTests.HashOf(unlimited), ReducerSelfIntersectionValenceTests.HashOf(limited));
         }
 
+        // the output of the reduction where no star forms is the one without the limit, bit for bit, computed on this platform (the floating-point output of the
+        // reducer differs between runtimes: no hash is pinned). A default limit that is too low (3) changes it.
+        [Theory]
+        [MemberData(nameof(ReducerSelfIntersectionValenceTests.Meshes), MemberType = typeof(ReducerSelfIntersectionValenceTests))]
+        public void Output_IsTheSameWithAndWithoutTheLimit_WhereNoStarForms(string name)
+        {
+            DMesh3 m = ReducerSelfIntersectionValenceTests.Procedural(name);
+            int target = Math.Max(8, m.TriangleCount / 2);
+            bool open = !m.IsClosed();
+            DMesh3 Run(bool limit)
+            {
+                var copy = new DMesh3(m);
+                var r = new Reducer(copy) { PreventSelfIntersections = true };
+                if (!limit) r.SelfIntersectionValenceLimit = int.MaxValue;      // (the default limit otherwise)
+                if (open) { var c = new MeshConstraints(); MeshConstraintUtil.FixAllBoundaryEdges(c, copy); r.SetExternalConstraints(c); }
+                r.ReduceToTriangleCount(target);
+                return new DMesh3(copy, true);
+            }
+            DMesh3 withLimit = Run(true), without = Run(false);
+            Assert.True(MaxValence(without) <= 64, name + " builds a star without the limit: " + MaxValence(without));
+            Assert.Equal("", Invariance.Difference(withLimit, without));
+        }
+
         [Fact]
         public void WithoutTheLimit_TheLatticeBuildsStars()
         {
