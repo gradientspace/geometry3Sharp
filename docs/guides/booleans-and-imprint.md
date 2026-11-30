@@ -781,6 +781,27 @@ Both `ExactMeshBoolean` and `SolidBooleanPipeline` keep triangle groups and face
 
 ---
 
+## Exact Multi-Material Partition (`ExactMeshPartition`)
+
+- **Namespace & class:** `g3.ExactMeshPartition` (with `g3.PartitionMaterialRule`, `g3.PartitionStatus`, `g3.MaterialVolumeInterval`, `g3.SharedThreeWitness`)
+- **Input / mutability:** Read-only `IReadOnlyList<DMesh3>` of closed solid meshes; outputs a conformal shared-vertex non-manifold complex (`Complex` as `NTMesh3`), per-triangle `InterfaceMaterials` (`(BackMaterial, FrontMaterial)` with `BackMaterial > FrontMaterial >= 0`), certified outward-rounded exact unrounded per-material volume intervals (`ExactMaterialVolumes`), and closed 2-manifold per-material `DMesh3` extractions via `ExtractMaterial(int materialId)`.
+- **Example:** [ExactMeshPartitionExample.cs](../examples/ExactMeshPartitionExample.cs)
+- **Design & proof note:** [EXACT_MESH_PARTITION.md](../design/EXACT_MESH_PARTITION.md)
+
+`ExactMeshPartition` evaluates all $N$ closed inputs in a **single** `ExactMeshArrangement` and classifies every 3D cell once using patch-level cell-graph DFS, avoiding the non-conformal gaps and intermediate rounding drift of chained pairwise booleans.
+
+- **Material rules (`Rule`):**
+  - `LowestIndexWins` *(default)*: smallest 1-based input index with `w[i] > 0` (`0` = void when all `w[i] <= 0`).
+  - `HighestIndexWins`: largest 1-based input index with `w[i] > 0`.
+  - `ExactOccupancyMask`: assigns deterministic lexicographic IDs `1..K` to every distinct non-empty boolean occupancy tuple `(w[0] > 0, ..., w[N-1] > 0)`, recorded in `OccupancyMaskOfMaterial`.
+  - `Custom`: evaluates caller-supplied `Func<int[], int> MaterialOf` (validated upfront to return `0` on the all-zero winding vector and `>= 0` on every cell).
+- **Sheet-Decomposed Coupled Rounding (Policy R2) & `shared = 3` thin-cell absorption:**
+  - Each distinct `(BackMaterial, FrontMaterial)` interface sheet is simplified independently (`ExactPlanarSimplify`, preserving all junction curves and optional `TrackFaceProvenance`), rounded per sheet with junction/seam vertices pinned (`MeshRoundingRepair` with `FixedHard = true`, `SharedPositionsTouch = true`, relative drift aligned to the whole complex's `maxCompDiag`), audited globally with `TriangleBoxTree` + `ExactTriangleIntersection`, and repaired at multi-sheet junctions via coupled 26-direction power-of-two seam-vertex moves and coupled short-edge collapses (bounded by `max(RoundingMaxDisplacement * maxCompDiag, 256 * ulp(compMaxAbs))`).
+  - When rounding collapses a sub-resolution cell so two distinct sheets share the exact same 3 vertices (`shared = 3`), `AbsorbThinCells = true` *(default)* absorbs that cell into a deterministic adjacent material **only** when its certified exact unrounded thickness (`2 * |V_exact| / A_exact`, with `V_exact` summed in exact `BigInteger` rationals) is `<= 4 * ulp(cellMaxAbs)`, records the cell ID in `AbsorbedCells`, recomputes `ExactMaterialVolumes`, and re-runs rounding. Real layers thicker than `4 * ulp(cellMaxAbs)` are never silently absorbed; unresolvable `shared = 3` faces are reported with 3D coordinates and sheet keys in `SharedThreeWitnesses` (refused as `PartitionStatus.RoundingNotClean` when `StrictRounding = true`, default `false`).
+- **Conformal extraction (`ExtractMaterial(int materialId)`):** Copies bit-identical coordinates from `Complex`, reversing triangles where `FrontMaterial == materialId`, and deterministically splits any same-material non-manifold self-contact edges (via exact `Orient3d` radial pairing and midpoint splitting when both ends reconnect) and pinch vertices so every extracted material is closed and 2-manifold.
+
+---
+
 ## Exact Surface Imprinting (`ExactMeshImprint`)
 
 - **Namespace & class:** `g3.ExactMeshImprint`

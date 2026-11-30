@@ -389,6 +389,7 @@ NO_SHARD = {
     "intersection/TriangleTriangleFilter.cs": "the triangle pair filter",
     "mesh_ops/ContouringTopologyCertificate.cs": "the contouring's topology certificate",
     "mesh_ops/ExactMeshEdgeGroups.cs": "edge groups of the exact boolean result",
+    "mesh_ops/ExactMeshPartition.cs": "exact multi-material partition (dedicated shard wiring coordinated separately)",
     "mesh_ops/ExactMeshResultBuilder.cs": "the result builder of the exact boolean",
     "mesh_ops/TerrainSlopeCatchLineBound.cs": "terrain slopes (the terrain shards mutate the kernel and the overlay)",
     "mesh_ops/TerrainSlopeComposite.cs": "terrain slopes",
