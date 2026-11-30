@@ -500,5 +500,187 @@ namespace geometry3Sharp.Tests
             Assert.False(SolidBooleanPipeline.TopologyMatches(eT, rT, 0, out why));
             Assert.True(SolidBooleanPipeline.TopologyMatches(eT, rT, op.Rounding.RemovedComponentInfos.Count, out why), why);
         }
+
+        // ---- the tree of a batched union ----
+
+        static double VolumeOf(DMesh3 m)
+        {
+            double v = 0;
+            foreach (int t in m.TriangleIndices()) {
+                Vector3d a = Vector3d.Zero, b = Vector3d.Zero, c = Vector3d.Zero;
+                m.GetTriVertices(t, ref a, ref b, ref c);
+                v += a.Dot(b.Cross(c)) / 6;
+            }
+            return v;
+        }
+
+        // n unit cubes in a row, each shifted by 0.5 against the one before: the union has the volume 0.5 * (n - 1) + 1
+        static List<DMesh3> Chain(int n, bool reversedOrder = false)
+        {
+            var list = new List<DMesh3>();
+            for (int i = 0; i < n; ++i)
+                list.Add(Cube(0.5 * (reversedOrder ? n - 1 - i : i), 0, 0));
+            return list;
+        }
+
+        [Theory]
+        [InlineData(3, new[] { 2 }, 1)]
+        [InlineData(4, new[] { 2, 2 }, 1)]
+        [InlineData(5, new[] { 3, 2 }, 1)]
+        [InlineData(16, new[] { 8, 8 }, 1)]
+        [InlineData(17, new[] { 15, 2 }, 1)]
+        [InlineData(33, new[] { 16, 15, 2 }, 2)]
+        [InlineData(65, new[] { 16, 16, 16, 15, 2 }, 4)]
+        public void ForceBatched_BuildsTheLeavesAndTheMergesOfTheTree(int n, int[] leafSizes, int merges)
+        {
+            var leaves = new List<int>();
+            int mergeCount = 0;
+            var p = new SolidBooleanPipeline(Chain(n, true), U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                BatchOpObserverForTests = (op, label) => {
+                    if (label.StartsWith("batch leaf")) leaves.Add(op.Meshes.Count);
+                    else { ++mergeCount; Assert.Equal(2, op.Meshes.Count); }
+                }
+            };
+            Assert.True(p.Compute(), p.Status + ": " + p.Error);
+            Assert.Equal(leafSizes, leaves.ToArray());
+            Assert.Equal(merges, mergeCount);
+            Assert.True(p.Result.IsClosed());
+            Assert.Equal(0.5 * (n - 1) + 1, VolumeOf(p.Result), 9);
+            Assert.True(p.Report.Clean, p.Report.NotCleanReason);
+        }
+
+        // ---- the group offsets of the inputs, as a leaf and a merge pass them on ----
+
+        static DMesh3 Tagged(DMesh3 m, int tag)
+        {
+            m.EnableTriangleGroups(tag);
+            foreach (int t in m.TriangleIndices())
+                m.SetTriangleGroup(t, tag);
+            return m;
+        }
+
+        static HashSet<int> GroupsOf(DMesh3 m) => new HashSet<int>(m.TriangleIndices().Select(t => m.GetTriangleGroup(t)));
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void TheGroupOffsets_OfTheRawOperandOfAMerge_AreAppliedAlsoToTheFirstInputAndAShortArray(bool shortArray)
+        {
+            // the first input is the last in Morton order: it is the raw right operand of the merge (its pipeline index is 0)
+            Func<int[], SolidBooleanPipeline> make = offsets => new SolidBooleanPipeline(new List<DMesh3> {
+                    Tagged(Cube(1.0, 0, 0), 1), Tagged(Cube(0.5, 0, 0), 2), Tagged(Cube(0, 0, 0), 3) }, U) {
+                PreserveTriangleGroups = true, GroupOffsets = offsets, BatchUnion = SolidBooleanPipeline.BatchUnionModes.Off };
+            int[] given = shortArray ? new[] { 10, 20 } : new[] { 10, 20, 30 };
+            SolidBooleanPipeline single = make(given);
+            Assert.True(single.Compute(), single.Error);
+            HashSet<int> expected = GroupsOf(single.Result);
+            Assert.Equal(shortArray ? new HashSet<int> { 11, 22, 3 } : new HashSet<int> { 11, 22, 33 }, expected);
+            SolidBooleanPipeline batched = make(given);
+            batched.BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched;
+            var labels = new List<string>();
+            batched.BatchOpObserverForTests = (op, label) => labels.Add(label);
+            Assert.True(batched.Compute(), batched.Error);
+            Assert.Equal(new[] { "batch leaf 1", "batch merge 1" }, labels.ToArray());
+            Assert.Equal(expected, GroupsOf(batched.Result));
+        }
+
+        // ---- the report of a batched run ----
+
+        [Fact]
+        public void TheRoundingVolumes_OfABatchedRun_AreTheRootsAndTheSumOfTheChangesOfAllNodes()
+        {
+            Quaterniond q = Quaterniond.AxisAngleD(new Vector3d(0.3, 0.5, 0.81).Normalized, 23);
+            DMesh3 plateA = new GridBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
+            DMesh3 plateB = new GridBox3Generator { Box = new Box3d(new Vector3d(0.1, 0.1, 2e-12), new Vector3d(0.5, 0.5, 5e-12)), EdgeVertices = 2 }.Generate().MakeDMesh();
+            MeshTransforms.Rotate(plateA, Vector3d.Zero, q);
+            MeshTransforms.Rotate(plateB, Vector3d.Zero, q);
+            var ops = new List<ExactMeshBoolean>();
+            var p = new SolidBooleanPipeline(new List<DMesh3> { plateA, plateB, Cube(200, 0, 0, 2), Cube(201, 0, 0, 2) }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.RoundingVolume,
+                MaxRoundingVolumeChange = double.PositiveInfinity,
+                BatchOpObserverForTests = (op, label) => ops.Add(op)
+            };
+            Assert.True(p.Compute(), p.Status + ": " + p.Error);
+            Assert.Equal(3, ops.Count);
+            double net = 0;
+            foreach (ExactMeshBoolean op in ops)
+                if (op.Rounding != null)
+                    net += op.Rounding.VolumeAfter - op.Rounding.VolumeBefore;
+            Assert.NotEqual(0.0, net);
+            ExactMeshBoolean root = ops[ops.Count - 1];
+            double after = root.Rounding != null ? root.Rounding.VolumeAfter : SolidBooleanPipeline.ComponentShiftedVolume(p.Result);
+            Assert.Equal(after, p.Report.RoundingVolumeAfter);
+            Assert.Equal(after - net, p.Report.RoundingVolumeBefore, 12);
+        }
+
+        [Fact]
+        public void AnInsideOutInput_OfABatchedRun_IsCountedInTheReport_OrRefused()
+        {
+            Func<SolidBooleanPipeline> make = () => new SolidBooleanPipeline(new List<DMesh3> {
+                    Cube(0, 0, 0), Cube(0.5, 0, 0), Reversed(Cube(1.0, 0, 0)), Cube(1.5, 0, 0), Cube(2.0, 0, 0) }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched };
+            SolidBooleanPipeline refused = make();
+            Assert.False(refused.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InsideOutInput, refused.Status);
+            Assert.Equal(1, refused.Report.InsideOutCells);
+            SolidBooleanPipeline allowed = make();
+            allowed.AllowInsideOutInputs = true;
+            Assert.True(allowed.Compute(), allowed.Error);
+            Assert.Equal(1, allowed.Report.InsideOutCells);
+            Assert.Equal(0, allowed.Report.InsideOutUndecided);
+        }
+
+        // ---- when the union is batched ----
+
+        static bool HasBatchStep(SolidBooleanPipeline p) => p.Report.Route.Any(r => r.Name == "BatchUnion");
+        static bool Batched(SolidBooleanPipeline p) => p.Report.Route.Any(r => r.Name == "BatchUnion" && r.Change.Contains("Morton-ordered"));
+
+        [Fact]
+        public void TrackFaceProvenance_KeepsTheUnionSinglePass_AndSaysSoWhereBatchingWasAskedOrLikely()
+        {
+            Func<int, SolidBooleanPipeline.BatchUnionModes, SolidBooleanPipeline> run = (n, mode) => {
+                var p = new SolidBooleanPipeline(Chain(n), U) { BatchUnion = mode, TrackFaceProvenance = true };
+                Assert.True(p.Compute(), p.Error);
+                return p;
+            };
+            // forced, or from the number of inputs on that Auto would look at (24): the step names the refusal; fewer inputs: no step
+            SolidBooleanPipeline forced = run(4, SolidBooleanPipeline.BatchUnionModes.ForceBatched);
+            Assert.True(HasBatchStep(forced));
+            Assert.False(Batched(forced));
+            Assert.True(HasBatchStep(run(SolidBooleanPipeline.BatchUnionMinInputs, SolidBooleanPipeline.BatchUnionModes.Auto)));
+            Assert.True(HasBatchStep(run(SolidBooleanPipeline.BatchUnionMinInputs + 1, SolidBooleanPipeline.BatchUnionModes.Auto)));
+            Assert.False(HasBatchStep(run(SolidBooleanPipeline.BatchUnionMinInputs - 1, SolidBooleanPipeline.BatchUnionModes.Auto)));
+            Assert.False(HasBatchStep(run(4, SolidBooleanPipeline.BatchUnionModes.Auto)));
+            // the result is the single arrangement's: provenance is there
+            Assert.NotNull(forced.ResultProvenance);
+        }
+
+        [Fact]
+        public void Auto_BatchesFromAMeanDegreeOfEleven_AndNotBelow()
+        {
+            // two groups of 12 cubes that all overlap each other (shifted by a little), far apart: every input meets 11 others, the mean degree is 11 exactly
+            Func<int, List<DMesh3>> groups = perGroup => {
+                var list = new List<DMesh3>();
+                for (int g = 0; g < 2; ++g)
+                    for (int i = 0; i < perGroup; ++i)
+                        list.Add(Cube(100 * g + 0.01 * i, 0.003 * i, 0.002 * i));
+                return list;
+            };
+            List<DMesh3> eleven = groups(12);
+            Assert.Equal(SolidBooleanPipeline.BatchUnionMinMeanDegree, SolidBooleanPipeline.ComputeBatchUnionMeanDegree(eleven));
+            var p = new SolidBooleanPipeline(eleven, U) { BatchUnion = SolidBooleanPipeline.BatchUnionModes.Auto };
+            Assert.True(p.Compute(), p.Status + ": " + p.Error);
+            Assert.True(Batched(p), "mean degree 11 is batched");
+            // 11 per group (mean degree 10) with the same number of inputs: 22 are too few for Auto; 12 + 12 with one group member apart: below 11
+            List<DMesh3> below = groups(12);
+            below[0] = Cube(-50, 0, 0);
+            Assert.True(SolidBooleanPipeline.ComputeBatchUnionMeanDegree(below) < SolidBooleanPipeline.BatchUnionMinMeanDegree);
+            var q = new SolidBooleanPipeline(below, U) { BatchUnion = SolidBooleanPipeline.BatchUnionModes.Auto };
+            Assert.True(q.Compute(), q.Status + ": " + q.Error);
+            Assert.False(Batched(q));
+            Assert.True(HasBatchStep(q));
+        }
     }
 }
