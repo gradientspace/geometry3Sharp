@@ -43,10 +43,13 @@ namespace gs
         /// the principal curvatures and directions of all vertices of mesh (not modified). smoothingRounds &gt; 0 averages the
         /// curvature tensors (3 x 3, in space) over the one-ring, weighted with the Voronoi areas, that many times before the
         /// eigen decomposition: an own choice against noise (a vertex noise of a tenth of the edge length makes the raw
-        /// directions nearly random), which also blurs real curvature over that many rings.
+        /// directions nearly random), which also blurs real curvature over that many rings. A null mesh throws ArgumentNullException.
         /// </summary>
         public static MeshPrincipalCurvature Compute(DMesh3 mesh, int smoothingRounds = 0)
         {
+            // (a NullReferenceException before, #1786)
+            if (mesh == null)
+                throw new ArgumentNullException(nameof(mesh));
             var c = new MeshPrincipalCurvature();
             int nv = mesh.MaxVertexID;
             c.K1 = new double[nv]; c.K2 = new double[nv];

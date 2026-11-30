@@ -81,6 +81,8 @@ namespace gs
         public double LeafCellSize;
         public int LeafCount;
         public List<Vector3i> SurfaceCells = new List<Vector3i>();
+        /// <summary> true if CancelF stopped the last Build / BuildOnGrid: SurfaceCells are then incomplete </summary>
+        public bool Cancelled { get { return cancelled; } }
         public int WindingEvaluations { get { return evaluations; } }
         /// <summary> number of nodes with a known winding number (evaluated or propagated) </summary>
         public int NodeCount { get { return cache == null ? 0 : cache.Count; } }
@@ -189,6 +191,8 @@ namespace gs
         }
 
         bool keepCache = false;
+        // set by any thread of refine that saw CancelF return true (only ever set to true there, so the writes do not race in effect)
+        volatile bool cancelled = false;
         double cacheIso, cacheMargin;
         bool cacheExact;
 
@@ -221,6 +225,7 @@ namespace gs
             cacheMargin = PropagateMargin;
             cacheExact = UseExactWinding;
 
+            cancelled = false;
             ConcurrentBag<Vector3i> cells = new ConcurrentBag<Vector3i>();
             refine(Vector3i.Zero, LeafCount, cells, 0, null);
             SurfaceCells = cells.ToList();
@@ -384,8 +389,10 @@ namespace gs
         // those instead of querying the tree of the whole mesh.
         void refine(Vector3i min, int size, ConcurrentBag<Vector3i> cells, int level, int[][] tris)
         {
-            if (CancelF())
+            if (CancelF()) {
+                cancelled = true;
                 return;
+            }
             if (RegionF != null && RegionF(min, size) == false)
                 return;
             // input triangles overlapping the cell (slightly enlarged, so triangles exactly on a cell
