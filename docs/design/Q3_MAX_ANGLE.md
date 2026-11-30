@@ -44,7 +44,7 @@ few units of 2^-53 relative error, and the square one more.
 ### 2.3 Two bounds
 
 * **Refinement** splits against c^2 moved by 2^-45 towards more triangles being bad (down above 90 degrees, up below). A triangle refinement accepts therefore lies
-  clear of the nominal bound by about 2^-45, which is far above the error of 2.2 (about 2^-51).
+  clear of the nominal bound by about 2^-45, which is far above the error of 2.2 (at most about 2^-49, from the conversions of pi/180 and the square), and the 90, 120, 135 and 150 degree bounds are exact and carry no margin.
 * **Reporting** (`BadTriangles`) uses the nominal c^2. The oracle (independent code, `Oracle.cs`, `MaxAngleCheck`) judges with exact rationals and a band of 2^-30
   around the nominal value (none at 90, 120, 135, 150 where the value is exact): a triangle clearly above must be listed, a listed one must be below the minimum
   or possibly above the maximum.

@@ -25,6 +25,19 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> the largest angle of triangle t of the mesh in degrees (acos in doubles: for sanity bounds with a margin only) </summary>
+        static double SmallestAngle(ConstrainedMesh2 m, int t)
+        {
+            var tri = m.Triangles[t];
+            var p = new[] { m.Vertices[tri.a], m.Vertices[tri.b], m.Vertices[tri.c] };
+            double best = 180;
+            for (int j = 0; j < 3; ++j) {
+                var o = p[j]; var u = p[(j + 1) % 3] - o; var v = p[(j + 2) % 3] - o;
+                double c = u.Dot(v) / (u.Length * v.Length);
+                best = Math.Min(best, Math.Acos(Math.Max(-1, Math.Min(1, c))) * 180 / Math.PI);
+            }
+            return best;
+        }
+
         static double LargestAngle(ConstrainedMesh2 m, int t)
         {
             var tri = m.Triangles[t];
@@ -116,7 +129,9 @@ namespace geometry3Sharp.Tests
             var both = Mesh(new QualityMesh2 { MinAngle = 20, MaxAngle = 100, SteinerLimit = 0 }, input);
             var minOnly = Mesh(new QualityMesh2 { MinAngle = 20, SteinerLimit = 0 }, input);
             Assert.True(minOnly.BadTriangles.All(t => both.BadTriangles.Contains(t)));
-            Assert.True(both.BadTriangles.Count > minOnly.BadTriangles.Count || both.BadTriangles.SequenceEqual(minOnly.BadTriangles));
+            // the list is exactly the union: below the minimum or above the maximum
+            var union = Enumerable.Range(0, both.TriangleCount).Where(t => SmallestAngle(both, t) < 20 - 1e-9 || LargestAngle(both, t) > 100 + 1e-9).ToList();
+            Assert.Equal(union, both.BadTriangles.OrderBy(t => t).ToList());
         }
 
         [Fact]
@@ -269,15 +284,8 @@ namespace geometry3Sharp.Tests
 
         // ---- the joint area floor on a locked edge --------------------------------------------------------------------------
 
-        /// <summary> A_min / L^2 of the theorem (docs/design/Q3_MAX_ANGLE.md, section 3) </summary>
-        static double AreaFloor(double minDeg, double maxDeg)
-        {
-            double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
-            double eff = Math.Max(tmin, Math.PI - 2 * tmax);
-            if (eff <= 0) return 0;
-            if (tmax >= Math.PI - 2 * tmin) return 0.25 * Math.Tan(tmin);
-            return 0.5 * Math.Sin(eff) * Math.Sin(tmax + eff) / Math.Sin(tmax);
-        }
+        /// <summary> the production floor: the grid test below judges it as the minimum of the theorem </summary>
+        static double AreaFloor(double minDeg, double maxDeg) => QualityMesh2.Refiner.JointAreaFloor(minDeg, maxDeg);
 
         [Theory]
         [InlineData(20.0, 100.0)]

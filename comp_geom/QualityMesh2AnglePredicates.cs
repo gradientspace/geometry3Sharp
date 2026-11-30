@@ -132,32 +132,6 @@ namespace g3
             return d.Sign <= 0 || lhs < rhs;
         }
 
-        /// <summary>
-        /// The smallest signed squared cosine over the corners of abc, sign(d) d^2 / (lu lv), in doubles: the order key of the largest
-        /// angle (smaller is a larger angle). Approximate (a priority, never a decision)
-        /// </summary>
-        internal static double MinSignedCos2(Vector2d a, Vector2d b, Vector2d c)
-        {
-            double best = double.MaxValue;
-            for (int j = 0; j < 3; ++j) {
-                var p = j == 0 ? a : j == 1 ? b : c; var q = j == 0 ? b : j == 1 ? c : a; var r = j == 0 ? c : j == 1 ? a : b;
-                double ux = q.x - p.x, uy = q.y - p.y, vx = r.x - p.x, vy = r.y - p.y;
-                double mu = Math.Max(Math.Abs(ux), Math.Abs(uy)), mv = Math.Max(Math.Abs(vx), Math.Abs(vy));
-                if (!(mu > 0) || !(mv > 0) || double.IsInfinity(mu) || double.IsInfinity(mv)) continue;
-                int eu = Exponent(mu), ev = Exponent(mv);
-                double tux = ExactPoint3.ScaleB(ux, -eu), tuy = ExactPoint3.ScaleB(uy, -eu);
-                double tvx = ExactPoint3.ScaleB(vx, -ev), tvy = ExactPoint3.ScaleB(vy, -ev);
-                double d = tux * tvx + tuy * tvy;
-                double s = d * d / ((tux * tux + tuy * tuy) * (tvx * tvx + tvy * tvy));
-                if (d < 0) s = -s;
-                if (s < best) best = s;
-            }
-            return best;
-        }
-
-        /// <summary> the signed squared cosine of the bound itself, for the order key's cut-off </summary>
-        internal double SignedC2 => Kind == 2 ? -C2 : Kind == 3 ? C2 : 0;
-
         static int Exponent(double x)
         {
             long bits = BitConverter.DoubleToInt64Bits(Math.Abs(x));

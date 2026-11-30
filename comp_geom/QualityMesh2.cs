@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
+using g3.CoreMathPort;
 
 namespace g3
 {
@@ -672,8 +673,8 @@ namespace g3
                 double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
                 double eff = Math.Max(tmin, Math.PI - 2 * tmax);
                 if (!(eff > 0)) return 0;
-                if (tmax >= Math.PI - 2 * tmin) return 0.25 * Math.Tan(tmin);
-                return 0.5 * Math.Sin(eff) * Math.Sin(tmax + eff) / Math.Sin(tmax);
+                if (tmax >= Math.PI - 2 * tmin) return 0.25 * CoreMath.Tan(tmin);
+                return 0.5 * CoreMath.Sin(eff) * CoreMath.Sin(tmax + eff) / CoreMath.Sin(tmax);
             }
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
