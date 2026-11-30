@@ -170,8 +170,11 @@ cutting before sampling, smallest-angle-first order, the 1D move along segments)
 - D. Engwirda, D. Ivers, *Off-centre Steiner points for Delaunay-refinement on curved surfaces*, CAD 2016 (arXiv 1501.04002): the frontal
   off-centre, a concrete form of route (a).
 - M.-C. Rivara, C. Calderón, Lepp-centroid refinement: terminates in practice up to about 36°, for the 30–33° range.
-- P. Foteinos, A. Chernikov, N. Chrisochoides, selection disks (2010): the freedom of the refinement point shrinks to nothing at
-  about 20.7° (δ < 1 − 2√2 sin θ), so a changed refinement point has no proof at 20–33°; this is why (c) reduces after refinement.
+- P. Foteinos, A. Chernikov, N. Chrisochoides, *Fully generalized two-dimensional constrained Delaunay mesh refinement*, SIAM J.
+  Sci. Comput. 32(5), 2010: any point in a selection disk (and in intervals on segments) keeps termination and good grading up to but
+  not at 30°, for constrained Delaunay refinement and input angles above 60°. A grading guarantee for a chosen point, not a way to
+  fewer triangles (our off-centres lie outside the disk, and many of our inputs have smaller input angles): a possible later
+  refinement-time option, not built.
 - M. A. Abdelkader et al., *A constrained resampling strategy for mesh improvement*, CGF 36(5) (SGP 2017): the resampling region in
   general; obtuse triangles repaired by deleting a free obtuse vertex, else splitting the longest edge (for the maximum angle, step 2).
 - M. Abrahamsen, F. Brunck, J. Conradi, B. Kolbe, A. Nusser, *Computing non-obtuse triangulations with few Steiner points*, arXiv
