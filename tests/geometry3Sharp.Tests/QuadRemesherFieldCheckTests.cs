@@ -88,8 +88,9 @@ namespace geometry3Sharp.Tests
         {
             var qr = new QuadRemesher(CrossFieldShapes.UnitSphere()) { TargetEdgeLength = 0.25, MiddleRegularization = 1e-6, MismatchLimit = double.PositiveInfinity,
                 CollapseLength = 0, SizeAdaptationMinGain = -0.5, MaxFaceSides = 3, Sweeps = 0 };
-            Assert.NotEqual(QuadRemeshStatus.InvalidInput, qr.Compute());
-            Assert.NotEqual(QuadRemeshStatus.NotComputed, qr.Status);
+            QuadRemeshStatus status = qr.Compute();
+            Assert.NotEqual(QuadRemeshStatus.InvalidInput, status);
+            Assert.Equal(status, qr.Status);
         }
 
         [Theory]
