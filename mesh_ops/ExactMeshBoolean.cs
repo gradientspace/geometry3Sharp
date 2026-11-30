@@ -504,7 +504,7 @@ namespace g3
         /// </summary>
         public bool RetainClassification = false;
         /// <summary>
-        /// false (default): Compute() assembles and rounds Result as usual (bit-identical to runs without SkipMeshOutput).
+        /// false (default): Compute() assembles and rounds Result as usual (Result is bit-identical to runs without SkipMeshOutput).
         /// true: stops after exact classification (and CountInsideOutCells, if enabled), skipping planar simplification,
         /// mesh assembly, SafeRounding, provenance/group re-derivation, and contact counting. Result stays null (and
         /// Rounding, ResultExactVertices, ResultProvenance, RoundingProvenance, and CertificateAssembled stay null),
@@ -844,6 +844,7 @@ namespace g3
                 try {
                     var b = new ExactMeshBoolean(a, bodies[i], op) { PreparedFirst = first };
                     configure?.Invoke(b);
+                    b.SkipMeshOutput = false;
                     b.Compute();
                     // (not kept on an instance that configure may have kept: a later Compute after a changed a must not
                     // use this preparation)

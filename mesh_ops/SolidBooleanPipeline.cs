@@ -892,7 +892,7 @@ namespace gs
         internal const double InventedSurfaceUlps = 256;
 
         /// <summary>
-        /// configures the boolean (eg MaxPieces); runs before AllowOpenMeshes = false and StrictRounding = true are set, which stay. It runs once for
+        /// configures the boolean (eg MaxPieces); runs before AllowOpenMeshes = false, StrictRounding = true and SkipMeshOutput = false are set, which stay. It runs once for
         /// every boolean of a run: again after an input repair, again for the run without the route after a refused sheet, and again for the retry of the Grid
         /// step (AutomaticSteps; a refused rim that the grid does not cure runs the boolean three times: the sheet, the grid, the fallback) (Report.Route)
         /// </summary>
@@ -3098,6 +3098,7 @@ namespace gs
             }
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
+            op.SkipMeshOutput = false;
             op.Cancellation = Cancellation;
             op.RecordCertificate = (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
             // (the rounding repair that this boolean creates records the components it found, for RoundingVolume / ExactQuantities)
@@ -3530,6 +3531,7 @@ namespace gs
             op.TrackFaceProvenance = false;
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
+            op.SkipMeshOutput = false;
             op.Cancellation = Cancellation;
             op.RecordCertificate = (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
             MeshRoundingRepair.RecordComponentsOfNewRepairs = (Verification & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0;

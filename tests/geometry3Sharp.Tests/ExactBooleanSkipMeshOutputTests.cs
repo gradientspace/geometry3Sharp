@@ -429,5 +429,46 @@ namespace geometry3Sharp.Tests
                 }
             }
         }
+
+        [Fact]
+        public void IntersectEachAndDifferenceEach_ForceSkipMeshOutputOff()
+        {
+            DMesh3 a = Fx.Unit();
+            var bodies = new[] {
+                Fx.RotatedBox(),
+                BooleanFuzzShapes.Box(0.5, 0.25, 0.25, 1.5, 0.75, 0.75),
+            };
+
+            var interStatus = new ExactMeshBoolean.BooleanStatus[bodies.Length];
+            DMesh3[] interResults = ExactMeshBoolean.IntersectEach(a, bodies,
+                b => { b.RetainClassification = true; b.SkipMeshOutput = true; }, interStatus);
+            for (int i = 0; i < bodies.Length; ++i) {
+                Assert.Equal(ExactMeshBoolean.BooleanStatus.Success, interStatus[i]);
+                Assert.NotNull(interResults[i]);
+                AssertValidClosedMesh(interResults[i]);
+                Assert.True(interResults[i].TriangleCount > 0);
+            }
+
+            var diffStatus = new ExactMeshBoolean.BooleanStatus[bodies.Length];
+            DMesh3[] diffResults = ExactMeshBoolean.DifferenceEach(a, bodies,
+                b => { b.RetainClassification = true; b.SkipMeshOutput = true; }, diffStatus);
+            for (int i = 0; i < bodies.Length; ++i) {
+                Assert.Equal(ExactMeshBoolean.BooleanStatus.Success, diffStatus[i]);
+                Assert.NotNull(diffResults[i]);
+                AssertValidClosedMesh(diffResults[i]);
+                Assert.True(diffResults[i].TriangleCount > 0);
+            }
+        }
+
+        [Fact]
+        public void LazyExactMesh_Round_ForcesSkipMeshOutputOff()
+        {
+            DMesh3 a = Fx.Unit(), b = Fx.RotatedBox();
+            DMesh3 res = ExactMesh.FromDMesh(a).Union(ExactMesh.FromDMesh(b))
+                .Round(op => { op.RetainClassification = true; op.SkipMeshOutput = true; });
+            Assert.NotNull(res);
+            AssertValidClosedMesh(res);
+            Assert.True(res.TriangleCount > 0);
+        }
     }
 }
