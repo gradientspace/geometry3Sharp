@@ -1509,9 +1509,8 @@ namespace geometry3Sharp.Tests
             throw new InvalidOperationException("no polytope with edges >= " + minEdge);
         }
 
-        static void AssertMatchesOracle(DMesh3 result, List<(Vector3d n, double b)> oraclePlanes, string label)
+        static void AssertMatchesOracle(DMesh3 result, List<(Vector3d n, double b)> oraclePlanes, string label, double tol = 1e-4)
         {
-            const double tol = 1e-4;
             AssertClean(result, label);
             var oracle = ConvexPolytopeOracle.Faces(oraclePlanes);
             double vo = ConvexPolytopeOracle.Volume(oracle), area = Invariance.Area(result);
@@ -1538,6 +1537,36 @@ namespace geometry3Sharp.Tests
                 Assert.True(inward.Compute(), inward.Error);
                 AssertMatchesOracle(inward.Result, ConvexPolytopeOracle.Shifted(planes, -d), $"seed {seed} inward {d}");
             }
+        }
+
+        [Theory]
+        [InlineData(0)] [InlineData(4)] [InlineData(5)] [InlineData(9)] [InlineData(14)] [InlineData(15)] [InlineData(22)] [InlineData(26)] [InlineData(30)]
+        public void ConvexPolytopesWithShortEdges_UnclampedOutward_StillMatchTheShiftedHalfSpaces(int attempt)
+        {
+            // Edges from 0.26 d to 4 d: the miter of a wedge reaches past its endpoints' other faces, which the wedge is clipped
+            // against (the violated endpoint planes, mutation shard mitered-offset-5). The combinatorics of the offset stay the
+            // same (every face keeps a face), and the result is the shifted half-spaces to 1e-6. (Some inputs of the same
+            // generator do not match: their corner polyhedra reach up to 0.12 d past a nearby face's shifted plane, within the
+            // verified distance bound, #1951; they are not among these.)
+            var rnd = new Random(99);
+            List<(Vector3d n, double b)> planes = null;
+            DMesh3 mesh = null;
+            for (int a = 0; a <= attempt; ++a) {
+                var hs = ConvexPolytopeOracle.Random(rnd, 8 + a % 4);
+                if (a < attempt) continue;
+                var faces = ConvexPolytopeOracle.Faces(hs);
+                Assert.True(ConvexPolytopeOracle.Vertices(faces).All(v => v.Length < 50));
+                double shortest = faces.Min(f => Enumerable.Range(0, f.Count).Min(i => (f[i] - f[(i + 1) % f.Count]).Length));
+                Assert.InRange(shortest, 0.02, 0.45);
+                planes = ConvexPolytopeOracle.Active(hs, faces);
+                mesh = ConvexPolytopeOracle.Mesh(faces);
+            }
+            double d = 0.09;
+            var shifted = ConvexPolytopeOracle.Shifted(planes, d);
+            Assert.Equal(shifted.Count, ConvexPolytopeOracle.Active(shifted, ConvexPolytopeOracle.Faces(shifted)).Count);
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = 1e4 };
+            Assert.True(op.Compute(), op.Error);
+            AssertMatchesOracle(op.Result, shifted, "short edges, attempt " + attempt, 1e-6);
         }
 
         [Theory]
