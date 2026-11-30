@@ -4,6 +4,8 @@ Boost-licensed C# library for 2D/3D geometric computing, exact mesh booleans, ro
 
 This repository is an actively developed fork of [gradientspace/geometry3Sharp](https://github.com/gradientspace/geometry3Sharp) (`master`, NuGet `1.0.324`). It maintains public API compatibility with upstream `1.0.324` (enforced on `dotnet pack`) while targeting modern .NET (`net10.0` + `netstandard2.0`) and adding exact predicates, deterministic algorithms, tested examples, and a headless CLI/MCP layer.
 
+> **Live demo:** [Browser demos (Blazor WebAssembly)](https://harmengrossedeters.github.io/geometry3Sharp/) — run the operations in your browser, no install ([source](demos/G3Demos/README.md))
+>
 > **Start here:** [Documentation Hub](docs/README.md) · [Operations Guide & Tested Examples](docs/OPERATIONS.md) · [CLI & MCP (`g3cli`)](tools/g3cli/README.md) · [Changes vs. Upstream 1.0.324](docs/UPSTREAM_CHANGES.md) · [Roadmap](docs/ROADMAP.md)
 
 ---
