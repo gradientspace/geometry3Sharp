@@ -15,7 +15,11 @@ namespace gs
         /// <summary> a bowtie (non-manifold) vertex; split it first (the input is not modified) </summary>
         NotManifold = 2,
         /// <summary> the linear system could not be factorized (degenerate input) </summary>
-        SolverFailed = 3
+        SolverFailed = 3,
+        /// <summary> Compute() has not run (the initial value; also left by a Compute() that threw). The accessors are not valid. </summary>
+        NotComputed = 4,
+        /// <summary> no mesh, or an invalid option: ConstraintWeight not positive and finite, CurvatureAlignment or Tolerance not non-negative and finite, CreaseAngleDegrees not in [0, 180]; Error names it </summary>
+        InvalidInput = 5
     }
 
     /// <summary>
@@ -102,7 +106,8 @@ namespace gs
         public uint Seed = 0;
 
         // ------------------------------------------------------------------ results
-        public CrossFieldStatus Status = CrossFieldStatus.Success;
+        /// <summary> the status of the last Compute(); NotComputed before the first (it started as Success, so an uncomputed field looked usable, #1786) </summary>
+        public CrossFieldStatus Status = CrossFieldStatus.NotComputed;
         public string Error;
         /// <summary> iterations run; Converged: the last change was below Tolerance (a field that did not converge is still returned) </summary>
         public int Iterations;
@@ -163,11 +168,18 @@ namespace gs
 
         public CrossFieldStatus Compute()
         {
-            Status = CrossFieldStatus.Success; Error = null;
+            Status = CrossFieldStatus.NotComputed; Error = null;
             Iterations = 0; Converged = false; Eigenvalue = double.NaN; Components = 0; IndexSum = 0;
             SingularFaces = new List<int>(); IndexHistogram = new SortedDictionary<int, int>();
             vAngle = null; vMag = null; vN = null; vE = null; vHas = null; fIndex = null; fDir = null;
 
+            // options that dropped the alignment silently (a weight of 0, negative or NaN fails the term filter) or failed later with
+            // another cause (#1786)
+            if (Mesh == null) return Fail(CrossFieldStatus.InvalidInput, "no mesh");
+            if (!(ConstraintWeight > 0) || double.IsInfinity(ConstraintWeight)) return Fail(CrossFieldStatus.InvalidInput, "ConstraintWeight must be positive and finite");
+            if (!(CurvatureAlignment >= 0) || double.IsInfinity(CurvatureAlignment)) return Fail(CrossFieldStatus.InvalidInput, "CurvatureAlignment must be non-negative and finite");
+            if (!(Tolerance >= 0) || double.IsInfinity(Tolerance)) return Fail(CrossFieldStatus.InvalidInput, "Tolerance must be non-negative and finite");
+            if (!(CreaseAngleDegrees >= 0 && CreaseAngleDegrees <= 180)) return Fail(CrossFieldStatus.InvalidInput, "CreaseAngleDegrees must be in [0, 180]");
             ParamMesh pm = new ParamMesh(Mesh);
             if (!pm.Valid)
                 return Fail(pm.Error != null && pm.Error.Contains("bowtie") ? CrossFieldStatus.NotManifold : CrossFieldStatus.InvalidMesh, pm.Error);
@@ -526,6 +538,7 @@ namespace gs
         CrossFieldStatus Fail(CrossFieldStatus s, string error)
         {
             Status = s; Error = error;
+            Converged = false;      // (a SolverFailed after the iterations left it true)
             return s;
         }
 
