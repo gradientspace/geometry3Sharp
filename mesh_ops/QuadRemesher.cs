@@ -11,9 +11,13 @@ namespace gs
     public enum QuadRemeshStatus
     {
         Success = 0,
-        /// <summary> no mesh, a TargetEdgeLength that is not positive and finite, invalid CreaseAngleDegrees, or incompatible options </summary>
+        /// <summary>
+        /// no mesh, a TargetEdgeLength that is not positive and finite, invalid CreaseAngleDegrees, an invalid option (MaxFaceSides below 3,
+        /// Sweeps negative, MiddleRegularization below 1e-6 or NaN, MismatchLimit, CollapseLength or SizeAdaptationMinGain negative or NaN),
+        /// a Field of a mesh with other vertex ids or triangles, or incompatible options; Error names the cause
+        /// </summary>
         InvalidInput = 1,
-        /// <summary> the cross field failed (see FieldStatus: InvalidMesh, NotManifold, SolverFailed) </summary>
+        /// <summary> the cross field failed (see FieldStatus: InvalidMesh, NotManifold, SolverFailed, InvalidInput), or a given Field was not computed successfully (FieldStatus is its Status, NotComputed if Compute() was not called) </summary>
         FieldFailed = 2,
         /// <summary> the position field failed </summary>
         PositionFieldFailed = 3,
@@ -21,7 +25,9 @@ namespace gs
         /// the extraction found no face (the target edge length is far above or far below the size of the mesh edges), or the input is
         /// closed and the extracted faces do not close up (a face was dropped; Result is then the open mesh, for diagnosis, and Error says so)
         /// </summary>
-        NoFaces = 4
+        NoFaces = 4,
+        /// <summary> Compute() has not run (the initial value; also left by a Compute() that threw) </summary>
+        NotComputed = 5
     }
 
     /// <summary> QuadRemesher.SizeAdaptation: what the position field may vary to close up the lattice on a curved surface (IntegrableFrames). </summary>
@@ -87,7 +93,7 @@ namespace gs
     public class QuadRemesher
     {
         public DMesh3 Mesh;
-        /// <summary> optional: a computed cross field of Mesh </summary>
+        /// <summary> optional: a computed cross field of Mesh or of a copy of it (one that was not computed successfully is FieldFailed, one of a mesh with other vertex ids or triangle count InvalidInput) </summary>
         public CrossField Field;
         /// <summary> the edge length of the quads </summary>
         public double TargetEdgeLength = 0;
@@ -208,9 +214,11 @@ namespace gs
         internal PureQuadStatus PureQuadFirstStatus = PureQuadStatus.NotRequested;
         internal bool PureQuadRetried;
 
-        public QuadRemeshStatus Status = QuadRemeshStatus.Success;
+        /// <summary> the status of the last Compute(); NotComputed before the first (it started as Success, #1786) </summary>
+        public QuadRemeshStatus Status = QuadRemeshStatus.NotComputed;
         public string Error;
-        public CrossFieldStatus FieldStatus = CrossFieldStatus.Success;
+        /// <summary> the status of the cross field of the last Compute(); NotComputed if no field was computed or given (a run refused before it) </summary>
+        public CrossFieldStatus FieldStatus = CrossFieldStatus.NotComputed;
         public DPolyMesh Result;
         /// <summary> seconds of the last Compute(): the cross field (0 if given), the position field, the extraction with its cleanup </summary>
         public double FieldSeconds, PositionSeconds, ExtractSeconds;
@@ -288,7 +296,7 @@ namespace gs
         // the state of a run that has not started (every result field of the last Compute)
         void ResetResults()
         {
-            Status = QuadRemeshStatus.Success; Error = null; FieldStatus = CrossFieldStatus.Success; Result = null; Positions = null;
+            Status = QuadRemeshStatus.NotComputed; Error = null; FieldStatus = CrossFieldStatus.NotComputed; Result = null; Positions = null;
             FieldSeconds = PositionSeconds = ExtractSeconds = 0;
             CollapsedEdges = RemovedValence2 = DroppedFaces = 0;
             SizeAdaptationApplied = false; CurlBefore = CurlAfter = SizeSeconds = 0; MinSpacing = MaxSpacing = 1;
@@ -304,6 +312,13 @@ namespace gs
             if (!(CornerAngleDegrees >= 0 && CornerAngleDegrees <= 180)) return Fail(QuadRemeshStatus.InvalidInput, "CornerAngleDegrees must be in [0, 180]");
             if (!(CurvatureAlignment >= 0) || double.IsInfinity(CurvatureAlignment)) return Fail(QuadRemeshStatus.InvalidInput, "CurvatureAlignment must be non-negative and finite");
             if (!(CreaseAngleDegrees >= 0 && CreaseAngleDegrees <= 180)) return Fail(QuadRemeshStatus.InvalidInput, "CreaseAngleDegrees must be in [0, 180]");
+            // the options that otherwise fail later with another cause or change the result silently (#1786)
+            if (MaxFaceSides < 3) return Fail(QuadRemeshStatus.InvalidInput, "MaxFaceSides must be at least 3");
+            if (Sweeps < 0) return Fail(QuadRemeshStatus.InvalidInput, "Sweeps must not be negative");
+            if (!(MiddleRegularization >= 1e-6)) return Fail(QuadRemeshStatus.InvalidInput, "MiddleRegularization must be at least 1e-6");
+            if (!(MismatchLimit >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "MismatchLimit must be non-negative (NaN turned the filter off)");
+            if (!(CollapseLength >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "CollapseLength must be non-negative");
+            if (!(SizeAdaptationMinGain >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "SizeAdaptationMinGain must be non-negative (NaN never applied the size field)");
             if (PreserveCreases && PureQuads) return Fail(QuadRemeshStatus.InvalidInput, "PreserveCreases and PureQuads cannot be combined (the pure-quad repair does not keep the feature curves)");
             if (SizeAdaptation != SizeAdaptationMode.Off) {
                 if (SizeAdaptation != SizeAdaptationMode.Scale && SizeAdaptation != SizeAdaptationMode.ScaleAndRotation) return Fail(QuadRemeshStatus.InvalidInput, "unknown SizeAdaptation");
@@ -425,7 +440,12 @@ namespace gs
                 cf.Compute();
                 FieldSeconds = sw.Elapsed.TotalSeconds;
             }
-            if (!cf.Success) { FieldStatus = cf.Status; return Fail(QuadRemeshStatus.FieldFailed, cf.Error); }
+            FieldStatus = cf.Status;
+            if (!cf.Success)
+                return Fail(QuadRemeshStatus.FieldFailed, cf.Status == CrossFieldStatus.NotComputed ? "the given Field was not computed (call its Compute() first)" : cf.Error);
+            // the field is indexed by the vertex ids of its mesh: one of a mesh with other ids or triangles is refused (a copy of Mesh is fine)
+            if (cf.Mesh != Mesh && (cf.Mesh.MaxVertexID != Mesh.MaxVertexID || cf.Mesh.VertexCount != Mesh.VertexCount || cf.Mesh.TriangleCount != Mesh.TriangleCount))
+                return Fail(QuadRemeshStatus.InvalidInput, "Field is a cross field of another mesh (other vertex ids or triangles)");
             var pf = new PositionField(Mesh, cf) {
                 TargetEdgeLength = TargetEdgeLength, Sweeps = Sweeps, Parallel = Parallel, CornerAngleDegrees = CornerAngleDegrees,
                 MiddleRegularization = MiddleRegularization, PreserveCreases = PreserveCreases,
@@ -472,6 +492,7 @@ namespace gs
                 PureQuadAreaRatio = rep.AreaRatio; PureQuadAreaRatioAfterFlow = rep.AreaRatioAfterFlow;
                 if (PureQuadStatus == PureQuadStatus.Success) Result = rep.Result;
             }
+            Status = QuadRemeshStatus.Success;
             return Status;
         }
 

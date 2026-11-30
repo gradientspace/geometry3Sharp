@@ -176,6 +176,12 @@ bool inside = envelope.Status == MeshEnvelope.EnvelopeStatus.Ready
 - **Example:** [QuadRemeshExample.cs](../examples/QuadRemeshExample.cs)
 - **Further reading:** [QUAD_REMESHING.md](../design/QUAD_REMESHING.md)
 
+### Statuses and a Given Field
+
+- **Before the first `Compute()`:** `QuadRemesher.Status` and `CrossField.Status` are `NotComputed` (they were `Success`, so a field whose `Compute()` was never called looked usable, #1786); a `Compute()` that throws leaves `NotComputed` too. `QuadRemesher.FieldStatus` is `NotComputed` when the run was refused before a field was computed or given.
+- **A given `Field`:** it must be computed successfully (else `FieldFailed`, with `FieldStatus` its status and an error that says so) and belong to `Mesh` or a copy of it with the same vertex ids and triangle count (else `InvalidInput`).
+- **Options:** `MaxFaceSides` below 3, negative `Sweeps`, `MiddleRegularization` below 1e-6, and NaN or negative `MismatchLimit`, `CollapseLength` or `SizeAdaptationMinGain` are `InvalidInput` naming the option (they failed later with another cause, or changed the result silently). `CrossField` returns its new `InvalidInput` for no mesh, `ConstraintWeight` not positive and finite (0 or NaN dropped the boundary and crease alignment), `CurvatureAlignment` or `Tolerance` not non-negative and finite, or `CreaseAngleDegrees` outside [0, 180].
+
 ### Size Adaptation, User Sizing, Sharp Features & Pure-Quad Mode
 
 - **`SizeAdaptation` (opt-in: `Off`, `Scale`, `ScaleAndRotation`):** Solves `IntegrableFrames` for a smooth spacing field (and optional small cross-field rotation) that lowers lattice curl and cuts irregular vertices on curved surfaces. On open meshes, boundary rotations are eliminated from the normal equations and `IntegrableFrames.BoundarySpacingWeight` (default `0.05`) keeps boundary spacing bounded without changing closed meshes.
