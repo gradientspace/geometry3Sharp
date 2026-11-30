@@ -952,14 +952,17 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1.0, f.OuterVolumeIoU);
         }
 
-        [Fact]
-        public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll()
+        // (a row per similarity, #1928: the loop over Similarity.All() took 4 s alone in one test; each row computes the identity result it compares with)
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll(string name)
         {
             DMesh3 reference = StalledReference(60, out DMesh3 box);
             var baseF = new MeshFidelityMetrics(reference, box) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
             Assert.True(baseF.Compute());
             Assert.False(baseF.OuterFacesConverged);
-            foreach (Similarity s in Similarity.All()) {
+            Similarity s = Similarity.ByName(name);
+            {
                 var f = new MeshFidelityMetrics(Invariance.Transformed(reference, s), Invariance.Transformed(box, s)) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
                 Assert.True(f.Compute(), s.Name);
                 Assert.False(f.OuterFacesConverged, s.Name);

@@ -177,6 +177,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(removed, surface.ComponentsRemoved);
         }
 
+        // Slow: four computes of a 1000-point torus: 1.9 s alone, 5.6 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Determinism_ParallelEqualsSerial()
         {

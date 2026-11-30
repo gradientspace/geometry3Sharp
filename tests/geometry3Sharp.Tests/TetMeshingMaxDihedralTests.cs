@@ -139,6 +139,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: four shapes, each built with every off value and the default: 0.5 to 1.2 s alone, 5.3 to 7.2 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(TetMeshingStage2Tests.Inputs), MemberType = typeof(TetMeshingStage2Tests))]
         public void Off_IsBitForBitTheDefault_ForEveryOffValue(string name)

@@ -96,6 +96,8 @@ namespace geometry3Sharp.Tests
 
         // a plate thinner than a cell (rotated off the grid axes): no grid node inside, without refinement
         // it vanishes or breaks up
+        // Slow: 0.2 to 0.8 s alone, 5.8 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData(0.3)]
         [InlineData(0.6)]

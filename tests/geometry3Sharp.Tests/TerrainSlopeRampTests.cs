@@ -713,6 +713,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: five computes of the ramp design on one instance: 3.1 s alone, 5.1 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Reuse_ComputeTwice_AndAfterAnotherInput()
         {
