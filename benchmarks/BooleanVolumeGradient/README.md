@@ -160,4 +160,29 @@ Reading:
 - **Default `V`-only path:** unchanged and bit-identical (`73.9 ms` before vs `73.5 ms` after summed across `spheres n=32`, within run-to-run noise; `19.2–20.7 %` of boolean time in `moments 11`).
 - **Certified moments scaling:** `V+M1` (4 functionals: `V`, `M1x`, `M1y`, `M1z`) costs ~4× the `V`-only time (`75.9–88.0 %` of boolean on `spheres n=32`), and `V+M1+M2` (10 functionals: `V`, 3 first moments, 6 second moments, plus central/inertia tensors and `PullbackSE3`) costs ~10× the `V`-only time (`174.7–214.3 %` of boolean on `spheres n=32`, `45.9–58.3 %` on flush boxes), scaling linearly with the number of certified `ExactInterval` channels per vertex. Reaching `< 20 %` for full `V+M1+M2` with sound bounds would require the same running-error-bound or deterministic parallel block reduction noted in `docs/plans/boolean-differentiable-volumetric-csg.md`.
 
+## `ExactMeshBoolean.SkipMeshOutput` (`skip-mesh` and `skip-mesh-moments`, 2026-11-29)
+
+Standalone same-machine runs (`.NET 10.0.115`, Release, median of 5 runs after 1 warm-up; every run asserts `Result == null` and bit-exact equality of `Volume`, `CenterOfMass.x`, `InertiaTensor.XX`, and `Contacts.Count` against the full rounded run):
+
+```
+dotnet build benchmarks/BooleanVolumeGradient/BooleanVolumeGradient.csproj -c Release
+dotnet run --project benchmarks/BooleanVolumeGradient/BooleanVolumeGradient.csproj -c Release --no-build -- skip-mesh 5
+dotnet run --project benchmarks/BooleanVolumeGradient/BooleanVolumeGradient.csproj -c Release --no-build -- skip-mesh-moments 5
+```
+
+| input | op | pieces | `full(bool+V)` | `skip-mesh(bool+V)` | speedup (`V`) | `full(bool+V+M1+M2)` | `skip-mesh(bool+V+M1+M2)` | speedup (`V+M1+M2`) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| spheres n=16 | Union | 6428 | 99.9 ms | 52.0 ms | 1.92× | 203.4 ms | 144.4 ms | 1.41× |
+| spheres n=16 | Intersection | 3280 | 60.1 ms | 35.6 ms | 1.69× | 83.6 ms | 66.7 ms | 1.25× |
+| spheres n=16 | Difference | 5228 | 51.9 ms | 31.0 ms | 1.68× | 94.9 ms | 79.3 ms | 1.20× |
+| spheres n=32 | Union | 25196 | 145.5 ms | 97.1 ms | 1.50× | 319.3 ms | 260.7 ms | 1.22× |
+| spheres n=32 | Intersection | 10932 | 99.0 ms | 68.8 ms | 1.44× | 214.4 ms | 176.5 ms | 1.21× |
+| spheres n=32 | Difference | 19578 | 122.0 ms | 72.5 ms | 1.68× | 311.4 ms | 272.2 ms | 1.14× |
+| boxes, flush faces | Union | 68 | 1.2 ms | 0.8 ms | 1.39× | 3.3 ms | 2.5 ms | 1.29× |
+| boxes, flush faces | Intersection | 58 | 1.0 ms | 0.8 ms | 1.26× | 2.6 ms | 2.3 ms | 1.13× |
+| boxes, flush faces | Difference | 66 | 1.7 ms | 1.2 ms | 1.36× | 6.4 ms | 6.4 ms | 1.01× |
+
+Reading:
+- Skipping mesh assembly and `SafeRounding` removes ~30–59 ms per step on `spheres n=32` (`1.44×–1.68×` for `bool+V`, `1.14×–1.22×` for `bool+V+M1+M2`), and `1.44×–1.92×` (`bool+V`) / `1.14×–1.41×` (`bool+V+M1+M2`) across all sphere cases; in `skip-mesh-moments`, the certified serial 10-channel moment pass is the remaining dominant term. Each benchmark run verifies `Result == null` and bit-exact `Volume`, `CenterOfMass.x`, `InertiaTensor.XX`, and `Contacts.Count`; full bit-identity across every moment, bound, gradient, pullback, and contact record is verified by `BooleanVolumetricGradientTests.SkipMeshOutput_AllMomentsAndPullbacks_AreBitIdenticalToFullRun` and `ExactBooleanSkipMeshOutputTests`.
+
 

@@ -2,9 +2,9 @@
 
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 3)
 - **Prior prototype:** [EXACT_BOOLEAN_GRADIENTS_2026-11.md](../research/EXACT_BOOLEAN_GRADIENTS_2026-11.md), `mesh_ops/BooleanVolumeGradient.cs`, `benchmarks/BooleanVolumeGradient/README.md`
-- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); Part 1 (additive `BooleanVolumeGradient` moments `M1`/`M2`/linear weighted integral, `PullbackSE3`/`PullbackParameters`, `g3cli --moments-gradient` / `--se3-pivot`, benchmark `moments` mode, and `BooleanVolumetricGradientTests.cs`) implemented; Part 2 (`ExactMeshBoolean.SkipMeshOutput`) deferred until after #1738 merges so `ExactMeshBoolean.cs` and its mutation shards are not resplit twice
-- **Tier:** M (builds on `ExactMeshBoolean.RetainClassification` + exact Hadamard integral formulas; no new geometric predicates or error bounds; $\nabla A$ explicitly excluded)
-- **Plan status:** Part 1 implemented (2026-11-29); Part 2 (`ExactMeshBoolean.SkipMeshOutput`) queued behind #1738. Updated 2026-11-29 (Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md).
+- **Kind:** Phase 2 — Spike `3-0` **passed (2026-11-28)**; step 1 partly done by #1755 (merged 2026-11-29); Part 1 (#1810, merged 2026-11-30: additive `BooleanVolumeGradient` moments `M1`/`M2`/linear weighted integral, `PullbackSE3`/`PullbackParameters`, `g3cli --moments-gradient` / `--se3-pivot`, benchmark `moments` mode, `BooleanVolumetricGradientTests.cs`), Part 2 (#1900, merged 2026-11-30: `ExactMeshBoolean.SkipMeshOutput`, `ExactBooleanSkipMeshOutputTests.cs`, benchmark `skip-mesh` mode), and the combined `SkipMeshOutput` + moments follow-up (`skip-mesh-moments` benchmark, bit-identity across all moments + `PullbackSE3` + zero-straddling slivers, and end-to-end `SkipMeshOutput` SE(3) optimization) implemented
+- **Tier:** M for `BooleanVolumeGradient` (Part 1 + follow-up); L for `ExactMeshBoolean.SkipMeshOutput` (Part 2, touches `mesh_ops/ExactMeshBoolean.cs`; $\nabla A$ explicitly excluded)
+- **Plan status:** Part 1 (#1810) and Part 2 (#1900) merged; combined follow-up PR open (2026-11-30, Berlin). See [EXACT_BOOLEAN_SPIKES_2026-11.md](../research/EXACT_BOOLEAN_SPIKES_2026-11.md) and [BooleanVolumeGradient benchmark](../../benchmarks/BooleanVolumeGradient/README.md).
 
 ## Current state after #1755 (step 1 partly done)
 
@@ -109,4 +109,4 @@ Mirtich (J. Graphics Tools 1996, polyhedral mass properties) and Hadamard shape 
 
 ## Budget and stop rule
 
-Spike `3-0` complete (2026-11-28). Step 1 partly done (#1755). Steps 2–5 can start (names decided 2026-11-29, #1774). Implementation budget: 1–2 M sessions.
+Spike `3-0` complete (2026-11-28). Step 1 partly done (#1755, merged 2026-11-29). Steps 2–5: Part 1 (#1810) and Part 2 (#1900) merged; combined `SkipMeshOutput` + moments follow-up PR open.
