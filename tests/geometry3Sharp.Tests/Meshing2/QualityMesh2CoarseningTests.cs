@@ -130,12 +130,45 @@ namespace geometry3Sharp.Tests
                         Assert.True(res.Mesh.Triangles.Count <= plain.Mesh.Triangles.Count);
                         sifted += plain.Mesh.Triangles.Count - res.Mesh.Triangles.Count;
                     }
+            // (the review's inputs of #1989: without the sift's encroachment test, seed 5 at 30 degrees gets an encroached subsegment)
+            foreach (ulong seed in new ulong[] { 5, 10 }) {
+                var input = new B().Square(32).RandomSegments(32, 6, seed).RandomPoints(32, 10, seed + 50).Min(30).Area(4).Build();
+                input.Conforming = true;
+                QualityMesh2.Refiner.SiftMismatchForTests = 0;
+                var plain = Run(input, new QualityMesh2 { MinAngle = 30, MaxArea = 4, Conforming = true });
+                var res = Run(input, new QualityMesh2 { MinAngle = 30, MaxArea = 4, Conforming = true, CoarseningRounds = 30 });
+                Assert.Equal(0, QualityMesh2.Refiner.SiftMismatchForTests);
+                AssertOracleClean(input, res);
+                Assert.True(EncroachedSubsegments(res.Mesh) <= EncroachedSubsegments(plain.Mesh), "an encroached subsegment, seed " + seed);
+                sifted += plain.Mesh.Triangles.Count - res.Mesh.Triangles.Count;
+            }
             Assert.True(sifted > 0);
         }
 
         /// <summary>
+        /// Cocircular points (area-refined squares and rectangles): a (2,1) move whose fan has an inner edge exactly on a circle is
+        /// refused, so every move made reproduces its checked fan (review of #1989: 134 mismatches in 216 runs before; these three inputs
+        /// had 1, 2 and 8)
+        /// </summary>
+        [Theory]
+        [InlineData(2.0, 1.0 / 64, 20.0, false)]
+        [InlineData(1.0, 1.0 / 256, 20.0, true)]
+        [InlineData(2.0, 1.0 / 1024, 25.0, true)]
+        public void Coarsening_CocircularPoints_FanReproduced_OracleValid(double width, double area, double degrees, bool constrained)
+        {
+            var input = new B().Rect(0, 0, width, 1).Area(area).Min(degrees).Build();
+            if (constrained) input.ConstrainedQuality = true; else input.Conforming = true;
+            QualityMesh2.Refiner.SiftMismatchForTests = 0;
+            var res = Run(input, new QualityMesh2 { MinAngle = degrees, MaxArea = area, Conforming = !constrained, CoarseningRounds = 30 });
+            Assert.Equal(0, QualityMesh2.Refiner.SiftMismatchForTests);
+            AssertOracleClean(input, res);
+            Assert.Empty(res.Mesh.BadTriangles);
+        }
+
+        /// <summary>
         /// The (2,1) move takes the candidate with the largest smallest fan angle (not the one that frees most): on f-11/a at 20 degrees
-        /// the median smallest angle is 27.4 (26.6 and 8 triangles fewer when the smallest is taken; measured 2026-11-30)
+        /// the median smallest angle is 27.4 and the count 121 (26.6 and 113 when the worst is taken, 117 with the first acceptable;
+        /// measured 2026-11-30)
         /// </summary>
         [Fact]
         public void Coarsening_SiftPrefersTheBestShapedCandidate()
@@ -152,6 +185,9 @@ namespace geometry3Sharp.Tests
             }
             mins.Sort();
             Assert.True(mins[mins.Count / 2] >= 27.0, "median smallest angle " + mins[mins.Count / 2] + ", " + res.Mesh.Triangles.Count + " triangles");
+            // (the exact count pins the rule like a golden row: the first acceptable candidate gives 117, the worst 113; a change of
+            // the rule or the candidates is a deliberate change of this number)
+            Assert.Equal(121, res.Mesh.Triangles.Count);
         }
 
         /// <summary> holes, regions with areas, a locked segment, the snap grid and MaxAngle: every bound kept, oracle valid </summary>
@@ -200,9 +236,10 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// Without an angle bound (f-34: area only) a move must not lower its star's smallest angle: the coarsened mesh keeps the
-        /// smallest angle of the uncoarsened one (measured 2026-11-30 on this input: 27.8 without, 29.0 with coarsening; 26.9 when
-        /// moves may lower it), and every triangle keeps the area bound
+        /// Without an angle bound (f-34: area only) an ODT move must not lower its star's smallest angle. A pin on this one input, not
+        /// a property of every input: with MinAngle 0 the removal and the (2,1) move check no angle (on a square with area 1/256 the
+        /// smallest angle goes from 29.5 to 25.8 degrees). Measured 2026-11-30 here: 27.8 without, 28.8 with coarsening, lower when ODT
+        /// moves may lower it (27.8, f-34 without coarsening also 27.8). Every triangle keeps the area bound (the oracle)
         /// </summary>
         [Fact]
         public void Coarsening_AreaOnly_DoesNotLowerTheSmallestAngle()
@@ -213,7 +250,8 @@ namespace geometry3Sharp.Tests
             var coarse = Run(input, new QualityMesh2 { MinAngle = 0, MaxArea = 1.0 / 1024, Conforming = true, CoarseningRounds = 30 });
             AssertOracleClean(input, coarse);
             Assert.True(coarse.Mesh.Triangles.Count < plain.Mesh.Triangles.Count);
-            Assert.True(SmallestAngle(coarse.Mesh) >= SmallestAngle(plain.Mesh), "smallest angle " + SmallestAngle(plain.Mesh) + " -> " + SmallestAngle(coarse.Mesh) + ", triangles " + plain.Mesh.Triangles.Count + " -> " + coarse.Mesh.Triangles.Count);
+            // (the pin: 28.8 measured, 27.8 when ODT moves may lower their star, as without coarsening)
+            Assert.True(SmallestAngle(coarse.Mesh) >= 28.5 && SmallestAngle(coarse.Mesh) >= SmallestAngle(plain.Mesh), "smallest angle " + SmallestAngle(plain.Mesh) + " -> " + SmallestAngle(coarse.Mesh) + ", triangles " + plain.Mesh.Triangles.Count + " -> " + coarse.Mesh.Triangles.Count);
         }
 
         /// <summary> 0 rounds is the old behaviour bit for bit; one round is between none and many </summary>

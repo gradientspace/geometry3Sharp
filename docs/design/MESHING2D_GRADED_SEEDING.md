@@ -136,8 +136,12 @@ is three passes, all in vertex-index order and checked exactly against every act
    the ODT point of the cavity and two halfway points; the one with the largest smallest fan angle wins). The paper's region becomes
    exact tests: the candidate in the kernel of the cavity, every fan triangle within the angle, maximum-angle and area bounds, no
    encroached subsegment, the fan's edges and the cavity's boundary edges locally Delaunay against the triangles outside. Then v and w
-   are deleted and the point inserted; the constrained Delaunay triangulation is unique up to cocircular points, so the insertion
-   reproduces the checked fan (a test counter verifies it: 0 mismatches). Not on the snap grid in this version; no ear cutting, no
+   are deleted and the point inserted. The fan's inner edges must be strictly Delaunay: with a tie (cocircular points, common on
+   area-refined squares) the cavity may keep the other diagonal, which the insertion does not flip (the review of #1989 found 134
+   such cases in 216 runs with a non-strict test); with the strict test the insertion reproduces the checked fan (a test counter: 0).
+   The region was compared with MeshImp's (BSD-2, `src/constraint/Constraints.cpp` and `src/operator/Operator.cpp`, 2026-11-30): its
+   two-vertex `Ejection` uses the same kernel, Delaunay exclusion / inclusion and angle conditions (its angle planes bound the base
+   angles only; ours test every fan angle), with random sampling where ours has the fixed candidate list. Not on the snap grid in this version; no ear cutting, no
    moves along segments;
 3. one ODT smoothing pass (Chen and Xu 2004): each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres,
    by the first of the steps 1, 1/2, 1/4 that keeps its star above the minimum angle (or not lower where it is below).

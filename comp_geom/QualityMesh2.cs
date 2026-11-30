@@ -133,8 +133,8 @@ namespace g3
         /// ("Delaunay sifting", M. A. Abdelkader, S. A. Mitchell, M. S. Ebeida, CG:YRF 2014; not on the snap grid) and one
         /// optimal-Delaunay-triangulation smoothing pass (L. Chen, J. Xu, <i>Optimal Delaunay triangulations</i>, J. Comput. Math. 22,
         /// 2004: each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres). The smoothing makes room for
-        /// further removals; the rounds stop early when a smoothing pass moves
-        /// nothing or two rounds in a row remove nothing. Every removal, replacement and move is checked exactly as in <see cref="ReduceSteiner"/> and
+        /// further removals; the rounds stop early when a round neither removes nor moves a vertex, or two rounds in a row remove
+        /// nothing. Every removal, replacement and move is checked exactly as in <see cref="ReduceSteiner"/> and
         /// <see cref="SmoothingPasses"/> (angle, area, encroachment, Delaunay, maximum angle, the snap grid), except that a move need
         /// not raise the star's smallest angle, only keep it above <see cref="MinAngle"/> (or not lower it where it is already below):
         /// so the result meets every bound refinement met, with fewer triangles. Runs after <see cref="ReduceSteiner"/> and before
@@ -923,14 +923,14 @@ namespace g3
                 if (options.ReduceSteiner && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) ReduceSteiner();
                 if (options.CoarseningRounds > 0 && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) {
                     // (bounded: at most CoarseningRounds rounds, each one removal pass (O(V) frontier work) and one smoothing pass)
-                    // (stops when nothing moves, or after two rounds in a row without a removal: the smoothing alone keeps drifting
+                    // (stops when a round changes nothing, or after two rounds in a row without a removal: the smoothing alone keeps drifting
                     // by small steps that free nothing, measured 2026-11-30)
                     for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
                         int removed = ReduceSteiner();
                         removed += SiftPass();
                         int moved = OdtSmooth();
                         idle = removed == 0 ? idle + 1 : 0;
-                        if (moved == 0 || idle >= 2) break;
+                        if ((moved == 0 && removed == 0) || idle >= 2) break;
                     }
                 }
                 if (options.SmoothingPasses > 0) SmoothSteiner();
@@ -984,10 +984,7 @@ namespace g3
                             for (int i = 0; i < m; ++i) {
                                 int a = tV[3 * i], c = tV[3 * i + 1], d = tV[3 * i + 2];
                                 var pa = k.Point(a); var pc = k.Point(c); var pd = k.Point(d);
-                                if (ExactPredicates.Orient2d(pa, pc, pd) <= 0) return false;
-                                if (options.MinAngle > 0 && TriMinSin2(pa, pc, pd) < sin2Min) return false;
-                                if (hasMax && maxRefine.AnyCornerAbove(pa, pc, pd)) return false;
-                                if (regionMaxArea != null && ExceedsScaledArea(pa, pc, pd, regionMaxArea.Value)) return false;
+                                if (!NewTriangleWithinBounds(pa, pc, pd, regionMaxArea, out _)) return false;
 
                                 for (int j = 0; j < 3; ++j) {
                                     int lh = tH[3 * i + j];
@@ -1251,6 +1248,21 @@ namespace g3
                 return moved;
             }
 
+            /// <summary>
+            /// A triangle (a, b, c) that a removal (O14) or a (2,1) move of the coarsening would create keeps every per-triangle bound:
+            /// positively oriented, its smallest angle not below <see cref="QualityMesh2.MinAngle"/> (sin2: its sin^2), no corner above
+            /// <see cref="QualityMesh2.MaxAngle"/>, within the area bound
+            /// </summary>
+            bool NewTriangleWithinBounds(Vector2d a, Vector2d b, Vector2d c, double? maxArea, out double sin2)
+            {
+                sin2 = 0;
+                if (ExactPredicates.Orient2d(a, b, c) <= 0) return false;
+                sin2 = TriMinSin2(a, b, c);
+                if (options.MinAngle > 0 && sin2 < sin2Min) return false;
+                if (hasMax && maxRefine.AnyCornerAbove(a, b, c)) return false;
+                return maxArea == null || !ExceedsScaledArea(a, b, c, maxArea.Value);
+            }
+
             /// <summary> tests only (per thread): sifts whose fan was not reproduced exactly by the deletions and the insertion (expected 0) </summary>
             [ThreadStatic] internal static int SiftMismatchForTests;
 
@@ -1265,12 +1277,11 @@ namespace g3
             /// and w are replaced by one point q of their cavity (the triangles at v or w) when the fan from q to the cavity's boundary meets
             /// every active bound: q in the kernel of the cavity (every fan triangle positively oriented), every fan triangle at least
             /// <see cref="QualityMesh2.MinAngle"/> and at most <see cref="QualityMesh2.MaxAngle"/>, within the area bound, no subsegment of
-            /// the boundary encroached (unless locked), and the fan's edges and the boundary edges locally Delaunay against the triangles
+            /// the boundary encroached (unless locked), and the fan's inner edges strictly and the boundary edges locally Delaunay against the triangles
             /// outside (across segments only in the conforming mode). The candidates, in this order, are the centroid of the boundary
             /// vertices, the midpoint of vw, the optimal-Delaunay point of the cavity (L. Chen, J. Xu 2004) and the halfway points between
             /// the centroid and the other two; the one with the largest smallest fan angle wins, ties to the earlier. The fan is then made by
-            /// deleting v and w and inserting q (the constrained Delaunay triangulation is unique up to cocircular points, which the
-            /// strict in-circle tests leave unflipped, so the insertion reproduces the fan). Pairs are taken in vertex-index order. The
+            /// deleting v and w and inserting q (with the fan's inner edges strictly Delaunay, the insertion's flips reproduce the fan). Pairs are taken in vertex-index order. The
             /// candidates are computed in a frame at v scaled by a power of two: an input scaled by 2^k gives the same moves scaled by 2^k.
             /// Not on the snap grid. Returns the number of vertices removed (one per sift).
             /// </summary>
@@ -1346,18 +1357,22 @@ namespace g3
                     for (int i = 0; i < ring.Count && good; ++i) {
                         int a = ring[i], c = ring[(i + 1) % ring.Count], pr = ring[(i + ring.Count - 1) % ring.Count];
                         var pa = k.Point(a); var pc = k.Point(c);
-                        if (ExactPredicates.Orient2d(pa, pc, q) <= 0) { good = false; break; }
-                        double s2 = TriMinSin2(pa, pc, q);
-                        if (options.MinAngle > 0 && s2 < sin2Min) { good = false; break; }
-                        if (hasMax && maxRefine.AnyCornerAbove(pa, pc, q)) { good = false; break; }
-                        if (regionMaxArea != null && ExceedsScaledArea(pa, pc, q, regionMaxArea.Value)) { good = false; break; }
-                        // the fan's inner edge q-a between the fan triangles (pr, a, q) and (a, c, q)
-                        if (ExactPredicates.InCircle(k.Point(pr), pa, q, pc) > 0) { good = false; break; }
+                        // (the same test as for each new triangle of the O14 removal. Its orientation part keeps q in the cavity's kernel, the
+                        // condition for the fan to be a triangulation at all; measured 2026-11-30 it never decides alone: of 7740 candidates it
+                        // refused on the angles benchmark, every one also fails another test here, so no test input can kill its mutant)
+                        if (!NewTriangleWithinBounds(pa, pc, q, regionMaxArea, out double s2)) { good = false; break; }
+                        // the fan's inner edge q-a between the fan triangles (pr, a, q) and (a, c, q), strictly Delaunay: with a tie
+                        // (cocircular) the cavity's triangulation after the deletions may keep the other diagonal, which insertion
+                        // does not flip (review of #1989: 134 mismatches in 216 runs with >)
+                        if (ExactPredicates.InCircle(k.Point(pr), pa, q, pc) >= 0) { good = false; break; }
                         // the boundary edge a-c against the triangle outside it
                         int oe = k.H[outerOf[a]], ot = oe / 3, segId = k.Seg[outerOf[a]];
                         bool outsideIn = !k.IsGhost(ot) && ExactPredicates.InCircle(pa, pc, q, k.Point(k.V[Prev(oe)])) > 0;
                         if (segId >= 0) {
                             if (!LockedSeg(segId) && EncroachesOn(pa, pc, q)) { good = false; break; }
+                            // (across a subsegment, conforming mode: when neither q nor the vertex o opposite encroaches the subsegment, o lies
+                            // outside the circle through its ends and q, so this test fires only where o already encroaches it, which
+                            // refinement leaves only at its exemptions; kept for those, no test input reaches one)
                             if (options.Conforming && outsideIn) { good = false; break; }
                         } else if (outsideIn) { good = false; break; }
                         minS2 = Math.Min(minS2, s2);
@@ -1366,7 +1381,8 @@ namespace g3
                 }
                 if (bestS2 < 0) return false;
                 // (both are free: the deletions cannot refuse; the fan is the unique constrained Delaunay triangulation of the cavity with q)
-                if (!k.DeleteVertex(v) | !k.DeleteVertex(w)) { ++SiftMismatchForTests; return true; }
+                if (!k.DeleteVertex(v)) { ++SiftMismatchForTests; return false; }
+                if (!k.DeleteVertex(w)) { ++SiftMismatchForTests; return true; }
                 { int fe = k.FindEdge(ring[0], ring[1]); if (fe >= 0) k.LocateHint(fe / 3); }
                 int qv = k.InsertPoint(best.x, best.y);
                 if (b.heights != null) b.SetHeightOnReference(qv);
