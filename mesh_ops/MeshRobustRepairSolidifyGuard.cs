@@ -18,8 +18,12 @@ namespace gs
     /// - the result is too coarse if one of its components has vertices assigned to two parts of which one is judged (two parts merged), or if
     ///   the volume of the components assigned to a judged part (each to the part most of its assigned vertices belong to) differs from the part's
     ///   own by more than VolumeBound of it plus its Spread. An open part's volume (closed by the cones to its box centre) moves with that point by
-    ///   up to Spread = |A| D / 3, A the vector area of its surface (that of its openings) and D its diagonal: the tolerance is widened by it
-    ///   (a sphere without one triangle: about 1 %; a hemisphere bowl: more than its volume, so its solidified half ball is kept);
+    ///   |A| |dp| / 3, A the vector area of its surface (that of its openings): Spread = |A| D / 3, D its diagonal, a deliberately conservative
+    ///   bound (the apex is the box centre, so |A| D / 6 would be tight for an apex anywhere in the box). The tolerance is widened by it (a sphere
+    ///   without one triangle: about 1 %; a hemisphere bowl: more than its volume, so its solidified half ball is kept). D is the diagonal of the
+    ///   axis-aligned box, which changes under a rotation by up to sqrt(3), so a decision near the bound can depend on the frame (as the ratio 13 of
+    ///   WrapTooCoarse). A part without positive volume (an open sheet, or a closed part that is inside out) is never judged by its volume, only by
+    ///   the merge rule;
     /// - a judged part that no component is assigned to is left to the final lost-part check.
     /// No parallel loop; the arithmetic is sums and products of coordinates and the nearest-triangle query, exact under a scaling by 2^k (no
     /// underflow), so the decision is the same for a 2^k scaled input. Cost: one AABB tree of the input and one nearest-triangle query per vertex of
@@ -120,6 +124,7 @@ namespace gs
             if (any == false)
                 return false;
             double reach = PartReachCells * cellSize;
+            double prune = reach * reach >= 1e-300 && reach < double.PositiveInfinity ? reach : double.MaxValue;
             // per component of the result: how many of its vertices belong to each part (by the nearest input triangle within reach)
             int[] componentOf;
             int nc = MeshRepairMetrics.ComponentBoxes(result, out componentOf).Count;
@@ -129,7 +134,8 @@ namespace gs
                 if (result.GetVtxEdgeCount(v) == 0)
                     continue;
                 double dsq;
-                int t = tree.FindNearestTriangle(result.GetVertex(v), out dsq);
+                // (pruned at reach where its square is a normal number; below about 1e-154 it would underflow to 0: not pruned)
+                int t = tree.FindNearestTriangle(result.GetVertex(v), out dsq, prune);
                 // (the distance itself, not its square against reach^2: for a part far below the largest that square underflows)
                 if (t == DMesh3.InvalidID || !(Math.Sqrt(dsq) <= reach))
                     continue;

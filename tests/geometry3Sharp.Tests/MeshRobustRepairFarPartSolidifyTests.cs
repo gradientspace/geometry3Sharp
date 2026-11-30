@@ -332,15 +332,20 @@ namespace geometry3Sharp.Tests
             Assert.False(rr.UsedAlphaWrap);
         }
 
+        // the repair of PlateScene(17), shared with MeshRobustRepairFarPartSolidifyReasonTests (3 to 4 s: computed once)
+        internal static readonly Lazy<(bool ok, MeshRobustRepair rr)> Plate17 = new Lazy<(bool, MeshRobustRepair)>(() => {
+            var r = PlateRr(PlateScene(17));
+            bool ok = r.Apply();
+            return (ok, r);
+        });
+
         [Fact]
         public void PlateScene_17Parts_68Components_BlobIsNotAccepted()
         {
             // #1930, above 64 components (where WrapTooCoarse does not run): master took the wrap at alpha = diagonal / 300 (about 2.2 here), a blob
             // per part with Apply() true. Now refused, the input kept
-            DMesh3 scene = PlateScene(17);
-            Assert.Equal(68, MeshConnectedComponents.Separate(scene).Length);
-            var rr = PlateRr(scene);
-            bool ok = rr.Apply();
+            Assert.Equal(68, MeshConnectedComponents.Separate(PlateScene(17)).Length);
+            var (ok, rr) = Plate17.Value;
             double vol = ResultChecks.Volume(rr.Mesh), plates = PlatesVolume(17);
             o.WriteLine($"ok={ok} reason='{rr.ResultReason}' solidify='{rr.SolidifyReason}' wrap='{rr.WrapReason}' tris={rr.Mesh.TriangleCount} vol={vol:R} plates={plates:R}");
             if (ok) {

@@ -1341,7 +1341,7 @@ namespace gs
         /// be true). Only with MinVolumeIoU &gt; 0; for 2 parts or more and up to 4096 components (the WrapTooCoarse guard stops at 64, and runs only above
         /// the ratio 13)
         /// </summary>
-        public const string WrapPartNotKept = "wrap rejected: a part of the input is small against alpha and its volume is not kept (parts far apart compared to their size)";
+        public const string WrapPartNotKept = "wrap rejected: a part of the input that is small against alpha is merged with another part or its volume is not kept";
         /// <summary>
         /// SolidifyReason (and ResultReason, if neither the wrap is taken) when the solidify result does not keep a part of the input that its grid
         /// does not resolve (#1882): the grid is sized from the box of all triangles, so where parts lie far apart a cell can be as large as a small

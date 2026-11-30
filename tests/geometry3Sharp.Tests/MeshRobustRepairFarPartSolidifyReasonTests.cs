@@ -33,8 +33,9 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void PlateScene17_WrapPartNotKept()
         {
-            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.PlateScene(17)) { ExactResolve = false, SolidifyResolution = 16 };
-            Assert.False(rr.Apply());
+            // (the repair of the behaviour test, computed once)
+            var (ok, rr) = MeshRobustRepairFarPartSolidifyTests.Plate17.Value;
+            Assert.False(ok);
             Assert.Equal(MeshRobustRepair.WrapPartNotKept, rr.WrapReason);
         }
 
@@ -134,14 +135,56 @@ namespace geometry3Sharp.Tests
             Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(P(MeshRobustRepairFarPartSolidifyTests.BowlAndCube()), HalfBallAndCube(1.6), 1));
         }
 
+        [Fact]
+        public void OpenPart_ToleranceFactorAndSpread_Pinned()
+        {
+            // the bowl (cone-closed volume own, spread S) against closed half balls of radius r: the tolerance is 0.25 own + S. Each r is chosen so
+            // that |v - own| lies between this tolerance and the one of a mutated factor or spread (asserted first)
+            var parts = P(MeshRobustRepairFarPartSolidifyTests.BowlAndCube());
+            double own = parts.Parts[0].Volume, S = parts.Parts[0].Spread;
+            Func<double, double> diff = r => Math.Abs(ResultChecks.Volume(HalfBall(r)) - own);
+            // r = 1.22: kept with S, refused with S / 2
+            Assert.InRange(diff(1.22), 0.25 * own + 0.5 * S + 0.1, 0.25 * own + S - 0.1);
+            Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(parts, HalfBallAndCube(1.22), 1));
+            // r = 1.38: refused with S, kept with 2 S
+            Assert.InRange(diff(1.38), 0.25 * own + S + 0.1, 0.25 * own + 2 * S - 0.1);
+            Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(parts, HalfBallAndCube(1.38), 1));
+            // the factor: a closed unit cube against cubes of 1.4 and 1.15 times its volume (S = 0): refused with 25 % (and 10 %), kept with 50 %;
+            // kept with 25 %, refused with 10 %
+            var cubes = P(Cubes(1));
+            Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(cubes, Cubes(Math.Pow(1.4, 1.0 / 3)), 1));
+            Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(cubes, Cubes(Math.Pow(1.15, 1.0 / 3)), 1));
+        }
+
         // a closed half ball of radius r (the bowl closed by its disc) and the unit cube at x = 10
+        static double SixVolumeAbout(DMesh3 m, Vector3d o)
+        {
+            double v = 0;
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tv = m.GetTriangle(t);
+                Vector3d a = m.GetVertex(tv.a) - o, b = m.GetVertex(tv.b) - o, c = m.GetVertex(tv.c) - o;
+                v += a.Dot(b.Cross(c));
+            }
+            return v;
+        }
+
+        static DMesh3 HalfBall(double r)
+        {
+            DMesh3 m = HalfBallAndCube(r);
+            MeshEditor.RemoveTriangles(m, m.TriangleIndices().Where(t => m.GetTriCentroid(t).x > 5).ToList());
+            return m;
+        }
+
         static DMesh3 HalfBallAndCube(double r)
         {
             DMesh3 m = MeshRobustRepairFarPartSolidifyTests.BowlAndCube();
             MeshEditor.RemoveTriangles(m, m.TriangleIndices().Where(t => m.GetTriCentroid(t).x > 5).ToList());
-            new MeshEditor(m).AddTriangleFan_OrderedVertexLoop(m.AppendVertex(Vector3d.Zero), new MeshBoundaryLoops(m).Loops[0].Vertices.Reverse().ToArray());
+            new MeshEditor(m).AddTriangleFan_OrderedVertexLoop(m.AppendVertex(Vector3d.Zero), new MeshBoundaryLoops(m).Loops[0].Vertices);
             MeshTransforms.Scale(m, r);
             Assert.True(m.IsClosed());
+            // consistently oriented outward: the same volume about two points, close to (2/3) pi r^3
+            Assert.Equal(SixVolumeAbout(m, Vector3d.Zero), SixVolumeAbout(m, new Vector3d(0.3, -0.2, 0.7)), 9);
+            Assert.InRange(SixVolumeAbout(m, Vector3d.Zero) / 6, 0.95 * 2 * Math.PI / 3 * r * r * r, 2 * Math.PI / 3 * r * r * r);
             new MeshEditor(m).AppendMesh(MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(10, 0, 0), 0.5));
             return m;
         }
