@@ -446,7 +446,7 @@ better; 0.75 is 1.09-1.22x.
 `MeshAlphaWrap.SnapToInput` (default off, bit-identical off): the safe snap of the accuracy spikes ([ALPHA_WRAP_ACCURACY_2026-11.md](../research/ALPHA_WRAP_ACCURACY_2026-11.md),
 option A1) with a certified two-sided Hausdorff report (`SnapReport`). Owner decisions: go (2026-11-26); without angle floors (2026-11-30): the feature pass's floors moved a median of
 86 % of the vertices onto the input on 66 procedural configurations (go criterion 95 %), without them 98 %; the triangle quality is measured and reported instead (slivers at sharp
-convex edges: below 5 degrees 0.5 % -> 4.2 %, above 170 degrees 0.2 % -> 2.9 %, medians). The Hausdorff report's subdivisions are capped at min(64 T, max(2 T, 2^19)) for T triangles:
+convex edges: below 5 degrees 0.5 % -> 4.2 %, above 170 degrees 0.2 % -> 2.9 %, medians). The Hausdorff report's subdivisions are capped at min(64 T, 2^19) for T triangles (a ceiling: time bounded, the bound loosens on large wraps):
 at most 8.7 s on the 66 configurations, 49 converged, the others a looser certified upper bound. Guide: [repair-and-wrapping.md](../guides/repair-and-wrapping.md), "Snap back
 onto the input"; numbers: `benchmarks/WrapAccuracyProbe` README. Not done: an 800-mesh Thingi10K run (criterion a of the note: clean on 99 %; 283 of 283 in the spikes).
 

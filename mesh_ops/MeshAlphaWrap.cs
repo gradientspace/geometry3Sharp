@@ -295,7 +295,9 @@ namespace gs
         /// the worst point; concavities and gaps the ball did not enter stay bridged (the Alpha floor), and at sharp convex edges a share of
         /// the Offset remains. The replacement guarantee is SnapReport: a certified two-sided Hausdorff interval between the snapped result
         /// and the input triangles. Input points without triangles are not snap targets (an input of points only is not moved). The
-        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. Guide: docs/guides/repair-and-wrapping.md.</para>
+        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. The snap pass is serial; the Hausdorff report runs
+        /// MeshHausdorffDistance's own parallel loops whatever MaxThreads is (its result does not depend on the threads). Guide:
+        /// docs/guides/repair-and-wrapping.md.</para>
         /// </summary>
         public bool SnapToInput = false;
 
@@ -309,9 +311,11 @@ namespace gs
             /// <summary>
             /// two-sided Hausdorff distance between the snapped result and the input triangles (MeshHausdorffDistance, Symmetric, with
             /// CertifiedUpper: the interval contains the exact distance, rounding included). HausdorffConverged: the interval is narrower
-            /// than HausdorffTolerance; if not (the subdivision budget ran out: min(64 T, max(2 T, 2^19)) subdivisions for T triangles of
-            /// both meshes, which bounds the report's time), HausdorffUpper is still a certified upper bound, only looser.
-            /// NaN if the distance could not be computed.
+            /// than HausdorffTolerance; if not (the subdivision budget ran out: min(64 T, 2^19) subdivisions for T triangles of both meshes, a
+            /// ceiling that bounds the report's time, so on large wraps the interval is not narrowed and HausdorffConverged is false),
+            /// HausdorffUpper is still a certified upper bound, only looser; it can be double.MaxValue where a triangle's bound could not be
+            /// resolved before the budget ran out (rounding in a degenerate triangle). NaN if the distance could not be computed (no input
+            /// triangles). The report's parallel loops (MeshHausdorffDistance) do not follow MaxThreads; its result does not depend on the threads.
             /// </summary>
             public double HausdorffLower = double.NaN, HausdorffUpper = double.NaN;
             /// <summary> the tolerance of the Hausdorff interval (0.1 UsedOffset) </summary>
@@ -331,12 +335,19 @@ namespace gs
         /// <summary> (tests) set up the snap pass before it runs </summary>
         internal Action<AlphaWrapSnapPass> ConfigureSnap;
         /// <summary>
-        /// the subdivision budget of the snap's Hausdorff report: min(64 T, max(2 T, SnapHausdorffMinSubdivisions)) for T triangles of both
-        /// meshes. Measured (net10.0, cloud container): about 25 us per subdivision, CertifiedUpper; the thin plate of 1e-4 of the diagonal at
-        /// Alpha = diagonal / 100, Offset 1e-4 (191k triangles) needs 1.36M to converge (31 s); the budget, 2^19 there, gives a certified upper
-        /// bound of about ten offsets in 8.7 s (benchmarks/WrapAccuracyProbe README)
+        /// the ceiling of the snap's Hausdorff report: SnapHausdorffBudget(T, this) subdivisions for T triangles of both meshes (tests lower it).
+        /// Measured (net10.0, cloud container, CertifiedUpper): about 15 to 25 us per subdivision, so 2^19 take about 7 to 13 s; the report's own
+        /// pass before the subdivisions (a distance query per vertex and a bound per triangle, in parallel) took 0.25 s for 191k triangles. The
+        /// thin plate of 1e-4 of the diagonal at Alpha = diagonal / 100, Offset 1e-4 (191k triangles) needs 1.36M subdivisions to converge (31 s);
+        /// with the ceiling it gives a certified upper bound of about ten offsets in 8.7 s (benchmarks/WrapAccuracyProbe README)
         /// </summary>
-        internal int SnapHausdorffMinSubdivisions = 1 << 19;
+        internal int SnapHausdorffMaxSubdivisions = 1 << 19;
+
+        /// <summary> the subdivision budget of the snap's Hausdorff report: min(64 T, ceiling) for T triangles of both meshes </summary>
+        internal static int SnapHausdorffBudget(long triangles, int ceiling)
+        {
+            return (int)Math.Max(1, Math.Min(64 * Math.Max(0, triangles), Math.Max(1, ceiling)));
+        }
 
         /// <summary> return true to cancel (checked during the refinement and the manifold step); null = never </summary>
         public Func<bool> CancelF = () => { return false; };
@@ -638,11 +649,10 @@ namespace gs
             snap_angles(snapped, report);
             report.HausdorffTolerance = 0.1 * UsedOffset;
             if (Mesh != null && Mesh.TriangleCount > 0 && snapped.TriangleCount > 0) {
-                long tris = (long)snapped.TriangleCount + Mesh.TriangleCount;
-                long budget = Math.Min(64 * tris, Math.Max(2 * tris, SnapHausdorffMinSubdivisions));
+                int budget = SnapHausdorffBudget((long)snapped.TriangleCount + Mesh.TriangleCount, SnapHausdorffMaxSubdivisions);
                 var hd = new MeshHausdorffDistance(snapped, Mesh) {
                     Symmetric = true, CertifiedUpper = true, Tolerance = report.HausdorffTolerance,
-                    MaxSubdivisions = (int)Math.Min(int.MaxValue, budget), CancelF = cancel };
+                    MaxSubdivisions = budget, CancelF = cancel };
                 bool computed = hd.Compute();
                 if (cancelSeen) {
                     Result = null;

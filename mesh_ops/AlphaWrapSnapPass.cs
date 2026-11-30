@@ -117,10 +117,11 @@ namespace gs
             grid = AlphaWrapFeaturePass.BuildGrid(Mesh);
         }
 
-        /// <summary> (tests) the checked move of vertex vid to x on Mesh as it is (true: moved) </summary>
+        /// <summary> (tests) the checked move of vertex vid to x on Mesh (true: moved); the grid is built on the first call and kept up to date by the moves </summary>
         internal bool TestMove(int vid, Vector3d x)
         {
-            Prepare();
+            if (grid == null)
+                Prepare();
             return try_move(vid, x);
         }
 

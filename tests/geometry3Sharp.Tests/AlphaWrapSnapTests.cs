@@ -200,9 +200,9 @@ namespace geometry3Sharp.Tests
             MeshTransforms.Scale(input, 1, 1, 0.01 * Math.Sqrt(200));
             var full = Wrap(input, true, 4, 10000);
             Assert.True(full.SnapReport.HausdorffConverged);
-            // a budget of 2 subdivisions per triangle (the floor of 2^19 lowered for the test): the interval is not narrowed to the tolerance,
+            // a ceiling of 6000 subdivisions (2^19 lowered for the test; it needs about 55000): the interval is not narrowed to the tolerance,
             // but it still contains the exact distance, so it contains the converged interval's lower end and the sampled distances
-            var cut = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 10000, SnapToInput = true, SnapHausdorffMinSubdivisions = 1 };
+            var cut = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 10000, SnapToInput = true, SnapHausdorffMaxSubdivisions = 6000 };
             Assert.True(cut.Compute());
             Assert.Equal("", Invariance.GeometricDifference(full.Result, cut.Result));
             MeshAlphaWrap.SnapToInputReport r = cut.SnapReport;
@@ -307,6 +307,72 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void RingCheck_TwoRingTrianglesCrossingEachOther_RefusesTheMove()
+        {
+            // a fan alone (no other triangles: only the pairs within the ring can be hit): 7 ring vertices at angles 2 pi i / 7, the centre moved to
+            // (0.25, 1, 0); no ring triangle turns by 90 degrees or becomes degenerate, but two of them cross each other
+            double[] radius = { 0.5, 0.5, 1.25, 1.25, 1.25, 1.25, 1.25 }, z = { 0, -0.5, -0.25, 0, 0.25, -0.5, -0.5 };
+            Func<DMesh3> fan = () => {
+                var m = new DMesh3();
+                int c = m.AppendVertex(Vector3d.Zero);
+                var r = new int[7];
+                for (int i = 0; i < 7; ++i)
+                    r[i] = m.AppendVertex(new Vector3d(radius[i] * Math.Cos(2 * Math.PI * i / 7), radius[i] * Math.Sin(2 * Math.PI * i / 7), z[i]));
+                for (int i = 0; i < 7; ++i) m.AppendTriangle(c, r[i], r[(i + 1) % 7]);
+                return m;
+            };
+            Vector3d x = new Vector3d(0.25, 1, 0);
+            DMesh3 before = fan();
+            Assert.Equal(0, MeshRepairMetrics.SelfIntersectionsAtMost(before, 10));
+            var pass = new AlphaWrapSnapPass(before, Box());
+            Assert.False(pass.TestMove(0, x));
+            Assert.Equal(1, pass.RefusedIntersection);
+            Assert.Equal(0, pass.RefusedFlip + pass.RefusedDegenerate);
+            DMesh3 crossing = fan();
+            Assert.True(new AlphaWrapSnapPass(crossing, Box()) { CheckIntersections = false }.TestMove(0, x));
+            Assert.True(MeshRepairMetrics.SelfIntersectionsAtMost(crossing, 10) > 0);
+        }
+
+        [Fact]
+        public void RingCheck_SeesTheTrianglesWhereAnEarlierMoveLeftThem()
+        {
+            // two octahedra: O at the origin, P at x = 10 (radius 0.5). First P's -x corner moves to (1.6, 0, 0): its triangles leave their boxes
+            // and reach in front of O. Then O's +x corner moves to (2, 0, 0): its spike runs into P's; the check must find P's triangles by their
+            // new boxes (one pass, one grid, kept up to date by the first move)
+            DMesh3 m = Octahedron();
+            DMesh3 p = Octahedron();
+            MeshTransforms.Scale(p, 0.5);
+            MeshTransforms.Translate(p, new Vector3d(10, 0, 0));
+            MeshEditor.Append(m, p);
+            int pTip = 6 + 2;                 // P's vertex at (-0.5, 0, 0) + (10, 0, 0)
+            Assert.Equal(new Vector3d(9.5, 0, 0), m.GetVertex(pTip));
+            Assert.Equal(new Vector3d(1, 0, 0), m.GetVertex(0));
+            var pass = new AlphaWrapSnapPass(m, Box());
+            Assert.True(pass.TestMove(pTip, new Vector3d(1.6, 0, 0)));
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            Assert.False(pass.TestMove(0, new Vector3d(2, 0, 0)));
+            Assert.Equal(1, pass.RefusedIntersection);
+            // the same second move on a fresh grid is refused too, and without the check it intersects
+            Assert.False(new AlphaWrapSnapPass(new DMesh3(m), Box()).TestMove(0, new Vector3d(2, 0, 0)));
+            DMesh3 crossing = new DMesh3(m);
+            Assert.True(new AlphaWrapSnapPass(crossing, Box()) { CheckIntersections = false }.TestMove(0, new Vector3d(2, 0, 0)));
+            Assert.Equal("self-intersections", MeshRobustRepair.NotCleanReason(crossing));
+        }
+
+        [Fact]
+        public void HausdorffBudget_IsCappedByTheCeiling()
+        {
+            const int ceiling = 1 << 19;
+            Assert.Equal(64 * 100, MeshAlphaWrap.SnapHausdorffBudget(100, ceiling));
+            Assert.Equal(64 * 8191, MeshAlphaWrap.SnapHausdorffBudget(8191, ceiling));
+            Assert.Equal(ceiling, MeshAlphaWrap.SnapHausdorffBudget(8192, ceiling));
+            Assert.Equal(ceiling, MeshAlphaWrap.SnapHausdorffBudget(1000000, ceiling));
+            Assert.Equal(ceiling, MeshAlphaWrap.SnapHausdorffBudget(4000000000L, ceiling));      // (64 T beyond int: no overflow)
+            Assert.Equal(1, MeshAlphaWrap.SnapHausdorffBudget(0, ceiling));
+            Assert.Equal(ceiling, new MeshAlphaWrap(Box()).SnapHausdorffMaxSubdivisions);
+        }
+
+        [Fact]
         public void RingCheck_ADegenerateRestTriangleInTheWay_RefusesTheMove()
         {
             // a collinear triangle (a separate part) inside the moved ring, in the box of its triangles: the exact test beyond shared vertices is not
@@ -365,10 +431,10 @@ namespace geometry3Sharp.Tests
             // a thin plate (1e-3 of its diagonal) at alpha d/4, offset d/300: without the exact intersection check the snap leaves self-intersections
             DMesh3 input = AlphaWrapFeaturePassTests.PolyCube(10, 10, 1, (x, y, z) => true);
             MeshTransforms.Scale(input, 1, 1, 1e-3 * Math.Sqrt(200));
-            var w = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300, SnapToInput = true, SnapHausdorffMinSubdivisions = 1 };
+            var w = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300, SnapToInput = true, SnapHausdorffMaxSubdivisions = 1 };
             Assert.True(w.Compute());
             AssertClean(w.Result, "with the check");
-            var off = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300, SnapToInput = true, SnapHausdorffMinSubdivisions = 1,
+            var off = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300, SnapToInput = true, SnapHausdorffMaxSubdivisions = 1,
                 ConfigureSnap = p => p.CheckIntersections = false };
             Assert.True(off.Compute());
             Assert.True(MeshRepairMetrics.SelfIntersectionsAtMost(off.Result, 10) > 0);
@@ -404,6 +470,10 @@ namespace geometry3Sharp.Tests
                 Assert.True(all.Compute());
                 Assert.Equal("", Invariance.GeometricDifference(one.Result, all.Result));
                 Assert.Equal(one.SnapReport.HausdorffUpper, all.SnapReport.HausdorffUpper);
+                Assert.Equal(one.SnapReport.HausdorffLower, all.SnapReport.HausdorffLower);
+                Assert.Equal(one.SnapReport.MovedFully, all.SnapReport.MovedFully);
+                Assert.Equal(one.SnapReport.MovedPartly, all.SnapReport.MovedPartly);
+                Assert.Equal(one.SnapReport.RefusedIntersection, all.SnapReport.RefusedIntersection);
             }
         }
 

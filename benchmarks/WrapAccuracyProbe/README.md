@@ -104,5 +104,5 @@ times are indicative). Before = the wrap, after = the wrap with `SnapToInput`; m
 
 Angle floors measured for the decision (the probe's safe snap with the floor variant, `results/snaplib_proc_floors.jsonl`): moved fully median / min / configurations at 95 %:
 per triangle as in the feature pass 86.3 % / 55.9 % / 19 of 66; global (the result's worst angle no worse than the wrap's or 10 / 150 degrees) 96.8 % / 78.6 % / 45; none 98.4 % / 81.4 % / 58.
-The Hausdorff budget (min(64 T, max(2 T, 2^19)) subdivisions for T triangles) replaced 64 per triangle, which took up to 87 s (plate 1e-4, d/100, offset 1e-4:
+The Hausdorff budget (min(64 T, 2^19) subdivisions for T triangles; the table's run had min(64 T, max(2 T, 2^19)), the same on every configuration here, all below 2^18 triangles) replaced 64 per triangle, which took up to 87 s (plate 1e-4, d/100, offset 1e-4:
 191k triangles, 1.36M subdivisions to converge).
