@@ -58,6 +58,17 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void GuardCell_IsTheCoarseCell_WithLocalRefinement()
+        {
+            // with local refinement only the cells around thin walls and gaps have UsedCellSize; a far part lies in unrefined cells, RefineFactor times
+            // larger (a solidify that refines, eg ThinPlates(6) at resolution 48 or 64 with RefineFactor 4, costs 3 to 7 s: the fields are set here)
+            var s = new MeshWindingNumberSolidify(new DMesh3()) { UsedCellSize = 0.25, RefineFactor = 4 };
+            Assert.Equal(1.0, MeshRobustRepair.guard_cell(s));
+            s.RefineFactor = 1;
+            Assert.Equal(0.25, MeshRobustRepair.guard_cell(s));
+        }
+
+        [Fact]
         public void MinVolumeIoUZero_TurnsTheGuardOff()
         {
             // the guard is one of the checks against the input: off with them (the blob of master)
@@ -76,19 +87,22 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        static MeshRobustRepairSolidifyGuard.Input P(DMesh3 m) { string skipped; return MeshRobustRepairSolidifyGuard.Parts(m, out skipped); }
+
         [Fact]
         public void Parts_TwoSeparableParts_VolumesAndDiagonals()
         {
-            var parts = MeshRobustRepairSolidifyGuard.Parts(Cubes(1));
+            var parts = P(Cubes(1)).Parts;
             Assert.Equal(2, parts.Count);
             foreach (var p in parts) {
+                Assert.True(p.HasVolume);
                 Assert.Equal(1.0, p.Volume, 12);
                 Assert.Equal(Math.Sqrt(3), p.Diagonal, 12);
                 Assert.Equal(12, p.Triangles);
             }
             // one component, or touching boxes: one part, nothing to judge
-            Assert.Null(MeshRobustRepairSolidifyGuard.Parts(MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5)));
-            Assert.Null(MeshRobustRepairSolidifyGuard.Parts(Cubes(1, 1.0)));
+            Assert.Null(P(MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5)));
+            Assert.Null(P(Cubes(1, 1.0)));
         }
 
         [Theory]
@@ -99,18 +113,54 @@ namespace geometry3Sharp.Tests
         [InlineData(0.7, true)]
         public void TooCoarse_VolumeBound(double volumeFactor, bool refused)
         {
-            var parts = MeshRobustRepairSolidifyGuard.Parts(Cubes(1));
+            var parts = P(Cubes(1));
             DMesh3 result = Cubes(Math.Pow(volumeFactor, 1.0 / 3));
             // a cell of 1: the cubes (diagonal 1.73) span fewer than 16 cells, both judged
             Assert.Equal(refused, MeshRobustRepairSolidifyGuard.TooCoarse(parts, result, 1));
         }
 
         [Fact]
+        public void Parts_OpenPartVolume_JudgedOnlyWhereTheOpeningIsSmall()
+        {
+            // a sphere without one triangle: the cone closure moves the volume by little, judged; a hemisphere bowl: by more than its volume, not judged
+            DMesh3 sphere = MeshRobustRepairFarPartSolidifyTests.SphereAndCube(10);
+            DMesh3 bowl = MeshRobustRepairFarPartSolidifyTests.BowlAndCube();
+            Assert.True(P(sphere).Parts[0].HasVolume);
+            Assert.False(P(bowl).Parts[0].HasVolume);
+            Assert.True(P(bowl).Parts[1].HasVolume);
+        }
+
+        [Fact]
+        public void Parts_AboveMaxComponents_Skipped()
+        {
+            DMesh3 m = new DMesh3();
+            for (int i = 0; i <= MeshRobustRepairSolidifyGuard.MaxComponents; ++i)
+                MeshEditor.Append(m, new TrivialBox3Generator { Box = new Box3d(new Vector3d(3 * i, 0, 0), new Vector3d(0.5, 0.5, 0.5)), NoSharedVertices = false }.Generate().MakeDMesh());
+            string skipped;
+            Assert.Null(MeshRobustRepairSolidifyGuard.Parts(m, out skipped));
+            Assert.Equal("too many components", skipped);
+            Assert.NotNull(MeshRobustRepairSolidifyGuard.Parts(Cubes(1), out skipped));
+            Assert.Equal("", skipped);
+        }
+
+        [Fact]
+        public void PartGuardSkipped_Reported()
+        {
+            var rr = MeshRobustRepairFarPartSolidifyTests.Rr(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150), 128);
+            rr.Apply();
+            Assert.Equal("", rr.PartGuardSkipped);
+            rr = MeshRobustRepairFarPartSolidifyTests.Rr(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150), 128);
+            rr.MinVolumeIoU = 0;
+            rr.Apply();
+            Assert.Equal("no volume checks", rr.PartGuardSkipped);
+        }
+
+        [Fact]
         public void TooCoarse_ResolvedPartsAreNotJudged()
         {
-            var parts = MeshRobustRepairSolidifyGuard.Parts(Cubes(1));
-            DMesh3 result = Cubes(Math.Pow(2, 1.0 / 3));
-            // diagonal 1.73 against 16 cells: judged at a cell of 0.11, not at 0.1
+            var parts = P(Cubes(1));
+            DMesh3 result = Cubes(Math.Pow(1.5, 1.0 / 3));
+            // diagonal 1.73 against 16 cells: judged at a cell of 0.11, not at 0.1 (the second cube 1.5 times its volume, its corners within 2 cells)
             Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(parts, result, 0.11));
             Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(parts, result, 0.1));
         }
@@ -118,16 +168,21 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void TooCoarse_MergedParts_Refused()
         {
-            var parts = MeshRobustRepairSolidifyGuard.Parts(Cubes(1));
-            // one box over both cubes: one component meets both parts
-            DMesh3 blob = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(50, 0, 0), 50.5);
+            var parts = P(Cubes(1));
+            // one bar from the first cube to the second: one component with surface at both parts
+            DMesh3 blob = new TrivialBox3Generator { Box = new Box3d(new Vector3d(50, 0, 0), new Vector3d(50.5, 0.5, 0.5)), NoSharedVertices = false }.Generate().MakeDMesh();
+            Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(parts, blob, 1));
+            // the same bar 3 cells away from both (y + 4): its vertices are within reach of no part, so it is no merge (nor a part's result)
+            MeshTransforms.Translate(blob, new Vector3d(0, 4, 0));
+            Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(parts, blob, 1));
+            blob = new TrivialBox3Generator { Box = new Box3d(new Vector3d(50, 0, 0), new Vector3d(50.5, 0.5, 0.5)), NoSharedVertices = false }.Generate().MakeDMesh();
             Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(parts, blob, 1));
         }
 
         [Fact]
         public void TooCoarse_LostPartIsLeftToTheLostPartCheck_AndBadCellsAreNotJudged()
         {
-            var parts = MeshRobustRepairSolidifyGuard.Parts(Cubes(1));
+            var parts = P(Cubes(1));
             DMesh3 onlyFirst = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
             Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(parts, onlyFirst, 1));
             DMesh3 result = Cubes(2);
@@ -143,7 +198,7 @@ namespace geometry3Sharp.Tests
             foreach (int k in new[] { -40, -10, 10, 40 }) {
                 double s = Math.Pow(2, k);
                 Func<DMesh3, DMesh3> sc = m => { var c = new DMesh3(m); MeshTransforms.Scale(c, s); return c; };
-                var parts = MeshRobustRepairSolidifyGuard.Parts(sc(Cubes(1)));
+                var parts = P(sc(Cubes(1)));
                 Assert.True(MeshRobustRepairSolidifyGuard.TooCoarse(parts, sc(Cubes(Math.Pow(1.3, 1.0 / 3))), s));
                 Assert.False(MeshRobustRepairSolidifyGuard.TooCoarse(parts, sc(Cubes(Math.Pow(1.2, 1.0 / 3))), s));
             }

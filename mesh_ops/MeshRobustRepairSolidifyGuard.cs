@@ -5,17 +5,25 @@ using g3;
 namespace gs
 {
     /// <summary>
-    /// The solidify guard of <see cref="MeshRobustRepair"/> (#1882): the solidify grid is sized from the box of all triangles, so where the parts of
-    /// the input lie far apart a cell can be as large as a small part, which the solidify then replaces by a blob (more volume than the part) or a
-    /// speck (less), both within about a cell of the part, which no other check sees (the lost-part check only asks whether the result reaches the
-    /// part). Here the solidify result is compared with the parts of its input: the input is split into separable parts as in
-    /// MeshRobustRepairLostParts (components whose boxes, padded by 1e-3 of their own diagonals, meet); a part is judged when its diagonal spans fewer
-    /// than MinPartCells cells (where the deviation of about a cell is not small against the part); the components of the result are assigned to the
-    /// parts whose boxes, padded by PartPaddingCells cells, they meet. The result is too coarse if a component meets two parts of which one is judged
-    /// (two parts merged), or if the volume of a judged part's components differs from the part's own by more than VolumeBound of it. Parts of less
-    /// than MinTriangles triangles, without extent or without positive volume (an open sheet) are not judged; a part the result does not reach is
-    /// left to the final lost-part check. Only for inputs of 2 to MeshRobustRepairLostParts.MaxComponents components. No parallel loop; the
-    /// arithmetic is sums and products of coordinates, exact under a scaling by 2^k (no underflow), so the decision is the same for a 2^k scaled input.
+    /// The per-part guard of <see cref="MeshRobustRepair"/> (#1882): the solidify grid and the wrap's alpha are sized from the box of all triangles,
+    /// so where the parts of the input lie far apart a cell can be as large as a small part, which the stage then replaces by a blob (more volume
+    /// than the part) or a speck (less), both within about a cell of the part, which no other check sees (the lost-part check only asks whether the
+    /// result reaches the part). Here the result is compared with the parts of the stage's input:
+    /// - the parts: the input split into separable parts as in MeshRobustRepairLostParts (components whose boxes, padded by 1e-3 of their own
+    ///   diagonals, meet), for 2 parts or more and at most MaxComponents components;
+    /// - a part is judged when its diagonal spans fewer than MinPartCells cells (where the deviation of about a cell is not small against it) and
+    ///   it has at least MinTriangles triangles;
+    /// - the result's vertices are assigned to the part of their nearest input triangle if it lies within PartReachCells cells (an AABB tree of the
+    ///   input; the geometry, not the parts' boxes, so a part beside the box corner of another is not taken for it);
+    /// - the result is too coarse if one of its components has vertices assigned to two parts of which one is judged (two parts merged), or if
+    ///   the volume of the components assigned to a judged part (each to the part most of its assigned vertices belong to) differs from the part's
+    ///   own by more than VolumeBound of it. The volume is judged only where the part has one: an open part's volume (closed by the cones to a
+    ///   point) moves with that point by up to |A| D / 3, A the vector area of its surface (that of its openings) and D its diagonal; it is judged
+    ///   only if that is at most WellDefinedShare of the volume (a sphere without one triangle: yes; a hemisphere bowl: no);
+    /// - a judged part that no component is assigned to is left to the final lost-part check.
+    /// No parallel loop; the arithmetic is sums and products of coordinates and the nearest-triangle query, exact under a scaling by 2^k (no
+    /// underflow), so the decision is the same for a 2^k scaled input. Cost: one AABB tree of the input and one nearest-triangle query per vertex of
+    /// the result, only when a part is judged.
     /// </summary>
     internal static class MeshRobustRepairSolidifyGuard
     {
@@ -23,92 +31,132 @@ namespace gs
         internal const double MinPartCells = 16;
         /// <summary> the largest relative difference of a judged part's volume in the result from its own (a sphere at 4 cells across its diagonal: 8 %) </summary>
         internal const double VolumeBound = 0.25;
-        /// <summary> the padding of a part's box, in cells, within which a component of the result belongs to it (the solidify moves the surface by about a cell) </summary>
-        internal const double PartPaddingCells = 2;
+        /// <summary> a vertex of the result belongs to the part of its nearest input triangle if it is within this many cells of it (the stage moves the surface by about a cell) </summary>
+        internal const double PartReachCells = 2;
+        /// <summary> an open part's volume is judged only if the cone closure can move it by at most this share (|A| D / 3 against the volume) </summary>
+        internal const double WellDefinedShare = 0.05;
         internal const int MinTriangles = MeshRobustRepairLostParts.MinTriangles;
+        /// <summary> above this many components (a soup, not a scene of parts) the guard does not judge; MeshRobustRepairLostParts.MaxComponents </summary>
+        internal const int MaxComponents = MeshRobustRepairLostParts.MaxComponents;
 
         internal sealed class Part
         {
             public AxisAlignedBox3d Box;
             public double Diagonal, Volume;
+            /// <summary> the volume is defined well enough to be judged (closed, or openings small against it) </summary>
+            public bool HasVolume;
             public int Triangles;
         }
 
-        /// <summary> the separable parts of the input (null for fewer than two parts or more than MeshRobustRepairLostParts.MaxComponents components) </summary>
-        internal static List<Part> Parts(DMesh3 input)
+        internal sealed class Input
         {
+            public DMesh3 Mesh;
+            public List<Part> Parts;
+            /// <summary> per triangle id of Mesh its part </summary>
+            public int[] PartOfTriangle;
+            DMeshAABBTree3 tree;
+            public DMeshAABBTree3 Tree { get { if (tree == null) tree = new DMeshAABBTree3(Mesh, true); return tree; } }
+        }
+
+        /// <summary> the separable parts of the input; null for fewer than two parts, and with skipped "too many components" above MaxComponents </summary>
+        internal static Input Parts(DMesh3 input, out string skipped)
+        {
+            skipped = "one part";
             if (input.TriangleCount == 0)
                 return null;
             int[] componentOf;
             List<AxisAlignedBox3d> boxes = MeshRepairMetrics.ComponentBoxes(input, out componentOf);
             int n = boxes.Count;
-            if (n < 2 || n > MeshRobustRepairLostParts.MaxComponents)
+            if (n > MaxComponents)
+                skipped = "too many components";
+            if (n < 2 || n > MaxComponents)
                 return null;
             int[] partOfComponent = group(boxes, MeshRobustRepairLostParts.BoxPadding, out int count);
             if (count < 2)
                 return null;
+            skipped = "";
             var parts = new List<Part>(count);
             for (int p = 0; p < count; ++p)
                 parts.Add(new Part() { Box = AxisAlignedBox3d.Empty });
-            for (int c = 0; c < n; ++c) {
-                Part part = parts[partOfComponent[c]];
-                part.Box.Contain(boxes[c]);
-            }
+            for (int c = 0; c < n; ++c)
+                parts[partOfComponent[c]].Box.Contain(boxes[c]);
             foreach (Part part in parts)
                 part.Diagonal = MeshRobustRepairLostParts.diagonal(part.Box);
-            // the signed volume of each part about its box centre (an open part: the volume of its surface closed by the cones to the centre)
+            // the signed volume of each part about its box centre, and the vector area of its surface (zero for a closed one)
+            var area = new Vector3d[count];
+            var partOfTriangle = new int[input.MaxTriangleID];
             foreach (int t in input.TriangleIndices()) {
                 Index3i tv = input.GetTriangle(t);
-                Part part = parts[partOfComponent[componentOf[tv.a]]];
+                int p = partOfComponent[componentOf[tv.a]];
+                partOfTriangle[t] = p;
+                Part part = parts[p];
                 part.Triangles++;
-                part.Volume += six_volume(input.GetVertex(tv.a), input.GetVertex(tv.b), input.GetVertex(tv.c), part.Box.Center);
+                Vector3d o = part.Box.Center, a = input.GetVertex(tv.a) - o, b = input.GetVertex(tv.b) - o, c = input.GetVertex(tv.c) - o;
+                part.Volume += a.Dot(b.Cross(c));
+                area[p] += (b - a).Cross(c - a);
             }
-            foreach (Part part in parts)
+            for (int p = 0; p < count; ++p) {
+                Part part = parts[p];
                 part.Volume /= 6;
-            return parts;
+                double spread = 0.5 * area[p].Length * part.Diagonal / 3;
+                // written so that a NaN is not judged
+                part.HasVolume = part.Volume > 0 && spread <= WellDefinedShare * part.Volume;
+            }
+            return new Input() { Mesh = input, Parts = parts, PartOfTriangle = partOfTriangle };
         }
 
         /// <summary>
-        /// true if the solidify result, made with the given finest cell size, does not keep a part of parts that its grid does not resolve (see the
-        /// class comment); false if no part is judged
+        /// true if the stage's result, made with the given cell size (the coarse cell of the solidify, or alpha), does not keep a part of the input
+        /// that the cell does not resolve (see the class comment); false if no part is judged
         /// </summary>
-        internal static bool TooCoarse(List<Part> parts, DMesh3 result, double cellSize)
+        internal static bool TooCoarse(Input input, DMesh3 result, double cellSize)
         {
-            if (parts == null || result == null || result.TriangleCount == 0 || !(cellSize > 0) || double.IsInfinity(cellSize))
+            if (input == null || result == null || result.TriangleCount == 0 || !(cellSize > 0) || double.IsInfinity(cellSize))
                 return false;
+            List<Part> parts = input.Parts;
             var judged = new bool[parts.Count];
             bool any = false;
             for (int p = 0; p < parts.Count; ++p) {
                 Part part = parts[p];
-                judged[p] = part.Triangles >= MinTriangles && part.Diagonal > 0 && part.Volume > 0 && part.Diagonal < MinPartCells * cellSize;
+                judged[p] = part.Triangles >= MinTriangles && part.Diagonal > 0 && part.Diagonal < MinPartCells * cellSize;
                 any |= judged[p];
             }
             if (any == false)
                 return false;
-            double pad = PartPaddingCells * cellSize;
-            var padded = new AxisAlignedBox3d[parts.Count];
-            for (int p = 0; p < parts.Count; ++p)
-                padded[p] = new AxisAlignedBox3d(parts[p].Box.Min - new Vector3d(pad, pad, pad), parts[p].Box.Max + new Vector3d(pad, pad, pad));
-            // the result's components: their boxes and signed volumes (about the box centre of the part they are assigned to)
+            double reach = PartReachCells * cellSize;
+            // per component of the result: how many of its vertices belong to each part (by the nearest input triangle within reach)
             int[] componentOf;
-            List<AxisAlignedBox3d> boxes = MeshRepairMetrics.ComponentBoxes(result, out componentOf);
-            var owner = new int[boxes.Count];
-            for (int c = 0; c < boxes.Count; ++c) {
+            int nc = MeshRepairMetrics.ComponentBoxes(result, out componentOf).Count;
+            var counts = new Dictionary<int, int>[nc];
+            DMeshAABBTree3 tree = input.Tree;
+            foreach (int v in result.VertexIndices()) {
+                if (result.GetVtxEdgeCount(v) == 0)
+                    continue;
+                double dsq;
+                int t = tree.FindNearestTriangle(result.GetVertex(v), out dsq);
+                // (the distance itself, not its square against reach^2: for a part far below the largest that square underflows)
+                if (t == DMesh3.InvalidID || !(Math.Sqrt(dsq) <= reach))
+                    continue;
+                int c = componentOf[v], p = input.PartOfTriangle[t];
+                if (counts[c] == null) counts[c] = new Dictionary<int, int>();
+                counts[c].TryGetValue(p, out int k);
+                counts[c][p] = k + 1;
+            }
+            var owner = new int[nc];
+            for (int c = 0; c < nc; ++c) {
                 owner[c] = -1;
-                int met = 0;
+                if (counts[c] == null)
+                    continue;
                 bool meetsJudged = false;
-                for (int p = 0; p < parts.Count; ++p) {
-                    if (meets(boxes[c], padded[p])) {
-                        if (met == 0) owner[c] = p;
-                        met++;
-                        meetsJudged |= judged[p];
-                    }
+                int best = -1, bestCount = 0;
+                foreach (var kv in counts[c]) {
+                    meetsJudged |= judged[kv.Key];
+                    if (kv.Value > bestCount || (kv.Value == bestCount && kv.Key < best)) { best = kv.Key; bestCount = kv.Value; }
                 }
-                // two parts in one component, one of them not resolved by the grid: merged
-                if (met > 1 && meetsJudged)
+                // real surface near two parts, one of them not resolved: merged
+                if (counts[c].Count > 1 && meetsJudged)
                     return true;
-                if (met > 1)
-                    owner[c] = -1;
+                owner[c] = best;
             }
             var volume = new double[parts.Count];
             var reached = new bool[parts.Count];
@@ -118,11 +166,12 @@ namespace gs
                 if (p < 0 || judged[p] == false)
                     continue;
                 reached[p] = true;
-                volume[p] += six_volume(result.GetVertex(tv.a), result.GetVertex(tv.b), result.GetVertex(tv.c), parts[p].Box.Center);
+                Vector3d o = parts[p].Box.Center, a = result.GetVertex(tv.a) - o, b = result.GetVertex(tv.b) - o, c = result.GetVertex(tv.c) - o;
+                volume[p] += a.Dot(b.Cross(c));
             }
             for (int p = 0; p < parts.Count; ++p) {
-                if (judged[p] == false || reached[p] == false)
-                    continue;       // (a part the result does not reach: the final lost-part check)
+                if (judged[p] == false || reached[p] == false || parts[p].HasVolume == false)
+                    continue;       // (a part the result does not reach: the final lost-part check; a part without a defined volume: the merge only)
                 double v = volume[p] / 6, own = parts[p].Volume;
                 // written as !(within), so that a NaN counts as too coarse
                 if (!(Math.Abs(v - own) <= VolumeBound * own))
@@ -167,12 +216,6 @@ namespace gs
             }
             count = index.Count;
             return partOf;
-        }
-
-        static double six_volume(Vector3d a, Vector3d b, Vector3d c, Vector3d o)
-        {
-            a -= o; b -= o; c -= o;
-            return a.Dot(b.Cross(c));
         }
 
         static bool meets(AxisAlignedBox3d a, AxisAlignedBox3d b)

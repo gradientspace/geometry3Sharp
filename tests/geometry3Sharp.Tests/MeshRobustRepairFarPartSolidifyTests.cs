@@ -29,6 +29,29 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // review B2 of #1987: an open hemisphere bowl (radius 1, the triangles below z = 0 removed) and a closed unit cube at x = 10
+        internal static DMesh3 BowlAndCube()
+        {
+            DMesh3 m = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
+            foreach (int t in m.TriangleIndices().ToList())
+                if (m.GetTriCentroid(t).z < 0)
+                    m.RemoveTriangle(t, true, false);
+            new MeshEditor(m).AppendMesh(MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(10, 0, 0), 0.5));
+            return m;
+        }
+
+        // review B1 of #1987: an open rod (17.3 x 1 x 1 half extents, along (1,1,1)) and a closed cube of half size h beside the corner of the rod's
+        // box (0.3 beyond its max x, at its min y and z): the cube lies in the rod's padded box, but about 25 from its surface
+        internal static DMesh3 RodAndCube(double h)
+        {
+            DMesh3 rod = new TrivialBox3Generator { Box = new Box3d(new Vector3d(10, 10, 10), new Vector3d(17.3, 1, 1)), NoSharedVertices = false }.Generate().MakeDMesh();
+            MeshTransforms.Rotate(rod, new Vector3d(10, 10, 10), new Quaterniond(Vector3d.AxisX, new Vector3d(1, 1, 1).Normalized));
+            rod.RemoveTriangle(3, true, false);
+            AxisAlignedBox3d b = rod.CachedBounds;
+            new MeshEditor(rod).AppendMesh(MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(b.Max.x + 0.3 + h, b.Min.y + h, b.Min.z + h), h));
+            return rod;
+        }
+
         internal static MeshRobustRepair Rr(DMesh3 m, int resolution) =>
             new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = resolution };
 
@@ -109,25 +132,96 @@ namespace geometry3Sharp.Tests
             AssertKeepsSphereAndCube(rr.Mesh, 150);
         }
 
+        // the parts' own volumes, each component of the result against its nearest input part (by box centre)
+        // each component of the result against the part whose centre is nearest (an open part's signed volume depends on the origin: the closed volumes are given)
+        void AssertPartsKept(DMesh3 result, (Vector3d centre, double volume)[] parts, double tolerance)
+        {
+            ResultChecks.AssertClosed(result);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(result));
+            DMesh3[] outs = MeshConnectedComponents.Separate(result);
+            Assert.Equal(parts.Length, outs.Length);
+            var seen = new HashSet<int>();
+            foreach (DMesh3 r in outs) {
+                int own = Enumerable.Range(0, parts.Length).OrderBy(i => parts[i].centre.Distance(r.CachedBounds.Center)).First();
+                Assert.True(seen.Add(own), "two components at one part");
+                double vr = ResultChecks.Volume(r), vo = parts[own].volume;
+                o.WriteLine($"part {vo:R}: result {vr:R}");
+                Assert.InRange(vr, (1 - tolerance) * vo, (1 + tolerance) * vo);
+            }
+        }
+
         [Theory]
-        [InlineData(150, 128)]
-        [InlineData(30, 16)]
-        public void Decision_InvariantOverSimilarities(double d, int resolution)
+        [InlineData(0.6)]
+        [InlineData(0.3)]
+        public void RodAndCubeInItsBox_SolidifyKept(double h)
+        {
+            // review B1 of #1987: the boxes meet, the surfaces do not (about 25 apart); master's correct solidify result is kept
+            DMesh3 scene = RodAndCube(h);
+            var rr = new MeshRobustRepair(new DMesh3(scene)) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            Assert.True(rr.Apply());
+            Assert.Equal("", rr.ResultReason);
+            Assert.True(rr.UsedSolidify);
+            AxisAlignedBox3d cube = MeshConnectedComponents.Separate(scene).OrderBy(c => c.CachedBounds.DiagonalLength).First().CachedBounds;
+            AssertPartsKept(rr.Mesh, new[] { (new Vector3d(10, 10, 10), 8 * 17.3), (cube.Center, 8 * h * h * h) }, 0.01);
+        }
+
+        [Fact]
+        public void BowlAndCube_SolidifyKept_NoThinShell()
+        {
+            // review B2 of #1987: the bowl's volume is not defined by its open surface (the cone closure moves it by more than itself); master's
+            // solidify (the half ball) is kept, not refused for the wrap's thin shell
+            var rr = Rr(BowlAndCube(), 16);
+            Assert.True(rr.Apply());
+            Assert.Equal("", rr.ResultReason);
+            Assert.True(rr.UsedSolidify);
+            Assert.False(rr.UsedAlphaWrap);
+            DMesh3[] comps = MeshConnectedComponents.Separate(rr.Mesh);
+            Assert.Equal(2, comps.Length);
+            double bowl = ResultChecks.Volume(comps.Single(c => c.CachedBounds.Center.x < 5));
+            o.WriteLine($"bowl solid {bowl:R}");
+            Assert.InRange(bowl, 0.8 * 2.09, 1.2 * 2.09);       // the half ball, not a shell
+        }
+
+        [Fact]
+        public void SmallPartNearButSeparate_Kept()
+        {
+            // a judged part (a cube of diagonal 0.35, about 15 cells at the default resolution) 0.3 from an open sphere: neither merged nor resized
+            DMesh3 scene = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
+            scene.RemoveTriangle(5, true, false);
+            new MeshEditor(scene).AppendMesh(MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(1.4, 0, 0), 0.1));
+            var rr = Rr(new DMesh3(scene), 128);
+            Assert.True(rr.Apply());
+            Assert.Equal("", rr.ResultReason);
+            Assert.True(rr.UsedSolidify);
+            AssertPartsKept(rr.Mesh, new[] { (Vector3d.Zero, SphereVolume()), (new Vector3d(1.4, 0, 0), 0.008) }, 0.05);
+        }
+
+        public static IEnumerable<object[]> InvarianceCases()
+        {
+            foreach (object[] name in Similarity.Names()) {
+                yield return new object[] { 150.0, 128, name[0] };
+                yield return new object[] { 30.0, 16, name[0] };
+            }
+        }
+
+        // one similarity per case (each Apply() of the d = 30 scene takes about 0.5 s)
+        [Theory]
+        [MemberData(nameof(InvarianceCases))]
+        public void Decision_InvariantOverSimilarities(double d, int resolution, string similarity)
         {
             DMesh3 scene = SphereAndCube(d);
             var refRr = Rr(new DMesh3(scene), resolution);
             bool refOk = refRr.Apply();
-            foreach (Similarity s in Similarity.All()) {
-                var rr = Rr(Invariance.Transformed(scene, s), resolution);
-                bool ok = rr.Apply();
-                Assert.True(ok == refOk, s.Name + ": Apply");
-                Assert.True(rr.ResultPath == refRr.ResultPath, s.Name + ": ResultPath " + rr.ResultPath);
-                Assert.True(rr.ResultReason == refRr.ResultReason, s.Name + ": ResultReason " + rr.ResultReason);
-                Assert.True(rr.WrapReason == refRr.WrapReason, s.Name + ": WrapReason " + rr.WrapReason);
-                // 2^k scales: the same result bit for bit
-                if (s.IsExact)
-                    Assert.Equal("", Invariance.Difference(refRr.Mesh, Invariance.MappedBack(rr.Mesh, s)));
-            }
+            Similarity s = Similarity.ByName(similarity);
+            var rr = Rr(Invariance.Transformed(scene, s), resolution);
+            bool ok = rr.Apply();
+            Assert.True(ok == refOk, s.Name + ": Apply");
+            Assert.True(rr.ResultPath == refRr.ResultPath, s.Name + ": ResultPath " + rr.ResultPath);
+            Assert.True(rr.ResultReason == refRr.ResultReason, s.Name + ": ResultReason " + rr.ResultReason);
+            Assert.True(rr.WrapReason == refRr.WrapReason, s.Name + ": WrapReason " + rr.WrapReason);
+            // 2^k scales: the same result bit for bit
+            if (s.IsExact)
+                Assert.Equal("", Invariance.Difference(refRr.Mesh, Invariance.MappedBack(rr.Mesh, s)));
         }
 
         [Fact]
