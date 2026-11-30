@@ -239,7 +239,7 @@ namespace gs
         public bool HasInconsistentOrientation;
         /// <summary> signed volume computed relative to the bounding-box center (power-of-two scaled against overflow/underflow) </summary>
         public double SignedVolume;
-        /// <summary> true when Closed is true, TriangleCount &gt; 0, and net signed volume is strictly negative (for multi-component meshes, Compute() checks per-cell winding via ExactMeshBoolean and honors DropThinInsideOut) </summary>
+        /// <summary> true when Closed is true, TriangleCount &gt; 0, and ExactPredicates.VolumeSign is strictly negative (for multi-component meshes, Compute() and Diagnose() also honor DropThinInsideOut) </summary>
         public bool IsInsideOut;
         /// <summary> bounding-box diagonal length of triangle-used vertices (0 when empty or non-finite) </summary>
         public double BoundingExtent;
@@ -247,6 +247,8 @@ namespace gs
         public double EstimatedThickness;
         /// <summary> overflow-safe volume-based thickness 2 * |V| / A computed in the normalized frame for ThinInputs parity </summary>
         internal double VolumeThickness;
+        /// <summary> (tests) elementary work steps taken by DiagnoseInput (vertex/triangle/edge visits, hash probes, BFS steps, exact volume sign) to assert O(V + T) scaling without wall-clock flakiness </summary>
+        internal long WorkSteps;
         /// <summary> true when WitnessPoint holds a finite 3D witness location for a detected defect </summary>
         public bool HasWitnessPoint;
         /// <summary> deterministic 3D witness point for the highest-priority defect on this input (Vector3d.Zero when HasWitnessPoint is false) </summary>
@@ -1304,11 +1306,14 @@ namespace gs
         /// <summary>
         /// Fast, non-mutating O(V + T) pre-flight diagnosis of the configured options and <see cref="Inputs"/> without
         /// running the exact boolean or modifying any input mesh. Populates <see cref="Report"/> (<c>InputDiagnostics</c>,
-        /// <c>Remediations</c>, <c>InputTriangles</c>, <c>InputClosed</c>, and <c>ThinInputs</c> when <see cref="MinThickness"/> &gt; 0)
+        /// <c>Remediations</c>, <c>InputTriangles</c>, <c>InputClosed</c>, <c>InputSnappedVertices</c> when <see cref="InputGrid"/> &gt; 0,
+        /// <c>DroppedInsideOutComponents</c> when thin inside-out components are dropped, and <c>ThinInputs</c> when <see cref="MinThickness"/> &gt; 0)
         /// and sets <see cref="Status"/> and <see cref="Error"/>. Returns true when no pre-flight refusal is detected
         /// (<see cref="Result"/> remains null because no boolean ran); returns false with structured remediations otherwise.
-        /// Note: inside-out pre-flight uses each closed input's net signed volume (it does not run ExactMeshBoolean's
-        /// per-cell winding check or DropThinInsideOut on multi-component meshes).
+        /// Note: applies <see cref="InputGrid"/> snapping (on copies) and runs <c>DropThinInsideOut</c> on closed candidate inputs
+        /// so multi-component inputs whose thin inside-out residue <see cref="Compute"/> drops are not refused here; does not run
+        /// <see cref="ExactMeshBoolean"/>'s per-cell winding check or the auto sheet-role cut on unstated open Difference tools
+        /// (which are flagged as <see cref="PipelineStatus.OpenInput"/> with a <c>set_input_role_sheet</c> remediation).
         /// </summary>
         public bool Diagnose()
         {
@@ -1346,6 +1351,41 @@ namespace gs
             int n = Inputs.Count;
             Report.InputTriangles = new int[n];
             Report.InputClosed = new bool[n];
+
+            // 1. Check non-finite upfront before InputGrid snapping (matching Compute() order), then snap copies when InputGrid > 0
+            List<DMesh3> given = Inputs;
+            if (InputGrid > 0) {
+                bool anyNonFinite = false;
+                for (int i = 0; i < n; ++i) {
+                    if (Cancellation.IsCancellationRequested) {
+                        Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                        fail(PipelineStatus.Cancelled, "cancelled", total);
+                        Report.ResultKind = SolidBooleanResultKind.None;
+                        populateRemediations();
+                        return false;
+                    }
+                    if (FindFirstNonFiniteVertex(Inputs[i]) >= 0) {
+                        anyNonFinite = true;
+                        break;
+                    }
+                }
+                if (!anyNonFinite) {
+                    given = new List<DMesh3>(n);
+                    for (int i = 0; i < n; ++i) {
+                        if (Cancellation.IsCancellationRequested) {
+                            Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                            fail(PipelineStatus.Cancelled, "cancelled", total);
+                            Report.ResultKind = SolidBooleanResultKind.None;
+                            populateRemediations();
+                            return false;
+                        }
+                        int moved;
+                        given.Add(Snapped(Inputs[i], InputGrid, out moved));
+                        Report.InputSnappedVertices += moved;
+                    }
+                }
+            }
+
             for (int i = 0; i < n; ++i) {
                 if (Cancellation.IsCancellationRequested) {
                     Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
@@ -1355,12 +1395,12 @@ namespace gs
                     return false;
                 }
                 Report.InputTriangles[i] = Inputs[i].TriangleCount;
-                SolidBooleanInputDiagnosis diag = DiagnoseInput(Inputs[i], i);
+                SolidBooleanInputDiagnosis diag = DiagnoseInput(given[i], i);
                 Report.InputClosed[i] = diag.Closed;
                 Report.InputDiagnostics.Add(diag);
             }
 
-            // 1. Non-finite coordinates always fail upfront as InvalidInput
+            // 1b. Non-finite coordinates always fail upfront as InvalidInput
             for (int i = 0; i < n; ++i) {
                 SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
                 if (!diag.Finite) {
@@ -1374,6 +1414,30 @@ namespace gs
                 }
             }
 
+            // 1c. Parity with Compute()'s DropThinInsideOut: only run on closed non-sheet inputs that would otherwise
+            // trigger InsideOutInput or ThinInput, so normal positive-volume inputs pay zero overhead.
+            var effectiveDiag = new SolidBooleanInputDiagnosis[n];
+            for (int i = 0; i < n; ++i)
+                effectiveDiag[i] = Report.InputDiagnostics[i];
+            if (!AllowInsideOutInputs && Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                bool[] dropCandidates = null;
+                for (int i = 0; i < n; ++i) {
+                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
+                    if (diag.Closed && !statedSheet(i) && (diag.IsInsideOut || (MinThickness > 0 && diag.VolumeThickness < MinThickness))) {
+                        if (dropCandidates == null)
+                            dropCandidates = new bool[n];
+                        dropCandidates[i] = true;
+                    }
+                }
+                if (dropCandidates != null) {
+                    List<DMesh3> afterDrop = DropThinInsideOut(given, dropCandidates, Report.DroppedInsideOutComponents);
+                    for (int i = 0; i < n; ++i) {
+                        if (!object.ReferenceEquals(afterDrop[i], given[i]))
+                            effectiveDiag[i] = DiagnoseInput(afterDrop[i], i);
+                    }
+                }
+            }
+
             // 2. Thin inputs measurement & refusal / TreatAsEmpty (matches Compute() priority before orientation/open/inside-out)
             bool[] droppedAsThin = null;
             if (MinThickness > 0) {
@@ -1383,7 +1447,7 @@ namespace gs
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i))
                         continue;
-                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
                     double t = diag.VolumeThickness;
                     if (t < MinThickness) {
                         Report.ThinInputs.Add(new SolidBooleanThinInput { Index = i, Volume = diag.SignedVolume, Area = diag.SurfaceArea, Thickness = t, Closed = diag.Closed });
@@ -1418,7 +1482,7 @@ namespace gs
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
                         continue;
-                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
                     if (diag.HasInconsistentOrientation) {
                         string detail = diag.InconsistentOrientationFlipCount > 0
                             ? diag.InconsistentOrientationFlipCount + " triangle(s) disagree across manifold edges; Orientation = Refuse"
@@ -1437,7 +1501,7 @@ namespace gs
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
                         continue;
-                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    SolidBooleanInputDiagnosis diag = effectiveDiag[i];
                     if (!diag.Closed && !(Orientation != ExactMeshBoolean.OrientationModes.Refuse && diag.ClosedIgnoringOrientation))
                         openIdx.Add(i);
                 }
@@ -1446,7 +1510,7 @@ namespace gs
                     var labels = new List<string>(openIdx.Count);
                     foreach (int idx in openIdx)
                         labels.Add(idx.ToString(inv));
-                    SolidBooleanInputDiagnosis firstOpen = Report.InputDiagnostics[openIdx[0]];
+                    SolidBooleanInputDiagnosis firstOpen = effectiveDiag[openIdx[0]];
                     fail(PipelineStatus.OpenInput, (openIdx.Count == 1 ? "input " : "inputs ") + string.Join(", ", labels) + (openIdx.Count == 1 ? " is" : " are") +
                         " not closed (InputRepair is Refuse; first open input " + firstOpen.Index + " has " + firstOpen.BoundaryEdgeCount + " boundary edge(s) in " +
                         firstOpen.BoundaryLoopCount + " loop(s)). State what the input is: an open cutting surface used as the tool of a Difference gets the role Sheet (InputRoles); " +
@@ -1457,13 +1521,13 @@ namespace gs
                 }
             }
 
-            // 5. Inside-out closed non-sheet active inputs
+            // 5. Inside-out closed non-sheet active inputs (after DropThinInsideOut parity)
             if (!AllowInsideOutInputs && Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
                 var insideOut = new List<int>();
                 for (int i = 0; i < n; ++i) {
                     if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
                         continue;
-                    if (Report.InputDiagnostics[i].IsInsideOut)
+                    if (effectiveDiag[i].IsInsideOut)
                         insideOut.Add(i);
                 }
                 if (insideOut.Count > 0) {
@@ -5706,14 +5770,14 @@ namespace gs
             return (t.a == u && t.b == v) || (t.b == u && t.c == v) || (t.c == u && t.a == v);
         }
 
-        // Exact volume sign of a closed mesh via ExactPredicates.VolumeSign (used only when double volume is near zero).
-        static int exactVolumeSignOf(DMesh3 mesh)
+        // Certified volume sign of a closed mesh via ExactPredicates.VolumeSign (proven floating-point filter + exact BigInteger fallback).
+        static int exactVolumeSignOf(DMesh3 mesh, ref long workSteps)
         {
             int maxV = mesh.MaxVertexID;
             var map = new int[maxV];
             for (int i = 0; i < maxV; ++i)
                 map[i] = -1;
-            var xyz = new List<double>(mesh.VertexCount * 3);
+            var xyz = new double[mesh.VertexCount * 3];
             var corners = new int[mesh.TriangleCount * 3];
             int ci = 0;
             int nextV = 0;
@@ -5726,12 +5790,16 @@ namespace gs
                         mapped = nextV++;
                         map[vid] = mapped;
                         Vector3d p = mesh.GetVertex(vid);
-                        xyz.Add(p.x); xyz.Add(p.y); xyz.Add(p.z);
+                        int o = 3 * mapped;
+                        xyz[o] = p.x; xyz[o + 1] = p.y; xyz[o + 2] = p.z;
                     }
                     corners[ci++] = mapped;
                 }
             }
-            return ExactPredicates.VolumeSign(xyz.ToArray(), corners);
+            if (nextV * 3 < xyz.Length)
+                Array.Resize(ref xyz, nextV * 3);
+            workSteps += mesh.TriangleCount;
+            return ExactPredicates.VolumeSign(xyz, corners);
         }
 
         /// <summary>
@@ -5752,6 +5820,7 @@ namespace gs
                 Finite = true
             };
 
+            long workSteps = 0;
             int maxV = mesh.MaxVertexID;
             int maxT = mesh.MaxTriangleID;
             int tCount = mesh.TriangleCount;
@@ -5771,10 +5840,12 @@ namespace gs
             for (int vid = 0; vid < maxV; ++vid) {
                 if (!mesh.IsVertex(vid))
                     continue;
+                workSteps++;
                 Vector3d p = mesh.GetVertex(vid);
                 if (!IsFinite(p.x) || !IsFinite(p.y) || !IsFinite(p.z)) {
                     d.Finite = false;
                     d.NonFiniteVertexId = vid;
+                    d.WorkSteps = workSteps;
                     return d;
                 }
                 if (tCount == 0 || mesh.GetVtxEdgeCount(vid) == 0)
@@ -5803,6 +5874,7 @@ namespace gs
             if (tCount == 0) {
                 d.Closed = true;
                 d.ClosedIgnoringOrientation = true;
+                d.WorkSteps = workSteps;
                 return d;
             }
 
@@ -5859,6 +5931,7 @@ namespace gs
                 for (int tid = 0; tid < maxT; ++tid) {
                     if (!mesh.IsTriangle(tid))
                         continue;
+                    workSteps++;
                     if (firstTid < 0)
                         firstTid = tid;
                     Index3i tv = mesh.GetTriangle(tid);
@@ -5878,6 +5951,7 @@ namespace gs
                 for (int tid = 0; tid < maxT; ++tid) {
                     if (!mesh.IsTriangle(tid))
                         continue;
+                    workSteps++;
                     if (firstTid < 0)
                         firstTid = tid;
                     Index3i tv = mesh.GetTriangle(tid);
@@ -5910,6 +5984,7 @@ namespace gs
             for (int eid = 0; eid < maxE; ++eid) {
                 if (!mesh.IsEdge(eid))
                     continue;
+                workSteps++;
                 Index2i et = mesh.GetEdgeT(eid);
                 if (et.b == DMesh3.InvalidID) { fastClosedConsistent = false; break; }
                 Index2i ev = mesh.GetEdgeV(eid);
@@ -5957,6 +6032,7 @@ namespace gs
                     ulong h = (ulong)hxBits * 11400714819323198485UL ^ (ulong)hyBits * 14029467366897019727UL ^ (ulong)hzBits * 1609587929392839161UL;
                     int slot = (int)((h ^ (h >> 33)) & (ulong)vMask);
                     while (true) {
+                        workSteps++;
                         int existing = vTable[slot] - 1;
                         if (existing < 0) {
                             vTable[slot] = vid + 1;
@@ -6008,6 +6084,7 @@ namespace gs
                         ulong kh = (ulong)key * 11400714819323198485UL;
                         int slot = (int)((kh ^ (kh >> 32)) & (ulong)eMask);
                         while (true) {
+                            workSteps++;
                             long cur = eKeys[slot];
                             if (cur == 0) {
                                 eKeys[slot] = key;
@@ -6044,6 +6121,7 @@ namespace gs
                     long key = eKeys[slot];
                     if (key == 0)
                         continue;
+                    workSteps++;
                     int cnt = eCount[slot];
                     int dir = eDirSum[slot];
                     if (dir != 0)
@@ -6165,6 +6243,7 @@ namespace gs
                         double areaPos = 0, areaNeg = 0;
                         int cntPos = 0, cntNeg = 0;
                         while (qh < qt) {
+                            workSteps++;
                             int cur = queue[qh++];
                             sbyte s = side[cur];
                             if (s > 0) { areaPos += triAreaNorm[cur]; cntPos++; }
@@ -6202,13 +6281,9 @@ namespace gs
                 d.HasInconsistentOrientation = d.ClosedIgnoringOrientation && !d.Closed;
             }
 
-            // Inside-out check for closed meshes (exact fallback when double volume is near cancellation threshold)
-            if (d.Closed && tCount > 0) {
-                if (Math.Abs(vol6Norm) <= 1e-12 * area2Norm)
-                    d.IsInsideOut = exactVolumeSignOf(mesh) < 0;
-                else
-                    d.IsInsideOut = vol6Norm < 0;
-            }
+            // Inside-out check for closed meshes via ExactPredicates.VolumeSign (certified filter + exact BigInteger fallback)
+            if (d.Closed && tCount > 0)
+                d.IsInsideOut = exactVolumeSignOf(mesh, ref workSteps) < 0;
 
             // Overflow/underflow-safe volume thickness 2*|V|/A in the normalized frame (reused for ThinInputs parity)
             double volThickness = area2Norm > 0 ? ExactPoint3.ScaleB(2.0 * Math.Abs(vol6Norm / 6.0) / (0.5 * area2Norm), -shift) : 0;
@@ -6252,6 +6327,7 @@ namespace gs
                 }
             }
 
+            d.WorkSteps = workSteps;
             return d;
         }
 

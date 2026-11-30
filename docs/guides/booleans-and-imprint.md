@@ -720,6 +720,46 @@ if (!pipeline.Compute() && pipeline.Status == SolidBooleanPipeline.PipelineStatu
 
 **Cost of `ExactQuantities` and `TopologyPreservation`.** Either flag makes the pipeline set `RecordCertificate` on its boolean, so the boolean records its exact result (the pieces, their points and labels) and keeps the arrangement alive until the checks have run: the peak memory holds the arrangement next to the result, and the recording is paid on every run with the flag, also when the checks pass. The checks themselves are one pass over the kept pieces (interval volume and area, serial) and a union-find over the exact mesh for the components and the Euler characteristic, once for the exact result and once per later snapshot. When the fast interval is not tight (width above `1e-11` of the value, as on a thin result far from the origin), the quantities are recomputed in `BigInteger` per component, which costs more the longer the exact points are. Measured once, on a machine loaded by other work (medians of six runs, `SolidBooleanPipeline` union of two spheres of 192 to 588 triangles each, results of 404 to 1014 triangles): `None` 12 to 24 ms, `ExactQuantities | TopologyPreservation` 21 to 33 ms, `Standard` 29 to 42 ms (the two older checks add the rest), and 15 to 25 % more allocated memory with the two new flags. These are small inputs and a noisy machine, so read them as the order of magnitude (the new flags cost about as much as the boolean itself on a small input), not as a benchmark; the cost grows with the number of kept pieces and the size of the exact points, like the boolean.
 
+### Pre-Flight Diagnosis, Structured Remediations & Non-Finite Refusal
+
+Before committing to an exact boolean, call `SolidBooleanPipeline.Diagnose()` to inspect the configured options and `Inputs` without mutating any mesh or running `ExactMeshBoolean`. Both `Diagnose()` and `Compute()` populate typed, deterministic remediation suggestions in `Report.Remediations`.
+
+- **Example:** [SolidBooleanDiagnoseExample.cs](../examples/SolidBooleanDiagnoseExample.cs)
+- **Benchmark:** `dotnet run --project benchmarks/SolidBooleanBenchmark -c Release -- diagnose` ([SolidBooleanBenchmark README](../../benchmarks/SolidBooleanBenchmark/README.md))
+
+#### Upfront non-finite refusal
+
+Both `Compute()` and `Diagnose()` scan every vertex of every input (`VertexIndices()`, including isolated vertices) for `NaN` or `Infinity` before snapping, dropping thin components, or early-exiting via `ThinInputs = TreatAsEmpty`. Any non-finite vertex fails immediately with `PipelineStatus.InvalidInput` (`Result == null`), names the input index and vertex ID in `Error`, and emits an `InspectOnly` remediation (`fix_non_finite_coordinates` with `TargetInput` and `Metrics["vertex_id"]`). Note that this intentionally refuses runs that previously exited early as empty when a thin operand was paired with a non-finite operand under `ThinInputs = TreatAsEmpty`.
+
+#### Pre-flight `Diagnose()` and `SolidBooleanInputDiagnosis`
+
+`Diagnose()` runs an $O(V + T)$ non-mutating pass over `Inputs` (fast direct edge loop for clean closed manifold meshes; open-addressing welded-vertex and welded-edge scan plus degree-2 orientation BFS for unwelded soups, holes, sheets, and flipped faces) and fills `Report.InputDiagnostics` (one `SolidBooleanInputDiagnosis` per input), `Report.InputTriangles`, `Report.InputClosed`, `Report.InputSnappedVertices` (when `InputGrid > 0`), `Report.DroppedInsideOutComponents` (when thin inside-out residues are dropped), `Report.ThinInputs` (when `MinThickness > 0`), and `Report.Remediations`. `Result` stays `null`.
+
+- **Per-input fields (`SolidBooleanInputDiagnosis`):** `Index`, `IsNull`, `VertexCount`, `TriangleCount`, `Finite`, `NonFiniteVertexId`, `HasSubnormalCoordinates`, `OutsideRoundingRange` (nonzero triangle-used coordinates outside `SafeRounding`'s `[2^-200, 2^200]` normal range), `MaxAbsCoordinate`, `MinPositiveCoordinate`, `Closed` (matches `ExactMeshBoolean.IsWindingClosed`), `ClosedIgnoringOrientation`, `BoundaryEdgeCount`, `BoundaryLoopCount`, `BoundaryLength`, `BoundaryLengthRatio` (`BoundaryLength / sqrt(SurfaceArea)`), `SurfaceArea`, `InconsistentOrientationFlipCount`, `HasInconsistentOrientation`, `SignedVolume`, `IsInsideOut` (decided via `ExactPredicates.VolumeSign`'s certified filter + exact fallback), `BoundingExtent`, `EstimatedThickness` (`2|V|/A` closed, `2A/L` open), `HasWitnessPoint`, and deterministic 3D `WitnessPoint`.
+- **Parity with `Compute()`:** `Diagnose()` validates options, checks non-finite coordinates first, applies `InputGrid` snapping on copies (without mutating `Inputs`), runs `DropThinInsideOut` on closed candidate inputs that would otherwise trigger `InsideOutInput` or `ThinInput` (so multi-component meshes whose thin inside-out residue `Compute()` drops are not refused by `Diagnose()`), applies `MinThickness` / `ThinInputs` (including `TreatAsEmpty` early success), then checks `InconsistentOrientation`, `OpenInput`, and `InsideOutInput`. Because `Diagnose()` does not run `ExactMeshBoolean`, it does not perform per-cell winding checks on self-overlapping multi-component meshes or attempt the auto sheet-role cut on unstated open `Difference` tools (which it flags as `OpenInput` with `set_input_role_sheet`).
+- **Inside-out lock on `ConfigureBoolean`:** When `!AllowInsideOutInputs`, `SolidBooleanPipeline` forces `CountInsideOutCells = true` after the caller's `ConfigureBoolean` callback (both single-pass and `BatchUnion` merge nodes) while leaving `SafeRounding` configurable.
+
+#### Structured remediations (`Report.Remediations` and `RemediationRiskClass`)
+
+`Report.Remediations` is a list of `SolidBooleanRemediation` records emitted on every refusal (`Status != PipelineStatus.Success`) and on actionable `Success` warnings (`InputsWithWindingOutsideZeroOne`, `EmptyAfterRounding`, `SolidWithContacts`, `SolidNotClean`, `ThinComponentsKept > 0`, reduction `StopReason` other than `NotReduced`/`TargetReached`/`EmptyResult`, and `OutsideRoundingRange` advisory diagnostics). Each record carries `ActionId`, `Risk` (`RemediationRiskClass`), `RequiresIntentConfirmation`, `TargetInput` (`-1` for pipeline-wide actions), `ParameterDelta` (suggested `SolidBooleanPipeline` option settings), `Assumption`, `Metrics`, and optional `HasWitnessPoint` / `WitnessPoint`. All `Refuse` defaults and `Report.Clean` (`NotCleanReason.Length == 0`) remain unchanged.
+
+| `RemediationRiskClass` | Meaning | Typical examples |
+|---|---|---|
+| `GeometryPreserving` | Keeps exact input geometry; adjusts configuration, budgets, or retries | `use_single_reduction_criterion`, `disable_pair_contacts`, `increase_max_pieces`, `disable_min_thickness`, `retry_without_cancellation` |
+| `BoundedGeometryChange` | Modifies input or output geometry within an explicit tolerance | `enable_grid_after_rounding`, `snap_inputs_to_grid`, `enable_sheet_extension`, `separate_self_contacts`, `enable_pair_contacts_auto`, `filter_thin_solids`, `relax_max_deviation` |
+| `IntentDependent` | Geometry alone cannot decide intent; requires caller confirmation (`RequiresIntentConfirmation = true`) | `set_input_role_sheet`, `set_input_repair_auto`, `set_input_repair_robust`, `thicken_open_sheet`, `orient_by_nesting`, `orient_by_area_majority`, `allow_inside_out_inputs`, `set_uncut_side_outside`, `treat_thin_inputs_as_empty` |
+| `InspectOnly` | Diagnostic / witness only; caller must inspect or fix the input geometry | `fix_non_finite_coordinates`, `rescale_inputs_into_rounding_range`, `inspect_open_boundary`, `inspect_sheet_rim`, `inspect_rounding_defect`, `inspect_invented_surface`, `inspect_rounding_volume_change`, `inspect_topology_change` |
+
+```csharp
+var pipeline = new SolidBooleanPipeline(solid, openBox, ExactMeshBoolean.Operations.Union);
+if (!pipeline.Diagnose()) {
+    SolidBooleanInputDiagnosis d = pipeline.Report.InputDiagnostics[1];
+    Console.WriteLine($"Input 1: closed={d.Closed}, boundaryEdges={d.BoundaryEdgeCount}, loops={d.BoundaryLoopCount}");
+    foreach (SolidBooleanRemediation r in pipeline.Report.Remediations)
+        Console.WriteLine($"  {r.ActionId} [{r.Risk}] confirm={r.RequiresIntentConfirmation} target={r.TargetInput}: {r.Assumption}");
+}
+```
+
 ---
 
 ## Face Provenance, Triangle Groups & Attribute Transfer

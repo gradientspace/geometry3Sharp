@@ -456,30 +456,57 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Diagnose_100kTriangleMesh_CompletesUnder20ms()
+        public void Diagnose_ScalesLinearlyWithTriangleCount()
         {
-            // 6 * 2 * (93-1)^2 = 101,568 triangles
-            DMesh3 denseSphere = new Sphere3Generator_NormalizedCube { EdgeVertices = 93, Radius = 2.0 }.Generate().MakeDMesh();
-            Assert.True(denseSphere.TriangleCount >= 100000, $"Expected >= 100k triangles, got {denseSphere.TriangleCount}");
-
-            // Warm up JIT once on a tiny mesh
-            var warm = new SolidBooleanPipeline(new[] { RemBox(Vector3d.Zero, Vector3d.One) }, U);
-            Assert.True(warm.Diagnose());
-
-            var p = new SolidBooleanPipeline(new[] { denseSphere }, U);
-            var times = new double[5];
-            for (int r = 0; r < times.Length; ++r) {
-                var sw = Stopwatch.StartNew();
-                bool ok = p.Diagnose();
-                sw.Stop();
-                Assert.True(ok);
-                Assert.True(p.Report.InputDiagnostics[0].Closed);
-                Assert.Equal(denseSphere.TriangleCount, p.Report.InputDiagnostics[0].TriangleCount);
-                times[r] = sw.Elapsed.TotalMilliseconds;
+            // Fast path (clean closed welded spheres): 6*2*(n-1)^2 triangles -> 6,912 / 27,648 / 101,568 tris (~4x / ~14.7x).
+            // Count elementary steps (SolidBooleanInputDiagnosis.WorkSteps) rather than wall-clock time so loaded runners never flake.
+            int[] fastSizes = { 25, 49, 93 };
+            var fastTris = new int[fastSizes.Length];
+            var fastSteps = new long[fastSizes.Length];
+            for (int k = 0; k < fastSizes.Length; ++k) {
+                DMesh3 sphere = new Sphere3Generator_NormalizedCube { EdgeVertices = fastSizes[k], Radius = 2.0 }.Generate().MakeDMesh();
+                var p = new SolidBooleanPipeline(new[] { sphere }, U);
+                Assert.True(p.Diagnose(), p.Error);
+                SolidBooleanInputDiagnosis d = p.Report.InputDiagnostics[0];
+                Assert.True(d.Closed);
+                Assert.Equal(sphere.TriangleCount, d.TriangleCount);
+                fastTris[k] = d.TriangleCount;
+                fastSteps[k] = d.WorkSteps;
+                Assert.True(d.WorkSteps > 2L * d.TriangleCount, $"WorkSteps counter too low: {d.WorkSteps} for {d.TriangleCount} tris");
             }
-            Array.Sort(times);
-            double medianMs = times[times.Length / 2];
-            Assert.True(medianMs < 20.0, $"Diagnose() on {denseSphere.TriangleCount} triangles took median {medianMs:F2} ms (limit < 20 ms)");
+            Assert.True(fastTris[2] >= 100000, $"Expected >= 100k triangles, got {fastTris[2]}");
+            double fastPerTriSmall = (double)fastSteps[0] / fastTris[0];
+            double fastPerTriLarge = (double)fastSteps[2] / fastTris[2];
+            Assert.True(fastPerTriLarge <= 1.25 * fastPerTriSmall,
+                $"Fast path superlinear: {fastPerTriSmall:F2} steps/tri ({fastTris[0]} tris) vs {fastPerTriLarge:F2} steps/tri ({fastTris[2]} tris)");
+
+            // General open-addressing path (unwelded triangle soup: forces vertex & edge hash-table probing): 3,072 / 12,288 / 49,152 tris (4x / 16x).
+            int[] soupSizes = { 17, 33, 65 };
+            var soupTris = new int[soupSizes.Length];
+            var soupSteps = new long[soupSizes.Length];
+            for (int k = 0; k < soupSizes.Length; ++k) {
+                DMesh3 welded = new Sphere3Generator_NormalizedCube { EdgeVertices = soupSizes[k], Radius = 2.0 }.Generate().MakeDMesh();
+                var soup = new DMesh3();
+                foreach (int tid in welded.TriangleIndices()) {
+                    Index3i tv = welded.GetTriangle(tid);
+                    int a = soup.AppendVertex(welded.GetVertex(tv.a));
+                    int b = soup.AppendVertex(welded.GetVertex(tv.b));
+                    int c = soup.AppendVertex(welded.GetVertex(tv.c));
+                    soup.AppendTriangle(a, b, c);
+                }
+                var p = new SolidBooleanPipeline(new[] { soup }, U);
+                Assert.True(p.Diagnose(), p.Error);
+                SolidBooleanInputDiagnosis d = p.Report.InputDiagnostics[0];
+                Assert.True(d.Closed);
+                Assert.Equal(soup.TriangleCount, d.TriangleCount);
+                soupTris[k] = d.TriangleCount;
+                soupSteps[k] = d.WorkSteps;
+                Assert.True(d.WorkSteps > 4L * d.TriangleCount, $"Soup WorkSteps counter too low: {d.WorkSteps} for {d.TriangleCount} tris");
+            }
+            double soupPerTriSmall = (double)soupSteps[0] / soupTris[0];
+            double soupPerTriLarge = (double)soupSteps[2] / soupTris[2];
+            Assert.True(soupPerTriLarge <= 1.5 * soupPerTriSmall,
+                $"General soup path superlinear: {soupPerTriSmall:F2} steps/tri ({soupTris[0]} tris) vs {soupPerTriLarge:F2} steps/tri ({soupTris[2]} tris)");
         }
 
         [Fact]
@@ -971,6 +998,333 @@ namespace geometry3Sharp.Tests
             Assert.True(hugeDev.Compute(), hugeDev.Error);
             AssertRunRemediationsValid(hugeDev.Report.Remediations);
             Assert.DoesNotContain(hugeDev.Report.Remediations, r => r.ParameterDelta.Values.Any(v => v.Contains("Infinity")));
+        }
+
+        [Fact]
+        public void NonFinite_ThinDifferenceWithIsolatedNaNVertex_RefusesInvalidInput()
+        {
+            // Pins the deliberate owner-rule behavior change from pre-5A master:
+            // Difference(1x1x1e-4 thin box, box with one isolated NaN vertex), MinThickness = 1e-2, TreatAsEmpty
+            // previously exited early via TreatAsEmpty with Success; upfront non-finite validation now refuses it as InvalidInput.
+            DMesh3 thinBox = RemBox(Vector3d.Zero, new Vector3d(1.0, 1.0, 1e-4));
+            DMesh3 nanBox = RemBox(new Vector3d(0.2, 0.2, -1.0), new Vector3d(0.8, 0.8, 1.0));
+            int nanVid = nanBox.AppendVertex(new Vector3d(double.NaN, 0.0, 0.0));
+
+            var diag = new SolidBooleanPipeline(thinBox, nanBox, D) {
+                MinThickness = 1e-2,
+                ThinInputs = SolidBooleanPipeline.ThinInputModes.TreatAsEmpty
+            };
+            Assert.False(diag.Diagnose());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InvalidInput, diag.Status);
+            Assert.Contains("input 1", diag.Error);
+            Assert.Contains("vertex " + nanVid, diag.Error);
+            Assert.Contains(diag.Report.Remediations, r => r.ActionId == "fix_non_finite_coordinates" && r.TargetInput == 1);
+            AssertRunRemediationsValid(diag.Report.Remediations);
+
+            var comp = new SolidBooleanPipeline(thinBox, nanBox, D) {
+                MinThickness = 1e-2,
+                ThinInputs = SolidBooleanPipeline.ThinInputModes.TreatAsEmpty
+            };
+            Assert.False(comp.Compute());
+            Assert.Null(comp.Result);
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InvalidInput, comp.Status);
+            Assert.Contains("input 1", comp.Error);
+            Assert.Contains("vertex " + nanVid, comp.Error);
+            Assert.Contains(comp.Report.Remediations, r => r.ActionId == "fix_non_finite_coordinates" && r.TargetInput == 1);
+            AssertRunRemediationsValid(comp.Report.Remediations);
+        }
+
+        [Fact]
+        public void Diagnose_ThinInsideOutSliverPlusSolidBox_MatchesComputeSuccess()
+        {
+            // Review item #3 reproducer: input 0 = inverted 20x20x1e-6 sliver + 0.001^3 positive box, unioned with a positive box.
+            // Net signed volume of input 0 is negative, yet Compute() drops the thin inside-out sliver via DropThinInsideOut and succeeds.
+            // Diagnose() must also run DropThinInsideOut so it does not refuse what Compute() accepts, without mutating inputs.
+            DMesh3 input0 = RemBox(new Vector3d(0, 0, 0), new Vector3d(20.0, 20.0, 1e-6), invert: true);
+            DMesh3 tinySolid = RemBox(new Vector3d(5.0, 5.0, 1.0), new Vector3d(5.001, 5.001, 1.001));
+            MeshEditor.Append(input0, tinySolid);
+            DMesh3 input1 = RemBox(new Vector3d(10.0, 10.0, 10.0), new Vector3d(11.0, 11.0, 11.0));
+
+            int vBefore = input0.VertexCount;
+            int tBefore = input0.TriangleCount;
+
+            var pDiag = new SolidBooleanPipeline(input0, input1, U);
+            Assert.True(pDiag.Diagnose(), pDiag.Status + ": " + pDiag.Error);
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, pDiag.Status);
+            Assert.Single(pDiag.Report.DroppedInsideOutComponents);
+            Assert.Equal(0, pDiag.Report.DroppedInsideOutComponents[0].Input);
+            Assert.Equal(vBefore, input0.VertexCount);
+            Assert.Equal(tBefore, input0.TriangleCount);
+
+            var pComp = new SolidBooleanPipeline(input0, input1, U);
+            Assert.True(pComp.Compute(), pComp.Status + ": " + pComp.Error);
+            Assert.NotNull(pComp.Result);
+            Assert.True(pComp.Result.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(pComp.Result));
+            Assert.Single(pComp.Report.DroppedInsideOutComponents);
+
+            // Control: when the inverted sliver is the ONLY component of input 0, DropThinInsideOut keeps it,
+            // so both Diagnose() and Compute() still refuse with InsideOutInput.
+            DMesh3 onlySliver = RemBox(new Vector3d(0, 0, 0), new Vector3d(20.0, 20.0, 1e-6), invert: true);
+            var pOnlyDiag = new SolidBooleanPipeline(onlySliver, input1, U);
+            Assert.False(pOnlyDiag.Diagnose());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InsideOutInput, pOnlyDiag.Status);
+            var pOnlyComp = new SolidBooleanPipeline(onlySliver, input1, U);
+            Assert.False(pOnlyComp.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InsideOutInput, pOnlyComp.Status);
+        }
+
+        [Fact]
+        public void Diagnose_AppliesInputGridSnap_MatchesComputeWithoutMutatingInputs()
+        {
+            double grid = ExactPoint3.ScaleB(1.0, -7); // 1/128 = 0.0078125 (power of two)
+
+            // Case A: a thin box (thickness 1e-4) that snaps flat (thickness 0 < MinThickness) on InputGrid = 2^-7.
+            DMesh3 box = RemBox(new Vector3d(0, 0, 0), new Vector3d(1.0, 1.0, 1e-4));
+            DMesh3 solid = RemBox(new Vector3d(2, 0, 0), new Vector3d(3, 1, 1));
+            Vector3d[] snapBefore = box.VertexIndices().Select(v => box.GetVertex(v)).ToArray();
+
+            var pThinDiag = new SolidBooleanPipeline(box, solid, U) {
+                InputGrid = grid,
+                MinThickness = 5e-5,
+                ThinInputs = SolidBooleanPipeline.ThinInputModes.Refuse
+            };
+            Assert.False(pThinDiag.Diagnose());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.ThinInput, pThinDiag.Status);
+            Assert.True(pThinDiag.Report.InputSnappedVertices > 0);
+            Assert.Equal(snapBefore, box.VertexIndices().Select(v => box.GetVertex(v)).ToArray());
+
+            var pThinComp = new SolidBooleanPipeline(box, solid, U) {
+                InputGrid = grid,
+                MinThickness = 5e-5,
+                ThinInputs = SolidBooleanPipeline.ThinInputModes.Refuse
+            };
+            Assert.False(pThinComp.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.ThinInput, pThinComp.Status);
+
+            // Case B: unwelded box with a 1e-4 vertex crack that snaps closed on InputGrid = 2^-7 -> both Diagnose() and Compute() accept.
+            DMesh3 cracked = new DMesh3();
+            DMesh3 baseBox = RemBox(Vector3d.Zero, new Vector3d(1, 1, 1));
+            bool crackedOne = false;
+            foreach (int tid in baseBox.TriangleIndices()) {
+                Index3i tv = baseBox.GetTriangle(tid);
+                Vector3d a = baseBox.GetVertex(tv.a), b = baseBox.GetVertex(tv.b), c = baseBox.GetVertex(tv.c);
+                if (!crackedOne && a == Vector3d.Zero) {
+                    a = new Vector3d(1e-4, 0, 0);
+                    crackedOne = true;
+                }
+                cracked.AppendTriangle(cracked.AppendVertex(a), cracked.AppendVertex(b), cracked.AppendVertex(c));
+            }
+            Assert.False(SolidBooleanPipeline.DiagnoseInput(cracked, 0).Closed);
+
+            var pClosedDiag = new SolidBooleanPipeline(cracked, solid, U) { InputGrid = grid };
+            Assert.True(pClosedDiag.Diagnose(), pClosedDiag.Status + ": " + pClosedDiag.Error);
+            Assert.True(pClosedDiag.Report.InputClosed[0]);
+            Assert.True(pClosedDiag.Report.InputSnappedVertices > 0);
+
+            var pClosedComp = new SolidBooleanPipeline(cracked, solid, U) { InputGrid = grid };
+            Assert.True(pClosedComp.Compute(), pClosedComp.Status + ": " + pClosedComp.Error);
+            Assert.NotNull(pClosedComp.Result);
+            Assert.True(pClosedComp.Result.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(pClosedComp.Result));
+        }
+
+        [Fact]
+        public void GridRetry_Failure_RestoresFirstFailureRemediationWitness()
+        {
+            // Kills hand mutant M5 (removing restoreRemediationContext(firstDiag) after a failed gridRetry).
+            // A stated cutting sheet at x = 1e6 + 5 + 0.35*cell ends deep inside [1e6, 1e6+10]^3:
+            // both the unsnapped first run and the grid-snapped retry fail with SheetRefused (RimInsideWorkpiece),
+            // but the retry's witness lies on the snapped grid. The returned remediation must restore the first failure's unsnapped witness.
+            DMesh3 work = RemBox(new Vector3d(1e6, 0, 0), new Vector3d(1e6 + 10.0, 10.0, 10.0));
+            double cell = SolidBooleanPipeline.DataGrid(new[] { work });
+            Assert.True(cell > 0);
+            double rimX = 1e6 + 5.0 + 0.35 * cell;
+
+            var sheet = new DMesh3();
+            int v0 = sheet.AppendVertex(new Vector3d(1e6 - 2.0, -2.0, 5.0));
+            int v1 = sheet.AppendVertex(new Vector3d(rimX, -2.0, 5.0));
+            int v2 = sheet.AppendVertex(new Vector3d(rimX, 12.0, 5.0));
+            int v3 = sheet.AppendVertex(new Vector3d(1e6 - 2.0, 12.0, 5.0));
+            sheet.AppendTriangle(v0, v1, v2);
+            sheet.AppendTriangle(v0, v2, v3);
+
+            var roles = new List<ExactMeshBoolean.InputRole> {
+                ExactMeshBoolean.InputRole.Solid,
+                ExactMeshBoolean.InputRole.Sheet
+            };
+
+            var noGrid = new SolidBooleanPipeline(work, sheet, D) {
+                InputRoles = roles,
+                AutomaticSteps = SolidBooleanPipeline.AutomaticStepModes.None
+            };
+            Assert.False(noGrid.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.BooleanFailed, noGrid.Status);
+            Assert.Equal(ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece, noGrid.SheetReason);
+            SolidBooleanRemediation refRem = noGrid.Report.Remediations.First(r => r.ActionId == "inspect_sheet_rim");
+            Assert.True(refRem.HasWitnessPoint);
+            Assert.Equal(1, refRem.TargetInput);
+
+            var withGrid = new SolidBooleanPipeline(work, sheet, D) {
+                InputRoles = roles,
+                AutomaticSteps = SolidBooleanPipeline.AutomaticStepModes.Grid
+            };
+            Assert.False(withGrid.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.BooleanFailed, withGrid.Status);
+            Assert.Equal(ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece, withGrid.SheetReason);
+            Assert.Contains(withGrid.Report.Route, s => s.Name == "Grid" && s.Change.Contains("failed too"));
+            SolidBooleanRemediation retryRem = withGrid.Report.Remediations.First(r => r.ActionId == "inspect_sheet_rim");
+            Assert.True(retryRem.HasWitnessPoint);
+            Assert.Equal(refRem.TargetInput, retryRem.TargetInput);
+            Assert.Equal(refRem.WitnessPoint, retryRem.WitnessPoint);
+            AssertRunRemediationsValid(withGrid.Report.Remediations);
+        }
+
+        [Fact]
+        public void InsideOut_PositiveNetVolumeWithThickInvertedComponent_TargetsCorrectInput()
+        {
+            // Kills hand mutant M7 (dropping lastInsideOutInputs assignment from the boolean in both single-pass and BatchUnion).
+            // Input 1 has a large positive box (+1000) plus a thick inverted box (-8): net signed volume is +992 > 0,
+            // so DiagnoseInput(input1).IsInsideOut is false, and only lastInsideOutInputs from ExactMeshBoolean identifies input 1.
+            DMesh3 good0 = RemBox(Vector3d.Zero, new Vector3d(1, 1, 1));
+            DMesh3 mixed1 = RemBox(new Vector3d(0.5, 0, 0), new Vector3d(10.5, 10, 10));
+            MeshEditor.Append(mixed1, RemBox(new Vector3d(20, 0, 0), new Vector3d(22, 2, 2), invert: true));
+            Assert.False(SolidBooleanPipeline.DiagnoseInput(mixed1, 1).IsInsideOut);
+
+            // Single-pass
+            var single = new SolidBooleanPipeline(good0, mixed1, U);
+            Assert.False(single.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InsideOutInput, single.Status);
+            Assert.NotEmpty(single.Report.Remediations);
+            Assert.All(single.Report.Remediations, r => Assert.Equal(1, r.TargetInput));
+            AssertRunRemediationsValid(single.Report.Remediations);
+
+            // BatchUnion (3+ inputs so ForceBatched uses runBatchUnion)
+            DMesh3 good2 = RemBox(new Vector3d(50, 0, 0), new Vector3d(51, 1, 1));
+            var batched = new SolidBooleanPipeline(new[] { good0, mixed1, good2 }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched
+            };
+            Assert.False(batched.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InsideOutInput, batched.Status);
+            Assert.NotEmpty(batched.Report.Remediations);
+            Assert.All(batched.Report.Remediations, r => Assert.Equal(1, r.TargetInput));
+            AssertRunRemediationsValid(batched.Report.Remediations);
+        }
+
+        [Fact]
+        public void BatchUnion_LeafExactQuantitiesDrift_EmitsRoundingVolumeRemediation()
+        {
+            // Kills hand mutant M8 (dropping the BatchUnion ExactQuantities prefix mapping into failedVerificationChecks).
+            // Leaf 1's thin-plates union drifts > MaxRoundingVolumeChange while the disjoint root merge has zero drift.
+            List<DMesh3> plates = RoundingThinVolumeTests.ThinPlates(
+                RoundingThinVolumeTests.TA, RoundingThinVolumeTests.E, RoundingThinVolumeTests.Dz);
+            DMesh3 farA = RemBox(new Vector3d(99, 99, 99), new Vector3d(101, 101, 101));
+            DMesh3 farB = RemBox(new Vector3d(100, 99, 99), new Vector3d(102, 101, 101));
+
+            var p = new SolidBooleanPipeline(new List<DMesh3> { plates[0], plates[1], farA, farB }, U) {
+                BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched,
+                Verification = SolidBooleanPipeline.VerificationModes.ExactQuantities
+            };
+            Assert.False(p.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.VerificationFailed, p.Status);
+            Assert.Contains("ExactQuantities (batch leaf", p.Error);
+            Assert.Contains(p.Report.Remediations, r => r.ActionId == "inspect_rounding_volume_change");
+            Assert.DoesNotContain(p.Report.Remediations, r => r.ActionId == "inspect_verification_failure");
+            AssertRunRemediationsValid(p.Report.Remediations);
+        }
+
+        [Fact]
+        public void DiagnoseInput_ExactVolumeSign_DecidesWhenDoubleVolumeCancels()
+        {
+            // Kills hand mutant M10 (replacing exactVolumeSignOf(mesh) < 0 with vol6Norm < 0).
+            // Tiny inverted cube [0, 2^-30]^3 (vol = -2^-90) is appended BEFORE two exact-cancelling unit cubes (+1 and -1):
+            // floating-point accumulation swallows -2^-90 into +1 and cancels to 0.0 (vol6Norm < 0 is false),
+            // whereas ExactPredicates.VolumeSign proves the exact volume is strictly negative.
+            double tiny = ExactPoint3.ScaleB(1.0, -30);
+            DMesh3 negCancel = RemBox(Vector3d.Zero, new Vector3d(tiny, tiny, tiny), invert: true);
+            MeshEditor.Append(negCancel, RemBox(new Vector3d(0, 0, 0), new Vector3d(1, 1, 1)));
+            MeshEditor.Append(negCancel, RemBox(new Vector3d(2, 0, 0), new Vector3d(3, 1, 1), invert: true));
+
+            SolidBooleanInputDiagnosis dNeg = SolidBooleanPipeline.DiagnoseInput(negCancel, 0);
+            Assert.True(dNeg.Closed);
+            Assert.Equal(0.0, dNeg.SignedVolume);
+            Assert.True(dNeg.IsInsideOut);
+
+            // Control: tiny positive cube FIRST + cancelling pair -> exact volume > 0 -> IsInsideOut must be false
+            DMesh3 posCancel = RemBox(Vector3d.Zero, new Vector3d(tiny, tiny, tiny), invert: false);
+            MeshEditor.Append(posCancel, RemBox(new Vector3d(0, 0, 0), new Vector3d(1, 1, 1)));
+            MeshEditor.Append(posCancel, RemBox(new Vector3d(2, 0, 0), new Vector3d(3, 1, 1), invert: true));
+
+            SolidBooleanInputDiagnosis dPos = SolidBooleanPipeline.DiagnoseInput(posCancel, 0);
+            Assert.True(dPos.Closed);
+            Assert.Equal(0.0, dPos.SignedVolume);
+            Assert.False(dPos.IsInsideOut);
+        }
+
+        [Fact]
+        public void Diagnose_TreatAsEmptyEarlySuccess_SkipsDownstreamRefusals()
+        {
+            // Kills hand mutant M11 (disabling Diagnose()'s TreatAsEmpty early success).
+            // Input 0 is thin (dropped under TreatAsEmpty), while Input 1 is a thick inverted box (not thin, would fail InsideOutInput).
+            // Both Intersection and Difference (with thin Input 0) exit early with Success in Compute() and Diagnose().
+            DMesh3 thinBox = RemBox(Vector3d.Zero, new Vector3d(1.0, 1.0, 1e-4));
+            DMesh3 invertedThick = RemBox(new Vector3d(0, 0, 0), new Vector3d(2, 2, 2), invert: true);
+
+            foreach (var op in new[] { I, D }) {
+                var diag = new SolidBooleanPipeline(thinBox, invertedThick, op) {
+                    MinThickness = 1e-2,
+                    ThinInputs = SolidBooleanPipeline.ThinInputModes.TreatAsEmpty
+                };
+                Assert.True(diag.Diagnose(), $"{op} Diagnose failed: {diag.Status} {diag.Error}");
+                Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, diag.Status);
+                Assert.Single(diag.Report.ThinInputs);
+                Assert.Equal(0, diag.Report.ThinInputs[0].Index);
+
+                var comp = new SolidBooleanPipeline(thinBox, invertedThick, op) {
+                    MinThickness = 1e-2,
+                    ThinInputs = SolidBooleanPipeline.ThinInputModes.TreatAsEmpty
+                };
+                Assert.True(comp.Compute(), $"{op} Compute failed: {comp.Status} {comp.Error}");
+                Assert.NotNull(comp.Result);
+                Assert.Equal(0, comp.Result.TriangleCount);
+                Assert.Equal(SolidBooleanResultKind.EmptyAfterRounding, comp.Report.ResultKind);
+            }
+        }
+
+        [Fact]
+        public void OpenInputRemediations_ExcludeStatedSheetInput()
+        {
+            // Kills hand mutant M12 (removing !statedSheet(i) filter in OpenInput remediations).
+            // Input 0: closed solid; Input 1: open cutting sheet explicitly stated as Sheet; Input 2: open solid missing a face.
+            // OpenInput remediations must target only input 2, never the stated sheet (input 1).
+            DMesh3 closedWork = RemBox(Vector3d.Zero, new Vector3d(2, 2, 2));
+            DMesh3 cuttingSheet = RemFlatSheet(1.0, -1.0, 3.0);
+            DMesh3 openTool = RemOpenBoxMissingTop(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5));
+            var roles = new List<ExactMeshBoolean.InputRole> {
+                ExactMeshBoolean.InputRole.Solid,
+                ExactMeshBoolean.InputRole.Sheet,
+                ExactMeshBoolean.InputRole.Solid
+            };
+
+            var diag = new SolidBooleanPipeline(new[] { closedWork, cuttingSheet, openTool }, D) {
+                InputRoles = roles,
+                InputRepair = SolidBooleanPipeline.InputRepairModes.Refuse
+            };
+            Assert.False(diag.Diagnose());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, diag.Status);
+            Assert.Contains(diag.Report.Remediations, r => r.TargetInput == 2);
+            Assert.DoesNotContain(diag.Report.Remediations, r => r.TargetInput == 1);
+            AssertRunRemediationsValid(diag.Report.Remediations);
+
+            var comp = new SolidBooleanPipeline(new[] { closedWork, cuttingSheet, openTool }, D) {
+                InputRoles = roles,
+                InputRepair = SolidBooleanPipeline.InputRepairModes.Refuse
+            };
+            Assert.False(comp.Compute());
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, comp.Status);
+            Assert.Contains(comp.Report.Remediations, r => r.TargetInput == 2);
+            Assert.DoesNotContain(comp.Report.Remediations, r => r.TargetInput == 1);
+            AssertRunRemediationsValid(comp.Report.Remediations);
         }
     }
 }
