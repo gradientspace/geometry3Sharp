@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using g3;
+using gs;
 using Xunit;
 
 namespace geometry3Sharp.Tests
@@ -288,6 +289,13 @@ namespace geometry3Sharp.Tests
             double shift = PolyhedralGeodesicDistance.TurnShift(E, d, h, double.MaxValue);
             Assert.True(shift >= exact, $"{shift:E6} below the exact shift {exact:E6}");
             Assert.True(shift <= 1.5 * exact, $"{shift:E6}: too wide");
+            // at and below the threshold m <= 64 Eps (computed) the end is unbounded: the cap, never a negative or infinite shift (with the
+            // denominator m - 8 Eps the threshold carries the bound: m in (0, 8 Eps] would divide by a negative number or zero)
+            foreach (double mt in new[] { 4.0, 8.0, 30.0, 60.0 }) {
+                double hh = 1, tau = E * (1 + E * E), dd = (1 - mt * Eps) * hh / tau;
+                double r = PolyhedralGeodesicDistance.TurnShift(E, dd, hh, 1e300);
+                Assert.True(r == 1e300, $"m about {mt} Eps: {r:E3} instead of the cap");
+            }
         }
 
         // ---- the pivot excess of a vertex recorded beyond the interval (#1936): |S P| + |P v| - |S v| against the reference, never below it
@@ -299,11 +307,78 @@ namespace geometry3Sharp.Tests
                 double scale = Math.Pow(10, rnd.Next(-3, 4)), far = s % 3 == 0 ? Math.Pow(10, 3 + 3 * rnd.NextDouble()) : 1;
                 double sx = scale * far * (rnd.NextDouble() - 0.5), sy = -scale * far * rnd.NextDouble(), px = scale * rnd.NextDouble();
                 double vx = scale * rnd.NextDouble(), vy = s % 2 == 0 ? 0 : scale * rnd.NextDouble();
-                double ex = PolyhedralGeodesicDistance.PivotExcess(sx, sy, px, vx, vy);
+                // (the record's own length may use the clamped y of the origin, min(Sy, 0), the pivot's the stored one)
+                double syV = s % 5 == 0 ? 0 : sy, syP = s % 5 == 0 ? scale * 1e-9 * rnd.NextDouble() : sy;
+                double ex = PolyhedralGeodesicDistance.PivotExcess(sx, syP, syV, px, vx, vy);
                 X zero = X.Of(0);
-                X a = Dist(X.Of(sx), X.Of(sy), X.Of(px), zero), b = Dist(X.Of(px), zero, X.Of(vx), X.Of(vy)), c = Dist(X.Of(sx), X.Of(sy), X.Of(vx), X.Of(vy));
+                X a = Dist(X.Of(sx), X.Of(syP), X.Of(px), zero), b = Dist(X.Of(px), zero, X.Of(vx), X.Of(vy)), c = Dist(X.Of(sx), X.Of(syV), X.Of(vx), X.Of(vy));
                 double need = (a + b - c).ToDouble();
                 Assert.True(need <= ex, $"case {s}: the path through the end is {need:E6} longer, the excess {ex:E6}");
+            }
+        }
+
+        // ---- realisability of every record during a run (#1936, bound review of #1943): a vertex recorded beyond a window's interval (RecordEnds,
+        // Propagate's third vertex, MakeChild's collapse onto an end vertex q) carries the excess of the real path through the interval's end.
+        // A later, better window usually replaces such a record, so a finished run hides it: the runs are stopped at every window budget (the
+        // records then stay as they are) and every tentative distance plus its xi must reach the certified oracle's lower bound
+        [Fact]
+        public void EveryRecordDuringARun_IsRealisableWithinItsXi()
+        {
+            var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var distF = typeof(PolyhedralGeodesicDistance).GetField("dist", bf); var xiF = typeof(PolyhedralGeodesicDistance).GetField("xiV", bf);
+            var expF = typeof(PolyhedralGeodesicDistance).GetField("scaleExp", bf);
+            int checkedRecords = 0;
+            foreach (var (m, flat) in RecordMeshes()) {
+                // the lower bound: the certified oracle, or on a flat strip (convex) the straight distance, which is exact there (the oracle
+                // does not finish on strips this thin)
+                double[] lower = new double[m.MaxVertexID];
+                if (flat) { foreach (int v in m.VertexIndices()) lower[v] = m.GetVertex(v).Distance(m.GetVertex(0)); }
+                else {
+                    var orc = new ExactMeshGeodesicDistance(m);
+                    Assert.Equal(ExactMeshGeodesicDistance.Result.Ok, orc.Compute(new[] { 0 }));
+                    lower = orc.Lower;
+                }
+                var full = new PolyhedralGeodesicDistance(m); full.Compute(new[] { 0 });
+                long W = full.Windows;
+                double ext = m.CachedBounds.MaxDim;
+                for (long b = 1; b <= W; b += Math.Max(1, W / 150)) {
+                    var g = new PolyhedralGeodesicDistance(m) { MaxWindows = b };
+                    g.Compute(new[] { 0 });
+                    var dist = (double[])distF.GetValue(g); var xi = (double[])xiF.GetValue(g); double up = Math.Pow(2, (int)expF.GetValue(g));
+                    foreach (int v in m.VertexIndices()) {
+                        if (!(dist[v] < double.PositiveInfinity)) continue;
+                        double d = dist[v] * up, x = xi[v] * up;
+                        Assert.True(d + x >= lower[v] - 1e-12 * ext, $"budget {b}: vertex {v} recorded {d:R} with xi {x:E3}, below the lower bound {lower[v]:R}");
+                        ++checkedRecords;
+                    }
+                }
+            }
+            Assert.True(checkedRecords > 10000, $"{checkedRecords} records");
+        }
+
+        // where the lowering records occur: a grid with two columns 1e-6 and 1e-7 apart on a terrain (PolyhedralGeodesicPathTests.ColumnGap) and
+        // thin flat strips
+        static IEnumerable<(DMesh3, bool)> RecordMeshes()
+        {
+            Func<double, double, double> terrain = (x, y) => 3 * Math.Sin(x * 10 / 7 + 1) * Math.Sin(y * 10 / 5) + 0.8 * Math.Sin(x * 10 * 1.3) * Math.Cos(y * 10 * 1.1);
+            foreach (double gap in new[] { 1e-6, 1e-7 }) {          // (the oracle does not finish at 1e-8)
+                var xs = new List<double>(); for (int i = 0; i < 9; ++i) { xs.Add(i / 8.0); if (i == 4) xs.Add(i / 8.0 + gap); }
+                int nx = xs.Count, ny = 9; var m = new DMesh3();
+                for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) m.AppendVertex(new Vector3d(xs[i], j / 8.0, terrain(xs[i], j / 8.0)));
+                for (int j = 0; j < ny - 1; ++j) for (int i = 0; i < nx - 1; ++i) {
+                    int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                    if (((i + j) & 1) == 0) { m.AppendTriangle(a, b, d); m.AppendTriangle(a, d, c); } else { m.AppendTriangle(a, b, c); m.AppendTriangle(b, d, c); }
+                }
+                yield return (m, false);
+            }
+            foreach (double h in new[] { 1e-5, 1e-7 }) {
+                const int nx = 7, ny = 5; var m = new DMesh3();
+                for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) m.AppendVertex(new Vector3d(-1 + 2.0 * i / (nx - 1), -h + 2 * h * j / (ny - 1), 0));
+                for (int j = 0; j < ny - 1; ++j) for (int i = 0; i < nx - 1; ++i) {
+                    int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                    if (((i + j) & 1) == 0) { m.AppendTriangle(a, b, d); m.AppendTriangle(a, d, c); } else { m.AppendTriangle(a, b, c); m.AppendTriangle(b, d, c); }
+                }
+                yield return (m, true);
             }
         }
 
