@@ -1113,12 +1113,10 @@ namespace g3
             RemainingDegenerate = bad.Count;
             List<List<int>> contactsLeft = PointIdF != null && atPosition != null ? false_contacts() : null;
             RemainingFalseContacts = contactsLeft != null ? contactsLeft.Count : 0;
-            int at = bad.Count > 0 ? bad[0] : pairs.Count > 0 ? pairs[0].a : -1;
-            if (at >= 0 && Mesh.IsTriangle(at)) {
+            int at = FirstDefectTriangle(bad, pairs);
+            if (at >= 0) {
                 RemainingDefectAt = Mesh.GetTriCentroid(at);
                 RemainingDefectLocated = true;
-            } else if (at >= 0) {
-                // (the first triangle of the defects is gone: no place is given, and not the place of another defect)
             } else if (RemainingFalseContacts > 0) {
                 RemainingDefectAt = Mesh.GetVertex(contactsLeft[0][0]);
                 RemainingDefectLocated = true;
@@ -1136,6 +1134,21 @@ namespace g3
             return IsClean;
         }
 
+
+        /// <summary>
+        /// the first triangle that is still one among the degenerate triangles, else among the first triangles of the intersecting pairs
+        /// (the lists may name a triangle that a later stage removed), or -1: where RemainingDefectAt is taken (#1805)
+        /// </summary>
+        internal int FirstDefectTriangle(List<int> bad, List<Index2i> pairs)
+        {
+            foreach (int t in bad)
+                if (Mesh.IsTriangle(t))
+                    return t;
+            foreach (Index2i pr in pairs)
+                if (Mesh.IsTriangle(pr.a))
+                    return pr.a;
+            return -1;
+        }
 
         // the passes over the defects (see Apply), until one changes nothing
         [MethodImpl(JitHints.Optimize)]

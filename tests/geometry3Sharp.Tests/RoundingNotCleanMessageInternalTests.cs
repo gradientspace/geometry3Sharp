@@ -206,5 +206,62 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", head);
             Assert.StartsWith(", eg at 1300 500 500", at);
         }
+
+        /// <summary>
+        /// the place of the first defect that is still a triangle (the lists may name one that a later stage removed): the first of the
+        /// degenerate triangles, else the first of the pairs; -1 where none is (the place then comes from a contact, as on master)
+        /// </summary>
+        [Fact]
+        public void FirstDefectTriangle_SkipsTrianglesThatAreGone()
+        {
+            var m = new DMesh3();
+            for (int k = 0; k < 4; k++) m.AppendVertex(new Vector3d(k, k * k, 1));
+            m.AppendTriangle(0, 1, 2); m.AppendTriangle(1, 2, 3); m.AppendTriangle(0, 2, 3);
+            m.RemoveTriangle(0, true);
+            m.RemoveTriangle(1, true);
+            var r = new MeshRoundingRepair(m);
+            Assert.Equal(2, r.FirstDefectTriangle(new List<int> { 0, 1, 2 }, new List<Index2i>()));
+            Assert.Equal(2, r.FirstDefectTriangle(new List<int> { 0 }, new List<Index2i> { new Index2i(1, 2), new Index2i(2, 0) }));
+            Assert.Equal(2, r.FirstDefectTriangle(new List<int> { 2, 0 }, new List<Index2i> { new Index2i(1, 0) }));
+            Assert.Equal(-1, r.FirstDefectTriangle(new List<int> { 0, 1 }, new List<Index2i> { new Index2i(0, 2), new Index2i(1, 2) }));
+            Assert.Equal(-1, r.FirstDefectTriangle(new List<int>(), new List<Index2i>()));
+        }
+
+        static void AddTetrahedron(DMesh3 m, Vector3d p, Vector3d d0, Vector3d d1, Vector3d d2)
+        {
+            if (d0.Dot(d1.Cross(d2)) > 0) { var t = d1; d1 = d2; d2 = t; }
+            int a = m.AppendVertex(p), b = m.AppendVertex(p + d0), c = m.AppendVertex(p + d1), d = m.AppendVertex(p + d2);
+            m.AppendTriangle(a, b, c); m.AppendTriangle(a, c, d); m.AppendTriangle(a, d, b); m.AppendTriangle(b, d, c);
+        }
+
+        /// <summary>
+        /// a contact of the solid with itself that the repair cannot break up (ExactBooleanContactCountTests: four tetrahedra with their
+        /// apexes at one position, two exact points of two apexes each): it is left, counted, and located at the position, with no
+        /// other defect (the contact branch of RemainingDefectAt)
+        /// </summary>
+        [Fact]
+        public void FalseContactLeft_IsLocatedAtTheContact()
+        {
+            var m = new DMesh3();
+            Vector3d p = new Vector3d(0.25, 0.5, 0.75);
+            var octants = new[] { new Vector3d(1, 1, 1), new Vector3d(-1, -1, 1), new Vector3d(1, -1, -1), new Vector3d(-1, 1, -1) };
+            var apex = new int[4];
+            for (int i = 0; i < 4; ++i) {
+                Vector3d o = octants[i];
+                apex[i] = m.VertexCount;
+                AddTetrahedron(m, p, new Vector3d(o.x, 0.2 * o.y, 0.3 * o.z), new Vector3d(0.2 * o.x, o.y, 0.3 * o.z), new Vector3d(0.3 * o.x, 0.2 * o.y, o.z));
+            }
+            var ids = new Dictionary<int, int>();
+            for (int i = 0; i < 4; ++i) ids[apex[i]] = i < 2 ? 1000 : 2000;
+            var r = new MeshRoundingRepair(m) { SharedPositionsTouch = true, PointIdF = v => ids.TryGetValue(v, out int id) ? id : v };
+            Assert.False(r.Apply());
+            Assert.Equal(1, r.RemainingFalseContacts);
+            Assert.Equal(0, r.RemainingIntersections + r.RemainingDegenerate + r.ScaleDisparity + r.RemovedResolvable);
+            Assert.True(r.RemainingDefectLocated);
+            Assert.Equal(p, r.RemainingDefectAt);
+            r.DescribeBlocker(out string head, out string at);
+            Assert.Equal("", head);
+            Assert.Equal(string.Format(Inv, ", eg at {0:R} {1:R} {2:R}", p.x, p.y, p.z), at);
+        }
     }
 }

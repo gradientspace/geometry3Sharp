@@ -218,5 +218,57 @@ namespace geometry3Sharp.Tests
             Assert.Contains("1 components kept that the bound took as thin (scale disparity)", op.Error);
             Assert.Contains("eg at 10.5 20.5 30.00000005;", op.Error);
         }
+
+        static DMesh3 NeedleCubeAt(double x)
+        {
+            DMesh3 cube = new TrivialBox3Generator() { Box = new Box3d(new Vector3d(x, 0, 0), 0.5e-3 * Vector3d.One) }.Generate().MakeDMesh();
+            int eid = cube.EdgeIndices().First();
+            Index2i ev = cube.GetEdgeV(eid);
+            Vector3d p = cube.GetVertex(ev.a), q = cube.GetVertex(ev.b);
+            Assert.Equal(MeshResult.Ok, cube.SplitEdge(eid, out DMesh3.EdgeSplitInfo split));
+            cube.SetVertex(split.vNew, p + 1e-12 * (q - p).Normalized);
+            return cube;
+        }
+
+        /// <summary>
+        /// two components kept for ScaleDisparity (thin by the bound, real volume, edited): the place is the first one's, not the last
+        /// one's (the repair's order of components is the order of their triangles)
+        /// </summary>
+        [Fact]
+        public void TwoKeptComponents_TheFirstIsLocated()
+        {
+            DMesh3 m = Sphere();
+            new MeshEditor(m).AppendMesh(NeedleCubeAt(3));
+            new MeshEditor(m).AppendMesh(NeedleCubeAt(5));
+            var r = new MeshRoundingRepair(m) { MaxDisplacement = 1e-4 };
+            Assert.False(r.Apply());
+            Assert.Equal(2, r.ScaleDisparity);
+            Assert.InRange(r.RemainingDefectAt.x, 3 - 1e-3, 3 + 1e-3);
+            Assert.InRange(r.RemainingDefectAt.y, -1e-3, 1e-3);
+        }
+
+        /// <summary>
+        /// where every component is kept (KeepWhenEmptied), the place is that of the first of them: two thin slabs, each with a needle
+        /// </summary>
+        [Fact]
+        public void KeptWhenEmptied_TwoComponents_TheFirstIsLocated()
+        {
+            DMesh3 m = new DMesh3();
+            foreach (double x in new[] { 10.0, 50.0 }) {
+                DMesh3 slab = new TrivialBox3Generator() { Box = new Box3d(new Vector3d(x + 0.5, 20.5, 30 + 0.5e-7), new Vector3d(0.5, 0.5, 0.5e-7)) }.Generate().MakeDMesh();
+                int eid = slab.EdgeIndices().First();
+                Index2i ev = slab.GetEdgeV(eid);
+                Vector3d p = slab.GetVertex(ev.a), q = slab.GetVertex(ev.b);
+                Assert.Equal(MeshResult.Ok, slab.SplitEdge(eid, out DMesh3.EdgeSplitInfo split));
+                slab.SetVertex(split.vNew, p + 1e-12 * (q - p).Normalized);
+                new MeshEditor(m).AppendMesh(slab);
+            }
+            var r = new MeshRoundingRepair(m) { KeepWhenEmptied = true };
+            Assert.False(r.Apply());
+            Assert.Equal(2, r.KeptWhenEmptied);
+            Assert.Equal(2, r.ScaleDisparity);
+            Assert.InRange(r.RemainingDefectAt.x, 10.5 - 1e-6, 10.5 + 1e-6);
+            Assert.InRange(r.RemainingDefectAt.y, 20.5 - 1e-6, 20.5 + 1e-6);
+        }
     }
 }
