@@ -18,7 +18,7 @@ RO = sorted("rounding-%d" % i for i in range(1, 16))  # (in the order of the con
 BO = ["boolean-%d" % i for i in range(1, 10)]
 ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3", "arrangement-4", "planar", "fixed", "generated", "envelope-1", "envelope-2", "envelope-3", "envelope-4",
                                                 "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2",
-                                                "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells",
+                                                "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells", "partition",
                                                 "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "snaprounding", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
                                                 "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5", "mitered-offset-6"}
 
@@ -70,6 +70,7 @@ class SelectShards(unittest.TestCase):
         self.assertFalse(eligible(configs["mesh-fixed"], ["math/ExactPredicates.cs"]))        # (not mutated by this shard)
         self.assertTrue(eligible(configs["mesh-boolean-1"], ["mesh_ops/ExactMeshBoolean.cs"]))    # (mesh_ops/ExactMesh*: exact code)
         self.assertTrue(eligible(configs["mesh-arrangement-2"], ["mesh_ops/ExactMeshArrangement.cs"]))
+        self.assertTrue(eligible(configs["mesh-partition"], ["mesh_ops/ExactMeshPartition.cs"]))
         self.assertFalse(eligible(configs["mesh-boolean-1"], ["mesh_ops/ExactMeshArrangement.cs"]))   # (not mutated by this shard)
         self.assertTrue(eligible(configs["mesh-envelope-1"], ["mesh_ops/PolyhedralEnvelope.cs"]))   # (exact in .editorconfig)
         # non-exact code: only with the label `mutation` (an error bound outside the exact files, set by the coordinator)
@@ -109,6 +110,8 @@ class SelectShards(unittest.TestCase):
         self.assertEqual(("none", {b: "source" for b in BO}), run("mesh_ops/ExactMeshBoolean.cs"))
         self.assertEqual(("none", {"arrangement-1": "source", "arrangement-2": "source", "arrangement-3": "source", "arrangement-4": "source"}),
                          run("mesh_ops/ExactMeshArrangement.cs"))
+        self.assertEqual(("none", {"partition": "source"}), run("mesh_ops/ExactMeshPartition.cs"))
+        self.assertEqual(("none", {"partition": "tests"}), run(TESTS + "ExactMeshPartitionTests.cs"))
         self.assertEqual(("source", {"predicates-1": "source", "predicates-2": "source", "adaptive": "source"}),
                          run("math/ExactPoint3.cs", "math/ExactPredicates.cs", "math/AdaptivePredicates.cs"))
 

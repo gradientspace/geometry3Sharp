@@ -21,15 +21,15 @@ namespace geometry3Sharp.Tests
     /// - Mandatory CLAUDE.md contracts: defaults, Orientation modes, provenance, failure statuses, reuse, Similarity.All()
     ///   2^k bit-identity, serial vs parallel determinism, and cancellation.
     /// </summary>
-    public class ExactMeshPartitionTests : IClassFixture<ExactMeshPartitionTests.Quad4RefFixture>
+    public class ExactMeshPartitionTests : IClassFixture<ExactMeshPartitionTests.RawDefectFixture>
     {
-        public sealed class Quad4RefFixture
+        public sealed class RawDefectFixture
         {
             public readonly ExactMeshPartition SafeRef;
             public readonly ExactMeshPartition RawRef;
-            public Quad4RefFixture()
+            public RawDefectFixture()
             {
-                var baseInputs = Make4MatQuadSpheres(4);
+                var baseInputs = MakeRawDefectPolicyR2Fixture();
                 RawRef = new ExactMeshPartition(baseInputs) {
                     Rule = PartitionMaterialRule.LowestIndexWins,
                     SafeRounding = false,
@@ -46,11 +46,11 @@ namespace geometry3Sharp.Tests
         }
 
         readonly ITestOutputHelper output;
-        readonly Quad4RefFixture quad4Fixture;
-        public ExactMeshPartitionTests(ITestOutputHelper output, Quad4RefFixture quad4Fixture)
+        readonly RawDefectFixture rawDefectFixture;
+        public ExactMeshPartitionTests(ITestOutputHelper output, RawDefectFixture rawDefectFixture)
         {
             this.output = output;
-            this.quad4Fixture = quad4Fixture;
+            this.rawDefectFixture = rawDefectFixture;
         }
 
         public static IEnumerable<object[]> SimilarityNames() => Similarity.Names();
@@ -119,7 +119,7 @@ namespace geometry3Sharp.Tests
             MakeWedge(angleDeg, -0.2, 1.4, -0.9, 0.9, 1.5)
         };
 
-        static DMesh3[] Make4MatQuadSpheres(int subdiv = 4) => new[] {
+        static DMesh3[] Make4MatQuadSpheres(int subdiv = 3) => new[] {
             MakeSphere(new Vector3d(-0.45, -0.45, -0.45), 1.0, subdiv),
             MakeSphere(new Vector3d(0.45, -0.45, 0.45), 1.0, subdiv),
             MakeSphere(new Vector3d(-0.45, 0.45, 0.45), 1.0, subdiv),
@@ -145,6 +145,16 @@ namespace geometry3Sharp.Tests
             }
             return list;
         }
+
+        // Compact 3-box (36-tri) seam-strip fixture: Box 0 (mat 1, z<=1), Box 1 (mat 2, x in [1-1e-13, 2], y in [0.5, 1.5], z in [1, 2]),
+        // and Box 2 (mat 3, x in [0, 1], y in [0, 2], z in [1, 2]). On y=0.5 and y=1.5, the vertical (3,2) interface faces span
+        // width 1e-13 x height 1.0 (area 5e-14 < 1e-12*diag^2) with all 4 corners on triple-junction seams (pinned in Stage 1),
+        // so raw double rounding fails (RoundingClean=false), Stage 1 alone cannot fix it, and Stage 2 Policy R2 resolves it cleanly.
+        static DMesh3[] MakeRawDefectPolicyR2Fixture() => new[] {
+            MakeBox(new Vector3d(0, 0, 0), new Vector3d(2, 2, 1)),
+            MakeBox(new Vector3d(1.0 - 1e-13, 0.5, 1.0), new Vector3d(2, 1.5, 2)),
+            MakeBox(new Vector3d(0, 0, 1), new Vector3d(1, 2, 2))
+        };
 
         static DMesh3[] MakeFlushStrataFixture() => new[] {
             MakeBox(new Vector3d(0, 0, 0), new Vector3d(2, 2, 1)),
@@ -193,39 +203,32 @@ namespace geometry3Sharp.Tests
             return new[] { bottom, wafer, top };
         }
 
-        // Constructs a sub-1-ulp tilted wafer via exact rational intersections so opposing sheet vertices round identically.
+        // Constructs a compact sub-1-ulp tilted wafer via exact rational intersections so opposing sheet vertices round identically.
         static DMesh3[] MakeSubUlpTiltedWaferFixture()
         {
             double zBase = 1.0;
             double ulp1 = ExactInterval.Up(zBase) - zBase;
             // Box 0: [0, 2] x [0, 2] x [0, 1]
             var b0 = MakeBox(new Vector3d(0, 0, 0), new Vector3d(2, 2, zBase));
-            // Box 1: wedge from z = 1.0 at x=0 rising to z = 1.0 + 2*ulp1 at x=2 (exact slab height = ulp1 at x=1, 0.5*ulp1 at x=0.5)
-            // Build as a closed prism with bottom z = zBase - 0.5 and tilted top plane z(x) = zBase + ulp1 * x (exact linear ramp)
-            // intersected by Box 2 covering [0.1, 0.4] x [0.2, 1.8] x [zBase, 2.0]!
-            // Wait: inside x in [0.1, 0.4], Box 1 extends above Box 0 by only 0.1*ulp1 .. 0.4*ulp1 (< 0.5 ulp)!
-            // So EVERY vertex on the top face of the thin cell (between Box 1 and Box 2) rounds to z = 1.0,
-            // bit-identical to the bottom face of the thin cell (between Box 0 and Box 1)!
+            // Compact tilted prism b1: triangular footprint (0,0)-(2,0)-(0,2), bottom z=0.5, top tilted z(x) = 1.0 + 0.5*ulp1*x
+            // (so at x=2, z=1+ulp1; inside Box 2 [0, 0.5] x [0, 1] x [1, 2], z(x) <= 1 + 0.25*ulp1 rounds identically to z=1.0).
             var b1 = new DMesh3();
             double zBot = 0.5;
             double zL = zBase;
-            double zR = zBase + 2.0 * ulp1;
+            double zR = zBase + ulp1;
             int v0 = b1.AppendVertex(new Vector3d(0, 0, zBot));
             int v1 = b1.AppendVertex(new Vector3d(2, 0, zBot));
-            int v2 = b1.AppendVertex(new Vector3d(2, 2, zBot));
-            int v3 = b1.AppendVertex(new Vector3d(0, 2, zBot));
-            int v4 = b1.AppendVertex(new Vector3d(0, 0, zL));
-            int v5 = b1.AppendVertex(new Vector3d(2, 0, zR));
-            int v6 = b1.AppendVertex(new Vector3d(2, 2, zR));
-            int v7 = b1.AppendVertex(new Vector3d(0, 2, zL));
-            b1.AppendTriangle(v0, v2, v1); b1.AppendTriangle(v0, v3, v2);
-            b1.AppendTriangle(v4, v5, v6); b1.AppendTriangle(v4, v6, v7);
-            b1.AppendTriangle(v0, v1, v5); b1.AppendTriangle(v0, v5, v4);
-            b1.AppendTriangle(v1, v2, v6); b1.AppendTriangle(v1, v6, v5);
-            b1.AppendTriangle(v2, v3, v7); b1.AppendTriangle(v2, v7, v6);
-            b1.AppendTriangle(v3, v0, v4); b1.AppendTriangle(v3, v4, v7);
+            int v2 = b1.AppendVertex(new Vector3d(0, 2, zBot));
+            int v3 = b1.AppendVertex(new Vector3d(0, 0, zL));
+            int v4 = b1.AppendVertex(new Vector3d(2, 0, zR));
+            int v5 = b1.AppendVertex(new Vector3d(0, 2, zL));
+            b1.AppendTriangle(v0, v2, v1); // bottom -Z
+            b1.AppendTriangle(v3, v4, v5); // tilted top +Z
+            b1.AppendTriangle(v0, v1, v4); b1.AppendTriangle(v0, v4, v3); // y=0
+            b1.AppendTriangle(v1, v2, v5); b1.AppendTriangle(v1, v5, v4); // diag
+            b1.AppendTriangle(v2, v0, v3); b1.AppendTriangle(v2, v3, v5); // x=0
 
-            var b2 = MakeBox(new Vector3d(0.1, 0.2, zBase), new Vector3d(0.4, 1.8, 2.0));
+            var b2 = MakeBox(new Vector3d(0, 0, zBase), new Vector3d(0.5, 1.0, 2.0));
             return new[] { b0, b1, b2 };
         }
 
@@ -754,11 +757,11 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Clause2_SubUlpWafer_HonestDetectionAndCertified4UlpAbsorption()
+        public void Clause2_SubUlpTiltedWafer_CleanAndVolumeAdditive()
         {
             var inputs = MakeSubUlpTiltedWaferFixture();
 
-            // 1. With AbsorbThinCells = true (default), the sub-ulp wafer must resolve cleanly (either via Policy R2 or absorption).
+            // With AbsorbThinCells = true (default), the sub-ulp wafer must resolve cleanly (either via Policy R2 or absorption).
             var partAbsorb = new ExactMeshPartition(inputs) {
                 Rule = PartitionMaterialRule.LowestIndexWins,
                 AbsorbThinCells = true,
@@ -785,8 +788,12 @@ namespace geometry3Sharp.Tests
             }
             Assert.True(IntervalsOverlap(sumLo, sumHi, uLo, uHi),
                 $"Post-absorption ExactMaterialVolumes not additive: sum=[{sumLo:R},{sumHi:R}] vs union=[{uLo:R},{uHi:R}]");
+        }
 
-            // 2. Verify Make1UlpWaferFixture with AbsorbThinCells=false vs true under UTM translation.
+        [Fact]
+        public void Clause2_1UlpWaferUnderUtm_HonestDetectionAndClean()
+        {
+            // Verify Make1UlpWaferFixture with AbsorbThinCells=false vs true under UTM translation.
             var wafer1Ulp = Make1UlpWaferFixture();
             var utm = Similarity.ByName("utm");
             var waferUtm = wafer1Ulp.Select(m => TransformMesh(m, utm)).ToArray();
@@ -1015,20 +1022,13 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void PolicyR2_FixesRawDoubleRoundingDefects()
         {
-            // 4mat_quad_spheres has raw double rounding defects at quad corners / triple junctions that Policy R2 resolves.
-            var inputs = Make4MatQuadSpheres();
-            var raw = new ExactMeshPartition(inputs) {
-                SafeRounding = false,
-                StrictRounding = false
-            };
-            Assert.True(raw.Compute(), raw.Error);
+            // Compact multi-material fixture has genuine raw double rounding defects that Policy R2 resolves.
+            var raw = rawDefectFixture.RawRef;
+            Assert.Equal(PartitionStatus.Success, raw.Status);
             Assert.False(raw.RoundingClean); // must have raw rounding defects so Policy R2 is genuinely exercised!
 
-            var safe = new ExactMeshPartition(inputs) {
-                SafeRounding = true,
-                StrictRounding = false
-            };
-            Assert.True(safe.Compute(), safe.Error);
+            var safe = rawDefectFixture.SafeRef;
+            Assert.Equal(PartitionStatus.Success, safe.Status);
             Assert.True(safe.RoundingClean);
             AuditComplexExactClean(safe.Complex, out int deg, out int cross, out int sh3);
             Assert.Equal(0, deg);
@@ -1042,8 +1042,8 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData("quad4", "scale 2^-10")]
-        [InlineData("quad4", "scale 2^10")]
+        [InlineData("rawdefect", "scale 2^-10")]
+        [InlineData("rawdefect", "scale 2^10")]
         [InlineData("quad3", "rotated, scale 1e-3, utm")]
         [InlineData("wedge01", "scale 2^-10")]
         [InlineData("wedge01", "scale 2^10")]
@@ -1051,10 +1051,10 @@ namespace geometry3Sharp.Tests
         [InlineData("wedge01", "rotated, scale 1e-3, utm")]
         public void Clause1_PolicyR2_SimilarityInvariance_Pow2BitIdentical(string fixture, string similarityName)
         {
-            // Exercises Policy R2 on fixtures with genuine raw rounding defects (quad4 verified raw.RoundingClean == false)
+            // Exercises Policy R2 on fixtures with genuine raw rounding defects (rawdefect verified raw.RoundingClean == false)
             // across power-of-two scales (verifying bit-for-bit invariance) and UTM / rotated-mm-UTM frames.
             Similarity sim = Similarity.ByName(similarityName);
-            DMesh3[] baseInputs = fixture == "quad4" ? Make4MatQuadSpheres(4)
+            DMesh3[] baseInputs = fixture == "rawdefect" ? MakeRawDefectPolicyR2Fixture()
                 : (fixture == "quad3" ? Make4MatQuadSpheres(3) : MakeAcuteWedgeFixture(0.1));
             var xformed = baseInputs.Select(m => TransformMesh(m, sim)).ToArray();
 
@@ -1072,11 +1072,11 @@ namespace geometry3Sharp.Tests
 
             if (sim.IsExact) {
                 ExactMeshPartition refPart;
-                if (fixture == "quad4") {
-                    Assert.Equal(PartitionStatus.Success, quad4Fixture.RawRef.Status);
-                    Assert.False(quad4Fixture.RawRef.RoundingClean);
-                    Assert.Equal(PartitionStatus.Success, quad4Fixture.SafeRef.Status);
-                    refPart = quad4Fixture.SafeRef;
+                if (fixture == "rawdefect") {
+                    Assert.Equal(PartitionStatus.Success, rawDefectFixture.RawRef.Status);
+                    Assert.False(rawDefectFixture.RawRef.RoundingClean);
+                    Assert.Equal(PartitionStatus.Success, rawDefectFixture.SafeRef.Status);
+                    refPart = rawDefectFixture.SafeRef;
                 } else {
                     refPart = new ExactMeshPartition(baseInputs) {
                         Rule = PartitionMaterialRule.LowestIndexWins,
