@@ -14,6 +14,13 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        static DMesh3 Sphere(double r, bool inverted, Vector3d center)
+        {
+            DMesh3 m = Sphere(r, inverted);
+            MeshTransforms.Translate(m, center);
+            return m;
+        }
+
         static DMesh3 Join(params DMesh3[] parts)
         {
             var m = new DMesh3();
@@ -41,6 +48,43 @@ namespace geometry3Sharp.Tests
             DMesh3 kept = MeshRepairMetrics.ClosedReference(Join(OpenSphere(1), box, far));
             Assert.NotNull(kept);
             Assert.Equal(far.TriangleCount, kept.TriangleCount);
+        }
+
+        // the exclusion needs |winding number| above 0.5 at most samples of the part (not the 0.75 of FindInvertedComponents)
+        [Fact]
+        public void ClosedPartsInAnOpenBody_AreLeftOutAboveHalf_AndKeptBelow()
+        {
+            DMesh3 above = Join(VolumeCheckClosedReferenceTests.LShape(), Sphere(0.1, true, new Vector3d(2, 1.5, 0.5)));      // |w| 0.56 at the cavity
+            DMesh3 below = Join(VolumeCheckClosedReferenceTests.LShape(), Sphere(0.1, true, new Vector3d(2, 3, 0.5)));        // |w| 0.45
+            Assert.Null(MeshRepairMetrics.ClosedReference(above));
+            // (below it a cavity is read as a solid, the documented edge)
+            Assert.NotNull(MeshRepairMetrics.ClosedReference(below));
+        }
+
+        [Fact]
+        public void ClosedReference_LeavesOutAZeroVolumeClosedPart()
+        {
+            // a closed pillow of two triangles, volume exactly 0
+            var pillow = new DMesh3();
+            int a = pillow.AppendVertex(new Vector3d(0, 0, 0)), b = pillow.AppendVertex(new Vector3d(1, 0, 0)), c = pillow.AppendVertex(new Vector3d(0, 1, 0));
+            pillow.AppendTriangle(a, b, c);
+            pillow.AppendTriangle(a, c, b);
+            Assert.Null(MeshRepairMetrics.ClosedReference(pillow));
+            DMesh3 box = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(10, 0, 0), 0.5);
+            DMesh3 kept = MeshRepairMetrics.ClosedReference(Join(pillow, box));
+            Assert.NotNull(kept);
+            Assert.Equal(box.TriangleCount, kept.TriangleCount);
+        }
+
+        [Fact]
+        public void ClosedReference_AnOutwardBoxJustInsideANearlyClosedBox_IsEnclosed()
+        {
+            // the samples of an outward part lie just inside it (the real sign is passed to Encloses): with the box 1e-7 from the wall, samples just outside
+            // it would lie beyond the wall and the box would not count as enclosed
+            DMesh3 outer = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 1);
+            outer.RemoveTriangle(0);
+            DMesh3 inner = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 1 - 1e-7);
+            Assert.Null(MeshRepairMetrics.ClosedReference(Join(outer, inner)));
         }
 
         [Fact]

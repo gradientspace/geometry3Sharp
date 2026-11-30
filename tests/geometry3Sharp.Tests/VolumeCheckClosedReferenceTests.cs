@@ -215,6 +215,7 @@ namespace geometry3Sharp.Tests
             if (ok) {
                 Assert.Contains("volume differs", rr.FallbackReason);
                 Assert.True(ResultChecks.Volume(rr.Mesh) > 2 * wrongVolume, "volume " + ResultChecks.Volume(rr.Mesh) + " of " + closedVolume);
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(rr.Mesh));       // (closed, manifold, finite)
             }
         }
 
@@ -441,6 +442,7 @@ namespace geometry3Sharp.Tests
             var rr = new MeshRobustRepair(new DMesh3(scene));
             Assert.True(rr.Apply());
             Assert.InRange(ResultChecks.Volume(rr.Mesh) / volume, 0.99, 1.01);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(rr.Mesh));       // (closed, manifold, finite)
         }
 
         // closed parts side by side, as built (outward), then variants of them; a far sheet facing the origin makes the old rule reverse the whole
@@ -629,6 +631,75 @@ namespace geometry3Sharp.Tests
             var f = Fidelity(scene, WithoutComponent(closed, dropped));
             Assert.True(f.Compute());
             Assert.InRange(Math.Abs(f.VolumeMissing - share), 0, 0.015);
+        }
+
+        // ---- the exclusion of closed parts that an open body encloses (|winding number| above 0.5), a documented limit, a tiny part ----
+
+        static DMesh3 Sphere(double r, Vector3d c, bool inverted)
+        {
+            DMesh3 m = new Sphere3Generator_NormalizedCube() { EdgeVertices = 6, Radius = r }.Generate().MakeDMesh();
+            MeshTransforms.Translate(m, c);
+            if (inverted) m.ReverseOrientation(false);
+            return m;
+        }
+
+        // two perpendicular plates 4 x 4 meeting along an edge, in the quadrant x, y, z in [0, 4]: |winding number| inside it is 0.65 near the
+        // fold and 0.18 far from it (the solid angles of the plates cancel)
+        internal static DMesh3 LShape()
+        {
+            var m = new DMesh3();
+            int a = m.AppendVertex(new Vector3d(0, 0, 0)), b = m.AppendVertex(new Vector3d(4, 0, 0)), c = m.AppendVertex(new Vector3d(4, 4, 0)), d = m.AppendVertex(new Vector3d(0, 4, 0));
+            int e = m.AppendVertex(new Vector3d(4, 0, 4)), f = m.AppendVertex(new Vector3d(0, 0, 4));
+            m.AppendTriangle(a, b, d); m.AppendTriangle(b, c, d);
+            m.AppendTriangle(a, f, b); m.AppendTriangle(b, f, e);
+            return m;
+        }
+
+        // an inward closed shell (a cavity) inside an open body that is not nearly closed (|winding number| 0.56 at the cavity, below the 0.75 of
+        // FindInvertedComponents), and a far sheet that flips the whole. A repair that keeps the cavity as a void must be accepted, as master did (the
+        // reference has no solid, NaN); read as a lone inward shell the cavity became a solid ball, and the result was refused
+        [Fact]
+        public void CavityInAnOpenBodyBelowNearlyClosed_AndAFarSheet_TheCavityResultIsAccepted()
+        {
+            DMesh3 cavity = Sphere(0.1, new Vector3d(2, 1.5, 0.5), true);
+            DMesh3 scene = Join(LShape(), cavity, Sheet(-60, false));
+            DMesh3 repaired = Join(BoxAt(new Vector3d(2, 2, 2), 3), cavity);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000));
+            Assert.True(double.IsNaN(iou));
+        }
+
+        [Fact]
+        public void CavityInABowl_AndAFarSheet_TheCavityResultIsAccepted()
+        {
+            // a sphere open at the top (1200 of 1452 triangles of its top removed) with a cavity at its bottom: |winding number| 0.52 to 0.61 there
+            DMesh3 bowl = new Sphere3Generator_NormalizedCube() { EdgeVertices = 12, Radius = 1 }.Generate().MakeDMesh();
+            foreach (int t in bowl.TriangleIndices().OrderByDescending(t => bowl.GetTriCentroid(t).z).ThenBy(t => t).Take(1200).ToArray())
+                bowl.RemoveTriangle(t);
+            DMesh3 cavity = Sphere(0.1, new Vector3d(0, 0, -0.75), true);
+            DMesh3 scene = Join(bowl, cavity, Sheet(60, false));
+            DMesh3 repaired = Join(ClosedSphere(1, false), cavity);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000));
+            Assert.True(double.IsNaN(iou));
+        }
+
+        // B: a documented limit, not a desired outcome: extra volume of the result is never judged in the fallback, so a blob that covers all the closed
+        // parts is accepted (1 - the missing share is 1). Master accepted it too (NaN)
+        [Fact]
+        public void FarParts_ABlobCoveringEverything_IsAccepted_ADocumentedLimit()
+        {
+            DMesh3 scene = Parts(2, 40);
+            DMesh3 blob = BoxAt(new Vector3d(20, 0.5, 0.5), 25);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, blob, 0.99, out double iou, samples: 20000));
+        }
+
+        // a closed part so thin that no sample of the fallback hits it (a few samples), while has_solid finds it: refused with 0, not accepted
+        [Fact]
+        public void FarSheet_AndATinyClosedPartNoSampleHits_IsRefusedNotAccepted()
+        {
+            DMesh3 slab = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.0005)) }.Generate().MakeDMesh();
+            DMesh3 scene = Join(slab, Sheet(60, false));
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, new DMesh3(), 0.99, out double iou, samples: 8));
+            Assert.Equal(0, iou);
         }
 
         // ---- determinism of the rounds of the fallback ----

@@ -500,7 +500,11 @@ namespace gs
                 if (volume_sign(mesh, c) == 0)
                     continue;
                 var va = MeshMeasurements.VolumeArea(mesh, c, (vid) => mesh.GetVertex(vid) - center);
-                if (bodies.Encloses(c, va.x, va.y, volume_sign(mesh, c) < 0))
+                // |winding number| above 0.5 at most of its samples, not the 0.75 of FindInvertedComponents (OpenBodies.Encloses): leaving a part out only
+                // makes the fallback check more lenient, back toward the old NaN-accept of master, so it can never refuse what master accepted, whereas a part
+                // that an open body encloses but that is kept (a cavity of a bowl that is not nearly closed, read as a lone inverted shell and so as a solid
+                // ball) can. A part enclosed below 0.5 is still read as a solid
+                if (bodies.Encloses(c, va.x, va.y, volume_sign(mesh, c) < 0, 0.5))
                     continue;
                 foreach (int t in c)
                     keep.Add(t);
@@ -743,7 +747,7 @@ namespace gs
             // true if an odd number of them enclose the closed inside-out component comp: nearly closed ones (eg a
             // few boundary edges left), |winding number| above 0.75 at most of its interior samples; an open sheet
             // or bowl around it (about 0.5 and below) does not. Only those whose box contains comp's are tested.
-            public bool Encloses(int[] comp, double vol, double area, bool inverted = true)
+            public bool Encloses(int[] comp, double vol, double area, bool inverted = true, double minWinding = 0.75)
             {
                 if (open.Count == 0)
                     return false;
@@ -766,7 +770,7 @@ namespace gs
                         samples = interior_samples(mesh, comp, inverted, Math.Min(1e-4 * box.DiagonalLength, 0.25 * Math.Abs(vol) / area));
                     if (trees[j] == null)
                         trees[j] = new DMeshAABBTree3(new DSubmesh3(mesh, open[j]).SubMesh, true);
-                    int votes = samples.Count(p => Math.Abs(trees[j].FastWindingNumber(p)) > 0.75);
+                    int votes = samples.Count(p => Math.Abs(trees[j].FastWindingNumber(p)) > minWinding);
                     if (2 * votes > samples.Count) n++;
                 }
                 return (n % 2) == 1;
