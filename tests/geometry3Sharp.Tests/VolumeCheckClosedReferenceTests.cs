@@ -424,10 +424,10 @@ namespace geometry3Sharp.Tests
             // B1: a correct repair closes the open boxes; the closed box is extra volume against the closed parts, not a difference
             DMesh3 scene = Parts(n, 40);
             DMesh3 repaired = Parts(n, 40, false);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou));
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000));
             Assert.False(double.IsNaN(iou));
             Assert.InRange(iou, 0.99, 1.0);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedOnly(scene), 0.99, out double alone));
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedOnly(scene), 0.99, out double alone, samples: 20000));
             Assert.InRange(alone, 0.99, 1.0);
         }
 
@@ -530,11 +530,11 @@ namespace geometry3Sharp.Tests
         {
             DMesh3 scene = Parts(2, 40), wrong = ShrunkClosed(scene), good = ClosedOnly(scene);
             var shared = new MeshRepairMetrics.SolidReference(scene);
-            bool a1 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i1);
-            bool a2 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double i2);
-            bool a3 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i3);
-            bool f1 = MeshRepairMetrics.VolumeIoUAtLeast(new MeshRepairMetrics.SolidReference(scene), MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double j1);
-            bool f2 = MeshRepairMetrics.VolumeIoUAtLeast(new MeshRepairMetrics.SolidReference(scene), MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double j2);
+            bool a1 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i1, 20000);
+            bool a2 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double i2, 20000);
+            bool a3 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i3, 20000);
+            bool f1 = MeshRepairMetrics.VolumeIoUAtLeast(new MeshRepairMetrics.SolidReference(scene), MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double j1, 20000);
+            bool f2 = MeshRepairMetrics.VolumeIoUAtLeast(new MeshRepairMetrics.SolidReference(scene), MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double j2, 20000);
             Assert.False(a1); Assert.True(a2); Assert.False(a3);
             Assert.Equal((a1, a2), (f1, f2));
             Assert.Equal(BitConverter.DoubleToInt64Bits(i1), BitConverter.DoubleToInt64Bits(j1));
