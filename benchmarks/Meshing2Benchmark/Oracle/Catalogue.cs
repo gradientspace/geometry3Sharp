@@ -39,7 +39,7 @@ namespace Meshing2Acceptance
         /// Features whose mesher exists: their rows are covered, all others stay pending. A feature moves here only when
         /// every one of its rows passes (MESHING2D_PLAN.md, section 4).
         /// </summary>
-        public static readonly HashSet<string> CoveredFeatures = new HashSet<string> { Feature.Kernel, Feature.Api, Feature.Cdt, Feature.Domain, Feature.Regions, Feature.Noding, Feature.Refine, Feature.Locks, Feature.RefineAgain, Feature.Snap, Feature.RingInterior, Feature.Steiner, Feature.Grid, Feature.Wedge };
+        public static readonly HashSet<string> CoveredFeatures = new HashSet<string> { Feature.Kernel, Feature.Api, Feature.Cdt, Feature.Domain, Feature.Regions, Feature.Noding, Feature.Refine, Feature.Locks, Feature.RefineAgain, Feature.MaxAngle, Feature.Snap, Feature.RingInterior, Feature.Steiner, Feature.Grid, Feature.Wedge };
 
         /// <summary>
         /// Rows whose results are large (Steiner limits of 10 000 to 100 000, or dense refinement), or whose many crossing constraints
@@ -145,13 +145,13 @@ namespace Meshing2Acceptance
             Mesh("F-25", "b", "No segment splitting: rectangle 10 x 30", Feature.Locks, M3, Locked(10, 30).Area(1.75), 300, tweak: e => e.MinTriangles = 172);
             Mesh("F-26", null, "Precision limit at needle regions", Feature.Refine, M3, Needles().Min(20).Limit(10000), tweak: e => e.AngleGuaranteed = false);
             Mesh("F-27", null, "Needle refinement scaling (performance row)", Feature.Refine, M3, Needles().Min(20).Limit(60000), tweak: e => e.AngleGuaranteed = false, note: "time target: over 50 000 vertices in about 2 s; the time is measured by the benchmark");
-            Deferred("F-28", null, "A max angle alone is ignored", "Q3: no maximum angle bound in scope");
-            Deferred("F-29", null, "Refining again with a max angle crashes", "Q3: no maximum angle bound in scope");
+            Mesh("F-28", null, "A max angle alone refines", Feature.MaxAngle, M3, S().Point(5, 1).Min(0).Max(100), Hundred, note: "Q3: MinAngle 0 and MaxAngle 100, nothing else asks for refinement; every triangle ends at most 100 degrees");
+            Test("F-29", null, "Refining again with a max angle", "QualityMesh2MaxAngleTests.MaxAngle_ChainedRefine_AddsTheBound", note: "Q3: Refine of a mesh with MaxAngle set refines for it");
             Test("F-30", "a", "Invalid minimum angle next to a max area", "QualityMesh2Tests.InvalidMinAngle_IsAnArgumentError",
                 note: "D12: an angle below 0 or at 60 and above is an argument error, so it cannot disable the area limit (until M3 this row expected a mesh)");
-            Deferred("F-30", "b", "Invalid maximum angle", "Q3: no maximum angle bound in scope");
+            Test("F-30", "b", "Invalid maximum angle", "QualityMesh2MaxAngleTests.MaxAngle_OutsideTheRange_Throws", note: "Q3: a maximum angle of 60 or below, above 180 or NaN is an argument error");
             Mesh("F-31", "a", "Min angle and area with locked outer boundary", Feature.Locks, M3, new B().OuterLocked(0, 0, 16, 1, 19, 9, 13, 17, 2, 15).RandomPoints(10, 8, 31).Area(4).Min(20));
-            Deferred("F-31", "b", "The same with a max angle", "Q3: no maximum angle bound in scope");
+            Mesh("F-31", "b", "The same with a max angle", Feature.MaxAngle, M3, new B().OuterLocked(0, 0, 16, 1, 19, 9, 13, 17, 2, 15).RandomPoints(10, 8, 31).Area(4).Min(20).Max(100), note: "Q3: the area exemption on a locked edge is the joint floor of both angle bounds");
             Mesh("F-32", null, "Extreme edge lengths in refinement", Feature.Refine, M3, new B().Outer(0, 0, Math.Pow(2, 200), 0, Math.Pow(2, 200), Math.Pow(2, 200), 0, Math.Pow(2, 200)).Point(1, 1).Point(1 + Math.Pow(2, -500), 1).Min(20).Limit(10000), tweak: e => e.AngleGuaranteed = false);
             Mesh("F-33", null, "Per-triangle area limits on a point-set mesh", Feature.RefineAgain, M3,
                 new B().RandomPoints(16, 12, 33).TriangleArea(0, 1, 6, 0.25).TriangleArea(1, 5, 6, 0.25).TriangleArea(3, 4, 6, 0.25).Min(20),
@@ -168,7 +168,7 @@ namespace Meshing2Acceptance
             foreach (var deg in new[] { 33.75, 34.5, 40 })
                 Mesh("F-40", "angle-" + Text(deg), "High minimum angle", Feature.Refine, M3, new B().Square(16).RandomPoints(16, 30, 40).Min(deg).Limit(200000), 256, tweak: e => e.AngleGuaranteed = deg < 38);
             Mesh("F-41", "a", "Thin rectangle, 20 degrees", Feature.Refine, M3, new B().Rect(0, 0, 128, 1.0 / 128).Min(20), 1);
-            Deferred("F-41", "b", "The same with a max angle", "Q3: no maximum angle bound in scope");
+            Mesh("F-41", "b", "The same with a max angle", Feature.MaxAngle, M3, new B().Rect(0, 0, 128, 1.0 / 128).Min(20).Max(100), 1);
             Mesh("F-42", null, "Bounded memory in refinement", Feature.Refine, M3, new B().Square(1024).RandomSegments(1024, 64, 42).Min(30).Limit(100000), note: "bounded by the limit; memory is measured by the benchmark");
 
             // 2.4 holes and regions

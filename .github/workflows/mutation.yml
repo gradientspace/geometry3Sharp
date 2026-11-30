@@ -83,6 +83,7 @@ on:
       - 'parameterization/MeshParameterization.cs'
       # the exact code of .editorconfig (select_shards.exact_globs; the files without a shard get the notice of `hint`)
       - 'comp_geom/SnapRounding2.cs'
+      - 'comp_geom/QualityMesh2AnglePredicates.cs'
       - 'math/Exact*.cs'
       - 'intersection/ExactTriangleIntersection.cs'
       - 'intersection/TriangleTriangleFilter.cs'

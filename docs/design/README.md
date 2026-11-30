@@ -98,6 +98,7 @@ Architecture specifications, algorithm design notes, error-bound derivations, an
 | [MESHING2D_SPEC.md](MESHING2D_SPEC.md) | Clean-room behavioral specification for 2D meshing |
 | [MESHING2D_PLAN.md](MESHING2D_PLAN.md) | 2D meshing staged implementation plan and handover |
 | [MESHING2D_CATALOGUE.md](MESHING2D_CATALOGUE.md) | **Test-coupled:** 2D meshing failure catalogue |
+| [Q3_MAX_ANGLE.md](Q3_MAX_ANGLE.md) | `QualityMesh2.MaxAngle`: contract, exact predicate and its error bounds, joint area floor |
 | [MESHING2D_GOLDEN_FORMAT.md](MESHING2D_GOLDEN_FORMAT.md) | **Test-coupled:** 2D meshing golden-master format specification |
 | [MESHING2D_DECISIONS.md](MESHING2D_DECISIONS.md) | Domain decisions review for 2D meshing |
 | [MESHING2D_FAST_ORACLE.md](MESHING2D_FAST_ORACLE.md) | Fast acceptance oracle for 2D meshing |

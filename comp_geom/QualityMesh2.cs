@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
+using g3.CoreMathPort;
 
 namespace g3
 {
@@ -45,6 +46,20 @@ namespace g3
     {
         /// <summary> Minimum angle in degrees, at least 0 and below 60 (0: no angle bound). Default 20 (spec O3). </summary>
         public double MinAngle = 20;
+        /// <summary>
+        /// Maximum triangle angle in degrees, in (60, 180], or null (the default: no bound; 180 is a valid bound that nothing can
+        /// violate, so it changes nothing). Combined with <see cref="MinAngle"/>, <see cref="MaxArea"/> and <see cref="SizeFunction"/>
+        /// (spec Q3, O4). Best effort: the minimum-angle termination proofs do not cover splitting for the maximum angle, so the
+        /// run is bounded by <see cref="SteinerLimit"/> and the refinement work cap, and every triangle that still violates the bound
+        /// is listed in <see cref="ConstrainedMesh2.BadTriangles"/>, which with this option is the union of the triangles below
+        /// <see cref="MinAngle"/> and those above this angle. Below 90 degrees (every angle of every triangle acute) there is no
+        /// guarantee at all. Near 90 degrees with small input angles (about 3 degrees) the run goes on to the Steiner limit and ends
+        /// with <see cref="ConstrainedMesh2.SteinerLimitReached"/>. A triangle is left above the bound when its split fails (a locked
+        /// edge or a blocked or unsplittable position, oracle exemptions), when the snap grid is below its two-pixel floor, or when the
+        /// Steiner limit or the work cap stops the run.
+        /// </summary>
+        public double? MaxAngle;
+        bool HasMaxAngle => MaxAngle.HasValue && MaxAngle.Value < 180;
         /// <summary> Maximum triangle area, or null. </summary>
         public double? MaxArea;
         /// <summary>
@@ -190,7 +205,7 @@ namespace g3
                 return RefineEmptyMesh(mesh.Vertices, mesh.InputCount, mesh.InputToVertex, mesh.Heights, snapTolerance, decimalPlaces, cancellationToken);
 
             bool hasTriangleAreas = areas != null;
-            bool willRefine = MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas;
+            bool willRefine = MinAngle > 0 || HasMaxAngle || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas;
             bool useSavedSources = snapTolerance == 0 && mesh.SavedSources != null && mesh.SubsegmentSourceIds != null
                 && mesh.SubsegmentSourceIds.Length == mesh.Subsegments.Count;
 
@@ -371,6 +386,7 @@ namespace g3
         void ValidateOptions(out double snapTolerance, out int decimalPlaces)
         {
             if (double.IsNaN(MinAngle) || MinAngle < 0 || MinAngle >= 60) throw new ArgumentException("MinAngle must be at least 0 and below 60 degrees (decision D12)");
+            if (MaxAngle != null && (double.IsNaN(MaxAngle.Value) || MaxAngle.Value <= 60 || MaxAngle.Value > 180)) throw new ArgumentException("MaxAngle must be above 60 and at most 180 degrees, or null (spec Q3)");
             if (MaxArea != null && !(MaxArea.Value > 0) || MaxArea != null && double.IsInfinity(MaxArea.Value)) throw new ArgumentException("MaxArea must be positive and finite");
             if (SteinerLimit != null && SteinerLimit.Value < 0) throw new ArgumentException("SteinerLimit must not be negative");
             if (WedgeTolerance != 0 && (double.IsNaN(WedgeTolerance) || !(WedgeTolerance > 0) || double.IsInfinity(WedgeTolerance)))
@@ -448,7 +464,7 @@ namespace g3
         /// <summary> refinement runs: an angle, an area, a size, a region area, per-triangle areas, or conforming (as Refiner.Run decides) </summary>
         bool Refines(ConstrainedMesh2Input input, bool hasTriangleAreas = false)
         {
-            if (MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas) return true;
+            if (MinAngle > 0 || HasMaxAngle || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas) return true;
             foreach (var r in input.Regions ?? new List<Mesh2Region>()) if (r != null && r.MaxArea != null) return true;
             return false;
         }
@@ -620,6 +636,11 @@ namespace g3
                 this.options = options; b = builder; this.snap = snap; grid = snap?.Grid; this.triangleAreas = triangleAreas;
                 double s = Math.Sin(options.MinAngle * Math.PI / 180);
                 sin2Min = s * s;
+                hasMax = options.MaxAngle.HasValue && options.MaxAngle.Value < 180;
+                if (hasMax) {
+                    maxRefine = MaxAngleBound.ForRefine(options.MaxAngle.Value); maxReport = MaxAngleBound.ForReport(options.MaxAngle.Value);
+                    areaFloor4 = 4 * JointAreaFloor(options.MinAngle, options.MaxAngle.Value);
+                }
                 tanMin = sin2Min > 0 ? Math.Sqrt(sin2Min / (1 - sin2Min)) : 0;
                 halfCot = HalfCot(sin2Min);
                 offCentres = OffCentresForBenchmarks ?? true;
@@ -637,6 +658,26 @@ namespace g3
             }
             readonly bool checkVertexSources;
             bool hasSizeBound, anyLocked;
+            /// <summary> MaxAngle is set (below 180); the bound refinement splits against, and the nominal one BadTriangles reports (MaxAngleBound) </summary>
+            readonly bool hasMax;
+            readonly MaxAngleBound maxRefine, maxReport;
+            /// <summary> 4 A_min / L^2: the joint area floor of a triangle on a locked edge of length L under both angle bounds, 0 for none (with MaxAngle only) </summary>
+            readonly double areaFloor4;
+
+            /// <summary>
+            /// A_min / L^2 for a triangle on a locked edge of length L with all angles in [theta_min, theta_max] (docs/design/Q3_MAX_ANGLE.md,
+            /// section 3): the base angles are at least alpha = max(theta_min, 180 - 2 theta_max) and the area grows with both of them, so the
+            /// least area is that of the isosceles triangle with base angles theta_min when theta_max >= 180 - 2 theta_min, otherwise that of
+            /// the triangle with base angles alpha and 180 - theta_max - alpha. 0 when alpha is 0 (no floor)
+            /// </summary>
+            internal static double JointAreaFloor(double minDeg, double maxDeg)
+            {
+                double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
+                double eff = Math.Max(tmin, Math.PI - 2 * tmax);
+                if (!(eff > 0)) return 0;
+                if (tmax >= Math.PI - 2 * tmin) return 0.25 * CoreMath.Tan(tmin);
+                return 0.5 * CoreMath.Sin(eff) * CoreMath.Sin(tmax + eff) / CoreMath.Sin(tmax);
+            }
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
             static long Key(int a, int c) => a < c ? ((long)a << 32) | (uint)c : ((long)c << 32) | (uint)a;
@@ -771,7 +812,7 @@ namespace g3
                 limit = options.SteinerLimit ?? 10L * (b.n + segmentCount) + 100000;
                 // (hull chains appended for refinement on the grid: refinement runs, also where the snapped input lost the region area
                 // that asked for it, so that the hull is constrained and flooded as on every grid path; review)
-                bool any = options.MinAngle > 0 || hasSizeBound || options.Conforming || b.HullFromSegments;
+                bool any = options.MinAngle > 0 || hasMax || hasSizeBound || options.Conforming || b.HullFromSegments;
                 if (!any) return null;
                 // (what is in the domain before refinement: an input point or segment that refinement leaves in no triangle is reported)
                 var domainBefore = grid == null ? DomainVertices() : null;
@@ -916,6 +957,7 @@ namespace g3
                                 var pa = k.Point(a); var pc = k.Point(c); var pd = k.Point(d);
                                 if (ExactPredicates.Orient2d(pa, pc, pd) <= 0) return false;
                                 if (options.MinAngle > 0 && TriMinSin2(pa, pc, pd) < sin2Min) return false;
+                                if (hasMax && maxRefine.AnyCornerAbove(pa, pc, pd)) return false;
                                 if (regionMaxArea != null && ExceedsScaledArea(pa, pc, pd, regionMaxArea.Value)) return false;
 
                                 for (int j = 0; j < 3; ++j) {
@@ -1141,6 +1183,8 @@ namespace g3
                     var pw = k.Point(w);
 
                     if (ExactPredicates.Orient2d(cand, pu, pw) <= 0) return false;
+                    // a move may not make a triangle exceed MaxAngle that did not
+                    if (hasMax && maxRefine.AnyCornerAbove(cand, pu, pw) && !maxRefine.AnyCornerAbove(oldPos, pu, pw)) return false;
                     double s2 = TriMinSin2ForTriangle(t, v, cand);
                     if (s2 <= minRequiredSin2) return false;
                     if (s2 < minS2) minS2 = s2;
@@ -1869,7 +1913,15 @@ namespace g3
             }
 
             /// <summary> for the output's list of bad triangles: below the minimum angle </summary>
-            internal bool BelowAngle(int t) => options.MinAngle > 0 && MinSin2(t) < sin2Min;
+            internal bool BelowAngle(int t) => options.MinAngle > 0 && MinSin2(t) < sin2Min || hasMax && AboveMaxReport(t);
+
+            bool AboveMaxReport(int t) => maxReport.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+
+            /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine) </summary>
+            bool BadByMaxAngle(int t) => hasMax && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+
+            /// <summary> t is bad by either angle bound (the angle part of Bad, and what a candidate point's score counts) </summary>
+            bool BadByAnyAngle(int t) => BadByAngle(t) || BadByMaxAngle(t);
 
             /// <summary> the squared length of the longest locked edge of t, in the scale of <see cref="Local"/> </summary>
             double LongestLocked2(int t, Vector2d q, Vector2d r)
@@ -1919,6 +1971,8 @@ namespace g3
                 // (2 * (q0.x * r0.y - q0.y * r0.x)) guarantees areaExempt is never true when the oracle's exact rational test is false.
                 double areaErr = (Math.Abs(q0.x * r0.y) + Math.Abs(q0.y * r0.x)) * (1.0 / (1L << 40));
                 bool areaExempt = tanMin > 0 && localLocked2 * tanMin * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
+                // with MaxAngle too the floor is the joint one (never below the one above)
+                if (!areaExempt && hasMax && areaFloor4 > 0) areaExempt = localLocked2 * areaFloor4 * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
                 double? maxArea = options.MaxArea;
                 if (k.Tag[t] > 0) {
                     var ra = b.input.Regions[k.Tag[t] - 1].MaxArea;
@@ -1955,7 +2009,7 @@ namespace g3
                 if (exempt.Contains(TriangleKey(t))) return false;
                 // on the grid: at two pixels or less no better point can be placed, so neither angle nor size is refined (section 3g)
                 if (grid != null && BelowFloor(t)) return false;
-                return BadBySize(t) || BadByAngle(t);
+                return BadBySize(t) || BadByAngle(t) || BadByMaxAngle(t);
             }
 
             /// <summary> t is below the angle bound and that is not forced by the input (the angle part of <see cref="Bad"/>) </summary>
@@ -2877,8 +2931,8 @@ namespace g3
                     int u = cavity[ci];
                     if (!InDomain(u)) continue;
                     // (the candidates' cavities overlap: each triangle judged once per choice; the mesh does not change during it)
-                    if (badMark[u] != badGen) { badValue[u] = BadByAngle(u); badMark[u] = badGen; }
-                    else if (CheckScoresForTests && badValue[u] != BadByAngle(u)) throw new InvalidOperationException("stale angle test of triangle " + u + " in a choice");
+                    if (badMark[u] != badGen) { badValue[u] = BadByAnyAngle(u); badMark[u] = badGen; }
+                    else if (CheckScoresForTests && badValue[u] != BadByAnyAngle(u)) throw new InvalidOperationException("stale angle test of triangle " + u + " in a choice");
                     if (badValue[u]) ++destroyed;
                 }
                 // (a bound: the score is at most the triangles removed, so a candidate that removes fewer than the best score so far
@@ -3029,7 +3083,7 @@ namespace g3
                 bool verified = false;
                 int bestAt = -1;
                 Vector2d picked = default(Vector2d);
-                if (bestCandidate && tryOffCentre && BestCandidate(t, c, off, oc, out picked, out bestAt, out verified)) { off = true; oc = picked; chosen = true; }
+                if (bestCandidate && tryOffCentre && (!hasMax || BadByAngle(t)) && BestCandidate(t, c, off, oc, out picked, out bestAt, out verified)) { off = true; oc = picked; chosen = true; }
                 if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
