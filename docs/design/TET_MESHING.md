@@ -1380,3 +1380,23 @@ any smoothing of v the quality is at most min(theta_i) / 2 over the ring tets. I
 around vc and may choose the diagonal (a,b), which restores the original ring tets and merges the two wedges at cd (ring of 4, old 19.9360, min theta_i 36.75, now 19.9501). The test is not bit for bit, and no exact bound of the
 edge-removal retriangulations was found. Not built: (b) the wedge test as an opt-in flag (about 31 s on 40011, not bit for bit); (c) a bit-identical cheaper pre-work (at most 7 %) and a cheaper smoothing of the new vertex (at most 10 % for a
 2x faster smooth). Decision of 2026-11-26: not built; the runs at floor 20 / 30 stay above 20 s by default, `StallStopPasses` is the opt-in trade.
+
+**The thin plate and a default stall stop (2026-11-29, procedural, not built).** A 10 x 10 x 0.1 plate (8-vertex box) at floor 30, alpha / 40: the improver takes 99 to 130 s
+(0.8 s at the default floor 10). Per-operation stopwatches (a local patch, not kept), 466,000 visits over 200 passes: split 42 s (40 %), contraction 17 s, boundary moves 15 s
+(86,000 accepted), edge removal 12 s, smoothing 9 s. The worst angle stops rising at pass 61 (22.2 degrees); from there to pass 200 the tets below the floor fall by 6 %, about 70 % of the time.
+Most of the tets left have 3 or 4 boundary vertices: the floor is out of reach on that plate. **Upper bound of an exact memo** of failed visits (keyed by the versions of the tet's 1-ring):
+only 164,000 of the 466,000 visits see an unchanged ring (the boundary moves keep changing it); repeated failures of edge removal, face removal and contraction are 11 % of the time
+(none succeeds on a repeat), with boundary moves and smoothing 20 % (smoothing succeeds on 17 repeats, so it is not exact as is), less the signature (3 s): about 8 % net for the exact
+part, below the stop rule. Not built. **A default stall stop** for floors above 10 was measured (`tieorder <input> 40 600 30 0`, `G3_TIE_STALL`; the drop of 0.5 % with `StallMinDrop` set in a local patch, not kept): tets below the floor / worst angle / seconds.
+
+| input (floor 30) | off | N = 10 | N = 20 | N = 10, drop 0.5 % | N = 20, drop 0.5 % |
+|---|---|---|---|---|---|
+| plate 10 x 10 x 0.1 | 2190 / 21.0110 / 130 s | 2314 / = / 48 s | 2295 / = / 55 s | 2191 / = / 47 s | 2225 / = / 69 s |
+| box 1 x 0.5 x 0.25 | 5 / 29.263644 / 4.0 s | 9 / 29.252730 / 3.7 s | 8 / 29.263643 / 4.3 s | 9 / 29.252730 / 3.7 s | 8 / 29.263643 / 4.3 s |
+| torus thin | 9 / 28.047898 / 2.7 s | 9 / = / 2.1 s | 9 / = / 2.4 s | 9 / = / 2.0 s | 9 / = / 2.4 s |
+| cylinder | 8 / 29.215191 / 2.3 s | 8 / = / 1.8 s | 8 / = / 1.9 s | 8 / = / 1.8 s | 8 / = / 2.3 s |
+| torus | 9 / 28.296114 / 1.8 s | 9 / 28.292000 / 1.8 s | 9 / = / 2.0 s | 9 / 28.292000 / 1.8 s | 9 / = / 1.9 s |
+
+With the Thingi rows of the benchmark README (N = 10: +1 to +36 % tets below the floor), no setting keeps the worst angle and stays within +5 % of the tets below the floor on every input,
+so the default stays off (decision of 2026-11-29): the cost of floors 20 to 30 on thin parts is a documented limit (#1154), and `StallStopPasses` (10, or 20 for less loss) is the opt-in trade.
+The end count is chaotic in the order of the operations: another plate mesh of the same box (one more vertex ordering) gives 2088 off and 2035 at N = 20, against 2190 and 2295 above.

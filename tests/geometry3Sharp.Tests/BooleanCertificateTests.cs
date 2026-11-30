@@ -1100,7 +1100,7 @@ namespace geometry3Sharp.Tests
             int near = 0, far = 0;
             var big = System.Numerics.BigInteger.One;
             foreach (var (num, den, unit) in new[] { (big, big, 1.0), (big << 20, big, Math.Pow(2, 20)), (big, big << 560, Math.Pow(2, -560)), (big, big << 545, Math.Pow(2, -545)), (big << 500, big, Math.Pow(2, 500)) }) {
-                for (int it = 0; it < 2000; ++it) {
+                for (int it = 0; it < 600; ++it) {      // 600 lattice cases per unit (2000 before: the exact tests are most of the time, #1773)
                     ExactPoint3 P() => ExactPoint3.Create(rng.Next(-6, 7) * num, rng.Next(-6, 7) * num, rng.Next(-6, 7) * num, den);
                     ExactPoint3[] t = { P(), P(), P() };
                     if (it % 7 == 0) t[2] = t[1];                       // degenerate
@@ -1112,7 +1112,7 @@ namespace geometry3Sharp.Tests
                     }
                 }
             }
-            Assert.True(near > 1500 && far > 1500, $"{near} near, {far} far");
+            Assert.True(near > 450 && far > 450, $"{near} near, {far} far");
             // the reproducer of the review: delta = s = 2^-560, the triangle (0, 0, 0), (0, 8s, 0), (0, 0, 8s), the point (-0.8s, -0.8s, 0)
             // (in units of s / 5): the distance is 0.8 sqrt 2 s, above delta
             var d5 = System.Numerics.BigInteger.One << 560;
