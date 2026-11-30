@@ -121,3 +121,43 @@ What changed:
 - **Cut pieces & scaling:** input-to-input differences in `tri()`/`diff()` reuse `TwoDiff`, `enclose()` fast-paths exact
   $\le 53$-bit integers, and `scale()` fast-paths strictly-normal ($> 2^{-1022}$) power-of-two multiplies. `ExactMeshBoolean` is untouched.
 
+## Volumetric moments (`M1`, `M2`) & default `V`-only before / after (2026-11-29, .NET 10.0.115, 2× Intel Xeon @ 2.30 GHz)
+
+Paired same-machine run against `origin/master` (`c5ee9712`), commands:
+
+```
+DOTNET_TieredPGO=0 dotnet run -c Release --no-build --project benchmarks/BooleanVolumeGradient -- gradient 11
+DOTNET_TieredPGO=0 dotnet run -c Release --no-build --project benchmarks/BooleanVolumeGradient -- moments 11
+```
+
+Default `V`-only path (`ComputeFirstMoment = false`, `ComputeSecondMoment = false`, `ComputeWeightedIntegral = false`)
+before (`origin/master` `c5ee9712`) vs after (`gradient 11`):
+
+| input | op | pieces | gradient before | gradient after | gradient / boolean (before → after) |
+|---|---|---:|---:|---:|---|
+| spheres n=16 | Union | 6428 | 8.6 ms | 10.5 ms | 16.5 % → 20.2 % |
+| spheres n=16 | Intersection | 3280 | 6.5 ms | 7.2 ms | 20.5 % → 22.7 % |
+| spheres n=16 | Difference | 5228 | 7.9 ms | 8.6 ms | 19.6 % → 21.5 % |
+| spheres n=32 | Union | 25196 | 25.2 ms | 24.9 ms | 21.2 % → 20.9 % |
+| spheres n=32 | Intersection | 10932 | 24.7 ms | 21.8 ms | 26.4 % → 22.8 % |
+| spheres n=32 | Difference | 19578 | 24.0 ms | 26.8 ms | 19.3 % → 21.6 % |
+| boxes, flush faces | Union / Int / Diff | 58–68 | 0.2 ms | 0.2 ms | 15.2–16.7 % → 17.7–18.8 % |
+
+Opt-in certified volumetric moments (`moments 11`, serial with full `ExactInterval` bounds per operation and per vertex;
+`V+M1+M2` also includes `PullbackSE3` on both inputs):
+
+| input | op | pieces | boolean | `V` (% bool) | `V+M1` (% bool) | `V+M1+M2` (% bool) |
+|---|---|---:|---:|---:|---:|---:|
+| spheres n=16 | Union | 6428 | 40.8 ms | 8.0 ms (19.6 %) | 32.2 ms (78.9 %) | 66.4 ms (162.6 %) |
+| spheres n=16 | Intersection | 3280 | 34.2 ms | 6.7 ms (19.6 %) | 22.8 ms (66.5 %) | 45.9 ms (133.9 %) |
+| spheres n=16 | Difference | 5228 | 37.8 ms | 9.1 ms (24.1 %) | 28.3 ms (74.9 %) | 61.3 ms (162.1 %) |
+| spheres n=32 | Union | 25196 | 111.9 ms | 23.1 ms (20.7 %) | 98.4 ms (88.0 %) | 239.9 ms (214.3 %) |
+| spheres n=32 | Intersection | 10932 | 93.4 ms | 17.9 ms (19.2 %) | 70.9 ms (75.9 %) | 163.2 ms (174.7 %) |
+| spheres n=32 | Difference | 19578 | 120.8 ms | 23.6 ms (19.5 %) | 105.1 ms (87.0 %) | 254.1 ms (210.4 %) |
+| boxes, flush faces | Union / Int / Diff | 58–68 | 1.1–1.2 ms | 0.2 ms (15.0–15.9 %) | 0.3–0.4 ms (25.9–33.3 %) | 0.5–0.7 ms (45.9–58.3 %) |
+
+Reading:
+- **Default `V`-only path:** unchanged and bit-identical (`73.9 ms` before vs `73.5 ms` after summed across `spheres n=32`, within run-to-run noise; `19.2–20.7 %` of boolean time in `moments 11`).
+- **Certified moments scaling:** `V+M1` (4 functionals: `V`, `M1x`, `M1y`, `M1z`) costs ~4× the `V`-only time (`75.9–88.0 %` of boolean on `spheres n=32`), and `V+M1+M2` (10 functionals: `V`, 3 first moments, 6 second moments, plus central/inertia tensors and `PullbackSE3`) costs ~10× the `V`-only time (`174.7–214.3 %` of boolean on `spheres n=32`, `45.9–58.3 %` on flush boxes), scaling linearly with the number of certified `ExactInterval` channels per vertex. Reaching `< 20 %` for full `V+M1+M2` with sound bounds would require the same running-error-bound or deterministic parallel block reduction noted in `docs/plans/boolean-differentiable-volumetric-csg.md`.
+
+

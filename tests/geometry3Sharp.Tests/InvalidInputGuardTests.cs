@@ -1354,6 +1354,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2 * 100 / (edge * edge), small.expected_refined_triangles(D, edge), 6);
         }
 
+        // (five tests, #1928: the groups are independent and took 6 s together in the full run)
         [Fact]
         public void Safety_ValuesOfSensibleUse_AreNotRefused()
         {
@@ -1363,20 +1364,40 @@ namespace geometry3Sharp.Tests
             fine.Tolerance = 2e-3;
             Assert.True(Compute(fine));
             Assert.NotEmpty(fine.Lines);
+        }
+
+        [Fact]
+        public void Safety_FineHorizontalTolerance_IsNotRefused()
+        {
             var horizontal = Safety(Horizontal);
             horizontal.Tolerance = 1e-4;
             Assert.True(Compute(horizontal));
             Assert.NotEmpty(horizontal.Lines);
+        }
+
+        [Fact]
+        public void Safety_FineEdgeLength_IsNotRefused()
+        {
             var surface = Safety(AlongSurface);
             surface.EdgeLength = 0.2;
             Assert.True(Compute(surface));
             Assert.NotEmpty(surface.Lines);
+        }
 
+        [Fact]
+        public void Safety_ManyPoints_AreNotRefused()
+        {
             // many points, many short polylines, a large terrain: at most one disc each would be 1.6e8 triangles
             List<Vector3d> cluster = ClusterOfPoints(20000);
             var manyPoints = new TerrainSafetyLines(CoarsePlate(400), new int[0], 1) { Tolerance = 1e-4 };
             manyPoints.SourcePoints.AddRange(cluster);
             Assert.True(Compute(manyPoints));
+        }
+
+        [Fact]
+        public void Safety_ManyShortLines_AreNotRefused()
+        {
+            List<Vector3d> cluster = ClusterOfPoints(20000);
             var lines = new List<List<Vector3d>>();
             for (int i = 0; i + 1 < cluster.Count; ++i)
                 lines.Add(new List<Vector3d> { cluster[i], cluster[i + 1] });
@@ -1415,6 +1436,8 @@ namespace geometry3Sharp.Tests
             Assert.False(sl.Certified);
         }
 
+        // Slow: two computes on one instance: 2.6 s alone, 5.4 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Safety_SmallExcessTolerance_NotCertified_WithoutAnException()
         {

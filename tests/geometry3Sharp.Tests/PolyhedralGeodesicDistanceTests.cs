@@ -279,7 +279,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void WindowLimit_EndsBeforeMemoryGrowsPastTheBound()
         {
-            // the bound of the class docs: at most 120 bytes x (MaxWindows + 2 x the largest valence) + 89 bytes per vertex (+ result arrays + 80 transient bytes/edge for precomputed side frames, released on return)
+            // the bound of the class docs: at most 128 bytes x (MaxWindows + 2 x the largest valence) + 89 bytes per vertex (+ result arrays + 80 transient bytes/edge for precomputed side frames, released on return)
             int n = 41; var m = Grid(1, n, (x, y) => 0); int c = (n / 2) * n + n / 2;
             long limit = 2000; var g = new PolyhedralGeodesicDistance(m) { MaxWindows = limit };
             int valence = m.VertexIndices().Max(v => m.GetVtxEdgeCount(v));
@@ -290,7 +290,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(PolyhedralGeodesicStatus.WindowLimit, st);
             Assert.True(g.Distance.All(double.IsNaN) && g.NearestSource.All(x => x == -1));
             Assert.True(g.Windows <= limit + 2 * valence, $"windows {g.Windows}");
-            long bound = 120L * (limit + 2 * valence) + 89L * m.MaxVertexID + 40L * m.MaxVertexID + 96L * m.MaxEdgeID + (4L << 20);
+            long bound = 128L * (limit + 2 * valence) + 89L * m.MaxVertexID + 40L * m.MaxVertexID + 96L * m.MaxEdgeID + (4L << 20);
             Assert.True(used <= bound, $"allocated {used} bytes, bound {bound}");
         }
 
@@ -326,21 +326,24 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void ThinStripWithFiveRows_UnreachedVertices_GiveTheStatusPartiallyReached_NeverOk()
+        public void ThinStripWithFiveRows_IsNeverAWrongOk()
         {
-            // the documented limit (class remarks, limit 2; owner decision 2026-11-19): a vertex of the source's component without a distance
-            // is never reported as Ok; what is reached is kept and never below the straight line
+            // the documented limit (class remarks, limit 2): beyond an aspect ratio of about 1e5 the run ends with WindowLimit (since #1792: the
+            // windows nearly parallel to the strip neither merge nor prune; before, an unsound collapse lost coverage and gave PartiallyReached,
+            // coordinator decision 2026-11-29, #1825); an Ok is exact (the flat strip: the straight distance). No strip of aspect 1e5 to 1e9 ends
+            // with PartiallyReached any more (PolyhedralGeodesicSliverTests.ThinStrips_AreExactOrWindowLimit_NeverAWrongAnswer)
             var m = Grid(-1, -1e-8, 1, 1e-8, 21, 5, (x, y) => 0);
-            int partial = 0;
+            int limited = 0;
             foreach (int src in new[] { 10, 0 }) {
                 var g = new PolyhedralGeodesicDistance(m); var st = g.Compute(new[] { src });
-                int nan = g.Distance.Count(double.IsNaN);
-                Assert.Equal(nan == 0 ? PolyhedralGeodesicStatus.Ok : PolyhedralGeodesicStatus.PartiallyReached, st);
-                Assert.Equal(nan, g.UnreachedVertices);
-                if (nan > 0) ++partial;
-                foreach (int v in m.VertexIndices()) if (!double.IsNaN(g.Distance[v])) Assert.True(g.Distance[v] >= m.GetVertex(v).Distance(m.GetVertex(src)) * (1 - 1e-9));
+                Assert.True(st == PolyhedralGeodesicStatus.Ok || st == PolyhedralGeodesicStatus.WindowLimit, st.ToString());
+                if (st != PolyhedralGeodesicStatus.Ok) ++limited;
+                int nan = m.VertexIndices().Count(v => double.IsNaN(g.Distance[v]));
+                if (st == PolyhedralGeodesicStatus.Ok) Assert.Equal(0, nan);
+                if (st == PolyhedralGeodesicStatus.WindowLimit) Assert.Equal(m.VertexCount, nan);
+                foreach (int v in m.VertexIndices()) if (!double.IsNaN(g.Distance[v])) Assert.True(Math.Abs(g.Distance[v] - m.GetVertex(v).Distance(m.GetVertex(src))) <= 1e-12 * 2);
             }
-            Assert.True(partial >= 1, "the strip no longer shows the limit: update the test and the class remarks");
+            Assert.True(limited >= 1, "the strip no longer shows the limit: update the test and the class remarks (limit 2)");
         }
 
         [Fact]
@@ -442,9 +445,9 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> Pins()
         {
-            yield return new object[] { "sliver 1e-6", 1661L, 57L };
-            yield return new object[] { "sliver 1e-4 rotated", 1591L, 110L };
-            yield return new object[] { "pyramid rotated", 3387L, 265L };
+            yield return new object[] { "sliver 1e-6", 2753L, 331L };      // #1792: was 1661 / 57 (P includes the hop error of the strip's short edges: more windows; xi below xiCap: more merges); 3084 / 291 before each end opened by its own error (#1850), 2934 / 305 before the review of 2026-11-29 (the margin 8 dHop: 2969 / 306; the opening's R in the canonical frame: 2753 / 331)
+            yield return new object[] { "sliver 1e-4 rotated", 551L, 54L };   // #1792: was 1591 / 110 (xi no longer grows at the ring: more pruning)
+            yield return new object[] { "pyramid rotated", 3340L, 265L };     // #1792: was 3387 (smaller xi: more pruning)
             yield return new object[] { "plane corner", 2927L, 637L };
             yield return new object[] { "plane two sources rotated", 1588L, 212L };
             yield return new object[] { "valley rotated", 2895L, 354L };

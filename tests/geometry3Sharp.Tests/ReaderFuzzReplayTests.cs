@@ -23,6 +23,8 @@ namespace geometry3Sharp.Tests
             return ReaderTargets.All.Select(t => new object[] { t.Name });
         }
 
+        // Slow: the replay of every systematic mutation is the check: 2.0 to 2.5 s alone for obj and stl, 5.1 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(TargetNames))]
         public void SeedsAndTheirSystematicMutations_AreReadSafely(string name)

@@ -8,7 +8,8 @@ namespace gs
 {
 	/// <summary>
 	/// Remove geometrically duplicate triangles, in place: triangles whose three vertex positions match
-	/// those of another triangle within VertexTolerance (the vertices may be different, unwelded ones).
+	/// those of another triangle within VertexTolerance (the vertices may be different, unwelded ones). Any one-to-one
+	/// matching of the corners with every pair within VertexTolerance counts (#1816).
 	/// Of each duplicate set the first triangle (lowest id) is kept. With CheckOrientation (default) only
 	/// duplicates facing the same way are removed; oppositely oriented pairs are kept (see
 	/// MeshPostRepairCleanup, which removes two-sided pairs that share vertices).
@@ -105,25 +106,19 @@ namespace gs
 
 
 
+		// is there a one-to-one matching of the corners with every pair within the tolerance? All 6 assignments are tried: the first
+		// partner within tolerance for a is not always the one that lets b and c match (#1816); a pair of exact duplicates matches as before
 		bool is_same_triangle(ref Vector3d a, ref Vector3d b, ref Vector3d c,
                               ref Vector3d x, ref Vector3d y, ref Vector3d z, double tolSqr) {
-            if ( a.DistanceSquared(x) < tolSqr) {
-                if (b.DistanceSquared(y) < tolSqr && c.DistanceSquared(z) < tolSqr)
-                    return true;
-                if (b.DistanceSquared(z) < tolSqr && c.DistanceSquared(y) < tolSqr)
-                    return true;
-            } else if (a.DistanceSquared(y) < tolSqr) {
-                if (b.DistanceSquared(x) < tolSqr && c.DistanceSquared(z) < tolSqr)
-                    return true;
-                if (b.DistanceSquared(z) < tolSqr && c.DistanceSquared(x) < tolSqr)
-                    return true;
-            } else if (a.DistanceSquared(z) < tolSqr) {
-                if (b.DistanceSquared(x) < tolSqr && c.DistanceSquared(y) < tolSqr)
-                    return true;
-                if (b.DistanceSquared(y) < tolSqr && c.DistanceSquared(x) < tolSqr)
-                    return true;
-            }
-            return false;
+            double ax = a.DistanceSquared(x), ay = a.DistanceSquared(y), az = a.DistanceSquared(z);
+            double bx = b.DistanceSquared(x), by = b.DistanceSquared(y), bz = b.DistanceSquared(z);
+            double cx = c.DistanceSquared(x), cy = c.DistanceSquared(y), cz = c.DistanceSquared(z);
+            return (ax < tolSqr && by < tolSqr && cz < tolSqr)
+                || (ax < tolSqr && bz < tolSqr && cy < tolSqr)
+                || (ay < tolSqr && bx < tolSqr && cz < tolSqr)
+                || (ay < tolSqr && bz < tolSqr && cx < tolSqr)
+                || (az < tolSqr && bx < tolSqr && cy < tolSqr)
+                || (az < tolSqr && by < tolSqr && cx < tolSqr);
 		}
 
 

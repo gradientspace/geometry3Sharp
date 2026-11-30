@@ -183,6 +183,8 @@ namespace g3
 
             /*byte[] header = */reader.ReadBytes(80);
             int totalTris = reader.ReadInt32();
+            if (totalTris < 0)
+                return fail("binary STL declares a negative number of triangles (" + totalTris + ")");
 
             Objects = new List<STLSolid>();
             Objects.Add(new STLSolid());
@@ -195,11 +197,13 @@ namespace g3
 
             DVector<short> tri_attribs = new DVector<short>();
 
+            int nRead = 0;
             try {
                 for (int i = 0; i < totalTris; ++i) {
                     byte[] tri_bytes = reader.ReadBytes(50);
                     if (tri_bytes.Length < 50)
                         break;
+                    nRead++;
 
                     Marshal.Copy(tri_bytes, 0, bufptr, tri_size);
                     stl_triangle tri = (stl_triangle)Marshal.PtrToStructure(bufptr, tri_type);
@@ -221,6 +225,10 @@ namespace g3
             } finally {
                 Marshal.FreeHGlobal(bufptr);
             }
+
+            // (nothing has gone to the builder yet: a damaged file leaves no partial mesh)
+            if (nRead < totalTris)
+                return fail("binary STL declares " + totalTris + " triangles but the file holds only " + nRead + " (the file is truncated or damaged)");
 
             if (Objects.Count == 1)
                 Objects[0].TriAttribs = tri_attribs;
@@ -255,7 +263,10 @@ namespace g3
             //endsolid
 
             bool in_solid = false;
-            //bool in_facet = false;
+            bool in_facet = false;
+            int vertices_in_facet = 0;
+            bool saw_endsolid = false;
+            int nTokenLines = 0;
             //bool in_loop = false;
             //int vertices_in_loop = 0;
 
@@ -271,10 +282,15 @@ namespace g3
                 if (tokens.Length == 0)
                     continue;
 
+                nTokenLines++;
                 if (tokens[0].Equals("vertex", StringComparison.OrdinalIgnoreCase)) {
-                    double x = (tokens.Length > 1) ? MeshIOUtil.ParseDouble(tokens[1]) : 0;
-                    double y = (tokens.Length > 2) ? MeshIOUtil.ParseDouble(tokens[2]) : 0;
-                    double z = (tokens.Length > 3) ? MeshIOUtil.ParseDouble(tokens[3]) : 0;
+                    if (tokens.Length < 4)
+                        return fail("ASCII STL line " + nLines + ": a vertex needs three numbers");
+                    if (in_facet && ++vertices_in_facet > 3)
+                        return fail("ASCII STL line " + nLines + ": a facet has more than three vertices");
+                    double x = MeshIOUtil.ParseDouble(tokens[1]);
+                    double y = MeshIOUtil.ParseDouble(tokens[2]);
+                    double z = MeshIOUtil.ParseDouble(tokens[3]);
                     if (ReadOptions.RejectsPosition(options, x, y, z))
                         return ReadOptions.NonFinitePosition(x, y, z);
                     if (Objects.Count == 0) {       // handle bad STL: a vertex before any solid / facet
@@ -297,12 +313,16 @@ namespace g3
                         Objects.Add(new STLSolid() { Name = "unknown_solid" });
                         in_solid = true;
                     }
-                    //in_facet = true;
+                    if (in_facet && vertices_in_facet != 3)
+                        return fail("ASCII STL line " + nLines + ": the facet before it has " + vertices_in_facet + " vertices, not three");
+                    in_facet = true;
+                    vertices_in_facet = 0;
                     // ignore facet normal
 
-                // [RMS] also don't really need to do anything for this one
-                //} else if (tokens[0].Equals("endfacet", StringComparison.OrdinalIgnoreCase)) {
-                    //in_facet = false;
+                } else if (tokens[0].Equals("endfacet", StringComparison.OrdinalIgnoreCase)) {
+                    if (in_facet && vertices_in_facet != 3)
+                        return fail("ASCII STL line " + nLines + ": a facet has " + vertices_in_facet + " vertices, not three");
+                    in_facet = false;
 
 
                 } else if (tokens[0].Equals("solid", StringComparison.OrdinalIgnoreCase)) {
@@ -316,10 +336,24 @@ namespace g3
 
 
                 } else if (tokens[0].Equals("endsolid", StringComparison.OrdinalIgnoreCase)) {
-                    // do nothing, done object
+                    // done object
+                    if (in_facet && vertices_in_facet != 3)
+                        return fail("ASCII STL line " + nLines + ": a facet has " + vertices_in_facet + " vertices, not three");
+                    in_facet = false;
                     in_solid = false;
+                    saw_endsolid = true;
                 }
             }
+
+            // a facet that the file ends in, a solid whose vertices do not make triangles, and a file that holds no facet and no endsolid
+            // (cut off, or not an STL text file: eg a binary file) are errors, not a mesh of the complete part
+            if (in_facet && vertices_in_facet != 3)
+                return fail("ASCII STL ends inside a facet that has " + vertices_in_facet + " vertices (the file is truncated)");
+            foreach (STLSolid solid in Objects)
+                if (solid.Vertices.Count % 3 != 0)
+                    return fail("ASCII STL solid " + solid.Name + " has " + solid.Vertices.Count + " vertices, which is not a multiple of three");
+            if (nTokenLines > 0 && saw_endsolid == false && Objects.All(o => o.Vertices.Count == 0))
+                return fail("ASCII STL has no facet and no endsolid (the file is truncated, or is not an STL text file)");
 
             foreach (STLSolid solid in Objects)
                 BuildMesh(solid, builder);
@@ -599,6 +633,13 @@ namespace g3
 
 
 
+
+        // a damaged file: the warning and the error result
+        IOReadResult fail(string sMessage)
+        {
+            emit_warning(sMessage);
+            return new IOReadResult(IOCode.FileParsingError, sMessage);
+        }
 
         private void emit_warning(string sMessage)
         {

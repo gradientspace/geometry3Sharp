@@ -18,6 +18,9 @@ namespace g3
     {
         public IOWriteResult Write(BinaryWriter writer, List<WriteMesh> vMeshes, WriteOptions options)
         {
+            IOWriteResult nonFinite;
+            if (MeshIOUtil.CheckFinite(vMeshes, options, false, false, false, out nonFinite) == false)
+                return nonFinite;      // a coordinate that is not finite: the file would be unusable (#1873)
             int nMeshes = vMeshes.Count;
             writer.Write(nMeshes);
             for (int k = 0; k < vMeshes.Count; ++k) {

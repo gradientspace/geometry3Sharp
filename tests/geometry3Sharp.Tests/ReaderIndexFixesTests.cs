@@ -35,27 +35,28 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void OFF_PolygonWithAnInvalidVertexIndex_IsSkipped()
+        public void OFF_PolygonWithAnInvalidVertexIndex_IsAnError()
         {
             // a negative index threw ArgumentOutOfRange inside DMesh3 (FindTriangle on vertex -1); an index past the
-            // vertices was dropped silently by DMesh3.AppendTriangle
-            string off = "OFF\n4 4 0\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n"
-                + "3 0 2 1\n3 -1 0 1\n3 0 3 7\n3 1 2 3\n";
-            DMesh3Builder builder;
-            IOReadResult r = Read(new OFFFormatReader(), off, out builder);
-            Assert.True(r.code == IOCode.Ok, r.message);
-            Assert.Equal(2, builder.Meshes.Single().TriangleCount);
+            // vertices was dropped silently by DMesh3.AppendTriangle, then skipped with a warning (#1871): now an error
+            foreach (string bad in new[] { "3 -1 0 1", "3 0 3 7" }) {
+                string off = "OFF\n4 3 0\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n3 0 2 1\n" + bad + "\n3 1 2 3\n";
+                DMesh3Builder builder;
+                IOReadResult r = Read(new OFFFormatReader(), off, out builder);
+                Assert.Equal(IOCode.FileParsingError, r.code);
+                Assert.Empty(builder.Meshes);
+            }
         }
 
         [Fact]
-        public void OFF_PolygonSizeOfIntMax_IsSkipped()
+        public void OFF_PolygonSizeOfIntMax_IsAnError()
         {
             // nV + 1 overflows for nV = int.MaxValue, so the "enough tokens" check passed
             string off = "OFF\n3 2 0\n0 0 0\n1 0 0\n0 1 0\n2147483647 0 1 2\n3 0 1 2\n";
             DMesh3Builder builder;
             IOReadResult r = Read(new OFFFormatReader(), off, out builder);
-            Assert.True(r.code == IOCode.Ok, r.message);
-            Assert.Equal(1, builder.Meshes.Single().TriangleCount);
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Empty(builder.Meshes);
         }
 
         [Fact]
@@ -77,27 +78,26 @@ namespace geometry3Sharp.Tests
 
         // (passed before too: guards the vertex map that now grows per vertex read)
         [Fact]
-        public void PLY_FaceIndexBeyondTheVerticesRead_IsSkipped()
+        public void PLY_FaceIndexBeyondTheVerticesRead_IsAnError()
         {
             string ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
                 + "element face 2\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n3 0 1 5\n";
             DMesh3Builder builder;
             IOReadResult r = Read(new PLYFormatReader(), ply, out builder);
-            Assert.True(r.code == IOCode.Ok, r.message);
-            Assert.Equal(1, builder.Meshes.Single().TriangleCount);
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Empty(builder.Meshes);
         }
 
         [Fact]
-        public void OFF_PolygonWithAnIndexPastTheVertices_IsSkippedAsAWhole()
+        public void OFF_PolygonWithAnIndexPastTheVertices_IsAnErrorNotAPartialFan()
         {
-            // before, the fan triangles with valid indices were kept (0 1 2) and the others dropped
+            // the polygon 0 1 2 9 was skipped as a whole (before that, its valid fan triangles were kept), then (#1871) the file was
+            // read as Ok without it: now the read fails
             string off = "OFF\n4 2 0\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n4 0 1 2 9\n3 1 2 3\n";
             DMesh3Builder builder;
             IOReadResult r = Read(new OFFFormatReader(), off, out builder);
-            Assert.True(r.code == IOCode.Ok, r.message);
-            DMesh3 mesh = builder.Meshes.Single();
-            Assert.Equal(1, mesh.TriangleCount);
-            Assert.Equal(new Index3i(1, 2, 3), mesh.GetTriangle(mesh.TriangleIndices().First()));
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Empty(builder.Meshes);
         }
 
         [Fact]
@@ -125,10 +125,10 @@ namespace geometry3Sharp.Tests
             // depending on the runtime)
             Assert.Equal(IOCode.FileParsingError, Read(new PLYFormatReader(), header + "nan 0 1 2\n", out builder).code);
             Assert.Equal(IOCode.FileParsingError, Read(new PLYFormatReader(), header + "2.5 0 1 2\n", out builder).code);
-            // a fractional index makes the face invalid (it was truncated: -0.5 1 2.9 read as 0 1 2)
+            // a fractional index makes the face invalid (it was truncated: -0.5 1 2.9 read as 0 1 2), and an invalid face is an error
             IOReadResult r = Read(new PLYFormatReader(), header + "3 -0.5 1 2.9\n", out builder);
-            Assert.True(r.code == IOCode.Ok, r.message);
-            Assert.Equal(0, builder.Meshes.Single().TriangleCount);
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Empty(builder.Meshes);
         }
     }
 }

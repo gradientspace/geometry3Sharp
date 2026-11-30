@@ -129,6 +129,16 @@ namespace g3
             if (writeFunc == null)
                 return new IOWriteResult(IOCode.UnknownFormatError, "format " + sExtension + " is not supported");
 
+            // a coordinate that is not finite makes the writer refuse (#1873): checked here too, before the file is created, so that no
+            // empty file is left behind (the format writers check for themselves when they are used directly)
+            bool isStl = sExtension.Equals(".stl", StringComparison.OrdinalIgnoreCase), isPly = sExtension.Equals(".ply", StringComparison.OrdinalIgnoreCase);
+            bool isObj = sExtension.Equals(".obj", StringComparison.OrdinalIgnoreCase);
+            bool isGltf = sExtension.Equals(".glb", StringComparison.OrdinalIgnoreCase) || sExtension.Equals(".gltf", StringComparison.OrdinalIgnoreCase);
+            IOWriteResult nonFinite;
+            if (MeshIOUtil.CheckFinite(vMeshes, options, isStl, isObj || isPly || isGltf,
+                    isGltf || (isStl && options.bWriteBinary) || (isPly && options.RealPrecisionDigits <= 7), out nonFinite) == false)
+                return nonFinite;
+
             // save current culture
             var current_culture = Thread.CurrentThread.CurrentCulture;
 
