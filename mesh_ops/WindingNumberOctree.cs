@@ -50,7 +50,7 @@ namespace gs
         public int MaxDepth = 7;
         /// <summary> if > 0, MaxDepth is chosen so that leaf cells have this size; Build throws for +infinity </summary>
         public double TargetLeafCellSize = 0;
-        /// <summary> empty leaf cells kept around the mesh bounds; Build throws for a negative value </summary>
+        /// <summary> empty leaf cells kept around the mesh bounds; Build throws for a negative value or one above 2^MaxSupportedDepth (2 * PaddingCells overflowed) </summary>
         public int PaddingCells = 2;
 
         /// <summary>
@@ -150,8 +150,8 @@ namespace gs
             // the grid, #1786)
             if (double.IsPositiveInfinity(TargetLeafCellSize))
                 throw new ArgumentException("WindingNumberOctree: TargetLeafCellSize is infinite");
-            if (PaddingCells < 0)
-                throw new ArgumentException("WindingNumberOctree: PaddingCells " + PaddingCells + " is negative");
+            if (PaddingCells < 0 || PaddingCells > (1 << MaxSupportedDepth))
+                throw new ArgumentException("WindingNumberOctree: PaddingCells " + PaddingCells + " is negative or larger than the largest grid");
             int depth = MaxDepth;
             if (TargetLeafCellSize > 0)
                 depth = RequiredDepth(bounds, TargetLeafCellSize, PaddingCells);

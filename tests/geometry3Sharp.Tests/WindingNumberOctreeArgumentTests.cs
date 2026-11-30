@@ -36,6 +36,10 @@ namespace geometry3Sharp.Tests
             o = Octree();
             o.PaddingCells = -1; o.TargetLeafCellSize = 0.1;
             Assert.Throws<ArgumentException>(() => o.Build());
+            // 2 * PaddingCells overflowed int
+            o = Octree();
+            o.PaddingCells = int.MaxValue; o.TargetLeafCellSize = 0.1;
+            Assert.Throws<ArgumentException>(() => o.Build());
         }
 
         [Theory]

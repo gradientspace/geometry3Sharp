@@ -225,7 +225,7 @@ namespace gs
         /// against at most 2.5 on the default path and 7.2 for the slowest terminating runs, at radius-edge 1.1 to 1.3; measured at the default
         /// sliver and floor settings: more candidate points per split (a larger SliverDihedralDegrees) cost up to 30 trials per split, so such a run can reach the bound
         /// sooner and then reports it; raise this value or set it to 0 for it). Not used with a size
-        /// bound (MaxCircumradius &gt; 0: the point count then follows the volume, not the wrap); 0, a negative value or NaN turns it off. Targets says what was reached.
+        /// bound (MaxCircumradius positive and finite: the point count then follows the volume, not the wrap); 0, a negative value or NaN turns it off. Targets says what was reached.
         /// </summary>
         public double MaxTrialInsertionsPerWrapVertex = 48;
         public Func<bool> CancelF = () => false;

@@ -71,7 +71,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> InvalidOptions()
         {
-            foreach (double v in new[] { 0.0, -0.5, double.NaN, double.PositiveInfinity }) yield return new object[] { "TimeStep", v };
+            foreach (double v in new[] { 0.0, double.NaN, double.PositiveInfinity, double.NegativeInfinity }) yield return new object[] { "TimeStep", v };
             foreach (double v in new[] { double.NaN, double.PositiveInfinity, -1.0 }) yield return new object[] { "ClothResolution", v };
             foreach (double v in new[] { double.NaN, double.PositiveInfinity, -0.1 }) yield return new object[] { "ClassThreshold", v };
             yield return new object[] { "SlopeStep", double.NaN };
@@ -102,6 +102,17 @@ namespace geometry3Sharp.Tests
             Assert.True(new ClothSimulationFilter(Cloud()) { ClassThreshold = 0 }.Compute());
             Assert.True(new ClothSimulationFilter(Cloud()) { SlopeStep = 0 }.Compute());           // 0 = off, as documented
             Assert.True(new ClothSimulationFilter(Cloud()) { SlopeStep = double.PositiveInfinity }.Compute());
+            // TimeStep is used squared: a negative one is the positive one (it ran before and still does), bit for bit
+            var pos = new ClothSimulationFilter(Cloud()) { TimeStep = 0.5 };
+            var neg = new ClothSimulationFilter(Cloud()) { TimeStep = -0.5 };
+            Assert.True(pos.Compute()); Assert.True(neg.Compute());
+            Assert.Equal(pos.IsGround, neg.IsGround);
+            Assert.Equal(pos.ClothHeight, neg.ClothHeight);
+            // a negative MaxIterations counts as 0 (the fall steps still run)
+            var none = new ClothSimulationFilter(Cloud()) { MaxIterations = int.MinValue };
+            var zero = new ClothSimulationFilter(Cloud()) { MaxIterations = 0 };
+            Assert.True(none.Compute()); Assert.True(zero.Compute());
+            Assert.Equal(zero.IsGround, none.IsGround);
         }
     }
 }

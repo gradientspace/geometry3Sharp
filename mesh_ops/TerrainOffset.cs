@@ -126,7 +126,7 @@ namespace gs
             double delta = distance(new Vector3d(x, y, zin), out c);
             // in double: the saturated int plus 10 wrapped to a negative count for a small Distance under a high relief, and every
             // sample failed (#1786)
-            int maxSteps = (int)Math.Min(Math.Ceiling(depth / (0.25 * d)), int.MaxValue - 10) + 10;
+            int maxSteps = (int)Math.Min(Math.Ceiling(depth / (0.25 * d)), int.MaxValue - 11) + 10;     // k <= maxSteps must end
             for (int k = 1; k <= maxSteps; ++k) {
                 double zk = zin + dir * Math.Max(0.25 * d, d - delta);
                 delta = distance(new Vector3d(x, y, zk), out c);

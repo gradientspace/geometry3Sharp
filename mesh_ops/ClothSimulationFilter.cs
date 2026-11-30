@@ -74,8 +74,9 @@ namespace gs
 
         /// <summary>
         /// Classifies Points. False (and the outputs reset, nothing of an earlier run) for no points, no finite point, a cloth
-        /// larger than MaxCells, a cancel, or invalid options: ClothResolution and TimeStep not finite and positive,
-        /// ClassThreshold not finite and non-negative, SlopeStep or SlopeStepDown NaN.
+        /// larger than MaxCells, a cancel, or invalid options: ClothResolution not finite and positive, TimeStep zero or not finite (it is
+        /// used squared, so a negative step is the positive one), ClassThreshold not finite and non-negative, SlopeStep or SlopeStepDown NaN.
+        /// A negative MaxIterations counts as 0.
         /// </summary>
         public bool Compute()
         {
@@ -141,7 +142,7 @@ namespace gs
             // plus the steps to fall from the start down to the lowest collision height (deep pits)
             double minCollide = double.MaxValue;
             foreach (double c in collide) minCollide = Math.Min(minCollide, c);
-            int maxIterations = MaxIterations + MathUtil.ToIntSaturating((start - minCollide) / maxSpeed);
+            int maxIterations = (int)Math.Min((long)Math.Max(MaxIterations, 0) + MathUtil.ToIntSaturating((start - minCollide) / maxSpeed), int.MaxValue);
 
             for (Iterations = 0; Iterations < maxIterations; ++Iterations) {
                 if (CancelF()) { ClothOrigin = Vector2d.Zero; Iterations = 0; return false; }
@@ -240,7 +241,7 @@ namespace gs
         bool OptionsValid()
         {
             bool finitePositive(double x) => x > 0 && !double.IsInfinity(x);
-            return finitePositive(ClothResolution) && finitePositive(TimeStep)
+            return finitePositive(ClothResolution) && finitePositive(Math.Abs(TimeStep))
                 && ClassThreshold >= 0 && !double.IsInfinity(ClassThreshold)
                 && !double.IsNaN(SlopeStep) && !double.IsNaN(SlopeStepDown);
         }
