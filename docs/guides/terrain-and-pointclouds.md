@@ -100,6 +100,11 @@ Set `BandBoundaries` on a `TerrainCellVolumes` before `Compute()` to split every
 - **AlongSurface:** no distance guarantee. The heat method overestimates the distance, so the line can lie inside `SafetyDistance` (on a rough 1 m grid at 12 m: up to 0.61 m at 74 of 210 points). `MeasureAlongSurface = true` measures it: `MinLineGeodesic` (the smallest distance of a line point, by `PolyhedralGeodesicDistance` on the band, refined and not remeshed, with the source points inserted) and `LinePointsBelowSafetyDistance`, valid only when `AlongSurfaceMeasured` is true (false if the measurement failed). A measurement, not a certificate (0.2 s of a 1.5 s run on an 81 x 81 grid); for a certified safe side use Guaranteed.
 - **`DistanceGuaranteed`** says it in one flag after a successful `Compute()`: `true` for Horizontal, for Guaranteed only if `Certified`, and always `false` for AlongSurface (a `MeasureAlongSurface` measurement is not a certificate, so it does not set it); `false` after a `Compute()` that returned false. With no lines (sources off the terrain, a distance beyond it) it is `true` in Horizontal and, as `Certified`, in Guaranteed: there is nothing that could be wrong.
 
+### Refusals of the ground filter and the terrain offset
+
+- **`ClothSimulationFilter.Compute()`** returns `false` for no points, no finite point, a cloth larger than `MaxCells`, a cancel, or an invalid option: `ClothResolution` not finite and positive, `TimeStep` zero or not finite (it is used squared, so a negative step is the positive one), `ClassThreshold` not finite and non-negative, `SlopeStep` or `SlopeStepDown` NaN (before #1786 these gave `true` with a meaningless classification). A `false` leaves no output of an earlier run (`IsGround` and `ClothHeight` null, `ClothOrigin` zero, `Iterations` 0).
+- **`TerrainOffset.Compute()`** also returns `false` for a null terrain and for a `|Distance|` below 2^-40 of the largest terrain coordinate (rounded down to a power of two): below it the stepping cannot advance (#1786). A small `Distance` under a high relief, eg 1e-5 under 3000 m, is computed (it returned `false` before).
+
 ---
 
 ## Point Cloud Processing
