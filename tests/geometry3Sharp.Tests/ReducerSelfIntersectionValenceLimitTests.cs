@@ -48,9 +48,9 @@ namespace geometry3Sharp.Tests
 
         // the edge (a, b) with p triangles at a and q at b: the two triangles of the edge (a, b, c) and (b, a, d), the other triangles of a around the vertices
         // between c and d, those of b around the ones between d and c. With boundary: no triangle (b, a, d) and the fan of a ends where it was. Positions do not matter here.
-        static DMesh3 TwoHubs(int p, int q, bool boundary, out int a, out int b, out int t1)
+        static DMesh3 TwoHubs(int p, int q, bool boundary, out int a, out int b, out int t1, DMesh3 m = null)
         {
-            var m = new DMesh3();
+            m = m ?? new DMesh3();
             a = m.AppendVertex(new Vector3d(-1, 0, 0)); b = m.AppendVertex(new Vector3d(1, 0, 0));
             int c = m.AppendVertex(new Vector3d(0, 1, 0));
             if (boundary) {
@@ -87,7 +87,36 @@ namespace geometry3Sharp.Tests
             DMesh3 m = TwoHubs(p, q, boundary, out int a, out int b, out int t1);
             Assert.Equal(boundary, t1 == DMesh3.InvalidID);
             var r = new Reducer(m) { SelfIntersectionValenceLimit = limit };
-            Assert.Equal(exceeds, r.collapse_exceeds_valence(a, b, t1));
+            Assert.Equal(exceeds, r.collapse_blocked_by_valence(a, b, t1, -1, -1, -1));
+        }
+
+        // PairCoincidentVertices: the edge collapses together with its twin edge (the other sheet at the same place), and the twin's kept vertex is a vertex of the result
+        // as well: it is the twin edge that is over the limit here, not the edge
+        [Theory]
+        [InlineData(10, 10, 40, 40, 64, true)]      // the twin edge: 40 + 40 - 4 = 76
+        [InlineData(40, 40, 10, 10, 64, true)]      // the edge itself
+        [InlineData(10, 10, 12, 12, 64, false)]
+        [InlineData(10, 10, 40, 40, 76, false)]
+        public void TwinEdge_IsHeldToTheLimitToo(int p, int q, int p2, int q2, int limit, bool blocked)
+        {
+            DMesh3 m = TwoHubs(p, q, false, out int a, out int b, out int t1);
+            TwoHubs(p2, q2, false, out int ta, out int tb, out int tT1, m);
+            var r = new Reducer(m) { SelfIntersectionValenceLimit = limit };
+            Assert.Equal(blocked, r.collapse_blocked_by_valence(a, b, t1, ta, tb, tT1));
+            Assert.Equal(blocked && p + q - 4 > limit, r.collapse_blocked_by_valence(a, b, t1, -1, -1, -1) && p + q - 4 > limit);      // (without a twin only the edge counts)
+        }
+
+        [Fact]
+        public void TwinEdge_IsCountedByItsOwnTriangles()
+        {
+            // the edge is interior, its twin edge lies on a boundary (one triangle): 40 + 40 - 2 = 78 > 77, which is 76 if the edge's second triangle were taken for it
+            DMesh3 m = TwoHubs(10, 10, false, out int a, out int b, out int t1);
+            TwoHubs(40, 40, true, out int ta, out int tb, out int tT1, m);
+            Assert.Equal(DMesh3.InvalidID, tT1);
+            var r = new Reducer(m) { SelfIntersectionValenceLimit = 77 };
+            Assert.True(r.collapse_blocked_by_valence(a, b, t1, ta, tb, tT1));
+            r.SelfIntersectionValenceLimit = 78;
+            Assert.False(r.collapse_blocked_by_valence(a, b, t1, ta, tb, tT1));
         }
 
         [Fact]

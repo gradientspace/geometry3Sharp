@@ -988,7 +988,13 @@ namespace g3
 
         // would collapsing the edge (a, b) with the triangle t1 on its other side (-1 on a boundary edge) leave a vertex with too many
         // triangles? (each removed triangle is one of both ends' triangles: va + vb - 2 x removed)
-        internal bool collapse_exceeds_valence(int a, int b, int t1)
+        // (and, if ta >= 0, the twin edge (ta, tb) of PairCoincidentVertices that is collapsed with it, for the same limit)
+        internal bool collapse_blocked_by_valence(int a, int b, int t1, int ta, int tb, int tT1)
+        {
+            return collapse_exceeds_valence(a, b, t1) || (ta >= 0 && collapse_exceeds_valence(ta, tb, tT1));
+        }
+
+        bool collapse_exceeds_valence(int a, int b, int t1)
         {
             int va = mesh.GetVtxTriangleCount(a), vb = mesh.GetVtxTriangleCount(b);
             int removed = t1 == DMesh3.InvalidID ? 1 : 2;
@@ -2101,7 +2107,7 @@ namespace g3
                     goto skip_to_end;
                 }
             }
-            if (PreventSelfIntersections && (collapse_exceeds_valence(a, b, t1) || (twinEdge >= 0 && collapse_exceeds_valence(ta, tb, tT1)))) {
+            if (PreventSelfIntersections && collapse_blocked_by_valence(a, b, t1, twinEdge >= 0 ? ta : -1, tb, tT1)) {
                 retVal = ProcessResult.Ignored_CannotCollapse;
                 goto skip_to_end;
             }
