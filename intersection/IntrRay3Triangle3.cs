@@ -236,7 +236,14 @@ namespace g3
         // 2^-900: a |D . N| (direction and edges in [1, 2)) at or above it is a normal double whose partial products lose at
         // most 2^-1075 each (a relative 2^-175), and 1 / DdN is finite
         const double ReliableDdN = 1.1830521861667747e-271;      // 2^-900
-        // 2^-26: |D . N| at least this fraction of S (above), so its rounding error (at most 8 u S) is a relative 2^-24 at most
+        // 2^-26 (#1705): |D . N| at least this fraction of S = sum |d_i| (|e1_j e2_k| + |e1_k e2_j|) (the scaled doubles). Derivation, in the
+        // standard model fl(a op b) = (a op b)(1 + delta), |delta| <= u = 2^-53 (Higham 2002, 2.2), gamma_n = n u / (1 - n u) (3.1): each edge
+        // component is rounded once (V1 - V0), each product of two of them is the exact product times (1 + theta_3), the difference N_i one more
+        // rounding: |fl(N_i) - N_i| <= gamma_4 (|e1_j e2_k| + |e1_k e2_j|); the dot product with D adds a product and two sums, gamma_3 on each
+        // term; so |fl(D . N) - D . N| <= gamma_7 (1 + gamma_4) S < 8 u S (the scaling by powers of two is exact: no component is subnormal
+        // there, and an underflowing product loses at most 2^-1075, below 2^-175 of a DdN >= 2^-900). With DdN >= 2^-26 S the relative error of
+        // D . N is below 8 u 2^26 = 2^-24. Measured (3000 random tilted triangles per angle 2^-k, against the exact quotients): the double
+        // route's t error is about 2^k u, 1.5e-8 at k = 24 and 0.24 at k = 48; with this filter at most 1.5e-8 at every k
         const double ShallowRatio = 1.4901161193847656e-08;      // 2^-26
         // the bound of a rounded numerator (Q . N, D . (Q x E2), D . (E1 x Q)): 9 u times its sum of absolute terms, plus 2^-1070 for
         // the underflow of its products; the double route where that is at most 2^-24 of the denominator (in the units of the bounds above)

@@ -1,0 +1,83 @@
+using System;
+using System.Linq;
+using g3;
+using gs;
+using geometry3Sharp.Tests.SheetExt;
+using Xunit;
+using Status = gs.MeshSheetExtension.ExtensionStatus;
+
+namespace geometry3Sharp.Tests
+{
+    /// <summary>
+    /// #1704: the gap behind a rim ray's exit (which sizes the overshoot of the new point) counts an edge of the workpiece that the ray passes
+    /// within the operation's tolerance tolOn as reached. Before, a ray that passed an edge 1e-16 outside reached the next surface much later
+    /// than the same ray 1e-16 inside or exactly on the edge, so its new point landed elsewhere and the outcome depended on the frame's rounding
+    /// (with the accurate shallow-ray t of #1705: the rotated "thick pin touching the outer edge" refused with OuterEdgeInside).
+    /// </summary>
+    public class MeshSheetExtensionNearPassTests
+    {
+        // the slot case (block [0, 9.5] x [0, 10] x [0, 10], slot to x 9.55, fin to 9.85) with a pin at x 9.51 .. 9.54, z 1 .. 8, from y = y0 to the end of the slot (y 10);
+        // the sheet z = 5 ends at x = 9.4 with a rim vertex at y = 4.5, whose ray (+x) exits the slot wall at depth 0.1 and passes the pin's front
+        // edge (x 9.51, y y0) at depth 0.11: on it for y0 = 4.5, 1e-16 beside it for y0 = 4.5 +- an ulp
+        static MeshSheetExtension Run(double y0, int pinKind = 0)
+        {
+            DMesh3 slotFin = SheetGeometry.PrismXZ(new[] {
+                new Vector2d(0, 0), new Vector2d(9.85, 0), new Vector2d(9.85, 10), new Vector2d(9.55, 10),
+                new Vector2d(9.55, 2), new Vector2d(9.5, 2), new Vector2d(9.5, 10), new Vector2d(0, 10) }, 0, 10);
+            // pinKind 1, a wedge along y: the cross-section (9.51, 5), (9.54, 1.5), (9.54, 8) in x and z, standing in the base: its front is the edge
+            // x 9.51, z 5, and the ray passes that edge's end point (9.51, y0, 5), a vertex. pinKind 2, a wedge along x (x 9.51 .. 9.54): the
+            // cross-section (y0, 5), (10, 1.5), (10, 8) in y and z: its apex edge (y0, 5) runs parallel to the ray, 1e-16 beside it or on it
+            DMesh3 pin;
+            if (pinKind == 1)
+                pin = SheetGeometry.PrismXZ(new[] { new Vector2d(9.51, 5), new Vector2d(9.54, 1.5), new Vector2d(9.54, 8) }, y0, 10.0);
+            else if (pinKind == 2) {
+                pin = SheetGeometry.Transformed(SheetGeometry.PrismXZ(new[] { new Vector2d(y0, 5), new Vector2d(10, 1.5), new Vector2d(10, 8) }, 9.51, 9.54),
+                    q => new Vector3d(q.y, q.x, q.z));
+                pin.ReverseOrientation();      // (the swap of x and y is a reflection)
+            } else
+                pin = SheetGeometry.Box(9.51, y0, 1.0, 9.54, 10.0, 8.0);
+            DMesh3 w = SheetGeometry.Union(slotFin, pin);
+            DMesh3 sheet = SheetGeometry.Grid(new[] { -2.3, 1.1, 5.0, 9.4 }, new[] { 0.3, 2.0, 4.0, 4.5, 6.0, 8.0, 9.7 }, (x, y) => 5, false);
+            var op = new MeshSheetExtension { Sheet = sheet, Workpiece = w };
+            op.Compute();
+            return op;
+        }
+
+        static Vector3d NewPointAt45(MeshSheetExtension op)
+        {
+            Assert.True(op.Status == Status.Success, op.Status + ": " + op.Report.Witness);
+            return op.Result.Vertices().Where(v => v.y == 4.5 && v.z == 5).OrderBy(v => v.x).Last();
+        }
+
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void ThickPinTouchingTheOuterEdge_SucceedsInEveryFrame(string name)
+        {
+            // the rotated frame refused (OuterEdgeInside after 14 subdivisions) with #1705's accurate t: a subdivision ray in the plane of the
+            // pin's side wall passed the pin's front edge 1e-16 outside, so its new point landed beside the pin; now it succeeds in every frame
+            // with the identity frame's volume (mapped back)
+            Similarity sim = Similarity.ByName(name);
+            SheetRun b = SheetRunner.Run(MeshSheetExtensionTests.Get("thick pin touching the outer edge (routed round)"));
+            SheetRun r = SheetRunner.Run(MeshSheetExtensionTests.Get("thick pin touching the outer edge (routed round)"), p => sim.Apply(p));
+            Assert.True(r.Status == Status.Success, name + ": " + r.Status + " " + r.Report.Witness);
+            Assert.Equal("", r.NotClean);
+            double s3 = sim.Scale * sim.Scale * sim.Scale;
+            Assert.True(Math.Abs(r.Kept / s3 - b.Kept) <= 1e-5 * Math.Abs(SheetRunner.Volume(r.W)) / s3, name + ": kept " + r.Kept / s3 + " against " + b.Kept);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void RayPassingAnEdgeOrVertexWithinRounding_OnInsideOrOutside_GetsTheSameNewPoint(int pinKind)
+        {
+            double ulp = 8.881784197001252e-16;      // of 4.5
+            var ops = new[] { Run(4.5, pinKind), Run(4.5 + ulp, pinKind), Run(4.5 - ulp, pinKind) };
+            Assert.True(ops.All(o => o.Status == Status.Success), string.Join("; ", ops.Select(o => o.Status + " " + o.Report.Witness)));
+            Vector3d on = NewPointAt45(ops[0]), outside = NewPointAt45(ops[1]), inside = NewPointAt45(ops[2]);
+            Assert.True(on.x > 9.5 && on.x < 9.51, on.ToString());      // short of the pin's front face (the gap to it is 0.01)
+            Assert.Equal(on, outside);
+            Assert.Equal(on, inside);
+        }
+    }
+}
