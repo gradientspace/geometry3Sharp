@@ -49,6 +49,30 @@ namespace geometry3Sharp.Tests
             return op.Result.Vertices().Where(v => v.y == 4.5 && v.z == 5).OrderBy(v => v.x).Last();
         }
 
+        [Fact]
+        public void ExitBesideAConvexEdgeOfTheExitFace_IsNoNearPass()
+        {
+            // review of #1704: cube [0, 10]^3, a sheet z = 5 whose middle rim vertex R has the ray u = (sin 0.12, cos 0.12, 0): it leaves the face
+            // x = 10 at 0.12 rad, h = k tolOn short of the cube's edge (10, 10, z), which it then passes within h sin 0.12. That edge bounds the
+            // exit face: no surface the ray reaches, so the gap stays the convex box's (none) and the new point is the one for h = 0
+            double a = 0.12, tolOn = 64 * Math.Pow(2, -52) * 10;
+            Vector3d u = new Vector3d(Math.Sin(a), Math.Cos(a), 0), v = new Vector3d(Math.Cos(a), -Math.Sin(a), 0);
+            Vector3d first = Vector3d.Zero;
+            for (int k = 0; k <= 12; ++k) {
+                double h = k * tolOn;
+                Vector3d R = new Vector3d(10 - 0.5 * u.x, 10 - h - 0.5 * u.y, 5);
+                DMesh3 grid = SheetGeometry.Grid(new[] { -5.0, -2.0, 0.0 }, new[] { -0.5, 0.0, 0.05 }, (x, y) => 5, false);
+                DMesh3 sheet = SheetGeometry.Transformed(grid, q => R + q.x * u + q.y * v);
+                sheet.ReverseOrientation();      // (u, v is a reflection of x, y)
+                var op = new MeshSheetExtension { Sheet = sheet, Workpiece = SheetGeometry.Box(0, 0, 0, 10, 10, 10), MaxExtension = 10 };
+                op.Compute();
+                Assert.True(op.Status == Status.Success, "h = " + k + " tolOn: " + op.Status + " " + op.Report.Witness);
+                Vector3d p = op.Result.Vertices().Where(w => (w - R).Length > 1e-9 && Math.Abs((w - R).Dot(v)) < 1e-9).OrderBy(w => (w - R).Dot(u)).Last();
+                if (k == 0) first = p - R;
+                else Assert.True(((p - R) - first).Length < 1e-9, "h = " + k + " tolOn: " + (p - R) + " against " + first);
+            }
+        }
+
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void ThickPinTouchingTheOuterEdge_SucceedsInEveryFrame(string name)

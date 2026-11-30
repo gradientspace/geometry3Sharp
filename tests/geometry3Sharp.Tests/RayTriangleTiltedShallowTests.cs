@@ -155,6 +155,39 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void Needle_HitNearItsLongEdge_BarycentricsWithinTheBound()
+        {
+            // review: a needle (|E2| = 2^-40 |E1|) hit near its long edge, where the barycentrics are normalized onto the third edge: b2's
+            // numerator error moved b1 by 540 times the bound (0.78270 for the exact 0.78307)
+            var o = new Vector3d(1.4763751995704828, 1.2189223211894924, -0.10675665246877242);
+            var d = new Vector3d(-0.7874338719503385, -0.5708150180193434, -0.4662615961997374);
+            var tri = new Triangle3d(new Vector3d(0.10850837865813873, 0.20130489028074477, -0.2961456954102816),
+                new Vector3d(0.8497390595939366, 0.7718852774592208, -0.6497204391444942), new Vector3d(0.10850837865901689, 0.2013048902807048, -0.2961456954100484));
+            var q = new IntrRay3Triangle3(new Ray3d(o, d, true), tri);
+            Assert.Equal(ExactRayTriangleDirectionTests.Oracle(o, d, tri.V0, tri.V1, tri.V2) != ExactRayTriangle.Miss, q.Find());
+            if (q.Result == IntersectionResult.Intersects)
+                CheckAgainstOracle(o, d, tri, q.RayParameter, q.TriangleBaryCoords, "needle");
+            // and seeded needles near their long edge
+            var r = new Random(1708);
+            int hits = 0;
+            for (int it = 0; it < 2000; ++it) {
+                Func<Vector3d> p = () => new Vector3d(r.NextDouble() * 2 - 1, r.NextDouble() * 2 - 1, r.NextDouble() * 2 - 1);
+                Vector3d a = p(), b = p(), w = p().Normalized;
+                Vector3d c = a + ExactPoint3.ScaleB(1, -r.Next(20, 45)) * w;
+                Vector3d x = a + (0.1 + 0.8 * r.NextDouble()) * (b - a) + (0.5 + 0.5 * r.NextDouble()) * (c - a) * (1 - 1e-6);
+                Vector3d dd = p();
+                Vector3d oo = x - dd * (0.5 + r.NextDouble());
+                var t3 = new Triangle3d(a, b, c);
+                var qq = new IntrRay3Triangle3(new Ray3d(oo, dd, true), t3);
+                Assert.Equal(ExactRayTriangleDirectionTests.Oracle(oo, dd, a, b, c) != ExactRayTriangle.Miss, qq.Find());
+                if (qq.Result != IntersectionResult.Intersects) continue;
+                CheckAgainstOracle(oo, dd, t3, qq.RayParameter, qq.TriangleBaryCoords, "needle " + it);
+                hits++;
+            }
+            Assert.True(hits > 200, hits + " hits");
+        }
+
+        [Fact]
         public void FindNearestHitTriangle_ShallowHitBeforeASteepOne_PicksTheShallowTriangle()
         {
             // the repro triangle, hit at t = 0.0043 by the shallow ray, and a triangle across the ray at t = 1: master took t = 3 for

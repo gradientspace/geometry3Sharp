@@ -172,7 +172,9 @@ namespace g3
                 rayT = 0;
             } else {
                 // t = |Q . N| / |D . N|. |fl(Q . N) - Q . N| <= 9 u SQ + 2^-1070 (as for D . N, with one more rounding of Q =
-                // Origin - V0, and the underflow of at most six products), SQ = sum |q_i| (|e1_j e2_k| + |e1_k e2_j|); with D . N's
+                // Origin - V0; the underflow of N's products, at most 2^-1074 each, enters times |q_i|, so it is at most about
+                // 3 2^-1074 (|Q| + 1), which against the right-hand side 2^-24 |Q| DdN >= 2^-924 |Q| is below 2^-148 of it: the
+                // 2^-1070 covers the underflow of the three products q_i N_i and the rest is inside the slack of 9 u), SQ = sum |q_i| (|e1_j e2_k| + |e1_k e2_j|); with D . N's
                 // relative error of at most 2^-24 (the filter above), |t - t*| <= (9 u SQ + 2^-1070) / DdN + 2^-24 (1 + 2^-22) t* +
                 // 2 u t*. Where (9 u SQ + 2^-1070) |D| <= 2^-24 |Q| DdN (max norms) the hit point therefore lies within
                 // 2^-23 (|Q| + t* |D|) of the exact one along the ray: the double route. Otherwise Q . N cancels to its rounding
@@ -200,7 +202,8 @@ namespace g3
                 double DdQxE2 = Math.Abs(dir.Dot(ref cross));
                 cross = edge1.Cross(ref diff);
                 double DdE1xQ = Math.Abs(dir.Dot(ref cross));
-                if (DdQxE2 + DdE1xQ > DdN) {
+                bool third = DdQxE2 + DdE1xQ > DdN;
+                if (third) {
                     // (rounded past the third edge, where upstream rejected: onto it)
                     double sum = DdQxE2 + DdE1xQ;
                     b1 = DdQxE2 / sum;
@@ -212,7 +215,10 @@ namespace g3
                 // |fl(D . (Q x E2)) - D . (Q x E2)| <= 9 u SB1 + 2^-1070, SB1 = sum |d_i| (|q_j e2_k| + |q_k e2_j|), and so for b2
                 // (E1 x Q, SB2). Where (9 u SB1 + 2^-1070) |E1| <= 2^-24 (|E| + |Q|) DdN (max norms, |E| = max(|E1|, |E2|)), and so
                 // for b2 with |E2|, |b1 - b1*| |E1| <= 2^-24 (|E| + |Q|) + (2^-24 (1 + 2^-22) + 2 u) b1* |E1| <= 2^-22 (|E| + |Q|):
-                // the point of the barycentrics lies within 2^-21 (|E| + |Q|) of the exact hit (also onto the third edge above).
+                // the point of the barycentrics lies within 2^-21 (|E| + |Q|) of the exact hit. Onto the third edge (the sum above
+                // DdN), b1 = n1 / (n1 + n2) moves with n2's error too: |b1 - b1*| <= (e1 + b1* (e1 + e2 + 8 u S)) / DdN, e_i the
+                // numerators' bounds, so there both are gated together, (e1 + e2) |E| <= 2^-24 (|E| + |Q|) DdN, and the same
+                // 2^-22 (|E| + |Q|) holds (a needle near its long edge: n2's error moved b1 by 540 times that, review of #1704/#1705).
                 // Measured along each edge, not in the barycentric itself, so that a needle at a moderate angle stays on the double
                 // route (its short edge's barycentric has the error of the long edge's scale, as before). Otherwise the exact
                 // barycentrics; t stays
@@ -225,6 +231,7 @@ namespace g3
                 double e1m = MaxAbs(ref edge1), e2m = MaxAbs(ref edge2), scale = (Math.Max(e1m, e2m) + MaxAbs(ref diff)) * DdN;
                 if (!((NumeratorError * SB1 + UnderflowError) * e1m <= RelativeError * scale)
                     || !((NumeratorError * SB2 + UnderflowError) * e2m <= RelativeError * scale)
+                    || (third && !((NumeratorError * (SB1 + SB2) + 2 * UnderflowError) * Math.Max(e1m, e2m) <= RelativeError * scale))
                     || double.IsNaN(b1) || double.IsInfinity(b1) || double.IsNaN(b2) || double.IsInfinity(b2)) {
                     double t;
                     exact_parameters(ref ray, ref V0, ref V1, ref V2, true, true, out t, out b1, out b2);      // (true: the barycentrics only)
