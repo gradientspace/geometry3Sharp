@@ -29,7 +29,7 @@ namespace g3
     /// input's, by input order), and <see cref="Contacts"/> lists each such region with the other branches. Elsewhere (an edge
     /// or a vertex on a face, edges crossing) V is differentiable and the gradient is the derivative.
     /// </summary>
-    public sealed class BooleanVolumeGradient
+    public sealed partial class BooleanVolumeGradient
     {
         /// <summary> a sparse change of the gradient: the entry of vertex Vertex of input Mesh </summary>
         public struct GradientTerm
@@ -95,8 +95,9 @@ namespace g3
         static readonly double TwoDiffMax = ExactPoint3.ScaleB(1, 1020);
 
         /// <summary>
-        /// computes Volume, Gradient and Contacts from the boolean's last Compute(). False, with Error, if it did not succeed, was
-        /// not computed with RetainClassification, has an input that is not closed (the volume of an open result is not defined),
+        /// computes Volume, Gradient and Contacts (plus any opted-in volumetric moments and weighted linear integral) from
+        /// the boolean's last Compute(). False, with Error, if it did not succeed, was not computed with RetainClassification,
+        /// has an input that is not closed (the volume of an open result is not defined), has non-finite weight coefficients,
         /// or if an entry or its bound is beyond the double range (the volume from coordinates of about 2^341, the gradient from
         /// about 2^512; the arrays are filled then; small coordinates fail nothing, the bounds become absolute subnormals)
         /// </summary>
@@ -109,6 +110,9 @@ namespace g3
             Contacts = null;
             UncutFastCount = 0;
             FastVolumeUsed = false;
+            reset_moments();
+            if (ComputeWeightedIntegral && (!is_finite_double(WeightConstant) || !is_finite_vec(WeightLinear)))
+                return fail("WeightConstant and WeightLinear must be finite");
             ExactMeshArrangement arr = boolean.Arrangement;
             if (boolean.Status != ExactMeshBoolean.BooleanStatus.Success || arr == null)
                 return fail("the boolean did not succeed");
@@ -119,6 +123,8 @@ namespace g3
             if (boolean.ExactWinding == null || Array.IndexOf(boolean.ExactWinding, false) >= 0)
                 return fail("an input is not closed: the volume of the result is not defined");
 
+            bool needM2 = ComputeSecondMoment;
+            bool needM1 = ComputeFirstMoment || needM2 || ComputeWeightedIntegral;
             int nm = arr.Meshes.Count;
             this.arr = arr;
             e = arr.ScaleExp;
@@ -166,38 +172,16 @@ namespace g3
                             var ot = output[i];
                             var it = arr.Triangles[ot.Source];
                             if (is_uncut(it.Corners, ot)) {
-                                Vector3d v0 = it.V0;
-                                if (!try_two_diff(v0.x, volOrigin.x, out _, out int ex)
-                                    || !try_two_diff(v0.y, volOrigin.y, out _, out int ey)
-                                    || !try_two_diff(v0.z, volOrigin.z, out _, out int ez)) {
+                                if (!scan_vol_vertex(it.V0, volOrigin, ref volTop)
+                                    || (needM1 && (!scan_vol_vertex(it.V1, volOrigin, ref volTop) || !scan_vol_vertex(it.V2, volOrigin, ref volTop)))) {
                                     fastVol = false;
                                     break;
                                 }
-                                int m = Math.Max(ex, Math.Max(ey, ez));
-                                if (m > volTop)
-                                    volTop = m;
                             } else {
-                                int ca = arr.Canonical(ot.A);
-                                if (ca == volOriginId)
-                                    continue;
-                                if (arr.KindOf(ca) == ExactMeshArrangement.PointKind.Input) {
-                                    Vector3d va = arr.PointToVector(ca);
-                                    if (!try_two_diff(va.x, volOrigin.x, out _, out int ex)
-                                        || !try_two_diff(va.y, volOrigin.y, out _, out int ey)
-                                        || !try_two_diff(va.z, volOrigin.z, out _, out int ez)) {
-                                        fastVol = false;
-                                        break;
-                                    }
-                                    int m = Math.Max(ex, Math.Max(ey, ez));
-                                    if (m > volTop)
-                                        volTop = m;
-                                } else {
-                                    ExactPoint3 a = P(ca), b = P(volOriginId);
-                                    if (a.Equals(b) == false) {
-                                        long mag = magnitude(ExactPoint3.CreateUnreduced(a.X * b.W - b.X * a.W, a.Y * b.W - b.Y * a.W, a.Z * b.W - b.Z * a.W, a.W * b.W)) + e;
-                                        if (mag > volTop)
-                                            volTop = (int)mag;
-                                    }
+                                if (!scan_vol_point(ot.A, volOriginId, volOrigin, ref volTop)
+                                    || (needM1 && (!scan_vol_point(ot.B, volOriginId, volOrigin, ref volTop) || !scan_vol_point(ot.C, volOriginId, volOrigin, ref volTop)))) {
+                                    fastVol = false;
+                                    break;
                                 }
                             }
                         }
@@ -225,6 +209,7 @@ namespace g3
                 var acc = new IV3[nm][];
                 for (int m = 0; m < nm; ++m)
                     acc[m] = new IV3[arr.Meshes[m].MaxVertexID];
+                MomentState ms = needM1 ? new MomentState(arr, nm, needM2) : null;
                 ExactInterval vol = ExactInterval.Of(0);
                 ExactInterval third = ExactInterval.Of(1) / ExactInterval.Of(3);
                 ExactInterval sixth = ExactInterval.Of(1) / ExactInterval.Of(6);
@@ -249,6 +234,8 @@ namespace g3
                         mAcc[v.c] = mAcc[v.c] + gTerm;
                         IV3 p0 = vol_p0_uncut(v0, ot, fastVol, volOrigin, E_vol, S_grid);
                         vol = add(vol, mul(s6, scale(n2, 2 * (E - E_vol)).Dot(p0)));
+                        if (ms != null)
+                            accumulate_moments_uncut(ms, it, v, flip[i], E, n2, p0, fastVol, volOrigin, E_vol, S_grid);
                         continue;
                     }
                     Tri T = tri(ot.Source);
@@ -258,6 +245,8 @@ namespace g3
                     // V = sum of s N_P . p_0 / 3 (the divergence theorem per piece), at the scale 2^E_vol
                     IV3 p0Cut = fastVol ? diff(ot.A, volOriginId, E_vol) : vol_p0_exact(ot, S_grid);
                     vol = add(vol, mul(mul(s, third), scale(l.N, 2 * (T.E - E_vol)).Dot(p0Cut)));
+                    if (ms != null)
+                        accumulate_moments_cut(ms, T, ot, l, s, p0Cut, fastVol, volOriginId, E_vol, S_grid);
                 }
                 Volume = scaled(vol, 3 * E_vol, out VolumeBound);
                 Gradient = new Vector3d[nm][];
@@ -271,6 +260,8 @@ namespace g3
                         finite &= !double.IsInfinity(GradientBound[m][v].MaxAbs);
                     }
                 }
+                if (ms != null)
+                    finite &= finalize_moments(ms, acc, vol, fastVol, hasOrigin, volOrigin, E_vol, nm);
                 Contacts = contacts(output, keep, flip, stacks, nm);
                 if (finite == false)
                     return fail("a value is beyond the double range (an entry or its bound is infinite)");
