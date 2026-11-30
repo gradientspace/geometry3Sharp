@@ -70,13 +70,13 @@ error reaches 1.8e-15). Otherwise: exact.
 
 **Step 3, d^2 against c^2 lu lv (filter 2).** The computed lu^, lv^ in [1, 8] satisfy |lu^ - |tu|^2| <= 4.03 u lu^ + 12 eta (same argument, sums of two squares);
 P^ = fl(lu^ lv^) in [1, 64] is within 9.08 u P^ of |tu|^2 |tv|^2; R^ = fl(c2^ P^) with c2^ the double of c^2 (one conversion rounding, one product rounding) is within
-11.1 u P^ of c^2 |tu|^2 |tv|^2. L^ = fl(d^ d^): by Cauchy-Schwarz S <= sqrt 2 |tu| |tv| and |u.v| <= |tu| |tv|, so |L^ - (u.v)^2| <= (1 + 2 x 4.03 sqrt 2) u P^ + O(u^2 P^)
+11.1 u P^ of c^2 |tu|^2 |tv|^2. L^ = fl(d^ d^): by Cauchy-Schwarz S <= |tu| |tv| (a loose bound, sqrt 2 times larger is used, which is safe) and |u.v| <= |tu| |tv|, so |L^ - (u.v)^2| <= (1 + 2 x 4.03 sqrt 2) u P^ + O(u^2 P^)
 <= 12.5 u P^. Together
 
     | (L^ - R^) - ((u.v)^2 - c^2 lu lv) | <= 24 u P^.
 
-The comparison is taken as decided when `|L^ - R^| > 128 u P^` (= 2^-46 P^): a margin of 5. Otherwise: exact. The 128 u P^ condition is also what makes the
-2^-45 margin of 2.3 meaningful: refinement and reporting differ by more than the filter's uncertainty.
+The comparison is taken as decided when `|L^ - R^| > 128 u P^` (= 2^-46 P^): a margin of 5. Otherwise: exact. The margin of 2^-45 does not depend on this
+threshold: both bounds end in the exact fallback, so refinement and reporting are exact decisions against their own c^2.
 
 **Exact fallback.** `ExactPoint3.Decompose` of the six coordinates, a common exponent, `BigInteger` d, lu, lv, and the test of 2.1 as `(d d) << shift` against
 `num lu lv`. A test (`Predicate_FilterAgreesWithTheExactFallback_NearTheBound`) compares filter and fallback at 1 ulp steps around 75, 90, 100, 120, 135, 150

@@ -282,6 +282,179 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        [Theory]
+        [InlineData(110.0)]
+        [InlineData(100.0)]
+        [InlineData(95.0)]
+        [InlineData(70.0)]
+        [InlineData(80.0)]
+        public void Predicate_RefineMargin_FlagsACornerBetweenTheRefineAndTheNominalBound(double bound)
+        {
+            // a corner whose squared cosine lies 2^-46 inside the refine bound, which is 2^-45 away from the nominal one: refinement
+            // flags it (stricter), reporting does not. Swapping the direction of the margin makes refinement the looser one
+            double cc = Math.Cos(bound * Math.PI / 180), c2 = cc * cc;
+            double target = bound > 90 ? c2 - P(-46) : c2 + P(-46);
+            double x = Math.Sqrt(target / (1 - target));
+            var a = new Vector2d(0, 0); var b = new Vector2d(1, 0);
+            var c = bound > 90 ? new Vector2d(-x, 1) : new Vector2d(x, 1);
+            Assert.True(MaxAngleBound.ForRefine(bound).CornerAbove(a, b, c), "refinement flags it");
+            Assert.False(MaxAngleBound.ForReport(bound).CornerAbove(a, b, c), "reporting does not");
+            // 2^-46 past the nominal bound (the other way) both flag it
+            double target2 = bound > 90 ? c2 + P(-46) : c2 - P(-46);
+            double x2 = Math.Sqrt(target2 / (1 - target2));
+            var c3 = bound > 90 ? new Vector2d(-x2, 1) : new Vector2d(x2, 1);
+            Assert.True(MaxAngleBound.ForRefine(bound).CornerAbove(a, b, c3), "refinement also flags what is just inside the nominal bound");
+            Assert.True(MaxAngleBound.ForReport(bound).CornerAbove(a, b, c3), "reporting flags it too, it is 2^-46 past the nominal bound");
+        }
+
+        [Fact]
+        public void Predicate_Filter1_IsExactForNearRightAnglesWhoseOffsetDifferencesRound()
+        {
+            // generic (non dyadic) coordinates: B - A and C - A round, so the computed dot product has an error of a few u |u||v|;
+            // for corners within that of a right angle the filter must hand over to the exact fallback. A bound of 0, or 4 u instead of
+            // 16 u in the filter, decides some of these wrongly
+            var rng = new Random(2024);
+            var bound = MaxAngleBound.ForReport(90);
+            int flagged = 0, total = 0;
+            for (int i = 0; i < 40000; ++i) {
+                // the origin straddles zero, so B - A and C - A are sums of numbers of opposite signs and round
+                double ox = (rng.NextDouble() - 0.5) * 4, oy = (rng.NextDouble() - 0.5) * 4;
+                double ux = (rng.NextDouble() - 0.5) * 3.7 + 0.01, uy = (rng.NextDouble() - 0.5) * 3.7 + 0.01, t = 0.3 + rng.NextDouble() * 2;
+                // v is u rotated by 90 degrees and scaled: the exact dot product of the stored doubles is of the order of their rounding
+                double vx = -uy * t, vy = ux * t;
+                var a = new Vector2d(ox, oy); var b = new Vector2d(ox + ux, oy + uy); var c = new Vector2d(ox + vx, oy + vy);
+                if (ExactPredicates.Orient2d(a, b, c) <= 0) continue;
+                ++total;
+                bool expected = bound.Exact(a, b, c);
+                if (expected) ++flagged;
+                Assert.Equal(expected, bound.CornerAbove(a, b, c));
+            }
+            Assert.True(total > 10000 && flagged > 500 && flagged < total - 500, "total " + total + " flagged " + flagged);
+        }
+
+        // ---- integration: the places of the refiner that look at MaxAngle ----------------------------------------------------
+
+        static ConstrainedMesh2Input RandomSquare(int seed, int points)
+        {
+            var rng = new Random(seed);
+            var input = Square(1, 0, 0);
+            for (int i = 0; i < points; ++i) input.Points.Add(new Vector2d(0.5 + rng.NextDouble() * 9, 0.5 + rng.NextDouble() * 9));
+            return input;
+        }
+
+        static (int tris, int bad, double largest, bool limit) Probe(QualityMesh2 q, ConstrainedMesh2Input input)
+        {
+            var r = q.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, r.Status);
+            var m = r.Mesh;
+            double largest = 0;
+            for (int t = 0; t < m.TriangleCount; ++t) largest = Math.Max(largest, LargestAngle(m, t));
+            return (m.TriangleCount, m.BadTriangles.Count, largest, m.SteinerLimitReached);
+        }
+
+        [Theory]
+        [InlineData("base")]
+        [InlineData("reduce")]
+        [InlineData("smooth")]
+        public void MaxAngle_RandomPoints_NoTriangleStaysAboveTheBound_AlsoAfterThePostProcessing(string config)
+        {
+            // kills: Bad() without the maximum angle (nothing splits for it), ReduceSteiner and SmoothSteiner without their MaxAngle veto
+            foreach (double max in new[] { 100.0, 120.0 })
+                for (int seed = 1; seed <= 12; ++seed) {
+                    var q = new QualityMesh2 { MinAngle = 20, MaxAngle = max, ReduceSteiner = config == "reduce", SmoothingPasses = config == "smooth" ? 3 : 0 };
+                    var (tris, bad, largest, limit) = Probe(q, RandomSquare(seed, 6 + seed));
+                    string at = config + " seed " + seed + " max " + max;
+                    Assert.False(limit, at);
+                    Assert.True(bad == 0, at + ": " + bad + " bad triangles");
+                    Assert.True(largest <= max + 1e-9, at + ": largest " + largest);
+                }
+        }
+
+        [Fact]
+        public void MaxAngle_WithoutMinAngle_RandomPoints_SplitsForTheMaximumAngleAlone()
+        {
+            // the encroachment splitting of the square's ring does not remove the obtuse triangles between the random points
+            foreach (double max in new[] { 100.0, 120.0 })
+                for (int seed = 1; seed <= 12; ++seed) {
+                    var (tris, bad, largest, limit) = Probe(new QualityMesh2 { MinAngle = 0, MaxAngle = max }, RandomSquare(seed, 6 + seed));
+                    Assert.False(limit);
+                    Assert.True(bad == 0 && largest <= max + 1e-9, "seed " + seed + " max " + max + ": bad " + bad + " largest " + largest);
+                }
+        }
+
+        [Fact]
+        public void MaxAngle_TheChoiceOfTheSplitPoint_IsPinned()
+        {
+            // pins the triangle counts: a max-only triangle takes the circumcentre (no best candidate), and the score of a candidate
+            // counts the triangles above the maximum angle as bad ones too. Counts recorded with `dotnet test` on this implementation
+            int[] expected = { 63, 38, 95, 61, 45, 28, 71, 43, 69, 45, 98, 52, 79, 46, 86, 62, 64, 49, 79, 57, 91, 61, 121, 75 };
+            var got = new List<int>();
+            for (int seed = 1; seed <= 12; ++seed)
+                foreach (double max in new[] { 100.0, 120.0 })
+                    got.Add(Probe(new QualityMesh2 { MinAngle = 20, MaxAngle = max }, RandomSquare(seed, 6 + seed)).tris);
+            Assert.Equal(expected, got.ToArray());
+        }
+
+        [Fact]
+        public void MaxAngle_TheScoreOfACandidate_CountsTheTrianglesAboveTheMaximumAngle()
+        {
+            // (min, max, seed, triangles): inputs on which a candidate's score that counts only the triangles below MinAngle picks
+            // another point (kills: the score using BadByAngle instead of BadByAnyAngle). Recorded on this implementation
+            var rows = new (double min, double max, int seed, int tris)[] {
+                (10, 100, 5, 49), (20, 100, 14, 43), (20, 100, 17, 95), (28, 100, 1, 55), (28, 100, 7, 96), (28, 100, 11, 102), (28, 100, 16, 173), (28, 100, 21, 128) };
+            foreach (var (min, max, seed, tris) in rows) {
+                var p = Probe(new QualityMesh2 { MinAngle = min, MaxAngle = max, SteinerLimit = 3000 }, RandomSquare(seed, 4 + seed % 9));
+                Assert.True(tris == p.tris, "min " + min + " max " + max + " seed " + seed + ": " + p.tris + " triangles, recorded " + tris);
+            }
+        }
+
+        [Theory]
+        [InlineData(110.0)]
+        [InlineData(100.0)]
+        [InlineData(140.0)]
+        public void BadTriangles_ReportsAgainstTheNominalBound_NotTheRefineBound(double bound)
+        {
+            // a triangle whose obtuse corner lies 2^-46 inside the refine bound but not past the nominal one: with no budget nothing
+            // is split, and the list must not hold it (kills: the report using the refine bound)
+            double cc = Math.Cos(bound * Math.PI / 180), c2 = cc * cc;
+            foreach (double side in new[] { -1.0, 1.0 }) {
+                double t = side < 0 ? c2 - P(-46) : c2 + P(-46);
+                double xs = Math.Sqrt(t / (1 - t));
+                var input = new ConstrainedMesh2Input();
+                input.Points.Add(new Vector2d(0, 0)); input.Points.Add(new Vector2d(1, 0)); input.Points.Add(new Vector2d(-xs, 1));
+                input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2 }));
+                var m = Mesh(new QualityMesh2 { MinAngle = 0, MaxAngle = bound, SteinerLimit = 0 }, input);
+                Assert.Single(m.Triangles);
+                if (side < 0) Assert.Empty(m.BadTriangles);
+                else Assert.Single(m.BadTriangles);
+            }
+        }
+
+        static ConstrainedMesh2Input LockedPentagon(int seed)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 1.0), (19.0, 9.0), (13.0, 17.0), (2.0, 15.0) }) input.Points.Add(new Vector2d(x, y));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3, 4 }, false, 0, true));
+            var rng = new Random(seed);
+            for (int i = 0; i < 10; ++i) input.Points.Add(new Vector2d(5 + rng.NextDouble() * 8, 5 + rng.NextDouble() * 6));
+            return input;
+        }
+
+        [Fact]
+        public void MaxAngle_LockedEdges_UseTheJointAreaFloor_ForTheAreaExemption()
+        {
+            // a locked pentagon with random interior points, MaxArea 2: triangles on a locked edge whose area is below the joint floor of
+            // both angle bounds are exempt from the area bound (docs/design/Q3_MAX_ANGLE.md, section 3); with only the floor of MinAngle
+            // they would be split further. Triangle counts recorded on this implementation (kills: no joint floor)
+            var recorded = new (int seed, int tris)[] { (6, 307), (7, 291), (9, 319), (10, 239), (11, 329) };
+            foreach (var (seed, tris) in recorded) {
+                var r = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, MaxArea = 2, SteinerLimit = 3000 }.Compute(LockedPentagon(seed));
+                Assert.Equal(Triangulation2Status.Success, r.Status);
+                Assert.False(r.Mesh.SteinerLimitReached);
+                Assert.True(tris == r.Mesh.TriangleCount, "seed " + seed + ": " + r.Mesh.TriangleCount + " triangles, recorded " + tris);
+            }
+        }
+
         // ---- the joint area floor on a locked edge --------------------------------------------------------------------------
 
         /// <summary> the production floor: the grid test below judges it as the minimum of the theorem </summary>

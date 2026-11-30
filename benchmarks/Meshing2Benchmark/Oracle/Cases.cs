@@ -11,7 +11,7 @@ namespace Meshing2Acceptance
         public const string Cdt = "m2.cdt", Noding = "m2.noding", Snap = "m2.snap", Domain = "m2.domain", Regions = "m2.regions", RingInterior = "m2.ring-interior";
         public const string Refine = "m3.refine", Locks = "m3.locks", RefineAgain = "m3.refine-again", MaxAngle = "m3.max-angle";
         public const string Grid = "m4.grid", Wedge = "m4.wedge", Steiner = "m4.steiner-postprocess";
-        public static readonly string[] All = { Kernel, Api, Cdt, Noding, Snap, Domain, Regions, RingInterior, Refine, Locks, RefineAgain, Grid, Wedge, Steiner };
+        public static readonly string[] All = { Kernel, Api, Cdt, Noding, Snap, Domain, Regions, RingInterior, Refine, Locks, RefineAgain, MaxAngle, Grid, Wedge, Steiner };
     }
 
     /// <summary>SplitMix64 (Steele, Lea, Flood 2014): the one random source of all cases, the same in every runtime and language.</summary>

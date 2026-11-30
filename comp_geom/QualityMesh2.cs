@@ -53,8 +53,10 @@ namespace g3
         /// run is bounded by <see cref="SteinerLimit"/> and the refinement work cap, and every triangle that still violates the bound
         /// is listed in <see cref="ConstrainedMesh2.BadTriangles"/>, which with this option is the union of the triangles below
         /// <see cref="MinAngle"/> and those above this angle. Below 90 degrees (every angle of every triangle acute) there is no
-        /// guarantee at all. Not applied on the snap grid below its two-pixel floor, nor to triangles that a locked edge or an
-        /// input constraint forces.
+        /// guarantee at all. Near 90 degrees with small input angles (about 3 degrees) the run goes on to the Steiner limit and ends
+        /// with <see cref="ConstrainedMesh2.SteinerLimitReached"/>. A triangle is left above the bound when its split fails (a locked
+        /// edge or a blocked or unsplittable position, oracle exemptions), when the snap grid is below its two-pixel floor, or when the
+        /// Steiner limit or the work cap stops the run.
         /// </summary>
         public double? MaxAngle;
         bool HasMaxAngle => MaxAngle.HasValue && MaxAngle.Value < 180;
