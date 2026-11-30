@@ -1005,6 +1005,36 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void SolidBooleanDiagnoseExample_DiagnosesAndRemediates()
+        {
+            var (diag, repaired) = SolidBooleanDiagnoseExample.DiagnoseAndRepairOpenInput();
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, diag.Status);
+            Assert.Null(diag.Result);
+            Assert.Equal(2, diag.Report.InputDiagnostics.Count);
+            Assert.True(diag.Report.InputDiagnostics[0].Closed);
+            Assert.False(diag.Report.InputDiagnostics[1].Closed);
+            Assert.Equal(4, diag.Report.InputDiagnostics[1].BoundaryEdgeCount);
+            Assert.Equal(1, diag.Report.InputDiagnostics[1].BoundaryLoopCount);
+            Assert.Contains(diag.Report.Remediations, r => r.ActionId == "set_input_repair_auto"
+                && r.Risk == RemediationRiskClass.IntentDependent
+                && r.RequiresIntentConfirmation
+                && r.TargetInput == 1);
+
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.Success, repaired.Status);
+            Assert.NotNull(repaired.Result);
+            Assert.True(repaired.Result.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(repaired.Result));
+            Assert.Equal(12.0, Volume(repaired.Result), 9);
+
+            SolidBooleanPipeline nanRefusal = SolidBooleanDiagnoseExample.RefuseNonFiniteVertex();
+            Assert.Equal(SolidBooleanPipeline.PipelineStatus.InvalidInput, nanRefusal.Status);
+            Assert.Null(nanRefusal.Result);
+            Assert.Contains(nanRefusal.Report.Remediations, r => r.ActionId == "fix_non_finite_coordinates"
+                && r.Risk == RemediationRiskClass.InspectOnly
+                && r.TargetInput == 1);
+        }
+
+        [Fact]
         public void TetMeshExample_BuildsValidTetMeshWithMarkersAndGmshExport()
         {
             TetMeshMarkers markers;

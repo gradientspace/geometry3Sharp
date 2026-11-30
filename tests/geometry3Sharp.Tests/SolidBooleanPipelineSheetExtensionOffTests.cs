@@ -101,7 +101,8 @@ namespace geometry3Sharp.Tests
                 str(s.Name); lng(s.Input); str(s.Reason); str(s.Change); str(s.SheetReason.ToString()); dbl(s.Grid);
             }
             foreach (System.Reflection.FieldInfo f in typeof(SolidBooleanReport).GetFields().OrderBy(x => x.Name, StringComparer.Ordinal)) {
-                if (f.Name.EndsWith("Milliseconds") || f.Name == "Route" || f.Name == "SheetExtensions")
+                if (f.Name.EndsWith("Milliseconds") || f.Name == "Route" || f.Name == "SheetExtensions"
+                    || f.Name == "InputDiagnostics" || f.Name == "Remediations")
                     continue;
                 str(f.Name); str(Flat(f.GetValue(p.Report)));
             }

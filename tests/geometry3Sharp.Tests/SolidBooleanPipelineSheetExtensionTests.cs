@@ -196,10 +196,13 @@ namespace geometry3Sharp.Tests
             Assert.Equal(without.Report.ResultKind, with.Report.ResultKind);
             // every public field of the report except the clock, the route and the extension's own entries; and the steps other than SheetExtension, field by field
             foreach (System.Reflection.FieldInfo f in typeof(SolidBooleanReport).GetFields()) {
-                if (f.Name.EndsWith("Milliseconds") || f.Name == "Route" || f.Name == "SheetExtensions")
+                if (f.Name.EndsWith("Milliseconds") || f.Name == "Route" || f.Name == "SheetExtensions" || f.Name == "Remediations")
                     continue;
                 Assert.Equal(Flat(f.GetValue(without.Report)), Flat(f.GetValue(with.Report)));
             }
+            Assert.Equal(
+                Flat(without.Report.Remediations.Where(r => r.ActionId != "enable_sheet_extension").ToList()),
+                Flat(with.Report.Remediations.Where(r => r.ActionId != "enable_sheet_extension").ToList()));
             List<SolidBooleanRouteStep> a = without.Report.Route, b = with.Report.Route.Where(s => s.Name != "SheetExtension").ToList();
             Assert.Equal(a.Count, b.Count);
             for (int i = 0; i < a.Count; ++i) {
@@ -216,8 +219,18 @@ namespace geometry3Sharp.Tests
         {
             if (v == null) return "null";
             if (v is string || v.GetType().IsPrimitive || v.GetType().IsEnum) return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+            if (v is System.Collections.IDictionary dict) {
+                var pairs = new List<string>();
+                foreach (System.Collections.DictionaryEntry de in dict)
+                    pairs.Add(Flat(de.Key) + "=" + Flat(de.Value));
+                pairs.Sort(StringComparer.Ordinal);
+                return "{" + string.Join(";", pairs) + "}";
+            }
             if (v is System.Collections.IEnumerable e) return "[" + string.Join(";", e.Cast<object>().Select(Flat)) + "]";
-            return string.Join(",", v.GetType().GetFields().Where(f => !f.Name.EndsWith("Milliseconds")).Select(f => f.Name + "=" + Flat(f.GetValue(v))));
+            return string.Join(",", v.GetType().GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                .Where(f => !f.Name.EndsWith("Milliseconds"))
+                .OrderBy(f => f.Name, StringComparer.Ordinal)
+                .Select(f => f.Name + "=" + Flat(f.GetValue(v))));
         }
 
         [Theory]

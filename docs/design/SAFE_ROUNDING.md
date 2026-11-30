@@ -469,6 +469,10 @@ a vertex of valence 3 instead of the weld.
   - if the result is not clean, Compute fails with `BooleanStatus.RoundingNotClean` and Result null;
   - Error gives the defects left, where (`RemainingDefectAt`), and the drift that the smallest edit rejected by the
     bound needed (`SmallestRejectedDrift`).
+  - Where nothing but removed components that their coordinates resolve (`RemovedResolvable`) blocks the rounding, the
+    head of the Error names the first of them (reason, triangles, thickness, the centre of its box), and
+    `RemainingDefectAt` is that centre. `RemainingDefectAt` is also the centre of the first component kept for
+    `ScaleDisparity`; where no defect is located, the Error gives no place (#1805).
 - **Effort budget** (`MaxPairTests`; `RoundingMaxPairTests` on `ExactMeshBoolean` and `MeshRobustRepair`,
   `--rounding-max-pair-tests` in g3cli): once the exact triangle pair tests of the evaluations exceed it (the last
   evaluation may pass it by its own tests), the repair applies no more edits (`EvaluationLimitReached`); the result is
