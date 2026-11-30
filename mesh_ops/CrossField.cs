@@ -10,7 +10,7 @@ namespace gs
     public enum CrossFieldStatus
     {
         Success = 0,
-        /// <summary> no triangles, only degenerate ones, a vertex without a usable normal or tangent, or non-finite coordinates </summary>
+        /// <summary> no triangles, a connected group of vertices whose triangles are all degenerate (zero area; a single such vertex takes its normal from its neighbours, see CrossField), a vertex without a usable tangent, or non-finite coordinates </summary>
         InvalidMesh = 1,
         /// <summary> a bowtie (non-manifold) vertex; split it first (the input is not modified) </summary>
         NotManifold = 2,
@@ -59,6 +59,11 @@ namespace gs
     ///
     /// Not checked: the orientation of the triangles must be consistent, and unused vertices must have finite coordinates (they
     /// enter the bounding box that the coordinates are centered on). The accessors are valid after a successful Compute() only.
+    ///
+    /// A vertex whose triangles all have exactly zero area (eg marching cubes slivers that round to zero area far from the origin) has no
+    /// normal of its own: it takes the mean of the normals of its neighbours (round by round from the vertices that have one), has no mass and
+    /// no weight in the field, and gets a field transported from its neighbours (HasField is true; the FaceDirection of its degenerate faces is zero).
+    /// Only a connected group of such vertices without any neighbour that has a normal is refused (InvalidMesh).
     ///
     /// Input: the vertex ids of Mesh that triangles use (others have no field, see HasField), manifold, orientation
     /// as DMesh3 keeps it. Several connected components get independent fields. Open boundaries are natural
@@ -207,10 +212,37 @@ namespace gs
 
             var vE_ = new Vector3d[N]; var vB = new Vector3d[N];
             var bestId = new int[N];
+            // a vertex whose triangles are all degenerate (zero area) has no normal of its own: it takes the mean of its neighbours' normals,
+            // round by round from the vertices that have one (a snapshot per round, so the result does not depend on the order). Its
+            // mass stays 0 and its edges get the weakest weight: its field is the transport of its neighbours' fields, it constrains none.
+            // Only a connected group of such vertices without any neighbour that has a normal (a degenerate component) is refused.
+            var hasN = new bool[N];
+            int missing = 0;
             for (int i = 0; i < N; ++i) {
                 double l = nrm[i].Length;
-                if (!(l > 0) || !(mass[i] > 0)) return Fail(CrossFieldStatus.InvalidMesh, "vertex " + pm.ToVertex[i] + " has no usable normal (only degenerate triangles)");
-                nrm[i] /= l;
+                hasN[i] = l > 0 && mass[i] > 0;
+                if (hasN[i]) nrm[i] /= l; else { nrm[i] = Vector3d.Zero; ++missing; }
+            }
+            while (missing > 0) {
+                var sum = new Vector3d[N];
+                var gets = new bool[N];
+                for (int e = 0; e < E; ++e) {
+                    int a = ea[e], b = eb[e];
+                    if (hasN[a] && !hasN[b]) { sum[b] += nrm[a]; gets[b] = true; }
+                    else if (hasN[b] && !hasN[a]) { sum[a] += nrm[b]; gets[a] = true; }
+                }
+                int before = missing;
+                for (int i = 0; i < N; ++i) {
+                    if (!gets[i]) continue;
+                    double l = sum[i].Length;
+                    if (!(l > 0)) continue;
+                    nrm[i] = sum[i] / l; --missing;
+                }
+                for (int i = 0; i < N; ++i) if (gets[i] && nrm[i].LengthSquared > 0) hasN[i] = true;
+                if (missing == before) break;
+            }
+            for (int i = 0; i < N; ++i) {
+                if (!hasN[i]) return Fail(CrossFieldStatus.InvalidMesh, "vertex " + pm.ToVertex[i] + " has no usable normal (only degenerate triangles)");
                 bestId[i] = int.MaxValue;
             }
             for (int e = 0; e < E; ++e) {
