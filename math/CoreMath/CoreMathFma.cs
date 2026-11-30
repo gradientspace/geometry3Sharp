@@ -305,7 +305,13 @@ namespace g3.CoreMathPort
             double xl, xh, sl, sh, vl, vh;
             (xh, xl) = dekkerProd(x, y);
 
-            if (!IsNormalD(xh))
+            // |xh| < 2^-969 (biased exponent below 54): the error term xl can be inexact. Its quantum is ulp(x) * ulp(y) = 2^(ex+ey-104)
+            // (ex, ey the exponents of x and y), and for e(xh) < -969 that can fall below 2^-1074, the smallest subnormal. xl + sl can still be
+            // a normal number (z large), and a tie that depends on the sign of the true error term then rounds the wrong way (1 ulp off).
+            // Such products go to Fallback. For e(xh) >= -969: ex + ey >= -970 (e(xh) <= ex + ey + 1), so the quantum is representable and xl is
+            // exact (the partial products of the split can be subnormal there and are still exact). The overflow of the split gives NaN, which
+            // fails the IsNormalD(vh) test below, so vh needs no bound of its own: it only has to be normal for the 0.875 / 1.125 correction.
+            if (!IsNormalD(xh) || ((Polyfill.DoubleToUInt64Bits(xh) >> 52) & 0x7ff) < 54)
             {
                 return double.NaN;
             }

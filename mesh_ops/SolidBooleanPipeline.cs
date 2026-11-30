@@ -194,6 +194,109 @@ namespace gs
     }
 
     /// <summary>
+    /// Non-mutating O(V + T) welded-edge diagnosis of one input mesh, populated by
+    /// <see cref="SolidBooleanPipeline.Diagnose"/> and on <see cref="SolidBooleanPipeline.Compute"/> input refusals.
+    /// </summary>
+    public sealed class SolidBooleanInputDiagnosis
+    {
+        /// <summary> 0-based index of this mesh in <see cref="SolidBooleanPipeline.Inputs"/> </summary>
+        public int Index;
+        /// <summary> true when the input slot is null </summary>
+        public bool IsNull;
+        /// <summary> vertex count (Mesh.VertexCount) </summary>
+        public int VertexCount;
+        /// <summary> triangle count (Mesh.TriangleCount) </summary>
+        public int TriangleCount;
+        /// <summary> true when every vertex in Mesh.VertexIndices() has finite x, y, z coordinates </summary>
+        public bool Finite = true;
+        /// <summary> first vertex ID with a non-finite coordinate, or -1 when Finite is true </summary>
+        public int NonFiniteVertexId = -1;
+        /// <summary> true when any triangle-used vertex coordinate is a nonzero IEEE-754 subnormal (|c| &lt; 2^-1022) </summary>
+        public bool HasSubnormalCoordinates;
+        /// <summary> true when triangle-used coordinates are nonzero and either HasSubnormalCoordinates is true or MaxAbsCoordinate is outside [2^-200, 2^200] </summary>
+        public bool OutsideRoundingRange;
+        /// <summary> largest finite absolute coordinate magnitude among triangle-used vertices (0 when empty) </summary>
+        public double MaxAbsCoordinate;
+        /// <summary> smallest positive finite absolute coordinate magnitude among triangle-used vertices (0 when none) </summary>
+        public double MinPositiveCoordinate;
+        /// <summary> true when the mesh is closed in the winding-number sense (matching ExactMeshBoolean.IsWindingClosed) </summary>
+        public bool Closed;
+        /// <summary> true when every welded undirected edge has even triangle incidence (closed after consistent reorientation) </summary>
+        public bool ClosedIgnoringOrientation;
+        /// <summary> number of welded undirected edges with odd triangle incidence (open boundary edges) </summary>
+        public int BoundaryEdgeCount;
+        /// <summary> number of connected boundary components/loops formed by boundary edges (0 when BoundaryEdgeCount == 0) </summary>
+        public int BoundaryLoopCount;
+        /// <summary> total length of boundary edges (edges with odd triangle incidence, by welded vertex position) </summary>
+        public double BoundaryLength;
+        /// <summary> total triangle surface area </summary>
+        public double SurfaceArea;
+        /// <summary> dimensionless openness ratio: BoundaryLength / sqrt(SurfaceArea) when SurfaceArea &gt; 0, else 0 </summary>
+        public double BoundaryLengthRatio;
+        /// <summary> triangles that would need flipping to consistently orient degree-2 manifold components (computed without mutating the input) </summary>
+        public int InconsistentOrientationFlipCount;
+        /// <summary> true when ClosedIgnoringOrientation is true and orientation disagrees across edges (Closed is false) </summary>
+        public bool HasInconsistentOrientation;
+        /// <summary> signed volume computed relative to the bounding-box center (power-of-two scaled against overflow/underflow) </summary>
+        public double SignedVolume;
+        /// <summary> true when Closed is true, TriangleCount &gt; 0, and ExactPredicates.VolumeSign is strictly negative (for multi-component meshes, Compute() and Diagnose() also honor DropThinInsideOut) </summary>
+        public bool IsInsideOut;
+        /// <summary> bounding-box diagonal length of triangle-used vertices (0 when empty or non-finite) </summary>
+        public double BoundingExtent;
+        /// <summary> estimated thickness 2 * |SignedVolume| / SurfaceArea for closed meshes, or width 2 * SurfaceArea / BoundaryLength for open meshes </summary>
+        public double EstimatedThickness;
+        /// <summary> overflow-safe volume-based thickness 2 * |V| / A computed in the normalized frame for ThinInputs parity </summary>
+        internal double VolumeThickness;
+        /// <summary> (tests) elementary work steps taken by DiagnoseInput (vertex/triangle/edge visits, hash probes, BFS steps, exact volume sign) to assert O(V + T) scaling without wall-clock flakiness </summary>
+        internal long WorkSteps;
+        /// <summary> true when WitnessPoint holds a finite 3D witness location for a detected defect </summary>
+        public bool HasWitnessPoint;
+        /// <summary> deterministic 3D witness point for the highest-priority defect on this input (Vector3d.Zero when HasWitnessPoint is false) </summary>
+        public Vector3d WitnessPoint;
+    }
+
+    /// <summary>
+    /// Risk class of a suggested <see cref="SolidBooleanRemediation"/>.
+    /// </summary>
+    public enum RemediationRiskClass
+    {
+        /// <summary> preserves the exact input geometry (e.g. raising budget or fixing option configuration) </summary>
+        GeometryPreserving = 0,
+        /// <summary> modifies input or output geometry within an explicit, bounded tolerance (e.g. InputGrid, SheetExtension, SeparateSelfContacts) </summary>
+        BoundedGeometryChange = 1,
+        /// <summary> depends on caller intent because geometry alone cannot determine the intended solid (e.g. hole repair vs sheet role, reorientation, AllowInsideOutInputs) </summary>
+        IntentDependent = 2,
+        /// <summary> diagnostic/witness only; no single pipeline option resolves the issue automatically without inspecting or editing the input meshes </summary>
+        InspectOnly = 3
+    }
+
+    /// <summary>
+    /// Strongly-typed, deterministic remediation or actionable-warning descriptor emitted in
+    /// <see cref="SolidBooleanReport.Remediations"/>. Pure C# with zero JSON or CLI dependencies.
+    /// </summary>
+    public sealed class SolidBooleanRemediation
+    {
+        /// <summary> stable machine-readable action identifier (snake_case) </summary>
+        public string ActionId = "";
+        /// <summary> risk classification of applying this remediation </summary>
+        public RemediationRiskClass Risk;
+        /// <summary> true when applying this remediation requires caller/user intent confirmation </summary>
+        public bool RequiresIntentConfirmation;
+        /// <summary> 0-based index into <see cref="SolidBooleanPipeline.Inputs"/>, or -1 for whole-operation remediations </summary>
+        public int TargetInput = -1;
+        /// <summary> map of exact <see cref="SolidBooleanPipeline"/> public option names to suggested invariant-culture values </summary>
+        public Dictionary<string, string> ParameterDelta = new Dictionary<string, string>();
+        /// <summary> concise explanation of the assumption behind this remediation </summary>
+        public string Assumption = "";
+        /// <summary> structured numeric metrics backing this remediation or warning </summary>
+        public Dictionary<string, double> Metrics = new Dictionary<string, double>();
+        /// <summary> true when WitnessPoint holds a finite 3D witness location </summary>
+        public bool HasWitnessPoint;
+        /// <summary> deterministic 3D witness point (Vector3d.Zero when HasWitnessPoint is false) </summary>
+        public Vector3d WitnessPoint;
+    }
+
+    /// <summary>
     /// What a SolidBooleanPipeline run did: counts, time per stage, repaired inputs and the reason the reduction stopped.
     /// </summary>
     public sealed class SolidBooleanReport
@@ -382,6 +485,17 @@ namespace gs
         public long PairPassMilliseconds;
         /// <summary> time per stage in milliseconds: the input checks, the input repairs, the boolean, the reduction, the final check (with SeparateSelfContacts including the separation), and the sum </summary>
         public long InputCheckMilliseconds, RepairMilliseconds, BooleanMilliseconds, ReductionMilliseconds, FinalCheckMilliseconds, TotalMilliseconds;
+        /// <summary>
+        /// Per-input O(V + T) diagnostics populated by <see cref="SolidBooleanPipeline.Diagnose"/>, and on
+        /// <see cref="SolidBooleanPipeline.Compute"/> input refusals (empty on clean Compute() runs that did not call Diagnose()).
+        /// </summary>
+        public List<SolidBooleanInputDiagnosis> InputDiagnostics = new List<SolidBooleanInputDiagnosis>();
+        /// <summary>
+        /// Deterministic, strongly-typed remediations and actionable warnings populated at the end of
+        /// <see cref="SolidBooleanPipeline.Compute"/> and <see cref="SolidBooleanPipeline.Diagnose"/>.
+        /// Non-empty for every Status != Success and every actionable warning on Success.
+        /// </summary>
+        public List<SolidBooleanRemediation> Remediations = new List<SolidBooleanRemediation>();
 
         // the fields a reduction sets (to put back those of the first reduction if the second one is not kept)
         internal SolidBooleanReport ReductionState()
@@ -427,8 +541,9 @@ namespace gs
     /// with AutoRepairThenRobust also by MeshRobustRepair (which can resolve, solidify or wrap, so it changes the geometry
     /// more) as the fallback, or with ThickenOpenSheet by MeshMiteredOffset (DoubleSided thickening into a closed mitered
     /// shell). RepairedInputs of the report names each repaired input and the method.</description></item>
-    /// <item><description>ExactMeshBoolean of all inputs (Union, Intersection or Difference: first minus the others), with AllowOpenMeshes = false and
-    /// StrictRounding = true (ConfigureBoolean runs before these two are forced): the result is exact up to the
+    /// <item><description>ExactMeshBoolean of all inputs (Union, Intersection or Difference: first minus the others), with AllowOpenMeshes = false,
+    /// StrictRounding = true, and (whenever AllowInsideOutInputs is false) CountInsideOutCells = true (ConfigureBoolean runs before these are forced;
+    /// SafeRounding remains configurable via ConfigureBoolean): the result is exact up to the
     /// rounding of the new vertices, within the relative bound of StrictRounding, or the run fails with BooleanFailed. One
     /// exception: a strict refusal whose only cause is components thinner than the bound (no intersection, degenerate
     /// triangle or false contact left) keeps the rounded result and counts them (Report.ThinComponentsKept). Then, with
@@ -442,9 +557,11 @@ namespace gs
     /// touching sheet, and measured on touching boxes, spheres and cylinders that left the target reachable (the report
     /// counts the refusals at contacts).</description></item>
     /// <item><description>MeshRobustRepair.NotCleanReason of the returned mesh (Report.NotCleanReason, Report.Clean), and, if the target was
-    /// not reached, the cause (Report.StopReason, StopDetail).</description></item>
+    /// not reached, the cause (Report.StopReason, StopDetail). Every refusal and actionable warning populates
+    /// Report.Remediations; Diagnose() runs a fast non-mutating O(V + T) pre-flight scan populating Report.InputDiagnostics
+    /// and Report.Remediations without running the boolean.</description></item>
     /// </list>
-    /// Compute() can be called again (also after changing the settings); Result and Report belong to the last call.
+    /// Compute() and Diagnose() can be called again (also after changing the settings); Result and Report belong to the last call.
     /// Inputs are not modified.
     /// </summary>
     public class SolidBooleanPipeline
@@ -894,7 +1011,8 @@ namespace gs
         internal const double InventedSurfaceUlps = 256;
 
         /// <summary>
-        /// configures the boolean (eg MaxPieces); runs before AllowOpenMeshes = false, StrictRounding = true and SkipMeshOutput = false are set, which stay. It runs once for
+        /// configures the boolean (eg MaxPieces, SafeRounding); runs before AllowOpenMeshes = false, StrictRounding = true, SkipMeshOutput = false, and
+        /// (when AllowInsideOutInputs is false) CountInsideOutCells = true are set, which stay. SafeRounding stays configurable. It runs once for
         /// every boolean of a run: again after an input repair, again for the run without the route after a refused sheet, and again for the retry of the Grid
         /// step (AutomaticSteps; a refused rim that the grid does not cure runs the boolean three times: the sheet, the grid, the fallback) (Report.Route)
         /// </summary>
@@ -1054,6 +1172,106 @@ namespace gs
         int runStart;
         // the grid of the current run: InputGrid, or the cell of the Grid step
         double grid;
+        // per-run diagnostic context for typed remediations (reset at every Compute() / Diagnose() / compute())
+        int nonFiniteInputIndex;
+        int nonFiniteVertexId;
+        string invalidOptionTag;
+        int invalidInputSlot;
+        bool lastRoundingOutsideRange;
+        bool lastRoundingScaleNotFinite;
+        bool lastRoundingHasDefectAt;
+        Vector3d lastRoundingDefectAt;
+        int lastRoundingRemainingIntersections;
+        int lastRoundingRemainingDegenerate;
+        int lastRoundingRemainingFalseContacts;
+        List<int> lastInsideOutInputs;
+        VerificationModes failedVerificationChecks;
+        bool failedIntentEmptyAfterRounding;
+        bool lastSheetHasWitnessPoint;
+        Vector3d lastSheetWitnessPoint;
+        int lastOpenRepairFailedInput;
+        List<int> lastAutoSheetDiagInputs;
+
+        void resetRemediationContext()
+        {
+            nonFiniteInputIndex = -1;
+            nonFiniteVertexId = -1;
+            invalidOptionTag = "";
+            invalidInputSlot = -1;
+            lastRoundingOutsideRange = false;
+            lastRoundingScaleNotFinite = false;
+            lastRoundingHasDefectAt = false;
+            lastRoundingDefectAt = Vector3d.Zero;
+            lastRoundingRemainingIntersections = 0;
+            lastRoundingRemainingDegenerate = 0;
+            lastRoundingRemainingFalseContacts = 0;
+            lastInsideOutInputs = null;
+            failedVerificationChecks = VerificationModes.None;
+            failedIntentEmptyAfterRounding = false;
+            lastSheetHasWitnessPoint = false;
+            lastSheetWitnessPoint = Vector3d.Zero;
+            lastOpenRepairFailedInput = -1;
+            lastAutoSheetDiagInputs = null;
+        }
+
+        struct RemediationSnapshot
+        {
+            public bool RoundingOutsideRange, RoundingScaleNotFinite, RoundingHasDefectAt, SheetHasWitnessPoint;
+            public Vector3d RoundingDefectAt, SheetWitnessPoint;
+            public int RoundingIntersections, RoundingDegenerate, RoundingFalseContacts, RefusedInput;
+        }
+
+        RemediationSnapshot captureRemediationContext()
+        {
+            return new RemediationSnapshot {
+                RoundingOutsideRange = lastRoundingOutsideRange,
+                RoundingScaleNotFinite = lastRoundingScaleNotFinite,
+                RoundingHasDefectAt = lastRoundingHasDefectAt,
+                RoundingDefectAt = lastRoundingDefectAt,
+                RoundingIntersections = lastRoundingRemainingIntersections,
+                RoundingDegenerate = lastRoundingRemainingDegenerate,
+                RoundingFalseContacts = lastRoundingRemainingFalseContacts,
+                SheetHasWitnessPoint = lastSheetHasWitnessPoint,
+                SheetWitnessPoint = lastSheetWitnessPoint,
+                RefusedInput = refusedInput
+            };
+        }
+
+        void restoreRemediationContext(RemediationSnapshot s)
+        {
+            lastRoundingOutsideRange = s.RoundingOutsideRange;
+            lastRoundingScaleNotFinite = s.RoundingScaleNotFinite;
+            lastRoundingHasDefectAt = s.RoundingHasDefectAt;
+            lastRoundingDefectAt = s.RoundingDefectAt;
+            lastRoundingRemainingIntersections = s.RoundingIntersections;
+            lastRoundingRemainingDegenerate = s.RoundingDegenerate;
+            lastRoundingRemainingFalseContacts = s.RoundingFalseContacts;
+            lastSheetHasWitnessPoint = s.SheetHasWitnessPoint;
+            lastSheetWitnessPoint = s.SheetWitnessPoint;
+            refusedInput = s.RefusedInput;
+        }
+
+        void captureRoundingDiagnostics(MeshRoundingRepair r)
+        {
+            if (r == null)
+                return;
+            lastRoundingOutsideRange = r.OutsideRange;
+            lastRoundingScaleNotFinite = r.ScaleNotFinite;
+            lastRoundingRemainingIntersections = r.RemainingIntersections;
+            lastRoundingRemainingDegenerate = r.RemainingDegenerate;
+            lastRoundingRemainingFalseContacts = r.RemainingFalseContacts;
+            lastRoundingHasDefectAt = IsFiniteVec(r.RemainingDefectAt) && (r.RemainingIntersections > 0 || r.RemainingDegenerate > 0 || r.RemainingFalseContacts > 0);
+            lastRoundingDefectAt = lastRoundingHasDefectAt ? r.RemainingDefectAt : Vector3d.Zero;
+        }
+
+        void captureSheetWitness(ExactMeshBoolean op)
+        {
+            if (op == null || op.Status != ExactMeshBoolean.BooleanStatus.SheetRefused)
+                return;
+            lastSheetHasWitnessPoint = IsFiniteVec(op.SheetWitnessPoint)
+                && (op.SheetReason == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece || op.SheetWitnessPoint != Vector3d.Zero);
+            lastSheetWitnessPoint = lastSheetHasWitnessPoint ? op.SheetWitnessPoint : Vector3d.Zero;
+        }
 
         void step(string name, int input, string reason, string change, ExactMeshBoolean.SheetRefusal sheetReason = ExactMeshBoolean.SheetRefusal.None)
         {
@@ -1083,7 +1301,262 @@ namespace gs
             if (done && Verification != VerificationModes.None)
                 done = verify(total);
             Report.ResultKind = KindOf(Status, Result, Report, ThinInputs, Operation);
+            populateRemediations();
             return done;
+        }
+
+        /// <summary>
+        /// Fast, non-mutating O(V + T) pre-flight diagnosis of the configured options and <see cref="Inputs"/> without
+        /// running the exact boolean or modifying any input mesh. Populates <see cref="Report"/> (<c>InputDiagnostics</c>,
+        /// <c>Remediations</c>, <c>InputTriangles</c>, <c>InputClosed</c>, <c>InputSnappedVertices</c> when <see cref="InputGrid"/> &gt; 0,
+        /// <c>DroppedInsideOutComponents</c> when thin inside-out components are dropped, and <c>ThinInputs</c> when <see cref="MinThickness"/> &gt; 0)
+        /// and sets <see cref="Status"/> and <see cref="Error"/>. Returns true when no pre-flight refusal is detected
+        /// (<see cref="Result"/> remains null because no boolean ran); returns false with structured remediations otherwise.
+        /// Note: applies <see cref="InputGrid"/> snapping (on copies) and runs <c>DropThinInsideOut</c> on every closed non-sheet
+        /// input (matching <see cref="Compute"/>; when components are dropped, <c>Report.InputDiagnostics[i]</c> holds the post-drop
+        /// diagnosis and <c>Report.DroppedInsideOutComponents</c> lists what was removed). Unstated open tools of a <c>Difference</c>
+        /// (when <see cref="InputRepair"/> != <c>ThickenOpenSheet</c>) follow <see cref="Compute"/>'s automatic sheet route instead of
+        /// failing with <see cref="PipelineStatus.OpenInput"/> and emit an advisory <c>set_input_role_sheet</c> remediation.
+        /// Does not run <see cref="ExactMeshBoolean"/>'s per-cell winding check or sheet-rim test.
+        /// </summary>
+        public bool Diagnose()
+        {
+            var total = Stopwatch.StartNew();
+            Result = null;
+            ResultProvenance = null;
+            Error = null;
+            BooleanStatus = ExactMeshBoolean.BooleanStatus.NotComputed;
+            SheetReason = ExactMeshBoolean.SheetRefusal.None;
+            route = new List<SolidBooleanRouteStep>();
+            Report = new SolidBooleanReport { Route = route };
+            resetRemediationContext();
+
+            if (!validateOptions(total)) {
+                if (Inputs != null) {
+                    Report.InputTriangles = new int[Inputs.Count];
+                    Report.InputClosed = new bool[Inputs.Count];
+                    for (int i = 0; i < Inputs.Count; ++i) {
+                        if (Inputs[i] == null) {
+                            Report.InputDiagnostics.Add(new SolidBooleanInputDiagnosis { Index = i, IsNull = true, Finite = false });
+                        } else {
+                            Report.InputTriangles[i] = Inputs[i].TriangleCount;
+                            SolidBooleanInputDiagnosis diag = DiagnoseInput(Inputs[i], i);
+                            Report.InputClosed[i] = diag.Closed;
+                            Report.InputDiagnostics.Add(diag);
+                        }
+                    }
+                }
+                Report.ResultKind = SolidBooleanResultKind.None;
+                populateRemediations();
+                return false;
+            }
+
+            var clock = Stopwatch.StartNew();
+            int n = Inputs.Count;
+            Report.InputTriangles = new int[n];
+            Report.InputClosed = new bool[n];
+
+            // 1. Check non-finite upfront before InputGrid snapping (matching Compute() order), then snap copies when InputGrid > 0
+            List<DMesh3> given = Inputs;
+            if (InputGrid > 0) {
+                bool anyNonFinite = false;
+                for (int i = 0; i < n; ++i) {
+                    if (Cancellation.IsCancellationRequested) {
+                        Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                        fail(PipelineStatus.Cancelled, "cancelled", total);
+                        Report.ResultKind = SolidBooleanResultKind.None;
+                        populateRemediations();
+                        return false;
+                    }
+                    if (FindFirstNonFiniteVertex(Inputs[i]) >= 0) {
+                        anyNonFinite = true;
+                        break;
+                    }
+                }
+                if (!anyNonFinite) {
+                    given = new List<DMesh3>(n);
+                    for (int i = 0; i < n; ++i) {
+                        if (Cancellation.IsCancellationRequested) {
+                            Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                            fail(PipelineStatus.Cancelled, "cancelled", total);
+                            Report.ResultKind = SolidBooleanResultKind.None;
+                            populateRemediations();
+                            return false;
+                        }
+                        int moved;
+                        given.Add(Snapped(Inputs[i], InputGrid, out moved));
+                        Report.InputSnappedVertices += moved;
+                    }
+                }
+            }
+
+            for (int i = 0; i < n; ++i) {
+                if (Cancellation.IsCancellationRequested) {
+                    Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                    fail(PipelineStatus.Cancelled, "cancelled", total);
+                    Report.ResultKind = SolidBooleanResultKind.None;
+                    populateRemediations();
+                    return false;
+                }
+                Report.InputTriangles[i] = Inputs[i].TriangleCount;
+                SolidBooleanInputDiagnosis diag = DiagnoseInput(given[i], i);
+                Report.InputClosed[i] = diag.Closed;
+                Report.InputDiagnostics.Add(diag);
+            }
+
+            // 1b. Non-finite coordinates always fail upfront as InvalidInput
+            for (int i = 0; i < n; ++i) {
+                SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                if (!diag.Finite) {
+                    nonFiniteInputIndex = i;
+                    nonFiniteVertexId = diag.NonFiniteVertexId;
+                    Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                    fail(PipelineStatus.InvalidInput, "input " + i + " has a non-finite coordinate at vertex " + diag.NonFiniteVertexId, total);
+                    Report.ResultKind = SolidBooleanResultKind.None;
+                    populateRemediations();
+                    return false;
+                }
+            }
+
+            // 1c. Parity with Compute()'s DropThinInsideOut: run on every closed non-sheet input so Report.DroppedInsideOutComponents
+            // and post-drop Report.InputDiagnostics match Compute() identically (including positive-net-volume inputs with an external sliver).
+            if (!AllowInsideOutInputs && Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                bool[] solid = null;
+                for (int i = 0; i < n; ++i) {
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    if (diag.Closed && !statedSheet(i)) {
+                        if (solid == null)
+                            solid = new bool[n];
+                        solid[i] = true;
+                    }
+                }
+                if (solid != null) {
+                    List<DMesh3> afterDrop = DropThinInsideOut(given, solid, Report.DroppedInsideOutComponents);
+                    for (int i = 0; i < n; ++i) {
+                        if (!object.ReferenceEquals(afterDrop[i], given[i])) {
+                            // (Report.InputClosed keeps the value before the drop, like Compute(): dropping whole closed components leaves a closed input closed)
+                            Report.InputDiagnostics[i] = DiagnoseInput(afterDrop[i], i);
+                        }
+                    }
+                }
+            }
+
+            // 2. Thin inputs measurement & refusal / TreatAsEmpty (matches Compute() priority before orientation/open/inside-out)
+            bool[] droppedAsThin = null;
+            if (MinThickness > 0) {
+                if (ThinInputs == ThinInputModes.TreatAsEmpty)
+                    droppedAsThin = new bool[n];
+                int activeCount = n;
+                for (int i = 0; i < n; ++i) {
+                    if (statedSheet(i))
+                        continue;
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    double t = diag.VolumeThickness;
+                    if (t < MinThickness) {
+                        Report.ThinInputs.Add(new SolidBooleanThinInput { Index = i, Volume = diag.SignedVolume, Area = diag.SurfaceArea, Thickness = t, Closed = diag.Closed });
+                        if (droppedAsThin != null) {
+                            droppedAsThin[i] = true;
+                            activeCount--;
+                        }
+                    }
+                }
+                if (Report.ThinInputs.Count > 0 && ThinInputs == ThinInputModes.Refuse) {
+                    Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                    fail(PipelineStatus.ThinInput, Report.ThinInputs.Count + " input(s) thinner than MinThickness, the first: input " + Report.ThinInputs[0].Index, total);
+                    Report.ResultKind = SolidBooleanResultKind.None;
+                    populateRemediations();
+                    return false;
+                }
+                if (droppedAsThin != null && Report.ThinInputs.Count > 0
+                    && (Operation == ExactMeshBoolean.Operations.Intersection || (Operation == ExactMeshBoolean.Operations.Difference && droppedAsThin[0]) || activeCount == 0)) {
+                    Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+                    Status = PipelineStatus.Success;
+                    Report.ResultKind = SolidBooleanResultKind.None;
+                    Report.TotalMilliseconds = total.ElapsedMilliseconds;
+                    populateRemediations();
+                    return true;
+                }
+            }
+
+            Report.InputCheckMilliseconds = clock.ElapsedMilliseconds;
+
+            // 3. Inconsistent orientation on closed-ignoring-orientation non-sheet active inputs
+            if (Orientation == ExactMeshBoolean.OrientationModes.Refuse) {
+                for (int i = 0; i < n; ++i) {
+                    if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
+                        continue;
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                    if (diag.HasInconsistentOrientation) {
+                        string detail = diag.InconsistentOrientationFlipCount > 0
+                            ? diag.InconsistentOrientationFlipCount + " triangle(s) disagree across manifold edges; Orientation = Refuse"
+                            : "disagreeing orientation across edges; Orientation = Refuse";
+                        fail(PipelineStatus.InconsistentOrientation, "input mesh " + i + " is inconsistently oriented (" + detail + ")", total);
+                        Report.ResultKind = SolidBooleanResultKind.None;
+                        populateRemediations();
+                        return false;
+                    }
+                }
+            }
+
+            // 4. Open non-sheet active inputs (matching Compute()'s automatic sheet route for unstated open Difference tools)
+            var autoSheetDiag = new List<int>();
+            var openIdx = new List<int>();
+            for (int i = 0; i < n; ++i) {
+                if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
+                    continue;
+                SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                if (!diag.Closed && !(Orientation != ExactMeshBoolean.OrientationModes.Refuse && diag.ClosedIgnoringOrientation)) {
+                    bool autoRoutedSheet = InputRepair != InputRepairModes.ThickenOpenSheet
+                        && Operation == ExactMeshBoolean.Operations.Difference
+                        && i > 0
+                        && (InputRoles == null || i >= InputRoles.Count);
+                    if (autoRoutedSheet)
+                        autoSheetDiag.Add(i);
+                    else if (InputRepair == InputRepairModes.Refuse)
+                        openIdx.Add(i);
+                }
+            }
+            if (openIdx.Count > 0) {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                var labels = new List<string>(openIdx.Count);
+                foreach (int idx in openIdx)
+                    labels.Add(idx.ToString(inv));
+                SolidBooleanInputDiagnosis firstOpen = Report.InputDiagnostics[openIdx[0]];
+                fail(PipelineStatus.OpenInput, (openIdx.Count == 1 ? "input " : "inputs ") + string.Join(", ", labels) + (openIdx.Count == 1 ? " is" : " are") +
+                    " not closed (InputRepair is Refuse; first open input " + firstOpen.Index + " has " + firstOpen.BoundaryEdgeCount + " boundary edge(s) in " +
+                    firstOpen.BoundaryLoopCount + " loop(s)). State what the input is: an open cutting surface used as the tool of a Difference gets the role Sheet (InputRoles); " +
+                    "a solid with holes can be repaired (InputRepair = AutoRepair or AutoRepairThenRobust; a repair of a cutting surface cuts nothing)", total);
+                Report.ResultKind = SolidBooleanResultKind.None;
+                populateRemediations();
+                return false;
+            }
+            if (autoSheetDiag.Count > 0)
+                lastAutoSheetDiagInputs = autoSheetDiag;
+
+            // 5. Inside-out closed non-sheet active inputs (after DropThinInsideOut parity)
+            if (!AllowInsideOutInputs && Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                var insideOut = new List<int>();
+                for (int i = 0; i < n; ++i) {
+                    if (statedSheet(i) || (droppedAsThin != null && droppedAsThin[i]))
+                        continue;
+                    if (Report.InputDiagnostics[i].IsInsideOut)
+                        insideOut.Add(i);
+                }
+                if (insideOut.Count > 0) {
+                    lastInsideOutInputs = insideOut;
+                    Report.InsideOutCells = insideOut.Count;
+                    fail(PipelineStatus.InsideOutInput, insideOut.Count + " closed input(s) are inside-out (first: input " + insideOut[0] + "; negative signed volume); set Orientation = ByNesting or AllowInsideOutInputs = true", total);
+                    Report.ResultKind = SolidBooleanResultKind.None;
+                    populateRemediations();
+                    return false;
+                }
+            }
+
+            Status = PipelineStatus.Success;
+            Report.ResultKind = SolidBooleanResultKind.None;
+            Report.TotalMilliseconds = total.ElapsedMilliseconds;
+            populateRemediations();
+            return true;
         }
 
         // the kind of the result that a run returned (None without one)
@@ -1215,6 +1688,7 @@ namespace gs
             string firstError = Error;
             ExactMeshBoolean.BooleanStatus firstBoolean = BooleanStatus;
             ExactMeshBoolean.SheetRefusal firstSheet = SheetReason;
+            RemediationSnapshot firstDiag = captureRemediationContext();
             int mine = route.Count;
             var kept = new List<SolidBooleanRouteStep>();
             var failedRuns = new SolidBooleanReport();
@@ -1270,6 +1744,7 @@ namespace gs
             Error = firstError;
             BooleanStatus = firstBoolean;
             SheetReason = firstSheet;
+            restoreRemediationContext(firstDiag);
             return false;
         }
 
@@ -1460,6 +1935,7 @@ namespace gs
             string firstError = Error;
             ExactMeshBoolean.BooleanStatus firstBoolean = BooleanStatus;
             ExactMeshBoolean.SheetRefusal firstSheet = SheetReason;
+            RemediationSnapshot firstDiag = captureRemediationContext();
             int mine = route.Count;
             grid = cell;
             bool done = compute(total, sheetRoute);
@@ -1484,6 +1960,7 @@ namespace gs
             Error = firstError;
             BooleanStatus = firstBoolean;
             SheetReason = firstSheet;
+            restoreRemediationContext(firstDiag);
             return false;
         }
 
@@ -1674,56 +2151,20 @@ namespace gs
             batchExactQtyMs = 0;
             batchTopoMs = 0;
             batchVerificationFailures = null;
+            resetRemediationContext();
 
-            int criteria = (TargetTriangleCount > 0 ? 1 : 0) + (TargetFraction > 0 ? 1 : 0) + (MinEdgeLength > 0 ? 1 : 0) + (MaxQuadricError > 0 ? 1 : 0);
-            if (criteria > 1)
-                return fail(PipelineStatus.InvalidInput, "more than one reduction criterion (TargetTriangleCount, TargetFraction, MinEdgeLength, MaxQuadricError)", total);
-            if (TargetFraction < 0 || TargetFraction >= 1 || double.IsNaN(TargetFraction) || MinEdgeLength < 0 || double.IsNaN(MinEdgeLength)
-                || MaxQuadricError < 0 || double.IsNaN(MaxQuadricError) || MaxDeviation < 0 || double.IsNaN(MaxDeviation) || double.IsInfinity(MaxDeviation)
-                || double.IsInfinity(MinEdgeLength) || double.IsInfinity(MaxQuadricError) || TargetTriangleCount < 0 || !(MinTriangleQuality >= 0 && MinTriangleQuality <= 1))
-                return fail(PipelineStatus.InvalidInput, "a reduction setting is out of range (TargetFraction in [0, 1), MinTriangleQuality in [0, 1], the others finite and not negative)", total);
-            if ((PairContacts || PairContactsMode == PairContactsModes.On) && MaxDeviation > 0 && MaxDeviationTwoSided)
-                return fail(PipelineStatus.InvalidInput, "PairContacts is not supported with MaxDeviationTwoSided", total);
-            if (PairContactsMode < PairContactsModes.Off || PairContactsMode > PairContactsModes.Auto)
-                return fail(PipelineStatus.InvalidInput, "PairContactsMode is not a defined value", total);
-            if (!(InputGrid == 0 || IsPowerOfTwo(InputGrid)))
-                return fail(PipelineStatus.InvalidInput, "InputGrid must be 0 or a positive power of two", total);
-            if ((AutomaticSteps & ~(AutomaticStepModes.Grid | AutomaticStepModes.GridBeforeFallback | AutomaticStepModes.GridAfterRoundingNotClean)) != 0)
-                return fail(PipelineStatus.InvalidInput, "AutomaticSteps is not a defined value", total);
-            const VerificationModes allVerification = VerificationModes.NoInventedSurface | VerificationModes.RoundingVolume
-                | VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation | VerificationModes.InputIntentGuard;
-            if ((Verification & ~allVerification) != 0)
-                return fail(PipelineStatus.InvalidInput, "Verification is not a defined value", total);
-            if (SheetExtension < SheetExtensionModes.Off || SheetExtension > SheetExtensionModes.AlsoAutoRoutedTools)
-                return fail(PipelineStatus.InvalidInput, "SheetExtension is not a defined value", total);
-            if (BatchUnion < BatchUnionModes.Off || BatchUnion > BatchUnionModes.ForceBatched)
-                return fail(PipelineStatus.InvalidInput, "BatchUnion is not a defined value", total);
-            if (!(MaxInventedSurfaceShare >= 0) || !(MaxRoundingVolumeChange >= 0))
-                return fail(PipelineStatus.InvalidInput, "MaxInventedSurfaceShare and MaxRoundingVolumeChange must not be negative or NaN", total);
-            if (!(MinThickness >= 0) || double.IsInfinity(MinThickness))
-                return fail(PipelineStatus.InvalidInput, "MinThickness must be finite and not negative", total);
-            if (!(SeparateSelfContacts >= 0) || double.IsInfinity(SeparateSelfContacts))
-                return fail(PipelineStatus.InvalidInput, "SeparateSelfContacts must be finite and not negative", total);
-            if (ThinInputs < ThinInputModes.Keep || ThinInputs > ThinInputModes.Refuse)
-                return fail(PipelineStatus.InvalidInput, "ThinInputs is not a defined value", total);
-            if (Inputs == null || Inputs.Count == 0)
-                return fail(PipelineStatus.InvalidInput, "no input meshes", total);
-            for (int i = 0; i < Inputs.Count; ++i)
-                if (Inputs[i] == null)
-                    return fail(PipelineStatus.InvalidInput, "input " + i + " is null", total);
-            if (InputRoles != null && InputRoles.Count > Inputs.Count)
-                return fail(PipelineStatus.InvalidInput, "more InputRoles than inputs", total);
-            if (UncutSide < ExactMeshBoolean.SheetUncutSides.Refuse || UncutSide > ExactMeshBoolean.SheetUncutSides.Inside)
-                return fail(PipelineStatus.InvalidInput, "UncutSide is not a defined value", total);
-            if (InputRepair < InputRepairModes.Refuse || InputRepair > InputRepairModes.ThickenOpenSheet)
-                return fail(PipelineStatus.InvalidInput, "InputRepair is not a defined value", total);
-            if (InputRepair == InputRepairModes.ThickenOpenSheet) {
-                if (!MathUtil.IsFinite(OpenSheetHalfThickness) || OpenSheetHalfThickness < 0)
-                    return fail(PipelineStatus.InvalidInput, "OpenSheetHalfThickness must be finite and >= 0", total);
-                if (OpenSheetHalfThickness == 0 && (!MathUtil.IsFinite(RelativeOpenSheetHalfThickness) || !(RelativeOpenSheetHalfThickness > 0)))
-                    return fail(PipelineStatus.InvalidInput, "RelativeOpenSheetHalfThickness must be finite and > 0", total);
-                if (!MathUtil.IsFinite(OpenSheetMiterLimit) || !(OpenSheetMiterLimit >= 1.0) || OpenSheetMiterLimit > 1e4)
-                    return fail(PipelineStatus.InvalidInput, "OpenSheetMiterLimit must be finite and in [1, 1e4]", total);
+            if (!validateOptions(total))
+                return false;
+
+            // Non-finite coordinates provably fail in ExactMeshBoolean.prepare_input regardless of SafeRounding/operation:
+            // refuse upfront with exact input and vertex witness.
+            for (int i = 0; i < Inputs.Count; ++i) {
+                int badVid = FindFirstNonFiniteVertex(Inputs[i]);
+                if (badVid >= 0) {
+                    nonFiniteInputIndex = i;
+                    nonFiniteVertexId = badVid;
+                    return fail(PipelineStatus.InvalidInput, "input " + i + " has a non-finite coordinate at vertex " + badVid, total);
+                }
             }
 
             // 1. the snap to InputGrid (on copies), then the cheap check per input
@@ -1853,6 +2294,7 @@ namespace gs
                     // (the witness is the refused sheet's index among the inputs the boolean got: active maps it to the pipeline's index)
                     autoRefusalRouted = op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count && autoSheet[active[op.SheetWitnessMesh]];
                     refusedInput = op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count ? active[op.SheetWitnessMesh] : -1;
+                    captureSheetWitness(op);
                     return fail(PipelineStatus.BooleanFailed, op.Status + ": " + op.Error, total);
                 }
                 if (anyOpen && op.Status == ExactMeshBoolean.BooleanStatus.OpenInput) {
@@ -1884,6 +2326,7 @@ namespace gs
                         if (r == null && Cancellation.IsCancellationRequested)
                             return fail(PipelineStatus.Cancelled, "cancelled", total);
                         if (r == null) {
+                            lastOpenRepairFailedInput = i;
                             step("Refused", i, "input " + i + " is not closed and no allowed repair closed it (InputRepair = " + InputRepair + ")" + refusalSuffix(), "no result (Status OpenInput)");
                             return fail(PipelineStatus.OpenInput, "input " + i + " is not closed and no allowed repair closed it" + refusalSuffix(), total);
                         }
@@ -1898,6 +2341,7 @@ namespace gs
                             if (added < 0)
                                 return fail(PipelineStatus.Cancelled, "cancelled", total);
                             if (added > 0) {
+                                lastOpenRepairFailedInput = i;
                                 step("Refused", i, "MeshAutoRepair closed input " + i + " into a self-intersecting mesh (" + added + " pairs; the input as given has none)", "no result (Status OpenInput)");
                                 return fail(PipelineStatus.OpenInput, "input " + i + " is not closed, and MeshAutoRepair closed it into a self-intersecting mesh (" + added +
                                     " pairs of its triangles meet beyond a common edge or vertex; the input as given has none): the repair (eg its fill of a hole) crosses the input. An open " +
@@ -1929,16 +2373,26 @@ namespace gs
                     roundingRan = true;
                     Report.RoundingVolumeBefore = op.Rounding.VolumeBefore;
                     Report.RoundingVolumeAfter = op.Rounding.VolumeAfter;
+                    captureRoundingDiagnostics(op.Rounding);
                 }
                 if (op.Status != ExactMeshBoolean.BooleanStatus.Success && !thinOnly) {
                     BooleanStatus = op.Status;
                     SheetReason = op.SheetReason;
                     if (op.Status == ExactMeshBoolean.BooleanStatus.SheetRefused && op.SheetWitnessMesh >= 0 && op.SheetWitnessMesh < active.Count)
                         refusedInput = active[op.SheetWitnessMesh];
+                    captureSheetWitness(op);
                     return fail(op.Status == ExactMeshBoolean.BooleanStatus.OpenInput ? PipelineStatus.OpenInput : PipelineStatus.BooleanFailed, op.Status + ": " + op.Error, total);
                 }
                 Report.InsideOutCells = op.InsideOutCells;
                 Report.InsideOutUndecided = op.InsideOutUndecided;
+                if (op.InsideOutCellsOfInput != null) {
+                    var ioList = new List<int>();
+                    for (int k = 0; k < op.InsideOutCellsOfInput.Length && k < active.Count; ++k)
+                        if (op.InsideOutCellsOfInput[k] > 0)
+                            ioList.Add(active[k]);
+                    if (ioList.Count > 0)
+                        lastInsideOutInputs = ioList;
+                }
                 if (op.WindingOutsideZeroOneOfInput != null)
                     for (int k = 0; k < op.WindingOutsideZeroOneOfInput.Length && k < active.Count; ++k)
                         if (op.WindingOutsideZeroOneOfInput[k])
@@ -3101,6 +3555,8 @@ namespace gs
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
             op.SkipMeshOutput = false;
+            if (!AllowInsideOutInputs)
+                op.CountInsideOutCells = true;
             op.Cancellation = Cancellation;
             op.RecordCertificate = (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
             // (the rounding repair that this boolean creates records the components it found, for RoundingVolume / ExactQuantities)
@@ -3534,6 +3990,8 @@ namespace gs
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
             op.SkipMeshOutput = false;
+            if (!AllowInsideOutInputs && rightOrigActive >= 0)
+                op.CountInsideOutCells = true;
             op.Cancellation = Cancellation;
             op.RecordCertificate = (Verification & (VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation)) != 0;
             MeshRoundingRepair.RecordComponentsOfNewRepairs = (Verification & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0;
@@ -3596,6 +4054,7 @@ namespace gs
                     levelMaxBound = op.Rounding.MaxLength;
                 if (thinOnly)
                     acc.TotalThinComponentsKept += op.Rounding.ScaleDisparity;
+                captureRoundingDiagnostics(op.Rounding);
             }
             if (op.Status != ExactMeshBoolean.BooleanStatus.Success && !thinOnly) {
                 Report.RoundingRemoved = acc.AllRemoved;
@@ -3609,6 +4068,19 @@ namespace gs
                 acc.TotalInsideOut += insideOutCount;
                 // ExactMeshBoolean.InsideOutUndecided is boolean-wide (no per-input array); keep conservative fail-closed tracking when checking a raw input.
                 acc.TotalInsideOutUndecided += op.InsideOutUndecided;
+                if (op.InsideOutCellsOfInput != null) {
+                    var ioList = new List<int>();
+                    if (singleRawRightIndex >= 0) {
+                        if (op.InsideOutCellsOfInput.Length > 1 && op.InsideOutCellsOfInput[1] > 0)
+                            ioList.Add(singleRawRightIndex);
+                    } else {
+                        for (int k = 0; k < op.InsideOutCellsOfInput.Length && k < opActive.Count; ++k)
+                            if (op.InsideOutCellsOfInput[k] > 0)
+                                ioList.Add(opActive[k]);
+                    }
+                    if (ioList.Count > 0)
+                        lastInsideOutInputs = ioList;
+                }
                 if (op.WindingOutsideZeroOneOfInput != null) {
                     if (singleRawRightIndex >= 0) {
                         if (op.WindingOutsideZeroOneOfInput.Length > 1 && op.WindingOutsideZeroOneOfInput[1])
@@ -4095,7 +4567,10 @@ namespace gs
             Func<double, string> r = x => x.ToString("R", inv);
             var text = new List<string>();
             var failures = new List<string>();
+            failedVerificationChecks = VerificationModes.None;
+            failedIntentEmptyAfterRounding = false;
             if ((Verification & VerificationModes.NoInventedSurface) != 0) {
+                int fBefore = failures.Count;
                 double tol = Report.InventedSurfaceTolerance;
                 if (Result.TriangleCount == 0 || Report.BooleanTriangles == 0)
                     text.Add("NoInventedSurface: the result has no surface, share 0");
@@ -4115,8 +4590,11 @@ namespace gs
                             + "), more than MaxInventedSurfaceShare " + r(MaxInventedSurfaceShare) + ": the result contains surface that is on no input (" + repairs + ")");
                     }
                 }
+                if (failures.Count > fBefore)
+                    failedVerificationChecks |= VerificationModes.NoInventedSurface;
             }
             if ((Verification & VerificationModes.RoundingVolume) != 0) {
+                int fBefore = failures.Count;
                 double before = Report.RoundingVolumeBefore, after = Report.RoundingVolumeAfter;
                 double dV = Math.Abs(after - before);
                 double rest = Math.Abs(after - before - roundingExplained);
@@ -4136,8 +4614,11 @@ namespace gs
                         failures.Add("RoundingVolume: the rounding repair moved " + r(dV) + " of the volume " + r(before) + " (" + basis + "; the parts that are not thin moved " + r(rest) + "), more than MaxRoundingVolumeChange "
                             + r(MaxRoundingVolumeChange) + " and the floor " + r(floor));
                 }
+                if (failures.Count > fBefore)
+                    failedVerificationChecks |= VerificationModes.RoundingVolume;
             }
             if ((Verification & VerificationModes.ExactQuantities) != 0) {
+                int fBefore = failures.Count;
                 Report.VerificationMilliseconds += exactQtyMeasureMs;
                 if ((Verification & VerificationModes.RoundingVolume) == 0)
                     Report.VerificationMilliseconds += roundingMeasureMs;
@@ -4162,8 +4643,11 @@ namespace gs
                         failures.Add("ExactQuantities: rounded volume " + r(exactRoundedVolume) + " (adjusted " + r(adjusted) + ") differs from exact volume interval [" + r(vLo) + ", " + r(vHi)
                             + "] by " + r(dV) + ", more than MaxRoundingVolumeChange " + r(MaxRoundingVolumeChange) + " and floor " + r(floor));
                 }
+                if (failures.Count > fBefore)
+                    failedVerificationChecks |= VerificationModes.ExactQuantities;
             }
             if ((Verification & VerificationModes.TopologyPreservation) != 0) {
+                int fBefore = failures.Count;
                 Report.VerificationMilliseconds += topoMeasureMs;
                 if (!topoMeasured) {
                     if (Result.TriangleCount > 0)
@@ -4188,6 +4672,8 @@ namespace gs
                     if (!TopologyMatches(preReduceTopo, reducedTopo, 0, out why))
                         failures.Add("TopologyPreservation (pre-reduction -> reduced): " + why);
                 }
+                if (failures.Count > fBefore)
+                    failedVerificationChecks |= VerificationModes.TopologyPreservation;
             }
             if ((Verification & VerificationModes.InputIntentGuard) != 0) {
                 bool intentFail = false;
@@ -4198,8 +4684,11 @@ namespace gs
                 }
                 if (KindOf(Status, Result, Report, ThinInputs, Operation) == SolidBooleanResultKind.EmptyAfterRounding) {
                     intentFail = true;
+                    failedIntentEmptyAfterRounding = true;
                     failures.Add("InputIntentGuard: result is EmptyAfterRounding (non-empty exact boolean result was emptied by rounding, thin-solid removal, or ThinInputs.TreatAsEmpty)");
                 }
+                if (intentFail)
+                    failedVerificationChecks |= VerificationModes.InputIntentGuard;
                 text.Add(intentFail ? "InputIntentGuard: refused" : "InputIntentGuard: ok");
             }
             if (Report.SheetExtensions.Exists(x => x.InResult) && (Verification & VerificationModes.NoInventedSurface) != 0) {
@@ -4212,6 +4701,12 @@ namespace gs
             if (batchVerificationFailures != null && batchVerificationFailures.Count > 0) {
                 failures.AddRange(batchVerificationFailures);
                 text.Add("BatchUnion levels: " + batchVerificationFailures.Count + " verification mismatch(es)");
+                foreach (string bf in batchVerificationFailures) {
+                    if (bf.StartsWith("ExactQuantities", StringComparison.Ordinal))
+                        failedVerificationChecks |= VerificationModes.ExactQuantities;
+                    else if (bf.StartsWith("TopologyPreservation", StringComparison.Ordinal))
+                        failedVerificationChecks |= VerificationModes.TopologyPreservation;
+                }
             }
             step("Verification", -1, "Verification = " + Verification, string.Join("; ", text) + (failures.Count > 0 ? "; refused" : "; passed"));
             Report.VerificationMilliseconds += clock.ElapsedMilliseconds;
@@ -5169,6 +5664,1202 @@ namespace gs
                         vertices.Add(vid);
                 }
             return multiple.Count;
+        }
+
+        // ---- Stage 5A/5B: Shared option validation, O(V + T) input diagnosis, and typed remediations ----
+
+        bool validateOptions(Stopwatch total)
+        {
+            int criteria = (TargetTriangleCount > 0 ? 1 : 0) + (TargetFraction > 0 ? 1 : 0) + (MinEdgeLength > 0 ? 1 : 0) + (MaxQuadricError > 0 ? 1 : 0);
+            if (criteria > 1) {
+                invalidOptionTag = "multiple_reduction_criteria";
+                return fail(PipelineStatus.InvalidInput, "more than one reduction criterion (TargetTriangleCount, TargetFraction, MinEdgeLength, MaxQuadricError)", total);
+            }
+            if (TargetFraction < 0 || TargetFraction >= 1 || double.IsNaN(TargetFraction) || MinEdgeLength < 0 || double.IsNaN(MinEdgeLength)
+                || MaxQuadricError < 0 || double.IsNaN(MaxQuadricError) || MaxDeviation < 0 || double.IsNaN(MaxDeviation) || double.IsInfinity(MaxDeviation)
+                || double.IsInfinity(MinEdgeLength) || double.IsInfinity(MaxQuadricError) || TargetTriangleCount < 0 || !(MinTriangleQuality >= 0 && MinTriangleQuality <= 1)) {
+                invalidOptionTag = "reduction_out_of_range";
+                return fail(PipelineStatus.InvalidInput, "a reduction setting is out of range (TargetFraction in [0, 1), MinTriangleQuality in [0, 1], the others finite and not negative)", total);
+            }
+            if ((PairContacts || PairContactsMode == PairContactsModes.On) && MaxDeviation > 0 && MaxDeviationTwoSided) {
+                invalidOptionTag = "pair_contacts_two_sided";
+                return fail(PipelineStatus.InvalidInput, "PairContacts is not supported with MaxDeviationTwoSided", total);
+            }
+            if (PairContactsMode < PairContactsModes.Off || PairContactsMode > PairContactsModes.Auto) {
+                invalidOptionTag = "PairContactsMode";
+                return fail(PipelineStatus.InvalidInput, "PairContactsMode is not a defined value", total);
+            }
+            if (!(InputGrid == 0 || IsPowerOfTwo(InputGrid))) {
+                invalidOptionTag = "InputGrid";
+                return fail(PipelineStatus.InvalidInput, "InputGrid must be 0 or a positive power of two", total);
+            }
+            if ((AutomaticSteps & ~(AutomaticStepModes.Grid | AutomaticStepModes.GridBeforeFallback | AutomaticStepModes.GridAfterRoundingNotClean)) != 0) {
+                invalidOptionTag = "AutomaticSteps";
+                return fail(PipelineStatus.InvalidInput, "AutomaticSteps is not a defined value", total);
+            }
+            const VerificationModes allVerification = VerificationModes.NoInventedSurface | VerificationModes.RoundingVolume
+                | VerificationModes.ExactQuantities | VerificationModes.TopologyPreservation | VerificationModes.InputIntentGuard;
+            if ((Verification & ~allVerification) != 0) {
+                invalidOptionTag = "Verification";
+                return fail(PipelineStatus.InvalidInput, "Verification is not a defined value", total);
+            }
+            if (SheetExtension < SheetExtensionModes.Off || SheetExtension > SheetExtensionModes.AlsoAutoRoutedTools) {
+                invalidOptionTag = "SheetExtension";
+                return fail(PipelineStatus.InvalidInput, "SheetExtension is not a defined value", total);
+            }
+            if (BatchUnion < BatchUnionModes.Off || BatchUnion > BatchUnionModes.ForceBatched) {
+                invalidOptionTag = "BatchUnion";
+                return fail(PipelineStatus.InvalidInput, "BatchUnion is not a defined value", total);
+            }
+            if (!(MaxInventedSurfaceShare >= 0) || !(MaxRoundingVolumeChange >= 0)) {
+                invalidOptionTag = "verification_limits";
+                return fail(PipelineStatus.InvalidInput, "MaxInventedSurfaceShare and MaxRoundingVolumeChange must not be negative or NaN", total);
+            }
+            if (!(MinThickness >= 0) || double.IsInfinity(MinThickness)) {
+                invalidOptionTag = "MinThickness";
+                return fail(PipelineStatus.InvalidInput, "MinThickness must be finite and not negative", total);
+            }
+            if (!(SeparateSelfContacts >= 0) || double.IsInfinity(SeparateSelfContacts)) {
+                invalidOptionTag = "SeparateSelfContacts";
+                return fail(PipelineStatus.InvalidInput, "SeparateSelfContacts must be finite and not negative", total);
+            }
+            if (ThinInputs < ThinInputModes.Keep || ThinInputs > ThinInputModes.Refuse) {
+                invalidOptionTag = "ThinInputs";
+                return fail(PipelineStatus.InvalidInput, "ThinInputs is not a defined value", total);
+            }
+            if (Inputs == null || Inputs.Count == 0) {
+                invalidOptionTag = "no_inputs";
+                return fail(PipelineStatus.InvalidInput, "no input meshes", total);
+            }
+            for (int i = 0; i < Inputs.Count; ++i) {
+                if (Inputs[i] == null) {
+                    invalidOptionTag = "null_input";
+                    invalidInputSlot = i;
+                    return fail(PipelineStatus.InvalidInput, "input " + i + " is null", total);
+                }
+            }
+            if (InputRoles != null && InputRoles.Count > Inputs.Count) {
+                invalidOptionTag = "InputRoles";
+                return fail(PipelineStatus.InvalidInput, "more InputRoles than inputs", total);
+            }
+            if (UncutSide < ExactMeshBoolean.SheetUncutSides.Refuse || UncutSide > ExactMeshBoolean.SheetUncutSides.Inside) {
+                invalidOptionTag = "UncutSide";
+                return fail(PipelineStatus.InvalidInput, "UncutSide is not a defined value", total);
+            }
+            if (InputRepair < InputRepairModes.Refuse || InputRepair > InputRepairModes.ThickenOpenSheet) {
+                invalidOptionTag = "InputRepair";
+                return fail(PipelineStatus.InvalidInput, "InputRepair is not a defined value", total);
+            }
+            if (InputRepair == InputRepairModes.ThickenOpenSheet) {
+                if (!MathUtil.IsFinite(OpenSheetHalfThickness) || OpenSheetHalfThickness < 0) {
+                    invalidOptionTag = "OpenSheetHalfThickness";
+                    return fail(PipelineStatus.InvalidInput, "OpenSheetHalfThickness must be finite and >= 0", total);
+                }
+                if (OpenSheetHalfThickness == 0 && (!MathUtil.IsFinite(RelativeOpenSheetHalfThickness) || !(RelativeOpenSheetHalfThickness > 0))) {
+                    invalidOptionTag = "RelativeOpenSheetHalfThickness";
+                    return fail(PipelineStatus.InvalidInput, "RelativeOpenSheetHalfThickness must be finite and > 0", total);
+                }
+                if (!MathUtil.IsFinite(OpenSheetMiterLimit) || !(OpenSheetMiterLimit >= 1.0) || OpenSheetMiterLimit > 1e4) {
+                    invalidOptionTag = "OpenSheetMiterLimit";
+                    return fail(PipelineStatus.InvalidInput, "OpenSheetMiterLimit must be finite and in [1, 1e4]", total);
+                }
+            }
+            return true;
+        }
+
+        internal static int FindFirstNonFiniteVertex(DMesh3 mesh)
+        {
+            if (mesh == null)
+                return -1;
+            foreach (int vid in mesh.VertexIndices()) {
+                Vector3d v = mesh.GetVertex(vid);
+                if (!IsFinite(v.x) || !IsFinite(v.y) || !IsFinite(v.z))
+                    return vid;
+            }
+            return -1;
+        }
+
+        static bool triRuns(Index3i t, int u, int v)
+        {
+            return (t.a == u && t.b == v) || (t.b == u && t.c == v) || (t.c == u && t.a == v);
+        }
+
+        // Certified volume sign of a closed mesh via ExactPredicates.VolumeSign (proven floating-point filter + exact BigInteger fallback).
+        static int exactVolumeSignOf(DMesh3 mesh, ref long workSteps)
+        {
+            int maxV = mesh.MaxVertexID;
+            var map = new int[maxV];
+            for (int i = 0; i < maxV; ++i)
+                map[i] = -1;
+            var xyz = new double[mesh.VertexCount * 3];
+            var corners = new int[mesh.TriangleCount * 3];
+            int ci = 0;
+            int nextV = 0;
+            foreach (int tid in mesh.TriangleIndices()) {
+                Index3i tv = mesh.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k) {
+                    int vid = k == 0 ? tv.a : (k == 1 ? tv.b : tv.c);
+                    int mapped = map[vid];
+                    if (mapped < 0) {
+                        mapped = nextV++;
+                        map[vid] = mapped;
+                        Vector3d p = mesh.GetVertex(vid);
+                        int o = 3 * mapped;
+                        xyz[o] = p.x; xyz[o + 1] = p.y; xyz[o + 2] = p.z;
+                    }
+                    corners[ci++] = mapped;
+                }
+            }
+            if (nextV * 3 < xyz.Length)
+                Array.Resize(ref xyz, nextV * 3);
+            workSteps += mesh.TriangleCount;
+            return ExactPredicates.VolumeSign(xyz, corners);
+        }
+
+        /// <summary>
+        /// Non-mutating O(V + T) welded-edge diagnosis of a single mesh.
+        /// Uses a direct DMesh3 edge fast path for clean closed manifold meshes and an open-addressing welded-edge
+        /// scan (plus degree-2 manifold orientation BFS only when disagreeing edges exist) for open, unwelded, or
+        /// flipped inputs. Deterministic and invariant across <c>Similarity.All()</c>.
+        /// </summary>
+        internal static SolidBooleanInputDiagnosis DiagnoseInput(DMesh3 mesh, int index)
+        {
+            if (mesh == null)
+                return new SolidBooleanInputDiagnosis { Index = index, IsNull = true, Finite = false };
+
+            var d = new SolidBooleanInputDiagnosis {
+                Index = index,
+                VertexCount = mesh.VertexCount,
+                TriangleCount = mesh.TriangleCount,
+                Finite = true
+            };
+
+            long workSteps = 0;
+            int maxV = mesh.MaxVertexID;
+            int maxT = mesh.MaxTriangleID;
+            int tCount = mesh.TriangleCount;
+
+            // Pass 1+2: single vertex pass checking finiteness of all vertices (matching ExactMeshBoolean.all_finite)
+            // and accumulating bounds / coordinate range over triangle-referenced vertices (GetVtxEdgeCount > 0).
+            const double RoundingRangeMin = 6.2230152778611417e-61;   // 2^-200 (MeshRoundingRepair)
+            const double RoundingRangeMax = 1.6069380442589903e60;    // 2^200  (MeshRoundingRepair)
+            const double MinNormalDouble = 2.2250738585072014e-308;   // 2^-1022
+
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+            double maxAbs = 0;
+            double minPos = double.PositiveInfinity;
+            bool hasSubnormal = false;
+
+            for (int vid = 0; vid < maxV; ++vid) {
+                if (!mesh.IsVertex(vid))
+                    continue;
+                workSteps++;
+                Vector3d p = mesh.GetVertex(vid);
+                if (!IsFinite(p.x) || !IsFinite(p.y) || !IsFinite(p.z)) {
+                    d.Finite = false;
+                    d.NonFiniteVertexId = vid;
+                    d.WorkSteps = workSteps;
+                    return d;
+                }
+                if (tCount == 0 || mesh.GetVtxEdgeCount(vid) == 0)
+                    continue;
+                if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+                if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+                if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
+                double ax = Math.Abs(p.x), ay = Math.Abs(p.y), az = Math.Abs(p.z);
+                if (ax > 0) {
+                    if (ax < MinNormalDouble) hasSubnormal = true;
+                    if (ax < minPos) minPos = ax;
+                    if (ax > maxAbs) maxAbs = ax;
+                }
+                if (ay > 0) {
+                    if (ay < MinNormalDouble) hasSubnormal = true;
+                    if (ay < minPos) minPos = ay;
+                    if (ay > maxAbs) maxAbs = ay;
+                }
+                if (az > 0) {
+                    if (az < MinNormalDouble) hasSubnormal = true;
+                    if (az < minPos) minPos = az;
+                    if (az > maxAbs) maxAbs = az;
+                }
+            }
+
+            if (tCount == 0) {
+                d.Closed = true;
+                d.ClosedIgnoringOrientation = true;
+                d.WorkSteps = workSteps;
+                return d;
+            }
+
+            d.MaxAbsCoordinate = maxAbs;
+            d.MinPositiveCoordinate = double.IsPositiveInfinity(minPos) ? 0 : minPos;
+            d.HasSubnormalCoordinates = hasSubnormal;
+            d.OutsideRoundingRange = hasSubnormal || (maxAbs > 0 && (maxAbs < RoundingRangeMin || maxAbs > RoundingRangeMax));
+
+            bool hasSubWitness = false;
+            Vector3d subWitness = Vector3d.Zero;
+            bool hasMaxWitness = false;
+            Vector3d maxWitness = Vector3d.Zero;
+            if (d.OutsideRoundingRange) {
+                for (int tid = 0; tid < maxT; ++tid) {
+                    if (!mesh.IsTriangle(tid))
+                        continue;
+                    Index3i tv = mesh.GetTriangle(tid);
+                    for (int k = 0; k < 3; ++k) {
+                        Vector3d p = mesh.GetVertex(k == 0 ? tv.a : (k == 1 ? tv.b : tv.c));
+                        double ax = Math.Abs(p.x), ay = Math.Abs(p.y), az = Math.Abs(p.z);
+                        if (!hasSubWitness && ((ax > 0 && ax < MinNormalDouble) || (ay > 0 && ay < MinNormalDouble) || (az > 0 && az < MinNormalDouble))) {
+                            hasSubWitness = true;
+                            subWitness = p;
+                        }
+                        if (!hasMaxWitness && (ax == maxAbs || ay == maxAbs || az == maxAbs)) {
+                            hasMaxWitness = true;
+                            maxWitness = p;
+                        }
+                    }
+                    if ((!hasSubnormal || hasSubWitness) && hasMaxWitness)
+                        break;
+                }
+            }
+
+            double cx = 0.5 * minX + 0.5 * maxX, cy = 0.5 * minY + 0.5 * maxY, cz = 0.5 * minZ + 0.5 * maxZ;
+            double hx = 0.5 * maxX - 0.5 * minX, hy = 0.5 * maxY - 0.5 * minY, hz = 0.5 * maxZ - 0.5 * minZ;
+            double halfSpan = Math.Max(hx, Math.Max(hy, hz));
+            int shift = halfSpan > 0 ? -CeilLog2(halfSpan) - 1 : 0;
+            bool directSub = IsFinite(maxX - minX) && IsFinite(maxY - minY) && IsFinite(maxZ - minZ);
+            // Exact power-of-two multiplier (bit-identical to ExactPoint3.ScaleB for normal exponents)
+            double scale = (shift >= -1020 && shift <= 1020) ? ExactPoint3.ScaleB(1.0, shift) : 0;
+            double scx = ExactPoint3.ScaleB(cx, shift), scy = ExactPoint3.ScaleB(cy, shift), scz = ExactPoint3.ScaleB(cz, shift);
+
+            if (halfSpan > 0) {
+                double shx = ExactPoint3.ScaleB(hx, shift), shy = ExactPoint3.ScaleB(hy, shift), shz = ExactPoint3.ScaleB(hz, shift);
+                d.BoundingExtent = ExactPoint3.ScaleB(2.0 * Math.Sqrt(shx * shx + shy * shy + shz * shz), -shift);
+            }
+
+            // Pass 3: signed volume and surface area in the centered, power-of-two scaled frame
+            int firstTid = -1;
+            double vol6Norm = 0;
+            double area2Norm = 0;
+            if (directSub && scale > 0) {
+                for (int tid = 0; tid < maxT; ++tid) {
+                    if (!mesh.IsTriangle(tid))
+                        continue;
+                    workSteps++;
+                    if (firstTid < 0)
+                        firstTid = tid;
+                    Index3i tv = mesh.GetTriangle(tid);
+                    Vector3d a = mesh.GetVertex(tv.a), b = mesh.GetVertex(tv.b), c = mesh.GetVertex(tv.c);
+                    double ax = (a.x - cx) * scale, ay = (a.y - cy) * scale, az = (a.z - cz) * scale;
+                    double bx = (b.x - cx) * scale, by = (b.y - cy) * scale, bz = (b.z - cz) * scale;
+                    double cxv = (c.x - cx) * scale, cyv = (c.y - cy) * scale, czv = (c.z - cz) * scale;
+                    double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+                    double e2x = cxv - ax, e2y = cyv - ay, e2z = czv - az;
+                    double nx = e1y * e2z - e1z * e2y;
+                    double ny = e1z * e2x - e1x * e2z;
+                    double nz = e1x * e2y - e1y * e2x;
+                    area2Norm += Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                    vol6Norm += ax * nx + ay * ny + az * nz;
+                }
+            } else {
+                for (int tid = 0; tid < maxT; ++tid) {
+                    if (!mesh.IsTriangle(tid))
+                        continue;
+                    workSteps++;
+                    if (firstTid < 0)
+                        firstTid = tid;
+                    Index3i tv = mesh.GetTriangle(tid);
+                    Vector3d a = mesh.GetVertex(tv.a), b = mesh.GetVertex(tv.b), c = mesh.GetVertex(tv.c);
+                    double ax, ay, az, bx, by, bz, cxv, cyv, czv;
+                    if (directSub) {
+                        ax = ExactPoint3.ScaleB(a.x - cx, shift); ay = ExactPoint3.ScaleB(a.y - cy, shift); az = ExactPoint3.ScaleB(a.z - cz, shift);
+                        bx = ExactPoint3.ScaleB(b.x - cx, shift); by = ExactPoint3.ScaleB(b.y - cy, shift); bz = ExactPoint3.ScaleB(b.z - cz, shift);
+                        cxv = ExactPoint3.ScaleB(c.x - cx, shift); cyv = ExactPoint3.ScaleB(c.y - cy, shift); czv = ExactPoint3.ScaleB(c.z - cz, shift);
+                    } else {
+                        ax = ExactPoint3.ScaleB(a.x, shift) - scx; ay = ExactPoint3.ScaleB(a.y, shift) - scy; az = ExactPoint3.ScaleB(a.z, shift) - scz;
+                        bx = ExactPoint3.ScaleB(b.x, shift) - scx; by = ExactPoint3.ScaleB(b.y, shift) - scy; bz = ExactPoint3.ScaleB(b.z, shift) - scz;
+                        cxv = ExactPoint3.ScaleB(c.x, shift) - scx; cyv = ExactPoint3.ScaleB(c.y, shift) - scy; czv = ExactPoint3.ScaleB(c.z, shift) - scz;
+                    }
+                    double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+                    double e2x = cxv - ax, e2y = cyv - ay, e2z = czv - az;
+                    double nx = e1y * e2z - e1z * e2y;
+                    double ny = e1z * e2x - e1x * e2z;
+                    double nz = e1x * e2y - e1y * e2x;
+                    area2Norm += Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                    vol6Norm += ax * nx + ay * ny + az * nz;
+                }
+            }
+            d.SurfaceArea = ExactPoint3.ScaleB(0.5 * area2Norm, -2 * shift);
+            d.SignedVolume = ExactPoint3.ScaleB(vol6Norm / 6.0, -3 * shift);
+
+            // Pass 4: Fast path for clean closed consistently-oriented welded meshes (O(E), skips vertex/edge welding!)
+            bool fastClosedConsistent = true;
+            int maxE = mesh.MaxEdgeID;
+            for (int eid = 0; eid < maxE; ++eid) {
+                if (!mesh.IsEdge(eid))
+                    continue;
+                workSteps++;
+                Index2i et = mesh.GetEdgeT(eid);
+                if (et.b == DMesh3.InvalidID) { fastClosedConsistent = false; break; }
+                Index2i ev = mesh.GetEdgeV(eid);
+                if (triRuns(mesh.GetTriangle(et.a), ev.a, ev.b) == triRuns(mesh.GetTriangle(et.b), ev.a, ev.b)) {
+                    fastClosedConsistent = false;
+                    break;
+                }
+            }
+
+            double bndLenNorm = 0;
+            bool hasBndWitness = false;
+            Vector3d bndWitness = Vector3d.Zero;
+            bool hasFlipWitness = false;
+            Vector3d flipWitness = Vector3d.Zero;
+            bool anyNonOrientable = false;
+
+            if (fastClosedConsistent) {
+                d.Closed = true;
+                d.ClosedIgnoringOrientation = true;
+            } else {
+                // General O(V + T) open-addressing welded-vertex & welded-edge scan (handles unwelded STL soups, holes, sheets, flipped faces)
+                const int MaxPow2 = 1 << 30;
+                var pos = new int[maxV];
+                var xs = new double[maxV];
+                var ys = new double[maxV];
+                var zs = new double[maxV];
+                long needV = 2L * mesh.VertexCount;
+                if (needV > MaxPow2)
+                    throw new InvalidOperationException("Mesh vertex count exceeds DiagnoseInput open-addressing table capacity.");
+                int vCap = 16;
+                while (vCap < needV)
+                    vCap <<= 1;
+                int vMask = vCap - 1;
+                var vTable = new int[vCap];     // original vid + 1; 0 = empty
+                var weldedCoords = new Vector3d[mesh.VertexCount];
+                int numWelded = 0;
+
+                foreach (int vid in mesh.VertexIndices()) {
+                    Vector3d v = mesh.GetVertex(vid);
+                    double vx = v.x == 0 ? 0 : v.x, vy = v.y == 0 ? 0 : v.y, vz = v.z == 0 ? 0 : v.z;
+                    xs[vid] = vx; ys[vid] = vy; zs[vid] = vz;
+                    long hxBits = BitConverter.DoubleToInt64Bits(vx);
+                    long hyBits = BitConverter.DoubleToInt64Bits(vy);
+                    long hzBits = BitConverter.DoubleToInt64Bits(vz);
+                    ulong h = (ulong)hxBits * 11400714819323198485UL ^ (ulong)hyBits * 14029467366897019727UL ^ (ulong)hzBits * 1609587929392839161UL;
+                    int slot = (int)((h ^ (h >> 33)) & (ulong)vMask);
+                    while (true) {
+                        workSteps++;
+                        int existing = vTable[slot] - 1;
+                        if (existing < 0) {
+                            vTable[slot] = vid + 1;
+                            pos[vid] = numWelded;
+                            weldedCoords[numWelded] = new Vector3d(vx, vy, vz);
+                            numWelded++;
+                            break;
+                        }
+                        if (xs[existing] == vx && ys[existing] == vy && zs[existing] == vz) {
+                            pos[vid] = pos[existing];
+                            break;
+                        }
+                        slot = (slot + 1) & vMask;
+                    }
+                }
+
+                // Compact triangle list (ascending tid) + open-addressing undirected welded edge table (<= 50% load factor even on disjoint soups)
+                var wTris = new Index3i[tCount];
+                var triIds = new int[tCount];
+                long needSlots = 6L * tCount;
+                if (needSlots > MaxPow2)
+                    throw new InvalidOperationException("Mesh triangle count exceeds DiagnoseInput open-addressing edge table capacity.");
+                int eCap = 16;
+                while (eCap < needSlots)
+                    eCap <<= 1;
+                int eMask = eCap - 1;
+                var eKeys = new long[eCap];         // (((long)u << 32) | (uint)v) + 1; 0 = empty
+                var eCount = new int[eCap];
+                var eDirSum = new int[eCap];
+                var eTri0 = new int[eCap];
+                var eTri1 = new int[eCap];
+                var eFirstTriEdge = new int[eCap];  // compact ti * 3 + localEdge (for Similarity-invariant witness selection)
+
+                int ti = 0;
+                foreach (int tid in mesh.TriangleIndices()) {
+                    Index3i tv = mesh.GetTriangle(tid);
+                    int wa = pos[tv.a], wb = pos[tv.b], wc = pos[tv.c];
+                    wTris[ti] = new Index3i(wa, wb, wc);
+                    triIds[ti] = tid;
+                    for (int k = 0; k < 3; ++k) {
+                        int a = k == 0 ? wa : (k == 1 ? wb : wc);
+                        int b = k == 0 ? wb : (k == 1 ? wc : wa);
+                        if (a == b)
+                            continue;
+                        bool fwd = a < b;
+                        int u = fwd ? a : b;
+                        int v = fwd ? b : a;
+                        long key = (((long)u << 32) | (uint)v) + 1L;
+                        ulong kh = (ulong)key * 11400714819323198485UL;
+                        int slot = (int)((kh ^ (kh >> 32)) & (ulong)eMask);
+                        while (true) {
+                            workSteps++;
+                            long cur = eKeys[slot];
+                            if (cur == 0) {
+                                eKeys[slot] = key;
+                                eCount[slot] = 1;
+                                eDirSum[slot] = fwd ? 1 : -1;
+                                eTri0[slot] = ti;
+                                eTri1[slot] = -1;
+                                eFirstTriEdge[slot] = ti * 3 + k;
+                                break;
+                            }
+                            if (cur == key) {
+                                int cnt = ++eCount[slot];
+                                eDirSum[slot] += fwd ? 1 : -1;
+                                if (cnt == 2)
+                                    eTri1[slot] = ti;
+                                break;
+                            }
+                            slot = (slot + 1) & eMask;
+                        }
+                    }
+                    ti++;
+                }
+
+                bool allBalanced = true;
+                bool allEven = true;
+                bool anyDisagreeingDeg2 = false;
+                int bndEdges = 0;
+                int bestBndOrder = int.MaxValue;
+                int bestFlipOrder = int.MaxValue;
+                int[] bndParent = null;
+                int bndLoops = 0;
+
+                for (int slot = 0; slot < eCap; ++slot) {
+                    long key = eKeys[slot];
+                    if (key == 0)
+                        continue;
+                    workSteps++;
+                    int cnt = eCount[slot];
+                    int dir = eDirSum[slot];
+                    if (dir != 0)
+                        allBalanced = false;
+                    long raw = key - 1L;
+                    int u = (int)(raw >> 32);
+                    int v = (int)(raw & 0xFFFFFFFFL);
+                    if ((cnt & 1) != 0) {
+                        allEven = false;
+                        bndEdges++;
+                        Vector3d pu = weldedCoords[u], pv = weldedCoords[v];
+                        double dx, dy, dz;
+                        if (directSub) {
+                            dx = ExactPoint3.ScaleB(pv.x - pu.x, shift);
+                            dy = ExactPoint3.ScaleB(pv.y - pu.y, shift);
+                            dz = ExactPoint3.ScaleB(pv.z - pu.z, shift);
+                        } else {
+                            dx = ExactPoint3.ScaleB(pv.x, shift) - ExactPoint3.ScaleB(pu.x, shift);
+                            dy = ExactPoint3.ScaleB(pv.y, shift) - ExactPoint3.ScaleB(pu.y, shift);
+                            dz = ExactPoint3.ScaleB(pv.z, shift) - ExactPoint3.ScaleB(pu.z, shift);
+                        }
+                        bndLenNorm += Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                        if (bndParent == null) {
+                            bndParent = new int[numWelded];
+                            for (int i = 0; i < numWelded; ++i)
+                                bndParent[i] = -1;
+                        }
+                        if (bndParent[u] < 0) { bndParent[u] = u; bndLoops++; }
+                        if (bndParent[v] < 0) { bndParent[v] = v; bndLoops++; }
+                        int ru = ufFind(bndParent, u), rv = ufFind(bndParent, v);
+                        if (ru != rv) {
+                            bndParent[ru] = rv;
+                            bndLoops--;
+                        }
+                        int order = eFirstTriEdge[slot];
+                        if (order < bestBndOrder) {
+                            bestBndOrder = order;
+                            hasBndWitness = true;
+                            bndWitness = new Vector3d(0.5 * pu.x + 0.5 * pv.x, 0.5 * pu.y + 0.5 * pv.y, 0.5 * pu.z + 0.5 * pv.z);
+                        }
+                    } else if (cnt == 2 && dir != 0) {
+                        anyDisagreeingDeg2 = true;
+                        int order = eFirstTriEdge[slot];
+                        if (order < bestFlipOrder) {
+                            bestFlipOrder = order;
+                            hasFlipWitness = true;
+                            Vector3d pu = weldedCoords[u], pv = weldedCoords[v];
+                            flipWitness = new Vector3d(0.5 * pu.x + 0.5 * pv.x, 0.5 * pu.y + 0.5 * pv.y, 0.5 * pu.z + 0.5 * pv.z);
+                        }
+                    }
+                }
+
+                d.Closed = allBalanced;
+                d.ClosedIgnoringOrientation = allEven;
+                d.BoundaryEdgeCount = bndEdges;
+                d.BoundaryLoopCount = bndLoops;
+                d.BoundaryLength = bndEdges > 0 ? ExactPoint3.ScaleB(bndLenNorm, -shift) : 0;
+                d.BoundaryLengthRatio = (bndLenNorm > 0 && area2Norm > 0) ? (bndLenNorm / Math.Sqrt(0.5 * area2Norm)) : 0;
+
+                if (anyDisagreeingDeg2) {
+                    // Linear O(T) degree-2 manifold component BFS (mirrors ExactMeshBoolean.oriented without mutating input)
+                    var adjTri = new int[3 * tCount];
+                    var adjFlip = new bool[3 * tCount];
+                    for (int i = 0; i < adjTri.Length; ++i)
+                        adjTri[i] = -1;
+                    var adjDeg = new byte[tCount];
+
+                    for (int slot = 0; slot < eCap; ++slot) {
+                        if (eKeys[slot] == 0 || eCount[slot] != 2)
+                            continue;
+                        int t0 = eTri0[slot], t1 = eTri1[slot];
+                        if (t0 == t1 || t1 < 0)
+                            continue;
+                        bool flip = eDirSum[slot] != 0;
+                        int d0 = adjDeg[t0];
+                        if (d0 < 3) {
+                            adjTri[3 * t0 + d0] = t1;
+                            adjFlip[3 * t0 + d0] = flip;
+                            adjDeg[t0] = (byte)(d0 + 1);
+                        }
+                        int d1 = adjDeg[t1];
+                        if (d1 < 3) {
+                            adjTri[3 * t1 + d1] = t0;
+                            adjFlip[3 * t1 + d1] = flip;
+                            adjDeg[t1] = (byte)(d1 + 1);
+                        }
+                    }
+
+                    // Per-triangle normalized area for area-majority side selection
+                    var triAreaNorm = new double[tCount];
+                    for (int i = 0; i < tCount; ++i) {
+                        Index3i wt = wTris[i];
+                        Vector3d a = weldedCoords[wt.a], b = weldedCoords[wt.b], c = weldedCoords[wt.c];
+                        double e1x, e1y, e1z, e2x, e2y, e2z;
+                        if (directSub) {
+                            e1x = ExactPoint3.ScaleB(b.x - a.x, shift); e1y = ExactPoint3.ScaleB(b.y - a.y, shift); e1z = ExactPoint3.ScaleB(b.z - a.z, shift);
+                            e2x = ExactPoint3.ScaleB(c.x - a.x, shift); e2y = ExactPoint3.ScaleB(c.y - a.y, shift); e2z = ExactPoint3.ScaleB(c.z - a.z, shift);
+                        } else {
+                            double ax = ExactPoint3.ScaleB(a.x, shift), ay = ExactPoint3.ScaleB(a.y, shift), az = ExactPoint3.ScaleB(a.z, shift);
+                            e1x = ExactPoint3.ScaleB(b.x, shift) - ax; e1y = ExactPoint3.ScaleB(b.y, shift) - ay; e1z = ExactPoint3.ScaleB(b.z, shift) - az;
+                            e2x = ExactPoint3.ScaleB(c.x, shift) - ax; e2y = ExactPoint3.ScaleB(c.y, shift) - ay; e2z = ExactPoint3.ScaleB(c.z, shift) - az;
+                        }
+                        double nx = e1y * e2z - e1z * e2y;
+                        double ny = e1z * e2x - e1x * e2z;
+                        double nz = e1x * e2y - e1y * e2x;
+                        triAreaNorm[i] = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                    }
+
+                    var side = new sbyte[tCount];
+                    var queue = new int[tCount];
+                    int totalFlips = 0;
+                    for (int seed = 0; seed < tCount; ++seed) {
+                        if (side[seed] != 0)
+                            continue;
+                        int qh = 0, qt = 0;
+                        bool orientable = true;
+                        side[seed] = 1;
+                        queue[qt++] = seed;
+                        double areaPos = 0, areaNeg = 0;
+                        int cntPos = 0, cntNeg = 0;
+                        while (qh < qt) {
+                            workSteps++;
+                            int cur = queue[qh++];
+                            sbyte s = side[cur];
+                            if (s > 0) { areaPos += triAreaNorm[cur]; cntPos++; }
+                            else { areaNeg += triAreaNorm[cur]; cntNeg++; }
+                            int deg = adjDeg[cur];
+                            int baseIdx = 3 * cur;
+                            for (int e = 0; e < deg; ++e) {
+                                int nb = adjTri[baseIdx + e];
+                                sbyte expected = adjFlip[baseIdx + e] ? (sbyte)(-s) : s;
+                                if (side[nb] == 0) {
+                                    side[nb] = expected;
+                                    queue[qt++] = nb;
+                                } else if (side[nb] != expected) {
+                                    orientable = false;
+                                }
+                            }
+                        }
+                        if (!orientable) {
+                            anyNonOrientable = true;
+                            continue;
+                        }
+                        if (cntNeg > 0) {
+                            // Match ExactMeshBoolean.oriented tie margin so equal-area splits are rotation-invariant
+                            bool invert = areaNeg - areaPos > 1e-9 * (areaNeg + areaPos);
+                            totalFlips += invert ? cntPos : cntNeg;
+                        }
+                    }
+                    if (anyNonOrientable) {
+                        d.ClosedIgnoringOrientation = false;
+                        d.InconsistentOrientationFlipCount = 0;
+                    } else {
+                        d.InconsistentOrientationFlipCount = totalFlips;
+                    }
+                }
+                d.HasInconsistentOrientation = d.ClosedIgnoringOrientation && !d.Closed;
+            }
+
+            // Inside-out check for closed meshes via ExactPredicates.VolumeSign (certified filter + exact BigInteger fallback)
+            if (d.Closed && tCount > 0)
+                d.IsInsideOut = exactVolumeSignOf(mesh, ref workSteps) < 0;
+
+            // Overflow/underflow-safe volume thickness 2*|V|/A in the normalized frame (reused for ThinInputs parity)
+            double volThickness = area2Norm > 0 ? ExactPoint3.ScaleB(2.0 * Math.Abs(vol6Norm / 6.0) / (0.5 * area2Norm), -shift) : 0;
+            d.VolumeThickness = volThickness;
+
+            // Estimated thickness (2*|V|/A for closed, width 2*A/L for open; computed in normalized frame for bit-exact 2^k scaling)
+            if (d.Closed) {
+                d.EstimatedThickness = volThickness;
+            } else if (bndLenNorm > 0) {
+                d.EstimatedThickness = ExactPoint3.ScaleB(2.0 * (0.5 * area2Norm) / bndLenNorm, -shift);
+            } else {
+                d.EstimatedThickness = volThickness;
+            }
+
+            // Deterministic, Similarity-invariant 3D witness point
+            if (hasBndWitness && IsFiniteVec(bndWitness)) {
+                d.HasWitnessPoint = true;
+                d.WitnessPoint = bndWitness;
+            } else if ((d.HasInconsistentOrientation || anyNonOrientable) && hasFlipWitness && IsFiniteVec(flipWitness)) {
+                d.HasWitnessPoint = true;
+                d.WitnessPoint = flipWitness;
+            } else if (d.IsInsideOut && firstTid >= 0) {
+                Index3i tv = mesh.GetTriangle(firstTid);
+                Vector3d a = mesh.GetVertex(tv.a), b = mesh.GetVertex(tv.b), c = mesh.GetVertex(tv.c);
+                Vector3d w = directSub
+                    ? new Vector3d(a.x + (b.x - a.x) / 3.0 + (c.x - a.x) / 3.0,
+                                   a.y + (b.y - a.y) / 3.0 + (c.y - a.y) / 3.0,
+                                   a.z + (b.z - a.z) / 3.0 + (c.z - a.z) / 3.0)
+                    : new Vector3d(a.x / 3.0 + b.x / 3.0 + c.x / 3.0,
+                                   a.y / 3.0 + b.y / 3.0 + c.y / 3.0,
+                                   a.z / 3.0 + b.z / 3.0 + c.z / 3.0);
+                if (IsFiniteVec(w)) {
+                    d.HasWitnessPoint = true;
+                    d.WitnessPoint = w;
+                }
+            } else if (d.OutsideRoundingRange && (hasSubWitness || hasMaxWitness)) {
+                Vector3d w = hasSubWitness ? subWitness : maxWitness;
+                if (IsFiniteVec(w)) {
+                    d.HasWitnessPoint = true;
+                    d.WitnessPoint = w;
+                }
+            }
+
+            d.WorkSteps = workSteps;
+            return d;
+        }
+
+        void ensureInputDiagnostics()
+        {
+            if (Report.InputDiagnostics.Count > 0 || Inputs == null)
+                return;
+            for (int i = 0; i < Inputs.Count; ++i)
+                Report.InputDiagnostics.Add(DiagnoseInput(Inputs[i], i));
+        }
+
+        static SolidBooleanRemediation makeRemediation(string actionId, RemediationRiskClass risk, bool requiresIntent, int targetInput, string assumption,
+            Dictionary<string, string> delta = null, Dictionary<string, double> metrics = null, bool hasWitness = false, Vector3d witness = default(Vector3d))
+        {
+            return new SolidBooleanRemediation {
+                ActionId = actionId,
+                Risk = risk,
+                RequiresIntentConfirmation = requiresIntent,
+                TargetInput = targetInput,
+                ParameterDelta = delta ?? new Dictionary<string, string>(),
+                Assumption = assumption ?? "",
+                Metrics = metrics ?? new Dictionary<string, double>(),
+                HasWitnessPoint = hasWitness && IsFiniteVec(witness),
+                WitnessPoint = (hasWitness && IsFiniteVec(witness)) ? witness : Vector3d.Zero
+            };
+        }
+
+        void populateRemediations()
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var list = new List<SolidBooleanRemediation>();
+            Report.Remediations = list;
+
+            if (Status != PipelineStatus.Success) {
+                switch (Status) {
+                    case PipelineStatus.InvalidInput:
+                        if (nonFiniteInputIndex >= 0) {
+                            list.Add(makeRemediation("fix_non_finite_coordinates", RemediationRiskClass.InspectOnly, false, nonFiniteInputIndex,
+                                "Input mesh contains NaN or Infinity vertex coordinates; replace or remove non-finite vertices before running the boolean.",
+                                metrics: new Dictionary<string, double> { { "vertex_id", nonFiniteVertexId } }));
+                        } else if (invalidOptionTag == "multiple_reduction_criteria") {
+                            list.Add(makeRemediation("use_single_reduction_criterion", RemediationRiskClass.GeometryPreserving, false, -1,
+                                "Specify at most one reduction criterion (clear the conflicting reduction fields).",
+                                delta: new Dictionary<string, string> {
+                                    { "TargetTriangleCount", "0" },
+                                    { "TargetFraction", "0" },
+                                    { "MinEdgeLength", "0" },
+                                    { "MaxQuadricError", "0" }
+                                }));
+                        } else if (invalidOptionTag == "pair_contacts_two_sided") {
+                            list.Add(makeRemediation("disable_two_sided_deviation_for_pair_contacts", RemediationRiskClass.GeometryPreserving, false, -1,
+                                "Use one-sided MaxDeviation so PairContacts can collapse contact lines together.",
+                                delta: new Dictionary<string, string> { { "MaxDeviationTwoSided", "false" } }));
+                            list.Add(makeRemediation("disable_pair_contacts", RemediationRiskClass.GeometryPreserving, false, -1,
+                                "Keep MaxDeviationTwoSided by switching PairContacts and PairContactsMode off.",
+                                delta: new Dictionary<string, string> { { "PairContacts", "false" }, { "PairContactsMode", "Off" } }));
+                        } else if (invalidOptionTag == "no_inputs" || invalidOptionTag == "null_input") {
+                            list.Add(makeRemediation("provide_valid_inputs", RemediationRiskClass.InspectOnly, false, invalidInputSlot,
+                                "Provide a non-empty list of non-null DMesh3 inputs."));
+                        } else {
+                            list.Add(makeRemediation("fix_invalid_parameter", RemediationRiskClass.InspectOnly, false, invalidInputSlot,
+                                "Fix the invalid pipeline option (" + (string.IsNullOrEmpty(Error) ? invalidOptionTag : Error) + ")."));
+                        }
+                        break;
+
+                    case PipelineStatus.OpenInput: {
+                        ensureInputDiagnostics();
+                        var openTargets = new List<SolidBooleanInputDiagnosis>();
+                        for (int i = 0; i < Report.InputDiagnostics.Count; ++i) {
+                            SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                            if (!diag.IsNull && !diag.Closed && !statedSheet(i)
+                                && !(Orientation != ExactMeshBoolean.OrientationModes.Refuse && diag.ClosedIgnoringOrientation))
+                                openTargets.Add(diag);
+                        }
+                        if (openTargets.Count == 0 && lastOpenRepairFailedInput >= 0 && lastOpenRepairFailedInput < Report.InputDiagnostics.Count)
+                            openTargets.Add(Report.InputDiagnostics[lastOpenRepairFailedInput]);
+
+                        if (openTargets.Count == 0) {
+                            list.Add(makeRemediation("inspect_open_boundary", RemediationRiskClass.InspectOnly, false, -1,
+                                "Inspect and close open boundary loops on the input mesh before running the boolean."));
+                        } else {
+                            foreach (SolidBooleanInputDiagnosis diag in openTargets) {
+                                var m = new Dictionary<string, double> {
+                                    { "boundary_edges", diag.BoundaryEdgeCount },
+                                    { "boundary_loops", diag.BoundaryLoopCount }
+                                };
+                                if (IsFinite(diag.BoundaryLength))
+                                    m["boundary_length"] = diag.BoundaryLength;
+                                if (IsFinite(diag.BoundaryLengthRatio))
+                                    m["boundary_length_ratio"] = diag.BoundaryLengthRatio;
+                                if (Operation == ExactMeshBoolean.Operations.Difference && diag.Index > 0) {
+                                    list.Add(makeRemediation("set_input_role_sheet", RemediationRiskClass.IntentDependent, true, diag.Index,
+                                        "Treat open tool input " + diag.Index + " as an oriented cutting surface (ExactMeshBoolean.InputRole.Sheet) for Difference.",
+                                        delta: new Dictionary<string, string> { { "InputRoles", "Sheet" } },
+                                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                                }
+                                if (InputRepair != InputRepairModes.AutoRepair) {
+                                    list.Add(makeRemediation("set_input_repair_auto", RemediationRiskClass.IntentDependent, true, diag.Index,
+                                        "Assume input " + diag.Index + " is a solid with small holes and close it on a copy via MeshAutoRepair.",
+                                        delta: new Dictionary<string, string> { { "InputRepair", "AutoRepair" } },
+                                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                                }
+                                if (InputRepair != InputRepairModes.AutoRepairThenRobust) {
+                                    list.Add(makeRemediation("set_input_repair_robust", RemediationRiskClass.IntentDependent, true, diag.Index,
+                                        "Assume input " + diag.Index + " is a damaged solid and allow MeshAutoRepair followed by MeshRobustRepair fallback.",
+                                        delta: new Dictionary<string, string> { { "InputRepair", "AutoRepairThenRobust" } },
+                                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                                }
+                                if (InputRepair != InputRepairModes.ThickenOpenSheet) {
+                                    list.Add(makeRemediation("thicken_open_sheet", RemediationRiskClass.IntentDependent, true, diag.Index,
+                                        "Assume input " + diag.Index + " is a thin sheet-metal/CAD shell and thicken it into a closed double-sided mitered solid.",
+                                        delta: new Dictionary<string, string> { { "InputRepair", "ThickenOpenSheet" } },
+                                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                                }
+                                if (InputRepair != InputRepairModes.Refuse) {
+                                    list.Add(makeRemediation("inspect_open_boundary", RemediationRiskClass.InspectOnly, false, diag.Index,
+                                        "Configured repair (" + InputRepair + ") could not produce a valid closed solid for input " + diag.Index + "; inspect or close the open boundary explicitly.",
+                                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                                }
+                            }
+                        }
+                        break;
+                    }
+
+                    case PipelineStatus.InconsistentOrientation: {
+                        ensureInputDiagnostics();
+                        SolidBooleanInputDiagnosis target = null;
+                        for (int i = 0; i < Report.InputDiagnostics.Count; ++i) {
+                            SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                            if (diag.HasInconsistentOrientation || diag.InconsistentOrientationFlipCount > 0) {
+                                target = diag;
+                                break;
+                            }
+                        }
+                        int targetIdx = target != null ? target.Index : -1;
+                        var m = new Dictionary<string, double>();
+                        if (target != null)
+                            m["flipped_triangles"] = target.InconsistentOrientationFlipCount;
+                        bool hw = target != null && target.HasWitnessPoint;
+                        Vector3d wp = target != null ? target.WitnessPoint : Vector3d.Zero;
+                        if (Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                            list.Add(makeRemediation("orient_by_nesting", RemediationRiskClass.IntentDependent, true, targetIdx,
+                                "Assume embedded closed shells and derive outward/cavity orientations automatically by component nesting.",
+                                delta: new Dictionary<string, string> { { "Orientation", "ByNesting" } },
+                                metrics: m, hasWitness: hw, witness: wp));
+                        }
+                        if (Orientation != ExactMeshBoolean.OrientationModes.AreaMajority) {
+                            list.Add(makeRemediation("orient_by_area_majority", RemediationRiskClass.IntentDependent, true, targetIdx,
+                                "Reorient minority flipped triangles per component to match the area-majority winding direction.",
+                                delta: new Dictionary<string, string> { { "Orientation", "AreaMajority" } },
+                                metrics: m, hasWitness: hw, witness: wp));
+                        }
+                        if (list.Count == 0) {
+                            list.Add(makeRemediation("inspect_inconsistent_orientation", RemediationRiskClass.InspectOnly, false, targetIdx,
+                                "Input orientation could not be resolved with Orientation = " + Orientation + "; inspect disagreeing or non-manifold edges.",
+                                metrics: m, hasWitness: hw, witness: wp));
+                        }
+                        break;
+                    }
+
+                    case PipelineStatus.InsideOutInput: {
+                        ensureInputDiagnostics();
+                        int targetIdx = -1;
+                        if (lastInsideOutInputs != null && lastInsideOutInputs.Count > 0)
+                            targetIdx = lastInsideOutInputs[0];
+                        else {
+                            for (int i = 0; i < Report.InputDiagnostics.Count; ++i)
+                                if (Report.InputDiagnostics[i].IsInsideOut) { targetIdx = i; break; }
+                        }
+                        SolidBooleanInputDiagnosis target = (targetIdx >= 0 && targetIdx < Report.InputDiagnostics.Count) ? Report.InputDiagnostics[targetIdx] : null;
+                        var m = new Dictionary<string, double> { { "inside_out_cells", Report.InsideOutCells } };
+                        if (Report.InsideOutUndecided > 0)
+                            m["inside_out_undecided"] = Report.InsideOutUndecided;
+                        bool hw = target != null && target.HasWitnessPoint;
+                        Vector3d wp = target != null ? target.WitnessPoint : Vector3d.Zero;
+                        if (Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                            list.Add(makeRemediation("orient_by_nesting", RemediationRiskClass.IntentDependent, true, targetIdx,
+                                "Assume the surface encloses a solid and flip inward-pointing embedded shells outward via Orientation = ByNesting.",
+                                delta: new Dictionary<string, string> { { "Orientation", "ByNesting" } },
+                                metrics: m, hasWitness: hw, witness: wp));
+                        }
+                        list.Add(makeRemediation("allow_inside_out_inputs", RemediationRiskClass.IntentDependent, true, targetIdx,
+                            "Use inside-out input shells as given (winding-number semantics; negative shells contribute empty/reversed interiors).",
+                            delta: new Dictionary<string, string> { { "AllowInsideOutInputs", "true" } },
+                            metrics: m, hasWitness: hw, witness: wp));
+                        break;
+                    }
+
+                    case PipelineStatus.ThinInput: {
+                        SolidBooleanThinInput first = Report.ThinInputs.Count > 0 ? Report.ThinInputs[0] : null;
+                        int targetIdx = first != null ? first.Index : -1;
+                        var m = new Dictionary<string, double> { { "min_thickness", MinThickness } };
+                        if (first != null) {
+                            if (IsFinite(first.Thickness)) m["thickness"] = first.Thickness;
+                            if (IsFinite(first.Area)) m["area"] = first.Area;
+                            if (IsFinite(first.Volume)) m["volume"] = first.Volume;
+                        }
+                        list.Add(makeRemediation("treat_thin_inputs_as_empty", RemediationRiskClass.IntentDependent, true, targetIdx,
+                            "Treat inputs thinner than MinThickness as empty solids.",
+                            delta: new Dictionary<string, string> { { "ThinInputs", "TreatAsEmpty" } },
+                            metrics: m));
+                        list.Add(makeRemediation("keep_thin_inputs", RemediationRiskClass.IntentDependent, true, targetIdx,
+                            "Keep thin inputs in the boolean while still listing them in Report.ThinInputs.",
+                            delta: new Dictionary<string, string> { { "ThinInputs", "Keep" } },
+                            metrics: m));
+                        list.Add(makeRemediation("disable_min_thickness", RemediationRiskClass.GeometryPreserving, false, targetIdx,
+                            "Disable the MinThickness threshold so all inputs participate unchanged.",
+                            delta: new Dictionary<string, string> { { "MinThickness", "0" } },
+                            metrics: m));
+                        break;
+                    }
+
+                    case PipelineStatus.BooleanFailed: {
+                        if (BooleanStatus == ExactMeshBoolean.BooleanStatus.RoundingNotClean) {
+                            var m = new Dictionary<string, double> {
+                                { "remaining_intersections", lastRoundingRemainingIntersections },
+                                { "remaining_degenerate", lastRoundingRemainingDegenerate },
+                                { "remaining_false_contacts", lastRoundingRemainingFalseContacts }
+                            };
+                            if (lastRoundingOutsideRange || lastRoundingScaleNotFinite) {
+                                ensureInputDiagnostics();
+                                bool hw = lastRoundingHasDefectAt;
+                                Vector3d wp = lastRoundingDefectAt;
+                                int targetIdx = -1;
+                                if (!hw) {
+                                    for (int i = 0; i < Report.InputDiagnostics.Count; ++i) {
+                                        if (Report.InputDiagnostics[i].OutsideRoundingRange) {
+                                            targetIdx = i;
+                                            hw = Report.InputDiagnostics[i].HasWitnessPoint;
+                                            wp = Report.InputDiagnostics[i].WitnessPoint;
+                                            break;
+                                        }
+                                    }
+                                }
+                                list.Add(makeRemediation("rescale_inputs_into_rounding_range", RemediationRiskClass.InspectOnly, false, targetIdx,
+                                    "Rescale and recentre the inputs so coordinates are non-subnormal and max magnitude lies in [2^-200, 2^200] before running with SafeRounding.",
+                                    metrics: m, hasWitness: hw, witness: wp));
+                            } else {
+                                if (InputGrid == 0 && (AutomaticSteps & (AutomaticStepModes.Grid | AutomaticStepModes.GridAfterRoundingNotClean)) == 0) {
+                                    list.Add(makeRemediation("enable_grid_after_rounding", RemediationRiskClass.BoundedGeometryChange, false, -1,
+                                        "Allow automatic snapping to the data-derived power-of-two grid when strict rounding cannot resolve near-coincident slivers.",
+                                        delta: new Dictionary<string, string> { { "AutomaticSteps", "GridAfterRoundingNotClean" } },
+                                        metrics: m, hasWitness: lastRoundingHasDefectAt, witness: lastRoundingDefectAt));
+                                }
+                                double suggestedGrid = Inputs != null ? DataGrid(Inputs) : 0;
+                                if (suggestedGrid > 0 && IsFinite(suggestedGrid) && InputGrid < suggestedGrid) {
+                                    var mGrid = new Dictionary<string, double>(m) { { "suggested_grid", suggestedGrid } };
+                                    list.Add(makeRemediation("snap_inputs_to_grid", RemediationRiskClass.BoundedGeometryChange, false, -1,
+                                        "Snap near-coincident input vertices onto an explicit power-of-two grid before the exact boolean (moves each coordinate by at most half the grid).",
+                                        delta: new Dictionary<string, string> { { "InputGrid", suggestedGrid.ToString("R", inv) } },
+                                        metrics: mGrid, hasWitness: lastRoundingHasDefectAt, witness: lastRoundingDefectAt));
+                                }
+                                list.Add(makeRemediation("inspect_rounding_defect", RemediationRiskClass.InspectOnly, false, -1,
+                                    "Inspect the remaining rounding defect at the reported witness location.",
+                                    metrics: m, hasWitness: lastRoundingHasDefectAt, witness: lastRoundingDefectAt));
+                            }
+                        } else if (BooleanStatus == ExactMeshBoolean.BooleanStatus.BudgetExceeded) {
+                            list.Add(makeRemediation("increase_max_pieces", RemediationRiskClass.GeometryPreserving, false, -1,
+                                "Raise ExactMeshBoolean.MaxPieces via ConfigureBoolean if the dense intersection piece count is expected.",
+                                delta: new Dictionary<string, string> { { "ConfigureBoolean", "MaxPieces" } }));
+                        } else if (BooleanStatus == ExactMeshBoolean.BooleanStatus.SheetRefused) {
+                            int targetIdx = refusedInput;
+                            if (SheetReason == ExactMeshBoolean.SheetRefusal.RimInsideWorkpiece) {
+                                if (SheetExtension == SheetExtensionModes.Off) {
+                                    list.Add(makeRemediation("enable_sheet_extension", RemediationRiskClass.BoundedGeometryChange, true, targetIdx,
+                                        "Extend the short cutting sheet rim straight to the workpiece surface (up to 5% of sheet diagonal) via MeshSheetExtension.",
+                                        delta: new Dictionary<string, string> { { "SheetExtension", "StatedSheets" } },
+                                        hasWitness: lastSheetHasWitnessPoint, witness: lastSheetWitnessPoint));
+                                }
+                                if (InputGrid == 0 && (AutomaticSteps & AutomaticStepModes.Grid) == 0) {
+                                    list.Add(makeRemediation("enable_automatic_grid", RemediationRiskClass.BoundedGeometryChange, false, targetIdx,
+                                        "Snap the workpiece and cutting sheet onto the data-derived power-of-two grid to close sub-cell rim gaps.",
+                                        delta: new Dictionary<string, string> { { "AutomaticSteps", "Grid" } },
+                                        hasWitness: lastSheetHasWitnessPoint, witness: lastSheetWitnessPoint));
+                                }
+                                list.Add(makeRemediation("inspect_sheet_rim", RemediationRiskClass.InspectOnly, false, targetIdx,
+                                    "Inspect the cutting sheet rim that ends inside the workpiece at the witness point.",
+                                    hasWitness: lastSheetHasWitnessPoint, witness: lastSheetWitnessPoint));
+                            } else if (SheetReason == ExactMeshBoolean.SheetRefusal.UncutComponents) {
+                                list.Add(makeRemediation("set_uncut_side_outside", RemediationRiskClass.IntentDependent, true, targetIdx,
+                                    "Assume components of the first input untouched by the cutting sheet lie outside the tool (keep them).",
+                                    delta: new Dictionary<string, string> { { "UncutSide", "Outside" } }));
+                                list.Add(makeRemediation("set_uncut_side_inside", RemediationRiskClass.IntentDependent, true, targetIdx,
+                                    "Assume components of the first input untouched by the cutting sheet lie inside the tool (remove them).",
+                                    delta: new Dictionary<string, string> { { "UncutSide", "Inside" } }));
+                            } else {
+                                list.Add(makeRemediation("inspect_sheet_refusal", RemediationRiskClass.InspectOnly, false, targetIdx,
+                                    "Cutting sheet was refused (" + SheetReason + "); inspect the sheet topology/orientation or state InputRoles = Solid if it is not a cutting sheet.",
+                                    hasWitness: lastSheetHasWitnessPoint, witness: lastSheetWitnessPoint));
+                            }
+                        } else {
+                            list.Add(makeRemediation("inspect_boolean_failure", RemediationRiskClass.InspectOnly, false, -1,
+                                "Exact boolean failed (" + BooleanStatus + "): " + (Error ?? "")));
+                        }
+                        break;
+                    }
+
+                    case PipelineStatus.VerificationFailed: {
+                        if ((failedVerificationChecks & VerificationModes.InputIntentGuard) != 0) {
+                            if (Report.InputsWithWindingOutsideZeroOne.Count > 0) {
+                                foreach (int idx in Report.InputsWithWindingOutsideZeroOne) {
+                                    if (Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                                        list.Add(makeRemediation("orient_by_nesting", RemediationRiskClass.IntentDependent, true, idx,
+                                            "Input " + idx + " has cells with winding number outside {0, 1} (e.g. an outward cavity wall); Orientation = ByNesting reorients embedded nested shells.",
+                                            delta: new Dictionary<string, string> { { "Orientation", "ByNesting" } }));
+                                    } else {
+                                        list.Add(makeRemediation("inspect_winding_outside_zero_one", RemediationRiskClass.InspectOnly, false, idx,
+                                            "Input " + idx + " still has cells with winding number outside {0, 1} under Orientation = ByNesting (e.g. self-overlapping shells); inspect the input geometry."));
+                                    }
+                                }
+                            }
+                            if (failedIntentEmptyAfterRounding) {
+                                list.Add(makeRemediation("inspect_empty_after_rounding", RemediationRiskClass.InspectOnly, false, -1,
+                                    "Exact result was non-empty but rounding or thin-solid filtering removed all components.",
+                                    metrics: new Dictionary<string, double> {
+                                        { "rounding_removed", Report.RoundingRemoved.Count },
+                                        { "removed_thin_solids", Report.RemovedThinSolids.Count }
+                                    }));
+                            }
+                        }
+                        if ((failedVerificationChecks & VerificationModes.NoInventedSurface) != 0) {
+                            list.Add(makeRemediation("inspect_invented_surface", RemediationRiskClass.InspectOnly, false, -1,
+                                "Result contains surface farther than tolerance from all original inputs (typically from hole filling or wrapping).",
+                                metrics: new Dictionary<string, double> {
+                                    { "invented_surface_share", Report.InventedSurfaceShare },
+                                    { "invented_triangles", Report.InventedTriangles },
+                                    { "max_invented_surface_share", MaxInventedSurfaceShare }
+                                }));
+                        }
+                        if ((failedVerificationChecks & (VerificationModes.RoundingVolume | VerificationModes.ExactQuantities)) != 0) {
+                            list.Add(makeRemediation("inspect_rounding_volume_change", RemediationRiskClass.InspectOnly, false, -1,
+                                "Post-rounding volume deviated beyond MaxRoundingVolumeChange relative to pre-rounding/exact volume.",
+                                metrics: new Dictionary<string, double> {
+                                    { "rounding_volume_change", Report.RoundingVolumeChange },
+                                    { "max_rounding_volume_change", MaxRoundingVolumeChange }
+                                }));
+                        }
+                        if ((failedVerificationChecks & VerificationModes.TopologyPreservation) != 0) {
+                            list.Add(makeRemediation("inspect_topology_change", RemediationRiskClass.InspectOnly, false, -1,
+                                "Connected components or Euler characteristic changed across exact, rounded, or reduced stages.",
+                                metrics: new Dictionary<string, double> {
+                                    { "exact_components", Report.ExactComponents },
+                                    { "rounded_components", Report.RoundedComponents },
+                                    { "reduced_components", Report.ReducedComponents },
+                                    { "exact_euler", Report.ExactEulerCharacteristic },
+                                    { "rounded_euler", Report.RoundedEulerCharacteristic },
+                                    { "reduced_euler", Report.ReducedEulerCharacteristic }
+                                }));
+                        }
+                        if (list.Count == 0) {
+                            list.Add(makeRemediation("inspect_verification_failure", RemediationRiskClass.InspectOnly, false, -1,
+                                "Verification refused the result: " + (Error ?? "")));
+                        }
+                        break;
+                    }
+
+                    case PipelineStatus.Cancelled:
+                        list.Add(makeRemediation("retry_without_cancellation", RemediationRiskClass.GeometryPreserving, false, -1,
+                            "Operation was cancelled; retry with a longer timeout or an uncancelled CancellationToken."));
+                        break;
+
+                    default:
+                        list.Add(makeRemediation("inspect_pipeline_status", RemediationRiskClass.InspectOnly, false, -1,
+                            "Pipeline did not complete (" + Status + ")."));
+                        break;
+                }
+                return;
+            }
+
+            // Status == Success: emit actionable warnings (never suppress clean success, never mutate Result)
+            if (Report.InputsWithWindingOutsideZeroOne.Count > 0) {
+                foreach (int idx in Report.InputsWithWindingOutsideZeroOne) {
+                    if (Orientation != ExactMeshBoolean.OrientationModes.ByNesting) {
+                        list.Add(makeRemediation("orient_by_nesting", RemediationRiskClass.IntentDependent, true, idx,
+                            "Input " + idx + " has cells with winding number outside {0, 1} (e.g. an outward cavity wall or self-overlapping shells); Orientation = ByNesting reorients embedded nested shells.",
+                            delta: new Dictionary<string, string> { { "Orientation", "ByNesting" } }));
+                    } else {
+                        list.Add(makeRemediation("inspect_winding_outside_zero_one", RemediationRiskClass.InspectOnly, false, idx,
+                            "Input " + idx + " has cells with winding number outside {0, 1} even with Orientation = ByNesting (e.g. self-overlapping shells); inspect the input geometry."));
+                    }
+                }
+            }
+
+            if (Report.ResultKind == SolidBooleanResultKind.EmptyAfterRounding) {
+                list.Add(makeRemediation("inspect_empty_after_rounding", RemediationRiskClass.InspectOnly, false, -1,
+                    "Exact boolean was non-empty, but rounding or thin-solid filtering removed all remaining components.",
+                    metrics: new Dictionary<string, double> {
+                        { "rounding_removed", Report.RoundingRemoved.Count },
+                        { "removed_thin_solids", Report.RemovedThinSolids.Count }
+                    }));
+            }
+
+            if (Report.ResultKind == SolidBooleanResultKind.SolidWithContacts) {
+                var m = new Dictionary<string, double> { { "contacts_result", Report.ContactsResult } };
+                if (SeparateSelfContacts <= 0) {
+                    double diag = Result != null && Result.TriangleCount > 0 ? Result.GetBounds().DiagonalLength : 0;
+                    double suggestedSep = (diag > 0 && IsFinite(diag)) ? ExactPoint3.ScaleB(1.0, CeilLog2(diag) - 18) : 1e-5;
+                    if (suggestedSep > 0 && IsFinite(suggestedSep)) {
+                        list.Add(makeRemediation("separate_self_contacts", RemediationRiskClass.BoundedGeometryChange, false, -1,
+                            "Separate coincident self-contact vertices into their own solid fans by a small bounded distance.",
+                            delta: new Dictionary<string, string> { { "SeparateSelfContacts", suggestedSep.ToString("R", inv) } },
+                            metrics: m));
+                    } else {
+                        list.Add(makeRemediation("inspect_self_contacts", RemediationRiskClass.InspectOnly, false, -1,
+                            "Result has touching self-contacts at an extreme coordinate scale; inspect or rescale the mesh before separating contacts.",
+                            metrics: m));
+                    }
+                } else {
+                    list.Add(makeRemediation("inspect_self_contacts", RemediationRiskClass.InspectOnly, false, -1,
+                        "Touching self-contacts remain even with SeparateSelfContacts enabled; inspect the contact geometry or increase SeparateSelfContacts.",
+                        metrics: m));
+                }
+                if (Report.StopReason != SolidBooleanStopReason.NotReduced && Report.StopReason != SolidBooleanStopReason.Contacts
+                    && PairContactsMode == PairContactsModes.Off && !PairContacts && !(MaxDeviation > 0 && MaxDeviationTwoSided)) {
+                    list.Add(makeRemediation("enable_pair_contacts_auto", RemediationRiskClass.BoundedGeometryChange, false, -1,
+                        "Enable PairContactsMode = Auto so reduction collapses touching contact edges together.",
+                        delta: new Dictionary<string, string> { { "PairContactsMode", "Auto" } },
+                        metrics: m));
+                }
+            } else if (Report.ResultKind == SolidBooleanResultKind.SolidNotClean) {
+                list.Add(makeRemediation("inspect_not_clean_result", RemediationRiskClass.InspectOnly, false, -1,
+                    "Result failed the final cleanliness check (" + Report.NotCleanReason + ").",
+                    metrics: new Dictionary<string, double> {
+                        { "self_intersecting_triangles", Report.SelfIntersectingTriangles },
+                        { "contacts_result", Report.ContactsResult }
+                    }));
+            }
+
+            if (Report.ThinComponentsKept > 0) {
+                double diag = Result != null && Result.TriangleCount > 0 ? Result.GetBounds().DiagonalLength : 0;
+                double suggestedMinT = (diag > 0 && IsFinite(diag)) ? ExactPoint3.ScaleB(1.0, CeilLog2(diag) - 14) : 1e-4;
+                if (suggestedMinT > 0 && IsFinite(suggestedMinT)) {
+                    list.Add(makeRemediation("filter_thin_solids", RemediationRiskClass.BoundedGeometryChange, true, -1,
+                        "Set MinThickness to remove thin sliver components kept by SafeRounding if they are unwanted artifacts.",
+                        delta: new Dictionary<string, string> { { "MinThickness", suggestedMinT.ToString("R", inv) } },
+                        metrics: new Dictionary<string, double> { { "thin_components_kept", Report.ThinComponentsKept } }));
+                } else {
+                    list.Add(makeRemediation("inspect_thin_components_kept", RemediationRiskClass.InspectOnly, false, -1,
+                        "SafeRounding kept thin sliver components at an extreme coordinate scale; inspect or rescale before filtering with MinThickness.",
+                        metrics: new Dictionary<string, double> { { "thin_components_kept", Report.ThinComponentsKept } }));
+                }
+            }
+
+            if (Report.StopReason != SolidBooleanStopReason.NotReduced
+                && Report.StopReason != SolidBooleanStopReason.TargetReached
+                && Report.StopReason != SolidBooleanStopReason.EmptyResult) {
+                var m = new Dictionary<string, double> {
+                    { "result_triangles", Report.ResultTriangles },
+                    { "target_triangles", Report.TargetTriangles },
+                    { "blocked_by_guard", Report.BlockedByGuard },
+                    { "blocked_by_deviation", Report.BlockedByDeviation },
+                    { "blocked_by_quality", Report.BlockedByQuality },
+                    { "blocked_by_topology", Report.BlockedByTopology },
+                    { "blocked_at_contacts", Report.BlockedAtContacts }
+                };
+                if (Report.StopReason == SolidBooleanStopReason.Contacts && PairContactsMode == PairContactsModes.Off && !PairContacts && !(MaxDeviation > 0 && MaxDeviationTwoSided)) {
+                    list.Add(makeRemediation("enable_pair_contacts_auto", RemediationRiskClass.BoundedGeometryChange, false, -1,
+                        "Reduction stopped at touching contacts; enable PairContactsMode = Auto to collapse paired contact edges.",
+                        delta: new Dictionary<string, string> { { "PairContactsMode", "Auto" } },
+                        metrics: m));
+                } else if (Report.StopReason == SolidBooleanStopReason.DeviationBound) {
+                    double relaxed = MaxDeviation > 0 ? 2.0 * MaxDeviation : 0;
+                    if (relaxed > 0 && IsFinite(relaxed)) {
+                        list.Add(makeRemediation("relax_max_deviation", RemediationRiskClass.BoundedGeometryChange, true, -1,
+                            "Reduction stopped at MaxDeviation; increase MaxDeviation if larger geometric deviation is acceptable.",
+                            delta: new Dictionary<string, string> { { "MaxDeviation", relaxed.ToString("R", inv) } },
+                            metrics: m));
+                    } else {
+                        list.Add(makeRemediation("inspect_reduction_stop", RemediationRiskClass.InspectOnly, false, -1,
+                            "Reduction stopped at MaxDeviation (" + Report.StopDetail + "); disable MaxDeviation or inspect the geometry.",
+                            metrics: m));
+                    }
+                } else if (Report.StopReason == SolidBooleanStopReason.TriangleQuality) {
+                    list.Add(makeRemediation("relax_min_triangle_quality", RemediationRiskClass.BoundedGeometryChange, true, -1,
+                        "Reduction stopped at MinTriangleQuality; lower MinTriangleQuality if thinner triangles are acceptable.",
+                        delta: new Dictionary<string, string> { { "MinTriangleQuality", "0" } },
+                        metrics: m));
+                } else {
+                    list.Add(makeRemediation("inspect_reduction_stop", RemediationRiskClass.InspectOnly, false, -1,
+                        "Reduction stopped before reaching its target (" + Report.StopReason + "): " + Report.StopDetail,
+                        metrics: m));
+                }
+            }
+
+            // Advisory input coordinate-range diagnostics when Diagnose() populated InputDiagnostics
+            for (int i = 0; i < Report.InputDiagnostics.Count; ++i) {
+                SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[i];
+                if (!diag.IsNull && diag.Finite && diag.OutsideRoundingRange) {
+                    list.Add(makeRemediation("rescale_inputs_into_rounding_range", RemediationRiskClass.InspectOnly, false, diag.Index,
+                        "Input " + diag.Index + " has coordinates outside SafeRounding's [2^-200, 2^200] normal range; rescale/recentre if SafeRounding is enabled.",
+                        metrics: new Dictionary<string, double> {
+                            { "max_abs_coordinate", diag.MaxAbsCoordinate },
+                            { "min_positive_coordinate", diag.MinPositiveCoordinate }
+                        },
+                        hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                }
+            }
+
+            // Advisory sheet-role remediation when Diagnose() accepts unstated open Difference tool(s) via the automatic sheet route
+            if (lastAutoSheetDiagInputs != null) {
+                foreach (int idx in lastAutoSheetDiagInputs) {
+                    if (idx < 0 || idx >= Report.InputDiagnostics.Count)
+                        continue;
+                    SolidBooleanInputDiagnosis diag = Report.InputDiagnostics[idx];
+                    var m = new Dictionary<string, double> {
+                        { "boundary_edges", diag.BoundaryEdgeCount },
+                        { "boundary_loops", diag.BoundaryLoopCount }
+                    };
+                    if (IsFinite(diag.BoundaryLength))
+                        m["boundary_length"] = diag.BoundaryLength;
+                    if (IsFinite(diag.BoundaryLengthRatio))
+                        m["boundary_length_ratio"] = diag.BoundaryLengthRatio;
+                    list.Add(makeRemediation("set_input_role_sheet", RemediationRiskClass.IntentDependent, true, diag.Index,
+                        "Open Difference tool input " + diag.Index + " has no stated InputRoles entry and will be tried via the automatic sheet route; state InputRoles = Sheet explicitly to lock sheet behavior, or Solid if it is a broken solid.",
+                        delta: new Dictionary<string, string> { { "InputRoles", "Sheet" } },
+                        metrics: m, hasWitness: diag.HasWitnessPoint, witness: diag.WitnessPoint));
+                }
+            }
         }
     }
 }
