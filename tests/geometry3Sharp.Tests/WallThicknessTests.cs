@@ -126,6 +126,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: 0.65 s alone, 7.1 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void ShapeDiameter_ScalesWithMesh_AndIsUniformOnShell()
         {
@@ -166,6 +168,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: 0.55 s alone, 5.5 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Results_DoNotDependOnTheUnit()
         {

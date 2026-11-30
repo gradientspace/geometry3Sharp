@@ -195,6 +195,8 @@ namespace geometry3Sharp.Tests
         // passes, the gear in seven parts of 2 to 4 passes each (halves 0 to 6), so that each case is within the time of a test, #1773): the repair never makes a result worse (dropped faces, boundary vertices, irregular
         // vertices, quad fraction) and changes none that dropped no face; the measured numbers of results it changes (the table of the PR of #1688):
         // box 1, cylinder 1, gear 4, l-profile 6, of which newly closed 1, 1, 1, 4 and with fewer dropped faces 0, 0, 3, 2
+        // Slow: remeshes and repairs a fixture per row: 0.5 to 2 s alone, 6.3 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData("sharp-box", 0, 0, 0, 0)]
         [InlineData("sharp-box", 1, 1, 1, 0)]

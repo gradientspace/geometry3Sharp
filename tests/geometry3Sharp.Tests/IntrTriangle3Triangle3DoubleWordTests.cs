@@ -721,6 +721,8 @@ namespace geometry3Sharp.Tests
             Assert.True(touching >= 10, "touching " + touching);
         }
 
+        // Slow: exact-rational oracle of the crossings: 1 to 1.5 s alone, 5.6 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
