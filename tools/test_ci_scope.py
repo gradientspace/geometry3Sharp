@@ -43,7 +43,7 @@ class CiWorkflow(unittest.TestCase):
         for name in set(names) - {"scope"}:
             self.assertRegex(self.job(name).split("steps:")[0], r"needs: (scope|\[scope)", name)
 
-    def gate(self, event_name, draft=False, action="synchronize", label=None):
+    def gate(self, event_name, draft=False, action="synchronize", label=None, labels=()):
         header = self.job("scope").split("steps:")[0]
         expr = re.search(r"^    if: (.*)$", header, re.M).group(1)
 
@@ -58,8 +58,10 @@ class CiWorkflow(unittest.TestCase):
         g.event.action = action
         g.event.label = Ns()
         g.event.label.name = label
-        py = expr.replace("&&", " and ").replace("||", " or ").replace("false", "False")
-        return bool(eval(py, {"github": g}))
+        g.event.pull_request.labels = list(labels) + ([label] if label else [])
+        py = expr.replace("&&", " and ").replace("||", " or ").replace("false", "False").replace("!(", " not (")
+        py = py.replace("github.event.pull_request.labels.*.name", "github.event.pull_request.labels")
+        return bool(eval(py, {"github": g, "contains": lambda seq, x: x in seq}))
 
     def test_gate_event_matrix(self):
         for ev in ("push", "workflow_dispatch"):
@@ -68,15 +70,17 @@ class CiWorkflow(unittest.TestCase):
         self.assertFalse(self.gate("pull_request", draft=True))
         # (review of #1469) label events: full-ci starts the full stage, bugfix re-runs it; any other label runs nothing
         self.assertTrue(self.gate("pull_request", action="labeled", label="full-ci"))
-        self.assertTrue(self.gate("pull_request", action="labeled", label="bugfix"))
+        self.assertTrue(self.gate("pull_request", action="labeled", label="bugfix", labels=["full-ci"]))
+        # bugfix without full-ci starts nothing: the later full-ci event runs the full stage with it (one run, not two)
+        self.assertFalse(self.gate("pull_request", action="labeled", label="bugfix"))
         for other in ("mutation", "gate-change", "documentation"):
             self.assertFalse(self.gate("pull_request", action="labeled", label=other), other)
 
     def test_other_label_runs_do_not_cancel(self):
         # their run gets a group of its own (with its run id), so it cannot cancel the full matrix under way
         group = re.search(r"\n  group: (.*)\n", self.text).group(1)
-        self.assertIn("github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.event.label.name != 'bugfix' "
-                      "&& format('-label-{0}', github.run_id)", group)
+        self.assertIn("github.event.action == 'labeled' && github.event.label.name != 'full-ci' && !(github.event.label.name == 'bugfix' "
+                      "&& contains(github.event.pull_request.labels.*.name, 'full-ci')) && format('-label-{0}', github.run_id)", group)
 
     def test_skipped_runs_have_their_own_group(self):
         # the only skipped run is one of a draft; it must not cancel a real run of the PR (a ready PR run under way, then a draft push)

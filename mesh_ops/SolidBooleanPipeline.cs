@@ -1011,7 +1011,7 @@ namespace gs
         internal const double InventedSurfaceUlps = 256;
 
         /// <summary>
-        /// configures the boolean (eg MaxPieces, SafeRounding); runs before AllowOpenMeshes = false, StrictRounding = true, and
+        /// configures the boolean (eg MaxPieces, SafeRounding); runs before AllowOpenMeshes = false, StrictRounding = true, SkipMeshOutput = false, and
         /// (when AllowInsideOutInputs is false) CountInsideOutCells = true are set, which stay. SafeRounding stays configurable. It runs once for
         /// every boolean of a run: again after an input repair, again for the run without the route after a refused sheet, and again for the retry of the Grid
         /// step (AutomaticSteps; a refused rim that the grid does not cure runs the boolean three times: the sheet, the grid, the fallback) (Report.Route)
@@ -3542,6 +3542,7 @@ namespace gs
             }
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
+            op.SkipMeshOutput = false;
             if (!AllowInsideOutInputs)
                 op.CountInsideOutCells = true;
             op.Cancellation = Cancellation;
@@ -3976,6 +3977,7 @@ namespace gs
             op.TrackFaceProvenance = false;
             op.AllowOpenMeshes = false;
             op.StrictRounding = true;
+            op.SkipMeshOutput = false;
             if (!AllowInsideOutInputs && rightOrigActive >= 0)
                 op.CountInsideOutCells = true;
             op.Cancellation = Cancellation;
