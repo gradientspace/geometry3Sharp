@@ -1975,8 +1975,9 @@ namespace g3
             }
 
             /// <summary>
-            /// benchmarks only (Meshing2Benchmark gridcounts): the floor in pixels instead of two, 0 for none, to measure what the floor
-            /// saves (MESHING2D_SNAP.md section 3g, item 6). Per thread, like the tag check switch
+            /// benchmarks and tests only (Meshing2Benchmark gridcounts, and QualityMesh2OptimizationTests to read the stale empty (-1)
+            /// vertex-source cache state below the 2-pixel grid angle floor): the floor in pixels instead of two, 0 for none, to measure
+            /// what the floor saves (MESHING2D_SNAP.md section 3g, item 6). Per thread, like the tag check switch
             /// </summary>
             [ThreadStatic] internal static double? FloorPixelsForBenchmarks;
 
