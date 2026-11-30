@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
+using System.Threading;
 using g3;
 using gs;
 
@@ -20,7 +21,8 @@ namespace g3cli
     {
         public static readonly List<Command> All = new List<Command>() {
             Measure(), Repair(), Boolean(), Resolve(), Remesh(), Simplify(), Uv(), Convert(), Mesh2d(), Query2d(), Slope(), Dgm(), DgmTin(), CellVolumes(),
-            Fidelity(), Quality(), DeviationCommand(), Thickness(), Fit(), Wrap(), Geodesic(), Query3d(), Polygon2dCommand(), PolygonSolidsCommand(), Curvature(), Offset(), Hull2d(), Tpms(), TetMesh(), Quad()
+            Fidelity(), Quality(), DeviationCommand(), Thickness(), Fit(), Wrap(), Geodesic(), Query3d(), Polygon2dCommand(), PolygonSolidsCommand(), Curvature(), Offset(), Hull2d(), Tpms(), TetMesh(), Quad(),
+            SolidBoolean(), SolidBooleanDiagnose(), SheetExtend(), SheetExtendDiagnose()
         };
 
         public static Command Find(string name)
@@ -45,18 +47,32 @@ namespace g3cli
         {
             var sw = Stopwatch.StartNew();
             JsonObject result;
+            CancellationTokenSource localCts = null;
+            CancellationToken prevToken = args.Cancellation;
             try {
+                if (args.Has("timeout_ms")) {
+                    int timeoutMs = args.Integer("timeout_ms");
+                    if (timeoutMs < 0)
+                        throw new CommandException(ResultCodes.InvalidArguments, "'timeout_ms' must be >= 0");
+                    if (timeoutMs > 0) {
+                        localCts = prevToken != CancellationToken.None
+                            ? CancellationTokenSource.CreateLinkedTokenSource(prevToken)
+                            : new CancellationTokenSource();
+                        localCts.CancelAfter(timeoutMs);
+                        args.Cancellation = localCts.Token;
+                    }
+                }
                 result = cmd.Run(args);
                 result = Ok(cmd.Name, result);
             } catch (CommandException e) {
-                result = Error(cmd.Name, e.Code, e.Message);
-                if (e.Data != null)
-                    foreach (var kv in e.Data.ToList()) {
-                        e.Data.Remove(kv.Key);
-                        if (result.ContainsKey(kv.Key) == false) result[kv.Key] = kv.Value;
-                    }
+                result = Error(cmd.Name, e);
+            } catch (OperationCanceledException) {
+                result = Error(cmd.Name, ResultCodes.Cancelled, "operation cancelled (timeout or cancellation requested)");
             } catch (Exception e) {
                 result = Error(cmd.Name, ResultCodes.InternalError, e.GetType().Name + ": " + e.Message);
+            } finally {
+                args.Cancellation = prevToken;
+                localCts?.Dispose();
             }
             result["elapsed_ms"] = sw.ElapsedMilliseconds;
             return result;
@@ -75,6 +91,17 @@ namespace g3cli
         public static JsonObject Error(string command, string code, string message)
         {
             return new JsonObject() { ["command"] = command, ["status"] = "error", ["code"] = code, ["message"] = message };
+        }
+
+        public static JsonObject Error(string command, CommandException e)
+        {
+            JsonObject result = Error(command, e.Code, e.Message);
+            if (e.Data != null)
+                foreach (var kv in e.Data.ToList()) {
+                    e.Data.Remove(kv.Key);
+                    if (result.ContainsKey(kv.Key) == false) result[kv.Key] = kv.Value;
+                }
+            return result;
         }
 
 
@@ -120,6 +147,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "measure",
+                ReadOnly = true,
                 Description = "Measure a mesh: counts, components, closedness, volume, area, bounds, genus, " +
                     "degenerate triangles, bowties, inconsistently oriented edges, inside-out components, self-intersections (exact) and whether it is a clean solid. " +
                     "With 'compare', also the certified Hausdorff distance to a second mesh.",
