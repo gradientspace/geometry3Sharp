@@ -35,6 +35,7 @@ namespace geometry3Sharp.Tests
         }
 
         // the provably empty inset stays Empty whatever MaxCellRefinements is: no refinement is run, no suggestion
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Theory]
         [InlineData(0)]
         [InlineData(2)]

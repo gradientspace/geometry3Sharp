@@ -147,6 +147,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(HeightGridStatus.NotOnGrid, ReadXyz(sb.ToString()).Status);
         }
 
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Fact]
         public void Xyz_Statuses()
         {
