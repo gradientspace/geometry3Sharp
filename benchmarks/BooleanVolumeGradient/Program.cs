@@ -6,9 +6,11 @@ using g3;
 using Ops = g3.ExactMeshBoolean.Operations;
 
 // Benchmark of BooleanVolumeGradient (README.md): the default ExactMeshBoolean path (before / after the change: the same
-// inputs, the median of repeated runs), the boolean with RetainClassification, the gradient's own time, and SkipMeshOutput.
+// inputs, the median of repeated runs), the boolean with RetainClassification, the volume gradient's own time,
+// volumetric moments (V vs V+M1 vs V+M1+M2 + SE(3) pullback), and SkipMeshOutput.
 //   dotnet run -c Release -- default [reps]      (also builds with -p:G3Before=true on the tree before the change)
 //   dotnet run -c Release -- gradient [reps]
+//   dotnet run -c Release -- moments [reps]
 //   dotnet run -c Release -- skip-mesh [reps]
 static class Program
 {
@@ -48,6 +50,8 @@ static class Program
                 var fullSteps = new List<double>();
                 var skipped = new List<double>();
                 var grad = new List<double>();
+                var gradM1 = new List<double>();
+                var gradM2 = new List<double>();
                 var bytes = new List<long>();
                 int pieces = 0, contacts = 0;
                 for (int r = 0; r < reps + 1; ++r) {
@@ -62,7 +66,7 @@ static class Program
                         if (r > 0) { plain.Add(t0); bytes.Add(m1 - m0); }       // (the first run warms up the JIT)
                     }
 #if !G3_BEFORE
-                    if (mode == "gradient" || mode == "skip-mesh") {
+                    if (mode == "gradient" || mode == "moments" || mode == "skip-mesh") {
                         sw.Restart();
                         var bk = new ExactMeshBoolean(a, b, op) { RetainClassification = true };
                         if (!bk.Compute()) { Console.WriteLine("failed: " + bk.Error); return 1; }
@@ -75,7 +79,20 @@ static class Program
                         pieces = bk.Counts.TryGetValue("pieces", out long p) ? (int)p : 0;
                         contacts = g.Contacts.Count;
 
-                        if (mode == "skip-mesh") {
+                        if (mode == "moments") {
+                            sw.Restart();
+                            var g1 = new BooleanVolumeGradient(bk) { ComputeFirstMoment = true };
+                            if (!g1.Compute()) { Console.WriteLine("failed M1: " + g1.Error); return 1; }
+                            double tM1 = sw.Elapsed.TotalMilliseconds;
+
+                            sw.Restart();
+                            var g2 = new BooleanVolumeGradient(bk) { ComputeFirstMoment = true, ComputeSecondMoment = true };
+                            if (!g2.Compute()) { Console.WriteLine("failed M2: " + g2.Error); return 1; }
+                            _ = BooleanVolumeGradient.PullbackSE3(g2.Gradient[0], a, Vector3d.Zero, g2.GradientBound[0]);
+                            _ = BooleanVolumeGradient.PullbackSE3(g2.Gradient[1], b, Vector3d.Zero, g2.GradientBound[1]);
+                            double tM2 = sw.Elapsed.TotalMilliseconds;
+                            if (r > 0) { gradM1.Add(tM1); gradM2.Add(tM2); }
+                        } else if (mode == "skip-mesh") {
                             sw.Restart();
                             var bs = new ExactMeshBoolean(a, b, op) { RetainClassification = true, SkipMeshOutput = true };
                             if (!bs.Compute()) { Console.WriteLine("failed: " + bs.Error); return 1; }
@@ -93,7 +110,10 @@ static class Program
                     }
 #endif
                 }
-                if (mode == "skip-mesh") {
+                if (mode == "moments") {
+                    double bMs = Median(plain), vMs = Median(grad), m1Ms = Median(gradM1), m2Ms = Median(gradM2);
+                    Console.WriteLine($"{name,-34} {op,-12} pieces {pieces,6}  boolean {bMs,7:F1} ms  V {vMs,6:F1} ms ({100 * vMs / bMs,5:F1}%)  V+M1 {m1Ms,6:F1} ms ({100 * m1Ms / bMs,5:F1}%)  V+M1+M2 {m2Ms,6:F1} ms ({100 * m2Ms / bMs,5:F1}%)");
+                } else if (mode == "skip-mesh") {
                     double fullStep = Median(fullSteps);
                     double skipStep = Median(skipped);
                     Console.WriteLine($"{name,-34} {op,-12} pieces {pieces,6}  full(bool+grad) {fullStep,7:F1} ms  skip-mesh(bool+grad) {skipStep,7:F1} ms  speedup {fullStep / skipStep,4:F2}x");

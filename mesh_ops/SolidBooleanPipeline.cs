@@ -85,6 +85,8 @@ namespace gs
         public int TrianglesBefore, TrianglesAfter;
         /// <summary> time of the repair or repairs of this input, in milliseconds (without the self-intersection check of a MeshAutoRepair copy, which Report.RepairMilliseconds includes) </summary>
         public long Milliseconds;
+        /// <summary> MeshRobustRepair.ResultReason of the repair that was used (eg "self-intersections": its solidify result is not clean, and the run goes on with it); empty where that repair is clean, and always empty for "MeshAutoRepair" and "MeshMiteredOffset". The final check of the result (Report.Clean, Report.NotCleanReason) reports the defects the result still has (a union can swallow the defective region, so the result can be clean while ResultReason is not) </summary>
+        public string ResultReason = "";
     }
 
     /// <summary>
@@ -471,7 +473,7 @@ namespace gs
             /// can change). A MeshRobustRepair result is used only if its Apply() is true: a refused one (false, eg ThinShellWrap, a lost part,
             /// NestingAmbiguous, ScaleDisparity (a clean mesh flagged only by the degenerate-area diagnostic, components far apart compared with their size); the mesh may be closed but is not a repair of the input) is not used and the run fails with Status OpenInput,
             /// Error naming the ResultReason.
-            /// MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections), and the pipeline still uses such a winding-closed result: a known gap, a candidate follow-up. A MeshAutoRepair copy that self-intersects where the input does not is refused as with AutoRepair
+            /// MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections); the pipeline uses such a winding-closed result, Report.RepairedInputs[].ResultReason names the reason, and the final check of the result (Report.Clean, Report.NotCleanReason) reports its defects. A MeshAutoRepair copy that self-intersects where the input does not is refused as with AutoRepair
             /// (Status OpenInput), without falling back to MeshRobustRepair
             /// </summary>
             AutoRepairThenRobust = 2,
@@ -4912,7 +4914,7 @@ namespace gs
             }
             if (ExactMeshBoolean.IsWindingClosed(robust.Mesh) && robust.Mesh.TriangleCount > 0) {
                 repaired = robust.Mesh;
-                return new SolidBooleanInputRepair { Index = i, Method = "MeshRobustRepair", TrianglesBefore = input.TriangleCount, TrianglesAfter = repaired.TriangleCount, Milliseconds = clock.ElapsedMilliseconds };
+                return new SolidBooleanInputRepair { Index = i, Method = "MeshRobustRepair", TrianglesBefore = input.TriangleCount, TrianglesAfter = repaired.TriangleCount, Milliseconds = clock.ElapsedMilliseconds, ResultReason = robust.ResultReason };
             }
             return null;
         }

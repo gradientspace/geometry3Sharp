@@ -59,7 +59,7 @@ Columns: Switch (default) | Determinism test (parallel == serial, repeats) | Str
 | Operation | Switch | Test | Strictness | Gap |
 |---|---|---|---|---|
 | MarchingCubes | `ParallelCompute` (true) | DeterminismTests.MarchingCubes_ParallelEqualsSerial | set | order-blind. Probed with `Invariance.Difference`: bit-equal in 10 runs |
-| MarchingCubesPro (Generate, GenerateContinuation) | `ParallelCompute` (true) | ReviewFixesTests (grid > 4096 cells); MarchingCubesContinuationTests | set / counts | **defect #1877**: vertex and triangle ids differ in 20/20 parallel runs; the tests cannot see it |
+| MarchingCubesPro (Generate, GenerateContinuation) | `ParallelCompute` (true) | MarchingCubesProDeterminismTests (Generate: serial, loop orders, parallel runs, thread witness, many slabs, similarity, reuse); ThreadingFixesTests; MarchingCubesContinuationTests | Generate: bit; continuation: set / counts | #1877 fixed for Generate: the slabs record in their own indices and are appended in z order |
 | DualContouring | `ParallelCompute` (true) | DeterminismTests.DualContouring_ParallelEqualsSerial; DualContouringSparseScaleTests.Sparse_ParallelEqualsSerial_AndRepeats; DualContouringSimplifyDefaultTests.ParallelEqualsSerial_AndRepeatedRunsAreIdentical; OrderAdversaryTests.Contouring_AnyLoopOrder_BitIdentical | bit | none for the uniform path. Hazard H5 (global `CollectDiagnostics`) |
 | AdaptiveDualContouring | `ParallelCompute` (true) | none | - | no test. Probed (10 runs, `MaxLevel` 3, two spheres): bit-equal |
 | TwoLevelMarchingTetrahedra | `ParallelCompute` (true) | TwoLevelMarchingTetrahedraRecordTests.Determinism_ParallelEqualsSerial_AndRepeatedRuns | to check | strictness not read |
@@ -67,7 +67,7 @@ Columns: Switch (default) | Determinism test (parallel == serial, repeats) | Str
 | ContouringSmoothCertificate | `ParallelCompute` (true) | Affine3Tests.ContouringSmoothCertificate_UsesCacheAndMatchesSerialParallelAndReuse | bit | none |
 | ContouringTopologyCertificate | none | ContouringTopologyCertificateTests.Cells_ParallelEqualsSerial_Repeated; OrderAdversaryTests.TopologyCertificate_AnyLoopOrder_SameCellsAndReasons | cells and reasons | none |
 | WindingContouring, VolumeSampleCells | none | OrderAdversaryTests.Contouring_AnyLoopOrder_BitIdentical (indirect) | bit | no test of its own |
-| WindingNumberOctree | none | none | - | **defect #1878**: the sign of a zero node value follows the schedule. Probed otherwise equal |
+| WindingNumberOctree | none | WindingNumberOctreeDeterminismTests (serial, loop orders, parallel builds, thread witness, two meshes, similarity, reuse) | bit | #1878 fixed: a rounded zero is +0 |
 | TerrainDualContouring | none | ParallelOrderDeterminismTests.TerrainDualContouring_RepeatedRuns_BitIdentical | bit, repeats only | no parallel == serial test. Probed (adaptive and uniform, 8 runs): bit-equal |
 | TerrainGridTin | none (`Parallel.For` with per-thread maxima) | TerrainGridTinTests.Compute_InParallelThreads_GivesTheSameResult | mesh equal | reduction is a max (exact); no serial run |
 | TerrainVolumeDifference, TerrainSlope | none | ParallelOrderDeterminismTests.XYOverlapPairs_Sorted | sorted | `TerrainSlope.tanCache` is a static cache (H6), no concurrency test |
@@ -173,8 +173,8 @@ to turn the pattern into one.
 
 | Issue | Operation | Difference | Runs |
 |---|---|---|---|
-| [#1877](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1877) | `MarchingCubesPro.Generate`, `ParallelCompute` = true | vertex and triangle ids / order differ between runs and from serial; geometry equal as a set | 20 of 20 |
-| [#1878](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1878) | `WindingNumberOctree.NodeValue`, `PropagateValues` = true | the sign of a zero value is +0 or -0 by schedule; cells and values otherwise equal | 12 of 12 (2365 nodes) |
+| [#1877](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1877) | `MarchingCubesPro.Generate`, `ParallelCompute` = true | vertex and triangle ids / order differ between runs and from serial; geometry equal as a set | 20 of 20; fixed |
+| [#1878](https://github.com/HarmenGrosseDeters/geometry3Sharp/issues/1878) | `WindingNumberOctree.NodeValue`, `PropagateValues` = true | the sign of a zero value is +0 or -0 by schedule; cells and values otherwise equal | 12 of 12 (2365 nodes); fixed |
 
 Probed without a difference (bit compare, loop orders -1/1/2/3 and 6 to 20 parallel runs, also under load): MarchingCubes,
 MeshSignedDistanceGrid (narrow band, flood fill), CachingMeshSDF, MeshScalarSamplingGrid, MeshWallThickness (3 methods), MeshICP,
@@ -187,3 +187,20 @@ ClothSimulationFilter, TerrainDualContouring, AdaptiveDualContouring, MeshIterat
 3. **Solvers**: dense `CholeskyDecomposition.ComputeParallel` above 1x1, `DenseMatrix.Multiply`, `SparseMatrix.Multiply`, `SparseSymmetricCG`, `LaplacianCurveDeformer`.
 4. **Mesh edit operations**: `MeshIterativeSmooth`, `MeshLoopSmooth`, `MeshPlaneCut`, `MeshMeshCut`, `MeshIsoCurves`, `MeshInsertUVPolyCurve`, `MeshSpatialSort`, `MeshICP`, `ClothSimulationFilter`.
 5. **Metrics with repeats only**: `MeshDeviation`, `MeshWallThickness`, `RemoveOccludedTriangles`, `TerrainGridTin` (add a serial run and the loop-order adversary).
+
+## 6. What the step-2 tests do not prove: that the parallel path ran
+
+A parallel == serial test is worth nothing if the "parallel" run was serial. The tests of #1881, #1883, #1885, #1887 and #1889 skip with a
+reason on one processor, compare the serial switch, the loop orders -1/1/2/3 of the schedule adversary and repeated parallel runs bit for
+bit, and **do not assert that a parallel loop ran on a second thread**. They did at first (a callback recorded the calling threads, or
+`ThreadPool.CompletedWorkItemCount` grew); #1883 went red in the full CI run because on a loaded runner a loop can run entirely on the
+calling thread (`gParallel` is caller-first: helpers join only if the pool is free), so the assertion depended on scheduling. The
+assertions were removed (2026-11-29).
+
+What remains is the mutation evidence of the time the assertions existed: replacing the loop by its sequential form (library edited,
+then restored) was noticed by the thread witness for MarchingCubes and the grid tests and MeshIsoCurves, and by the pool counter for
+`CholeskyDecomposition.ComputeParallel`, `SparseSymmetricCGMultipleRHS`, MeshPlaneCut, MeshLoopSmooth and MeshWallThickness (Ray); it was
+not noticed for the other solver and mesh-edit tests. The tests that compare a loop order (-1/1/2/3) do exercise the item bodies in other
+orders, which is what finds an order dependence; whether the pool ran items at the same time is a property the test cannot observe.
+A deterministic proof needs a loop counter inside `gParallel` (pinned by the determinism proof scope, `DeterministicApis.txt` lines
+416-451: new body hashes, a ledger line and a gate-change label); decision of the coordinator (2026-11-29): not worth it for about 13 tests.

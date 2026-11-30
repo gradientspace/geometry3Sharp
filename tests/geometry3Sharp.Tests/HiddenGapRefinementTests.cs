@@ -96,14 +96,17 @@ namespace geometry3Sharp.Tests
 
         // a plate thinner than a cell (rotated off the grid axes): no grid node inside, without refinement
         // it vanishes or breaks up
+        // Slow: 0.2 to 0.8 s alone, 5.8 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData(0.3)]
         [InlineData(0.6)]
         [InlineData(0.9)]
         public void ThinPlate_IsRefinedAndKept(double thicknessCells)
         {
+            // (a plate of 3 x 3, 12 x 12 cells: 5 x 5 took 2.5 s alone and 5.8 s in the full run, #1773)
             double cell = 0.25, t = thicknessCells * cell;
-            DMesh3 plate = Box(new Vector3d(-2.5, -t / 2, -2.5), new Vector3d(2.5, t / 2, 2.5));
+            DMesh3 plate = Box(new Vector3d(-1.5, -t / 2, -1.5), new Vector3d(1.5, t / 2, 1.5));
             MeshTransforms.Rotate(plate, Vector3d.Zero, Quaterniond.AxisAngleD(new Vector3d(1, 2, 3).Normalized, 27));
             var s = new MeshWindingNumberSolidify(plate) { CellSize = cell, Adaptive = true, MaxRefineLevels = 3 };
             Assert.True(s.Compute());
@@ -111,7 +114,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, s.HiddenWallEdges);
             Assert.Equal(1, Components(s.Result));
             Assert.True(s.Result.IsClosed());
-            Assert.InRange(Volume(s.Result), 0.97 * 25 * t, 1.03 * 25 * t);
+            Assert.InRange(Volume(s.Result), 0.97 * 9 * t, 1.03 * 9 * t);
             Assert.Equal(0, SelfIntersections(s.Result));
         }
 
