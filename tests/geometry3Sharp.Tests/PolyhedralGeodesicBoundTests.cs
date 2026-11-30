@@ -164,7 +164,7 @@ namespace geometry3Sharp.Tests
         {
             var rnd = new Random(1936);
             int checkedEnds = 0, beyondFirstOrder = 0, outside = 0;
-            int backOnTheEdge = 0;
+            int backOnTheEdge = 0, landed = 0, parallel = 0;
             for (int s = 0; s < 4000; ++s) {
                 double len = Math.Pow(10, rnd.Next(-3, 3)) * (0.5 + rnd.NextDouble());
                 double Ec = Math.Pow(10, -16 + 10 * rnd.NextDouble());                       // 1e-16 .. 1e-6: up to the sliver regime
@@ -183,8 +183,15 @@ namespace geometry3Sharp.Tests
                     ++backOnTheEdge;
                 }
                 double cEps = 16 * Eps * 4 * (len + Math.Abs(csx));
-                PolyhedralGeodesicDistance.EndOpenings(x, x, true, csx, csy, len, Ec, cEps, out double eU, out _);
-                if (Math.Abs(x - csx) * Ec * 1.01 >= h) continue;                              // (the ray may turn parallel: the opening is the whole edge)
+                // (x is in the canonical frame; the function takes the crossing from P, mirrored when P is B)
+                bool aIsP = rnd.Next(2) == 0; double us = aIsP ? x : len - x;
+                PolyhedralGeodesicDistance.EndOpenings(us, us, aIsP, csx, csy, len, Ec, cEps, out double eU, out _);
+                if (Math.Abs(x - csx) * Ec >= h) {
+                    // the ray may turn parallel to the line: the opened end must cover the whole edge, len plus the crossing's distance from it
+                    Assert.True(eU >= len + Math.Max(0, Math.Max(-x, x - len)), $"case {s}: a ray that may turn parallel, the opening {eU:E3}");
+                    ++parallel;
+                    continue;
+                }
                 double d = x - csx, R = Math.Sqrt(d * d + h * h);
                 foreach (int sign in new[] { -1, 1 }) {
                     // the direction S -> (x, 0) turned by atan(0.999 Ec): v + 0.999 Ec |v| n, n the unit normal; the exact crossing with y = 0
@@ -197,6 +204,7 @@ namespace geometry3Sharp.Tests
                     if (xt.CompareTo(X.Of(0)) < 0 || xt.CompareTo(X.Of(len)) > 0) continue;
                     double dev = (xt - X.Of(x)).Abs().ToDouble();
                     Assert.True(dev <= eU, $"case {s}: Ec {Ec:E2} h {h:E2} d {d:E2} x {x:E3} len {len:E3}: the turned ray crosses {dev:E6} away, the opening {eU:E6}");
+                    if (s % 2 == 1) ++landed;
                     double xcl = Math.Min(Math.Max(x, 0), len), Rc = Math.Sqrt((xcl - csx) * (xcl - csx) + h * h);
                     double firstOrder = Math.Min(len, Ec * Rc * Rc / h + 4 * cEps);         // (the formula before #1936)
                     if (dev > firstOrder) ++beyondFirstOrder;
@@ -206,7 +214,27 @@ namespace geometry3Sharp.Tests
             }
             Assert.True(checkedEnds > 2000, $"{checkedEnds} ends");
             Assert.True(beyondFirstOrder > 100, $"{beyondFirstOrder} turned rays beyond the first-order opening: the cases do not reach the regime of #1936");
-            Assert.True(outside > 1500 && backOnTheEdge > 1500, $"{outside} crossings outside the edge, {backOnTheEdge} constructed to come back onto it");
+            for (int s = 0; s < 400; ++s) {
+                // rays that may turn parallel to the line (h <= |d| Ec): constructed, the random cases above rarely reach them
+                double len = 0.5 + rnd.NextDouble(), Ec = Math.Pow(10, -9 + 3 * rnd.NextDouble()), csx = len * rnd.NextDouble(), x = len * (rnd.NextDouble() * 1.6 - 0.3);
+                double h = Math.Abs(x - csx) * Ec * (0.2 + 0.8 * rnd.NextDouble());
+                if (!(h > 0)) continue;
+                bool aIsP = rnd.Next(2) == 0;
+                PolyhedralGeodesicDistance.EndOpenings(aIsP ? x : len - x, 0.5 * len, aIsP, csx, -h, len, Ec, 1e-15, out double eU, out _);
+                Assert.True(eU >= len + Math.Max(0, Math.Max(-x, x - len)), $"parallel case {s}: the opening {eU:E3}");
+                ++parallel;
+            }
+            Assert.True(outside > 1500 && landed > 100 && parallel > 100, $"{outside} crossings outside the edge, {landed} turned rays come back onto it (of {backOnTheEdge} constructed), {parallel} rays that may turn parallel");
+
+            // an uncertain end (MakeChild's crossing +-double.MaxValue, on the side its ray may run to): no opening, so the child extends to the
+            // edge's end on that side only, and errU infinite: no Lipschitz cap on the charge for points no real crossing bounds
+            foreach (bool aIsP in new[] { true, false })
+                foreach (double far in new[] { double.MaxValue, -double.MaxValue }) {
+                    double errU = PolyhedralGeodesicDistance.EndOpenings(far, 0.3, aIsP, 0.4, -0.1, 1, 1e-7, 1e-15, out double e0, out double e1);
+                    Assert.Equal(0, e0);
+                    Assert.True(e1 > 0 && e1 < 1, $"{e1}");
+                    Assert.True(double.IsPositiveInfinity(errU));
+                }
         }
 
         // ---- the charge (rule 2 (e)): on each range of the child's interval outside both true crossings, one pivot's E is at most the charge

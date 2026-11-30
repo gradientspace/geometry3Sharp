@@ -692,7 +692,9 @@ namespace g3
             double pinXi = (PinMayCover(p0) || PinMayCover(p1)) ? 4 * Pc : 0;
             double Ec = w.E + 16 * Eps + (double.IsPositiveInfinity(Rp) ? 0 : dHop / Math.Max(Rp, 8 * cEps));
             double lo, hi, open;
-            if (!ok0 && !ok1) { lo = 0; hi = len; errU = Ec * len; }
+            // (both ends uncertain: the whole edge; no real crossing bounds the distance of its points from the true rays, so no Lipschitz
+            // cap on the charge either, #1936: errU infinite, the charge is the pivots' bound)
+            if (!ok0 && !ok1) { lo = 0; hi = len; errU = double.PositiveInfinity; }
             else {
                 if (!ok0) { double rrx = t0 - sx, rry = -sy; double N = dx * rry - dy * rrx; us0 = (N * ds1 > 0) ? double.MaxValue : -double.MaxValue; }
                 if (!ok1) { double rrx = t1 - sx, rry = -sy; double N = dx * rry - dy * rrx; us1 = (N * ds0 > 0) ? double.MaxValue : -double.MaxValue; }
@@ -792,7 +794,14 @@ namespace g3
             double cap0 = len + Math.Max(0, Math.Max(-x0, x0 - len)), cap1 = len + Math.Max(0, Math.Max(-x1, x1 - len));
             eU0 = Math.Min(cap0, TurnShift(Ec, x0 - csx, hc, cap0) + 4 * cEps);
             eU1 = Math.Min(cap1, TurnShift(Ec, x1 - csx, hc, cap1) + 4 * cEps);
-            return Math.Max(eU0, eU1);
+            // An uncertain end (MakeChild sets its crossing to +-double.MaxValue, on the side its ray may run to) gets no opening: the child
+            // extends to the edge's end on that side, as before #1936 (an opening of MaxValue would have opened the whole edge). Those points
+            // are within no errU of a real crossing, so the Lipschitz cap 2 errU of the charge does not hold for them: errU is infinite then
+            // and the charge is the pivots' bound alone (before #1936 the cap used the end's finite opening, which did not bound them)
+            bool inf0 = Math.Abs(x0) >= double.MaxValue, inf1 = Math.Abs(x1) >= double.MaxValue;
+            if (inf0) eU0 = 0;
+            if (inf1) eU1 = 0;
+            return (inf0 || inf1) ? double.PositiveInfinity : Math.Max(eU0, eU1);
         }
 
         // How far the crossing of a ray with a line moves when the ray turns by up to E about its origin (#1936). The origin is h from the
@@ -805,8 +814,11 @@ namespace g3
         {
             if (!(E < 1)) return cap;
             double tau = E * (1 + E * E), g = Math.Abs(d) * tau;
-            if (!(g < h)) return cap;
-            return Math.Min(cap, tau * (d * d + h * h) / h / (1 - g / h));
+            // (m = 1 - g / h is rounded by about 2 Eps absolute, so the result by 2 Eps / m relative: the factor 1 + 4 Eps / m covers it, and
+            // close to parallel, m <= 64 Eps, the end is taken as unbounded)
+            double m = 1 - g / h;
+            if (!(m > 64 * Eps)) return cap;
+            return Math.Min(cap, tau * (d * d + h * h) / h / m * (1 + 4 * Eps / m));
         }
 
         // E = a + b - c (see MakeChild) with the rounding of the three lengths (each a Hyp of rounded differences: 4 Eps relative, doubled) and
