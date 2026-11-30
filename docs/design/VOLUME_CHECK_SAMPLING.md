@@ -168,3 +168,38 @@ repair): the 119 checks (118 meshes) that built cells and fell back to the regio
 1.7 %, below the 3 % line set for building it. The wasted cell build before the fallback is 4.9 s (0.3 %); a pre-check
 of the volumes would avoid most of it, not worth a PR with an A/B either. Largest fallbacks: 1501550 (5.5 s), 1619332
 (4.5 s), 1505037 (3.9 s), 498458 (3.3 s), 61765 (2.8 s). Coordinator decision: not built.
+
+## 6. Far-apart parts: strata where the region misses the input (#1985, 2026-11-30)
+
+**Defect.** A wrap blob of ten times the volume of 32 small plates 40 apart (the #1930 scene, 128 components) read IoU 1. Above
+`MaxSampledComponents` (64) components `sample_region` samples the whole box of both meshes (961k, the plates about 8): no sample hit the input,
+the estimate was NaN, `has_solid` found nothing either, and the closed-parts fallback of #1932, which judges only what the result lacks, gave
+1 - 0.
+
+**Fix (option A of the diagnosis, coordinator decision).** `SampleStrata`: the box of both meshes is split on a uniform grid into the core (the
+cells that the tight box of any connected component of either mesh meets: a closed component's solid lies in it) and the rest. Both are sampled,
+7/8 of the samples in the core and 1/8 in the rest (by rejection from the box), so the estimate stays unbiased wherever the solids are (an open
+component's winding solid can reach beyond its box). With V_s the volumes and n_s, b_s, u_s the samples of stratum s, in both solids and in the
+union, IoU = (V1 b1 / n1 + V2 b2 / n2) / (V1 u1 / n1 + V2 u2 / n2) (stratified estimation, Cochran ch. 5). `VolumeIoUAtLeast`'s early answer
+takes the interval of p = 1 - IoU from four Wilson intervals (per stratum the union share a_s and the only-one share q_s, each at
+`BonferroniZ(z, 4)`); p is a weighted mean of q1 and q2 with weights V_s a_s, monotone in each variable on its own, so its bounds are at the
+16 corners. The cells are marked with a 3D difference array (cost: boxes plus cells, at most 2^21 cells); V1 is exact.
+
+**Where it applies.** Only in the whole-box fallback of `sample_region` (above 64 components), and there only where the region's own samples
+found no point in the input's solid (the NaN that the fallback turned into 1), and in `has_solid` (the core after the region). Up to 64 components
+the region stays as it was, also where it misses a tiny solid: an inside-out oriented copy can have one (the cavity of `VolumeCheckClosedReferenceTests`'
+open L-shape turns into a small solid ball), and the closed-parts fallback of #1932 is meant to judge such inputs; strata there changed that verdict. Everywhere else the estimate is the one before, bit for
+bit (the same points; pinned in `VolumeIoUSparseSceneTests` against master).
+
+**Not changed: the closed-parts fallback.** Where the input's oriented copy has no solid at all (#1932) the closed parts stand in for it and only
+what the result lacks of them is judged, by design (a repair may close open parts; `VolumeCheckClosedReferenceTests` pins it). A cap by the
+volumes (B of the diagnosis) would change that contract and was left out. The plate scene reaches that fallback in one frame of
+`Similarity.All()` (rotated, scale 1e-3, UTM), where `WindingContouring.OrientedCopy` turns the input inside out (volume -7.6e-9 against +7.6e-9),
+and in the 16-part scene (64 components, oriented volume -0.62): there the blob still reads 1 (reported, a separate issue).
+
+**Measured** (`VolumeIoUSparseSceneTests`): the 32-part blob 1 -> 0.046 (the plates are about 1/20 of it); 100 cubes, the result every second one: 0.5 within 0.03 (unchanged path); the plates against themselves 1. Cost: none where the region finds
+the input (the same samples as before). Where it finds none, the strata are built (the components and a grid of at most 2^21 cells, linear in
+both) and a pilot of 4096 samples of both strata runs; an input without a solid (eg open sheets) stops there with NaN, as before, at about 4 %
+more queries than before. Only a pilot hit starts the full stratified pass: on the 32-part scene about 1.5 s for 100000 samples. The cell is a
+power of two (rounded up from the parts' median extent), so a 2^k scaled scene has the same grid; the rest is drawn from its own list of cells
+(no rejection loop).
