@@ -47,7 +47,7 @@ namespace geometry3Sharp.Tests
         public void NextBoxF_ContainsTheTriangle_BeyondTheFloatRange(double x0)
         {
             var mesh = new DMesh3();
-            for (int k = 0; k < 20; ++k) {      // a strip of 18 triangles (a single triangle is a leaf root with no box visit)
+            for (int k = 0; k < 20; ++k) {      // a strip of 38 triangles (a single triangle is a leaf root with no box visit)
                 mesh.AppendVertex(new Vector3d(x0, k, 0));
                 mesh.AppendVertex(new Vector3d(x0, k, 1));
                 if (k > 0) {
