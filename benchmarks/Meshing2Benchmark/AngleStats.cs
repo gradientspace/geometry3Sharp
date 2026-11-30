@@ -13,7 +13,7 @@ namespace Meshing2Acceptance
     /// of --repeats), the oracle's verdict and, for the cluster cases, the vertices per octave of distance from the cluster.
     /// The reference column holds only the rows of MESHING2D_REFERENCE_COMPARISON.md and MESHING2D_GRADING.md.
     ///
-    /// Usage: angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained] [--seconds 60] [--reduce] [--smooth n]
+    /// Usage: angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained] [--seconds 60] [--reduce] [--smooth n] [--coarsen rounds]
     /// "case" in --angles is the case's own minimum angle.
     /// </summary>
     static class AngleStats
@@ -129,6 +129,7 @@ namespace Meshing2Acceptance
             // the existing post-passes (O14 reduction, O15 smoothing), for comparison
             bool reduce = args.Contains("--reduce");
             int smooth = int.Parse(arg(args, "--smooth") ?? "0", CultureInfo.InvariantCulture);
+            QualityMesh2Candidate.CoarseningRoundsForBenchmarks = int.Parse(arg(args, "--coarsen") ?? "0", CultureInfo.InvariantCulture);
             if (mode != null && mode != "constrained") { Console.Error.WriteLine("--mode: only \"constrained\" is known"); return 2; }
             string F(double x, string f = "F1") => double.IsNaN(x) ? "" : x.ToString(f, CultureInfo.InvariantCulture);
             string Pct(int k, int n) => n == 0 ? "" : (100.0 * k / n).ToString("F1", CultureInfo.InvariantCulture);

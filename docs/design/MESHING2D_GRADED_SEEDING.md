@@ -123,3 +123,58 @@ own PR after the opt-in has merged.
 **(a) only as a research project** with its own design note, if (c) stops short at high angle bounds and the owner wants the spiral's
 numbers there: its upper bound is the best, but none of the papers gives the robustness our guarantees need. **(b) not now:** it gains
 only above about 30°, needs the warping near inputs, and is a step back at low bounds.
+
+## 4. Route (c) built: `CoarseningRounds` (2026-11-30, opt-in)
+
+Coordinator decision 2026-11-30: build (c) as an opt-in; a probe of each move first. Each round of `QualityMesh2.CoarseningRounds`
+is three passes, all in vertex-index order and checked exactly against every active bound:
+
+1. the O14 removal (`ReduceSteiner`);
+2. **the (2,1) move**: two adjacent free Steiner vertices replaced by one point of their cavity, after M. A. Abdelkader, S. A.
+   Mitchell, M. S. Ebeida, *Steiner point reduction in planar Delaunay meshes* (Delaunay sifting), CG:YRF 2014 (paper text read; its
+   random order and random points replaced by a fixed candidate list: the centroid of the cavity's boundary, the midpoint of the pair,
+   the ODT point of the cavity and two halfway points; the one with the largest smallest fan angle wins). The paper's region becomes
+   exact tests: the candidate in the kernel of the cavity, every fan triangle within the angle, maximum-angle and area bounds, no
+   encroached subsegment, the fan's edges and the cavity's boundary edges locally Delaunay against the triangles outside. Then v and w
+   are deleted and the point inserted; the constrained Delaunay triangulation is unique up to cocircular points, so the insertion
+   reproduces the checked fan (a test counter verifies it: 0 mismatches). Not on the snap grid in this version; no ear cutting, no
+   moves along segments;
+3. one ODT smoothing pass (Chen and Xu 2004): each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres,
+   by the first of the steps 1, 1/2, 1/4 that keeps its star above the minimum angle (or not lower where it is below).
+
+The rounds stop when a smoothing pass moves nothing or two rounds remove nothing, and never run more than `CoarseningRounds` times.
+Refinement never runs again after a coarsening step, so termination is that of refinement plus a bounded number of passes.
+
+**Results** (100 rounds; `benchmarks/Meshing2Benchmark/perf/angles-coarsen-2026-11-30-net10.txt`, every run judged ok, both modes):
+
+| case | master 20 / 30 / 33° | coarsened 20 / 30 / 33° | against the reference row |
+|---|---|---|---|
+| f-11/a | 215 / 697 / 1673 | 121 / 261 / 367 | 1.12× at 20° (constrained mode 114: 1.06×) |
+| f-11/b | 363 / 1464 / 3183 | 195 / 430 / 663 | 0.95× at 20° |
+| f-40 | 80 / 153 / 160, 184 at 33.75° | 80 / 123 / 134, 146 at 33.75° | 1.12× at 33.75° |
+| p/cluster-30, p/pair-24 | 340 / 1314 / 3040, 294 / 990 / 1965 | 172 / 390 / 566, 132 / 294 / 435 | |
+| f-34 (area only), p/random-64 | 1768, 227 / 452 / 643 | 1402, 203 / 348 / 419 | |
+
+Mesher time on these small cases goes from 1–47 ms to 1–131 ms. The intermediate steps: O14 alone 1.71× / 1.34× / 1.40×;
+O14 and ODT alternated 1.36× / 1.05× / 1.34×; with the (2,1) move as above. In the constrained mode f-44 and f-48 come out at the
+reference's 12 triangles. The single small feature (`p/pair-24`) has 6.5 vertices per octave on master at 20°, as the cluster: the
+excess is the placement rule in general, which the coarsening removes afterwards.
+
+**Open:** the stop rule's corpus sample and Herne times (dispatched by the coordinator); the variants the probe did not try (ear
+cutting before sampling, smallest-angle-first order, the 1D move along segments); a change of the default is a separate owner decision.
+
+### 4.1 Literature noted, not built
+
+- S. P. Sastry, Comput. Geom. 2021 (arXiv 1808.01539): segments split along an lfs-tracking ODE, size-optimal below 30°; a
+  refinement-side answer to the per-octave excess (title not checked here).
+- D. Engwirda, D. Ivers, *Off-centre Steiner points for Delaunay-refinement on curved surfaces*, CAD 2016 (arXiv 1501.04002): the frontal
+  off-centre, a concrete form of route (a).
+- M.-C. Rivara, C. Calderón, Lepp-centroid refinement: terminates in practice up to about 36°, for the 30–33° range.
+- P. Foteinos, A. Chernikov, N. Chrisochoides, selection disks (2010): the freedom of the refinement point shrinks to nothing at
+  about 20.7° (δ < 1 − 2√2 sin θ), so a changed refinement point has no proof at 20–33°; this is why (c) reduces after refinement.
+- M. A. Abdelkader et al., *A constrained resampling strategy for mesh improvement*, CGF 36(5) (SGP 2017): the resampling region in
+  general; obtuse triangles repaired by deleting a free obtuse vertex, else splitting the longest edge (for the maximum angle, step 2).
+- M. Abrahamsen, F. Brunck, J. Conradi, B. Kolbe, A. Nusser, *Computing non-obtuse triangulations with few Steiner points*, arXiv
+  2505.23375 (2025): a pair replacement of the same kind for 90°; heuristic, no minimum angle.
+- H. Zhang et al., *Constrained remeshing using evolutionary vertex optimization*, CGF 2022: candidate positions under hard filters;
+  the (2,1) move's fixed candidate list follows the same idea, deterministically.

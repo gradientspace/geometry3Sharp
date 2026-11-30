@@ -127,8 +127,24 @@ namespace g3
         /// </summary>
         public int SmoothingPasses;
 
+        /// <summary>
+        /// Coarsening after refinement (opt-in, default 0: off): at most this many rounds, each a pass of the vertex removal of
+        /// <see cref="ReduceSteiner"/>, a pass of the (2,1) move that replaces two adjacent free Steiner vertices by one point
+        /// ("Delaunay sifting", M. A. Abdelkader, S. A. Mitchell, M. S. Ebeida, CG:YRF 2014; not on the snap grid) and one
+        /// optimal-Delaunay-triangulation smoothing pass (L. Chen, J. Xu, <i>Optimal Delaunay triangulations</i>, J. Comput. Math. 22,
+        /// 2004: each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres). The smoothing makes room for
+        /// further removals; the rounds stop early when a smoothing pass moves
+        /// nothing or two rounds in a row remove nothing. Every removal, replacement and move is checked exactly as in <see cref="ReduceSteiner"/> and
+        /// <see cref="SmoothingPasses"/> (angle, area, encroachment, Delaunay, maximum angle, the snap grid), except that a move need
+        /// not raise the star's smallest angle, only keep it above <see cref="MinAngle"/> (or not lower it where it is already below):
+        /// so the result meets every bound refinement met, with fewer triangles. Runs after <see cref="ReduceSteiner"/> and before
+        /// <see cref="SmoothingPasses"/>; disabled like <see cref="ReduceSteiner"/> (a size function, per-triangle areas, the Steiner
+        /// limit reached). Serial and in vertex-index order: deterministic. Measured in docs/design/MESHING2D_GRADED_SEEDING.md.
+        /// </summary>
+        public int CoarseningRounds;
+
         /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, an invalid WedgeTolerance, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
@@ -169,7 +185,7 @@ namespace g3
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="mesh"/> is null.</exception>
         /// <exception cref="ArgumentException">An option is invalid, or <paramref name="triangleMaxAreas"/> has the wrong length or a non-positive/non-finite entry.</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Refine(TriangulationMesh2 mesh, IReadOnlyList<double?> triangleMaxAreas = null, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
@@ -194,7 +210,7 @@ namespace g3
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="mesh"/> is null.</exception>
         /// <exception cref="ArgumentException">An option is invalid, or <paramref name="triangleMaxAreas"/> has the wrong length or a non-positive/non-finite entry.</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Refine(ConstrainedMesh2 mesh, IReadOnlyList<double?> triangleMaxAreas = null, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
@@ -394,6 +410,7 @@ namespace g3
             ConstrainedDelaunayMesh2.ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out snapTolerance, out decimalPlaces);
             if (snapTolerance != 0 && (!(snapTolerance > 0) || double.IsInfinity(snapTolerance))) throw new ArgumentException("SnapTolerance must be zero or positive and finite (spec O11)");
             if (SmoothingPasses < 0) throw new ArgumentOutOfRangeException(nameof(SmoothingPasses), "SmoothingPasses must not be negative (spec O15)");
+            if (CoarseningRounds < 0) throw new ArgumentOutOfRangeException(nameof(CoarseningRounds), "CoarseningRounds must not be negative");
         }
 
         static double?[] ValidateTriangleAreas(IReadOnlyList<double?> triangleMaxAreas, int triangleCount)
@@ -904,6 +921,18 @@ namespace g3
                 var bad = k.NonDelaunayEdges();
                 if (bad.Count > 0) k.RestoreDelaunay(bad);
                 if (options.ReduceSteiner && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) ReduceSteiner();
+                if (options.CoarseningRounds > 0 && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) {
+                    // (bounded: at most CoarseningRounds rounds, each one removal pass (O(V) frontier work) and one smoothing pass)
+                    // (stops when nothing moves, or after two rounds in a row without a removal: the smoothing alone keeps drifting
+                    // by small steps that free nothing, measured 2026-11-30)
+                    for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
+                        int removed = ReduceSteiner();
+                        removed += SiftPass();
+                        int moved = OdtSmooth();
+                        idle = removed == 0 ? idle + 1 : 0;
+                        if (moved == 0 || idle >= 2) break;
+                    }
+                }
                 if (options.SmoothingPasses > 0) SmoothSteiner();
                 return null;
             }
@@ -924,11 +953,11 @@ namespace g3
             /// minimum-angle, area, non-encroachment, and Delaunay constraint. Disabled when SizeFunction is set.
             /// Uses a deterministic dirty-neighbor frontier after the first pass so total work stays O(V).
             /// </summary>
-            void ReduceSteiner()
+            int ReduceSteiner()
             {
                 const int maxStarDegree = 64;
                 int vc = k.VertexCount;
-                if (firstSteiner >= vc) return;
+                if (firstSteiner >= vc) return 0;
 
                 var frontier = new List<int>(vc - firstSteiner);
                 for (int v = firstSteiner; v < vc; ++v)
@@ -937,7 +966,7 @@ namespace g3
                 var inNext = new bool[vc];
                 var neighbors = new List<int>(32);
 
-                int checkedCount = 0;
+                int checkedCount = 0, removed = 0;
                 while (frontier.Count > 0) {
                     nextFrontier.Clear();
                     for (int fi = 0; fi < frontier.Count; ++fi) {
@@ -1001,6 +1030,7 @@ namespace g3
                         }, maxStarDegree);
 
                         if (deleted) {
+                            ++removed;
                             for (int ni = 0; ni < neighbors.Count; ++ni) {
                                 int u = neighbors[ni];
                                 if (!inNext[u]) {
@@ -1015,6 +1045,7 @@ namespace g3
                     for (int i = 0; i < nextFrontier.Count; ++i) inNext[nextFrontier[i]] = false;
                     var tmp = frontier; frontier = nextFrontier; nextFrontier = tmp;
                 }
+                return removed;
             }
 
             /// <summary>
@@ -1146,6 +1177,222 @@ namespace g3
                     if (moved == 0) break;
                 }
             }
+
+            /// <summary>
+            /// One optimal-Delaunay-triangulation smoothing pass (<see cref="QualityMesh2.CoarseningRounds"/>; L. Chen, J. Xu 2004): every
+            /// free Steiner vertex, in vertex-index order, moves towards the area-weighted mean of its triangles' circumcentres, by the
+            /// first of the steps 1, 1/2, 1/4 that <see cref="CanMoveSteiner"/> accepts with the star's smallest angle kept above the
+            /// minimum-angle bound (or not lowered where it is already below it). The offsets are taken in a frame scaled by a power of
+            /// two (the star's largest offset to unit size), so an input scaled by 2^k moves by 2^k times the same offset. Returns the
+            /// number of vertices moved.
+            /// </summary>
+            int OdtSmooth()
+            {
+                var star = odtStar; star.Clear();
+                var off = odtOffsets;
+                int moved = 0, checkedCount = 0;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (v == k.Infinite) continue;
+                    star.Clear();
+                    bool free = true;
+                    foreach (int e in k.Star(v)) {
+                        int t = e / 3;
+                        if (k.IsGhost(t) || !InDomain(t) || k.Seg[e] >= 0 || k.Seg[Prev(e)] >= 0) { free = false; break; }
+                        star.Add(e);
+                    }
+                    if (!free || star.Count < 3) continue;
+                    var oldPos = k.Point(v);
+                    int deg = star.Count, ex = int.MinValue, oldBelow = 0;
+                    double oldMinSin2 = double.MaxValue;
+                    off.Clear();
+                    for (int i = 0; i < deg; ++i) {
+                        int e = star[i];
+                        var pu = k.Point(k.V[Next(e)]); var pw = k.Point(k.V[Prev(e)]);
+                        off.Add((pu.x - oldPos.x, pu.y - oldPos.y, pw.x - oldPos.x, pw.y - oldPos.y));
+                        ex = Math.Max(ex, ScaleOf(pu.x - oldPos.x, pu.y - oldPos.y, pw.x - oldPos.x, pw.y - oldPos.y));
+                        double s2 = TriMinSin2ForTriangle(e / 3, v, oldPos);
+                        if (s2 < oldMinSin2) oldMinSin2 = s2;
+                        if (options.MinAngle > 0 && s2 < sin2Min) ++oldBelow;
+                    }
+                    double sumA = 0, sumX = 0, sumY = 0;
+                    bool ok = true;
+                    for (int i = 0; i < deg && ok; ++i) {
+                        var (ux, uy, wx, wy) = off[i];
+                        ux = ExactPoint3.ScaleB(ux, -ex); uy = ExactPoint3.ScaleB(uy, -ex); wx = ExactPoint3.ScaleB(wx, -ex); wy = ExactPoint3.ScaleB(wy, -ex);
+                        if (!TryLocalCircumcentreOffset(ux, uy, wx, wy, out double cx, out double cy)) { ok = false; break; }
+                        double a = Math.Abs(ux * wy - uy * wx);
+                        sumA += a; sumX += a * cx; sumY += a * cy;
+                    }
+                    if (!ok || !(sumA > 0)) continue;
+                    double tx = ExactPoint3.ScaleB(sumX / sumA, ex), ty = ExactPoint3.ScaleB(sumY / sumA, ex);
+                    // (the threshold of CanMoveSteiner is strict: a star above the bound stays above it, one below it gets no worse)
+                    double required = options.MinAngle > 0 ? Math.Min(oldMinSin2, sin2Min) : oldMinSin2;
+                    for (double step = 1; step >= 0.25; step *= 0.5) {
+                        var cand = new Vector2d(oldPos.x + step * tx, oldPos.y + step * ty);
+                        if (!Usable(cand)) continue;
+                        if (grid != null) {
+                            if (!RoundableOnGrid(grid, cand)) continue;
+                            cand = grid.Round(cand);
+                        }
+                        cand = new Vector2d(cand.x == 0 ? 0.0 : cand.x, cand.y == 0 ? 0.0 : cand.y);
+                        if (cand == oldPos) continue;
+                        if (!CanMoveSteiner(v, oldPos, cand, star, oldBelow, required, out _)) continue;
+                        k.X[v] = cand.x; k.Y[v] = cand.y;
+                        if (grid != null) {
+                            while (pixels.Count <= v) pixels.Add((long.MinValue, long.MinValue));
+                            pixels[v] = (grid.Pixel(cand.x), grid.Pixel(cand.y));
+                        }
+                        if (b.heights != null) b.SetHeightOnReference(v);
+                        ++moved;
+                        break;
+                    }
+                }
+                return moved;
+            }
+
+            /// <summary> tests only (per thread): sifts whose fan was not reproduced exactly by the deletions and the insertion (expected 0) </summary>
+            [ThreadStatic] internal static int SiftMismatchForTests;
+
+            readonly HashSet<int> siftCavity = new HashSet<int>();
+            readonly Dictionary<int, int> siftNext = new Dictionary<int, int>(), siftOuter = new Dictionary<int, int>();
+            readonly List<int> siftRing = new List<int>(), siftNeighbours = new List<int>();
+            readonly List<Vector2d> siftCandidates = new List<Vector2d>();
+
+            /// <summary>
+            /// The (2,1) move of <see cref="QualityMesh2.CoarseningRounds"/> ("Delaunay sifting": M. A. Abdelkader, S. A. Mitchell,
+            /// M. S. Ebeida, <i>Steiner point reduction in planar Delaunay meshes</i>, CG:YRF 2014): two adjacent free Steiner vertices v
+            /// and w are replaced by one point q of their cavity (the triangles at v or w) when the fan from q to the cavity's boundary meets
+            /// every active bound: q in the kernel of the cavity (every fan triangle positively oriented), every fan triangle at least
+            /// <see cref="QualityMesh2.MinAngle"/> and at most <see cref="QualityMesh2.MaxAngle"/>, within the area bound, no subsegment of
+            /// the boundary encroached (unless locked), and the fan's edges and the boundary edges locally Delaunay against the triangles
+            /// outside (across segments only in the conforming mode). The candidates, in this order, are the centroid of the boundary
+            /// vertices, the midpoint of vw, the optimal-Delaunay point of the cavity (L. Chen, J. Xu 2004) and the halfway points between
+            /// the centroid and the other two; the one with the largest smallest fan angle wins, ties to the earlier. The fan is then made by
+            /// deleting v and w and inserting q (the constrained Delaunay triangulation is unique up to cocircular points, which the
+            /// strict in-circle tests leave unflipped, so the insertion reproduces the fan). Pairs are taken in vertex-index order. The
+            /// candidates are computed in a frame at v scaled by a power of two: an input scaled by 2^k gives the same moves scaled by 2^k.
+            /// Not on the snap grid. Returns the number of vertices removed (one per sift).
+            /// </summary>
+            int SiftPass()
+            {
+                if (grid != null) return 0;
+                int sifted = 0, checkedCount = 0;
+                var cav = siftCavity; var next = siftNext; var outerOf = siftOuter; var ring = siftRing; var cands = siftCandidates; var nbrs = siftNeighbours;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (v == k.Infinite || !FreeSteiner(v)) continue;
+                    nbrs.Clear();
+                    foreach (int e in k.Star(v)) nbrs.Add(k.V[Next(e)]);
+                    for (int ni = 0; ni < nbrs.Count; ++ni) {
+                        int w = nbrs[ni];
+                        if (w <= v || !FreeSteiner(w)) continue;
+                        if (TrySift(v, w, cav, next, outerOf, ring, cands)) { ++sifted; break; }
+                    }
+                }
+                return sifted;
+            }
+
+            bool TrySift(int v, int w, HashSet<int> cav, Dictionary<int, int> next, Dictionary<int, int> outerOf, List<int> ring, List<Vector2d> cands)
+            {
+                cav.Clear(); next.Clear(); outerOf.Clear(); ring.Clear();
+                int tag = int.MinValue;
+                foreach (int e in k.Star(v)) { int t = e / 3; if (tag == int.MinValue) tag = k.Tag[t]; else if (k.Tag[t] != tag) return false; cav.Add(t); }
+                foreach (int e in k.Star(w)) { int t = e / 3; if (k.Tag[t] != tag) return false; cav.Add(t); }
+                // the cavity's boundary: the edges of its triangles with neither end v nor w, counter-clockwise
+                foreach (int t in cav)
+                    for (int e = 3 * t; e < 3 * t + 3; ++e) {
+                        int a = k.V[e], c = k.V[Next(e)];
+                        if (a == v || a == w || c == v || c == w) continue;
+                        if (next.ContainsKey(a)) return false;   // (the boundary touches itself: not a simple polygon)
+                        next[a] = c; outerOf[a] = e;
+                    }
+                if (next.Count < 3) return false;
+                int start = int.MaxValue;
+                foreach (int a in next.Keys) if (a < start) start = a;
+                for (int cur = start; ;) {
+                    ring.Add(cur);
+                    if (!next.TryGetValue(cur, out cur) || ring.Count > next.Count) return false;
+                    if (cur == start) break;
+                }
+                if (ring.Count != next.Count) return false;
+                double? regionMaxArea = options.MaxArea;
+                if (tag > 0) { var ra = b.input.Regions[tag - 1].MaxArea; if (ra != null) regionMaxArea = regionMaxArea == null ? ra : Math.Min(regionMaxArea.Value, ra.Value); }
+                // the candidates in the frame at v scaled by 2^-ex (ex: the cavity's largest offset)
+                var pv = k.Point(v);
+                int ex = int.MinValue;
+                foreach (int a in ring) { var d = k.Point(a) - pv; ex = Math.Max(ex, ScaleOf(d.x, d.y, 0, 0)); }
+                Vector2d Loc(Vector2d p) => ScaleB(p - pv, -ex);
+                Vector2d cen = Vector2d.Zero;
+                foreach (int a in ring) cen += Loc(k.Point(a));
+                cen /= ring.Count;
+                var mid = Loc(k.Point(w)) * 0.5;
+                cands.Clear();
+                cands.Add(cen); cands.Add(mid);
+                double sa = 0; Vector2d sc = Vector2d.Zero;
+                foreach (int t in cav) {
+                    var A = Loc(k.Point(k.V[3 * t])); var B = Loc(k.Point(k.V[3 * t + 1])); var C = Loc(k.Point(k.V[3 * t + 2]));
+                    if (!TryLocalCircumcentreOffset(B.x - A.x, B.y - A.y, C.x - A.x, C.y - A.y, out double cx, out double cy)) continue;
+                    double ar = Math.Abs((B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x));
+                    sa += ar; sc += (A + new Vector2d(cx, cy)) * ar;
+                }
+                if (sa > 0) { var odt = sc / sa; cands.Add(odt); cands.Add((odt + cen) * 0.5); }
+                cands.Add((cen + mid) * 0.5);
+                Vector2d best = default; double bestS2 = -1;
+                for (int ci = 0; ci < cands.Count; ++ci) {
+                    var q = new Vector2d(pv.x + ExactPoint3.ScaleB(cands[ci].x, ex), pv.y + ExactPoint3.ScaleB(cands[ci].y, ex));
+                    if (!Usable(q)) continue;
+                    double minS2 = double.MaxValue; bool good = true;
+                    for (int i = 0; i < ring.Count && good; ++i) {
+                        int a = ring[i], c = ring[(i + 1) % ring.Count], pr = ring[(i + ring.Count - 1) % ring.Count];
+                        var pa = k.Point(a); var pc = k.Point(c);
+                        if (ExactPredicates.Orient2d(pa, pc, q) <= 0) { good = false; break; }
+                        double s2 = TriMinSin2(pa, pc, q);
+                        if (options.MinAngle > 0 && s2 < sin2Min) { good = false; break; }
+                        if (hasMax && maxRefine.AnyCornerAbove(pa, pc, q)) { good = false; break; }
+                        if (regionMaxArea != null && ExceedsScaledArea(pa, pc, q, regionMaxArea.Value)) { good = false; break; }
+                        // the fan's inner edge q-a between the fan triangles (pr, a, q) and (a, c, q)
+                        if (ExactPredicates.InCircle(k.Point(pr), pa, q, pc) > 0) { good = false; break; }
+                        // the boundary edge a-c against the triangle outside it
+                        int oe = k.H[outerOf[a]], ot = oe / 3, segId = k.Seg[outerOf[a]];
+                        bool outsideIn = !k.IsGhost(ot) && ExactPredicates.InCircle(pa, pc, q, k.Point(k.V[Prev(oe)])) > 0;
+                        if (segId >= 0) {
+                            if (!LockedSeg(segId) && EncroachesOn(pa, pc, q)) { good = false; break; }
+                            if (options.Conforming && outsideIn) { good = false; break; }
+                        } else if (outsideIn) { good = false; break; }
+                        minS2 = Math.Min(minS2, s2);
+                    }
+                    if (good && minS2 > bestS2) { bestS2 = minS2; best = q; }
+                }
+                if (bestS2 < 0) return false;
+                // (both are free: the deletions cannot refuse; the fan is the unique constrained Delaunay triangulation of the cavity with q)
+                if (!k.DeleteVertex(v) | !k.DeleteVertex(w)) { ++SiftMismatchForTests; return true; }
+                { int fe = k.FindEdge(ring[0], ring[1]); if (fe >= 0) k.LocateHint(fe / 3); }
+                int qv = k.InsertPoint(best.x, best.y);
+                if (b.heights != null) b.SetHeightOnReference(qv);
+                int deg = 0;
+                foreach (int e in k.Star(qv)) {
+                    ++deg;
+                    if (options.MinAngle > 0 && TriMinSin2(k.Point(k.V[e]), k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)])) < sin2Min) ++SiftMismatchForTests;
+                }
+                if (deg != ring.Count) ++SiftMismatchForTests;
+                return true;
+            }
+
+            bool FreeSteiner(int v)
+            {
+                bool any = false;
+                foreach (int e in k.Star(v)) {
+                    int t = e / 3;
+                    if (k.IsGhost(t) || !InDomain(t) || k.Seg[e] >= 0 || k.Seg[Prev(e)] >= 0) return false;
+                    any = true;
+                }
+                return any;
+            }
+
+
+            readonly List<int> odtStar = new List<int>(16);
+            readonly List<(double ux, double uy, double wx, double wy)> odtOffsets = new List<(double, double, double, double)>(16);
 
             double TriMinSin2ForTriangle(int t, int v, Vector2d pos)
             {
