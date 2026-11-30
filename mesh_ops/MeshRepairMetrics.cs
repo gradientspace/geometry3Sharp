@@ -150,7 +150,7 @@ namespace gs
         /// triangles, and 0 (missing and extra NaN) if the input's solid is too small to be hit by the samples at all
         /// (then the result's solid is far larger). If the oriented copy encloses nothing although the input has closed
         /// components of nonzero volume (far open parts can decide the sign of the whole and turn the closed solids
-        /// inside out, #1932), the result is not accepted by default: the closed components of the input as given count as the solid (ClosedReference:
+        /// inside out, #1932), the result is not accepted by default: the closed components of the input (the welded copy for an unwelded input, as Apply() gives it) count as the solid (ClosedReference:
         /// without those that a nearly closed open body encloses, each outward unless a cavity of closed components by parity,
         /// MeshPostRepairCleanup.FindInvertedComponents), and only what the result lacks of it is judged, not its extra volume (open parts may be
         /// closed in a repair). The returned value is then 1 - the missing share of that solid (not an IoU), missing is that share and extra NaN.
@@ -173,7 +173,7 @@ namespace gs
             return volume_iou_oriented(WindingContouring.OrientedCopy(input), input, result, out missing, out extra, samples, seed);
         }
 
-        // VolumeIoU of an input whose oriented copy is given (original: the input as given, for the closed parts). Without a solid
+        // VolumeIoU of an input whose oriented copy is given (original: the input itself, for the closed parts). Without a solid
         // in the oriented copy (NaN) but with closed parts that no open body encloses, and only then, the reference is the solid of those
         // closed parts (ClosedReference) and only what the result lacks of it is judged (#1932)
         static double volume_iou_oriented(DMesh3 oriented, DMesh3 original, DMesh3 result, out double missing, out double extra, int samples, int seed)
@@ -188,7 +188,7 @@ namespace gs
                 DMesh3 closed = ClosedReference(original);
                 if (closed != null) {
                     Func<Vector3d, bool> closedInside = winding_inside(closed);
-                    double share = missing_share(closedInside, sample_region(closed, null), SolidInside(result), samples, seed, false, double.NaN, 0);
+                    double share = missing_share(closedInside, closed_region(closed), SolidInside(result), samples, seed, false, double.NaN, 0);
                     if (double.IsNaN(share) == false) {
                         missing = share;
                         extra = double.NaN;     // (extra volume is not judged: open parts of the input may be closed in the result)
@@ -204,7 +204,7 @@ namespace gs
         }
 
         /// <summary>
-        /// The closed parts of input (as given) that stand in for its solid where the oriented copy (WindingContouring.OrientedCopy) encloses
+        /// The closed parts of input (the input itself, not its oriented copy) that stand in for its solid where the oriented copy (WindingContouring.OrientedCopy) encloses
         /// nothing although the input has closed components of nonzero exact volume (#1932: the flux of far open parts decides the sign of the whole
         /// and turns the closed solids inside out): the closed components, without those that an odd number of nearly closed open components
         /// enclose (a cavity of an open shell, a solid inside one: their meaning depends on the open body), each outward unless it is a cavity
@@ -213,6 +213,26 @@ namespace gs
         internal static DMesh3 ClosedReference(DMesh3 input)
         {
             return input == null || input.TriangleCount == 0 ? null : MeshPostRepairCleanup.ClosedReference(input);
+        }
+
+        /// <summary>
+        /// The sample region of a closed reference (ClosedReference): the boxes of its connected components, each expanded by 1 % of its diagonal, with
+        /// no cap on their number. (sample_region, made for open surfaces, expands the boxes for their winding margin and falls back to the whole box
+        /// above MaxSampledComponents components: far too sparse here, where the share of the samples in the solid decides how small a missing part can be seen.)
+        /// </summary>
+        internal static SampleRegion closed_region(DMesh3 closed)
+        {
+            var comps = new MeshConnectedComponents(closed);
+            comps.FindConnectedT();
+            var boxes = new List<AxisAlignedBox3d>();
+            foreach (var comp in comps.Components) {
+                var box = AxisAlignedBox3d.Empty;
+                foreach (int tid in comp.Indices)
+                    box.Contain(closed.GetTriBounds(tid));
+                box.Expand(0.01 * box.DiagonalLength);
+                boxes.Add(box);
+            }
+            return boxes.Count == 0 ? new SampleRegion(TriangleBounds(closed)) : new SampleRegion(boxes, true);
         }
 
         /// <summary>
@@ -366,18 +386,19 @@ namespace gs
                 return componentBoxes;
             }
 
+            readonly object gate = new object();
             bool closedOnly, closedTried;
             SolidReference closed;
-            DMesh3 original;            // the input as given (null: none, no closed reference)
+            DMesh3 original;            // the input itself (the welded copy for an unwelded input, as Apply() gives it; null: none, no closed reference)
             SolidReference parent;      // the reference this one is the scaled copy of (see VolumeIoUAtLeast), and the factor
             double parentScale = 1;
             /// <summary>
-            /// The reference of the closed parts of the input as given (ClosedReference), for the case that this one has no solid at all, or null
+            /// The reference of the closed parts of the input (ClosedReference, from the input itself, not its oriented copy), for the case that this one has no solid at all, or null
             /// if there are none, or this is already that reference (#1932). Built once (a scaled copy takes that of its parent).
             /// </summary>
             internal SolidReference ClosedOnly()
             {
-                lock (this) {
+                lock (gate) {
                     if (closedTried == false) {
                         closedTried = true;
                         DMesh3 m = null;
@@ -399,11 +420,11 @@ namespace gs
             DMesh3 scaledClosed;
             double scaledClosedScale;
             bool scaledClosedDone;
-            // ClosedReference of the input as given, scaled by scale (the checks run on the normalized size, where its volumes and samples are
+            // ClosedReference of the input, scaled by scale (the checks run on the normalized size, where its volumes and samples are
             // normal numbers), kept for the next call with the same scale (the results of a repair share one scale)
             DMesh3 ClosedMeshAtScale(double scale)
             {
-                lock (this) {
+                lock (gate) {
                     if (scaledClosedDone == false || scaledClosedScale != scale) {
                         scaledClosedDone = true;
                         scaledClosedScale = scale;
@@ -413,7 +434,7 @@ namespace gs
                 }
             }
 
-            /// <summary> a copy of this reference with every coordinate times scale (a power of two); its closed reference is that of the input as given, scaled </summary>
+            /// <summary> a copy of this reference with every coordinate times scale (a power of two); its closed reference is that of the input, scaled </summary>
             internal SolidReference Scaled(double scale)
             {
                 var r = Unoriented(scaled(Mesh, scale));
@@ -684,7 +705,7 @@ namespace gs
                 // by default; what the result lacks of them is judged (not its extra volume: open parts may be closed in it). iou = 1 - that share
                 SolidReference closed = input.ClosedOnly();
                 if (closed != null) {
-                    double share = missing_share(closed.Inside, sample_region(closed.Mesh, null), result.Inside, samples, seed, false, 1 - minIoU, z);
+                    double share = missing_share(closed.Inside, closed_region(closed.Mesh), result.Inside, samples, seed, false, 1 - minIoU, z);
                     if (double.IsNaN(share) == false) {
                         iou = 1 - share;
                         return share <= 1 - minIoU;
@@ -1129,8 +1150,28 @@ namespace gs
         {
             readonly List<AxisAlignedBox3d> boxes;
             readonly double[] cumulative;
+            readonly List<int>[] earlierOverlaps;     // per box, the boxes before it that meet it (null: test them all)
 
             public SampleRegion(AxisAlignedBox3d box) : this(new List<AxisAlignedBox3d>() { box }) { }
+
+            /// <summary> indexOverlaps: find, per box, the earlier boxes that meet it (a sweep along x), so that many boxes cost a sample only the few it can lie in </summary>
+            public SampleRegion(List<AxisAlignedBox3d> boxes, bool indexOverlaps) : this(boxes)
+            {
+                if (indexOverlaps == false || boxes.Count < 2)
+                    return;
+                earlierOverlaps = new List<int>[boxes.Count];
+                int[] order = Enumerable.Range(0, boxes.Count).OrderBy(i => boxes[i].Min.x).ThenBy(i => i).ToArray();
+                var active = new List<int>();
+                foreach (int i in order) {
+                    active.RemoveAll(j => boxes[j].Max.x < boxes[i].Min.x);
+                    foreach (int j in active)
+                        if (boxes[j].Intersects(boxes[i])) {
+                            int hi = Math.Max(i, j), lo = Math.Min(i, j);
+                            (earlierOverlaps[hi] ?? (earlierOverlaps[hi] = new List<int>())).Add(lo);
+                        }
+                    active.Add(i);
+                }
+            }
 
             public SampleRegion(List<AxisAlignedBox3d> boxes)
             {
@@ -1193,8 +1234,14 @@ namespace gs
                     k = Math.Min(k, boxes.Count - 1);
                     Vector3d p = point(boxes[k], rnd);
                     bool earlier = false;
-                    for (int j = 0; j < k && earlier == false; ++j)
-                        earlier = boxes[j].Contains(p);
+                    if (earlierOverlaps != null) {
+                        List<int> meet = earlierOverlaps[k];
+                        for (int m = 0; meet != null && m < meet.Count && earlier == false; ++m)
+                            earlier = boxes[meet[m]].Contains(p);
+                    } else {
+                        for (int j = 0; j < k && earlier == false; ++j)
+                            earlier = boxes[j].Contains(p);
+                    }
                     if (earlier == false)
                         return p;
                 }

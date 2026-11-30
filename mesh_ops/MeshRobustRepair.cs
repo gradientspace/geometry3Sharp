@@ -318,7 +318,8 @@ namespace gs
         /// <summary>
         /// volume IoU with the input (NaN if the input has no solid or not checked) of the repair result, or of the
         /// exact resolve if that is used; an estimate from as many samples as the check needed
-        /// (MeshRepairMetrics.VolumeIoUAtLeast)
+        /// (MeshRepairMetrics.VolumeIoUAtLeast). Where the input's oriented copy encloses nothing although it has closed parts that no open body
+        /// encloses (#1932), it is 1 - the share of their solid that the result lacks (extra volume is not judged: not an IoU)
         /// </summary>
         public double RepairVolumeIoU = double.NaN;
         /// <summary>
@@ -334,7 +335,7 @@ namespace gs
         /// a value far from it is good to a few hundredths only) (MeshRepairMetrics.VolumeIoUAtLeast at MinVolumeIoU, 0.99 if the checks are off), so it equals RepairVolumeIoU
         /// where the repair result is the final one. It is not a guard: Apply(), ResultReason and every other output are
         /// the same with or without it. NaN where it is not computed (off, Apply() false, the input encloses no volume: an
-        /// open sheet has almost no reference solid, and a low value for an open or self-intersecting input may say more about
+        /// open sheet has almost no reference solid; in the fallback of the volume check, #1932, it is 1 - the share of the input's closed parts that the result lacks, as RepairVolumeIoU, and a low value for an open or self-intersecting input may say more about
         /// the reference than about the result, compare it with MeshFidelityMetrics.OuterVolumeIoU, docs/roadmap/alpha-wrap-and-repair.md).
         /// </summary>
         public double ResultVolumeIoU = double.NaN;

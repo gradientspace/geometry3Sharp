@@ -322,7 +322,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void OpenSheetsOnly_NoClosedComponent_Unchanged()
         {
-            // (two opposite sheets: a sample next to a sheet has winding number 0.5, so master finds a solid by has_solid and gives 0, not NaN)
+            // This pins what master does, not a desired answer: two opposite sheets, a sample next to a sheet has winding number 0.5, so
+            // has_solid finds a "solid" and the answer is 0 (refused), not NaN. The fallback is not involved (no closed component).
             DMesh3 sheets = Join(Sheet(0, true), Sheet(60, false));
             Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(sheets, BoxAt(Vector3d.Zero, 1), 0.99, out double iou));
             Assert.Equal(0, iou);
@@ -572,8 +573,73 @@ namespace geometry3Sharp.Tests
             foreach (Similarity sim in Similarity.All().Where(s => s.IsExact)) {
                 var f = Fidelity(Invariance.Transformed(scene, sim), Invariance.Transformed(wrong, sim));
                 Assert.True(f.Compute(), sim.Name);
-                Assert.Equal(f0.VolumeIoU, f.VolumeIoU);
-                Assert.Equal(f0.OuterVolumeIoU, f.OuterVolumeIoU);
+                Assert.Equal(BitConverter.DoubleToInt64Bits(f0.VolumeMissing), BitConverter.DoubleToInt64Bits(f.VolumeMissing));
+                Assert.InRange(f.VolumeMissing, 0.8, 1.0);
+            }
+        }
+
+        // ---- the sampling of the closed parts ----
+
+        // the closed boxes of Parts(n, 40) as one mesh, and the same without its component i
+        static DMesh3 WithoutComponent(DMesh3 m, int i)
+        {
+            var r = new DMesh3(m);
+            foreach (int t in Components(r)[i]) r.RemoveTriangle(t, true, false);
+            return new DMesh3(r, true);
+        }
+
+        [Fact]
+        public void FarParts_DroppingAnyClosedBox_IsRefused()
+        {
+            // 24 closed boxes; each is 2 to 8 % of their volume. (Sampled in the expanded boxes of sample_region only 39 of 100000 samples were in
+            // the solid, and the drops of boxes 4, 7, 12, 20 and 22 were accepted.)
+            DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
+            Assert.Equal(24, Components(closed).Count);
+            foreach (int i in new[] { 0, 4, 7, 10, 12, 20, 22, 23 }) {
+                Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(closed, i), 0.99, out double iou, samples: 30000), "dropped " + i);
+                Assert.InRange(iou, 0.9, 0.995);
+            }
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, closed, 0.99, out double full, samples: 30000));
+        }
+
+        [Fact]
+        public void ManyClosedParts_AnEmptyResultIsRefused_TheFullOneAccepted()
+        {
+            // 100 boxes 50 apart (more than MaxSampledComponents components) and a far sheet that turns the whole inside out
+            var boxes = new List<DMesh3>();
+            for (int i = 0; i < 100; ++i) boxes.Add(BoxAt(new Vector3d(50.0 * i, 0, 0), 0.5));
+            DMesh3 all = Join(boxes.ToArray());
+            DMesh3 scene = Join(all, Sheet(6000, false));
+            Assert.True(WindingContouring.OrientedCopy(scene).TriangleCount == scene.TriangleCount);
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, new DMesh3(), 0.99, out double none, samples: 20000));
+            Assert.False(double.IsNaN(none));
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, all, 0.99, out double full, samples: 20000));
+            Assert.InRange(full, 0.99, 1.0);
+            // one box of 100 missing (1 %) is seen at 0.995
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(all, 37), 0.995, out double one, samples: 40000));
+        }
+
+        // ---- determinism of the rounds of the fallback ----
+
+        [Fact]
+        public void Fallback_SerialOrdersEqualParallel()
+        {
+            DMesh3 scene = Parts(2, 40), closed = ClosedOnly(scene);
+            // an early exit (the shrunk result) and a run through all rounds (one of six boxes missing, at the edge of its threshold)
+            foreach (var (result, min) in new[] { (ShrunkClosed(scene), 0.99), (WithoutComponent(closed, 2), 0.83), (closed, 0.99) }) {
+                bool okP = MeshRepairMetrics.VolumeIoUAtLeast(scene, result, min, out double iouP, samples: 20000);
+                foreach (int order in new[] { 0, -1, 12345 }) {
+                    gParallel.SerialOnThisThread = true;
+                    gParallel.SerialOrderOnThisThread = order;
+                    try {
+                        bool ok = MeshRepairMetrics.VolumeIoUAtLeast(scene, result, min, out double iou, samples: 20000);
+                        Assert.Equal(okP, ok);
+                        Assert.Equal(BitConverter.DoubleToInt64Bits(iouP), BitConverter.DoubleToInt64Bits(iou));
+                    } finally {
+                        gParallel.SerialOnThisThread = false;
+                        gParallel.SerialOrderOnThisThread = 0;
+                    }
+                }
             }
         }
     }
