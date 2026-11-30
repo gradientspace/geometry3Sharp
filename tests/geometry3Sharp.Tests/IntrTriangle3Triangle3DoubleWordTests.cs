@@ -726,8 +726,9 @@ namespace geometry3Sharp.Tests
         [InlineData(true)]
         public void Find_EndPoints_AreCorrectlyRoundedCrossingsOfTheEdges(bool axis)
         {
+            // (900 pairs, 1500 before: 2.3 s alone, 5.6 s in the full run, #1773)
             int segments = 0;
-            foreach (var (a, b) in HitPairs(1500, 21, axis)) {
+            foreach (var (a, b) in HitPairs(900, 21, axis)) {
                 var f = new IntrTriangle3Triangle3(a, b);
                 Assert.True(f.Find());
                 if (f.Type != IntersectionType.Segment) continue;
@@ -744,7 +745,7 @@ namespace geometry3Sharp.Tests
                 Assert.Contains(f.Points[0], cands);
                 Assert.Contains(f.Points[1], cands);
             }
-            Assert.True(segments > 900, "segments " + segments);
+            Assert.True(segments > 540, "segments " + segments);
         }
     }
 }

@@ -30,26 +30,27 @@ namespace geometry3Sharp.Tests
         public void OBJ_DecimalComma_IsNotReadAsThousandsSeparator()
         {
             var warnings = new List<string>();
+            // (a vertex line that does not parse used to be skipped with a warning, which shifted the index of every later vertex, #1869:
+            // now the read fails and names the line)
             IOReadResult r = Read("v 1,5 0 0\nv 2 0 0\nv 0 1 0\nvn 0,5 0 1\nvt 0,25 0\nf 1 2 3\n", "obj", out DMesh3Builder builder, warnings);
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("line 1", r.message);
+            Assert.Contains("1,5", r.message);
             Assert.False(HasVertexWithX(builder, 15));
-            Assert.Contains(warnings, w => w.Contains("1,5"));
-            Assert.Contains(warnings, w => w.Contains("0,5"));
-            Assert.Contains(warnings, w => w.Contains("0,25"));
+            Assert.Empty(builder.Meshes);
         }
 
         [Theory]
         [InlineData("v 0 0,5 0")]               // bad value after a valid one
         [InlineData("v 0 0 0 1 0,5 0")]         // bad vertex color
-        public void OBJ_BadValueLaterInLine_SkipsWholeLine(string badLine)
+        public void OBJ_BadValueLaterInLine_IsAnError(string badLine)
         {
-            // a partly added line would shift the coordinates of all following vertices
+            // skipping the line (as before #1869) shifts the index of every later vertex, a partly added line shifts their coordinates
             var warnings = new List<string>();
             IOReadResult r = Read(badLine + "\nv 1 2 3\nv 4 5 6\nv 7 8 9\nf 1 2 3\n", "obj", out DMesh3Builder builder, warnings);
-            Assert.Equal(IOCode.Ok, r.code);
-            DMesh3 m = builder.Meshes[0];
-            Assert.Equal(3, m.VertexCount);
-            Assert.Equal(new Vector3d(1, 2, 3), m.GetVertex(0));
-            Assert.Equal(new Vector3d(7, 8, 9), m.GetVertex(2));
+            Assert.Equal(IOCode.FileParsingError, r.code);
+            Assert.Contains("line 1", r.message);
+            Assert.Empty(builder.Meshes);
         }
 
         [Fact]

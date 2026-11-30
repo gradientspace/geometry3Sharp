@@ -318,25 +318,23 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void HighValenceVertex_ReadsInLinearTime()
         {
-            // the duplicate-edge check must not be quadratic in the valence. No bound on the runner's speed (#1623: 3.5 s against 2 s on a loaded net48 runner, a
-            // linear read of 30000 triangles takes about 10 ms): the read of 4 times the valence takes at most 10 times as long as the read of the smaller fan
-            // (linear: 4, quadratic: 16), each the best of 5 reads taken alternately, with a floor of 5 ms for the smaller one
+            // the duplicate-edge check must not be quadratic in the valence (#1623). Counted, not timed (#1942: a wall-time ratio flaked on a loaded runner):
+            // the steps of the check for 4 times the valence are about 4 times as many (linear: 4, quadratic: 16)
             const int nSmall = 7500, nLarge = 30000;
-            byte[] small = Store(Fan(nSmall)), large = Store(Fan(nLarge));
-            double bestSmall = double.MaxValue, bestLarge = double.MaxValue;
-            for (int rep = 0; rep < 6; ++rep) {          // (the first round is the warm-up: JIT)
-                foreach (var (data, n) in new[] { (small, nSmall), (large, nLarge) }) {
-                    var timer = System.Diagnostics.Stopwatch.StartNew();
-                    DMesh3Builder builder;
-                    IOReadResult r = Read(data, out builder);
-                    double ms = timer.Elapsed.TotalMilliseconds;
-                    Assert.True(r.code == IOCode.Ok, r.message);
-                    Assert.Equal(n - 1, builder.Meshes.Single().TriangleCount);
-                    if (rep == 0) continue;
-                    if (n == nSmall) bestSmall = Math.Min(bestSmall, ms); else bestLarge = Math.Min(bestLarge, ms);
-                }
+            long Steps(int n)
+            {
+                byte[] data = Store(Fan(n));
+                gSerialization.DuplicateEdgeCheckSteps = 0;
+                DMesh3Builder builder;
+                IOReadResult r = Read(data, out builder);
+                Assert.True(r.code == IOCode.Ok, r.message);
+                Assert.Equal(n - 1, builder.Meshes.Single().TriangleCount);
+                return gSerialization.DuplicateEdgeCheckSteps;
             }
-            Assert.True(bestLarge < 10 * Math.Max(bestSmall, 5), nSmall + " triangles " + bestSmall + " ms, " + nLarge + " triangles " + bestLarge + " ms: not linear");
+            long small = Steps(nSmall), large = Steps(nLarge);
+            Assert.True(small > 0, "the counter does not run");
+            double ratio = (double)large / small;
+            Assert.True(ratio > 3.5 && ratio < 4.5, nSmall + " triangles " + small + " steps, " + nLarge + " triangles " + large + " steps (ratio " + ratio + "): not linear");
         }
 
         [Theory]
