@@ -70,7 +70,9 @@ namespace g3
 	/// 
 	/// Reads v (optionally with r g b vertex colors), vn, vt and f lines (polygons are fan-triangulated,
 	/// negative indices are supported), "g" groups as triangle groups, and with ReadOptions.ReadMaterials
-	/// mtllib/usemtl materials (set <see cref="MTLFileSearchPaths"/>). "o" objects are ignored, so all objects
+	/// mtllib/usemtl materials (set <see cref="MTLFileSearchPaths"/>; an mtllib name is read only from inside a search
+	/// path: rooted names and names that leave it with ../ are refused with a warning, symbolic links are not resolved, a link
+	/// inside the directory is followed). "o" objects are ignored, so all objects
 	/// become one mesh. A v, vn, vt or f line that fails to parse, a face with fewer than 3 vertices or with a vertex index the file
 	/// does not have, and a v or vn line with too few coordinates return <see cref="IOCode.FileParsingError"/> naming the line (nothing is
 	/// appended to the builder); other lines that fail to parse are skipped with a warning. A file without vertices or
@@ -497,13 +499,16 @@ namespace g3
                             emit_warning("Materials requested but Material Search Paths not initialized!");
 						string sMTLPathString = (tokens.Length == 2) ? tokens[1] :
 							line.Substring( line.IndexOf(tokens[1]) );
-						string sFile = FindMTLFile(sMTLPathString);
+						bool bRefused;
+						string sFile = FindMTLFile(sMTLPathString, out bRefused);
                         if (sFile != null) {
-                            IOReadResult result = ReadMaterials(sFile);
+                            IOReadResult result = ReadMaterials(sFile, WarningText(sMTLPathString));
                             if (result.code != IOCode.Ok)
-                                emit_warning("error parsing " + sFile + " : " + result.message);
-                        } else
-							emit_warning("material file " + sMTLPathString + " could not be found in material search paths");
+                                emit_warning("error parsing " + WarningText(sMTLPathString) + " : " + result.message);
+                        } else if (bRefused)
+                            emit_warning("material file " + WarningText(sMTLPathString) + " is not read: only files inside the directory of the OBJ file are read");
+                        else
+							emit_warning("material file " + WarningText(sMTLPathString) + " could not be found in material search paths");
 
                     } else if (tokens[0] == "usemtl" && options.ReadMaterials) {
                         activeMaterial = find_material(tokens[1]);
@@ -656,15 +661,54 @@ namespace g3
         }
 
 
-		string FindMTLFile(string sMTLFilePath) {
+		// The material file named by an mtllib line is read only from inside a search path (the directory of the OBJ file): a
+		// rooted name (absolute path, other drive, UNC) and a name that leaves the directory (../) are refused, as the glTF reader
+		// does for its buffers, so an OBJ cannot make the reader open another local file. Symbolic links are not resolved: a
+		// linked file or subdirectory inside the directory is trusted.
+		string FindMTLFile(string sMTLFilePath, out bool bRefused) {
+			bRefused = false;
+			if ( string.IsNullOrEmpty(sMTLFilePath) || sMTLFilePath.IndexOf('\0') >= 0 || Path.IsPathRooted(sMTLFilePath) ) {
+				bRefused = true;
+				return null;
+			}
+			StringComparison cmp = (Path.DirectorySeparatorChar == '\\') ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 			foreach ( string sPath in MTLFileSearchPaths ) {
-				string sFullPath = Path.Combine(sPath, sMTLFilePath);
-				if ( File.Exists(sFullPath) )
+				string sFullPath;
+				try {
+					string sRoot = Path.GetFullPath(string.IsNullOrEmpty(sPath) ? "." : sPath);     // ("" is the directory of a bare relative file name)
+					if ( sRoot.EndsWith(Path.DirectorySeparatorChar.ToString()) == false )
+						sRoot += Path.DirectorySeparatorChar;
+					sFullPath = Path.GetFullPath(Path.Combine(sRoot, sMTLFilePath));
+					if ( sFullPath.StartsWith(sRoot, cmp) == false ) {
+						bRefused = true;
+						continue;
+					}
+				} catch ( Exception ) {         // (an invalid character in the name or in the search path)
+					bRefused = true;
+					continue;
+				}
+				if ( File.Exists(sFullPath) ) {
+					bRefused = false;
 					return sFullPath;
+				}
 			}
 			return null;
 		}
 
+        // text of a material file as it goes into a warning: short, printable ASCII only, so a warning cannot carry the
+        // content of a file that is not a material file
+        static string WarningText(string s)
+        {
+            if ( s == null )
+                return "";
+            const int nMax = 40;
+            var sb = new System.Text.StringBuilder();
+            for ( int i = 0; i < s.Length && i < nMax; ++i )
+                sb.Append(s[i] >= 0x20 && s[i] < 0x7F ? s[i] : '?');
+            if ( s.Length > nMax )
+                sb.Append("...");
+            return sb.ToString();
+        }
 
 
         /// <summary>
@@ -673,8 +717,14 @@ namespace g3
         /// </summary>
 		public IOReadResult ReadMaterials(string sPath)
 		{
+            return ReadMaterials(sPath, sPath);
+		}
+
+        // sLabel: the name of the file in warnings (for an mtllib line the name as written in the OBJ, not the path on this host)
+		IOReadResult ReadMaterials(string sPath, string sLabel)
+		{
             if (nWarningLevel >= 1)
-                emit_warning("[OBJReader] ReadMaterials " + sPath);
+                emit_warning("[OBJReader] ReadMaterials " + sLabel);
 
             StreamReader reader;
             try {
@@ -706,7 +756,7 @@ namespace g3
                             curMaterial.id = Materials.Count;
 
                             if (Materials.ContainsKey(curMaterial.name))
-                                emit_warning("Material file " + sPath + " / material " + curMaterial.name + " : already exists in Material set. Replacing.");
+                                emit_warning("Material file " + sLabel + " / material " + WarningText(curMaterial.name) + " : already exists in Material set. Replacing.");
                             if (nWarningLevel >= 1)
                                 emit_warning("[OBJReader] parsing material " + curMaterial.name);
 
@@ -759,10 +809,10 @@ namespace g3
                         } else if (tokens[0] == "refl") {
     						if (curMaterial != null) curMaterial.refl = parse_mtl_path(line,tokens);
                         } else {
-                            emit_warning("unknown material command " + tokens[0]);
+                            emit_warning("unknown material command " + WarningText(tokens[0]));
                         }
                     } catch (Exception e) {
-                        emit_warning("error parsing material file " + sPath + " line: " + line + ", exception " + e.Message);
+                        emit_warning("error parsing material file " + sLabel + " line: " + WarningText(line) + ", exception " + WarningText(e.Message));
                     }
 
                 }
