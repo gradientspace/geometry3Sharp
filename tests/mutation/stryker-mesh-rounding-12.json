@@ -6,7 +6,7 @@
     ],
     "target-framework": "net10.0",
     "mutate": [
-      "**/mesh_ops/MeshRoundingRepair.cs{98308..115398}"
+      "**/mesh_ops/MeshRoundingRepair.cs{98752..115842}"
     ],
     "test-case-filter": "(FullyQualifiedName~MeshRoundingRepairTests&FullyQualifiedName!~MeshRoundingRepairTestsPositionSearch)|FullyQualifiedName~ExactMeshBooleanTests.|FullyQualifiedName~MeshRoundingRepairStrategyTests|FullyQualifiedName~ExactBooleanSurvivorTests|FullyQualifiedName~ExactBooleanIssueCasesTests|FullyQualifiedName~ExactBooleanByDesignTests|FullyQualifiedName~SafeRoundingBoundTests|FullyQualifiedName~ExactBooleanPropertyFindings|FullyQualifiedName~RoundingSerialWorkTests.IntersectionsAcrossBlocks|FullyQualifiedName~RoundingSerialWorkTests.PiercingTriangleAtABlockBorder|FullyQualifiedName~RoundingSerialWorkTests.Field_Clean|FullyQualifiedName~RoundingSeparatingAxesTests.ApartPairs_AreExactlyTheBoxPairsApartByTheAxesOfEitherTriangle|FullyQualifiedName~RoundingSeparatingAxesTests.CheckMode_EveryDroppedPairIsTestedExactly_CountsAreThoseWithoutTheAxes|FullyQualifiedName~RoundingSeparatingAxesTests.AboveTheSizeLimit_NoAxes_SameResult",
     "ignore-methods": [
