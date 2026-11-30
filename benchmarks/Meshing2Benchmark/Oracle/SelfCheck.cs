@@ -1268,6 +1268,16 @@ namespace Meshing2Acceptance
                 BadTriangles = new[] { 0, 1, 2 },
                 Subsegments = new List<SubsegmentOutput> { new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 2), new SubsegmentOutput(2, 4), new SubsegmentOutput(4, 3), new SubsegmentOutput(3, 0) } };
             Reject("acute skinny triangle touching locked edge is not excused by CircumcentreBehindLocked", Violation.AngleBelowBound, acuteSkinnyIn, acuteSkinnyOut, M3());
+            // one obtuse triangle (0,0) (64,0) (32,8): apex angle about 151.9 degrees, circumcentre below the splittable base
+            var obtuseIn2 = Points(0, 0, 64, 0, 32, 8);
+            for (int i = 0; i < 3; ++i) obtuseIn2.Segments.Add(new SegmentInput(i, (i + 1) % 3));
+            var obtuseTris2 = new[] { new[] { 0, 1, 2 } };
+            Mesh2Output ObtuseOut2(int[] bad) => new Mesh2Output {
+                Status = Mesh2Status.Success, VX = obtuseIn2.X, VY = obtuseIn2.Y, InputToVertex = new[] { 0, 1, 2 },
+                Triangles = obtuseTris2, Neighbours = NeighboursOf(obtuseTris2), TriangleLabels = new[] { 0 }, BadTriangles = bad,
+                Subsegments = new List<SubsegmentOutput> { new SubsegmentOutput(0, 1), new SubsegmentOutput(1, 2), new SubsegmentOutput(2, 0) } };
+            Reject("an angle of 151.9 degrees above a bound of 120", Violation.MaxAngleAboveBound, With(obtuseIn2, i => i.MaxAngleDeg = 120), ObtuseOut2(new[] { 0 }), M3());
+            Accept("an angle of 151.9 degrees below a bound of 160", With(obtuseIn2, i => i.MaxAngleDeg = 160), ObtuseOut2(new int[0]), M3());
             Mesh2Output S_Of(Mesh2Output src, Action<Mesh2Output> edit) { var o = Clone(src); edit(o); return o; }
             var bigFree = Points(0, 0, 64, 0, 32, 8);
             bigFree.MaxArea = 1;
