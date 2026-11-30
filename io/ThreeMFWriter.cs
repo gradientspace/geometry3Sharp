@@ -44,6 +44,9 @@ namespace g3
         /// </summary>
         public IOWriteResult Write(Stream stream, List<WriteMesh> vMeshes, WriteOptions options)
         {
+            IOWriteResult nonFinite;
+            if (MeshIOUtil.CheckFinite(vMeshes, options, false, false, false, out nonFinite) == false)
+                return nonFinite;      // a coordinate that is not finite: the file would be unusable (#1873)
             using (ZipArchive zip = new ZipArchive(stream, ZipArchiveMode.Create, true)) {
                 write_text_entry(zip, "[Content_Types].xml",
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
