@@ -34,8 +34,9 @@ namespace geometry3Sharp.Tests
             Assert.True(options.StepsRun >= 1, "no step ran: " + chain);
         }
 
-        // Nightly: the run is the check (hundreds of chains: a chain takes 0.8 s on average with the repeated runs, up to 13 s with MeshOffset on a
-        // large input, 1500 chains are about 20 minutes, within the 90 minute budget of the job); the seeds are fixed, so a failure is reproduced by its chain text
+        // Nightly: the run is the check (hundreds of chains: a chain takes 0.85 s on average with the repeated runs and the frames, up to 13 s with
+        // MeshOffset on a large input, 1500 chains are about 21 minutes, within the 90 minute budget of the job); the seeds are fixed, so a failure is
+        // reproduced by its chain text. Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles)
         [Fact]
         [Trait("Category", "Nightly")]
         public void Nightly_FixedSeedBudget()

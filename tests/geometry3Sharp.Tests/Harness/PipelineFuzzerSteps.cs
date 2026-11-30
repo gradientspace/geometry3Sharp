@@ -53,7 +53,9 @@ namespace geometry3Sharp.Tests
             o.Compute();
             switch (o.ResultStatus) {
                 case MeshOffset.Status.Success:
-                    return new FuzzStepResult { Mesh = o.Result, Keeps = true, Solid = true, UnorderedIds = true };
+                    // Success promises a closed, manifold mesh; a clean solid only where it says so (SelfIntersectionFree: false in some frames, eg
+                    // a far translation, with the same mesh otherwise), and then NotCleanReason must agree with the flag
+                    return new FuzzStepResult { Mesh = o.Result, Keeps = true, Solid = o.SelfIntersectionFree, UnorderedIds = true };
                 case MeshOffset.Status.Empty:
                     if (d < 0) return FuzzStepResult.Skip();        // the inset is beyond the thickness: documented
                     return FuzzStepResult.Fail("Empty for an outset");
