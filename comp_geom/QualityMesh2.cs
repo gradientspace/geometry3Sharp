@@ -1325,16 +1325,21 @@ namespace g3
             {
                 cav.Clear(); next.Clear(); outerOf.Clear(); ring.Clear();
                 int tag = int.MinValue;
-                // Stryker disable once all: v is free (FreeSteiner: no constrained edge at v), so its star's triangles are joined across
-                // unconstrained edges, and tags change only across constrained edges: one tag on v's star; the test is a guard only
-                foreach (int e in k.Star(v)) { int t = e / 3; if (tag == int.MinValue) tag = k.Tag[t]; else if (k.Tag[t] != tag) return false; cav.Add(t); }
+                foreach (int e in k.Star(v)) { tag = k.Tag[e / 3]; break; }
+                foreach (int e in k.Star(v)) {
+                    int t = e / 3;
+                    // Stryker disable once Statement: v is free (FreeSteiner: no constrained edge at v), so its star's triangles are joined
+                    // across unconstrained edges, and tags change only across constrained edges: one tag on v's star; a guard only
+                    if (k.Tag[t] != tag) return false;
+                    cav.Add(t);
+                }
                 foreach (int e in k.Star(w)) { int t = e / 3; if (k.Tag[t] != tag) return false; cav.Add(t); }
                 // the cavity's boundary: the edges of its triangles with neither end v nor w, counter-clockwise
                 foreach (int t in cav)
                     for (int e = 3 * t; e < 3 * t + 3; ++e) {
                         int a = k.V[e], c = k.V[Next(e)];
                         if (a == v || a == w || c == v || c == w) continue;
-                        // Stryker disable once all: covered by the ring checks below: if the boundary touches itself at a, two of its edges
+                        // Stryker disable once Statement: covered by the ring checks below: if the boundary touches itself at a, two of its edges
                         // leave a and the overwrite drops one, a -> b; b is the end of no other boundary edge, so the walk from start never
                         // reaches b: it closes with fewer than next.Count vertices, or never closes (ring.Count > next.Count): refused
                         if (next.ContainsKey(a)) return false;   // (the boundary touches itself: not a simple polygon)
