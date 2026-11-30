@@ -39,6 +39,25 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void StoppedSolidify_IsJudgedAgainAfterItsPostProcess()
+        {
+            // the solidify stops on self-intersections (a contour left unrepaired by the test seam of DualContouring), the wrap at alpha =
+            // diagonal / 10 is refused (WrapPartNotKept), so the solidify is finished after all: its finished result is judged again, the
+            // 12 plates (diagonal about 2) next to a sphere of radius 1 at x = 5 span fewer than 16 cells at resolution 16
+            DMesh3 m = MeshRobustRepairTests.ThinPlates(6);
+            DMesh3 s = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
+            MeshTransforms.Translate(s, new Vector3d(5, 0, 0));
+            MeshEditor.Append(m, s);
+            var rr = new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16, WrapRelativeAlpha = 10, WrapRelativeOffset = 100 };
+            bool ok = MeshRobustRepairTests.WithUnrepairedContour(() => rr.Apply());
+            Assert.True(rr.PhaseMilliseconds.ContainsKey("solidify.finish"));
+            Assert.Equal(MeshRobustRepair.WrapPartNotKept, rr.WrapReason);
+            Assert.False(ok);
+            Assert.Equal(MeshRobustRepair.SolidifyTooCoarse + "; self-intersections", rr.ResultReason);
+            Assert.True(rr.UsedSolidify);
+        }
+
+        [Fact]
         public void MinVolumeIoUZero_TurnsTheGuardOff()
         {
             // the guard is one of the checks against the input: off with them (the blob of master)
