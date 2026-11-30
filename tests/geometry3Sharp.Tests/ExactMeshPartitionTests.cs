@@ -1426,7 +1426,14 @@ namespace geometry3Sharp.Tests
 
             Assert.True(pPar1.Compute(), $"{name} par1: {pPar1.Error}");
             Assert.True(pPar2.Compute(), $"{name} par2: {pPar2.Error}");
-            Assert.True(pSer.Compute(), $"{name} ser: {pSer.Error}");
+
+            bool prevSerial = gParallel.SerialOnThisThread;
+            gParallel.SerialOnThisThread = true;
+            try {
+                Assert.True(pSer.Compute(), $"{name} ser: {pSer.Error}");
+            } finally {
+                gParallel.SerialOnThisThread = prevSerial;
+            }
 
             AssertBitIdenticalPartitions(pPar1, pPar2);
             AssertBitIdenticalPartitions(pPar1, pSer);
