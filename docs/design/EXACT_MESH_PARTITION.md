@@ -1,6 +1,6 @@
 # Design Specification: Patch Cell-Graph DFS (`4A-1`) & Multi-Material Cellular Complexes (`2B` — `ExactMeshPartition`)
 
-> **Status:** Draft — revised after coordinator delta review and awaiting owner sign-off before Tier-L implementation (2026-11-30, Berlin).
+> **Status:** Owner signed off (2026-11-30, Berlin: `Rule = LowestIndexWins`, `AbsorbThinCells = true`, two separate PRs); Stage 3A (`4A-1`) implemented, Stage 3B (`2B` `ExactMeshPartition`) next.
 > **Tier:** L (touches `mesh_ops/ExactMeshBoolean.cs`, adds `mesh_ops/ExactMeshPartition.cs`; requires bounds/combinatorial review, independent oracle acceptance, and mutation gate).
 > **Owner decisions recorded (2026-11-29):**
 > - The 2026-11-16 boolean speed stop was lifted completely, so `4A-1` inside `ExactMeshBoolean` is no longer blocked by it.
@@ -420,8 +420,8 @@ Engineering requirements for the production implementation:
 
 ---
 
-## 7. Open Decisions for Owner Sign-Off
+## 7. Owner Sign-Off Decisions (Decided 2026-11-30)
 
-1. **Default `Rule` (`LowestIndexWins` vs `HighestIndexWins`):** Proposed default is `LowestIndexWins` (matching `ExactMeshBoolean`'s coplanar stack rank where lower input index wins), with `HighestIndexWins` (painter's / geological strata order) as a one-line enum switch. Confirm?
-2. **`AbsorbThinCells` default (`true` vs `false`):** Proposed default is `true` (restricted strictly to `shared = 3` collapsed cells with exact thickness $\le 4 \cdot \operatorname{ulp}(\text{cellMaxAbs})$, matching `SafeRounding`'s 4-ulp sub-resolution rule, with every absorbed cell listed in `AbsorbedCells`; note the threshold is not translation- or rotation-invariant, see §3.3 requirement 5). Confirm?
-3. **Implementation PR structure:** Land Stage 3A (`4A-1` in `ExactMeshBoolean.cs`) and Stage 3B (`2B` `ExactMeshPartition.cs`) as **two clean commits in one PR** (per `docs/AGENT_WORKFLOW.md` §2) or **two separate PRs** (`4A-1` first, then `2B`)?
+1. **Default `Rule`:** **`LowestIndexWins`** (confirmed 2026-11-30; matches `ExactMeshBoolean`'s coplanar stack rank, with `HighestIndexWins` available as an enum switch).
+2. **`AbsorbThinCells` default:** **`true`** (confirmed 2026-11-30; restricted strictly to `shared = 3` collapsed cells with exact thickness $\le 4 \cdot \operatorname{ulp}(\text{cellMaxAbs})$, with every absorbed cell listed in `AbsorbedCells`).
+3. **Implementation PR structure:** **Two separate PRs** (confirmed 2026-11-30): Stage 3A (`4A-1` in `ExactMeshBoolean.cs`) first, then Stage 3B (`2B` `ExactMeshPartition.cs`).
