@@ -41,6 +41,25 @@ namespace geometry3Sharp.Tests
             Assert.Null(qr.Result);
         }
 
+        // a closed input whose first run is not closed is run again on a refined copy (ClosedOutputGuard): a throw there left the first
+        // run's status (eg Success with an open Result, and the backstop never ran). The size function throws only at points that are
+        // not vertices of the input, ie at the midpoints of the refined copy
+        [Fact]
+        public void AThrowInTheSecondRunOfTheClosedOutputGuard_LeavesNotComputed()
+        {
+            DMesh3 box = QuadBooleanScenarioShapes.Box(Vector3d.Zero, Vector3d.One, 11);
+            const double t = 0.1;        // (QuadRemesherCoarseInputGuardTests: the 11-vertex box at 0.1 takes the second run)
+            var input = new System.Collections.Generic.HashSet<Vector3d>(box.Vertices());
+            var plain = new QuadRemesher(new DMesh3(box)) { TargetEdgeLength = t, SizeFunction = p => t };
+            Assert.Equal(QuadRemeshStatus.Success, plain.Compute());
+            Assert.True(plain.RefinementSplits > 0, "the guard's second run must be taken for this input");
+            var qr = new QuadRemesher(box) { TargetEdgeLength = t, SizeFunction = p => input.Contains(p) ? t : throw new InvalidOperationException("refined") };
+            var e = Assert.Throws<InvalidOperationException>(() => qr.Compute());
+            Assert.Equal("refined", e.Message);
+            Assert.Equal(QuadRemeshStatus.NotComputed, qr.Status);
+            Assert.Null(qr.Result);
+        }
+
         [Fact]
         public void RefusedBeforeTheField_FieldStatusIsNotComputed()
         {

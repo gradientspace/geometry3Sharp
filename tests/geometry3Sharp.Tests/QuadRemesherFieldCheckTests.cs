@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using g3;
 using gs;
 using Xunit;
@@ -56,6 +57,23 @@ namespace geometry3Sharp.Tests
             Assert.Equal(QuadRemeshStatus.Success, qc.Compute());
             Assert.Equal(qr.Result.VertexCount, qc.Result.VertexCount);
             Assert.Equal(qr.Result.FaceCount, qc.Result.FaceCount);
+            // the same vertex ids but a triangle less
+            DMesh3 holed = new DMesh3(m);
+            holed.RemoveTriangle(holed.TriangleIndices().First(), false, false);
+            var fh = new CrossField(holed);
+            Assert.Equal(CrossFieldStatus.Success, fh.Compute());
+            Assert.Equal(QuadRemeshStatus.InvalidInput, new QuadRemesher(m) { Field = fh, TargetEdgeLength = 0.25 }.Compute());
+        }
+
+        // the bounds of the option checks are valid values: MiddleRegularization 1e-6, MismatchLimit +infinity (no filter), CollapseLength 0,
+        // a negative SizeAdaptationMinGain (the size field may raise the curl), MaxFaceSides 3, Sweeps 0
+        [Fact]
+        public void QuadRemesher_BoundaryValues_AreAccepted()
+        {
+            var qr = new QuadRemesher(CrossFieldShapes.UnitSphere()) { TargetEdgeLength = 0.25, MiddleRegularization = 1e-6, MismatchLimit = double.PositiveInfinity,
+                CollapseLength = 0, SizeAdaptationMinGain = -0.5, MaxFaceSides = 3, Sweeps = 0 };
+            Assert.NotEqual(QuadRemeshStatus.InvalidInput, qr.Compute());
+            Assert.NotEqual(QuadRemeshStatus.NotComputed, qr.Status);
         }
 
         [Theory]
@@ -68,7 +86,6 @@ namespace geometry3Sharp.Tests
         [InlineData("CollapseLength", double.NaN)]
         [InlineData("CollapseLength", -0.1)]
         [InlineData("SizeAdaptationMinGain", double.NaN)]
-        [InlineData("SizeAdaptationMinGain", -0.1)]
         public void QuadRemesher_InvalidOption_IsInvalidInputNamingIt(string option, double value)
         {
             var qr = new QuadRemesher(CrossFieldShapes.UnitSphere()) { TargetEdgeLength = 0.25 };

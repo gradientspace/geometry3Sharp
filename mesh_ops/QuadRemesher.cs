@@ -13,7 +13,7 @@ namespace gs
         Success = 0,
         /// <summary>
         /// no mesh, a TargetEdgeLength that is not positive and finite, invalid CreaseAngleDegrees, an invalid option (MaxFaceSides below 3,
-        /// Sweeps negative, MiddleRegularization below 1e-6 or NaN, MismatchLimit, CollapseLength or SizeAdaptationMinGain negative or NaN),
+        /// Sweeps negative, MiddleRegularization below 1e-6 or NaN, MismatchLimit or CollapseLength negative or NaN, SizeAdaptationMinGain NaN),
         /// a Field of a mesh with other vertex ids or triangles, or incompatible options; Error names the cause
         /// </summary>
         InvalidInput = 1,
@@ -93,7 +93,11 @@ namespace gs
     public class QuadRemesher
     {
         public DMesh3 Mesh;
-        /// <summary> optional: a computed cross field of Mesh or of a copy of it (one that was not computed successfully is FieldFailed, one of a mesh with other vertex ids or triangle count InvalidInput) </summary>
+        /// <summary>
+        /// optional: a computed cross field of Mesh or of a copy of it. One that was not computed successfully is FieldFailed; one whose mesh
+        /// has another MaxVertexID, vertex count or triangle count (or no mesh) is InvalidInput. Nothing else is verified: a field of another
+        /// mesh with the same ids and counts is taken
+        /// </summary>
         public CrossField Field;
         /// <summary> the edge length of the quads </summary>
         public double TargetEdgeLength = 0;
@@ -318,7 +322,7 @@ namespace gs
             if (!(MiddleRegularization >= 1e-6)) return Fail(QuadRemeshStatus.InvalidInput, "MiddleRegularization must be at least 1e-6");
             if (!(MismatchLimit >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "MismatchLimit must be non-negative (NaN turned the filter off)");
             if (!(CollapseLength >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "CollapseLength must be non-negative");
-            if (!(SizeAdaptationMinGain >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "SizeAdaptationMinGain must be non-negative (NaN never applied the size field)");
+            if (double.IsNaN(SizeAdaptationMinGain)) return Fail(QuadRemeshStatus.InvalidInput, "SizeAdaptationMinGain is NaN (it never applied the size field)");
             if (PreserveCreases && PureQuads) return Fail(QuadRemeshStatus.InvalidInput, "PreserveCreases and PureQuads cannot be combined (the pure-quad repair does not keep the feature curves)");
             if (SizeAdaptation != SizeAdaptationMode.Off) {
                 if (SizeAdaptation != SizeAdaptationMode.Scale && SizeAdaptation != SizeAdaptationMode.ScaleAndRotation) return Fail(QuadRemeshStatus.InvalidInput, "unknown SizeAdaptation");
@@ -332,6 +336,10 @@ namespace gs
             bool closed = caller.IsClosed();
             ComputeStages();
             if (ClosedOutputGuard && closed && Field == null && Frames == null && (Status == QuadRemeshStatus.NoFaces || (Status == QuadRemeshStatus.Success && HasBoundary(Result)))) {
+                // (a throw in the refinement or the second run leaves NotComputed and no Result, not the first run's status, #1786)
+                QuadRemeshStatus firstStatus = Status; DPolyMesh firstResult = Result;
+                Status = QuadRemeshStatus.NotComputed; Result = null;
+                bool taken = false;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 int splits;
                 DMesh3 fine = RefinedCopy(caller, 0.5 * TargetEdgeLength, out splits);
@@ -343,7 +351,7 @@ namespace gs
                     second.ResetResults();
                     second.ComputeStages();
                     // taken if it succeeds and is closed, or if the first run had no result at all (then the backstop judges it)
-                    if (second.Status == QuadRemeshStatus.Success && (!HasBoundary(second.Result) || Result == null)) {
+                    if (second.Status == QuadRemeshStatus.Success && (!HasBoundary(second.Result) || firstResult == null)) {
                         double f = FieldSeconds, ps = PositionSeconds, e = ExtractSeconds;
                         foreach (System.Reflection.FieldInfo fi in typeof(QuadRemesher).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
                             fi.SetValue(this, fi.GetValue(second));
@@ -351,8 +359,10 @@ namespace gs
                         RefinementSplits = splits;
                         // the times of both runs (and the refinement) are counted
                         FieldSeconds += f; PositionSeconds += ps; ExtractSeconds += e; RefinementSeconds = refineSeconds;
+                        taken = true;
                     }
                 }
+                if (!taken) { Status = firstStatus; Result = firstResult; }
             }
             // the backstop: a closed input whose result has a boundary (a dropped face or another hole) is not a success
             if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && closed && HasBoundary(Result))
@@ -444,7 +454,7 @@ namespace gs
             if (!cf.Success)
                 return Fail(QuadRemeshStatus.FieldFailed, cf.Status == CrossFieldStatus.NotComputed ? "the given Field was not computed (call its Compute() first)" : cf.Error);
             // the field is indexed by the vertex ids of its mesh: one of a mesh with other ids or triangles is refused (a copy of Mesh is fine)
-            if (cf.Mesh != Mesh && (cf.Mesh.MaxVertexID != Mesh.MaxVertexID || cf.Mesh.VertexCount != Mesh.VertexCount || cf.Mesh.TriangleCount != Mesh.TriangleCount))
+            if (cf.Mesh == null || cf.Mesh != Mesh && (cf.Mesh.MaxVertexID != Mesh.MaxVertexID || cf.Mesh.VertexCount != Mesh.VertexCount || cf.Mesh.TriangleCount != Mesh.TriangleCount))
                 return Fail(QuadRemeshStatus.InvalidInput, "Field is a cross field of another mesh (other vertex ids or triangles)");
             var pf = new PositionField(Mesh, cf) {
                 TargetEdgeLength = TargetEdgeLength, Sweeps = Sweeps, Parallel = Parallel, CornerAngleDegrees = CornerAngleDegrees,
