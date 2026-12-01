@@ -1797,6 +1797,12 @@ Limit on the budget's coarsening (`MeshAlphaWrap.MaxAlphaCoarsening`, `MeshRobus
 (then the result can be above the budget). Configurations `D` (budget 300000, cap 1.5) and `E` (cap 1.2) of `alpha_defaults.py`;
 `alpha-defaults.yml` takes an `ids` input (space-separated mesh ids of the list) for a run on a few meshes.
 
+Repair mode (`repair_mode` input, `alpha_defaults.py run --repair-mode`): `wrappipe` (default, every configuration as above) or
+`robust` (`MeshRobustRepair` as a whole, eg an A/B of a volume-check change at two refs on the same meshes). `robust` reads only the
+budget and the coarsening cap of the configurations, so it takes `A`, `C`, `D` and `E` only (`B`, `F`, `G` would equal `A`). The
+list is fixed (`REPAIR_MODES`; the workflow validates against the same list, `test_alpha_defaults.py` checks both). The rows carry
+`repair_mode`; the summary's wrap columns do not apply to `robust` rows (`wrap not Success` counts each of them).
+
 Snap back onto the input (`MeshAlphaWrap.SnapToInput`, #1478; `BENCH_WRAP_SNAP=1` in `wrappipe`): configuration `G` of
 `alpha_defaults.py` (A + the snap). The snapped wrap is the pipeline's result, not simplified (the simplification keeps clear of the
 input, which the snapped wrap touches at every moved vertex). The row gets the snap report (`snap_vertices`, `snap_moved_fully`,
