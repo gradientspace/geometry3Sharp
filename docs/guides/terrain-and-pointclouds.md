@@ -24,7 +24,7 @@ This guide covers height grids (DGM/DTM) and error-certified TIN generation (`He
 - **Input / mutability:** Takes toe lines (`SlopeToe`) and a terrain `DMesh3` height field; generates slope surface, catch lines, target-height bench lines, volumes/areas, and composite terrain.
 - **Guarantees & limits:**
   - **Never steeper than specified:** Every output triangle is verified exactly against its slope and supporting toe. Any uncertifiable design fails with `SlopeViolation` (`StatusKinds.NotCertified`) rather than returning an invalid slope.
-  - **Tolerance-certified composite:** Composite stays within `Tolerance` (required; no library default) of the theoretical cut/fill clamp (`max(S_fill, min(T, S_cut))`), except for catch-point step shifts bounded by `2 * UsedMinFeatureSize` (certified per composite).
+  - **Tolerance-certified composite:** Composite stays within `Tolerance` (required; no library default) of the theoretical cut/fill clamp (`max(S_fill, min(T, S_cut))`), except for catch-point step shifts of up to `2 * UsedMinFeatureSize`; where cut and fill slopes meet at a toe crossing (`Directions.Auto`) the shift can be larger by the snap of the two catch points onto each other (up to 1e-4 of the toes' size). The shift is measured per composite and included in `CatchLine.ProvenUncertainty`.
   - **Catch-line accuracy:** Reports both local `CatchLine.Uncertainty` and certified `CatchLine.ProvenUncertainty` (checked against `RequiredCatchLineAccuracy`), plus `CatchLineBandWithoutLine` where slope and terrain approach within the uncertainty band away from the catch line.
   - **Determinism:** Independent of toe-piece ordering; single-threaded; bit-identical under power-of-two scaling.
 - **Example:** [TerrainSlopeExample.cs](../examples/TerrainSlopeExample.cs)
@@ -95,7 +95,7 @@ Set `BandBoundaries` on a `TerrainCellVolumes` before `Compute()` to split every
 
 `TerrainSafetyLines.Status == Success` means that the lines were drawn; what they guarantee depends on the mode (#1833):
 
-- **Horizontal:** the lines lie within `Tolerance` of `SafetyDistance` (chords of arcs inside it).
+- **Horizontal:** the line's vertices lie on `SafetyDistance`, and the line is never more than `Tolerance` inside it (chords of arcs). It is not bounded outside: across the inner side of a crest corner the chords lie farther out (on the safe side; 0.09 at the default `Tolerance` of 0.01 on a right-angled corner at 8 m).
 - **Guaranteed:** the lines lie on the safe side (`MinLineDistance >= SafetyDistance`, the straight 3D distance, exact). That they lie at most `ExcessTolerance` beyond it holds only if `Certified` is true: with `RequireCertified` false (the default) an uncertified result is still `Success`, with `MaxExcess` possibly infinite. Check `Certified`, or set `RequireCertified` to get `NotCertified` instead.
 - **Failures:** `Error` names the cause of a failed `Compute()` (null after a success). A null terrain or a source vertex id that is not a vertex of the terrain is `InvalidInput`; a `SteinerPoints` whose certificate graph would exceed `MaxCertifySteps` nodes is `TooLarge` (it threw before, #1786).
 - **Units:** `Tolerance` (0.01) and `ExcessTolerance` (0.2) are absolute lengths in the terrain's units (1 cm and 20 cm for metres), not relative to `SafetyDistance`: set them for other units or scales. Or opt in with `TolerancesRelativeToSafetyDistance = true`: then they are `SafetyDistance / 500` and `SafetyDistance / 25` (the defaults at a `SafetyDistance` of 5), the two fields are not read, and the lines scale with the input (bit for bit at power-of-two scales). `UsedTolerance` and `UsedExcessTolerance` give the values of the last run.
@@ -126,7 +126,7 @@ Read and write point sets via `StandardMeshReader` / `StandardMeshWriter` using 
 ### 2. Outward Normal Estimation (`PointCloudNormals`)
 
 - **Namespace & class:** `gs.PointCloudNormals`
-- **How it works:** Computes unoriented axes via 16-nearest-neighbor PCA, then resolves outward sign using two probe points at `1.5 * (Alpha + Offset)` against an alpha wrap of the cloud (`Alpha` auto-selected from spacing/noise and widened up to 3× if a hole leaks inside).
+- **How it works** (an implementation note, not a guarantee: the method may change): Computes unoriented axes via 16-nearest-neighbor PCA, then resolves outward sign using two probe points at `1.5 * (Alpha + Offset)` against an alpha wrap of the cloud (`Alpha` auto-selected from spacing/noise and widened up to 3× if a hole leaks inside). The contract is the diagnostics and statuses below.
 - **Diagnostics:** Reports `Confident[i]`, `ConfidentFraction`, `Spacing`, `NoiseSigma`, `DegenerateCount`, and `Status` (`AlphaBelowCondition`, `AmbiguousOrientation` for open sheets/thin walls, `DegenerateInput`, `WrapFailed`). Exact duplicate points are merged.
 
 ### 3. Detailed Surface Reconstruction (`PointCloudSurface`)

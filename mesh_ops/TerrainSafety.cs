@@ -336,7 +336,7 @@ namespace gs
         public enum Statuses
         {
             /// <summary>
-            /// the lines were drawn. Horizontal: within Tolerance of the distance. AlongSurface: no distance guarantee
+            /// the lines were drawn. Horizontal: at most Tolerance inside the distance. AlongSurface: no distance guarantee
             /// (see the class comment and MeasureAlongSurface). Guaranteed: on the safe side; within ExcessTolerance beyond
             /// it only if Certified (RequireCertified makes an uncertified result NotCertified instead)
             /// </summary>
@@ -479,7 +479,7 @@ namespace gs
         /// </summary>
         public bool Certified;
         /// <summary>
-        /// The lines keep the distance, certified, as far as the mode promises it: true after a successful Compute in Horizontal mode (within Tolerance of
+        /// The lines keep the distance, certified, as far as the mode promises it: true after a successful Compute in Horizontal mode (at most Tolerance inside
         /// SafetyDistance) and in Guaranteed mode only if Certified (at least SafetyDistance, at most ExcessTolerance beyond it); false in AlongSurface
         /// mode always (no distance guarantee: a measurement by MeasureAlongSurface is not a certificate, so it does not set it) and after a Compute
         /// that returned false. Success alone does not say it (#1833); with no lines (sources off the terrain, a distance beyond it) it is true
