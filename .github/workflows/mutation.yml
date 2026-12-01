@@ -38,6 +38,9 @@ on:
       - 'math/ExactRayTriangle.cs'
       # the double route of IntrRay3Triangle3 with its error bounds (tests/mutation/stryker-mesh-ray-triangle-float.json; not exact code: label `mutation` or master)
       - 'intersection/IntrRay3Triangle3.cs'
+      # the plain-double polyhedral geodesic distance with its error bounds (tests/mutation/stryker-mesh-geodesic-polyhedral-{1..5}.json, #1965;
+      # not exact code: label `mutation` or master)
+      - 'mesh_ops/PolyhedralGeodesicDistance.cs'
       - 'math/ExactDoubleWord.cs'
       - 'intersection/IntrTriangle3Triangle3.cs'
       - 'math/FixedPoint3.cs'

@@ -17,7 +17,7 @@ CONFIGS = load_configs()
 RO = sorted("rounding-%d" % i for i in range(1, 16))  # (in the order of the config file names)
 BO = ["boolean-%d" % i for i in range(1, 10)]
 ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3", "arrangement-4", "planar", "fixed", "generated", "envelope-1", "envelope-2", "envelope-3", "envelope-4",
-                                                "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2",
+                                                "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2", "geodesic-polyhedral-1", "geodesic-polyhedral-2", "geodesic-polyhedral-3", "geodesic-polyhedral-4", "geodesic-polyhedral-5",
                                                 "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells",
                                                 "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "ray-triangle-float", "snaprounding", "quality-maxangle", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
                                                 "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5", "mitered-offset-6"}
@@ -62,6 +62,11 @@ class SelectShards(unittest.TestCase):
         self.assertFalse(eligible(configs["mesh-ray-triangle-float"], ["intersection/IntrRay3Triangle3.cs"]))
         self.assertTrue(eligible(configs["mesh-ray-triangle-float"], ["intersection/IntrRay3Triangle3.cs"], ["mutation"]))
         self.assertFalse(eligible(configs["mesh-ray-triangle-float"], ["math/ExactRayTriangle.cs"], ["mutation"]))      # (not mutated by this shard)
+        # the polyhedral geodesic distance (#1965): not exact code, so only under the label `mutation`; its five shards split the file
+        for i in (1, 2, 3, 4, 5):
+            self.assertFalse(eligible(configs["mesh-geodesic-polyhedral-%d" % i], ["mesh_ops/PolyhedralGeodesicDistance.cs"]))
+            self.assertTrue(eligible(configs["mesh-geodesic-polyhedral-%d" % i], ["mesh_ops/PolyhedralGeodesicDistance.cs"], ["mutation"]))
+            self.assertFalse(eligible(configs["mesh-geodesic-polyhedral-%d" % i], ["mesh_ops/ExactMeshGeodesicDistance.cs"], ["mutation"]))
         self.assertFalse(eligible(configs["config"], ["math/ExactPredicates.cs"]))        # (moved to the predicates shards)
         self.assertTrue(eligible(configs["mesh-fixed"], ["math/FixedPoint3.cs"]))
         self.assertTrue(eligible(configs["mesh-generated"], ["math/Generated/IndirectPredicates.cs"]))
@@ -566,7 +571,7 @@ class SelectShards(unittest.TestCase):
         self.assertEqual(15, len({n for n in nightly if n.startswith("rounding-")}))
         self.assertEqual(28, len(nightly))
         self.assertIn("arithmetic", weekly)
-        self.assertTrue({"geodesic-1", "geodesic-2", "hausdorff", "planar", "fixed", "generated"} <= weekly)
+        self.assertTrue({"geodesic-1", "geodesic-2", "geodesic-polyhedral-1", "geodesic-polyhedral-2", "geodesic-polyhedral-3", "geodesic-polyhedral-4", "geodesic-polyhedral-5", "hausdorff", "planar", "fixed", "generated"} <= weekly)
         self.assertEqual(set(BO), expand_only("boolean-*", names))
         self.assertEqual({"planar", "boolean-2"}, expand_only("planar, boolean-2", names))
         with self.assertRaises(ValueError):

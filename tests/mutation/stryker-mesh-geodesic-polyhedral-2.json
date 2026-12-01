@@ -1,0 +1,28 @@
+{
+  "stryker-config": {
+    "project": "geometry3Sharp_netstandard.csproj",
+    "test-projects": [
+      "../geometry3Sharp.Tests/geometry3Sharp.Tests.csproj"
+    ],
+    "target-framework": "net10.0",
+    "mutate": [
+      "**/mesh_ops/PolyhedralGeodesicDistance.cs{20274..28376}"
+    ],
+    "test-case-filter": "FullyQualifiedName~PolyhedralGeodesicDistanceTests|FullyQualifiedName~PolyhedralGeodesicBoundTests|FullyQualifiedName~PolyhedralGeodesicPathTests|FullyQualifiedName~PolyhedralGeodesicSliverTests|FullyQualifiedName~CoverageGate2DPolyhedralGeodesicTests|FullyQualifiedName~CoverageGate3PolyhedralGeodesicTests|FullyQualifiedName~CoverageGate3PolyhedralGeodesicGrowthTests",
+    "coverage-analysis": "perTest",
+    "configuration": "Release",
+    "additional-timeout": 30000,
+    "reporters": [
+      "progress",
+      "html",
+      "json",
+      "markdown"
+    ],
+    "concurrency": 4,
+    "thresholds": {
+      "high": 90,
+      "low": 87,
+      "break": 86
+    }
+  }
+}
