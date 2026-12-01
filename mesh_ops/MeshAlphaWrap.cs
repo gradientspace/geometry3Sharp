@@ -281,9 +281,9 @@ namespace gs
         /// Opt-in (default false; off, Compute() is the one before, bit for bit): snap the result back onto the input (issue #1478). After a
         /// successful wrap, every result vertex moves to its nearest point on the input triangles, as far as an exact check of its one ring
         /// allows: no degenerate triangle (the threshold of MeshRobustRepair.NotCleanReason), no flipped triangle, no self-intersection
-        /// (exact). A refused move is tried at 1/2, 1/4 and 1/8 of the way, up to four rounds; serial and in a fixed order, so the result does
-        /// not depend on MaxThreads. The result stays closed, 2-manifold, consistently oriented and free of self-intersections (by induction
-        /// over the checked moves) and keeps the wrap's topology.
+        /// (exact). A refused move is tried at 1/2, 1/4 and 1/8 of the way, up to four rounds, in deterministic independent-set sub-rounds
+        /// evaluated in parallel (MaxThreads), so the result does not depend on MaxThreads. The result stays closed, 2-manifold,
+        /// consistently oriented and free of self-intersections (by induction over the checked moves) and keeps the wrap's topology.
         /// <para>What it gives up: the input is no longer strictly inside, the result no longer keeps the Offset from the input and it
         /// touches the input at every moved vertex (the guarantees of the class doc on the input, the offset band and the separation do
         /// not hold for the snapped result). The triangle shape is not kept either: at sharp convex edges of the input the wrap's rounding
@@ -295,8 +295,8 @@ namespace gs
         /// the worst point; concavities and gaps the ball did not enter stay bridged (the Alpha floor), and at sharp convex edges a share of
         /// the Offset remains. The replacement guarantee is SnapReport: a certified two-sided Hausdorff interval between the snapped result
         /// and the input triangles. Input points without triangles are not snap targets (an input of points only is not moved). The
-        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. The snap pass is serial; the Hausdorff report runs
-        /// MeshHausdorffDistance's own parallel loops whatever MaxThreads is (its result does not depend on the threads). Guide:
+        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. The snap pass follows MaxThreads; the Hausdorff report runs
+        /// MeshHausdorffDistance's own parallel loops whatever MaxThreads is (neither result depends on the threads). Guide:
         /// docs/guides/repair-and-wrapping.md.</para>
         /// </summary>
         public bool SnapToInput = false;
@@ -635,7 +635,7 @@ namespace gs
             // (a cancel seen once stays seen: CancelF need not latch, and a run whose Hausdorff report stopped on it must not read as Success)
             bool cancelSeen = false;
             Func<bool> cancel = () => cancelSeen || (cancelSeen = cancelled());
-            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = cancel };
+            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = cancel, MaxThreads = MaxThreads, Team = team };
             ConfigureSnap?.Invoke(pass);
             if (!pass.Compute() || cancelSeen) {
                 Result = null;

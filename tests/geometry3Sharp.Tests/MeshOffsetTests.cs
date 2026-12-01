@@ -303,6 +303,7 @@ namespace geometry3Sharp.Tests
             Assert.False(MeshOffset.CertifyBand(m, o.Result, -0.6, tol, out dev, out unc));
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void CertifyBand_OfAnOtherSurface_TheSphereOfRadiusRPlusD()
         {
@@ -405,6 +406,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void InvalidInputs_AreRefused()
         {

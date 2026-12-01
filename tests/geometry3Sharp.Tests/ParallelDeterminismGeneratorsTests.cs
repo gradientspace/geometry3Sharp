@@ -78,6 +78,7 @@ namespace geometry3Sharp.Tests
                 AssertSame(serial, run(true), "parallel run " + k);
         }
 
+        // Guide claim: contouring-and-offsets#marching-cubes
         [NeedsCoresFact]
         public void MarchingCubes_SerialOrdersAndParallel_BitIdentical()
         {

@@ -203,6 +203,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Fact]
         public void GradientBound_BoundsTheNumericalGradient()
         {

@@ -122,7 +122,8 @@ namespace g3
         }
         /// <summary>
         /// Returns a height without a result-list allocation. Robust numeric fallbacks may allocate.
-        /// Without an exact hit the nearest triangle within tolerance gives the height, the lowest ID on a tie.
+        /// Of several exact hits (overlapping triangles) the lowest ID gives the height, whatever the order of building and inserting;
+        /// without an exact hit the nearest triangle within tolerance gives the height, the lowest ID on a tie.
         /// A height outside the finite double range throws ArithmeticException. Classification is exact;
         /// interpolated heights are rounded constructions.
         /// </summary>
@@ -130,10 +131,17 @@ namespace g3
         {
             QuadtreeGeometry2d.Validate(point);
             QuadtreeGeometry2d.ValidateTolerance(tolerance);
-            var visitor = new HeightVisitor { Items = items, Tree = tree, Point = point, Stop = true };
+            // (all exact hits are visited and the lowest ID kept: the first hit in the tree's order depends on the insertion history)
+            var visitor = new HeightVisitor { Items = items, Tree = tree, Point = point, Stop = false, Lowest = true, BestId = -1 };
             tree.Traverse(ref visitor);
-            height = visitor.Height;
-            if (visitor.Found) return true;
+            if (visitor.Found) {
+                // (the height of the winner only: a height computed for each lower ID on the way would make a throw depend on the order)
+                height = QuadtreeGeometry2d.Height(items[visitor.BestId], point);
+                if (!QuadtreeGeometry2d.Finite(height))
+                    throw new ArithmeticException("The interpolated height is outside the finite double range.");
+                return true;
+            }
+            height = 0;
             return tolerance > 0 && NearestWithinTolerance(point, tolerance, out height) >= 0;
         }
         int NearestWithinTolerance(Vector2d point, double tolerance, out double height)
@@ -188,6 +196,9 @@ namespace g3
             internal double Tolerance, Height;
             internal List<QuadtreeHeightHit2d> Results;
             internal bool Stop, Found;
+            /// <summary> exact hits only (Tolerance 0): keep the lowest ID in BestId, without a height, instead of each hit or the first </summary>
+            internal bool Lowest;
+            internal int BestId;
             public bool TestRegion(AxisAlignedBox2d region) { return QuadtreeGeometry2d.NearRegion(region, Point, Tolerance); }
             public bool Visit(int id)
             {
@@ -199,6 +210,11 @@ namespace g3
                     double distance;
                     if (!QuadtreeGeometry2d.WithinTriangle(triangle, Point, Tolerance, out distance) ||
                         ExactPredicates.Orient2d(QuadtreeGeometry2d.XY(triangle.V0), QuadtreeGeometry2d.XY(triangle.V1), QuadtreeGeometry2d.XY(triangle.V2)) == 0) return false;
+                }
+                if (Lowest) {
+                    if (!Found || id < BestId) BestId = id;
+                    Found = true;
+                    return false;
                 }
                 Height = Tolerance == 0 ? QuadtreeGeometry2d.Height(triangle, Point) : QuadtreeGeometry2d.BoundaryHeight(triangle, Point);
                 if (!QuadtreeGeometry2d.Finite(Height))

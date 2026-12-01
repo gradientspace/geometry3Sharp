@@ -192,6 +192,7 @@ namespace geometry3Sharp.Tests
             Assert.NotEmpty(mid);
         }
 
+        // Guide claim: contouring-and-offsets#loft-stack
         [Fact]
         public void BranchFraction_MovesTheIntermediatePlane()
         {
@@ -601,6 +602,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(fa, fa2);
         }
 
+        // Guide claim: contouring-and-offsets#loft-stack
         [Fact]
         public void Deterministic_RepeatedAndConcurrentRunsAreIdentical()
         {

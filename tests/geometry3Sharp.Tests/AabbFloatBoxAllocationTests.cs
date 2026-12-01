@@ -10,7 +10,7 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class AabbFloatBoxAllocationTests
     {
-        // fails on the old code: up to about 200 B per box visit
+        // fails on the old code: up to about 200 B per box visit (the bound below: under 1 B per visit)
         [Fact]
         public void NextBoxF_Traversal_DoesNotAllocatePerBox()
         {
@@ -26,7 +26,11 @@ namespace geometry3Sharp.Tests
             for (int k = 0; k < 20; ++k) tree.DoTraversal(traversal);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.Equal(20 * perTraversal, boxes);
-            Assert.True(allocated < 4096, $"allocated {allocated} bytes for {boxes} box visits");
+            // under 1 B per box visit, plus one allocation quantum: .NET Framework updates GetAllocatedBytesForCurrentThread per
+            // allocation context (about 8 KB), so an unrelated allocation can count 8 KB at once; a fixed bound of 4 KB failed on net48
+            // with 7912 B for 74440 visits (0.1 B per visit). The old conversion allocated about 200 B per visit, 15 MB here
+            const long quantum = 16 * 1024;
+            Assert.True(allocated < boxes + quantum, $"allocated {allocated} bytes for {boxes} box visits");
         }
     }
 }

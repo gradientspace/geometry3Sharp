@@ -8,6 +8,7 @@ namespace geometry3Sharp.Tests
     /// <summary> the attempts of MeshOffset.Compute (#1977, MeshOffsetFrameVerdictTests): one at its own position, a repeat where the way back from a far position broke the verdict </summary>
     public class MeshOffsetFrameVerdictAttemptsTests
     {
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void WhenNoAttemptIsFree_TheFirstAttemptsResultIsReturned()
         {

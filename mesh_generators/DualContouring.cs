@@ -57,7 +57,7 @@ namespace g3
     ///     2^-300 and 2^300). Sparse mode (CandidateCells, NodeValueF) and local refinement (SetRefinement) hold the same: a node
     ///     value is kept as a double with the 24 bit mantissa of a float (what a float holds is unchanged: the output of an ordinary
     ///     field keeps its bits, apart from the imposed values below) at its own exponent, so a value below 2^-126 or above 2^127 is neither lost nor clamped (infinite
-    ///     and NaN values are clamped to a float as before), and the value of an imposed sign is 1e-3 of the largest distance from
+    ///     values are clamped to a float as before, NaN stays NaN), and the value of an imposed sign is 1e-3 of the largest distance from
     ///     the iso value in its edge or face, not an absolute 1e-3 (tested for the values times 2^-300 .. 2^300, issue #1376). Before, an
     ///     imposed value was the float of iso -+ 1e-3: the output differs where a crossing goes through an imposed node (the interpolated point
     ///     moves; the signs, and so the topology, do not), for ordinary fields as well. With ExactHermite = false every test is absolute as before 2026-11 (a node difference,
@@ -946,8 +946,8 @@ namespace g3
         // The value of a sparse node as it is kept. What a float holds, as before (the value rounded to a float: the output of an ordinary
         // field does not change by a bit); a finite value outside the normal floats (below 2^-126, or above 2^127, where it was a subnormal
         // float or clamped to 1.7e38: the surface of c f for c = 2^-100 gone, or its values merged) is rounded to the same 24 bit mantissa at
-        // its own exponent, so that the value of 2^k f is 2^k times the value of f for every k. An infinite or NaN value is clamped to
-        // the largest float / 2 as before (far away, outside the domain: only its sign counts).
+        // its own exponent, so that the value of 2^k f is 2^k times the value of f for every k. An infinite value is clamped to the largest
+        // float / 2 as before (far away, outside the domain: only its sign counts); NaN stays NaN (MathUtil.Clamp keeps it).
         internal static double store_value(double f)
         {
             if (double.IsNaN(f) || double.IsInfinity(f))

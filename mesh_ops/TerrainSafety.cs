@@ -431,6 +431,18 @@ namespace gs
         /// (a SteinerPoints above that is TooLarge)
         /// </summary>
         public int SteinerPoints = 3, MaxSteinerPoints = 12;
+        /// <summary>
+        /// Guaranteed: a budget for the work of the certificate, in relaxations of its shortest-path passes (about 6e-8 s each on a current
+        /// machine). A pass, the first one (with SteinerPoints) included, is not made when the relaxations so far plus the most it can make
+        /// (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then stays uncertified
+        /// (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified): at the points reached, or, without a first pass, with every
+        /// line point uncertified and MaxExcess +infinity (UsedSteinerPoints 0). Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
+        /// 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in 12.9 s (benchmarks/TerrainSafetySlope).
+        /// NaN or negative is InvalidInput.
+        /// </summary>
+        public double MaxCertifyRelaxations { get; set; } = double.PositiveInfinity;
+        /// <summary> Guaranteed, after Compute: MaxCertifyRelaxations stopped the certificate, before its first pass or a doubling of the points (the result is then not certified) </summary>
+        public bool CertifyBudgetExhausted { get; private set; }
 
         // Limits for finite values that would need more steps or memory than any sensible use: above them Compute
         // fails. They are counts, so the decision does not depend on the units. Counted in double before any work.
@@ -590,6 +602,7 @@ namespace gs
             Lines.Clear(); Excess.Clear(); OutlierVertices.Clear();
             segments = null;
             MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; DistanceGuaranteed = false; UsedSteinerPoints = 0;
+            CertifyRelaxations = 0; CertifyBudgetExhausted = false; MarginRuleSplits = 0; ReachableTriangles = 0;
             RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null;
             MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
         }
@@ -806,14 +819,31 @@ namespace gs
         // (Horizontal, AlongSurface), in 3D (Guaranteed, its level is a 3D distance, #2037). This is what bounds the chords of
         // the line (see compute_horizontal): every edge with a point within reach is split, and with marginRule a longer edge AB
         // is split also where the margins of its ends beyond reach, d(A) - reach + d(B) - reach, add up to at most |AB| (in the
-        // same metric; d clamped at reach + |AB|): an edge that stays longer then has margins of more than its length
-        DMesh3 refine_near_sources(double maxLength, double reach, bool reach3d = false, bool marginRule = false)
+        // same metric; d clamped at reach + |AB|): an edge that stays longer then has margins of more than its length.
+        // longestFirst (Horizontal, Guaranteed; #2044): the edges are split in the order of their 3D length, the longest first (ties: the
+        // exact double length, then the smaller edge id), not in the order of a queue. Whether an edge is split depends on its ends only,
+        // so the order changes the triangles, not the rule: the splits of a queue cut a long edge's triangles again and again from its
+        // side (needles, and many more triangles and graph nodes for certify); in length order an edge is split only when no longer edge
+        // waits for a split. This is the longest-edge order of Rivara (1984) without its angle bound: an edge outside the reach is never
+        // split, so a triangle at the border of the refined zone can be split at an edge that is not its longest (and its new median can
+        // be longer than the split edge); the bound is not claimed, the gain is measured (benchmarks/TerrainSafetySlope)
+        DMesh3 refine_near_sources(double maxLength, double reach, bool reach3d = false, bool marginRule = false, bool longestFirst = false)
         {
             MarginRuleSplits = 0;
             DMesh3 mesh = new DMesh3(Terrain);
-            var queue = new Queue<int>(mesh.EdgeIndices());
-            while (queue.Count > 0) {
-                int eid = queue.Dequeue();
+            var queue = longestFirst ? null : new Queue<int>();
+            var heap = longestFirst ? new MinHeap() : null;
+            Action<int> push = (e) => {
+                if (!longestFirst) { queue.Enqueue(e); return; }
+                Index2i v = mesh.GetEdgeV(e);
+                heap.Enqueue(e, -mesh.GetVertex(v.a).Distance(mesh.GetVertex(v.b)));
+            };
+            foreach (int e in mesh.EdgeIndices()) push(e);
+            while (longestFirst ? heap.Count > 0 : queue.Count > 0) {
+                // (every entry is current: an edge is split only when its own entry is taken, and the edges a split makes or shortens are pushed with
+                // their new lengths)
+                int eid; double key;
+                if (longestFirst) heap.TryDequeue(out eid, out key); else eid = queue.Dequeue();
                 if (mesh.IsEdge(eid) == false) continue;
                 Index2i ev = mesh.GetEdgeV(eid);
                 Vector3d a = mesh.GetVertex(ev.a), b = mesh.GetVertex(ev.b);
@@ -838,8 +868,8 @@ namespace gs
                 if (!split) continue;
                 DMesh3.EdgeSplitInfo info;
                 if (mesh.SplitEdge(eid, out info) != MeshResult.Ok) continue;
-                queue.Enqueue(eid); queue.Enqueue(info.eNewBN); queue.Enqueue(info.eNewCN);
-                if (info.eNewDN >= 0) queue.Enqueue(info.eNewDN);
+                push(eid); push(info.eNewBN); push(info.eNewCN);
+                if (info.eNewDN >= 0) push(info.eNewDN);
             }
             return mesh;
         }
@@ -867,7 +897,7 @@ namespace gs
             double maxLength = MaxChordLength(SafetyDistance, tol);
             if (has_outliers(SafetyDistance) || refinement_too_large(SafetyDistance, maxLength))
                 return false;
-            RefinedTerrain = refine_near_sources(maxLength, SafetyDistance, marginRule: true);
+            RefinedTerrain = refine_near_sources(maxLength, SafetyDistance, marginRule: true, longestFirst: !RefineInQueueOrder);
             double D = SafetyDistance;
             Func<Vector3d, double> field = (p) => Math.Min(horizontal_distance(p.xy, 2 * D), 2 * D) - D;
             var iso = new MeshIsoCurves(RefinedTerrain, field) {
@@ -884,6 +914,17 @@ namespace gs
         /// <summary> (tests, measurements) the margin rule of the refinement off, as before #2037; and the splits it made in the last refinement </summary>
         internal bool SkipMarginRule;
         internal int MarginRuleSplits;
+        /// <summary> (tests, measurements) the refinement of Horizontal and Guaranteed mode in the queue order of before #2044 </summary>
+        internal bool RefineInQueueOrder;
+        /// <summary> (tests, measurements) the relaxations of the last Compute's certificate </summary>
+        internal long CertifyRelaxations;
+        // the most seeds a pass of certify makes (one per step of the densified source lines and per source point; a seed whose triangle is not
+        // found is skipped), set before the first pass
+        double seedBound;
+        /// <summary> (tests) build the certificate's AABB tree in every pass, as before #2068: the tree is the same in every pass and is built once </summary>
+        internal bool RebuildCertifyTreePerPassForTests;
+        /// <summary> (tests) the triangles within reach of the certificate's passes, the T of relaxation_bound, of the last Compute </summary>
+        internal int ReachableTriangles;
 
         /// <summary>
         /// the longest chord of a circle of radius d whose sagitta (the distance of its middle inside the circle) is at most tol,
@@ -903,6 +944,7 @@ namespace gs
             if (segments.Count == 0) return fail(Statuses.InvalidInput, "no sources");
             if (positive_finite(tol) == false) return fail(Statuses.InvalidInput, "Tolerance must be positive and finite (Guaranteed)");
             if (!(excessTol > 0)) return fail(Statuses.InvalidInput, "ExcessTolerance must be positive (Guaranteed)");
+            if (!(MaxCertifyRelaxations >= 0)) return fail(Statuses.InvalidInput, "MaxCertifyRelaxations must not be NaN or negative (Guaranteed)");
             // as Horizontal, with the 3D distance (a lower bound of the distance along the terrain); the
             // chords between the line points lie at most Tolerance inside the level, so outside SafetyDistance
             // (the exact chord length, #2028: the first-order sqrt(8 level tol) let them dip below it)
@@ -917,7 +959,7 @@ namespace gs
             if (!(source_steps(0.25 * maxLength) <= MaxCertifySteps))
                 return fail(Statuses.TooLarge, "the certificate would need more than MaxCertifySteps steps along the sources");
             MinLineDistance = double.MaxValue;
-            RefinedTerrain = refine_near_sources(maxLength, level, reach3d: true, marginRule: true);
+            RefinedTerrain = refine_near_sources(maxLength, level, reach3d: true, marginRule: true, longestFirst: !RefineInQueueOrder);
             Func<Vector3d, double> field = (p) => Math.Min(distance_3d(p, 2 * level), 2 * level) - level;
             var iso = new MeshIsoCurves(RefinedTerrain, field) {
                 RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40, WantGraphEdgeInfo = true
@@ -938,11 +980,7 @@ namespace gs
             // whatever RequireCertified says (the refinement makes it unreachable, #2037; this guards the invariant). The lines
             // stay, for inspection
             if (!(MinLineDistance >= SafetyDistance)) {
-                // (nothing is bounded: every point uncertified, the excess unknown)
-                Excess.Clear();
-                foreach (var line in Lines) Excess.Add(Enumerable.Repeat(double.PositiveInfinity, line.Count).ToList());
-                MaxExcess = double.PositiveInfinity;
-                UncertifiedSegments = Lines.Sum(l => Math.Max(0, l.Count - 1));
+                set_nothing_bounded();
                 return fail(Statuses.NotCertified, "a line lies inside SafetyDistance (MinLineDistance " + MinLineDistance.ToString("R", CultureInfo.InvariantCulture)
                     + " < " + SafetyDistance.ToString("R", CultureInfo.InvariantCulture) + "): the safe side of Guaranteed mode does not hold (an internal error)");
             }
@@ -957,14 +995,95 @@ namespace gs
                 clear_outputs();
                 return fail(Statuses.TooLarge, "SteinerPoints " + S0 + " would give more than MaxCertifySteps graph nodes");
             }
-            for (int S = S0; ; S *= 2) {
-                certify(RefinedTerrain, maxLength, S);
-                if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
+            // the work of the passes is bounded too (#2044, #2068): a pass, the first one included, is not made when the relaxations so far plus the
+            // most it can make (relaxation_bound) would exceed MaxCertifyRelaxations; the result then stays uncertified (Success, or NotCertified
+            // with RequireCertified). Without a first pass nothing is bounded: every line point uncertified, the excess +infinity
+            CertifyRelaxations = 0; CertifyBudgetExhausted = false;
+            // (an empty polyline counts one seed it does not make: an over-count, safe for a bound)
+            seedBound = source_steps(0.25 * maxLength) + (polyLines != null ? polyLines.Count : 0) + SourcePoints.Count;
+            // (one tree for every pass and for the count of the triangles a pass can reach: it depends on the refined terrain only)
+            var tree = new DMeshAABBTree3(RefinedTerrain, true);
+            ReachableTriangles = reachable_triangles(RefinedTerrain, tree, SafetyDistance + 2 * excessTol + maxLength);
+            if (!(relaxation_bound(S0) <= MaxCertifyRelaxations)) {
+                CertifyBudgetExhausted = true;
+                set_nothing_bounded();
+            } else {
+                for (int S = S0; ; S *= 2) {
+                    certify(RefinedTerrain, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(RefinedTerrain, true) : tree);
+                    if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
+                    if (!(CertifyRelaxations + relaxation_bound(2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
+                }
             }
             // (MinLineDistance >= SafetyDistance here: the guard above)
             if (Certified == false && RequireCertified)
-                fail(Statuses.NotCertified, "a line point is not certified (RequireCertified): MaxExcess " + MaxExcess + " above ExcessTolerance");
+                fail(Statuses.NotCertified, "a line point is not certified (RequireCertified): MaxExcess " + MaxExcess + " above ExcessTolerance"
+                    + (CertifyBudgetExhausted ? (UsedSteinerPoints == 0 ? " (the certificate's work budget would be exceeded by its first pass)"
+                        : " (the certificate's work budget ran out at SteinerPoints " + UsedSteinerPoints + ")") : ""));
             return Certified || RequireCertified == false;
+        }
+
+        // (nothing is bounded: every line point uncertified, the excess unknown)
+        void set_nothing_bounded()
+        {
+            Excess.Clear();
+            foreach (var line in Lines) Excess.Add(Enumerable.Repeat(double.PositiveInfinity, line.Count).ToList());
+            MaxExcess = double.PositiveInfinity;
+            UncertifiedSegments = Lines.Sum(l => Math.Max(0, l.Count - 1));
+        }
+
+        // the most relaxations a pass of certify with S points per edge makes: a node is settled once and relaxes the 3 + 3 S nodes of each
+        // triangle it lies on. A settled node has U <= cutoff, and U is at least its 3D distance to a source sample (a straight path from it),
+        // so it lies on a triangle within 3D distance cutoff of the sources (ReachableTriangles, T). Their vertices lie on at most 3 T of them, the S
+        // points of an edge on its (at most 2) triangles, at most 3 T S in all: 9 T (1 + S)^2, and the seeds, 3 (1 + S) each (at most
+        // seedBound: the same points for every S)
+        internal double relaxation_bound(int S)
+        {
+            return 9.0 * ReachableTriangles * (1.0 + S) * (1.0 + S) + 3.0 * (1.0 + S) * seedBound;
+        }
+
+        // the triangles of m within 3D distance cutoff of the source segments and points, counted once each: a box query per source in the tree,
+        // then the exact distance in a frame centred on the source (no cancellation at large coordinates), with a margin of 1e-6 of the cutoff
+        // and the segment's length: it only absorbs rounding (of the distance and of the pieces below) and only counts more; the count bounds
+        // the work budget, not the certificate. A segment is queried in pieces of at most cutoff: the box of a long diagonal segment covers
+        // about its length squared of terrain
+        int reachable_triangles(DMesh3 m, DMeshAABBTree3 tree, double cutoff)
+        {
+            var seen = new bool[m.MaxTriangleID];
+            int count = 0;
+            Action<Vector3d, Vector3d, double> visit = (p0, p1, r) => {
+                var box = new AxisAlignedBox3d(p0); box.Contain(p1); box.Expand(r);
+                var traversal = new DMeshAABBTree3.TreeTraversal() {
+                    NextBoxDF = (b, depth) => b.Intersects(box),
+                    NextTriangleF = (t) => {
+                        if (seen[t]) return;
+                        Index3i tv = m.GetTriangle(t);
+                        var tri = new Triangle3d(m.GetVertex(tv.a) - p0, m.GetVertex(tv.b) - p0, m.GetVertex(tv.c) - p0);
+                        double d;
+                        if (p0 == p1) {
+                            var dq = new DistPoint3Triangle3(Vector3d.Zero, tri);
+                            dq.GetSquared();
+                            d = dq.TriangleClosest.Length;
+                        } else
+                            d = new DistSegment3Triangle3(new Segment3d(Vector3d.Zero, p1 - p0), tri).Get();
+                        if (d <= r) { seen[t] = true; count++; }
+                    }
+                };
+                tree.DoTraversal(traversal);
+            };
+            Action<Vector3d, Vector3d> segment = (a, b) => {
+                double len = a.Distance(b), r = cutoff + 1e-6 * (cutoff + len);
+                int n = (int)Math.Max(1, Math.Min(1 << 20, Math.Ceiling(len / cutoff)));
+                for (int i = 0; i < n; ++i)
+                    visit(i == 0 ? a : Vector3d.Lerp(a, b, (double)i / n), i + 1 == n ? b : Vector3d.Lerp(a, b, (double)(i + 1) / n), r);
+            };
+            double rp = cutoff + 1e-6 * cutoff;
+            if (polyLines != null)
+                foreach (var line in polyLines) {
+                    for (int i = 0; i + 1 < line.Count; ++i) segment(line[i], line[i + 1]);
+                    if (line.Count == 1) visit(line[0], line[0], rp);
+                }
+            foreach (Vector3d p in SourcePoints) visit(p, p, rp);
+            return count;
         }
 
         // samples of one pass of certify along the lines
@@ -1017,7 +1136,7 @@ namespace gs
         // Every line segment lies in one triangle; it is sampled every ExcessTolerance / 8, and between
         // samples a and b (distance h) the bound is (U(a) + U(b) + h) / 2 (the distance is 1-Lipschitz along
         // the surface), so the whole segment is certified.
-        void certify(DMesh3 m, double maxLength, int S)
+        void certify(DMesh3 m, double maxLength, int S, DMeshAABBTree3 spatial)
         {
             // (Certified is set at the end: the allocations below can throw, see S26 in ROBUSTNESS_SWEEP.md)
             bool certified = true;
@@ -1042,8 +1161,8 @@ namespace gs
                 for (int j = 0; j < 3; ++j)
                     for (int k = 0; k < S; ++k) triNodes.Add(V + te[j] * S + k);
             };
-            var spatial = new DMeshAABBTree3(m, true);
             var pq = new MinHeap();
+            long relaxations = 0;
             // sources: the densified source lines, projected onto the terrain (+ their distance to it)
             var lines = new List<List<Vector3d>>();
             if (polyLines != null) lines.AddRange(polyLines);
@@ -1058,6 +1177,7 @@ namespace gs
                         Vector3d sp = MeshQueries.TriangleDistance(m, tid, s).TriangleClosest;
                         double off = s.Distance(sp);
                         nodes_of(tid);
+                        relaxations += triNodes.Count;
                         foreach (int q in triNodes) {
                             double d = off + sp.Distance(pos(q));
                             if (d < U[q]) { U[q] = d; pq.Enqueue(q, d); }
@@ -1083,6 +1203,7 @@ namespace gs
                 Vector3d p = pos(id);
                 foreach (int t in incident) {
                     nodes_of(t);
+                    relaxations += triNodes.Count;
                     foreach (int q in triNodes) {
                         if (done[q]) continue;
                         double nd = d + p.Distance(pos(q));
@@ -1141,12 +1262,15 @@ namespace gs
                 Excess.Add(ex);
             }
             Certified = certified;
+            CertifyRelaxations += relaxations;
         }
 
-        // binary min-heap of (key, id) with lazy deletion (netstandard2.0 has no PriorityQueue)
+        // binary min-heap of (key, id) with lazy deletion (netstandard2.0 has no PriorityQueue); equal keys by the smaller id, so the order
+        // of the dequeued pairs does not depend on the heap's history (the refinement's order; certify's distances do not depend on it)
         class MinHeap
         {
             List<KeyValuePair<double, int>> h = new List<KeyValuePair<double, int>>();
+            static bool before(KeyValuePair<double, int> x, KeyValuePair<double, int> y) { return x.Key != y.Key ? x.Key < y.Key : x.Value < y.Value; }
             public int Count { get { return h.Count; } }
             public void Enqueue(int id, double key)
             {
@@ -1154,7 +1278,7 @@ namespace gs
                 int i = h.Count - 1;
                 while (i > 0) {
                     int p = (i - 1) / 2;
-                    if (h[p].Key <= h[i].Key) break;
+                    if (!before(h[i], h[p])) break;
                     var t = h[p]; h[p] = h[i]; h[i] = t; i = p;
                 }
             }
@@ -1166,8 +1290,8 @@ namespace gs
                 int i = 0;
                 while (true) {
                     int l = 2 * i + 1, r = l + 1, m = i;
-                    if (l < h.Count && h[l].Key < h[m].Key) m = l;
-                    if (r < h.Count && h[r].Key < h[m].Key) m = r;
+                    if (l < h.Count && before(h[l], h[m])) m = l;
+                    if (r < h.Count && before(h[r], h[m])) m = r;
                     if (m == i) break;
                     var t = h[m]; h[m] = h[i]; h[i] = t; i = m;
                 }

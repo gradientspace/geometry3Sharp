@@ -78,7 +78,7 @@ namespace gs
             InvalidParameters = 4,
             /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
-            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
+            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). The offset of a thin blade (at a rim vertex, not on a straight tip; Outward, and Inward and DoubleSided for a thin slit or cavity of that shape: two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 1.8e-6 of its length) fails with the message of <c>ThinBladeRefusal</c> (#2062) where its rim corners cannot be built and the offset has a notch there (the verification of the result finds it). </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
             Cancelled = 7,
@@ -185,7 +185,7 @@ namespace gs
         const double MinRelativeDistance = 1e-12;
         const double MaxRelativeMiterDistance = 1e6;
         const double MaxMiterLimit = 1e4;
-        const double CoplanarDotThreshold = 1.0 - 1e-10;
+        internal const double CoplanarDotThreshold = 1.0 - 1e-10;
 
         bool is_cancelled()
         {
@@ -548,6 +548,8 @@ namespace gs
             // Canonicalize face normals across coplanar consistently-oriented manifold patches so rotated flat quads
             // share bit-identical offset planes and exact diagonal walls (avoiding 1-ulp coplanar normal drift).
             var patchId = canonicalize_coplanar_normals(nt, workVerts, tris, faceValid, faceNormal, edgeKeys, edgeInc);
+            // the number of faces of the patch of each face (once, O(faces); #2062)
+            var patchFaces = patch_face_counts(patchId);
 
             // #1806: the Inward inset of an exactly convex solid is a convex polytope, computed directly; the general path below would build n
             // overlapping prisms and an arrangement that grows as n^3 at a needle tip.
@@ -719,6 +721,7 @@ namespace gs
                 }
             }
 
+            thinRimCornerLost = false;
             // 3. Per-(vertex, umbrella) mitered convex corner polyhedra via exact indexed half-space clipping.
             for (int v = 0; v < nv; ++v) {
                 if (is_cancelled()) { fail(OffsetStatus.Cancelled, "cancelled"); return false; }
@@ -737,11 +740,15 @@ namespace gs
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, +1.0,
                             posExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
+                        else if (thin_rim_corner_lost(vertPosConvexEdges[v], v, umbSet, workVerts, faceNormal, patchFaces))
+                            thinRimCornerLost = true;
                     }
                     if (doNeg && collect_umbrella_convex_edges(vertNegConvexEdges[v], umbSet, out var negExtraPlanes) >= 2) {
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, -1.0,
                             negExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
+                        else if (thin_rim_corner_lost(vertNegConvexEdges[v], v, umbSet, workVerts, faceNormal, patchFaces))
+                            thinRimCornerLost = true;
                     }
                 }
             }
@@ -1195,10 +1202,17 @@ namespace gs
             return true;
         }
 
+        // (#2062) set while the corner polyhedra are built: a rim vertex of a thin blade lost its corner (thin_rim_corner_lost). It does not refuse by itself (the neighbouring wedges
+        // can cover the dropped corner, a slightly bent tip gives a clean result); it names the cause when the verification of the result fails
+        bool thinRimCornerLost;
+
         bool verify_result_distances(DMesh3 resWork, DMesh3 inputWork, List<(Vector3d a, Vector3d b)> boundaryEdges, double dWork)
         {
             if (verify_result_distances_core(resWork, inputWork, boundaryEdges, dWork, Mode, MiterLimit, Cancellation, out OffsetStatus errStatus, out string errMsg))
                 return true;
+            // a result vertex too near to or too far from the input, after a rim corner was lost: the notch of a thin blade, refused with the documented reason instead of the opaque one
+            if (thinRimCornerLost && errStatus == OffsetStatus.Failed && errMsg.StartsWith("result vertex distance", StringComparison.Ordinal))
+                errMsg = ThinBladeRefusal;
             fail(errStatus, errMsg);
             return false;
         }
@@ -1279,9 +1293,10 @@ namespace gs
             public bool ownConvex;
         }
 
-        struct ConvexEdgeInfo
+        internal struct ConvexEdgeInfo
         {
             public int triA, triB;
+            public int endU, endV;       // (the two vertices of the edge)
             public (Vector3d n, double rhs)? bevel;
             public (Vector3d nA, Vector3d nB)? partnerNormals;
         }
@@ -1937,11 +1952,67 @@ namespace gs
         static void record_vertex_convex_edge(List<ConvexEdgeInfo>[] perVert, int u, int v, int t0, int t1,
             (Vector3d n, double rhs)? bevelPlane, (Vector3d nA, Vector3d nB)? partnerNormal)
         {
-            var info = new ConvexEdgeInfo { triA = t0, triB = t1, bevel = bevelPlane, partnerNormals = partnerNormal };
+            var info = new ConvexEdgeInfo { triA = t0, triB = t1, endU = u, endV = v, bevel = bevelPlane, partnerNormals = partnerNormal };
             if (perVert[u] == null) perVert[u] = new List<ConvexEdgeInfo>(4);
             if (perVert[v] == null) perVert[v] = new List<ConvexEdgeInfo>(4);
             perVert[u].Add(info);
             perVert[v].Add(info);
+        }
+
+        /// <summary> (#2062) the tip of a thin blade is refused: see <see cref="thin_rim_corner_lost"/> </summary>
+        internal const string ThinBladeRefusal = "the offset of a thin blade is not supported: two faces that meet at an edge are antiparallel within 1e-4 (a tip dihedral below 1e-4 rad) and one of them is a patch of nearly coplanar faces (within CoplanarDotThreshold, 1.4e-5 rad), so the rim corner of the blade (at a vertex that is not in the middle of a straight tip) has no polyhedron and the offset would have a notch at its vertex; give the tip faces whose normals differ by more than 1.4e-5 rad (a tip thicker than about 1.8e-6 of its length), or merge the nearly coplanar faces of the tip into one beforehand";
+
+        /// <summary> (#2062) |n1 + n2| up to which two face normals count as antiparallel (a blade tip): 2 / this exceeds every allowed MiterLimit (1e4 at most), so the wedge between them is a bevel </summary>
+        const double NearRazorSumLength = 1e-4;
+
+        /// <summary> (#2062) per face, the number of faces of its patch (the faces with the same patch id; -1, the patch id of an invalid face, counts its own group) </summary>
+        internal static int[] patch_face_counts(int[] patchId)
+        {
+            var count = new Dictionary<int, int>();
+            foreach (int pid in patchId) { count.TryGetValue(pid, out int c); count[pid] = c + 1; }
+            var result = new int[patchId.Length];
+            for (int t = 0; t < patchId.Length; ++t) result[t] = count[patchId[t]];
+            return result;
+        }
+
+        /// <summary>
+        /// (#2062) True where the corner polyhedron of a vertex could not be built (emit_vertex_corner_clipped returned false) and the vertex is a rim vertex of a thin blade:
+        /// among its convex edges at least two join faces whose normals are antiparallel within <see cref="NearRazorSumLength"/>, and one of the two faces belongs to a patch of
+        /// several coplanar faces. Derivation: the normal of such a patch is the mean of its faces' normals, up to acos(CoplanarDotThreshold) = 1.4e-5 rad off the crease planes of the
+        /// faces; for a pair of normals with |n1 + n2| of the same order, the bevel direction u = (n1 + n2) / |n1 + n2| of the wedge is set by that tilt, not by the rim, the corners of the
+        /// rim vertices have fewer than three distinct normals (or no strict cone axis) and are dropped, and the offset has a notch at each of them, a result vertex on the input surface.
+        /// A vertex in the middle of a straight tip (the two near-antiparallel edges are collinear, a subdivided knife edge) is not a rim vertex: its missing corner is correct, the two collinear wedges share their cap (#2051).
+        /// </summary>
+        internal static bool thin_rim_corner_lost(List<ConvexEdgeInfo> edgesAtV, int v, HashSet<int> umbSet, Vector3d[] workVerts, Vector3d[] faceNormal, int[] patchFaces)
+        {
+            if (edgesAtV == null)
+                return false;
+            var nearDirs = new List<Vector3d>(2);
+            bool merged = false;
+            for (int i = 0; i < edgesAtV.Count; ++i) {
+                var e = edgesAtV[i];
+                if (!umbSet.Contains(e.triA) && !umbSet.Contains(e.triB))
+                    continue;
+                if ((faceNormal[e.triA] + faceNormal[e.triB]).Length > NearRazorSumLength)
+                    continue;
+                // (the direction of the edge away from the vertex)
+                Vector3d d = workVerts[e.endU == v ? e.endV : e.endU] - workVerts[v];
+                double len = d.Length;
+                if (!(len > 0))
+                    continue;
+                nearDirs.Add(d / len);
+                // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more)
+                merged |= patchFaces[e.triA] > 1 || patchFaces[e.triB] > 1;
+            }
+            if (!merged)
+                return false;
+            // a rim vertex has two such edges that are not the two halves of one straight tip: their directions away from the vertex are not opposite (the vertex of a straight tip, a
+            // subdivided knife edge, needs no corner: the two collinear wedges share their cap, #2051)
+            for (int i = 0; i < nearDirs.Count; ++i)
+                for (int j = i + 1; j < nearDirs.Count; ++j)
+                    if (-nearDirs[i].Dot(nearDirs[j]) <= CoplanarDotThreshold)
+                        return true;
+            return false;
         }
 
         static int collect_umbrella_convex_edges(List<ConvexEdgeInfo> edgesAtV, HashSet<int> umbSet,
@@ -2231,19 +2302,28 @@ namespace gs
             double sumLen = sum.Length;
             if (sumLen > 1e-12) {
                 Vector3d u = sum / sumLen;
-                double cosAlpha = MathUtil.Clamp(u.Dot(n1), 1e-15, 1.0);
+                // (#2051) the miter and bevel points are computed from the two normals in a fixed order (the lexicographically smaller one first), whichever of them the caller
+                // lists first: the wedges of two collinear edges that meet at a vertex (a straight crease of two coplanar patches with a vertex in its middle) list the faces in
+                // either order, and u . n1 and u . n2 differ in the last bit; the cap they share at that vertex then differed by an ulp, and the exact union kept the
+                // hair-thin membrane between the two caps, a result vertex on the input surface
+                bool swapped = n2.x < n1.x || (n2.x == n1.x && (n2.y < n1.y || (n2.y == n1.y && n2.z < n1.z)));
+                Vector3d m1 = swapped ? n2 : n1;
+                double cosAlpha = MathUtil.Clamp(u.Dot(m1), 1e-15, 1.0);
                 double miterRatio = 1.0 / cosAlpha;
                 if (miterRatio <= miterLimit) {
                     profile.Add((d * miterRatio) * u);
                 } else {
                     double sinAlpha = Math.Sqrt(Math.Max(0.0, 1.0 - cosAlpha * cosAlpha));
-                    Vector3d w = n1 - cosAlpha * u;
+                    Vector3d w = m1 - cosAlpha * u;
                     double wLen = w.Length;
                     double s = sinAlpha > 1e-12 ? (1.0 - miterLimit * cosAlpha) / sinAlpha : 0.0;
                     if (sinAlpha > 1e-12 && wLen > 1e-12 && s > Math.Min(1e-7 * miterLimit, 1e-6)) {
                         w /= wLen;
-                        Vector3d b1 = d * (miterLimit * u + s * w);
-                        Vector3d b2 = d * (miterLimit * u - s * w);
+                        // (b1 is near the smaller normal, b2 near the other: the profile lists the one near n1 first)
+                        Vector3d bSmall = d * (miterLimit * u + s * w);
+                        Vector3d bLarge = d * (miterLimit * u - s * w);
+                        Vector3d b1 = swapped ? bLarge : bSmall;
+                        Vector3d b2 = swapped ? bSmall : bLarge;
                         // Guard against double-precision rounding collapse at either endpoint (pa or pb) when d is near
                         // MinRelativeDistance: check all three fan triangles at both pa and pb symmetrically, falling back
                         // to the single-vertex bevel apex (d * miterLimit) * u instead of dropping the edge wedge.
@@ -2270,7 +2350,8 @@ namespace gs
                 // Exact or near-180-degree razor fold (n1 ~ -n2): emit orthogonal bevel cap at MiterLimit * d.
                 if (!safe_normalize(pb - pa, out Vector3d edgeUnit, out _))
                     return false;
-                Vector3d outDir = n1.Cross(edgeUnit);
+                // (the same normal whichever of the two the caller lists first, #2051: two collinear wedges share their cap at the vertex between them)
+                Vector3d outDir = (n2.x < n1.x || (n2.x == n1.x && (n2.y < n1.y || (n2.y == n1.y && n2.z < n1.z))) ? n2 : n1).Cross(edgeUnit);
                 double oLen = outDir.Length;
                 if (!(oLen > 1e-12))
                     return false;

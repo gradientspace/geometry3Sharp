@@ -16,6 +16,7 @@ namespace geometry3Sharp.Tests
         static double Volume(DMesh3 m) => MeshMeasurements.VolumeArea(m, m.TriangleIndices(), m.GetVertex).x;
 
         // no refinement: the part may be left between the nodes: NotResolved with a cell to try (a quarter of the used one), not Empty
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Theory]
         [InlineData(-0.235)]
         [InlineData(-0.245)]
@@ -50,6 +51,7 @@ namespace geometry3Sharp.Tests
         }
 
         // the refinements are counted: UsedCellSize is the final cell; a part 0.01 thick is found with two halvings, not with one
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void Refinements_AreCounted_AndUsedCellSizeIsTheFinalCell()
         {
