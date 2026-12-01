@@ -98,21 +98,30 @@ namespace geometry3Sharp.Tests
             AlphaWrapFeaturePassTests.AssertGuarantees(vf.Mesh, input, w.UsedOffset, "varifold creases on a welded input");
         }
 
-        // RoundWindow = 0 preserves the pre-rounds serial dihedral hash 1B19D0198E51ED98 (commit 4756880).
-        // Default RoundWindow = 256 commits vertices in independent-set round order (valid serial order, different hash
-        // 667B09C2C3ECAA9D), and setting VarifoldCreases = false explicitly matches the default bit for bit without varifold queries.
+        // With Corners = false and RetryRefused = false, RoundWindow = 0 preserves the pre-rounds serial dihedral hash
+        // 1B19D0198E51ED98 (commit 4756880) and RoundWindow = 256 preserves the pre-corners rounds hash 667B09C2C3ECAA9D (#2053).
+        // With the current defaults (Corners = true, RetryRefused = true), setting VarifoldCreases = false explicitly matches
+        // the default pass bit for bit without varifold queries and recovers corners.
         [Fact]
         public void VarifoldCreases_Off_IsTheDihedralPass()
         {
             DMesh3 input = AlphaWrapFeaturePassTests.LShape();
             MeshAlphaWrap w = Wrap(input);
             Assert.Equal("0F395F7D736ABE28", AlphaWrapManifoldStepTests.Hash(w.Result));
-            var serial = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RoundWindow = 0 };
-            Assert.True(serial.Compute());
-            Assert.Equal("1B19D0198E51ED98", AlphaWrapManifoldStepTests.Hash(serial.Mesh));
+            var serialLegacy = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 0, Corners = false, RetryRefused = false
+            };
+            Assert.True(serialLegacy.Compute());
+            Assert.Equal("1B19D0198E51ED98", AlphaWrapManifoldStepTests.Hash(serialLegacy.Mesh));
+            var roundsLegacy = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                Corners = false, RetryRefused = false
+            };
+            Assert.True(roundsLegacy.Compute());
+            Assert.Equal("667B09C2C3ECAA9D", AlphaWrapManifoldStepTests.Hash(roundsLegacy.Mesh));
+
             var a = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset);
             Assert.True(a.Compute());
-            Assert.Equal("667B09C2C3ECAA9D", AlphaWrapManifoldStepTests.Hash(a.Mesh));
+            Assert.True(a.CornerSnaps > 0);
             var b = Pass(w, input, false);
             Assert.Equal(AlphaWrapManifoldStepTests.Hash(a.Mesh), AlphaWrapManifoldStepTests.Hash(b.Mesh));
             Assert.Equal(0, b.VarifoldQueries);
