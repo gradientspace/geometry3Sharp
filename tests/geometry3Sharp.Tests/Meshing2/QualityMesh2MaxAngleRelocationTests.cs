@@ -161,15 +161,24 @@ namespace geometry3Sharp.Tests
                 for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s, res.Vertices[i]);
                 for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Triangles[i]);
             }
+            void SameReport(ConstrainedTriangulation2Result res)
+            {
+                Assert.Equal(baseline.Mesh.BadTriangles, res.Mesh.BadTriangles);
+                Assert.Equal(baseline.Diagnostics, res.Diagnostics);
+            }
             foreach (var sim in Similarity.All2D()) {
                 var res = mesher.Compute(Make(basePoints.Select(sim.Apply2d)));
                 Assert.Equal(Triangulation2Status.Success, res.Status);
                 Assert.Empty(res.Mesh.BadTriangles);
-                if (sim.IsExact) Same(res.Mesh, sim.Scale);
+                // (every frame, the rotated ones too: the bounds themselves, not only the status)
+                Assert.True(LargestAngle(res.Mesh) <= 100 + 1e-9, sim.Name + ": largest angle " + LargestAngle(res.Mesh));
+                if (sim.IsExact) { Same(res.Mesh, sim.Scale); SameReport(res); }
             }
             foreach (int k in new[] { -1000, -900, -540, -500, 200 }) {
                 double s = Math.Pow(2, k);
-                Same(mesher.Compute(Make(basePoints.Select(p => p * s))).Mesh, s);
+                var res = mesher.Compute(Make(basePoints.Select(p => p * s)));
+                Same(res.Mesh, s);
+                SameReport(res);
             }
             Assert.True(SameMesh(baseline.Mesh, mesher.Compute(Make(basePoints)).Mesh), "reuse of the instance changed the result");
             var results = new ConstrainedMesh2[4];
@@ -265,6 +274,84 @@ namespace geometry3Sharp.Tests
             Assert.Equal(m.Vertices.Count, m.Heights.Count);
             for (int i = 0; i < m.Vertices.Count; ++i)
                 Assert.True(Math.Abs(m.Heights[i] - H(m.Vertices[i])) <= 1e-9, "vertex " + i + ": height " + m.Heights[i] + ", plane " + H(m.Vertices[i]));
+        }
+
+        /// <summary> the review's input shape: a 16 x 16 square (a locked ring or not), 12 random points in [1, 15]^2, random segments between them </summary>
+        static ConstrainedMesh2Input Square16(int seed, int segments, bool locked)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0) }) input.Points.Add(new Vector2d(x, y));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false, 0, locked));
+            var rnd = new Random(seed);
+            for (int i = 0; i < 12; ++i) input.Points.Add(new Vector2d(1 + rnd.NextDouble() * 14, 1 + rnd.NextDouble() * 14));
+            for (int i = 0; i < segments; ++i) { int a = 4 + rnd.Next(12), b = 4 + rnd.Next(12); if (a != b) input.Segments.Add(new Mesh2Segment(a, b)); }
+            return input;
+        }
+
+        /// <summary>
+        /// Work bound (review of PR 2): a run that the Steiner limit stopped in the first phase leaves fans of thousands of triangles;
+        /// the relocation skips such a run, and stars above <see cref="QualityMesh2.Refiner.MaxRelocationDegree"/> triangles, so the
+        /// maximum angle costs about what the run without it costs (before: 72 s at the limit 10 000 against 0.4 s without MaxAngle)
+        /// </summary>
+        [Fact]
+        public void SteinerLimitedRun_RelocationWithinTheWorkBound()
+        {
+            var input = Square16(0, 6, true);
+            QualityMesh2 M(double? maxAngle) => new QualityMesh2 { MinAngle = 20, MaxAngle = maxAngle, SizeFunction = (x, y) => 0.5 + 0.2 * x, SteinerLimit = 10000 };
+            var w0 = System.Diagnostics.Stopwatch.StartNew();
+            var none = M(null).Compute(input);
+            w0.Stop();
+            Assert.True(none.Mesh.SteinerLimitReached);
+            QualityMesh2.Refiner.RelocatedForTests = 0;
+            var w1 = System.Diagnostics.Stopwatch.StartNew();
+            var with = M(150).Compute(input);
+            w1.Stop();
+            Assert.Equal(Triangulation2Status.Success, with.Status);
+            Assert.True(with.Mesh.SteinerLimitReached);
+            // (a run stopped by the limit is not relocated: the second phase cannot insert anything there either)
+            Assert.Equal(0, QualityMesh2.Refiner.RelocatedForTests);
+            Assert.True(w1.ElapsedMilliseconds < 5 * w0.ElapsedMilliseconds + 1000 && w1.ElapsedMilliseconds < 5000,
+                "MaxAngle 150: " + w1.ElapsedMilliseconds + " ms, without: " + w0.ElapsedMilliseconds + " ms");
+        }
+
+        /// <summary>
+        /// A triangle too big and too obtuse keeps the circumcentre, also in the second phase (review of PR 2: with a size function the
+        /// fan triangles of a second-phase insertion can be both). A step size function (0.4 left of x = 8, 2 right of it) at 95
+        /// degrees, pinned (measured 2026-12-01; 4290 and 4365 triangles when such triangles take the Voronoi candidate): every
+        /// triangle within the bounds
+        /// </summary>
+        [Theory]
+        [InlineData(16, 4288)]
+        [InlineData(17, 4367)]
+        public void SizeFunction_SizeBadObtuseTriangles_KeepTheCircumcentre(int seed, int triangles)
+        {
+            var res = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, SizeFunction = (x, y) => x < 8 ? 0.4 : 2.0, SteinerLimit = 20000 }
+                .Compute(Square16(seed, 4, false));
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            Assert.Empty(res.Mesh.BadTriangles);
+            Assert.True(LargestAngle(res.Mesh) <= 95 + 1e-9);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+        }
+
+        /// <summary> the degree cap: with a cap below every star no vertex moves, and the result is that of no relocation </summary>
+        [Fact]
+        public void DegreeCap_BelowEveryStar_NothingMoves()
+        {
+            var input = ConstrainedDelaunayMesh2Candidate.Convert(Cluster(20, Math.Pow(2, -20)));
+            QualityMesh2 M() => new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true };
+            ConstrainedTriangulation2Result capped, none;
+            try {
+                QualityMesh2.Refiner.MaxRelocationDegreeForTests = 2;
+                QualityMesh2.Refiner.RelocatedForTests = 0;
+                capped = M().Compute(input);
+                Assert.Equal(0, QualityMesh2.Refiner.RelocatedForTests);
+                QualityMesh2.Refiner.MaxRelocationDegreeForTests = null;
+                QualityMesh2.Refiner.RelocationPassesForTests = 0;
+                none = M().Compute(input);
+            } finally { QualityMesh2.Refiner.MaxRelocationDegreeForTests = null; QualityMesh2.Refiner.RelocationPassesForTests = null; }
+            Assert.True(SameMesh(capped.Mesh, none.Mesh));
+            Assert.Empty(capped.Mesh.BadTriangles);
         }
 
         /// <summary> on the snap grid the relocation does not run (the moves would need rounding); the result stays valid </summary>

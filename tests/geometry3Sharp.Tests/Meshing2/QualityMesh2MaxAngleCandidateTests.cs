@@ -175,9 +175,10 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// A triangle too big and too obtuse keeps the circumcentre (gate review of #1999: no insertion-radius argument covers the
-        /// candidate for it). Since the two phases the size refinement ends before the maximum angle counts, so the guard is not
-        /// reached here any more (its mutant survives, see QualityMesh2 at MaxAngleCandidate); the count stays pinned as a golden row
-        /// of area and maximum angle together (measured 2026-12-01 on the unit square at area 0.01: 136); valid, within both bounds
+        /// candidate for it). With the two phases this input no longer reaches the guard (the size refinement ends first); the count
+        /// stays pinned as a golden row of area and maximum angle together (measured 2026-12-01 on the unit square at area 0.01: 136).
+        /// The guard is pinned with a size function in QualityMesh2MaxAngleRelocationTests.SizeFunction_SizeBadObtuseTriangles_KeepTheCircumcentre;
+        /// valid, within both bounds
         /// </summary>
         [Fact]
         public void SizeBadObtuseTriangles_KeepTheCircumcentre()

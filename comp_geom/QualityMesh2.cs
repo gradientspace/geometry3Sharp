@@ -1205,7 +1205,18 @@ namespace g3
             [ThreadStatic] internal static int? RelocationPassesForTests;
             /// <summary> tests only (per thread): vertices moved by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
             [ThreadStatic] internal static int RelocatedForTests;
+            /// <summary> tests only (per thread): candidate positions evaluated by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
+            [ThreadStatic] internal static long RelocationEvaluationsForTests;
+            /// <summary>
+            /// The relocation leaves stars of more triangles than this alone: a candidate's evaluation costs O(degree) and a star has
+            /// O(degree) candidates, so the cap keeps a pass linear in the mesh (review of PR 2: a fan of 1897 triangles at a Steiner-limited
+            /// run took 72 s). Refinement with an angle bound makes stars of about 6 triangles; 32 leaves room for the graded ones
+            /// </summary>
+            internal const int MaxRelocationDegree = 32;
+            /// <summary> tests only (per thread): the degree cap to use instead of <see cref="MaxRelocationDegree"/> </summary>
+            [ThreadStatic] internal static int? MaxRelocationDegreeForTests;
             readonly List<int> relocStar = new List<int>(16);
+            readonly List<int> relocAbove = new List<int>(16);
             readonly List<Vector2d> relocCandidates = new List<Vector2d>(24);
 
             /// <summary>
@@ -1220,12 +1231,16 @@ namespace g3
             /// checks of every move). The moves need not settle by themselves (a neighbour's move can raise a star's angle again):
             /// the passes stop when one moves nothing, or after <see cref="MaxAngleRelocationPasses"/> (cut there, more obtuse triangles are
             /// left to the second phase: the result stays correct). The offsets are taken in a frame scaled by a power of two per star: an
-            /// input scaled by 2^k moves by 2^k times the same offsets. Not on the snap grid (the moves would need rounding).
+            /// input scaled by 2^k moves by 2^k times the same offsets. Not on the snap grid (the moves would need rounding), not after the
+            /// Steiner limit stopped the first phase, not in stars of more than <see cref="MaxRelocationDegree"/> triangles: a candidate's
+            /// test costs O(degree) and a star has O(degree) candidates, so a pass costs at most a constant per vertex.
             /// The idea of moving vertices to lower the largest angle: H. Erten, A. Ungor, ISVD 2009 (paper only).
             /// </summary>
             void RelocateForMaxAngle()
             {
-                if (grid != null) return;
+                // (not on the snap grid: the moves would need rounding; not after the Steiner limit stopped the first phase: its stars
+                // can have thousands of triangles, and the second phase stops at once anyway)
+                if (grid != null || b.SteinerLimitReached) return;
                 int passes = RelocationPassesForTests ?? MaxAngleRelocationPasses;
                 for (int pass = 0; pass < passes; ++pass) {
                     b.cancel.ThrowIfCancellationRequested();
@@ -1259,13 +1274,13 @@ namespace g3
             int RelocationPass()
             {
                 var star = relocStar; var cands = relocCandidates;
-                int moved = 0, checkedCount = 0;
+                int moved = 0, checkedCount = 0, degreeCap = MaxRelocationDegreeForTests ?? MaxRelocationDegree;
                 for (int v = firstSteiner; v < k.VertexCount; ++v) {
                     if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
                     if (v == k.Infinite || !FreeSteiner(v)) continue;
                     star.Clear();
-                    foreach (int e in k.Star(v)) star.Add(e);
-                    if (star.Count < 3) continue;
+                    foreach (int e in k.Star(v)) { star.Add(e); if (star.Count > degreeCap) break; }
+                    if (star.Count < 3 || star.Count > degreeCap) continue;
                     var p0 = k.Point(v);
                     int ex = int.MinValue;
                     for (int i = 0; i < star.Count; ++i) {
@@ -1273,12 +1288,12 @@ namespace g3
                         ex = Math.Max(ex, ScaleOf(u.x, u.y, 0, 0));
                     }
                     // only stars with a triangle above the maximum angle (a bound no triangle reaches changes nothing)
-                    bool above = false;
-                    for (int i = 0; i < star.Count && !above; ++i) {
+                    var aboveTri = relocAbove; aboveTri.Clear();
+                    for (int i = 0; i < star.Count; ++i) {
                         int e = star[i];
-                        above = maxRefine.AnyCornerAbove(p0, k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]));
+                        if (maxRefine.AnyCornerAbove(p0, k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]))) aboveTri.Add(i);
                     }
-                    if (!above) continue;
+                    if (aboveTri.Count == 0) continue;
                     double old = StarLargestAngleCos(p0, star, ex);
                     double oldMinSin2 = double.MaxValue; int oldBelow = 0;
                     for (int i = 0; i < star.Count; ++i) {
@@ -1299,6 +1314,8 @@ namespace g3
                     }
                     cands.Add(cen / star.Count);
                     if (sa > 0) cands.Add(sc / sa);
+                    // (the apexes over every link edge: taking only those of the triangles above the bound cost 25 to 38 % more
+                    // triangles on the pinned graded inputs; the degree cap bounds the work instead)
                     for (int i = 0; i < star.Count; ++i) {
                         var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
                         var m = (u + w) * 0.5; var d = w - u; var n = new Vector2d(-d.y, d.x);
@@ -1314,6 +1331,7 @@ namespace g3
                             var off = cands[ci] * step;
                             var c = new Vector2d(p0.x + ExactPoint3.ScaleB(off.x, ex), p0.y + ExactPoint3.ScaleB(off.y, ex));
                             if (!Usable(c) || c == p0) continue;
+                            ++RelocationEvaluationsForTests;
                             double nc = StarLargestAngleCos(c, star, ex);
                             if (!(nc > best)) continue;
                             if (!CanMoveSteiner(v, p0, c, star, oldBelow, required, out _)) continue;
@@ -3539,9 +3557,10 @@ namespace g3
                 // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
                 // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
                 bool voronoi = false;
-                // (!BadBySize: defensive. With the two phases the size refinement is finished before the maximum angle counts, and the
-                // relocation grows no triangle over the size bound (CanMoveSteiner); only a fan triangle of a second-phase insertion
-                // could be both, which no test or probe reached (3435 tests, 384 probe runs, 2026-12-01): the mutant that drops it survives)
+                // (!BadBySize: a triangle too big keeps its point, which the insertion-radius argument covers. Without a size function
+                // the size refinement ends before the maximum angle counts and the relocation grows no triangle over the bounds; with
+                // one, the fan triangles of a second-phase insertion can be too big and too obtuse at once (review of PR 2,
+                // SizeFunction_SizeBadObtuseTriangles_KeepTheCircumcentre))
                 if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && !BadBySize(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
                 else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;

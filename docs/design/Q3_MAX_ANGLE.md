@@ -212,6 +212,14 @@ pass is skipped (a moved point would have to be rounded to the grid, which the m
 two phases without the moves, and the switch takes the place of the grid's re-sweep (after a sweep that inserted vertices the refusals
 are dropped and the counts start again, as at any re-sweep).
 
+**The work bound (review of PR 2).** A star of degree d has up to d + 2 candidates at 3 steps, each tested in O(d)
+(`StarLargestAngleCos`, `CanMoveSteiner`): O(d²) per star. Stars of more than 32 triangles are left alone (`MaxRelocationDegree`;
+refinement with an angle bound makes stars of about 6), so a pass costs at most a constant per vertex; and a run that the Steiner
+limit stopped in the first phase is not relocated (its fans can have thousands of triangles, and the second phase cannot insert
+there). Before, a 16 × 16 square with a size function at the limit 10 000 took 72 s with MaxAngle 150 against 0.4 s without
+(`SteinerLimitedRun_RelocationWithinTheWorkBound`). Taking apex candidates only over the link edges of the triangles above the
+bound would bound the candidates too, but cost 25 to 38 % more triangles on the pinned graded inputs; not built.
+
 **The pass cap.** A move lowers the star's largest angle (by rounded cosines), but a later move of a neighbour can raise it again,
 so the passes need not stop by themselves. They stop when a pass moves nothing, at the latest after 16 (`MaxAngleRelocationPasses`, a work bound
 like the smoothing's; each pass is linear in the vertices). On the 96 runs (8 × 4 at 100, 95 and 90°) the most passes used were 13,
