@@ -11,7 +11,7 @@
     "test-case-filter": "FullyQualifiedName~MeshMiteredOffsetTests|FullyQualifiedName~MeshMiteredOffsetConvexInsetTests|FullyQualifiedName~MeshMiteredOffsetCellGraphTests|FullyQualifiedName~SolidBooleanPipelineTests.ThickenOpenSheet|FullyQualifiedName~DocExamplesTests.MiteredOffsetExample",
     "coverage-analysis": "perTest",
     "configuration": "Release",
-    "additional-timeout": 10000,
+    "additional-timeout": 30000,
     "reporters": [
       "progress",
       "html",
