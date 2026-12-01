@@ -2272,13 +2272,22 @@ namespace Meshing2Acceptance
                     }
                     var vertexBoxes = new int[used.Length][];
                     for (int i = 0; i < used.Length; ++i) { int id = used[i]; vertexBoxes[i] = new[] { rx[id], rx[id], ry[id], ry[id] }; }
-                    var swept = new List<(int ti, int id)>();
+                    // (the box pairs first, then their exact tests in parallel: independent, and the list is sorted after)
+                    var pairs = new List<(int ti, int id)>();
                     OverlapPairs(triBoxes, vertexBoxes, false, (ti, vi) => {
                         var t = o.Triangles[ti];
                         int id = used[vi];
                         if (id == t[0] || id == t[1] || id == t[2]) return;
-                        if (OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0) swept.Add((ti, id));
+                        pairs.Add((ti, id));
                     });
+                    var hit = new bool[pairs.Count];
+                    System.Threading.Tasks.Parallel.For(0, pairs.Count, i => {
+                        var (ti, id) = pairs[i];
+                        var t = o.Triangles[ti];
+                        hit[i] = OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0;
+                    });
+                    var swept = new List<(int ti, int id)>();
+                    for (int i = 0; i < pairs.Count; ++i) if (hit[i]) swept.Add(pairs[i]);
                     swept.Sort();
                     return swept;
                 }
@@ -2304,12 +2313,21 @@ namespace Meshing2Acceptance
                         int a = KeyA(keys[i]), b = KeyB(keys[i]);
                         edgeBoxes[i] = new[] { Math.Min(rx[a], rx[b]), Math.Max(rx[a], rx[b]), Math.Min(ry[a], ry[b]), Math.Max(ry[a], ry[b]) };
                     }
-                    var swept = new List<(long, long)>();
+                    // (the box pairs first, then their exact tests in parallel: independent, and the list is sorted after)
+                    var pairs = new List<(int i, int j)>();
                     OverlapPairs(edgeBoxes, edgeBoxes, true, (i, j) => {
                         int a = KeyA(keys[i]), b = KeyB(keys[i]), c = KeyA(keys[j]), d = KeyB(keys[j]);
                         if (a == c || a == d || b == c || b == d) return;
-                        if (ProperCrossV(a, b, c, d)) swept.Add((Math.Min(keys[i], keys[j]), Math.Max(keys[i], keys[j])));
+                        pairs.Add((i, j));
                     });
+                    var hit = new bool[pairs.Count];
+                    System.Threading.Tasks.Parallel.For(0, pairs.Count, n => {
+                        var (i, j) = pairs[n];
+                        hit[n] = ProperCrossV(KeyA(keys[i]), KeyB(keys[i]), KeyA(keys[j]), KeyB(keys[j]));
+                    });
+                    var swept = new List<(long, long)>();
+                    for (int n = 0; n < pairs.Count; ++n)
+                        if (hit[n]) { var (i, j) = pairs[n]; swept.Add((Math.Min(keys[i], keys[j]), Math.Max(keys[i], keys[j]))); }
                     swept.Sort();
                     return swept;
                 }

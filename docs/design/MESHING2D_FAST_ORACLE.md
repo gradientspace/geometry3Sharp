@@ -511,3 +511,25 @@ are unchanged. **coast8000 q20 goes from 193 s to 29 s (6.6x), not under the 20 
 per centroid, the boundary probes), `quality` 3.9 s, `segments` 3.6 s, the global Delaunay witness 3.4 s. Each is a flat share below 20 %;
 the next levers are a per-cell classification of the point-in-ring test for single-ring domains and the STR-tree walk's own orientation
 tests. parcels60 stays at 10 s: its `Domain` constructor (the slab sweep's rational heights, 5 s) and `Segments` (4 s).
+
+## 8. Test time of the oracle's tests (#1928, 2026-12-01)
+
+The slowest Meshing2 oracle tests (PR #2012, "Left for M1") were the oracle's own cost, not the mesher's. Three changes, each giving
+the same report:
+
+- **The reference path's global Delaunay pass** still tests every triangle against every vertex exactly, but expands the in-circle
+  determinant along the vertex's row: the triangle's four cofactors once, each vertex's lifted row once, then four exact products per
+  pair (`Exact.InCircleCofactors`, `Exact.InCircleWith`: the same integer determinant, with the terms of `Det4` collected by the
+  vertex's entries; `Meshing2OracleExactTests` compares the sign with `Exact.InCircle` on cocircular grid points and rational
+  points). The signs per triangle run in parallel; the excusals and the reports follow in the serial order. The reference path stays
+  as the owner decided (every test exact, every scan full); only the arithmetic of one test and its scheduling changed.
+- **The reference path's conformity sweeps** (point in triangle, crossing edges) collect the box pairs first and test them exactly in
+  parallel; the list is sorted afterwards, as before.
+- **The marker check's stretch ends** (`StretchEnds`, fast and reference path) walked from every subsegment to the end of its stretch,
+  quadratic in the stretch: now each walk that ends at a hot pixel or a chain end stores that end for every step it took (a walk
+  stopped by a cycle is not kept). The check mode compares the plain walk on every subsegment.
+
+One test at a time on 4 cores: `Meshing2OracleModesTests` 63 s → about 30 s (F-5 7.5 → 0.5 s; F-34 corrupted 5.2 → 0.4 s; F-12/b
+3.6 / 3.5 → 1.9 / 2.5 s); the oracle check of #729 3.4 → 1.1 s (`UnderEverySimilarity` 6.4 → 2.4 s at most);
+`DiagonalStrip_IsValid(30)` 2.9 → 0.8 s. The catalogue rows F-39, F-42 and F-24/b left the Nightly tier.
+
