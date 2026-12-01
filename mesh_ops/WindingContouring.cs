@@ -37,6 +37,11 @@ namespace gs
         /// </summary>
         public int HoleFillIntersections;
         public int WindingEvaluations;
+        /// <summary>
+        /// (internal: MeshRobustRepair's counted work) the octree nodes of the last contour (each evaluated or copied from a neighbour, so unlike
+        /// WindingEvaluations independent of the thread schedule), summed like WindingEvaluations
+        /// </summary>
+        internal long WindingNodes;
         public int HiddenGapEdges;
         /// <summary> grid edges through material thinner than a cell (both ends outside), see HiddenWall </summary>
         public int HiddenWallEdges;
@@ -196,6 +201,7 @@ namespace gs
             foreach (var kv in dc.PhaseMilliseconds)
                 add_phase(kv.Key, kv.Value);
             WindingEvaluations = octree.WindingEvaluations;
+            WindingNodes = octree.NodeCount;
             return finish(dc);
         }
 
@@ -687,6 +693,7 @@ namespace gs
             GapEdgesPerLevel.Clear();
             RefinedCells = 0; RefineFactor = 1; NonManifoldRefinements = 0;
             int evaluations = 0;
+            long nodes = 0;
             if (LocalRefinement) {
                 bool tooLarge;
                 DMesh3 local = contour_local(ref cellSize, maxLevels, minEdges, out tooLarge);
@@ -694,12 +701,14 @@ namespace gs
                     return local;
                 // refining most of the surface: global refinement is cheaper (and needs no transitions)
                 evaluations = WindingEvaluations;
+                nodes = WindingNodes;
                 GapEdgesPerLevel.Clear();
                 RefinedCells = 0; RefineFactor = 1;
             }
 
             DMesh3 contour = ContourAdaptive(cellSize);
             evaluations += WindingEvaluations;
+            nodes += WindingNodes;
             GapEdgesPerLevel.Add(HiddenGapEdges + HiddenWallEdges);
             int used = 0;
             while (contour != null && FixableEdges >= Math.Max(1, minEdges) && used < maxLevels) {
@@ -712,9 +721,11 @@ namespace gs
                 used += k;
                 contour = ContourAdaptive(cellSize);
                 evaluations += WindingEvaluations;
+                nodes += WindingNodes;
                 GapEdgesPerLevel.Add(HiddenGapEdges + HiddenWallEdges);
             }
             WindingEvaluations = evaluations;
+            WindingNodes = nodes;
             return contour;
         }
 
@@ -770,8 +781,11 @@ namespace gs
                 if (inRegion > MaxLocalFraction * octree.SurfaceCells.Count) {
                     tooLarge = true;
                     WindingEvaluations = octree.WindingEvaluations;
-                    foreach (WindingNumberOctree fo in fineOctrees)
+                    WindingNodes = octree.NodeCount;
+                    foreach (WindingNumberOctree fo in fineOctrees) {
                         WindingEvaluations += fo.WindingEvaluations;
+                        WindingNodes += fo.NodeCount;
+                    }
                     return null;
                 }
                 int F = 1 << log2F;
@@ -835,8 +849,11 @@ namespace gs
             foreach (var kv in dc.PhaseMilliseconds)
                 add_phase(kv.Key, kv.Value);
             WindingEvaluations = octree.WindingEvaluations;
-            foreach (WindingNumberOctree fo in fineOctrees)
+            WindingNodes = octree.NodeCount;
+            foreach (WindingNumberOctree fo in fineOctrees) {
                 WindingEvaluations += fo.WindingEvaluations;
+                WindingNodes += fo.NodeCount;
+            }
             RefinedCells = region.Count;
             RefineFactor = 1 << log2F;
             cellSize = coarse / RefineFactor;

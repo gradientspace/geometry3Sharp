@@ -217,6 +217,79 @@ namespace geometry3Sharp.Tests
             Assert.Equal("not repaired", rr.ResultReason);
         }
 
+        // the plate scene of #1930 with the counted work bound lowered so that it is reached after the second cluster (about 27000 units each)
+        static MeshRobustRepair CappedPlates(DMesh3 m, bool off = false)
+        {
+            var r = new MeshRobustRepair(m) { ExactResolve = false, SolidifyResolution = 16, NoClusterRepair = off };
+            r.MaxClusterCountedWorkForTests = 40000;
+            return r;
+        }
+
+        [Fact]
+        public void PlateScene_CountedWorkAboveTheBound_StopsThere_WholeOutcomeKept()
+        {
+            // the bound is on counted work, not time: after each cluster its winding evaluations and 10 per result triangle are added; above the
+            // bound the attempt stops after that cluster, the outcome of the whole stays
+            DMesh3 scene = MeshRobustRepairFarPartSolidifyTests.PlateScene(4);
+            var rr = CappedPlates(new DMesh3(scene));
+            long counted = 0;
+            long nodes = 0;
+            rr.ClusterInstanceTestHook = c => { long n = c.Solidify != null ? c.Solidify.WindingNodes : 0; nodes += n; counted += n + 10L * c.Mesh.TriangleCount; };
+            bool ok = rr.Apply();
+            o.WriteLine($"stop={rr.ClusterStop} tried={rr.Clusters.Count} counted={rr.ClusterCountedWork}");
+            Assert.False(ok);
+            Assert.Equal(MeshRobustRepair.ClusterStops.WorkCap, rr.ClusterStop);
+            Assert.Equal(2, rr.Clusters.Count);
+            Assert.Equal(0, rr.ClusterCount);
+            // the count: winding evaluations plus 10 per result triangle, summed over the clusters tried
+            Assert.Equal(counted, rr.ClusterCountedWork);
+            Assert.True(rr.ClusterCountedWork > 40000);
+            // the octree nodes of the clusters' solidifies are part of it (passed up from the contour)
+            Assert.True(nodes > 1000, "nodes " + nodes);
+            var without = CappedPlates(new DMesh3(scene), true);
+            without.Apply();
+            Assert.Equal(without.ResultReason, rr.ResultReason);
+            Assert.Equal("", Invariance.Difference(without.Mesh, rr.Mesh));
+            // the default bound is not reached by the 4 parts
+            var free = PlateRr(new DMesh3(scene));
+            Assert.True(free.Apply());
+            Assert.Equal(4, free.ClusterCount);
+            Assert.True(free.ClusterCountedWork < MeshRobustRepair.MaxClusterCountedWork);
+        }
+
+        public static IEnumerable<object[]> ExactSimilarities() => Similarity.All().Where(x => x.IsExact).Select(x => new object[] { x.Name });
+
+        // the capped plate scene repaired once: its stop and counted work (computed once for the cases below)
+        static readonly Lazy<(MeshRobustRepair.ClusterStops stop, long counted, int tried)> CappedReference = new Lazy<(MeshRobustRepair.ClusterStops, long, int)>(() => {
+            var r = CappedPlates(MeshRobustRepairFarPartSolidifyTests.PlateScene(4));
+            r.Apply();
+            return (r.ClusterStop, r.ClusterCountedWork, r.Clusters.Count);
+        });
+
+        [Theory]
+        [MemberData(nameof(ExactSimilarities))]
+        public void CountedWork_Deterministic_At2PowKScales(string similarity)
+        {
+            // integer counts in cluster order (the octree nodes, not the evaluations, which follow the thread schedule): the same at every 2^k scale
+            var b = CappedPlates(Invariance.Transformed(MeshRobustRepairFarPartSolidifyTests.PlateScene(4), Similarity.ByName(similarity)));
+            b.Apply();
+            Assert.Equal(CappedReference.Value.stop, b.ClusterStop);
+            Assert.Equal(CappedReference.Value.counted, b.ClusterCountedWork);
+            Assert.Equal(CappedReference.Value.tried, b.Clusters.Count);
+        }
+
+        [Fact]
+        public void CountedWork_Deterministic_Twice()
+        {
+            var a = CappedPlates(MeshRobustRepairFarPartSolidifyTests.PlateScene(4));
+            a.Apply();
+            long first = a.ClusterCountedWork;
+            a.Mesh = MeshRobustRepairFarPartSolidifyTests.PlateScene(4);
+            a.Apply();
+            Assert.Equal(first, a.ClusterCountedWork);
+            Assert.Equal(MeshRobustRepair.ClusterStops.WorkCap, a.ClusterStop);
+        }
+
         [Fact]
         public void PredictedWork_IsResolutionSquaredTimesAreaOverDiagonalSquared()
         {
@@ -241,6 +314,19 @@ namespace geometry3Sharp.Tests
             Assert.False(rr.Apply());
             Assert.Equal(MeshRobustRepair.ClusterStops.Cancelled, rr.ClusterStop);
             Assert.Equal(0, rr.ClusterCount);
+        }
+
+        [Fact]
+        public void CountedWork_OfAnInstance_IncludesItsClusters()
+        {
+            // what a cluster adds to the count of the instance that split it: its solidify's octree nodes, 10 per result triangle and the count of
+            // its own clusters (here this instance after a per-cluster repair: its whole attempt's solidify, the union, the clusters' count)
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            Assert.True(rr.Apply());
+            Assert.True(rr.ClusterCountedWork > 0);
+            Assert.Equal(rr.Solidify.WindingNodes + 10L * rr.Mesh.TriangleCount + rr.ClusterCountedWork, rr.counted_work());
+            // a copy for a cluster starts with nothing counted
+            Assert.Equal(0, rr.cluster_instance(MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5)).ClusterCountedWork);
         }
 
         [Fact]
