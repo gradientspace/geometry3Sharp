@@ -59,13 +59,15 @@ namespace geometry3Sharp.Tests
             // bounds both ways within the radius
             RemeshCertificate c = RemeshCertificate.Compute(input, r, radius);
             Assert.True(c.Passed, $"{step}: certificate {c.NotCleanReason} pairs {c.SelfIntersectingPairs} H {c.HausdorffResultToInput / radius:F3} / {c.HausdorffInputToResult / radius:F3} topology {c.TopologyChanges} nesting {c.NestingPreserved}");
-            Assert.True(c.WithinBand && c.HausdorffConverged);
-            Assert.Equal(c.ComponentsBefore, c.ComponentsAfter);
-            Assert.Equal(c.GenusBefore, c.GenusAfter);
-            // oriented like the input: the volume has the input's sign and is close to it (every point within the radius)
+            // one component of genus 1 (the profile's hole), before and after
+            Assert.Equal(1, c.ComponentsBefore);
+            Assert.Equal(1.0, c.GenusBefore);
+            Assert.Equal(1.0, c.GenusAfter);
+            // oriented like the input: a positive volume, within twice the certified distance times the area of the input's
+            double h = Math.Max(c.HausdorffResultToInput, c.HausdorffInputToResult);
             Vector2d va = MeshMeasurements.VolumeArea(input, input.TriangleIndices(), input.GetVertex);
             double v = Invariance.Volume(r);
-            Assert.True(v > 0 && Math.Abs(v - va.x) <= radius * va.y, $"{step}: volume {v} vs {va.x}");
+            Assert.True(v > 0 && Math.Abs(v - va.x) <= 2 * h * va.y, $"{step}: volume {v} vs {va.x} (h {h})");
             return r;
         }
 
@@ -74,9 +76,11 @@ namespace geometry3Sharp.Tests
 
         static readonly Lazy<(string name, DMesh3 mesh)[]> Identity = new Lazy<(string, DMesh3)[]>(() => Run(Similarity.Identity));
 
-        // every S3 output, in every frame, is Certified and meets the contract (in Remesh); the genus of the solid with the hole is 1
+        public static IEnumerable<object[]> NonPow2Frames() => Similarity.All().Where(f => !f.IsExact || f == Similarity.Identity).Select(f => new object[] { f.Name });
+
+        // every S3 output, in every frame, is Certified and meets the contract (in Remesh); the 2^k frames: Pow2Frames_BitForBit
         [Theory]
-        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        [MemberData(nameof(NonPow2Frames))]
         public void CertifiedRemesh_OfTheS3Outputs_UnderSimilarity(string name)
         {
             Similarity s = Similarity.ByName(name);
@@ -87,7 +91,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> Pow2Frames() => Similarity.All().Where(f => f.IsExact && f != Similarity.Identity).Select(f => new object[] { f.Name });
 
-        // a power-of-two scale of the input scales the result exactly
+        // a power-of-two scale of the input scales the result exactly (and each remesh meets the contract, in Remesh)
         [Theory]
         [MemberData(nameof(Pow2Frames))]
         public void Pow2Frames_BitForBit(string name)

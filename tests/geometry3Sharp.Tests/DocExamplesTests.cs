@@ -1117,8 +1117,8 @@ namespace geometry3Sharp.Tests
             Assert.True(Math.Abs(volumeArea.x - expected) < band * volumeArea.y, $"volume {volumeArea.x} vs {expected}");
             Assert.Throws<ArgumentOutOfRangeException>(() => ProfileToSolidExample.Extrude(mesh2.Mesh, -1));
             // the certified remesh of the result (scenario S8)
-            DMesh3 certified = ProfileToSolidExample.CertifiedRemesh(result, out CertifiedRemesher.ResultStatus status);
-            Assert.Equal(CertifiedRemesher.ResultStatus.Certified, status);
+            DMesh3 certified = ProfileToSolidExample.CertifiedRemesh(result, out string certifyError);
+            Assert.True(certified != null, certifyError);
             Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(certified));
         }
 
