@@ -64,6 +64,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.GeometricDifference(alone, rr.Mesh));
         }
 
+        // Slow: #1930's 8-part scene is 8 cluster repairs after the attempt as a whole, about 2 s alone, up to 5.4 s in a full parallel run
+        [Trait("Category", "Slow")]
         [Fact]
         public void PlateScene_8Parts_Repaired()
         {
