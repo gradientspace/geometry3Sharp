@@ -61,6 +61,7 @@ namespace geometry3Sharp.Tests
 
         // ---------------------------------------------------------------------------------------------- IntrinsicTriangulation
 
+        // Guide claim: geodesics-and-uv#range
         [Theory]
         [MemberData(nameof(ExponentData))]
         [InlineData(-1000)]
@@ -272,6 +273,7 @@ namespace geometry3Sharp.Tests
             for (int i = 0; i < first.Length; ++i) SameBits(first[i], g.Distance[i], "distance after another source " + i);
         }
 
+        // Guide claim: geodesics-and-uv#range
         [Fact]
         public void MeshGeodesicDistance_LengthDisparity_Refuses()
         {
