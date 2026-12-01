@@ -1409,17 +1409,19 @@ namespace geometry3Sharp.Tests
         public void Safety_UpperBound_PinnedBits()
         {
             // the samples along a segment, without storing them: the same bound as with the array they were in before. Those bits are of
-            // the refinement in queue order (RefineInQueueOrder); the longest-first refinement of #2044 gives another terrain and its own bits
-            foreach (bool queueOrder in new[] { true, false }) {
+            // the refinement in queue order (RefineInQueueOrder) with the certificate on the refined terrain (CertifyOnRefinedTerrainForTests);
+            // the longest-first refinement of #2044 and the certificate mesh of #2068 give their own bits
+            foreach (var (queueOrder, onRefined) in new[] { (true, true), (false, true), (false, false) }) {
                 var sl = Safety(Guaranteed);
                 sl.ExcessTolerance = 0.05;
                 sl.SteinerPoints = 3;
                 sl.MaxSteinerPoints = 3;
                 sl.RefineInQueueOrder = queueOrder;
+                sl.CertifyOnRefinedTerrainForTests = onRefined;
                 Assert.True(Compute(sl));
-                Assert.Equal(queueOrder ? 4593529488071912896 : 4588032233255884672, BitConverter.DoubleToInt64Bits(sl.MaxExcess));
+                Assert.Equal(queueOrder ? 4593529488071912896 : onRefined ? 4588032233255884672 : 4591798253074661312, BitConverter.DoubleToInt64Bits(sl.MaxExcess));
                 Assert.Equal(4579305932377577984, BitConverter.DoubleToInt64Bits(sl.Excess[0][sl.Excess[0].Count - 1]));
-                Assert.Equal(queueOrder ? 70 : 38, sl.UncertifiedSegments);
+                Assert.Equal(queueOrder ? 70 : onRefined ? 38 : 164, sl.UncertifiedSegments);      // (#2068: at a fixed S of 3 the certificate mesh is looser here)
             }
         }
 

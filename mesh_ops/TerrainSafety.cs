@@ -603,7 +603,7 @@ namespace gs
             segments = null;
             MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; DistanceGuaranteed = false; UsedSteinerPoints = 0;
             CertifyRelaxations = 0; CertifyBudgetExhausted = false; MarginRuleSplits = 0; ReachableTriangles = 0;
-            RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null;
+            RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null; CertificateMesh = null; CertificateMeshMilliseconds = 0;
             MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
         }
 
@@ -923,6 +923,118 @@ namespace gs
         double seedBound;
         /// <summary> (tests) build the certificate's AABB tree in every pass, as before #2068: the tree is the same in every pass and is built once </summary>
         internal bool RebuildCertifyTreePerPassForTests;
+        /// <summary> (tests, measurements) the certificate on RefinedTerrain, as before #2068; and the mesh it ran on and the time of building M </summary>
+        internal bool CertifyOnRefinedTerrainForTests;
+        /// <summary> (tests) a smaller radius of the certificate mesh, so that it does not cover the lines: their points get no bound (+infinity) </summary>
+        internal double CertificateMeshRadiusForTests;
+        internal DMesh3 CertificateMesh;
+        internal double CertificateMeshMilliseconds;
+
+        // The certificate mesh M (#2068): the triangles of Terrain within radius (3D) of the sources, each triangulated in its own plane: its edges
+        // divided uniformly into ceil(len / h) parts (Lerp from the lower vertex id, so both triangles of an edge get the same points, bit for
+        // bit), a triangular lattice of spacing h inside (points at least h / 2 from the edges), constrained Delaunay of that ring and those
+        // points (exact predicates, deterministic). M is a conforming subdivision of those triangles of Terrain: every point lies on its terrain
+        // triangle (up to the rounding of Lerp and of the lift a + x e1 + y e2, as the Steiner points of certify), shared edges have the same
+        // vertices, and each CDT stays inside its ring. So M is the same surface as Terrain and RefinedTerrain there, and the argument of
+        // certify holds on it unchanged: a graph edge is a segment inside one convex triangle of M, a path on the surface; the seed's closest
+        // point and a line point's location are points of the same surface (see certify and docs: issue #2068, the proof note). Triangles
+        // farther than radius cannot hold a node within certify's cutoff (U is at least the 3D distance), so they are left out: fewer paths, an
+        // upper bound still. Null (the certificate then runs on RefinedTerrain) where a triangle of Terrain is degenerate or its CDT fails.
+        // Under a scaling by 2^k every step scales exactly (the counts ceil(len / h), the unit frame, the lattice in units of h, the exact CDT)
+        DMesh3 build_certificate_mesh(double h, double radius)
+        {
+            try {
+                return build_certificate_mesh_or_throw(h, radius);
+            } catch (Exception e) when (e is ArgumentException || e is InvalidOperationException || e is CertificateMeshException) {
+                return null;
+            }
+        }
+        sealed class CertificateMeshException : Exception { public CertificateMeshException(string m) : base(m) { } }
+
+        DMesh3 build_certificate_mesh_or_throw(double h, double radius)
+        {
+            DMesh3 T0 = Terrain;
+            var M = new DMesh3();
+            var vmap = new Dictionary<int, int>();
+            var emap = new Dictionary<int, int[]>();
+            Func<int, int> vert = (v) => { int id; if (!vmap.TryGetValue(v, out id)) { id = M.AppendVertex(T0.GetVertex(v)); vmap[v] = id; } return id; };
+            Func<int, int[]> edgePoints = (e) => {
+                int[] pts;
+                if (emap.TryGetValue(e, out pts)) return pts;
+                Index2i ev = T0.GetEdgeV(e);
+                int u = Math.Min(ev.a, ev.b), w = Math.Max(ev.a, ev.b);
+                Vector3d A = T0.GetVertex(u), B = T0.GetVertex(w);
+                int n = Math.Max(1, MathUtil.ToIntSaturating(Math.Ceiling(A.Distance(B) / h)));
+                pts = new int[n + 1];
+                pts[0] = vert(u); pts[n] = vert(w);
+                for (int i = 1; i < n; ++i) pts[i] = M.AppendVertex(Vector3d.Lerp(A, B, (double)i / n));
+                emap[e] = pts;
+                return pts;
+            };
+            // the terrain triangles within radius: a box query per source piece (near_triangles), not every triangle against every source
+            List<int> near = near_triangles(T0, new DMeshAABBTree3(T0, true), radius);
+            // whole terrain triangles are meshed at spacing h: a terrain of large triangles (a few big flat ones) would give far more triangles
+            // than the refined terrain, which is split near the sources only; then the certificate runs on the refined terrain (about 2.3 triangles
+            // per h^2 of area for the lattice)
+            double estimate = 0;
+            foreach (int t in near) estimate += T0.GetTriArea(t) / (0.4330127018922193 * h * h);
+            if (!(estimate <= RefinedTerrain.TriangleCount)) return null;
+            foreach (int t in near) {
+                Index3i tv = T0.GetTriangle(t);
+                Vector3d a = T0.GetVertex(tv.a), b = T0.GetVertex(tv.b), c = T0.GetVertex(tv.c);
+                // (a degenerate terrain triangle is left out: fewer paths, a bound still; a line point on it lies on its edges, the edges of its
+                // neighbours, or gets no bound)
+                double lab = (b - a).Length, lac = (c - a).Length;
+                if (!((b - a).Cross(c - a).Length > 1e-12 * lab * lac)) continue;
+                // the boundary, counterclockwise a -> b -> c, as global ids
+                var ring = new List<int>();
+                int[] vs = { tv.a, tv.b, tv.c };
+                for (int k = 0; k < 3; ++k) {
+                    int v0 = vs[k], v1 = vs[(k + 1) % 3];
+                    int e = T0.FindEdge(v0, v1);
+                    int[] pts = edgePoints(e);
+                    bool forward = Math.Min(v0, v1) == v0;
+                    for (int i = 0; i < pts.Length - 1; ++i) ring.Add(forward ? pts[i] : pts[pts.Length - 1 - i]);
+                }
+                // (the unit frame by exact divisions, not Normalized, whose absolute epsilon would fail at small scales)
+                Vector3d e1 = (b - a) / lab, o = (c - a) - (c - a).Dot(e1) * e1;
+                Vector3d e2 = o / o.Length;
+                Func<Vector3d, Vector2d> to2 = (P) => new Vector2d((P - a).Dot(e1), (P - a).Dot(e2));
+                var input = new ConstrainedMesh2Input();
+                var ids = new List<int>();
+                foreach (int g in ring) { input.Points.Add(to2(M.GetVertex(g))); ids.Add(g); }
+                input.Rings.Add(new Mesh2Ring(Enumerable.Range(0, ring.Count).ToArray(), false, 1));
+                Vector2d A2 = to2(a), B2 = to2(b), C2 = to2(c);
+                Func<Vector2d, Vector2d, Vector2d, double> dline = (P, U, W) => { Vector2d d = W - U; return Math.Abs(d.x * (P.y - U.y) - d.y * (P.x - U.x)) / d.Length; };
+                double ymax = C2.y, dy = h * 0.8660254037844386;
+                double xmin = Math.Min(0, C2.x), xmax = Math.Max(B2.x, C2.x);
+                int interior0 = ids.Count;
+                for (int j = 1; j * dy < ymax; ++j) {
+                    double y = j * dy, off = (j % 2 == 1) ? 0.5 * h : 0;
+                    for (int i = MathUtil.ToIntSaturating(Math.Floor((xmin - off) / h)); i * h + off <= xmax; ++i) {
+                        var P = new Vector2d(i * h + off, y);
+                        double s1 = (B2 - A2).Perp.Dot(P - A2), s2 = (C2 - B2).Perp.Dot(P - B2), s3 = (A2 - C2).Perp.Dot(P - C2);
+                        bool inside = (s1 <= 0 && s2 <= 0 && s3 <= 0) || (s1 >= 0 && s2 >= 0 && s3 >= 0);
+                        if (!inside) continue;
+                        if (dline(P, A2, B2) < 0.5 * h || dline(P, B2, C2) < 0.5 * h || dline(P, C2, A2) < 0.5 * h) continue;
+                        input.Points.Add(P);
+                        ids.Add(M.AppendVertex(a + P.x * e1 + P.y * e2));
+                    }
+                }
+                var res = new ConstrainedDelaunayMesh2().Compute(input);
+                if (res.Status != Triangulation2Status.Success) throw new CertificateMeshException("certificate mesh: " + res.FailureDetail);
+                var cm = res.Mesh;
+                var outToGlobal = new int[cm.Vertices.Count];
+                for (int k = 0; k < outToGlobal.Length; ++k) outToGlobal[k] = -1;
+                for (int k = 0; k < cm.InputCount; ++k) outToGlobal[cm.InputToVertex[k]] = ids[k];
+                foreach (Index3i ct in cm.Triangles) {
+                    if (outToGlobal[ct.a] < 0 || outToGlobal[ct.b] < 0 || outToGlobal[ct.c] < 0) throw new CertificateMeshException("certificate mesh: a new vertex");
+                    if (M.AppendTriangle(outToGlobal[ct.a], outToGlobal[ct.b], outToGlobal[ct.c]) < 0) throw new CertificateMeshException("certificate mesh: a triangle not appended");
+                }
+            }
+            if (M.TriangleCount == 0) throw new CertificateMeshException("certificate mesh: no terrain triangle within reach");
+            return M;
+        }
         /// <summary> (tests) the triangles within reach of the certificate's passes, the T of relaxation_bound, of the last Compute </summary>
         internal int ReachableTriangles;
 
@@ -989,7 +1101,15 @@ namespace gs
             // beyond the distance): more points per edge while not certified
             // the graph has MaxVertexID + MaxEdgeID * S nodes: counted in double (the int sum overflowed for a large SteinerPoints and threw,
             // Failed instead of TooLarge, #1786); a doubling that would exceed MaxCertifySteps nodes is not made
-            Func<int, bool> fits = (S) => (double)RefinedTerrain.MaxVertexID + (double)RefinedTerrain.MaxEdgeID * S <= MaxCertifySteps;
+            // the certificate's graph runs on a well-shaped subdivision of the terrain near the sources (#2068), not on RefinedTerrain:
+            // the same surface (see build_certificate_mesh), so its paths bound the same distance; R is made of slivers on steep
+            // terrain (3.0M triangles at slope 100, a median smallest angle of 4.6 degrees), whose graph needed many more points and passes
+            var swM = System.Diagnostics.Stopwatch.StartNew();
+            DMesh3 certMesh = CertifyOnRefinedTerrainForTests ? null : build_certificate_mesh(maxLength, CertificateMeshRadiusForTests > 0 ? CertificateMeshRadiusForTests : SafetyDistance + 2 * excessTol + 2 * maxLength);
+            CertificateMeshMilliseconds = swM.Elapsed.TotalMilliseconds;
+            CertificateMesh = certMesh ?? RefinedTerrain;
+            certMesh = CertificateMesh;
+            Func<int, bool> fits = (S) => (double)certMesh.MaxVertexID + (double)certMesh.MaxEdgeID * S <= MaxCertifySteps;
             int S0 = Math.Max(1, SteinerPoints);
             if (!fits(S0)) {
                 clear_outputs();
@@ -1002,14 +1122,14 @@ namespace gs
             // (an empty polyline counts one seed it does not make: an over-count, safe for a bound)
             seedBound = source_steps(0.25 * maxLength) + (polyLines != null ? polyLines.Count : 0) + SourcePoints.Count;
             // (one tree for every pass and for the count of the triangles a pass can reach: it depends on the refined terrain only)
-            var tree = new DMeshAABBTree3(RefinedTerrain, true);
-            ReachableTriangles = reachable_triangles(RefinedTerrain, tree, SafetyDistance + 2 * excessTol + maxLength);
+            var tree = new DMeshAABBTree3(certMesh, true);
+            ReachableTriangles = reachable_triangles(certMesh, tree, SafetyDistance + 2 * excessTol + maxLength);
             if (!(relaxation_bound(S0) <= MaxCertifyRelaxations)) {
                 CertifyBudgetExhausted = true;
                 set_nothing_bounded();
             } else {
                 for (int S = S0; ; S *= 2) {
-                    certify(RefinedTerrain, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(RefinedTerrain, true) : tree);
+                    certify(certMesh, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(certMesh, true) : tree);
                     if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
                     if (!(CertifyRelaxations + relaxation_bound(2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
                 }
@@ -1048,8 +1168,14 @@ namespace gs
         // about its length squared of terrain
         int reachable_triangles(DMesh3 m, DMeshAABBTree3 tree, double cutoff)
         {
+            return near_triangles(m, tree, cutoff).Count;
+        }
+
+        // the triangles of m within 3D distance cutoff of the sources (see reachable_triangles), in ascending order of their ids
+        List<int> near_triangles(DMesh3 m, DMeshAABBTree3 tree, double cutoff)
+        {
             var seen = new bool[m.MaxTriangleID];
-            int count = 0;
+            var ids = new List<int>();
             Action<Vector3d, Vector3d, double> visit = (p0, p1, r) => {
                 var box = new AxisAlignedBox3d(p0); box.Contain(p1); box.Expand(r);
                 var traversal = new DMeshAABBTree3.TreeTraversal() {
@@ -1065,7 +1191,7 @@ namespace gs
                             d = dq.TriangleClosest.Length;
                         } else
                             d = new DistSegment3Triangle3(new Segment3d(Vector3d.Zero, p1 - p0), tri).Get();
-                        if (d <= r) { seen[t] = true; count++; }
+                        if (d <= r) { seen[t] = true; ids.Add(t); }
                     }
                 };
                 tree.DoTraversal(traversal);
@@ -1083,7 +1209,8 @@ namespace gs
                     if (line.Count == 1) visit(line[0], line[0], rp);
                 }
             foreach (Vector3d p in SourcePoints) visit(p, p, rp);
-            return count;
+            ids.Sort();
+            return ids;
         }
 
         // samples of one pass of certify along the lines
@@ -1172,6 +1299,8 @@ namespace gs
                     int steps = (i + 1 < line.Count) ? Math.Max(1, MathUtil.ToIntSaturating(Math.Ceiling(line[i].Distance(line[i + 1]) / (0.25 * maxLength)))) : 1;
                     for (int k = 0; k < steps; ++k) {
                         Vector3d s = (i + 1 < line.Count) ? Vector3d.Lerp(line[i], line[i + 1], (double)k / steps) : line[i];
+                        // (the radius is a distance to the surface, the same on any subdivision of it: the closest point of the surface does not
+                        // depend on its triangles, #2068; a source farther than maxLength from the terrain gets no seed, as before)
                         int tid = spatial.FindNearestTriangle(s, maxLength);
                         if (tid < 0) continue;
                         Vector3d sp = MeshQueries.TriangleDistance(m, tid, s).TriangleClosest;
@@ -1216,6 +1345,23 @@ namespace gs
                 double best = double.PositiveInfinity;
                 int tid = spatial.FindNearestTriangle(p);
                 if (tid < 0) return best;
+                // p must lie on that triangle (up to the rounding of the coordinates, as for the edges below): the straight |p q| is a path
+                // on the surface only from a point of the triangle. A point off the mesh (a mesh that does not cover the line, #2068) has no
+                // bound here (+infinity, uncertified), not a bound below its distance
+                {
+                    Index3i tv = m.GetTriangle(tid);
+                    Vector3d ta = m.GetVertex(tv.a), tb = m.GetVertex(tv.b), tc = m.GetVertex(tv.c);
+                    // (64 ulps of the coordinates, or of the triangle's size over the square of the sine of its smallest angle, whichever is larger:
+                    // the closest point of a thin triangle is computed with that error, in its plane)
+                    double sin2 = min_sine_squared(ta, tb, tc);
+                    double size = Math.Max(ta.Distance(tb), Math.Max(tb.Distance(tc), tc.Distance(ta)));
+                    double tol = Math.Max(Math.Max(ta.MaxAbs, Math.Max(tb.MaxAbs, tc.MaxAbs)), sin2 > 0 ? size / sin2 : double.PositiveInfinity) * 1.4210854715202004e-14;
+                    // (the distance to the closest point: the squared distance of DistPoint3Triangle3 cancels to about eps |p|^2 for a point in
+                    // the plane, 1e-8 here, far above the rounding of the coordinates)
+                    var dq = new DistPoint3Triangle3(p, new Triangle3d(ta, tb, tc));
+                    dq.GetSquared();
+                    if (!(p.DistanceSquared(dq.TriangleClosest) <= tol * tol)) return best;
+                }
                 incident.Clear();
                 incident.Add(tid);
                 Index3i te = m.GetTriEdges(tid);
@@ -1263,6 +1409,15 @@ namespace gs
             }
             Certified = certified;
             CertifyRelaxations += relaxations;
+        }
+
+        // the square of the sine of the smallest angle of the triangle abc (0 if degenerate)
+        static double min_sine_squared(Vector3d a, Vector3d b, Vector3d c)
+        {
+            double ab = a.DistanceSquared(b), bc = b.DistanceSquared(c), ca = c.DistanceSquared(a);
+            double cross2 = (b - a).Cross(c - a).LengthSquared;       // (4 area^2: sin^2 at a vertex = cross2 / (product of its two sides squared))
+            double m = Math.Max(ab * ca, Math.Max(ab * bc, bc * ca));
+            return m > 0 ? cross2 / m : 0;
         }
 
         // binary min-heap of (key, id) with lazy deletion (netstandard2.0 has no PriorityQueue); equal keys by the smaller id, so the order

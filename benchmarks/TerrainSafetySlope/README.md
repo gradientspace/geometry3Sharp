@@ -83,3 +83,27 @@ Slope 100, longest first only (the queue order took 593 s in the spike, 4.95M tr
 Slope 100 with a budget of 1e8: 52.0 s -> 5.7 s (no pass is made: the first could need more than 1e8 relaxations; the time is the refinement and the
 lines). Without a budget the result is the same bits, 185 s -> 138 s (one AABB tree instead of one per pass saves about 1.5 s per pass, 3 s here;
 the rest is run-to-run noise of single runs); its first pass alone takes about 37 s, the defect that #2068 PR 2 addresses (a well-shaped certificate mesh).
+
+## The certificate mesh (#2068 part 2; 2026-12-01, one run)
+
+`longestR`: the certificate on the refined terrain (as after #2044), `longest`: on the well-shaped certificate mesh M (default since #2068).
+Command: `dotnet run -c Release -- 10,30,100 longestR,longest inf`.
+
+| slope | mode | order | budget | ms | refined triangles | certificate triangles | certificate mesh ms | min angle: min / p1 / p50 (deg) | S | relaxations | certified | MaxExcess | line points |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10 | Horizontal | longestR | - | 596 | 96600 | - | 0 | 1.6 / 5.7 / 20.8 | 0 | 0 | False | 0 | 2893 |
+| 10 | Horizontal | longest | - | 210 | 96600 | - | 0 | 1.6 / 5.7 / 20.8 | 0 | 0 | False | 0 | 2893 |
+| 10 | Guaranteed | longestR | Infinity | 2341 | 69094 | 69094 | 0 | 5.6 / 5.7 / 20.8 | 6 | 3.77E+07 | True | 0.134 | 2501 |
+| 10 | Guaranteed | longest | Infinity | 563 | 69094 | 21216 | 212 | 5.6 / 5.7 / 20.8 | 3 | 2.48E+06 | True | 0.2 | 2501 |
+| 30 | Horizontal | longestR | - | 867 | 490970 | - | 0 | 0.3 / 1.9 / 7.6 | 0 | 0 | False | 0 | 7575 |
+| 30 | Horizontal | longest | - | 955 | 490970 | - | 0 | 0.3 / 1.9 / 7.6 | 0 | 0 | False | 0 | 7575 |
+| 30 | Guaranteed | longestR | Infinity | 12757 | 350887 | 350887 | 0 | 1.9 / 1.9 / 7.6 | 6 | 1.96E+08 | True | 0.182 | 6137 |
+| 30 | Guaranteed | longest | Infinity | 1797 | 350887 | 66768 | 452 | 1.9 / 1.9 / 7.6 | 3 | 7.6E+06 | True | 0.188 | 6137 |
+| 100 | Horizontal | longestR | - | 8801 | 4338744 | - | 0 | 0.1 / 0.6 / 4.6 | 0 | 0 | False | 0 | 29628 |
+| 100 | Horizontal | longest | - | 7725 | 4338744 | - | 0 | 0.1 / 0.6 / 4.6 | 0 | 0 | False | 0 | 29628 |
+| 100 | Guaranteed | longestR | Infinity | 142711 | 3024685 | 3024685 | 0 | 0.6 / 0.6 / 4.6 | 6 | 1.71E+09 | True | 0.185 | 22923 |
+| 100 | Guaranteed | longest | Infinity | 11692 | 3024685 | 224016 | 604 | 0.6 / 0.6 / 4.6 | 6 | 1.02E+08 | True | 0.101 | 22923 |
+
+Slope 100 (default path, no budget): 142.7 s -> 11.7 s; M (224k triangles, against 3.0M of the refined terrain) is built in 0.6 s, the rest
+is the refinement (about 7 s) and two passes on M. MaxExcess changes where M certifies at fewer points (slope 10: 0.134 at 6 points ->
+0.200 at 3, still within ExcessTolerance 0.2: the certificate is the check); the lines are the same bits (Horizontal: the same rows).
