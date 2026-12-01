@@ -96,10 +96,13 @@ namespace geometry3Sharp.Tests
 
         // random steep triangles near the level (every edge within MaxTerrainSlope, a height field): every successful run is on the safe side
         // (a property test: the search that found the cliffs needed a local optimization, so these mostly pass before the fix too)
+        // with a point source, and with a polyline of two segments (a union of convex sources: the proof of the chord bound is for one)
         [Theory]
-        [InlineData(0.01)]
-        [InlineData(1.0)]
-        public void RandomSteepTriangles_SuccessIsOnTheSafeSide(double tol)
+        [InlineData(0.01, false)]
+        [InlineData(1.0, false)]
+        [InlineData(0.01, true)]
+        [InlineData(1.0, true)]
+        public void RandomSteepTriangles_SuccessIsOnTheSafeSide(double tol, bool polyline)
         {
             var rnd = new Random(31);
             double d = 8, level = d + tol, l = 2 * Math.Sqrt(tol * (2 * level - tol));
@@ -113,7 +116,10 @@ namespace geometry3Sharp.Tests
                 Vector3d v = point(), a = point(), b = point();
                 double area = (a.x - v.x) * (b.y - v.y) - (a.y - v.y) * (b.x - v.x);
                 if (Math.Abs(area) < 1e-6) continue;
-                var safety = Guaranteed(Triangle(v, a, b), Vector3d.Zero, d, tol);
+                var safety = polyline
+                    ? new TerrainSafetyLines(Triangle(v, a, b), new[] { new List<Vector3d> { new Vector3d(-3, 4, 0), Vector3d.Zero, new Vector3d(-3, -4, 0) } }, d) {
+                        Mode = TerrainSafetyLines.Modes.Guaranteed, Tolerance = tol, ExcessTolerance = double.PositiveInfinity }
+                    : Guaranteed(Triangle(v, a, b), Vector3d.Zero, d, tol);
                 runs++;
                 if (safety.Compute() == false) continue;     // (eg OutlierVertex: an edge steeper than MaxTerrainSlope)
                 successes++;
