@@ -39,7 +39,7 @@ namespace geometry3Sharp.Tests
         [Theory]
         [InlineData(1.25e-6, true)]
         [InlineData(5e-6, false)]
-        public void MarchingCubes_PullThreshold_IsAMillionthOfTheFieldChange(double delta, bool pulled)
+        public void MarchingCubes_PullThreshold_Is1e5OfTheFieldChange(double delta, bool pulled)
         {
             var mc = new MarchingCubes {
                 Implicit = new ImplicitSphere3d { Origin = Vector3d.Zero, Radius = 1 - delta }, Bounds = new AxisAlignedBox3d(Vector3d.Zero, 1.5),
