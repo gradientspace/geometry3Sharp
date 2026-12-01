@@ -37,6 +37,9 @@ namespace gs
     /// open boundary edges), and the returned world-coordinate mesh is verified closed, 2-manifold, positively oriented,
     /// and free of degenerate triangles and crossing self-intersections (exact touching contacts where offset shells meet
     /// are split into manifold pairs and counted in <see cref="Contacts"/>).
+    /// Cost: all offset polyhedra enter one exact arrangement. Where Distance exceeds the local thickness of a finely
+    /// tessellated sharp feature (eg Inward on a needle-like cone tip), all n polyhedra around it overlap and the time grows
+    /// as n^3 (#1806); <see cref="MaxPieces"/> refuses such inputs early with <see cref="OffsetStatus.BudgetExceeded"/>.
     /// Usage: set the fields, call <see cref="Compute"/>, and read <see cref="Result"/> and <see cref="Status"/>.
     /// <see cref="Compute"/> can be called repeatedly on the same instance after changing parameters.
     /// </summary>
@@ -67,14 +70,19 @@ namespace gs
             NotClosed = 2,
             /// <summary> Outward or Inward mode was requested on a closed mesh with an inside-out shell. </summary>
             InsideOut = 3,
-            /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, or MiterLimit outside [1, 1e4]. </summary>
+            /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, MiterLimit outside [1, 1e4], or negative MaxPieces. </summary>
             InvalidParameters = 4,
             /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
             /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
-            Cancelled = 7
+            Cancelled = 7,
+            /// <summary>
+            /// <see cref="MaxPieces"/> is positive and the exact boolean of the offset polyhedra would have more pieces than
+            /// that (found before its triangulation; <see cref="Error"/> names the predicted count). <see cref="Result"/> is null.
+            /// </summary>
+            BudgetExceeded = 8
         }
 
         /// <summary> Input mesh (never modified). Isolated vertices are ignored; coincident vertices are welded by exact position. </summary>
@@ -90,6 +98,19 @@ namespace gs
         public double MiterLimit = 4.0;
         /// <summary> Strict safe rounding and world-coordinate cleanliness verification (default true). </summary>
         public bool SafeRounding = true;
+        /// <summary>
+        /// Optional budget of the exact boolean of the offset polyhedra: the largest number of arrangement pieces
+        /// (<see cref="ExactMeshBoolean.MaxPieces"/>) it takes on. With more, <see cref="Compute"/> stops before the
+        /// triangulation and returns <see cref="OffsetStatus.BudgetExceeded"/> (no partial result). 0 (the default): no limit,
+        /// the result is the same as without this option. Must not be negative.
+        /// The cost of the boolean grows with the pieces. For most inputs they grow about linearly with the triangle count, but
+        /// where <see cref="Distance"/> exceeds the local thickness of a finely tessellated sharp feature (an <see cref="OffsetModes.Inward"/>
+        /// inset of a needle-like cone tip), every face polyhedron around it overlaps every other and the pieces grow as n^3:
+        /// for a cone of radius 1 and tip radius 0.01, inset by 0.05, 8 / 16 / 24 / 32 slices give about 25 thousand / 190
+        /// thousand / 640 thousand / 1.5 million pieces and 0.75 / 6 / 21 / 50 s (#1806). A budget of a few hundred thousand
+        /// pieces refuses such inputs within about a second.
+        /// </summary>
+        public long MaxPieces = 0;
         /// <summary> Optional cancellation token propagated through polyhedron generation and <see cref="ExactMeshBoolean"/>, and checked around world-space rounding repair. </summary>
         public CancellationToken Cancellation = CancellationToken.None;
 
@@ -157,6 +178,10 @@ namespace gs
             }
             if (!MathUtil.IsFinite(MiterLimit) || !(MiterLimit >= 1.0) || MiterLimit > MaxMiterLimit) {
                 fail(OffsetStatus.InvalidParameters, "MiterLimit must be finite and in [1, 1e4]");
+                return false;
+            }
+            if (MaxPieces < 0) {
+                fail(OffsetStatus.InvalidParameters, "MaxPieces must not be negative");
                 return false;
             }
 
@@ -673,6 +698,7 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
+                    MaxPieces = MaxPieces,
                     Cancellation = Cancellation
                 };
             } else if (Mode == OffsetModes.Inward) {
@@ -682,6 +708,7 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
+                    MaxPieces = MaxPieces,
                     Cancellation = Cancellation
                 };
             } else {
@@ -690,6 +717,7 @@ namespace gs
                     StrictRounding = SafeRounding,
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
+                    MaxPieces = MaxPieces,
                     Cancellation = Cancellation
                 };
             }
@@ -697,6 +725,12 @@ namespace gs
             bool booleanOk = booleanOp.Compute();
             if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
                 fail(OffsetStatus.Cancelled, "cancelled during exact boolean");
+                return false;
+            }
+            if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) {
+                fail(OffsetStatus.BudgetExceeded, "the exact boolean of the offset polyhedra would have "
+                    + (booleanOp.Counts.TryGetValue("predicted_pieces", out long predicted) ? predicted.ToString(System.Globalization.CultureInfo.InvariantCulture) : "more")
+                    + " pieces, more than MaxPieces = " + MaxPieces.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 return false;
             }
 
