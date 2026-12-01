@@ -286,7 +286,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void LocalFilter_SerialEqualsParallel_RepeatedAndReused()
         {
-            (DMesh3 a, DMesh3 b) = NearCopy(16, 1e-12);
+            // (12 segments, not 16: 0.7 s a Boolean instead of 1.8 s, with more points the local filter decides, 29,379 against 26,468, #1928)
+            (DMesh3 a, DMesh3 b) = NearCopy(12, 1e-12);
             ExactMeshBoolean serial;
             gParallel.SerialOnThisThread = true;
             try {
@@ -295,6 +296,7 @@ namespace geometry3Sharp.Tests
                 gParallel.SerialOnThisThread = false;
             }
             var reused = new ExactMeshBoolean(a, b, Ops.Difference) { AllowOpenMeshes = true };
+            Assert.True(serial.Counts["l3_local_decided"] > 10000, $"{serial.Counts["l3_local_decided"]} decided by the local filter");
             for (int run = 0; run < 2; ++run) {
                 Assert.True(reused.Compute());
                 Assert.Equal("", Invariance.Difference(serial.Result, reused.Result));

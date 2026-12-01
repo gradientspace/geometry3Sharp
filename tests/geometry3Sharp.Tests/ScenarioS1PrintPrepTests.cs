@@ -208,6 +208,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(c.Inset, Inset(c.Repaired, Similarity.Identity, parallel: false)));
         }
 
+        // Slow: the serial run of the scenario's lattice (the parallel one is the chain's, shared) takes about 5 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Lattice_SerialEqualsParallel()
         {
