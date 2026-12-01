@@ -116,7 +116,7 @@ namespace G3Demos.Demos
                 res.OutputHash = "none";
             }
 
-            bool bad = exception != null || atlas.Status == UVAtlasStatus.Failed || atlas.Status == UVAtlasStatus.InvalidMesh || !overlapFree;
+            bool bad = exception != null || (atlas.Status != UVAtlasStatus.Success && atlas.Status != UVAtlasStatus.DistortionLimitExceeded) || !overlapFree;
             res.Headline = bad
                 ? $"Problem: {exception ?? atlas.Error ?? atlas.Status.ToString()}"
                 : $"{atlas.Status}: {atlas.ChartCount} chart(s), {atlas.Coverage:P1} coverage, 0 overlaps, {ms} ms";

@@ -13,8 +13,10 @@ namespace g3
         InvalidMesh = 1,
         /// <summary> no overlaps, but some charts exceed the distortion limits (MaxCharts reached, or single charts that cannot be split) </summary>
         DistortionLimitExceeded = 2,
-        /// <summary> no overlap-free layout was found (should not happen; the UVs are still returned) </summary>
-        Failed = 3
+        /// <summary> no overlap-free layout was found, or the packer failed (should not happen; the UVs are still returned) </summary>
+        Failed = 3,
+        /// <summary> an invalid parameter (Padding outside [0, UVPacker.MaxPadding)); nothing computed, see Error </summary>
+        InvalidInput = 4
     }
 
 
@@ -62,7 +64,7 @@ namespace g3
         /// <summary> cones: see ConeFlattening.MaxScaleFactor and MaxCones </summary>
         public double MaxConeScaleFactor = 0.2;
         public int MaxCones = 64;
-        /// <summary> gap between charts in the unit square (UVPacker.Padding) </summary>
+        /// <summary> gap between charts in the unit square (UVPacker.Padding), in [0, UVPacker.MaxPadding); else InvalidInput </summary>
         public double Padding = 0.005;
         /// <summary> false: no packing, each chart keeps its own UVs (charts overlap each other; Overlap only tests within charts) </summary>
         public bool Pack = true;
@@ -155,6 +157,8 @@ namespace g3
             ChartCount = ChartsOverLimit = ConeCount = ConeComponents = ComponentCount = CollapsedTriangleCount = FloatRoundingDefects = 0; SeamLength = 0; Coverage = 0;
             Charts = new List<ChartInfo>();
             Overlap = null; Distortion = null;
+            if (!(Padding >= 0 && Padding < UVPacker.MaxPadding))
+                return fail(UVAtlasStatus.InvalidInput, "Padding must be in [0, " + UVPacker.MaxPadding.ToString(System.Globalization.CultureInfo.InvariantCulture) + "), is " + Padding.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             if (Mesh.TriangleCount == 0)
                 return fail(UVAtlasStatus.InvalidMesh, "mesh has no triangles");
             foreach (int vid in Mesh.VertexIndices()) {
@@ -447,13 +451,15 @@ namespace g3
             ChartCount = charts.Count;
             UV = uv.ToArray();
 
+            string packError = null;
             if (Pack) {
                 var packer = new UVPacker(atlas) { UV = UV, Padding = Padding, ScaleChartsToSurfaceArea = true };
                 ParameterizationResult pr = packer.Compute();
                 if (pr.Succeeded) {
                     UV = pr.UV;
                     Coverage = packer.Coverage;
-                }
+                } else
+                    packError = "packing failed (" + pr.Status + "): " + pr.Error;   // fails closed below: the UVs are unpacked
             }
             foreach (int v in atlas.VertexIndices())
                 atlas.SetVertexUV(v, (Vector2f)UV[v]);
@@ -487,7 +493,10 @@ namespace g3
                 Vector2f f = atlas.GetVertexUV(v);
                 if (!MathUtil.IsFinite(f.x) || !MathUtil.IsFinite(f.y)) overflow = true;
             }
-            if (Overlap.OverlappingPairs > 0 || Overlap.InvertedTriangles > 0 || CollapsedTriangleCount > 0 || overflow) {
+            if (packError != null) {
+                Status = UVAtlasStatus.Failed;
+                Error = packError;
+            } else if (Overlap.OverlappingPairs > 0 || Overlap.InvertedTriangles > 0 || CollapsedTriangleCount > 0 || overflow) {
                 Status = UVAtlasStatus.Failed;
                 Error = Overlap.OverlappingPairs + " overlapping UV triangle pairs, " + Overlap.InvertedTriangles + " inverted UV triangles, "
                     + CollapsedTriangleCount + " UV triangles of zero area on non-degenerate surface triangles"

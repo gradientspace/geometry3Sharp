@@ -1024,7 +1024,7 @@ namespace g3cli
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_conformal_distortion' must be >= 1");
                 if (args.Integer("max_charts") < 1)
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_charts' must be >= 1");
-                if (!(padding >= 0 && padding < 0.25))
+                if (!(padding >= 0 && padding < UVPacker.MaxPadding))
                     throw new CommandException(ResultCodes.InvalidArguments, "'padding' must be in [0, 0.25)");
                 if (!(angle > 0 && angle <= 180))
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_normal_angle' must be in (0, 180]");
@@ -1045,7 +1045,7 @@ namespace g3cli
                     FeatureWeight = args.Number("feature_weight"), Padding = padding,
                 };
                 atlas.Compute();
-                if (atlas.Status == UVAtlasStatus.InvalidMesh || atlas.Status == UVAtlasStatus.Failed || atlas.AtlasMesh == null)
+                if ((atlas.Status != UVAtlasStatus.Success && atlas.Status != UVAtlasStatus.DistortionLimitExceeded) || atlas.AtlasMesh == null)
                     throw new CommandException(ResultCodes.OperationFailed, "uv atlas failed: " + atlas.Error);
                 if (atlas.Status == UVAtlasStatus.DistortionLimitExceeded)
                     warnings.Add(atlas.Error);

@@ -23,8 +23,10 @@ namespace g3
         public DMesh3 Mesh;
         /// <summary> UV per vertex id; null: the vertex UVs of the mesh </summary>
         public IList<Vector2d> UV;
-        /// <summary> minimum gap between charts and to the border, in units of the unit square </summary>
+        /// <summary> minimum gap between charts and to the border, in units of the unit square; in [0, MaxPadding) </summary>
         public double Padding = 0.005;
+        /// <summary> the exclusive upper bound of Padding: a larger one leaves no room for a chart in the unit square </summary>
+        public const double MaxPadding = 0.25;
         /// <summary> rotate charts to their minimum-area bounding rectangle and by 90 degrees when it packs better </summary>
         public bool AllowRotation = true;
         /// <summary>
@@ -99,8 +101,8 @@ namespace g3
                 return Result = ParameterizationResult.Failure(ParameterizationStatus.InvalidConstraints, "UV has fewer entries than MaxVertexID");
             if (Mesh.TriangleCount == 0)
                 return Result = ParameterizationResult.Failure(ParameterizationStatus.InvalidMesh, "mesh has no triangles");
-            if (!(Padding >= 0 && Padding < 0.25))
-                return Result = ParameterizationResult.Failure(ParameterizationStatus.InvalidConstraints, "Padding must be in [0, 0.25)");
+            if (!(Padding >= 0 && Padding < MaxPadding))
+                return Result = ParameterizationResult.Failure(ParameterizationStatus.InvalidConstraints, "Padding must be in [0, " + MaxPadding.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
             foreach (int tid in Mesh.TriangleIndices()) {
                 Index3i t = Mesh.GetTriangle(tid);
                 for (int j = 0; j < 3; ++j)
