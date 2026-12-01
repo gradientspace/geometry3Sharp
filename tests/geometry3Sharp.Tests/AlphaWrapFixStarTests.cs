@@ -139,30 +139,30 @@ namespace geometry3Sharp.Tests
         // seeds of the sweep where a candidate's key got worse by a merge of inside components before it was taken: without the check of
         // a popped key (which moves such a cell back into the heap) the step takes another cell first and the result differs (5 of the 9 that differ of the 400
         // seeds; the check was not exercised by the cases above)
-        [Fact]
-        public void Sweep_StaleCandidateKeys_AreCheckedWhenPopped()
+        // (one row per seed: the five in one test took 3.3 s alone, 7.4 s in the full run, #1928)
+        [Theory]
+        [InlineData(0)] [InlineData(61)] [InlineData(105)] [InlineData(134)] [InlineData(274)]
+        public void Sweep_StaleCandidateKeys_AreCheckedWhenPopped(int seed)
         {
-            foreach (int seed in new[] { 0, 61, 105, 134, 274 }) {
-                MeshAlphaWrap now = Sweep(seed, false), old = Sweep(seed, true);
-                Assert.Equal(old.Status, now.Status);
-                AssertSameResult(now.Result, old.Result, $"sweep seed {seed}");
-                if (now.Result != null) Assert.Equal("", MeshRobustRepair.NotCleanReason(now.Result));
-            }
+            MeshAlphaWrap now = Sweep(seed, false), old = Sweep(seed, true);
+            Assert.Equal(old.Status, now.Status);
+            AssertSameResult(now.Result, old.Result, $"sweep seed {seed}");
+            if (now.Result != null) Assert.Equal("", MeshRobustRepair.NotCleanReason(now.Result));
         }
 
         // seeds where the old step visited 1.3 to 2.9 million cells for 1800 to 6600 moves (stars of thousands of cells, cut-off pieces and
         // the fallback to the general step): the new one visits a quarter or less. A regression of the forest's re-attachment or of the searches
         // after a move (which count in manifold_star_work) back to a search of the whole star per move would not stay below that
-        [Fact]
-        public void Sweep_WorkIsBelowAQuarterOfTheOldSteps()
+        // (one row per seed: the three in one test took 3.4 s alone, 7.4 s in the full run, #1928)
+        [Theory]
+        [InlineData(187)] [InlineData(320)] [InlineData(365)]
+        public void Sweep_WorkIsBelowAQuarterOfTheOldSteps(int seed)
         {
-            foreach (int seed in new[] { 187, 320, 365 }) {
-                MeshAlphaWrap now = Sweep(seed, false), old = Sweep(seed, true);
-                AssertSameResult(now.Result, old.Result, $"sweep seed {seed}");
-                long wn = now.Counts["manifold_star_work"], wo = old.Counts["manifold_star_work"];
-                Assert.True(wo > 1000000, $"seed {seed}: the old step visited {wo} cells");
-                Assert.True(4 * wn < wo, $"seed {seed}: {wn} cells visited, the old step {wo}");
-            }
+            MeshAlphaWrap now = Sweep(seed, false), old = Sweep(seed, true);
+            AssertSameResult(now.Result, old.Result, $"sweep seed {seed}");
+            long wn = now.Counts["manifold_star_work"], wo = old.Counts["manifold_star_work"];
+            Assert.True(wo > 1000000, $"seed {seed}: the old step visited {wo} cells");
+            Assert.True(4 * wn < wo, $"seed {seed}: {wn} cells visited, the old step {wo}");
         }
 
         [Fact]

@@ -93,6 +93,9 @@ Research or not scheduled (not built without a new decision):
   [MESHING2D_GRADED_SEEDING.md](../design/MESHING2D_GRADED_SEEDING.md)); route (c) built as the opt-in `QualityMesh2.CoarseningRounds`
   (removal, the (2,1) move, ODT smoothing): f-11/a 1.12x, f-11/b 0.95x, f-40 1.12x the reference rows, 0.2-0.4x master at 30/33°.
   Open: corpus sample and Herne times for the stop rule; a default change is an owner decision in its own PR.
+  MaxAngle (Q3): two phases with relocation (#2014); the wide relocation rule when the bound binds, globally or within k rings, was
+  measured and not adopted (2026-12-01, [Q3_MAX_ANGLE.md](../design/Q3_MAX_ANGLE.md) 4.3: up to −44 % triangles at 95°, but rows up to
+  +205 %). Coarsening: the idle rule (#2019); the opt-in `CoarseningLocalSmoothing` with a frontier across rounds (#1990): about 30-40 % less time on 200k for 0.7-0.8 % more triangles.
 - **<= 2x the fork's mesher-only time: closed (owner 2026-11-16)**, like the boolean's 2x target (80 % rule): after #384
   about 2.7-2.8x on cq 373600 q30 and about 3.4x on q20; the SplitTriangle breakdown (#909, 2026-11-15) shows only 6-9 %
   left without changing the output, and more needs output changes. Fewer triangles stay the route if a use case asks.

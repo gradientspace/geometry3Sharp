@@ -209,6 +209,7 @@ namespace geometry3Sharp.Tests
         /// maxDeviation of the input. The measured deviation is about 3 to 5 times maxDeviation: the remesher splits only above 4/3 of
         /// the target ((4/3)^2 = 1.8 alone), and the curvature of a faceted input is estimated
         /// </summary>
+        // Guide claim: remeshing-and-deformation#safeguards
         [Fact]
         public void MixedCurvature_RoundedBox_FewerTriangles_BetterThanUniformAtTheSameCount() => mixed_curvature("rounded box", SmallRoundedBox());
 

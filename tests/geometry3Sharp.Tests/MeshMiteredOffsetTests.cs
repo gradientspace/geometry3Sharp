@@ -1426,7 +1426,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void MaxPieces_RefusesTheNeedleConeInset_BeforeTheTriangulation()
         {
-            var op = new MeshMiteredOffset { Mesh = NeedleCone(32), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 300000 };
+            // (the budget is the general path's: the exactly convex cone takes the convex fast path since #1806, switched off here)
+            var op = new MeshMiteredOffset { Mesh = NeedleCone(32), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 300000, ConvexInsetEnabled = false };
             Assert.False(op.Compute());
             Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
             Assert.Null(op.Result);
@@ -1458,13 +1459,13 @@ namespace geometry3Sharp.Tests
         public void MaxPieces_AboveTheCount_OrZero_LeavesTheResultUnchanged_AndReuse()
         {
             DMesh3 cone = NeedleCone(8);
-            var plain = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05 };
+            var plain = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, ConvexInsetEnabled = false };
             Assert.True(plain.Compute(), plain.Error);
             AssertClean(plain.Result, "plain");
             Assert.True(plain.RoundingClean);
 
             // one instance: refused, then with a budget above the count (the result of no budget, bit for bit), then refused again
-            var op = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 12000 };
+            var op = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 12000, ConvexInsetEnabled = false };
             Assert.False(op.Compute());
             Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
             Assert.Null(op.Result);
@@ -1491,7 +1492,7 @@ namespace geometry3Sharp.Tests
             foreach (Similarity sim in Similarity.All()) {
                 var op = new MeshMiteredOffset {
                     Mesh = Invariance.Transformed(cone, sim), Mode = MeshMiteredOffset.OffsetModes.Inward,
-                    Distance = sim.ApplyLength(0.05), MaxPieces = 12000
+                    Distance = sim.ApplyLength(0.05), MaxPieces = 12000, ConvexInsetEnabled = false
                 };
                 Assert.False(op.Compute(), sim.Name);
                 Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);

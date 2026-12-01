@@ -187,6 +187,7 @@ namespace geometry3Sharp.Tests
         // A fan around a centre vertex on a sphere cap, with one thin triangle standing tilted to the surface: the
         // collapse that turns it to face inward passes the flip test (it compares the triangle with itself) and is
         // rejected by the ring check; the collapse that does not move it passes both.
+        // Guide claim: remeshing-and-deformation#safeguards
         [Fact]
         public void TiltedThinTriangle_CollapseThatTurnsItInwardIsRejected()
         {

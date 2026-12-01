@@ -35,6 +35,7 @@ namespace geometry3Sharp.Tests
                 ("if (hasMax && !maxPhase) {", "// On the grid a refusal is not final"),
                 ("if (options.CoarseningRounds > 0 && options.SizeFunction == null", "if (options.SmoothingPasses > 0) SmoothSteiner();"),
                 ("internal static bool IdleRound(", "bool LockedSeg("),
+                ("byte[] coarseDirty;", "/// Post-refinement Steiner-point reduction (spec O14)"),
                 ("void RelocateForMaxAngle()", "/// One optimal-Delaunay-triangulation smoothing pass"),
                 ("int OdtSmooth()", "bool FreeSteiner(int v)"),
                 ("bool BadByMaxAngle(int t)", "/// <summary> t is bad by either angle bound"),

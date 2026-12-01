@@ -246,3 +246,13 @@ Implemented from the published paper; no external code copied.
 | Part | Source |
 |---|---|
 | Pure floating-point successor / predecessor (`ExactInterval.Up`, `ExactInterval.Down`, `phi1 = 2^-53 + 2^-105`) | S. M. Rump, P. Zimmermann, S. Boldo, G. Melquiond, *Computing predecessor and successor in rounding to nearest*, BIT Numerical Mathematics 49(2), 419–431, 2009 (Theorem 3.1) |
+
+## Exact multi-material partition (`mesh_ops/ExactMeshPartition.cs`, [EXACT_MESH_PARTITION.md](../design/EXACT_MESH_PARTITION.md))
+
+Implemented from published papers and the project's own design specification; no external code read or ported (no libigl MPL-2.0 or CGAL GPL code read).
+
+| Part | Source |
+|---|---|
+| Single-arrangement winding-vector cell classification and material-rule extraction (`LowestIndexWins`, `HighestIndexWins`, `ExactOccupancyMask`, `Custom`) | Q. Zhou, E. Grinspun, D. Zorin, A. Jacobson, *Mesh Arrangements for Solid Geometry*, ACM TOG (SIGGRAPH 2016) (paper only; no code read) |
+| Coupled multi-sheet junction invariants & Sheet-Decomposed Coupled Rounding (Policy R2) with certified 4-ulp `shared = 3` thin-cell absorption | F. Da, C. Batty, E. Grinspun, *Multimaterial Mesh-Based Surface Tracking*, ACM TOG 2014 (multi-material junction concept only); own derivation for Policy R2 coupled seam moves, exact `BigInteger` rational thin-cell thickness certification, and `shared = 3` witnesses (verified against `ExactMeshBoolean` independent oracle and Z3 proof `shared3_3d_no_strict_separator`) |
+| Exact non-manifold self-contact radial pairing on rounded coordinates (`ExactPredicates.Orient3d` / `Orient2d`) | J. R. Shewchuk, *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates*, DCG 18(3), 305–363, 1997 (existing predicates in `math/ExactPredicates.cs`) |

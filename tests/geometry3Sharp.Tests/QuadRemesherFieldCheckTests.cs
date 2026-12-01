@@ -24,6 +24,7 @@ namespace geometry3Sharp.Tests
             Assert.False(new QuadRemesher(m).Success);
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void AFieldThatWasNotComputed_IsFieldFailed()
         {
@@ -93,6 +94,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(status, qr.Status);
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Theory]
         [InlineData("MaxFaceSides", 2)]
         [InlineData("Sweeps", -1)]

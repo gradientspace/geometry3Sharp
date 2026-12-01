@@ -281,26 +281,35 @@ namespace geometry3Sharp.Tests
             return true;
         }
 
-        [Fact]
-        public void SkipLocalsInitMembers_SameResults_OnADirtyStack()
+        // one row per pattern against the trace on a stack filled with zeros, which is made once (#1928: the six traces in one test took 3.2 s
+        // alone); the last row repeats the zeros
+        [Theory]
+        [InlineData((byte)0xFF)] [InlineData((byte)0xA5)] [InlineData((byte)0x5A)] [InlineData((byte)0x80)] [InlineData((byte)0x00)]
+        public void SkipLocalsInitMembers_SameResults_OnADirtyStack(byte pattern)
+        {
+            List<long> clean = ZeroTrace.Value;
+            Assert.True(clean.Count > 3000, clean.Count.ToString());
+            List<long> trace = TraceOn(pattern);
+            Assert.Equal(clean.Count, trace.Count);
+            for (int i = 0; i < clean.Count; ++i)
+                Assert.True(clean[i] == trace[i], "pattern 0x" + pattern.ToString("x2") + ", value " + i);
+        }
+
+        static readonly Lazy<List<long>> ZeroTrace = new Lazy<List<long>>(() => TraceOn(0x00));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static List<long> TraceOn(byte pattern)
         {
             List<Input> inputs = Inputs();
-            List<long> clean = null;
-            foreach (byte pattern in new byte[] { 0x00, 0xFF, 0xA5, 0x5A, 0x80, 0x00 }) {
-                var trace = new List<long>();
-                foreach (Input x in inputs)
-                    foreach (Member m in Members) {
-                        // (Dirty and the member's wrapper are called from this frame, one after the other: the
-                        // wrapper's frame and the member's stack buffers lie in the memory that Dirty just filled)
-                        Dirty(pattern);
-                        m(x, trace);
-                    }
-                if (clean == null) { clean = trace; continue; }
-                Assert.Equal(clean.Count, trace.Count);
-                for (int i = 0; i < clean.Count; ++i)
-                    Assert.True(clean[i] == trace[i], "pattern 0x" + pattern.ToString("x2") + ", value " + i);
-            }
-            Assert.True(clean.Count > 3000, clean.Count.ToString());
+            var trace = new List<long>();
+            foreach (Input x in inputs)
+                foreach (Member m in Members) {
+                    // (Dirty and the member's wrapper are called from this frame, one after the other: the
+                    // wrapper's frame and the member's stack buffers lie in the memory that Dirty just filled)
+                    Dirty(pattern);
+                    m(x, trace);
+                }
+            return trace;
         }
 
         /// <summary>

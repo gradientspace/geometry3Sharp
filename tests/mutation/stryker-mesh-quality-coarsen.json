@@ -6,9 +6,10 @@
     ],
     "target-framework": "net10.0",
     "mutate": [
-      "**/comp_geom/QualityMesh2.cs{67727..69334}",
-      "**/comp_geom/QualityMesh2.cs{70024..70607}",
-      "**/comp_geom/QualityMesh2.cs{94918..112207}"
+      "**/comp_geom/QualityMesh2.cs{68641..70643}",
+      "**/comp_geom/QualityMesh2.cs{71333..71916}",
+      "**/comp_geom/QualityMesh2.cs{73046..76380}",
+      "**/comp_geom/QualityMesh2.cs{100943..118472}"
     ],
     "test-case-filter": "FullyQualifiedName~QualityMesh2CoarseningTests",
     "coverage-analysis": "perTest",

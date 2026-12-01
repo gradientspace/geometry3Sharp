@@ -149,6 +149,8 @@ namespace geometry3Sharp.Tests
         // utm and rotated + 1e-3 + utm: #1802 (the inset has degenerate triangles there)
         public static IEnumerable<object[]> Frames() => ScenarioParts.NamesExcept(Similarity.Utm.Name, Similarity.RotatedUtmMillimetre.Name);
 
+        // Slow: each row runs the whole chain in its frame (union, repair, two insets, two Booleans, lattice), 2.5-3.8 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Frames))]
         public void Chain_MeetsTheContract_UnderSimilarity(string name)

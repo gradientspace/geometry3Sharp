@@ -1101,6 +1101,24 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void ProfileToSolidExample_MeshesExtrudesCutsAndImproves()
+        {
+            ConstrainedTriangulation2Result mesh2 = ProfileToSolidExample.MeshProfile(ProfileToSolidExample.Profile());
+            Assert.Equal(Triangulation2Status.Success, mesh2.Status);
+            DMesh3 solid = ProfileToSolidExample.Extrude(mesh2.Mesh, 2);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(solid));
+            DMesh3 result = ProfileToSolidExample.Run(out string error);
+            Assert.True(result != null, error);
+            Assert.Equal("", error);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(result));
+            // the profile (54 - the 24-gon) times 2, minus the box's 4.5 inside the solid; the quality pass keeps the volume within its band
+            double expected = 2 * (54 - 12 * Math.Sin(Math.PI / 12)) - 4.5, band = 1e-3 * result.CachedBounds.DiagonalLength;
+            Vector2d volumeArea = MeshMeasurements.VolumeArea(result, result.TriangleIndices(), result.GetVertex);
+            Assert.True(Math.Abs(volumeArea.x - expected) < band * volumeArea.y, $"volume {volumeArea.x} vs {expected}");
+            Assert.Throws<ArgumentOutOfRangeException>(() => ProfileToSolidExample.Extrude(mesh2.Mesh, -1));
+        }
+
+        [Fact]
         public void Meshing2DExample_TriangulatesAndRefinesDomainWithHoleAndRegions()
         {
             Triangulation2Result plain = Meshing2DExample.DelaunayPoints();
@@ -1410,6 +1428,36 @@ namespace geometry3Sharp.Tests
             Assert.Single(pipe.Report.RepairedInputs);
             Assert.Equal("MeshMiteredOffset", pipe.Report.RepairedInputs[0].Method);
             Assert.Equal(4.3225, Volume(pipe.Result), 4);
+        }
+
+        [Fact]
+        public void ExactMeshPartitionExample_PartitionsAndExtractsCleanConformalMaterials()
+        {
+            ExactMeshPartition part = ExactMeshPartitionExample.PartitionThreeBoxes(out Dictionary<int, DMesh3> mats);
+            Assert.Equal(PartitionStatus.Success, part.Status);
+            Assert.True(part.RoundingClean);
+            Assert.NotNull(part.Complex);
+            Assert.NotNull(part.ResultProvenance);
+            Assert.Equal(new[] { 1, 2, 3 }, part.MaterialIds);
+            Assert.Equal(3, mats.Count);
+            double[] expectedVols = { 8.0, 5.75, 2.9375 };
+            double volSum = 0;
+            for (int i = 0; i < part.MaterialIds.Length; ++i) {
+                int m = part.MaterialIds[i];
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(mats[m]));
+                var iv = part.ExactMaterialVolumes[m];
+                Assert.True(iv.Lo <= expectedVols[i] && expectedVols[i] <= iv.Hi,
+                    $"mat {m}: expected {expectedVols[i]} inside [{iv.Lo:R}, {iv.Hi:R}]");
+                Assert.True(iv.Hi - iv.Lo < 1e-12);
+                volSum += 0.5 * (iv.Lo + iv.Hi);
+            }
+            Assert.Equal(16.6875, volSum, 12);
+
+            ExactMeshPartition occ = ExactMeshPartitionExample.PartitionByOccupancyMask();
+            Assert.Equal(PartitionStatus.Success, occ.Status);
+            Assert.True(occ.RoundingClean);
+            Assert.Equal(7, occ.MaterialIds.Length);
+            Assert.Equal(7, occ.OccupancyMaskOfMaterial.Count);
         }
     }
 }
