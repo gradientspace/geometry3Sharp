@@ -54,10 +54,10 @@ namespace geometry3Sharp.Tests
         // one tree for every pass gives the bits of a tree built in each pass: one pass (slope 1), two (slope 3 with ExcessTolerance 0.1: 3 and
         // 6 points), and a run that is not certified at MaxSteinerPoints (three passes)
         [Theory]
-        [InlineData(1.0, 0.2, 12)]
-        [InlineData(3.0, 0.1, 12)]
-        [InlineData(3.0, 0.02, 12)]
-        public void SharedTree_GivesTheBitsOfATreePerPass(double k, double excess, int maxPoints)
+        [InlineData(1.0, 0.2, 12, 3)]
+        [InlineData(3.0, 0.1, 12, 6)]
+        [InlineData(3.0, 0.02, 12, 12)]
+        public void SharedTree_GivesTheBitsOfATreePerPass(double k, double excess, int maxPoints, int points)
         {
             var shared = Safety(20, k, excess);
             shared.MaxSteinerPoints = maxPoints;
@@ -66,7 +66,7 @@ namespace geometry3Sharp.Tests
             perPass.MaxSteinerPoints = maxPoints;
             perPass.RebuildCertifyTreePerPassForTests = true;
             Assert.True(perPass.Compute(), perPass.Error);
-            Assert.True(shared.UsedSteinerPoints >= 3);
+            Assert.Equal(points, shared.UsedSteinerPoints);       // (one, two, three passes)
             AssertSameCertificate(shared, perPass);
         }
 
@@ -120,6 +120,40 @@ namespace geometry3Sharp.Tests
             Assert.True(below.Compute());
             Assert.True(below.CertifyBudgetExhausted);
             Assert.Equal(0, below.UsedSteinerPoints);
+        }
+
+        // the bound of the seeds before any pass: the steps of the densified source lines, their ends and the source points. A flat 4 x 4 m terrain
+        // whose whole graph lies within the cutoff (every node settled), a crest polyline of three segments and a source point: the relaxations of
+        // the one pass are exactly the bound (kills a seed bound without the steps, the line ends or the points)
+        [Fact]
+        public void SeedBound_IsReached_WithAPolylineAndAPoint()
+        {
+            var crest = new List<Vector3d> { new Vector3d(1, 1, 0), new Vector3d(2, 1.2, 0), new Vector3d(2.5, 2.5, 0), new Vector3d(1.5, 3, 0) };
+            var safety = new TerrainSafetyLines(Ramp(4, 0), new[] { crest }, 1.0) {
+                Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 3, SteinerPoints = 3, MaxSteinerPoints = 3
+            };
+            safety.SourcePoints.Add(new Vector3d(3.5, 0.5, 0));
+            Assert.True(safety.Compute(), safety.Error);
+            Assert.Equal(3, safety.UsedSteinerPoints);
+            Assert.Equal(safety.relaxation_bound(safety.RefinedTerrain.TriangleCount, 3), (double)safety.CertifyRelaxations);
+        }
+
+        // the stop before the first pass in every frame of the plane: it depends on counts only (T, the points, the seeds)
+        [Theory]
+        [MemberData(nameof(Similarity.Names2D), MemberType = typeof(Similarity))]
+        public void StopBeforeTheFirstPass_InEveryFrame(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            var crest = new List<Vector3d> { new Vector3d(5, 5, 15), new Vector3d(15, 12.5, 45) };
+            var x = new TerrainSafetyLines(Invariance.Transformed(Ramp(20, 3), s), new[] { crest.Select(s.Apply).ToList() }, s.ApplyLength(2.5)) {
+                Mode = TerrainSafetyLines.Modes.Guaranteed, Tolerance = s.ApplyLength(0.01), ExcessTolerance = s.ApplyLength(0.2), MaxCertifyRelaxations = 0
+            };
+            Assert.True(x.Compute(), x.Error);
+            Assert.True(x.CertifyBudgetExhausted);
+            Assert.Equal(0, x.UsedSteinerPoints);
+            Assert.True(double.IsPositiveInfinity(x.MaxExcess));
+            Assert.True(x.MinLineDistance >= x.SafetyDistance);
+            Assert.NotEmpty(x.Lines);
         }
 
         // reuse: a run stopped before its first pass leaves nothing for the next run on the instance (the bits of a fresh one)

@@ -64,8 +64,8 @@ Slope 100, longest first only (the queue order took 593 s in the spike, 4.95M tr
   #2044 such a budget would have stopped slope 10 (6.2e7 + the bound of S 12 > 1e8): the budget fits the longest-first refinement, not the queue.
 - **Not bounded in #2044:** the first pass (and the refinement): slope 100 still took 52 s with the budget (4.2e8 relaxations at S 3, 3.0M
   triangles). Since #2068 the first pass is checked too (see the table below).
-  A caller who needs the certificate on such a terrain within a budget starts at more points (`SteinerPoints = 6`): the first pass is not
-  limited.
+  A caller who needs the certificate on such a terrain within a budget raises the budget to what its passes can make (here about 2e8); since
+  #2068 the first pass is limited too, so starting at more points does not get around it.
 - **Cost per relaxation:** about 6e-8 s here (slope 30, no budget: 1.96e8 relaxations, 12.9 s with the refinement), so a budget of 1e8
   bounds the doublings at about 6 s of certificate work.
 
@@ -81,5 +81,5 @@ Slope 100, longest first only (the queue order took 593 s in the spike, 4.95M tr
 | 100 | Guaranteed | longest | 1E+08 | 5690 | 3024685 | 0.6 / 0.6 / 4.6 | 0 | 0 | False | 22923 |
 
 Slope 100 with a budget of 1e8: 52.0 s -> 5.7 s (no pass is made: the first could need more than 1e8 relaxations; the time is the refinement and the
-lines). Without a budget the result is the same bits, 185 s -> 138 s (one AABB tree instead of one per pass, about 1.5 s per pass, and run-to-run
-noise); its first pass alone takes about 37 s, the defect that #2068 PR 2 addresses (a well-shaped certificate mesh).
+lines). Without a budget the result is the same bits, 185 s -> 138 s (one AABB tree instead of one per pass saves about 1.5 s per pass, 3 s here;
+the rest is run-to-run noise of single runs); its first pass alone takes about 37 s, the defect that #2068 PR 2 addresses (a well-shaped certificate mesh).
