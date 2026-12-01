@@ -155,7 +155,10 @@ rounds; on 200k (`p/area-130000`) at 20 / 30 / 33°: 163 886 / 168 361 / 169 157
 163 558 / 167 987 / 168 695 in 37 / 39 / 71 s before. On the 56 default cases of the `angles` benchmark nothing changes.
 Measured and not built (#1990): a frontier across rounds (only vertices whose neighbourhood changed are tried again) gives the same
 results but no gain, since the smoothing moves about 70 % of the vertices in every round; smoothing only near removals after the
-first round: about 4.8 s for about 1 % more triangles (a possible later opt-in).
+first round: about 4.8 s for about 1 % more triangles (a possible later opt-in). The idle rule is a stopping rule: each round
+still visits every vertex, and a run that keeps removing one in a thousand Steiner vertices per round can use all
+`CoarseningRounds`; scaled linearly, about 500k triangles would pass 20 s again. The open follow-up of #1990 is a worklist across
+rounds that pays off, which needs the smoothing to settle or to run only near removals.
 Refinement never runs again after a coarsening step, so termination is that of refinement plus a bounded number of passes.
 
 **Results** (100 rounds; `benchmarks/Meshing2Benchmark/perf/angles-coarsen-2026-11-30-net10.txt`, every run judged ok, both modes):

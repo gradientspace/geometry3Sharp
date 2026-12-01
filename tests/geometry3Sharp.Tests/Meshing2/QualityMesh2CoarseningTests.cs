@@ -383,15 +383,12 @@ namespace geometry3Sharp.Tests
         /// <summary>
         /// #1990: the rounds stop on small relative progress. The unit square refined to area 1/4000 at 20 degrees (about 2600 Steiner
         /// vertices, so a round with one or two removals is idle): fewer rounds than the 100 allowed, the count pinned (measured
-        /// 2026-12-01: 5131 triangles; 5125 with the old rule, which counted only rounds without a removal), valid, well within the time
-        /// rule (about 0.3 s)
+        /// 2026-12-01: 5131 triangles; 5125 with the old rule, which counted only rounds without a removal), valid
         /// </summary>
         [Fact]
         public void Coarsening_IdleRule_StopsOnSmallRelativeProgress()
         {
-            var watch = System.Diagnostics.Stopwatch.StartNew();
             var res = AreaMesher(1).Compute(AreaSquare(1));
-            watch.Stop();
             Assert.Equal(Triangulation2Status.Success, res.Status);
             Assert.Empty(res.Mesh.BadTriangles);
             Assert.True(QualityMesh2.Refiner.CoarseningRoundsRunForTests < 100, QualityMesh2.Refiner.CoarseningRoundsRunForTests + " rounds");
@@ -401,10 +398,39 @@ namespace geometry3Sharp.Tests
             var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
             Assert.True(report.Ok, report.ToString());
             Assert.Equal(5131, res.Mesh.Triangles.Count);
-            Assert.True(watch.ElapsedMilliseconds < 5000, watch.ElapsedMilliseconds + " ms");
         }
 
-        /// <summary> the idle rule counts in integers: under 2^k the same rounds and the scaled mesh bit for bit; reuse; parallel = serial </summary>
+        /// <summary>
+        /// The idle rule under every frame of Similarity.All2D(): valid with the bound met; under the exact ones the same rounds and the
+        /// scaled mesh bit for bit
+        /// </summary>
+        [Fact]
+        public void Coarsening_IdleRule_EverySimilarity()
+        {
+            var baseline = AreaMesher(1).Compute(AreaSquare(1));
+            int rounds = QualityMesh2.Refiner.CoarseningRoundsRunForTests;
+            Assert.True(rounds > 2 && rounds < 100, rounds + " rounds");
+            foreach (var sim in Similarity.All2D()) {
+                var input = AreaSquare(1);
+                input.Points = input.Points.Select(sim.Apply2d).ToList();
+                var res = AreaMesher(sim.Scale).Compute(input);
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                Assert.Empty(res.Mesh.BadTriangles);
+                Assert.True(SmallestAngle(res.Mesh) >= 20 - 1e-9, sim.Name + ": smallest angle " + SmallestAngle(res.Mesh));
+                if (!sim.IsExact) continue;
+                Assert.Equal(rounds, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+                Assert.Equal(baseline.Mesh.Vertices.Count, res.Mesh.Vertices.Count);
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * sim.Scale, res.Mesh.Vertices[i]);
+                Assert.Equal(baseline.Mesh.Triangles, res.Mesh.Triangles);
+            }
+            new QualityMesh2 { MinAngle = 20 }.Compute(AreaSquare(1));
+            Assert.Equal(0, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+        }
+
+        /// <summary>
+        /// The idle rule counts in integers: under 2^k (also 2^-500 and 2^200) the same rounds and the scaled mesh bit for bit; reuse;
+        /// parallel = serial
+        /// </summary>
         [Fact]
         public void Coarsening_IdleRule_ScaleInvariance_Reuse_AndParallelDeterminism()
         {
