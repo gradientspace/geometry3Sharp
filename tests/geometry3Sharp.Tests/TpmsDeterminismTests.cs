@@ -307,6 +307,7 @@ namespace geometry3Sharp.Tests
             return Sha(bytes);
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Fact]
         public void FieldHash_IsPinned()
         {
