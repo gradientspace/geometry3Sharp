@@ -334,6 +334,51 @@ namespace geometry3Sharp.Tests
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
         }
 
+        /// <summary> the unit square with three points 2^-e apart at its centre (as ConstrainedMesh2Input) </summary>
+        static ConstrainedMesh2Input ClusterInput(int e)
+        {
+            double d = Math.Pow(2, -e);
+            var input = new ConstrainedMesh2Input();
+            foreach (var p in new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(0, 1), new Vector2d(0.5, 0.5), new Vector2d(0.5 + d, 0.5), new Vector2d(0.5, 0.5 + d) })
+                input.Points.Add(p);
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false));
+            return input;
+        }
+
+        /// <summary>
+        /// Pinned rows for the mutation shard quality-relocate (tests/mutation/README.md; measured 2026-12-01): each row's count
+        /// changes under the mutant named, which no other test kills: (a) a star of exactly 3 triangles taken as too small (500 ->
+        /// 492); (b) the Voronoi walk crossing a constrained edge (126 -> 122); (c) the circumcentres of the walk not limited to
+        /// 4 r^2 (247 -> 249); (d) the Voronoi candidate on the snap grid (373 -> 175); (e) the candidate also for triangles below
+        /// MinAngle (250 -> 247); (f) the relocation's smallest-angle bookkeeping of the old star (the maximum instead of the
+        /// minimum, or no count of the triangles below the bound: 5056 -> 5006). Valid results with the pinned bad lists
+        /// </summary>
+        [Theory]
+        [InlineData("a", 500, 48)]
+        [InlineData("b", 126, 10)]
+        [InlineData("c", 247, 0)]
+        [InlineData("d", 373, 14)]
+        [InlineData("e", 250, 0)]
+        [InlineData("f", 5056, 50)]
+        public void MutationShard_PinnedRows(string row, int triangles, int bad)
+        {
+            ConstrainedMesh2Input input; QualityMesh2 m;
+            switch (row) {
+                case "a": input = Square16(3, 4, true); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, MaxArea = 2 }; break;
+                case "b": input = Square16(5, 4, false); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 100 }; break;
+                case "c": input = ClusterInput(8); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 95 }; break;
+                case "d": input = Square16(0, 4, false); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, SnapTolerance = 0.25 }; break;
+                case "e": input = ClusterInput(8); m = new QualityMesh2 { MinAngle = 25, MaxAngle = 95, Conforming = true }; break;
+                default: input = Square16(11, 4, true); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 100 }; break;
+            }
+            m.SteinerLimit = 30000;
+            var res = m.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+            Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
         /// <summary> the degree cap: with a cap below every star no vertex moves, and the result is that of no relocation </summary>
         [Fact]
         public void DegreeCap_BelowEveryStar_NothingMoves()
