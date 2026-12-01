@@ -15,6 +15,24 @@ namespace gs
         /// <summary> at most this many clusters are repaired one by one (the cost is the sum of their repairs) </summary>
         internal const int MaxClusters = 64;
 
+        /// <summary>
+        /// the predicted work of repairing the clusters: their surface cells at the solidify resolution, the sum of resolution^2 area / diagonal^2
+        /// (the cost of each cluster's solidify, about 50 microseconds per cell for solid parts; thin parts that refine cost more). Deterministic
+        /// </summary>
+        internal static double PredictedWork(List<DMesh3> clusters, int resolution)
+        {
+            double w = 0;
+            foreach (DMesh3 c in clusters) {
+                double area = 0;
+                foreach (int t in c.TriangleIndices())
+                    area += c.GetTriArea(t);
+                double d = MeshRobustRepairLostParts.diagonal(MeshRepairMetrics.TriangleBounds(c));
+                if (d > 0)
+                    w += (double)resolution * resolution * area / (d * d);
+            }
+            return w;
+        }
+
         /// <summary> the clusters of the mesh; null for fewer than two or more than MaxClusters, or more than MeshRobustRepairLostParts.MaxComponents components </summary>
         internal static List<DMesh3> Split(DMesh3 mesh)
         {

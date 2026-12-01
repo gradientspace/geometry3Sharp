@@ -115,44 +115,194 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void SphereAndFarCube_D150_Repaired()
+        public void SphereAndFarCube_D150_ClusterReports()
         {
-            // #1882's scene: refused since #1987 (SolidifyTooCoarse), master a blob; now each part at its own resolution
+            // #1882's scene (its result: MeshRobustRepairClusterBehaviourTests): the most demanding stage over the clusters is the sphere's solidify
+            // (the cube is clean: its repair stage); the whole attempt's diagnostics stay (its solidify refused, its wrap too coarse)
             var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false };
             Assert.True(rr.Apply());
-            AssertClean(rr);
             Assert.Equal(2, rr.ClusterCount);
-            DMesh3[] comps = MeshConnectedComponents.Separate(rr.Mesh);
-            Assert.Equal(2, comps.Length);
-            double sphere = comps.Select(ResultChecks.Volume).Max(), cube = comps.Select(ResultChecks.Volume).Min();
-            Assert.InRange(sphere, 0.97 * 4.1515, 1.03 * 4.1515);
-            Assert.Equal(1.0, cube, 9);
-            // the most demanding stage over the clusters: the sphere's solidify (the cube is clean: its repair stage)
+            Assert.Equal(MeshRobustRepair.ClusterStops.None, rr.ClusterStop);
             Assert.Equal(MeshRobustRepair.ResultPaths.Solidify, rr.ResultPath);
             Assert.Equal(new[] { MeshRobustRepair.ResultPaths.Solidify, MeshRobustRepair.ResultPaths.Repair }, rr.Clusters.Select(c => c.ResultPath).ToArray());
+            Assert.Equal(12, rr.Clusters[1].InputTriangles);
+            Assert.Equal(12, rr.Clusters[1].ResultTriangles);
+            Assert.Equal(MeshRobustRepair.SolidifyTooCoarse, rr.SolidifyReason);
+            Assert.Equal(MeshRobustRepair.WrapTooCoarse, rr.WrapReason);
         }
 
-        [Fact]
-        public void UnionDegenerateOnlyByTheSceneDiagonal_ScaleDisparity()
+        // an open unit sphere and an open sphere of radius 1e-3 at x = 1000
+        static DMesh3 SphereAndTinySphere()
         {
-            // an open unit sphere and an open sphere of radius 1e-3 at x = 1000: each cluster is repaired clean on its own, but the small sphere's
-            // triangles (about 1e-7) are below the degenerate area of the whole scene (1e-12 of its squared diagonal, about 1e-6): the union is
-            // returned with ScaleDisparity, Apply() false, as for the clean parts passed through
             DMesh3 scene = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
             scene.RemoveTriangle(5, true, false);
             DMesh3 small = new Sphere3Generator_NormalizedCube() { Radius = 1e-3, EdgeVertices = 12 }.Generate().MakeDMesh();
             small.RemoveTriangle(5, true, false);
             MeshTransforms.Translate(small, new Vector3d(1000, 0, 0));
             MeshEditor.Append(scene, small);
-            var rr = new MeshRobustRepair(scene) { RepairF = x => new DMesh3(x), ExactResolve = false };
-            bool ok = rr.Apply();
-            o.WriteLine($"ok={ok} reason='{rr.ResultReason}' clusters={rr.ClusterCount} {string.Join(",", rr.Clusters.Select(c => c.Repaired + ":" + c.ResultPath))} clean='{MeshRobustRepair.NotCleanReason(rr.Mesh)}'");
-            Assert.False(ok);
-            Assert.Equal(MeshRobustRepair.ScaleDisparity, rr.ResultReason);
+            return scene;
+        }
+
+        [Fact]
+        public void ClusterDegenerateOnlyByTheSceneDiagonal_StopsThere_WholeOutcomeKept()
+        {
+            // each sphere is repaired clean on its own, but the small sphere's triangles (about 1e-7) are below the degenerate area of the whole scene
+            // (1e-12 of its squared diagonal, about 1e-6): the union could not be clean, so the attempt stops at that cluster (no further cluster is
+            // repaired) and the outcome of the whole stays, the same as without the per-cluster repair
+            Func<bool, MeshRobustRepair> run = off => {
+                var r = new MeshRobustRepair(SphereAndTinySphere()) { RepairF = x => new DMesh3(x), ExactResolve = false, NoClusterRepair = off };
+                r.Apply();
+                return r;
+            };
+            MeshRobustRepair with = run(false), without = run(true);
+            o.WriteLine($"stop={with.ClusterStop} clusters={with.ClusterCount} tried={with.Clusters.Count} reason='{with.ResultReason}'");
+            Assert.Equal(MeshRobustRepair.ClusterStops.DegenerateInScene, with.ClusterStop);
+            Assert.Equal(0, with.ClusterCount);
+            Assert.Equal(2, with.Clusters.Count);
+            Assert.All(with.Clusters, c => Assert.True(c.Repaired));
+            Assert.Equal(without.ResultReason, with.ResultReason);
+            Assert.Equal("", Invariance.Difference(without.Mesh, with.Mesh));
+        }
+
+        [Theory]
+        [InlineData(0.005)]
+        [InlineData(0.01)]
+        public void ClustersThatWouldOverlap_StopThere_WholeOutcomeKept(double gap)
+        {
+            // review B1 of #2007: an open plate (half thickness 0.01), an open cube of half size 0.004 at the gap above it (separable: the gap is
+            // above the padding), and an open cube far away. The plate's wrap (alpha = diagonal / 30) reaches the small cube: the union would
+            // overlap (winding 2, "inside-out components"). The attempt stops at the plate, the outcome of the whole stays
+            DMesh3 m = new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 1, 0.01)), NoSharedVertices = false }.Generate().MakeDMesh();
+            m.RemoveTriangle(3, true, false);
+            DMesh3 small = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(0, 0, 0.01 + gap + 0.004), 0.004);
+            small.RemoveTriangle(3, true, false);
+            MeshEditor.Append(m, small);
+            DMesh3 far = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(150, 0, 0), 0.5);
+            far.RemoveTriangle(3, true, false);
+            MeshEditor.Append(m, far);
+            Assert.Equal(3, MeshRobustRepairClusters.Split(m).Count);
+            Func<bool, MeshRobustRepair> run = off => {
+                var r = new MeshRobustRepair(new DMesh3(m)) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16,
+                    WrapRelativeAlpha = 30, WrapRelativeOffset = 30, NoClusterRepair = off };
+                r.Apply();
+                return r;
+            };
+            MeshRobustRepair with = run(false), without = run(true);
+            o.WriteLine($"stop={with.ClusterStop} tried={with.Clusters.Count} {string.Join(",", with.Clusters.Select(c => c.ResultPath))} reason='{with.ResultReason}'");
+            Assert.Equal(MeshRobustRepair.ClusterStops.Overlap, with.ClusterStop);
+            Assert.Equal(0, with.ClusterCount);
+            Assert.Equal(MeshRobustRepair.ResultPaths.AlphaWrap, with.Clusters[0].ResultPath);
+            Assert.Equal(without.ResultReason, with.ResultReason);
+            Assert.Equal("", Invariance.Difference(without.Mesh, with.Mesh));
+        }
+
+        [Fact]
+        public void PredictedWorkAboveTheCap_NotTried_WholeOutcomeKept()
+        {
+            // 64 open unit cubes 40 apart at the default resolution: about 64 times 30000 predicted cells (64 times 1 to 2 s), above MaxClusterWork:
+            // not tried (review B2 of #2007: 84 s before the cap)
+            DMesh3 m = new DMesh3();
+            for (int i = 0; i < 64; ++i) {
+                DMesh3 b = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(40 * i, 0, 0), 0.5);
+                b.RemoveTriangle(3, true, false);
+                MeshEditor.Append(m, b);
+            }
+            var rr = new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Assert.False(rr.Apply());
+            o.WriteLine($"ms={sw.ElapsedMilliseconds} work={rr.ClusterWork}");
+            Assert.Equal(MeshRobustRepair.ClusterStops.WorkCap, rr.ClusterStop);
+            Assert.True(rr.ClusterWork > MeshRobustRepair.MaxClusterWork);
+            Assert.Empty(rr.Clusters);
+            Assert.Equal("not repaired", rr.ResultReason);
+        }
+
+        [Fact]
+        public void PredictedWork_IsResolutionSquaredTimesAreaOverDiagonalSquared()
+        {
+            // a unit cube (area 6, diagonal sqrt(3)) and a cube of half size 2 (area 96, diagonal 4 sqrt(3)): 2 R^2 each
+            DMesh3 a = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5), b = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(10, 0, 0), 2);
+            Assert.Equal(4.0 * 16 * 16, MeshRobustRepairClusters.PredictedWork(new List<DMesh3> { a, b }, 16), 9);
+        }
+
+        [Fact]
+        public void CancelDuringTheClusters_Cancelled()
+        {
+            // the whole attempt makes a fixed number of CancelF calls (deterministic); cancelling a few calls after it lands in the first cluster
+            int calls = 0;
+            var probe = PlateRr(MeshRobustRepairFarPartSolidifyTests.PlateScene(2));
+            probe.NoClusterRepair = true;
+            probe.CancelF = () => { calls++; return false; };
+            probe.Apply();
+            int whole = calls;
+            calls = 0;
+            var rr = PlateRr(MeshRobustRepairFarPartSolidifyTests.PlateScene(2));
+            rr.CancelF = () => ++calls > whole + 3;
+            Assert.False(rr.Apply());
+            Assert.Equal(MeshRobustRepair.ClusterStops.Cancelled, rr.ClusterStop);
+            Assert.Equal(0, rr.ClusterCount);
+        }
+
+        [Fact]
+        public void ClusterInstance_FreshSettingsOfItsOwn()
+        {
+            // the copy measures nothing for the union (this instance does), keeps its own per-cluster repair (as the cluster alone) and has the
+            // pass-through on, also where this instance repairs as a whole after its pass-through fell back
+            var rr = new MeshRobustRepair(new DMesh3()) { MeasureResultVolumeIoU = true, MeasureLostArea = true };
+            rr.PassThroughOffForTests = true;
+            MeshRobustRepair c = rr.cluster_instance(MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5));
+            Assert.False(c.MeasureResultVolumeIoU);
+            Assert.False(c.MeasureLostArea);
+            Assert.False(c.NoClusterRepair);
+            Assert.False(c.PassThroughOffForTests);
+            Assert.NotSame(rr.PhaseMilliseconds, c.PhaseMilliseconds);
+            Assert.NotSame(rr.ExactResolveSelfIntersections, c.ExactResolveSelfIntersections);
+            // and the instance itself is unchanged
+            Assert.True(rr.MeasureResultVolumeIoU);
+            Assert.True(rr.PassThroughOffForTests);
+        }
+
+        [Fact]
+        public void RepairAsAWhole_AfterClusters_ClearsTheirReports()
+        {
+            // review N1 of #2007: a repair as a whole after a per-cluster one within one Apply() (the fallback of the pass-through) reports no clusters
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            Assert.True(rr.Apply());
             Assert.Equal(2, rr.ClusterCount);
-            Assert.All(rr.Clusters, c => Assert.True(c.Repaired));
-            Assert.Equal(2, MeshConnectedComponents.Separate(rr.Mesh).Length);
-            Assert.NotEqual("", MeshRobustRepair.NotCleanReason(rr.Mesh));
+            rr.Mesh = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
+            rr.Mesh.RemoveTriangle(3, true, false);
+            Assert.True(rr.ApplyCheckedWholeForTests());
+            Assert.Equal(0, rr.ClusterCount);
+            Assert.Empty(rr.Clusters);
+            Assert.Equal(MeshRobustRepair.ClusterStops.None, rr.ClusterStop);
+        }
+
+        [Fact]
+        public void Reuse_ACleanInputAfterClusters_ReportsNone()
+        {
+            // a clean input is returned as it is (the pass-through of the whole, before any stage): the reports of the clusters of the Apply()
+            // before are not kept
+            var rr = PlateRr(MeshRobustRepairFarPartSolidifyTests.PlateScene(2));
+            Assert.True(rr.Apply());
+            Assert.Equal(2, rr.ClusterCount);
+            rr.Mesh = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
+            Assert.True(rr.Apply());
+            Assert.Equal(MeshRobustRepair.ResultPaths.PassThrough, rr.ResultPath);
+            Assert.Equal(0, rr.ClusterCount);
+            Assert.Empty(rr.Clusters);
+        }
+
+        [Fact]
+        public void LostAreaTolerance_FromTheClusters()
+        {
+            // review N2 of #2007: with clusters, the stage term of MeasureLostArea is the largest over the clusters (the sphere's solidify cell,
+            // about 0.03), not that of the attempt as a whole (its cell of about 1.2 on the scene's 150 units)
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false, MeasureLostArea = true };
+            Assert.True(rr.Apply());
+            Assert.Equal(2, rr.ClusterCount);
+            o.WriteLine($"tolerance={rr.UsedLostAreaTolerance} whole cell={rr.Solidify.UsedCellSize}");
+            Assert.True(rr.UsedLostAreaTolerance < 0.1, "tolerance " + rr.UsedLostAreaTolerance);
+            Assert.True(rr.Solidify.UsedCellSize > 1);
         }
 
         [Fact]
@@ -242,11 +392,22 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(new DMesh3(b, true), clusters[1]));
             // one cluster: none
             Assert.Null(MeshRobustRepairClusters.Split(a));
-            // above MaxClusters: none
-            DMesh3 many = new DMesh3();
-            for (int i = 0; i <= MeshRobustRepairClusters.MaxClusters; ++i)
-                MeshEditor.Append(many, MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(3 * i, 0, 0), 0.5));
-            Assert.Null(MeshRobustRepairClusters.Split(many));
+            // 64 clusters: split; 65: none (the bound, a literal here)
+            Func<int, DMesh3> cubes = k => {
+                DMesh3 many = new DMesh3();
+                for (int i = 0; i < k; ++i)
+                    MeshEditor.Append(many, MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(3 * i, 0, 0), 0.5));
+                return many;
+            };
+            Assert.Equal(64, MeshRobustRepairClusters.Split(cubes(64)).Count);
+            Assert.Null(MeshRobustRepairClusters.Split(cubes(65)));
+            // two cubes 0.001 apart: their boxes do not meet, their boxes padded by 1e-3 of their diagonals (0.0017) do: one cluster
+            DMesh3 near = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
+            MeshEditor.Append(near, MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(1.001, 0, 0), 0.5));
+            Assert.Null(MeshRobustRepairClusters.Split(near));
+            DMesh3 apart = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
+            MeshEditor.Append(apart, MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(1.004, 0, 0), 0.5));
+            Assert.Equal(2, MeshRobustRepairClusters.Split(apart).Count);
         }
     }
 }
