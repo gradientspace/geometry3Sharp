@@ -1101,6 +1101,24 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void ProfileToSolidExample_MeshesExtrudesCutsAndImproves()
+        {
+            ConstrainedTriangulation2Result mesh2 = ProfileToSolidExample.MeshProfile(ProfileToSolidExample.Profile());
+            Assert.Equal(Triangulation2Status.Success, mesh2.Status);
+            DMesh3 solid = ProfileToSolidExample.Extrude(mesh2.Mesh, 2);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(solid));
+            DMesh3 result = ProfileToSolidExample.Run(out string error);
+            Assert.True(result != null, error);
+            Assert.Equal("", error);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(result));
+            // the profile (54 - the 24-gon) times 2, minus the box's 4.5 inside the solid; the quality pass keeps the volume within its band
+            double expected = 2 * (54 - 12 * Math.Sin(Math.PI / 12)) - 4.5, band = 1e-3 * result.CachedBounds.DiagonalLength;
+            Vector2d volumeArea = MeshMeasurements.VolumeArea(result, result.TriangleIndices(), result.GetVertex);
+            Assert.True(Math.Abs(volumeArea.x - expected) < band * volumeArea.y, $"volume {volumeArea.x} vs {expected}");
+            Assert.Throws<ArgumentOutOfRangeException>(() => ProfileToSolidExample.Extrude(mesh2.Mesh, -1));
+        }
+
+        [Fact]
         public void Meshing2DExample_TriangulatesAndRefinesDomainWithHoleAndRegions()
         {
             Triangulation2Result plain = Meshing2DExample.DelaunayPoints();
