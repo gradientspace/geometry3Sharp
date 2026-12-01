@@ -447,7 +447,7 @@ namespace geometry3Sharp.Tests
             // a locked pentagon with random interior points, MaxArea 2: triangles on a locked edge whose area is below the joint floor of
             // both angle bounds are exempt from the area bound (docs/design/Q3_MAX_ANGLE.md, section 3); with only the floor of MinAngle
             // they would be split further. Triangle counts recorded on this implementation (kills: no joint floor)
-            var recorded = new (int seed, int tris)[] { (6, 259), (7, 249), (9, 249), (10, 237), (11, 265) };
+            var recorded = new (int seed, int tris)[] { (6, 247), (7, 255), (9, 261), (10, 231), (11, 277) };
             foreach (var (seed, tris) in recorded) {
                 var r = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, MaxArea = 2, SteinerLimit = 3000 }.Compute(LockedPentagon(seed));
                 Assert.Equal(Triangulation2Status.Success, r.Status);

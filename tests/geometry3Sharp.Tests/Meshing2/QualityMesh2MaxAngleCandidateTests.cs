@@ -64,7 +64,7 @@ namespace geometry3Sharp.Tests
         /// </summary>
         [Theory]
         [InlineData("f-40", 33.0, 95.0, 244)]
-        [InlineData("f-23", 30.0, 95.0, 318)]
+        [InlineData("f-23", 30.0, 95.0, 356)]
         public void MaxAngle95_PreviouslyAtTheLimit_Finishes(string name, double degrees, double maxAngle, int triangles)
         {
             var input = name == "f-40" ? F40(degrees) : F23(degrees);
@@ -115,8 +115,8 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// Similarity.All2D(): valid and within the bounds under every frame, the scaled result bit for bit under 2^k (also 2^-500 and
-        /// 2^200); reuse of one instance; repeated and parallel runs equal (the search has no parallel path; the runs check that no
+        /// Similarity.All2D(): valid and within the bounds under every frame, the scaled result bit for bit under 2^k (also 2^-500 to
+        /// 2^-1000 and 2^200); reuse of one instance; repeated and parallel runs equal (the search has no parallel path; the runs check that no
         /// state leaks between instances or calls)
         /// </summary>
         [Fact]
@@ -142,7 +142,8 @@ namespace geometry3Sharp.Tests
                 }
                 for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Mesh.Triangles[i]);
             }
-            foreach (int k in new[] { -500, 200 }) {
+            // (-520 and below: squared world lengths are subnormal or zero there; the search works in t's scaled frame: review of #1999)
+            foreach (int k in new[] { -500, -520, -540, -900, -1000, 200 }) {
                 double s = Math.Pow(2, k);
                 var res = mesher.Compute(Make(basePoints.Select(p => p * s)));
                 Assert.Equal(baseline.Mesh.Vertices.Count, res.Mesh.Vertices.Count);
@@ -158,6 +159,22 @@ namespace geometry3Sharp.Tests
         /// Without MaxAngle nothing changes: the candidates are only tried for triangles bad by the largest angle (the golden rows of
         /// the catalogue, MinAngle only, are the full guard in CI); with MaxAngle 180 (vacuous) the output equals the one without
         /// </summary>
+        /// <summary>
+        /// A maximum angle no triangle reaches changes nothing: triangles bad only by their size keep the circumcentre (review of #1999:
+        /// with MaxAngle 179 an area-refined square got 1632 instead of 1393 triangles and a largest angle of 143 degrees)
+        /// </summary>
+        [Theory]
+        [InlineData(0.0)]
+        [InlineData(20.0)]
+        public void NonBindingMaxAngle_AreaRefinement_Unchanged(double degrees)
+        {
+            var input = ConstrainedDelaunayMesh2Candidate.Convert(new B().Square(1).Build());
+            var none = new QualityMesh2 { MinAngle = degrees, MaxArea = 0.001, Conforming = true }.Compute(input);
+            var loose = new QualityMesh2 { MinAngle = degrees, MaxAngle = 179, MaxArea = 0.001, Conforming = true }.Compute(input);
+            Assert.True(LargestAngle(none.Mesh) < 179);
+            Assert.True(SameMesh(none.Mesh, loose.Mesh), none.Mesh.Triangles.Count + " vs " + loose.Mesh.Triangles.Count + " triangles");
+        }
+
         [Fact]
         public void WithoutMaxAngle_OutputUnchanged()
         {

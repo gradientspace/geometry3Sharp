@@ -3382,7 +3382,7 @@ namespace g3
                 // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
                 // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
                 bool voronoi = false;
-                if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
+                if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
                 else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
@@ -3472,17 +3472,21 @@ namespace g3
             /// circumcentre) that lie inside t's circumcircle, then <see cref="MaxAngleEdgeSamples"/> evenly spaced points of each Voronoi
             /// edge between two of them (in the order the triangles were reached, each edge once) that lie inside it. A candidate is fit when
             /// it can be reached from t without crossing a constraint, t lies in its cavity, every new triangle of its cavity is positively
-            /// oriented, at least <see cref="QualityMesh2.MinAngle"/> and at most <see cref="QualityMesh2.MaxAngle"/> (the exact predicate),
+            /// oriented (exact), at least <see cref="QualityMesh2.MinAngle"/> (the test refinement uses) and at most <see cref="QualityMesh2.MaxAngle"/> (the exact predicate),
             /// and it encroaches no subsegment (<see cref="Insertable"/>). Of the fit candidates the one farthest from the vertices of its
             /// fan wins (Score's insertion radius, in t's frame scaled by a power of two), ties to the earlier. False if none is fit: the
-            /// circumcentre then. Lists and mark arrays only (no hash iteration): deterministic, and an input scaled by 2^k gives the same
-            /// candidates scaled by 2^k. Not on the snap grid. Termination stays measured (Q3: the corollary bound only).
+            /// circumcentre then. Lists and mark arrays only (no hash iteration): deterministic; the distance tests in t's frame scaled by a
+            /// power of two, so an input scaled by 2^k gives the same candidates scaled by 2^k. Not on the snap grid. Termination stays measured (Q3: the corollary bound only).
             /// </summary>
             bool MaxAngleCandidate(int t, Vector2d cc, out Vector2d best)
             {
                 best = default(Vector2d);
-                double r2 = (k.Point(k.V[3 * t]) - cc).LengthSquared;
+                // the distance tests in t's frame of Local (scaled by 2^-ex around cc): squared world lengths would underflow on a
+                // small input and change the result with the scale (review of #1999)
+                Local(t, out _, out _, out int ex);
+                double r2 = ScaleB(k.Point(k.V[3 * t]) - cc, -ex).LengthSquared;
                 if (!(r2 > 0) || double.IsInfinity(r2)) return false;
+                bool Within(Vector2d p, double bound) => ScaleB(p - cc, -ex).LengthSquared < bound;
                 if (maxAngleMark.Length < k.TriangleSlots) Array.Resize(ref maxAngleMark, Math.Max(k.TriangleSlots, 2 * maxAngleMark.Length));
                 // (the mark holds the generation; a triangle's index among the reached ones is found by a scan of at most 64)
                 int gen = NextGeneration(ref maxAngleGen, maxAngleMark);
@@ -3495,11 +3499,11 @@ namespace g3
                         int w = k.H[e] / 3;
                         if (k.Seg[e] >= 0 || maxAngleMark[w] == gen || k.IsGhost(w) || !InDomain(w)) continue;
                         maxAngleMark[w] = gen;
-                        if (!Circumcentre(w, out var cw) || !((cw - cc).LengthSquared < 4 * r2)) continue;
+                        if (!Circumcentre(w, out var cw) || !Within(cw, 4 * r2)) continue;
                         tris.Add(w); centres.Add(cw);
                     }
                 }
-                for (int i = 0; i < tris.Count; ++i) if ((centres[i] - cc).LengthSquared < r2) cands.Add(centres[i]);
+                for (int i = 0; i < tris.Count; ++i) if (Within(centres[i], r2)) cands.Add(centres[i]);
                 for (int i = 0; i < tris.Count; ++i) {
                     int u = tris[i];
                     for (int e = 3 * u; e < 3 * u + 3; ++e) {
@@ -3509,11 +3513,10 @@ namespace g3
                         var cu = centres[i]; var cw = centres[j];
                         for (int s = 1; s <= MaxAngleEdgeSamples; ++s) {
                             var x = cu + (cw - cu) * (s / (MaxAngleEdgeSamples + 1.0));
-                            if ((x - cc).LengthSquared < r2) cands.Add(x);
+                            if (Within(x, r2)) cands.Add(x);
                         }
                     }
                 }
-                Local(t, out _, out _, out int ex);
                 EnsureMarks();
                 NextGeneration(ref badGen, badMark);
                 double bestRadius = -1;
