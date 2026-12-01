@@ -4509,13 +4509,33 @@ namespace g3
         // as resolvable. All err to the side of keeping and of reporting
         static bool volume_below(DMesh3 mesh, List<int> comp, double volume, double tripleNorms, double t)
         {
+            return volume_below(comp.Count, () => { component_arrays(mesh, comp, out double[] xyz, out int[] corners); return (xyz, corners); },
+                volume, tripleNorms, t);
+        }
+
+        // volume_below for triangleCount triangles given as arrays (xyz: the positions, each once, in the order of their first corner;
+        // corners: three indices into them per triangle, the first triangle's first corner the reference point), built only where the
+        // floating-point filter does not decide
+        static bool volume_below(int triangleCount, Func<(double[] xyz, int[] corners)> arrays, double volume, double tripleNorms, double t)
+        {
             if (!(t >= ExactPredicates.MinNormal) || double.IsInfinity(t) || double.IsNaN(volume))
                 return false;
-            double margin = (comp.Count + 16) * 1.1102230246251565e-16 * tripleNorms;
+            double margin = (triangleCount + 16) * 1.1102230246251565e-16 * tripleNorms;
             if (2 * (Math.Abs(volume) - 8 * margin) >= t)
                 return false;
-            component_arrays(mesh, comp, out double[] xyz, out int[] corners);
+            var (xyz, corners) = arrays();
             return ExactPredicates.TryCompareAbsVolume6(xyz, corners, t, out int sign) && sign < 0;
+        }
+
+        /// <summary>
+        /// numerically_zero_volume for a closed surface given as triangles over arrays (see volume_below): the same rule, the same sums
+        /// (volume, area, largest, tripleNorms relative to the first corner of the first triangle), for a surface that is no component of a mesh
+        /// (eg an open component of a mesh with its boundary loops capped, MeshRobustRepair.ProvenancePositions)
+        /// </summary>
+        internal static bool numerically_zero_volume(int triangleCount, Func<(double[] xyz, int[] corners)> arrays, double volume, double area,
+            double largest, double tripleNorms, double ulps = 1)
+        {
+            return volume_below(triangleCount, arrays, volume, tripleNorms, ulps * ulp(largest) * area);
         }
     }
 }

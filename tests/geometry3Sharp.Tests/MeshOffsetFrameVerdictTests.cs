@@ -37,11 +37,65 @@ namespace geometry3Sharp.Tests
         {
             foreach (int seed in new[] { 300245, 300236, 300399 })
                 foreach (Similarity s in Similarity.All())
-                    yield return new object[] { seed, s.Name };
+                    if (!(seed == 300399 && s == Similarity.RotatedUtmMillimetre))      // (Seed300399_FarFrame below)
+                        yield return new object[] { seed, s.Name };
+        }
+
+        // Slow: the offset of seed 300399 in the far frame repeats the contouring, about 5 s alone by itself; this one test runs it once and
+        // asserts both the verdict of the frame and the repeat (the rows of the theory above and of
+        // MeshOffsetFrameVerdictAttemptsTests.FarFrame_RepeatsTheContouring_OriginDoesNot for this frame, #1928)
+        [Trait("Category", "Slow")]
+        [Fact]
+        public void Seed300399_FarFrame_VerdictAndRepeat()
+        {
+            Verdict_IsTheSameInEveryFrame_AndTheResultClean(300399, Similarity.RotatedUtmMillimetre.Name);
+            new MeshOffsetFrameVerdictAttemptsTests().FarFrame_RepeatsTheContouring_OriginDoesNot(300399, Similarity.RotatedUtmMillimetre.Name);
         }
 
         static MeshOffset Offset(DMesh3 m, double d, double scale = 1) =>
             new MeshOffset(m, d * scale) { RelativeCellSize = 0.5, UseParallel = false };
+
+        // the input, its distance and the offset at the origin of each seed, made once for all its frames and for
+        // MeshOffsetFrameVerdictAttemptsTests (#1928: each of the 27 rows made them again; the offset is deterministic and serial)
+        internal sealed class Origin
+        {
+            public DMesh3 Input;
+            public double Distance;
+            public MeshOffset At0;
+        }
+        static readonly Dictionary<int, Origin> origins = new Dictionary<int, Origin>();
+
+        // the offset of the seed's input in a frame, made once for this class and MeshOffsetFrameVerdictAttemptsTests (the far frames of the
+        // latter are rows of this one: the same call)
+        static readonly Dictionary<string, MeshOffset> moved = new Dictionary<string, MeshOffset>();
+
+        internal static MeshOffset InFrame(int seed, Similarity s)
+        {
+            Origin origin = AtOrigin(seed);
+            string key = seed + " " + s.Name;
+            lock (moved) {
+                if (!moved.TryGetValue(key, out MeshOffset o)) {
+                    o = Offset(Invariance.Transformed(origin.Input, s), origin.Distance, s.Scale);
+                    Assert.True(o.Compute(), s.Name + ": " + o.ResultStatus);
+                    moved[key] = o;
+                }
+                return o;
+            }
+        }
+
+        internal static Origin AtOrigin(int seed)
+        {
+            lock (origins) {
+                if (!origins.TryGetValue(seed, out Origin o)) {
+                    o = new Origin { Input = FuzzerInput(seed, out double d) };
+                    o.Distance = d;
+                    o.At0 = Offset(new DMesh3(o.Input), d);
+                    Assert.True(o.At0.Compute());
+                    origins[seed] = o;
+                }
+                return o;
+            }
+        }
 
         // seed 300245 (utm), 300236 and 300399 (rotated, scale 1e-3, utm): intersection-free at the origin, SelfIntersectionFree false in that one frame before the repeat.
         // (Seed 300184 is another case: its input is itself rounded into a self-intersection by the frame, utm and scale 1e3, and refused as InvalidInput.)
@@ -50,13 +104,13 @@ namespace geometry3Sharp.Tests
         public void Verdict_IsTheSameInEveryFrame_AndTheResultClean(int seed, string frame)
         {
             Similarity s = Similarity.ByName(frame);
-            DMesh3 input = FuzzerInput(seed, out double d);
+            Origin origin = AtOrigin(seed);
+            DMesh3 input = origin.Input;
+            double d = origin.Distance;
             Assert.Equal("", MeshRobustRepair.NotCleanReason(input));
-            MeshOffset at0 = Offset(new DMesh3(input), d);
-            Assert.True(at0.Compute());
+            MeshOffset at0 = origin.At0;
             Assert.True(at0.SelfIntersectionFree);
-            MeshOffset moved = Offset(Invariance.Transformed(input, s), d, s.Scale);
-            Assert.True(moved.Compute(), frame + ": " + moved.ResultStatus);
+            MeshOffset moved = InFrame(seed, s);
             Assert.True(moved.SelfIntersectionFree, frame + ": SelfIntersectionFree is false");
             Assert.Equal("", MeshRobustRepair.NotCleanReason(moved.Result));
             if (s.IsExact)      // a power of two: the same mesh bit for bit

@@ -147,6 +147,12 @@ namespace Meshing2Acceptance
         /// </summary>
         [ThreadStatic] public static bool CheckFastPathForTests;
 
+        /// <summary>
+        /// Tests only (per thread): the reference path's independent exact tests (the global Delaunay pass, the conformity sweeps)
+        /// one after another instead of in parallel; the reports must be the same either way
+        /// </summary>
+        [ThreadStatic] public static bool SerialReferenceForTests;
+
         internal static void FastPathDiffers(string what) => throw new InvalidOperationException("fast path differs: " + what);
 
         // Binary64 outputs use certified geometric pruning by default. Keep the sweep for A/B diagnosis;
@@ -243,11 +249,20 @@ namespace Meshing2Acceptance
             static int KeyB(long k) => (int)(uint)k;
 
             System.Diagnostics.Stopwatch watch;
+            bool serialReference;
+
+            /// <summary> body(0 .. n-1): in parallel (independent calls; the caller keeps their results by index), serially in the test mode </summary>
+            void ForEachIndex(int n, Action<int> body)
+            {
+                if (serialReference) { for (int i = 0; i < n; ++i) body(i); return; }
+                System.Threading.Tasks.Parallel.For(0, n, body);
+            }
             void Lap(string name) { if (watch != null) { Console.Error.WriteLine("ORACLE " + name + " " + watch.Elapsed.TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " ms"); watch.Restart(); } }
 
             public OracleReport Execute()
             {
                 watch = Environment.GetEnvironmentVariable("G3_ORACLE_TIMING") != null ? System.Diagnostics.Stopwatch.StartNew() : null;
+                serialReference = SerialReferenceForTests;
                 if (!CheckInput()) return r;
                 Lap("input");
                 if (o == null) { r.Add(Violation.StatusInconsistent, "no result"); return r; }
@@ -1048,11 +1063,44 @@ namespace Meshing2Acceptance
             (int endA, int endB) StretchEnds(int ia, int ib)
             {
                 EnsureSubsegmentNeighbours();
+                // (memo, after Snap: snapHot is fixed. A walk that stops at a hot pixel or where the chain does not go on depends only on
+                // its start and direction, so every step of it gets that end; a walk stopped by coming back (a cycle without a hot
+                // pixel) depends on ia and ib and is not kept. The memo is read only where a walk starts: read in the middle it could
+                // differ from the plain walk on a ring whose one hot vertex is this walk's ib, where the plain walk stops one step
+                // before. The hot test per vertex is kept too. On #729 the walks took 2.2 s; now 3290 of 3372 walks start in the memo)
+                stretchEndMemo ??= new Dictionary<long, int>();
+                stretchHot ??= new Dictionary<int, bool>();
+                bool Hot(int x)
+                {
+                    if (!stretchHot.TryGetValue(x, out bool h)) stretchHot[x] = h = snapHot.Contains(PixelOf(v[x], snapPixel));
+                    return h;
+                }
+                var path = stretchPath;
                 int Walk(int start, int from)
+                {
+                    if (stretchEndMemo.TryGetValue(SubKeyDirected(start, from), out int memo)) return memo;
+                    int prev = from, x = start;
+                    var seen = new HashSet<int> { ia, ib };
+                    path.Clear();
+                    bool cycled = false;
+                    while (!Hot(x) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
+                        if (nb[0] != prev && nb[1] != prev) break;
+                        int next = nb[0] == prev ? nb[1] : nb[0];
+                        if (!seen.Add(next)) { cycled = true; break; }
+                        path.Add(SubKeyDirected(x, prev));
+                        prev = x; x = next;
+                    }
+                    if (!cycled) {
+                        stretchEndMemo[SubKeyDirected(start, from)] = x;
+                        foreach (long key in path) stretchEndMemo[key] = x;
+                    }
+                    return x;
+                }
+                int WalkPlain(int start, int from)
                 {
                     int prev = from, x = start;
                     var seen = new HashSet<int> { ia, ib };
-                    while (!snapHot.Contains(PixelOf(v[x], snapPixel)) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
+                    while (!Hot(x) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
                         if (nb[0] != prev && nb[1] != prev) break;
                         int next = nb[0] == prev ? nb[1] : nb[0];
                         if (!seen.Add(next)) break;
@@ -1060,8 +1108,16 @@ namespace Meshing2Acceptance
                     }
                     return x;
                 }
-                return (Walk(ia, ib), Walk(ib, ia));
+                var ends = (Walk(ia, ib), Walk(ib, ia));
+                if (CheckFastPathForTests && !ends.Equals((WalkPlain(ia, ib), WalkPlain(ib, ia))))
+                    FastPathDiffers("the memoised stretch ends of subsegment " + ia + "-" + ib);
+                return ends;
             }
+
+            Dictionary<long, int> stretchEndMemo;
+            Dictionary<int, bool> stretchHot;
+            readonly List<long> stretchPath = new List<long>();
+            static long SubKeyDirected(int x, int from) => ((long)x << 32) | (uint)from;
 
             HashSet<long> OwnStretch(int ia, int ib)
             {
@@ -2232,13 +2288,22 @@ namespace Meshing2Acceptance
                     }
                     var vertexBoxes = new int[used.Length][];
                     for (int i = 0; i < used.Length; ++i) { int id = used[i]; vertexBoxes[i] = new[] { rx[id], rx[id], ry[id], ry[id] }; }
-                    var swept = new List<(int ti, int id)>();
+                    // (the box pairs first, then their exact tests in parallel: independent, and the list is sorted after)
+                    var pairs = new List<(int ti, int id)>();
                     OverlapPairs(triBoxes, vertexBoxes, false, (ti, vi) => {
                         var t = o.Triangles[ti];
                         int id = used[vi];
                         if (id == t[0] || id == t[1] || id == t[2]) return;
-                        if (OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0) swept.Add((ti, id));
+                        pairs.Add((ti, id));
                     });
+                    var hit = new bool[pairs.Count];
+                    ForEachIndex(pairs.Count, i => {
+                        var (ti, id) = pairs[i];
+                        var t = o.Triangles[ti];
+                        hit[i] = OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0;
+                    });
+                    var swept = new List<(int ti, int id)>();
+                    for (int i = 0; i < pairs.Count; ++i) if (hit[i]) swept.Add(pairs[i]);
                     swept.Sort();
                     return swept;
                 }
@@ -2264,12 +2329,21 @@ namespace Meshing2Acceptance
                         int a = KeyA(keys[i]), b = KeyB(keys[i]);
                         edgeBoxes[i] = new[] { Math.Min(rx[a], rx[b]), Math.Max(rx[a], rx[b]), Math.Min(ry[a], ry[b]), Math.Max(ry[a], ry[b]) };
                     }
-                    var swept = new List<(long, long)>();
+                    // (the box pairs first, then their exact tests in parallel: independent, and the list is sorted after)
+                    var pairs = new List<(int i, int j)>();
                     OverlapPairs(edgeBoxes, edgeBoxes, true, (i, j) => {
                         int a = KeyA(keys[i]), b = KeyB(keys[i]), c = KeyA(keys[j]), d = KeyB(keys[j]);
                         if (a == c || a == d || b == c || b == d) return;
-                        if (ProperCrossV(a, b, c, d)) swept.Add((Math.Min(keys[i], keys[j]), Math.Max(keys[i], keys[j])));
+                        pairs.Add((i, j));
                     });
+                    var hit = new bool[pairs.Count];
+                    ForEachIndex(pairs.Count, n => {
+                        var (i, j) = pairs[n];
+                        hit[n] = ProperCrossV(KeyA(keys[i]), KeyB(keys[i]), KeyA(keys[j]), KeyB(keys[j]));
+                    });
+                    var swept = new List<(long, long)>();
+                    for (int n = 0; n < pairs.Count; ++n)
+                        if (hit[n]) { var (i, j) = pairs[n]; swept.Add((Math.Min(keys[i], keys[j]), Math.Max(keys[i], keys[j]))); }
                     swept.Sort();
                     return swept;
                 }
@@ -3981,20 +4055,41 @@ namespace Meshing2Acceptance
                         }
                         GlobalDelaunayIndexed(ids, conforming, outside);
                     }
-                    else
-                        foreach (var t in o.Triangles) {
+                    else {
+                        // (every triangle against every vertex, exactly, with the determinant expanded along the vertex's row: the
+                        // triangle's cofactors once, each vertex's lifted row once; the same exact sign as Exact.InCircle,
+                        // Meshing2OracleExactTests; owner 2026-12-01. The signs per triangle in parallel, independent of each other, then
+                        // the excusals and the reports in the order of the serial pass: the same report)
+                        var usedIds = used.ToArray();
+                        var rows = new System.Numerics.BigInteger[usedIds.Length][];
+                        for (int i = 0; i < usedIds.Length; ++i) rows[i] = Exact.Row(v[usedIds[i]]);
+                        var inside = new List<int>[o.Triangles.Length];
+                        ForEachIndex(o.Triangles.Length, ti => {
+                            var tt = o.Triangles[ti];
+                            var cof = Exact.InCircleCofactors(v[tt[0]], v[tt[1]], v[tt[2]]);
+                            List<int> list = null;
+                            for (int i = 0; i < usedIds.Length; ++i) {
+                                int id = usedIds[i];
+                                if (id == tt[0] || id == tt[1] || id == tt[2]) continue;
+                                if (Exact.InCircleWith(cof, rows[i]) > 0) (list ??= new List<int>()).Add(id);
+                            }
+                            inside[ti] = list;
+                        });
+                        for (int ti = 0; ti < o.Triangles.Length; ++ti) {
+                            var t = o.Triangles[ti];
                             o11Pending = 0;
                             bool flagged = false;
-                            foreach (int id in used) {
-                                if (id == t[0] || id == t[1] || id == t[2]) continue;
-                                if (InCircle(t[0], t[1], t[2], id) > 0 && !(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
-                                    r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
-                                    flagged = true;
-                                    break;
+                            if (inside[ti] != null)
+                                foreach (int id in inside[ti]) {
+                                    if (!(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
+                                        r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
+                                        flagged = true;
+                                        break;
+                                    }
                                 }
-                            }
                             if (!flagged) r.O11GlobalExcused += o11Pending;
                         }
+                    }
                 }
             }
 
