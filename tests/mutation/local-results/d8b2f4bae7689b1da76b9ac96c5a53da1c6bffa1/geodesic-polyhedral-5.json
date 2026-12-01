@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "sha": "d8b2f4bae7689b1da76b9ac96c5a53da1c6bffa1",
+  "shard": "geodesic-polyhedral-5",
+  "config": "tests/mutation/stryker-mesh-geodesic-polyhedral-5.json",
+  "config_sha256": "6f437e09603a11f9a5a4645fa9b1adf9a8b210ad5c2e13e84d86ae1e9c288c10",
+  "stryker_version": "5.0.0",
+  "mode": "full",
+  "clean_tree": true,
+  "score": 100.0,
+  "break": 86,
+  "counts": {
+    "killed": 141,
+    "timeout": 145,
+    "survived": 0,
+    "nocoverage": 0
+  },
+  "survivors": [],
+  "finished_utc": "2026-12-01T15:43:54Z",
+  "platform": "Linux x86_64"
+}
