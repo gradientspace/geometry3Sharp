@@ -208,11 +208,15 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(c.Inset, Inset(c.Repaired, Similarity.Identity, parallel: false)));
         }
 
+        // the lattice step with the scenario's settings, serial and parallel, on a box domain of 2 x 2 x 2 cells (#1928: on the chain's own
+        // domain the serial run took about 5 s alone, and the test also built the shared chain when it ran alone, 9 s in all)
         [Fact]
         public void Lattice_SerialEqualsParallel()
         {
-            Chain c = Identity.Value;
-            Assert.Equal("", Invariance.Difference(c.Lattice, Lattice(c.LatticeDomain, Similarity.Identity, parallel: false)));
+            DMesh3 domain = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(6, 6, 6)), NoSharedVertices = false }.Generate().MakeDMesh();
+            DMesh3 parallel = Lattice(domain, Similarity.Identity);
+            Assert.True(parallel.TriangleCount > 1000, parallel.TriangleCount + " triangles");
+            Assert.Equal("", Invariance.Difference(parallel, Lattice(domain, Similarity.Identity, parallel: false)));
         }
 
         [Fact]

@@ -47,7 +47,7 @@ namespace g3cli
         {
             var sw = Stopwatch.StartNew();
             JsonObject result;
-            CancellationTokenSource localCts = null;
+            CancellationTokenSource timeoutCts = null, linkedCts = null;
             CancellationToken prevToken = args.Cancellation;
             try {
                 if (args.Has("timeout_ms")) {
@@ -55,11 +55,12 @@ namespace g3cli
                     if (timeoutMs < 0)
                         throw new CommandException(ResultCodes.InvalidArguments, "'timeout_ms' must be >= 0");
                     if (timeoutMs > 0) {
-                        localCts = prevToken != CancellationToken.None
-                            ? CancellationTokenSource.CreateLinkedTokenSource(prevToken)
-                            : new CancellationTokenSource();
-                        localCts.CancelAfter(timeoutMs);
-                        args.Cancellation = localCts.Token;
+                        // (on the clock of the call, args.Clock; linked to a caller's token, eg the MCP server's limit, so the
+                        // shorter one wins)
+                        timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs), args.Clock);
+                        if (prevToken != CancellationToken.None)
+                            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(prevToken, timeoutCts.Token);
+                        args.Cancellation = (linkedCts ?? timeoutCts).Token;
                     }
                 }
                 result = cmd.Run(args);
@@ -72,7 +73,8 @@ namespace g3cli
                 result = Error(cmd.Name, ResultCodes.InternalError, e.GetType().Name + ": " + e.Message);
             } finally {
                 args.Cancellation = prevToken;
-                localCts?.Dispose();
+                linkedCts?.Dispose();
+                timeoutCts?.Dispose();
             }
             result["elapsed_ms"] = sw.ElapsedMilliseconds;
             return result;

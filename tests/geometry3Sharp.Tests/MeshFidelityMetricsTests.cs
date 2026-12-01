@@ -1231,12 +1231,15 @@ namespace geometry3Sharp.Tests
             DMesh3 reference, mesh;
             Pair(out reference, out mesh);
             int total = 0;
-            var counting = new MeshFidelityMetrics(reference, mesh) { CancelF = () => { total++; return false; } };
+            // (fewer samples than the defaults: the cancel points are at the stage boundaries, the same with any positive count, and the
+            // test computes once per point; with the defaults it took 3.6 s alone, #1928)
+            const int surface = 2000, edge = 500, volume = 2000;
+            var counting = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = surface, EdgeSamples = edge, VolumeSamples = volume, CancelF = () => { total++; return false; } };
             Assert.True(counting.Compute());
             Assert.True(total >= 4);
             for (int stop = 1; stop <= total; ++stop) {
                 int calls = 0;
-                var f = new MeshFidelityMetrics(reference, mesh) { CancelF = () => ++calls >= stop };
+                var f = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = surface, EdgeSamples = edge, VolumeSamples = volume, CancelF = () => ++calls >= stop };
                 Assert.False(f.Compute());
                 Assert.True(double.IsNaN(f.Size) && double.IsNaN(f.Chamfer) && double.IsNaN(f.EdgeChamfer) && double.IsNaN(f.OuterShare));
                 Assert.True(f.FScore == null && f.OuterRecall == null && f.EdgeRecall == null && f.OuterEdgeRecall == null && f.NormalsMeshToReference == null);
