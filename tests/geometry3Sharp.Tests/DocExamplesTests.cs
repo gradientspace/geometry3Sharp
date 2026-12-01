@@ -1116,6 +1116,10 @@ namespace geometry3Sharp.Tests
             Vector2d volumeArea = MeshMeasurements.VolumeArea(result, result.TriangleIndices(), result.GetVertex);
             Assert.True(Math.Abs(volumeArea.x - expected) < band * volumeArea.y, $"volume {volumeArea.x} vs {expected}");
             Assert.Throws<ArgumentOutOfRangeException>(() => ProfileToSolidExample.Extrude(mesh2.Mesh, -1));
+            // the certified remesh of the result (scenario S8)
+            DMesh3 certified = ProfileToSolidExample.CertifiedRemesh(result, out string certifyError);
+            Assert.True(certified != null, certifyError);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(certified));
         }
 
         [Fact]
