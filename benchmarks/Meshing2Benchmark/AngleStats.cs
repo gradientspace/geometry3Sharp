@@ -13,7 +13,7 @@ namespace Meshing2Acceptance
     /// of --repeats), the oracle's verdict and, for the cluster cases, the vertices per octave of distance from the cluster.
     /// The reference column holds only the rows of MESHING2D_REFERENCE_COMPARISON.md and MESHING2D_GRADING.md.
     ///
-    /// Usage: angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained] [--seconds 60] [--reduce] [--smooth n] [--coarsen rounds]
+    /// Usage: angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained] [--seconds 60] [--reduce] [--smooth n] [--coarsen rounds] [--max-angle d]
     /// "case" in --angles is the case's own minimum angle.
     /// </summary>
     static class AngleStats
@@ -131,6 +131,8 @@ namespace Meshing2Acceptance
             // the existing post-passes (O14 reduction, O15 smoothing), for comparison
             bool reduce = args.Contains("--reduce");
             int smooth = int.Parse(arg(args, "--smooth") ?? "0", CultureInfo.InvariantCulture);
+            string maxArg = arg(args, "--max-angle");
+            double? maxAngle = maxArg == null ? (double?)null : double.Parse(maxArg, CultureInfo.InvariantCulture);
             QualityMesh2Candidate.CoarseningRoundsForBenchmarks = int.Parse(arg(args, "--coarsen") ?? "0", CultureInfo.InvariantCulture);
             if (mode != null && mode != "constrained") { Console.Error.WriteLine("--mode: only \"constrained\" is known"); return 2; }
             string F(double x, string f = "F1") => double.IsNaN(x) ? "" : x.ToString(f, CultureInfo.InvariantCulture);
@@ -156,6 +158,7 @@ namespace Meshing2Acceptance
                 int? ownLimit = input.SteinerLimit;
                 bool ownCq = input.ConstrainedQuality, ownReduce = input.ReduceSteiner;
                 int ownSmooth = input.SmoothingPasses;
+                double? ownMax = input.MaxAngleDeg;
                 var done = new HashSet<double>();
                 foreach (string a in angles) {
                     double? deg = a == "case" ? own : double.Parse(a, CultureInfo.InvariantCulture);
@@ -164,6 +167,7 @@ namespace Meshing2Acceptance
                     input.SteinerLimit = ownLimit ?? 200000;
                     input.ConstrainedQuality = ownCq || (mode != null && !input.Conforming);
                     input.ReduceSteiner = ownReduce || reduce;
+                    if (maxAngle != null) input.MaxAngleDeg = maxAngle;
                     input.SmoothingPasses = Math.Max(ownSmooth, smooth);
                     try {
                         var times = new List<double>();
@@ -202,6 +206,7 @@ namespace Meshing2Acceptance
                     } finally {
                         input.MinAngleDeg = own; input.SteinerLimit = ownLimit; input.ConstrainedQuality = ownCq;
                         input.ReduceSteiner = ownReduce; input.SmoothingPasses = ownSmooth;
+                        input.MaxAngleDeg = ownMax;
                     }
                 }
             }

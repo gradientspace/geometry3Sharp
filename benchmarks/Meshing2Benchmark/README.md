@@ -564,7 +564,7 @@ largest angle, the share of triangles with a smallest angle below 20 / 30 degree
 for the cluster cases the vertices per octave of distance from the cluster (octaves from 4 eps to 1/4), the mesher time (median of
 `--repeats`) and the oracle's verdict. Cases: the catalogue rows named, and procedural inputs `p/cluster-k` (f-11's three points at
 2^-k), `p/pair-k` (two points 2^-k apart), `p/slit-k` (a hole 2^-k wide), `p/random-n` (n random integer points), `p/comb-n` (n
-teeth). `--reduce` and `--smooth` switch on the existing post-passes O14 and O15. Raw output:
+teeth). `--max-angle d` sets a maximum angle on every case (raw before/after of the MaxAngle split point: `perf/angles-maxangle-*-2026-12-01-net10.txt`); `--reduce` and `--smooth` switch on the existing post-passes O14 and O15. Raw output:
 [perf/angles-2026-11-30-net10.txt](perf/angles-2026-11-30-net10.txt) (master cfdc5540; default mode, constrained mode, then
 `--reduce`). Every run is judged ok. The reading is in [MESHING2D_GRADING.md](../../docs/design/MESHING2D_GRADING.md) section 5.
 
