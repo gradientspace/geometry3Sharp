@@ -2049,7 +2049,8 @@ namespace g3
                         }
                     }
                     // Total exact signed volume of material m must also be strictly positive.
-                    AxisAlignedBox3d matBox;
+                    // (initialised: Stryker's mutants of the condition below would otherwise not compile, CS0165)
+                    AxisAlignedBox3d matBox = AxisAlignedBox3d.Empty;
                     if (!matHasDefect && exact_volume_sign_of_tris(pos, matTris, out matBox) <= 0) {
                         matHasDefect = true;
                         invertedShellBoxes.Add(matBox);
@@ -2791,7 +2792,8 @@ namespace g3
                 Index2i sA = hit.SheetA, sB = hit.SheetB;
                 long skA = ((long)sA.a << 32) | (uint)sA.b;
                 long skB = ((long)sB.a << 32) | (uint)sB.b;
-                List<int> groupsA, groupsB;
+                // (groupsB initialised: Stryker's mutants of the condition below would otherwise not compile, CS0165)
+                List<int> groupsA, groupsB = null;
                 if (!sheetToGroups.TryGetValue(skA, out groupsA) || !sheetToGroups.TryGetValue(skB, out groupsB))
                     continue;
                 var hitBox = new AxisAlignedBox3d(roundedPos[hit.A]);
