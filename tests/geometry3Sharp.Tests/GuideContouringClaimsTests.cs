@@ -33,6 +33,25 @@ namespace geometry3Sharp.Tests
             Assert.InRange(nearest, 0.5e-6 * 0.25, 2e-6 * 0.25);
         }
 
+        // the threshold of the pull, 1e-5 of the field change along the edge: a sphere of radius 1 - delta, so the node (1, 0, 0) has the value
+        // delta and the edge to (0.75, 0, 0) a change of 0.25 (threshold 2.5e-6). delta = 1.25e-6 (half the threshold) is pulled to 1e-6 of the
+        // cell from the node (2.5e-7); delta = 5e-6 (twice it) is interpolated, the vertex delta from the node (kills a threshold of 1e-7 or 1e-4)
+        [Theory]
+        [InlineData(1.25e-6, true)]
+        [InlineData(5e-6, false)]
+        public void MarchingCubes_PullThreshold_IsAMillionthOfTheFieldChange(double delta, bool pulled)
+        {
+            var mc = new MarchingCubes {
+                Implicit = new ImplicitSphere3d { Origin = Vector3d.Zero, Radius = 1 - delta }, Bounds = new AxisAlignedBox3d(Vector3d.Zero, 1.5),
+                CubeSize = 0.25, ParallelCompute = false
+            };
+            mc.Generate();
+            ResultChecks.AssertClosed(mc.Mesh);
+            double nearest = mc.Mesh.Vertices().Min(v => v.Distance(new Vector3d(1, 0, 0)));
+            if (pulled) Assert.InRange(nearest, 0.9 * 2.5e-7, 1.1 * 2.5e-7);
+            else Assert.InRange(nearest, 0.9 * delta, 1.1 * delta);
+        }
+
         // ---- DualContouring: ResolveSelfIntersections is on by default (SelfIntersectionFree is reported only when it is)
 
         // Guide claim: contouring-and-offsets#dual-contouring
@@ -92,7 +111,7 @@ namespace geometry3Sharp.Tests
         }
 
         // the recentring limit at its edge: the cylinder's extent is 17, so 16 extents are 272. A centre at 270 keeps the path before #1802
-        // (MeshOffsetRecentrePathTests); at 274 the part is recentred and the result differs from that path (kills a limit of 20)
+        // (MeshOffsetRecentrePathTests); with x and y at 274 the part is recentred and the result differs from that path (kills a limit of 20)
         // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void MeshOffset_Recentring_StartsAtSixteenExtents()
@@ -108,6 +127,26 @@ namespace geometry3Sharp.Tests
             MeshOffset recentred = MeshOffsetRecentreTests.Offset(m, -1.5);
             Assert.NotEqual("", Invariance.Difference(before.Result, recentred.Result));
             Assert.Equal("", MeshRobustRepair.NotCleanReason(recentred.Result));
+        }
+
+        // the extent of the recentring is the larger of the box's side and |Distance|: a cube of side 1 offset by 4 with its centre at 40 in every
+        // coordinate (16 sides = 16 < 40 < 64 = 16 |Distance|) is not recentred: the bits of the path without recentring (kills an extent of the
+        // box alone)
+        [Fact]
+        public void MeshOffset_RecentringExtent_IncludesTheDistance()
+        {
+            DMesh3 cube = new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh();
+            DMesh3 m = MeshOffsetRecentreTests.Translated(cube, new Vector3d(40, 40, 40));
+            MeshOffset before;
+            try {
+                MeshOffset.RecentreExtentsForTests = double.PositiveInfinity;
+                before = MeshOffsetRecentreTests.Offset(m, 4);
+            } finally {
+                MeshOffset.RecentreExtentsForTests = 0;
+            }
+            MeshOffset now = MeshOffsetRecentreTests.Offset(m, 4);
+            Assert.True(now.Result != null && now.Result.TriangleCount > 0, now.ResultStatus.ToString());
+            Assert.Equal("", Invariance.Difference(before.Result, now.Result));
         }
 
         // "up to four attempts in all" (the default; kills 3), "the first free result is returned": the far-frame seed needs exactly three (kills a run
@@ -246,8 +285,10 @@ namespace geometry3Sharp.Tests
             };
             t.Generate();
             Assert.True(t.Mesh.TriangleCount > 0);
+            Vector3i cells = t.CellDimensions;
+            int nodes = (cells.x + 1) * (cells.y + 1) * (cells.z + 1);
             foreach (Counting c in new[] { field, domain, widths }) {
-                Assert.True(c.Calls > 1000, "calls " + c.Calls);
+                Assert.Equal(nodes, c.Calls);          // (one per grid node, none elsewhere)
                 Assert.Equal(c.Points.Count, c.Calls);
             }
         }
