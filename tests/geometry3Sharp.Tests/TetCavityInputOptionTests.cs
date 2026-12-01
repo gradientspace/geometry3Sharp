@@ -78,6 +78,43 @@ namespace geometry3Sharp.Tests
             Assert.Contains(found, f => f.Cavity.Contains(36) && f.Encloser.Contains(24));     // the island's cavity, enclosed by the island
         }
 
+        // A outward, B outward inside it, C inward inside B, D inward inside C: by parity C (nested twice) and D (nested three times, the same
+        // orientation as C) are not reported, the input is meshed filled as before (a limit, documented)
+        [Fact]
+        public void TwoOutwardShellsAroundTwoInwardOnes_AreNotReported()
+        {
+            DMesh3 m = TetCavityInputTests.With(TetCavityInputTests.With(TetCavityInputTests.With(ScenarioParts.Box(Vector3d.Zero, new Vector3d(4, 4, 4)),
+                ScenarioParts.Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(3.5, 3.5, 3.5))),
+                TetCavityInputTests.Reversed(ScenarioParts.Box(new Vector3d(1, 1, 1), new Vector3d(3, 3, 3)))),
+                TetCavityInputTests.Reversed(ScenarioParts.Box(new Vector3d(1.5, 1.5, 1.5), new Vector3d(2.5, 2.5, 2.5))));
+            Assert.Empty(MeshPostRepairCleanup.FindEnclosedCavities(m));
+        }
+
+        // a non-finite vertex: the wrap's InvalidInput as before, not CavityInput (the detection runs on a finite input only)
+        [Fact]
+        public void NonFiniteVertex_IsTheWrapsInvalidInput()
+        {
+            DMesh3 m = TetCavityInputTests.Input("hollow cube");
+            // (a vertex of the inner box, the cavity: with it at +infinity the nesting still finds the cavity, with Infinity in its box)
+            m.SetVertex(m.MaxVertexID - 1, new Vector3d(double.PositiveInfinity, 1.5, 1.5));
+            var tm = new MeshTetrahedralization(m) { RelativeAlpha = TetCavityInputTests.Alpha };
+            Assert.False(tm.Compute());
+            Assert.Equal(MeshTetrahedralization.TetStatus.WrapFailed, tm.Status);
+            Assert.Equal(MeshAlphaWrap.WrapStatus.InvalidInput, tm.WrapStatus);
+            Assert.Null(tm.Error);
+        }
+
+        // a cancel set before Compute: Cancelled after the detection, not CavityInput, and no result
+        [Fact]
+        public void Cancel_IsHonouredAfterTheDetection()
+        {
+            var tm = new MeshTetrahedralization(TetCavityInputTests.Input("hollow cube")) { RelativeAlpha = TetCavityInputTests.Alpha, CancelF = () => true };
+            Assert.False(tm.Compute());
+            Assert.Equal(MeshTetrahedralization.TetStatus.Cancelled, tm.Status);
+            Assert.Null(tm.Result);
+            Assert.Null(tm.Error);
+        }
+
         // no cavity: both shells inside out with the same orientation (a box in a box, reversed as a whole), and a flat closed sliver (four
         // coplanar points, zero exact volume: no orientation) inside a box, whatever the box's orientation
         [Fact]

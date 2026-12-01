@@ -253,8 +253,9 @@ namespace gs
             /// <summary>
             /// the input has an enclosed cavity (#2081): a closed shell nested inside another with the opposite orientation (a hollow solid). The
             /// wrap would fill it (one boundary shell around the outer one), so it is refused unless FillEnclosedCavities is true; Error names the
-            /// components, Result is null (the wrap does not run: Wrap is null, WrapStatus says nothing). Checked before the wrap, so it takes
-            /// precedence over the wrap's own refusals (eg an input outside its coordinate range). Meshing the cavity as a hole is a roadmap item
+            /// components, Result is null (the wrap does not run: Wrap is null, WrapStatus says nothing). Checked before the wrap on a finite
+            /// input (non-finite coordinates stay the wrap's InvalidInput), so it takes precedence over the wrap's other refusals (eg an input
+            /// outside its coordinate range). A cancel (CancelF) during the check gives Cancelled. Meshing the cavity as a hole is a roadmap item
             /// </summary>
             CavityInput = 4
         }
@@ -437,13 +438,18 @@ namespace gs
         public bool Compute()
         {
             Error = null;
-            if (!FillEnclosedCavities && Mesh != null && Mesh.TriangleCount > 0) {
+            // (non-finite coordinates are the wrap's InvalidInput, as before: the detection runs on a finite input only)
+            if (!FillEnclosedCavities && Mesh != null && Mesh.TriangleCount > 0 && Mesh.VertexIndices().All(v => Mesh.GetVertex(v).IsFinite)) {
                 List<(int[] Cavity, int[] Encloser)> cavities = MeshPostRepairCleanup.FindEnclosedCavities(Mesh);
+                // (the detection costs about 2.5 s on a hollow sphere of 2.1M triangles and grows with the square of the nested shells, as
+                // FindInvertedComponents: a cancel set meanwhile is honoured before the wrap starts)
+                if (CancelF()) {
+                    ResetNotStarted();
+                    Status = TetStatus.Cancelled;
+                    return false;
+                }
                 if (cavities.Count > 0) {
-                    // (the state of a run that did not start: none of an earlier run is kept)
-                    Result = null; Targets = null; Wrap = null; WrapStatus = MeshAlphaWrap.WrapStatus.Success;
-                    UsedAlpha = UsedOffset = UsedFloor = 0; InvalidSizeSamples = 0; DiagnosticLines = null;
-                    RetryFirstWorstMinDihedral = double.NaN; GradationFirst = GradationRetry = 0;
+                    ResetNotStarted();
                     Counts = new Dictionary<string, long> { ["enclosed_cavities"] = cavities.Count };
                     var (cav, enc) = cavities[0];
                     Error = cavities.Count + " enclosed cavit" + (cavities.Count == 1 ? "y" : "ies") + ": the closed component of " + cav.Length
@@ -476,6 +482,15 @@ namespace gs
             Counts["local_alpha_retry"] = 1;
             return ok;
         }
+        // the state of a run that did not start (a refusal or a cancel before the wrap): none of an earlier run is kept
+        void ResetNotStarted()
+        {
+            Result = null; Targets = null; Wrap = null; WrapStatus = MeshAlphaWrap.WrapStatus.Success;
+            UsedAlpha = UsedOffset = UsedFloor = 0; InvalidSizeSamples = 0; DiagnosticLines = null;
+            RetryFirstWorstMinDihedral = double.NaN; GradationFirst = GradationRetry = 0;
+            Counts = new Dictionary<string, long>();
+        }
+
         static string Box(DMesh3 m, int[] tris)
         {
             var b = AxisAlignedBox3d.Empty;

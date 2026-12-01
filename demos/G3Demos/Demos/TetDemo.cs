@@ -74,6 +74,8 @@ namespace G3Demos.Demos
                 g.Add("Status", tet.Status.ToString(), ok ? RowState.Good : RowState.Bad);
                 if (tet.Status == MeshTetrahedralization.TetStatus.WrapFailed)
                     g.Add("WrapStatus", tet.WrapStatus.ToString(), RowState.Bad);
+                if (tet.Error != null)
+                    g.Add("Error", tet.Error, RowState.Bad);
             }
             g.Add("time", $"{ms} ms");
             res.Groups.Add(g);
