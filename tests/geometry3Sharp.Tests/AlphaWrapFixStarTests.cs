@@ -59,11 +59,16 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Fact]
-        public void Soups_ResultIsTheOldStepsResult()
+        // the 14 soups in three parts (#1928: 6 s together alone, 11.8 s in the full run); each part has to reach the new step at the rate the
+        // whole had to (8 of 14 at the point limit, 4 of 14 with the one-pass step), so the parts together ask for more than the whole did
+        [Theory]
+        [InlineData(0, 5)]
+        [InlineData(5, 10)]
+        [InlineData(10, 14)]
+        public void Soups_ResultIsTheOldStepsResult(int first, int end)
         {
             int compared = 0, pointLimited = 0, onePass = 0;
-            for (int seed = 0; seed < 14; ++seed) {
+            for (int seed = first; seed < end; ++seed) {
                 var rnd = new Random(100 + seed);
                 double ra = Math.Pow(10, 1.5 + 3.5 * rnd.NextDouble());
                 double ro = ra * (1 + 60 * rnd.NextDouble());
@@ -81,8 +86,8 @@ namespace geometry3Sharp.Tests
                 if (now.Result != null) Assert.Equal("", MeshRobustRepair.NotCleanReason(now.Result));
             }
             // (the cases have to reach the new step, or the test compares the old one with itself)
-            Assert.True(pointLimited >= 8, $"{pointLimited} of {compared} reached the limit");
-            Assert.True(onePass >= 4, $"{onePass} of {compared} took the one-pass step");
+            Assert.True(pointLimited >= (int)Math.Ceiling(8.0 * compared / 14), $"{pointLimited} of {compared} reached the limit");
+            Assert.True(onePass >= (int)Math.Ceiling(4.0 * compared / 14), $"{onePass} of {compared} took the one-pass step");
         }
 
         // the work of the step goes with the cells it moves, not with their product with the size of the star: 20000 points gave
