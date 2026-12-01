@@ -16,6 +16,16 @@ namespace geometry3Sharp.Tests
     {
         static DMesh3 Sphere(int n = 6) => new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = n }.Generate().MakeDMesh();
 
+        // the guide, found from the test's directory upwards
+        static string GuidePath()
+        {
+            for (var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent) {
+                string f = System.IO.Path.Combine(dir.FullName, "docs", "guides", "remeshing-and-deformation.md");
+                if (System.IO.File.Exists(f)) return f;
+            }
+            throw new System.IO.FileNotFoundException("docs/guides/remeshing-and-deformation.md above " + AppContext.BaseDirectory);
+        }
+
         // a flat open grid of n x n quads in the unit square (z = 0)
         static DMesh3 Grid(int n)
         {
@@ -31,7 +41,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        // Guide claim: remeshing-and-deformation#isotropic-remeshing (upstream defaults do not guard against flipped normals, slivers or
+        // Guide claim: remeshing-and-deformation#remesher (upstream defaults do not guard against flipped normals, slivers or
         // self-intersections; the safeguards are opt-in; RejectInvertingPasses is on by default; MaxDeviation default 0 = off)
         [Fact]
         public void Guide_Remesher_Defaults_OnlyTheInversionGuardIsOn()
@@ -44,6 +54,23 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.0, r.MaxDeviation);
             Assert.False(r.EnableSmoothInPlace);
             Assert.Equal(0, r.InvertingPassesRejected);
+        }
+
+        // Guide claim: remeshing-and-deformation#safeguards (PreserveBoundaryAndFeatures also pins bowtie vertices: the shared apex of two
+        // cones keeps its position and stays a bowtie through a remesh)
+        [Fact]
+        public void Guide_PreserveBoundaryAndFeatures_PinsABowtieVertex()
+        {
+            DMesh3 m = ReducerIssueCasesTests.DoubleCone(16, 3);
+            Assert.True(m.IsBowtieVertex(0));
+            var r = new Remesher(m);
+            r.SetTargetEdgeLength(0.15);
+            MeshConstraintUtil.PreserveBoundaryAndFeatures(r, creaseAngle: 40);
+            Assert.True(r.Constraints.GetVertexConstraint(0).Fixed);
+            for (int i = 0; i < 5; ++i) r.BasicRemeshPass();
+            Assert.True(m.IsVertex(0));
+            Assert.Equal(Vector3d.Zero, m.GetVertex(0));
+            Assert.True(m.IsBowtieVertex(0));
         }
 
         // Guide claim: remeshing-and-deformation#quality-pass (TargetMinAngleDegrees 30; PinCreaseCorners default true, MergeCreases
@@ -90,7 +117,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // Guide claim: remeshing-and-deformation#mesh-simplification (PreserveBoundaryShape and PreventFoldOver on by default; the bounds and
+        // Guide claim: remeshing-and-deformation#reducer (PreserveBoundaryShape and PreventFoldOver on by default; the bounds and
         // guards are opt-in)
         [Fact]
         public void Guide_Reducer_Defaults()
@@ -103,7 +130,7 @@ namespace geometry3Sharp.Tests
             Assert.False(r.PreventSelfIntersections);
         }
 
-        // Guide claim: remeshing-and-deformation#mesh-simplification (bowtie vertices are pinned automatically: the shared apex of two cones
+        // Guide claim: remeshing-and-deformation#reducer (bowtie vertices are pinned automatically: the shared apex of two cones
         // keeps its position and stays a bowtie, also when the reduction goes as far as it can)
         [Fact]
         public void Guide_Reducer_ABowtieVertex_KeepsItsPosition()
@@ -120,7 +147,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // Guide claim: remeshing-and-deformation#mesh-simplification (PartitionedReducer: 8 fixed slabs; returns a new mesh without attributes;
+        // Guide claim: remeshing-and-deformation#reducer (PartitionedReducer: 8 fixed slabs; returns a new mesh without attributes;
         // the input is not changed)
         [Fact]
         public void Guide_PartitionedReducer_EightSlabs_ANewMeshWithoutAttributes_TheInputUnchanged()
@@ -139,7 +166,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(before, input));
         }
 
-        // Guide claim: remeshing-and-deformation#quad-remeshing (an explicit TargetEdgeLength is required; SizeAdaptation Off by default with
+        // Guide claim: remeshing-and-deformation#quad (an explicit TargetEdgeLength is required; SizeAdaptation Off by default with
         // SizeAdaptationMinGain 20 %; CornerAngleDegrees and CreaseAngleDegrees 30; PreserveCreases, PureQuads and SizeFunction opt-in;
         // IntegrableFrames.BoundarySpacingWeight 0.05, SizeWeight 1, MaxSpacingRatio 2.5)
         [Fact]
@@ -176,7 +203,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1e-3 * diag, byDefault(p), 1e-9 * diag);
         }
 
-        // Guide claim: remeshing-and-deformation#handle-based-deformation (mutability: ArapMeshDeformer and BiharmonicMeshDeformer return a new
+        // Guide claim: remeshing-and-deformation#deform (mutability: ArapMeshDeformer and BiharmonicMeshDeformer return a new
         // mesh and leave theirs unchanged; LaplacianMeshDeformer.SolveAndUpdateMesh changes the mesh in place)
         [Fact]
         public void Guide_Deformers_ArapAndBiharmonicReturnANewMesh_LaplacianSolveAndUpdateMeshIsInPlace()
@@ -207,8 +234,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(handles[mv], lm.GetVertex(mv));
         }
 
-        // Guide claim: remeshing-and-deformation#plane-cutting (Cut removes the positive half-space, the planeNormal side, in place; FillHoles
-        // caps the closed CutLoops with SimpleHoleFiller, a fan around a new centroid vertex; open CutSpans are not filled)
+        // Guide claim: remeshing-and-deformation#plane-cut (Cut removes the positive half-space, the planeNormal side, in place; FillHoles
+        // caps the closed CutLoops with SimpleHoleFiller, one triangle for a 3-vertex loop, else a fan around a new centroid vertex; open CutSpans are not filled)
         [Fact]
         public void Guide_PlaneCut_RemovesThePositiveSide_FillHolesCapsTheLoops_NotTheSpans()
         {
@@ -233,11 +260,27 @@ namespace geometry3Sharp.Tests
             Assert.True(gc.FillHoles());
             Assert.Equal(t, g.TriangleCount);
         }
-        // Guide claim: remeshing-and-deformation (the C# snippets of the guide, verbatim but for the mesh and the variable names they need:
+        // Guide claim: remeshing-and-deformation#overview (the C# snippets of the guide, verbatim but for the mesh and the variable names they need:
         // they compile and run; the envelope snippet named MeshEnvelope.EnvelopeStatus, which does not exist: the enum is gs.EnvelopeStatus)
         [Fact]
         public void Guide_Snippets_CompileAndRun()
         {
+            // the lines copied below are the guide's (a change of a snippet in the guide fails here until the copy follows it)
+            string guide = System.IO.File.ReadAllText(GuidePath());
+            foreach (string line in new[] {
+                "remesher.SetProjectionTarget(MeshProjectionTarget.Auto(mesh));",
+                "MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, creaseAngle: 40);",
+                "MeshConstraintUtil.PinSharpVertices(remesher, minAngleDeficit: 75);",
+                "if (remesher.ModifiedEdgesLastPass < 0.15 * mesh.EdgeCount)",
+                "var pass = new RemeshQualityPass(remeshed, input) { MaxDeviation = 0.005 * input.CachedBounds.DiagonalLength };",
+                "RemeshQualityResult r = pass.Compute();",
+                "var remesher = new CertifiedRemesher { MaxBallRadius = 0.1 };",
+                "DMesh3 result = remesher.Status == CertifiedRemesher.ResultStatus.Certified ? remesher.Result : null;",
+                "reducer.ReduceToTriangleCount(1000);",
+                "var envelope = new MeshEnvelope(reference, 0.01);",
+                "bool inside = envelope.Status == EnvelopeStatus.Ready",
+                "&& envelope.ContainsTriangle(a, b, c);" })
+                Assert.Contains(line, guide);
             {   // isotropic remeshing
                 DMesh3 mesh = Sphere(8);
                 var remesher = new Remesher(mesh);
