@@ -51,6 +51,15 @@ namespace gs
         public double SlopeStep = 1.5;
         /// <summary> see SlopeStep: largest drop per ClothResolution that is still followed (steep faces); a length in the units of the points, like SlopeStep and ClassThreshold: the caller scales it with the cloud (#1854) </summary>
         public double SlopeStepDown = 20;
+        /// <summary>
+        /// Opt-in (#1786): ClothResolution, ClassThreshold, SlopeStep and SlopeStepDown are multiples of the point spacing
+        /// estimated from the cloud (PointSpacing: the median distance to the 6th nearest distinct point divided by sqrt(6 / pi), the side
+        /// of the area per point, as PointCloudNormals.Spacing), not
+        /// lengths: their defaults 1, 0.5, 1.5 and 20 then give the cloth the spacing of the points, and the classification
+        /// scales with the cloud (the same in metres or millimetres, and bit for bit at power-of-two scales). For about one point
+        /// per square metre the spacing is about 1, so the defaults are close to the absolute ones. Off by default.
+        /// </summary>
+        public bool LengthsInPointSpacings = false;
 
         // share of the height difference each of two movable particles moves per relaxation pass
         // (a movable particle next to a settled one moves twice as far), about as in the original CSF
@@ -64,6 +73,9 @@ namespace gs
         public double[,] ClothHeight;
         public Vector2d ClothOrigin;
         public int Iterations;
+        /// <summary> the point spacing the last Compute estimated (LengthsInPointSpacings); 0 when it is off or Compute refused the input
+        /// before the estimate or in it; kept when a later step fails (MaxCells, a cancel) </summary>
+        public double PointSpacing;
         /// <summary> why the last Compute() returned false (names the option for an invalid one); null after a success </summary>
         public string Error;
 
@@ -87,7 +99,7 @@ namespace gs
         public bool Compute()
         {
             // the outputs of an earlier run must not survive a failure (#1786)
-            IsGround = null; ClothHeight = null; ClothOrigin = Vector2d.Zero; Iterations = 0; Error = null;
+            IsGround = null; ClothHeight = null; ClothOrigin = Vector2d.Zero; Iterations = 0; Error = null; PointSpacing = 0;
             if (Points == null)
                 return fail("Points is null");
             if (CancelF == null)
@@ -111,7 +123,30 @@ namespace gs
             foreach (bool v in valid) if (v) nValid++;
             if (nValid == 0)
                 return fail("no point is finite");
-            double r = ClothResolution;
+            // the lengths, in the units of the points (LengthsInPointSpacings: multiples of the spacing)
+            double unit = 1;
+            if (LengthsInPointSpacings) {
+                var finite = new List<Vector3d>(nValid);
+                for (int k = 0; k < n; ++k) if (valid[k]) finite.Add(Points[k]);
+                unit = PointCloudNormals.EstimateSpacing(finite);
+                if (!(unit > 0) || double.IsInfinity(unit))
+                    return fail("LengthsInPointSpacings: the point spacing could not be estimated (fewer than " + (PointCloudNormals.SpacingNeighbour + 1)
+                        + " different finite points, or their extent is outside the range of doubles)");
+                PointSpacing = unit;
+            }
+            double r = ClothResolution * unit;
+            classThreshold = ClassThreshold * unit; slopeStep = SlopeStep * unit; slopeStepDown = SlopeStepDown * unit;
+            // (the products can overflow or underflow where the options alone are valid: the checks of InvalidOption again)
+            if (!(r > 0) || double.IsInfinity(r))
+                return fail("LengthsInPointSpacings: ClothResolution * PointSpacing must be finite and positive (is " + r + ")");
+            if (double.IsInfinity(classThreshold))
+                return fail("LengthsInPointSpacings: ClassThreshold * PointSpacing must be finite (is " + classThreshold + ")");
+            // a positive option whose product underflows to 0 or a subnormal would switch a step off (SlopeStep) or change the
+            // classification (a zero ClassThreshold) silently
+            string under = underflow("ClothResolution", ClothResolution, r) ?? underflow("ClassThreshold", ClassThreshold, classThreshold) ?? underflow("SlopeStep", SlopeStep, slopeStep)
+                ?? underflow("SlopeStepDown", SlopeStepDown, slopeStepDown);
+            if (under != null)
+                return fail(under);
             const int margin = 2;
             // eg a 70 km corridor at 1 m: the cloth would not fit in memory (and nx * ny overflows int)
             if (!((Math.Ceiling(bounds.Width / r) + 2 * margin + 1) * (Math.Ceiling(bounds.Height / r) + 2 * margin + 1) <= MaxCells))
@@ -196,7 +231,7 @@ namespace gs
             // faces). Particles next to settled ones are settled too if the terrain height under them differs
             // from the settled neighbour's by less than SlopeStep (continuous terrain, not an object edge),
             // spreading from particle to particle
-            if (SlopeStep > 0) {
+            if (slopeStep > 0) {
                 Queue<int> queue = new Queue<int>();
                 for (int k = 0; k < N; ++k)
                     if (movable[k] == false) queue.Enqueue(k);
@@ -208,7 +243,7 @@ namespace gs
                         if (m < 0 || movable[m] == false) continue;
                         // inverted heights: collide[m] > collide[k] is a drop in the terrain
                         double rise = collide[k] - collide[m];
-                        if (rise < SlopeStep && -rise < SlopeStepDown) {
+                        if (rise < slopeStep && -rise < slopeStepDown) {
                             h[m] = collide[m];
                             movable[m] = false;
                             queue.Enqueue(m);
@@ -239,15 +274,18 @@ namespace gs
                 // perpendicular to it (the vertical distance overstates it on steep faces, and bilinear
                 // interpolation between nodes on a face is off by more than the threshold). Where the cloth
                 // bridges objects it stays vertical.
-                if (dz > ClassThreshold && settled[i0 + nx * j0] && settled[i0 + 1 + nx * j0] && settled[i0 + nx * (j0 + 1)] && settled[i0 + 1 + nx * (j0 + 1)]) {
+                if (dz > classThreshold && settled[i0 + nx * j0] && settled[i0 + 1 + nx * j0] && settled[i0 + nx * (j0 + 1)] && settled[i0 + 1 + nx * (j0 + 1)]) {
                     double gx = ((1 - ty) * (ClothHeight[i0 + 1, j0] - ClothHeight[i0, j0]) + ty * (ClothHeight[i0 + 1, j0 + 1] - ClothHeight[i0, j0 + 1])) / r;
                     double gy = ((1 - tx) * (ClothHeight[i0, j0 + 1] - ClothHeight[i0, j0]) + tx * (ClothHeight[i0 + 1, j0 + 1] - ClothHeight[i0 + 1, j0])) / r;
                     dz /= Math.Sqrt(1 + gx * gx + gy * gy);
                 }
-                IsGround[k] = dz <= ClassThreshold;
+                IsGround[k] = dz <= classThreshold;
             });
             return true;
         }
+
+        // the lengths of this Compute, in the units of the points
+        double classThreshold, slopeStep, slopeStepDown;
 
         // options that give a meaningless classification instead of a refusal: a NaN or zero time step stops the cloth (it never
         // falls), an infinite resolution makes the cloth origin infinite, a NaN threshold or slope step compares false everywhere
@@ -260,6 +298,14 @@ namespace gs
             if (!(ClassThreshold >= 0 && !double.IsInfinity(ClassThreshold))) return "ClassThreshold must be finite and non-negative (is " + ClassThreshold + ")";
             if (double.IsNaN(SlopeStep)) return "SlopeStep is NaN";
             if (double.IsNaN(SlopeStepDown)) return "SlopeStepDown is NaN";
+            return null;
+        }
+
+        // (null, or the reason: a positive option whose product with the spacing is below the normal doubles)
+        static string underflow(string name, double option, double product)
+        {
+            if (option > 0 && Math.Abs(product) < 2.2250738585072014e-308)
+                return "LengthsInPointSpacings: " + name + " * PointSpacing underflows (is " + product + ")";
             return null;
         }
 
