@@ -1560,7 +1560,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void CertifyEmbedding_ConsecutiveVertexIdRow_FastWithMixingComparer()
         {
-            // Blocking #1 regression: row of 4,000 consecutive-ID triangles where default long.GetHashCode()
+            // Blocking #1 regression: row of 12,000 consecutive-ID triangles where default long.GetHashCode()
             // collapses edge keys (a ^ b) into tiny buckets (12,000 triangles: ~4 s with the default comparer, ~0.5 s with
             // EdgeKeyComparer; the limit is >= 4x the normal time to survive slow parallel CI runs).
             int n = 12000;
