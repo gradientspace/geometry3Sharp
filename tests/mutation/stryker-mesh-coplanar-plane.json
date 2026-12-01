@@ -1,0 +1,31 @@
+{
+  "stryker-config": {
+    "project": "geometry3Sharp_netstandard.csproj",
+    "test-projects": [
+      "../geometry3Sharp.Tests/geometry3Sharp.Tests.csproj"
+    ],
+    "target-framework": "net10.0",
+    "mutate": [
+      "**/mesh_ops/ExactMeshCoplanarPlane.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~ExactMeshCoplanarPlaneTests",
+    "ignore-methods": [
+      "*PredicateStats.*"
+    ],
+    "coverage-analysis": "perTest",
+    "configuration": "Release",
+    "additional-timeout": 10000,
+    "reporters": [
+      "progress",
+      "html",
+      "json",
+      "markdown"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 80,
+      "break": 75
+    },
+    "concurrency": 2
+  }
+}
