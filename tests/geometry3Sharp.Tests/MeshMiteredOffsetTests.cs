@@ -1418,6 +1418,90 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the cone of #1806: radius 1, height 3, tip radius 0.01; an Inward inset by 0.05 makes all lateral face prisms overlap
+        // around the tip, so the pieces of the boolean grow as slices^3 (8 slices: about 25 thousand, 32: about 1.5 million)
+        static DMesh3 NeedleCone(int slices) =>
+            new CappedCylinderGenerator { BaseRadius = 1.0f, TopRadius = 0.01f, Height = 3.0f, Slices = slices }.Generate().MakeDMesh();
+
+        [Fact]
+        public void MaxPieces_RefusesTheNeedleConeInset_BeforeTheTriangulation()
+        {
+            var op = new MeshMiteredOffset { Mesh = NeedleCone(32), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 300000 };
+            Assert.False(op.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
+            Assert.Null(op.Result);
+            Assert.Contains("MaxPieces = 300000", op.Error);
+            // the predicted count is named, and it is far above the budget
+            var m = System.Text.RegularExpressions.Regex.Match(op.Error, @"would have (\d+) pieces");
+            Assert.True(m.Success, op.Error);
+            Assert.True(long.Parse(m.Groups[1].Value) > 1000000, op.Error);
+
+            op.MaxPieces = -1;
+            Assert.False(op.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidParameters, op.Status);
+            Assert.Contains("MaxPieces", op.Error);
+
+            // the budget applies to the boolean of every mode
+            var outward = new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, Vector3d.One), Distance = 0.1, MaxPieces = 10 };
+            Assert.False(outward.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, outward.Status);
+            Assert.Null(outward.Result);
+            outward.MaxPieces = 100000;
+            Assert.True(outward.Compute(), outward.Error);
+            var sheet = new MeshMiteredOffset { Mesh = OpenLBracket(), Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = 0.1, MaxPieces = 10 };
+            Assert.False(sheet.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, sheet.Status);
+            Assert.Null(sheet.Result);
+        }
+
+        [Fact]
+        public void MaxPieces_AboveTheCount_OrZero_LeavesTheResultUnchanged_AndReuse()
+        {
+            DMesh3 cone = NeedleCone(8);
+            var plain = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05 };
+            Assert.True(plain.Compute(), plain.Error);
+            AssertClean(plain.Result, "plain");
+            Assert.True(plain.RoundingClean);
+
+            // one instance: refused, then with a budget above the count (the result of no budget, bit for bit), then refused again
+            var op = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 12000 };
+            Assert.False(op.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
+            Assert.Null(op.Result);
+            string refusal = op.Error;
+            op.MaxPieces = 1000000;
+            Assert.True(op.Compute(), op.Error);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, op.Status);
+            Assert.Equal("", Invariance.Difference(plain.Result, op.Result));
+            Assert.Equal("", op.Error);
+            Assert.Equal(plain.PolyhedraCount, op.PolyhedraCount);
+            op.MaxPieces = 12000;
+            Assert.False(op.Compute());
+            Assert.Null(op.Result);
+            Assert.Equal(refusal, op.Error);
+        }
+
+        [Fact]
+        public void MaxPieces_RefusalIsTheSameAcrossSimilarities()
+        {
+            // the boolean runs in the power-of-two normalized frame: the 2^k scales predict the same count, and every
+            // similarity refuses a budget far below it
+            DMesh3 cone = NeedleCone(8);
+            string reference = null;
+            foreach (Similarity sim in Similarity.All()) {
+                var op = new MeshMiteredOffset {
+                    Mesh = Invariance.Transformed(cone, sim), Mode = MeshMiteredOffset.OffsetModes.Inward,
+                    Distance = sim.ApplyLength(0.05), MaxPieces = 12000
+                };
+                Assert.False(op.Compute(), sim.Name);
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
+                Assert.Null(op.Result);
+                if (sim == Similarity.Identity) reference = op.Error;
+                if (sim == Similarity.Pow2Small || sim == Similarity.Pow2Large)
+                    Assert.Equal(reference, op.Error);
+            }
+        }
+
         [Fact]
         public void ValidationMessages_DegenerateAndOutOfRangeInputs_And_RoundingCleanFlag()
         {
