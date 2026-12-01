@@ -163,15 +163,20 @@ removals and (2,1) moves, and each pass tries only the vertices whose neighbourh
 vertex and pass, set from the kernel's written slots: the vertices of the changed triangles, of the triangles sharing an edge with
 them, and their neighbours for the (2,1) move; a smoothing move sets the flags of the removal and the (2,1) move only). Every
 decision of the three passes reads only that neighbourhood, so the frontier alone is exact: with the global smoothing kept (a test
-switch) it gives the default's mesh bit for bit. Measured with 100 rounds:
+switch) it gives the default's mesh bit for bit. Measured with 100 rounds (raw:
+`benchmarks/Meshing2Benchmark/perf/angles-coarsen-local-2026-12-01-net10.txt`; one run per row, so the times differ from the
+paragraph above, another run of the same default by a few tenths of a second):
 
 | case | default | `CoarseningLocalSmoothing` |
 |---|---|---|
-| p/area-130000 (200k triangles) at 20° | 163 886 triangles, 7.7 s | 165 226 (+0.82 %), 4.7 s |
-| at 30° | 168 361, 8.8 s | 169 571 (+0.72 %), 5.5 s |
-| at 33° | 169 157, 9.2 s | 170 291 (+0.67 %), 6.0 s |
-| the 56 default cases of `angles` | 14 753 triangles, 1.7 s | 15 065 (+2.1 %), 1.6 s |
+| p/area-130000 (200k triangles) at 20° | 163 886 triangles, 8.1 s | 165 226 (+0.82 %), 5.4 s |
+| at 30° | 168 361, 8.2 s | 169 571 (+0.72 %), 5.8 s |
+| at 33° | 169 157, 9.0 s | 170 291 (+0.67 %), 5.6 s |
+| the 56 default cases of `angles` | 14 753 triangles, 1.9 s | 15 065 (+2.1 %), 2.0 s |
 | the unit square at area 1/4000, 20°: vertices tried by the passes | 75 663 | 24 938 |
+
+So on large meshes about 30 to 40 % less time (29 to 38 % in this run, 35 to 39 % in an earlier one) for 0.7 to 0.8 % more
+triangles; on small meshes 2 % more triangles and no gain in time.
 
 The default is unchanged. Not on the snap grid (its pixel checks reach beyond a vertex's neighbourhood; the option is ignored
 there). A default change would be an owner decision with corpus and Herne numbers.

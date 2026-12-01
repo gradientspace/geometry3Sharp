@@ -144,8 +144,8 @@ namespace g3
         /// Opt-in for <see cref="CoarseningRounds"/> (default false: every round visits every vertex): after the first round, the
         /// smoothing moves only vertices near the removals and (2,1) moves of the rounds, and each pass tries only the vertices whose
         /// neighbourhood changed since that pass last tried them. The later rounds then cost in proportion to what changes, not to
-        /// the mesh (#1990); the result has somewhat more triangles than with the global smoothing (about 1 % on 200k triangles, up
-        /// to 2 % on small meshes, for a quarter to a half of the time; docs/design/MESHING2D_GRADED_SEEDING.md). Every bound is kept
+        /// the mesh (#1990); the result has somewhat more triangles than with the global smoothing (on 200k triangles about 0.7 to
+        /// 0.8 % more for about 30 to 40 % less time; on small meshes about 2 % more and no gain; docs/design/MESHING2D_GRADED_SEEDING.md). Every bound is kept
         /// as with the default; deterministic. Ignored on the snap grid (its pixel checks reach beyond a vertex's neighbourhood).
         /// </summary>
         public bool CoarseningLocalSmoothing;
@@ -1073,7 +1073,8 @@ namespace g3
             /// <summary> tests only (per thread): the frontier with the global smoothing (a smoothing move marks every pass); the result
             /// must be the default's bit for bit </summary>
             [ThreadStatic] internal static bool FrontierOnlyForTests;
-            /// <summary> tests only (per thread): the vertices the coarsening's three passes tried, summed over the runs </summary>
+            /// <summary> tests only (per thread): the vertices the three passes tried, summed over the runs (also those of
+            /// <see cref="QualityMesh2.ReduceSteiner"/> outside the coarsening) </summary>
             [ThreadStatic] internal static long CoarseningTriesForTests;
 
             /// <summary>
@@ -1091,7 +1092,6 @@ namespace g3
                 var frontier = new List<int>(vc - firstSteiner);
                 for (int v = firstSteiner; v < vc; ++v)
                     if (v != k.Infinite) frontier.Add(v);
-                bool first = true;
                 var nextFrontier = new List<int>(64);
                 var inNext = new bool[vc];
                 var neighbors = new List<int>(32);
@@ -1102,10 +1102,10 @@ namespace g3
                     for (int fi = 0; fi < frontier.Count; ++fi) {
                         if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
                         int v = frontier[fi];
-                        // (with the local smoothing, the first sweep tries only the vertices whose neighbourhood changed since their last try,
-                        // read when they are reached: a removal before them in this sweep marks them; the later sweeps try what the removals
-                        // collected)
-                        if (first) { if (!TakeDirty(v, DirtyReduce)) continue; } else TakeDirty(v, DirtyReduce);
+                        // (with the local smoothing, only the vertices whose neighbourhood changed since their last try, read when they are
+                        // reached: a removal before them in this sweep marks them, so the neighbours a removal collects for the next sweep
+                        // are marked too, unless a try after the removal cleared the mark with nothing changed since)
+                        if (!TakeDirty(v, DirtyReduce)) continue;
                         ++CoarseningTriesForTests;
                         neighbors.Clear();
 
@@ -1173,7 +1173,6 @@ namespace g3
                             }
                         }
                     }
-                    first = false;
                     if (nextFrontier.Count == 0) break;
                     nextFrontier.Sort();
                     for (int i = 0; i < nextFrontier.Count; ++i) inNext[nextFrontier[i]] = false;

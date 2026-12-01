@@ -413,6 +413,9 @@ namespace geometry3Sharp.Tests
                 (ConstrainedDelaunayMesh2Candidate.Convert(Cluster(25, true)), new QualityMesh2 { MinAngle = 25, CoarseningRounds = 30 }),
                 (ConstrainedDelaunayMesh2Candidate.Convert(new B().Square(16).RandomSegments(16, 4, 7).RandomSegments(16, 2, 507, locked: true).RandomPoints(16, 12, 107).Min(20).Area(1).Build()),
                     new QualityMesh2 { MinAngle = 20, MaxArea = 1, Conforming = true, CoarseningRounds = 30 }),
+                // (a (2,1) move tried from v reads the triangle beyond a cavity edge on w's far side: changing it marks w, and the
+                // neighbour marks reach v; without them this input differs, review of #2059)
+                (Square16(59, 5, false), new QualityMesh2 { MinAngle = 20, MaxArea = 1.5, CoarseningRounds = 30 }),
             };
             foreach (var (input, mesher) in inputs) {
                 var plain = mesher.Compute(input);
@@ -466,7 +469,9 @@ namespace geometry3Sharp.Tests
         /// <summary>
         /// The opt-in's marks, pinned on a 16 x 16 square with random points and segments (measured 2026-12-01): a smoothing move marks
         /// the removal and the (2,1) move around it (256 triangles; 258 if it marks nothing), and a removal marks its neighbourhood at
-        /// once (296; 298 if the marks wait for the next pass). Valid, every bound met
+        /// once (296; 298 if the marks wait for the next pass). Valid (the oracle). Not pinned, no difference seen on 240 inputs: a
+        /// smoothing move marking the removal alone, without the (2,1) move (the marks are a choice of the local smoothing, not needed
+        /// for the frontier's exactness)
         /// </summary>
         [Theory]
         [InlineData(1, 20.0, true, 1.5, 4, false, 256)]
@@ -477,7 +482,16 @@ namespace geometry3Sharp.Tests
                 .Compute(Square16(seed, segments, locked));
             Assert.Equal(Triangulation2Status.Success, res.Status);
             Assert.False(res.Mesh.SteinerLimitReached);
-            Assert.True(SmallestAngle(res.Mesh) >= degrees - 1e-9 || res.Mesh.BadTriangles.Count > 0);
+            // (the oracle: every bound met where it must be, the bad triangles excused, conformity, coverage)
+            var c = Square16(seed, segments, locked);
+            var input = new Mesh2Input { X = c.Points.Select(p => p.x).ToArray(), Y = c.Points.Select(p => p.y).ToArray(), MinAngleDeg = degrees, MaxArea = area };
+            if (conforming) input.Conforming = true; else input.ConstrainedQuality = true;
+            input.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false, 0, locked));
+            foreach (var sg in c.Segments) input.Segments.Add(new SegmentInput(sg.A, sg.B));
+            var output = ConstrainedDelaunayMesh2Candidate.Output(res);
+            output.BadTriangles = res.Mesh.BadTriangles.ToArray();
+            var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+            Assert.True(report.Ok, report.ToString());
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
         }
 
