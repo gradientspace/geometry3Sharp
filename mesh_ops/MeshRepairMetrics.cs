@@ -158,7 +158,9 @@ namespace gs
         /// Estimated from samples random points (fixed seed, so repeatable) in the bounds of the triangles of both
         /// meshes, or, for meshes with up to MaxSampledComponents components, only near the components (where the
         /// winding number can reach 0.5), so components far apart are sampled as densely as a single one; small
-        /// differences are sampling noise.
+        /// differences are sampling noise. Above MaxSampledComponents components, where none of the samples of the whole box lies in the input's
+        /// solid (parts far apart, #1985), they are drawn again in strata, the grid cells at the components and the rest of the box (SampleStrata),
+        /// before the input counts as having no solid.
         /// </summary>
         public static double VolumeIoU(DMesh3 input, DMesh3 result, out double missing, out double extra, int samples = 100000, int seed = 1)
         {
@@ -179,9 +181,10 @@ namespace gs
         static double volume_iou_oriented(DMesh3 oriented, DMesh3 original, DMesh3 result, out double missing, out double extra, int samples, int seed)
         {
             Func<Vector3d, bool> inside = winding_inside(oriented);
-            double iou = volume_iou(inside, sample_region(oriented, result), result, out missing, out extra, samples, seed);
+            SampleRegion region = sample_region(oriented, result);
+            double iou = volume_iou(inside, region, result, out missing, out extra, samples, seed);
             if (double.IsNaN(iou)) {
-                if (has_solid(inside, oriented, seed)) {
+                if (has_solid(inside, oriented, seed, region)) {
                     missing = extra = double.NaN;
                     return 0;
                 }
@@ -655,6 +658,7 @@ namespace gs
             var timer = System.Diagnostics.Stopwatch.StartNew();
             bool atLeast;
             bool sort = stats?.SortSamplesByMorton ?? SortsSamplesByMorton(input.Mesh.TriangleCount, result.Mesh.TriangleCount);
+            SampleRegion sampled = null;        // (the region the estimate sampled, if any: its strata are shared with has_solid)
             if (useCells && result.Mesh.TriangleCount > 0 && input.WindingClosed && result.WindingClosed) {
                 AxisAlignedBox3d root = TriangleBounds(input.Mesh);
                 root.Contain(TriangleBounds(result.Mesh));
@@ -664,6 +668,7 @@ namespace gs
                 // components far apart, the cells at the depth the budget allows can be far larger
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
                 if (cells.SampledVolume > region.Volume()) {
+                    sampled = region;
                     if (stats != null) {
                         stats.CellsRejected = true;
                         stats.BuildTicks = timer.ElapsedTicks;
@@ -688,6 +693,7 @@ namespace gs
                 atLeast = volume_iou_at_least(input.Inside, null, cells, result.Inside, minIoU, out iou, samples, seed, z, stats, sort);
             } else {
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
+                sampled = region;
                 if (stats != null)
                     stats.BuildTicks = timer.ElapsedTicks;
                 timer.Restart();
@@ -697,7 +703,7 @@ namespace gs
             if (stats != null)
                 stats.SampleTicks = timer.ElapsedTicks;
             if (double.IsNaN(iou)) {
-                if (has_solid(input.Inside, input.Mesh, seed)) {
+                if (has_solid(input.Inside, input.Mesh, seed, sampled)) {
                     iou = 0;
                     return iou >= minIoU;
                 }
@@ -736,9 +742,12 @@ namespace gs
 
         // the z of each of two intervals that together miss at most as often as one interval at z (Bonferroni: each gets
         // half of the two-sided tail probability erfc(z / sqrt 2)); z = 4 gives about 4.17
-        internal static double BonferroniZ(double z)
+        internal static double BonferroniZ(double z) { return BonferroniZ(z, 2); }
+
+        // the z of each of k intervals that together miss at most as often as one interval at z (each gets 1 / k of the tail)
+        internal static double BonferroniZ(double z, int k)
         {
-            double target = 0.5 * erfc(z / Math.Sqrt(2));
+            double target = erfc(z / Math.Sqrt(2)) / k;
             double lo = z, hi = z + 4;
             for (int i = 0; i < 100; ++i) {
                 double mid = 0.5 * (lo + hi);
@@ -856,6 +865,10 @@ namespace gs
                 stats.IoUHigh = 1 - pLow;
             }
             if (inputSolid == 0 && knownInput == 0) {
+                // (no sample in the input's solid: the strata, as in volume_iou, #1985)
+                SampleStrata strata = cells == null ? region?.Strata : null;
+                if (strata != null)
+                    return strata.VolumeIoUAtLeast(referenceInside, resultInside, minIoU, out iou, samples, seed, z, stats);
                 iou = double.NaN;       // no reference solid (eg a single open sheet): not defined
                 return true;
             }
@@ -931,8 +944,14 @@ namespace gs
                 missing = (double)onlyIn / inputSolid;
                 extra = (double)onlyOut / inputSolid;
             }
-            if (inputSolid == 0)
-                return double.NaN;      // no reference solid (eg a single open sheet): not defined
+            if (inputSolid == 0) {
+                // no sample in the reference's solid: the solid may be too small a share of the region to be hit (parts far apart, #1985); the
+                // strata sample the cells at the components. NaN if they find none either (eg a single open sheet: not defined)
+                SampleStrata strata = region.Strata;
+                if (strata != null)
+                    return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
+                return double.NaN;
+            }
             int union = both + onlyIn + onlyOut;
             return (double)both / union;
         }
@@ -953,13 +972,25 @@ namespace gs
 
         // Does the input (with no sample of the IoU in its solid) enclose a volume after all, too small to be hit?
         // Sampled only near the input itself.
-        internal static bool has_solid(Func<Vector3d, bool> inside, DMesh3 input, int seed)
+        // shared: the region the caller's estimate sampled (of input and its result), whose strata, if built, are taken here instead of building
+        // those of input alone again (#1985: the components and a grid of up to 2^21 cells). Their core holds input's components (and the
+        // result's), so its samples reach input's solids as those of input's own strata; the first loop, on input's own region, is as before
+        internal static bool has_solid(Func<Vector3d, bool> inside, DMesh3 input, int seed, SampleRegion shared = null)
         {
             SampleRegion region = sample_region(input, null);
             var rnd = new Random(seed);
             for (int k = 0; k < 4096; ++k)
                 if (inside(region.Next(rnd)))
                     return true;
+            // (then the core of the strata, the cells at the components: in a region far larger than the solids, eg parts far apart, a solid is
+            // too small a share of it to be hit, #1985)
+            // (only where input's own region is the whole-box fallback, as before: a shared region can be that fallback for the result's
+            // components alone)
+            SampleStrata strata = region.StrataSource == null ? null : (shared?.Strata ?? region.Strata);
+            if (strata != null && strata.CoreVolume > 0)
+                for (int k = 0; k < 4096; ++k)
+                    if (inside(strata.NextCore(rnd)))
+                        return true;
             return false;
         }
 
@@ -1037,7 +1068,7 @@ namespace gs
             clip.Expand(0.01 * clip.DiagonalLength);
             var boxes = new List<AxisAlignedBox3d>();
             if (component_cover(input, clip, boxes) == false || (result != null && component_cover(result, clip, boxes) == false))
-                return new SampleRegion(clip);
+                return new SampleRegion(clip) { StrataSource = strata_source(clip, input, result) };
             // boxes inside others add nothing to the union (and identical ones would only lower the acceptance rate)
             var kept = new List<AxisAlignedBox3d>();
             for (int i = 0; i < boxes.Count; ++i) {
@@ -1048,6 +1079,16 @@ namespace gs
                     kept.Add(boxes[i]);
             }
             return kept.Count == 0 ? new SampleRegion(clip) : new SampleRegion(kept);
+        }
+
+        // the strata of the box of both meshes (SampleStrata), built once on first use, for the whole-box fallback above MaxSampledComponents
+        // components only: the estimators take them only where the region's own samples found no point in the input's solid (#1985). (Up to
+        // MaxSampledComponents components the region is the boxes around them and stays as it was, also where it misses a tiny solid, eg the
+        // cavity of an inside-out oriented copy that the closed-parts fallback of #1932 is meant to judge instead)
+        static Func<SampleStrata> strata_source(AxisAlignedBox3d clip, DMesh3 input, DMesh3 result)
+        {
+            var lazy = new Lazy<SampleStrata>(() => SampleStrata.Build(clip, input, result));
+            return () => lazy.Value;
         }
 
         // adds the boxes around the components of mesh (see sample_region), clipped; false if it has too many components
@@ -1151,6 +1192,12 @@ namespace gs
             readonly List<AxisAlignedBox3d> boxes;
             readonly double[] cumulative;
             readonly List<int>[] earlierOverlaps;     // per box, the boxes before it that meet it (null: test them all)
+            /// <summary>
+            /// the strata of the whole-box fallback of sample_region (above MaxSampledComponents components; null otherwise): taken by the
+            /// estimators only where the region's own samples found no point in the input's solid (#1985)
+            /// </summary>
+            internal Func<SampleStrata> StrataSource;
+            internal SampleStrata Strata => StrataSource?.Invoke();
 
             public SampleRegion(AxisAlignedBox3d box) : this(new List<AxisAlignedBox3d>() { box }) { }
 
