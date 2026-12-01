@@ -1247,6 +1247,7 @@ namespace geometry3Sharp.Tests
             Assert.False(r.PhaseMilliseconds.ContainsKey("solidify.finish"));
         }
 
+        // Slow: one repair whose solidify contours and reduces before the wrap fails, up to 4.6 s alone on CI (#2035)
         [Trait("Category", "Slow")]
         [Fact]
         public void WrapFailed_ReasonReported()

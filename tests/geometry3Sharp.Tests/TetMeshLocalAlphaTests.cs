@@ -119,17 +119,33 @@ namespace geometry3Sharp.Tests
         // a dihedral target that one pass of stage 2 does not reach (20 degrees): the field is smoothed once, the target is still reported as missed
         static MeshTetrahedralization Hard(DMesh3 input) { var tm = Local(input); tm.SliverDihedralDegrees = 20; tm.ImprovePasses = 1; tm.RescuePasses = 0; return tm; }
 
+        // the hard run, made once for the two tests below (#2035): the instance, and what its first Compute() gave (Compute() replaces Result,
+        // Targets and Counts with new objects, so the reuse test's second Compute() on the instance does not change these)
+        sealed class HardRun
+        {
+            public MeshTetrahedralization Tm; public TetMesh3 Result; public TetTargetReport Targets; public Dictionary<string, long> Counts;
+            public double GradationFirst, GradationRetry, RetryFirstWorstMinDihedral, MaxRadiusEdgeRatio;
+        }
+        static readonly Lazy<HardRun> HardFirst = new Lazy<HardRun>(() => {
+            var hard = Hard(Comb());
+            hard.Compute();
+            return new HardRun() { Tm = hard, Result = hard.Result, Targets = hard.Targets, Counts = new Dictionary<string, long>(hard.Counts),
+                GradationFirst = hard.GradationFirst, GradationRetry = hard.GradationRetry, RetryFirstWorstMinDihedral = hard.RetryFirstWorstMinDihedral,
+                MaxRadiusEdgeRatio = hard.MaxRadiusEdgeRatio };
+        });
+
+        // Slow: the reference and one full run of the retry (the second with half the slope), about 4.3 s alone on CI (with the reuse check in one
+        // test it was 7.0 s; locally 9.6 against 15.5 s, #2035)
         [Fact]
-        [Trait("Category", "Slow")]       // two full runs of the retry (the second with half the slope), 4 to 6 s
+        [Trait("Category", "Slow")]
         public void MissedDihedralTarget_RunsOnceMoreWithASmootherField_AndKeepsTheBetterResult()
         {
-            DMesh3 input = Comb();
             var met = Ref150.Value;
             Assert.True(met.Targets.MinDihedralMet);
             Assert.False(met.Counts.ContainsKey("local_alpha_retry"));            // the target is met: no second run
             Assert.Equal(0.0, met.GradationRetry);
-            var hard = Hard(input);
-            hard.Compute(); Assert.NotNull(hard.Result);
+            var hard = HardFirst.Value;
+            Assert.NotNull(hard.Result);
             Assert.Equal(1, hard.Counts["local_alpha_retry"]);
             Assert.False(hard.Targets.MinDihedralMet);
             Assert.Null(TetMeshQuality.NotValidReason(hard.Result));
@@ -144,10 +160,21 @@ namespace geometry3Sharp.Tests
             // the result, counts and targets belong to each other: the targets are those of the result
             var check = TetMeshQuality.CheckTargets(hard.Result, 20, hard.MaxRadiusEdgeRatio);
             Assert.Equal(check.WorstMinDihedral, hard.Targets.WorstMinDihedral);
+        }
+
+        // Slow: two full runs of the retry on one instance (the shared first and the reuse), split from the test above, about 5.7 s alone on
+        // CI (locally 12.7 s, on a box about 2.2 times slower than CI, #2035)
+        [Fact]
+        [Trait("Category", "Slow")]
+        public void MissedDihedralTarget_Reuse_SameInstanceGivesTheSameResult()
+        {
             // reuse with the retry: the same instance again gives the same result and counts, and the options are reset
-            var verts = hard.Result.Vertices.ToList(); var tets = hard.Result.Tets.ToList(); var counts = new Dictionary<string, long>(hard.Counts);
+            var first = HardFirst.Value;
+            var hard = first.Tm;
             hard.Compute();
-            Assert.Equal(verts, hard.Result.Vertices); Assert.Equal(tets, hard.Result.Tets); Assert.Equal(counts, hard.Counts);
+            Assert.NotSame(first.Result, hard.Result);
+            Assert.Equal(first.Result.Vertices.ToList(), hard.Result.Vertices); Assert.Equal(first.Result.Tets.ToList(), hard.Result.Tets);
+            Assert.Equal(first.Counts, hard.Counts);
             Assert.Equal(0.25, hard.GradationFirst); Assert.Equal(0.125, hard.GradationRetry);
         }
 

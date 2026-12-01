@@ -499,6 +499,7 @@ namespace geometry3Sharp.Tests
         /// rounding tolerance; (A-B) u (AnB) is A as a regularized solid; u and n commute (SameSolid). A bounded
         /// numerical check, weaker than the analytic box reference.
         /// </summary>
+        // Slow: a campaign of exact Booleans of non-axis-aligned solids, up to 4.6 s alone on CI (#2035)
         [Trait("Category", "Slow")]
         [Fact]
         public void Tetrahedra()

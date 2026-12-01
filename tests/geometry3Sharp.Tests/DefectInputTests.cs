@@ -105,6 +105,8 @@ namespace geometry3Sharp.Tests
             AssertValid(r.Mesh, name);
         });
 
+        // Slow: "flat" (a closed sphere of zero volume) is one robust repair that wraps at the default alpha and simplifies the shell,
+        // 6.9 s alone on CI (#2035); the other cases are below 1 s
         [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Cases))]
