@@ -168,7 +168,7 @@ namespace geometry3Sharp.Tests
 
         // the merge of u into w, combinatorially: valid iff no tet appears twice and every triangle is in at most two tets, with the
         // boundary triangles (in one tet) the same as before
-        static bool MergeIsAComplex(List<Index4i> tets, Dictionary<int, List<int>> vt, int u, int w)
+        internal static bool MergeIsAComplex(List<Index4i> tets, Dictionary<int, List<int>> vt, int u, int w)
         {
             // (the faces' sorted keys without per-face allocations: most of the test's time is this oracle)
             Func<Index4i, int, (int, int, int)> faceKey = (t, i) => {
@@ -226,7 +226,7 @@ namespace geometry3Sharp.Tests
             return true;
         }
 
-        static bool LinkIsSphereOrDisk(List<Index4i> tets, int x)
+        internal static bool LinkIsSphereOrDisk(List<Index4i> tets, int x)
         {
             var tris = new List<int[]>();
             foreach (Index4i t in tets) {
