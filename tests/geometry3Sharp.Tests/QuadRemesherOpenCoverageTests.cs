@@ -47,6 +47,34 @@ namespace geometry3Sharp.Tests
             Assert.InRange(q.Result.FaceCount, 0.6 / (target * target), 1.6 / (target * target));
         }
 
+        // a coarse run that covers more than half but not the input (the flat 8 x 8 grid at 0.12: 0.68 on master, 52 faces) is retried on the
+        // refined copy and the better run kept
+        [Fact]
+        public void CoarseOpenGrid_PartlyCovered_IsRetriedAndCovered()
+        {
+            DMesh3 m = ScenarioInputs.HeightGridMesh(8, 1, (x, y) => 0);
+            var q = new QuadRemesher(m) { TargetEdgeLength = 0.12 };
+            q.Compute();
+            AssertCovers(q, m, 0.95, "flat 8 x 8 at 0.12");
+        }
+
+        // two components: the coarse grid of #2063 next to a fine grid four times its area. Summed over the mesh, the faces of the fine one
+        // cover 0.8 of it on master, and the coarse one is all but lost; each component is judged on its own
+        [Fact]
+        public void TwoComponents_TheCoarseOneIsNotHiddenByTheCoveredOne()
+        {
+            DMesh3 m = Grid(8);
+            DMesh3 fine = ScenarioInputs.HeightGridMesh(32, 2, (x, y) => 0);
+            MeshTransforms.Translate(fine, new Vector3d(2, 0, 0));
+            new MeshEditor(m).AppendMesh(fine);
+            var q = new QuadRemesher(m) { TargetEdgeLength = 0.085 };
+            q.Compute();
+            AssertCovers(q, m, 0.95, "both");
+            DMesh3 t = q.Result.ToDMesh3(out int[] _);
+            double coarse = t.TriangleIndices().Where(i => t.GetTriCentroid(i).x < 1.5).Sum(i => t.GetTriArea(i));
+            Assert.True(coarse >= 0.95 * Invariance.Area(Grid(8)), "the coarse component is covered " + coarse / Invariance.Area(Grid(8)));
+        }
+
         // the control: the same surface on a 16 x 16 grid (edges 0.0625, below the targets) was covered before and is covered now
         [Theory]
         [InlineData(0.085)]

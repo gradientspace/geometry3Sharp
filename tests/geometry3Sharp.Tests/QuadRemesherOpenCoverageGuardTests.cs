@@ -54,9 +54,28 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, QuadRemesher.Coverage(null, m));
             // a ratio: the same at a power-of-two scale, bit for bit
             DMesh3 big = Invariance.Transformed(m, Similarity.Pow2Large);
-            var qb = new QuadRemesher(big) { TargetEdgeLength = 1024 * 0.09 };
+            var qb = new QuadRemesher(big) { TargetEdgeLength = Similarity.Pow2Large.Scale * 0.09 };
             qb.Compute();
             Assert.Equal(QuadRemesher.Coverage(q.Result, m), QuadRemesher.Coverage(qb.Result, big));
+        }
+
+        // the least over the components: half of the faces of a mesh of two equal components (the second a copy moved apart) covers one of them
+        [Fact]
+        public void Coverage_IsTheLeastOverTheComponents()
+        {
+            DMesh3 m = QuadRemesherOpenCoverageTests.Grid(16);
+            var q = new QuadRemesher(m) { TargetEdgeLength = 0.09 };
+            Assert.Equal(QuadRemeshStatus.Success, q.Compute());
+            double one = QuadRemesher.Coverage(q.Result, m);
+            DMesh3 two = new DMesh3(m);
+            DMesh3 copy = new DMesh3(m);
+            MeshTransforms.Translate(copy, new Vector3d(3, 0, 0));
+            new MeshEditor(two).AppendMesh(copy);
+            Assert.Equal(0, QuadRemesher.Coverage(q.Result, two));
+            var both = new QuadRemesher(two) { TargetEdgeLength = 0.09 };
+            Assert.Equal(QuadRemeshStatus.Success, both.Compute());
+            Assert.InRange(QuadRemesher.Coverage(both.Result, two), 0.95, 1.05);
+            Assert.InRange(one, 0.95, 1.05);
         }
     }
 }
