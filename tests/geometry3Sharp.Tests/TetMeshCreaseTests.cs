@@ -238,6 +238,8 @@ namespace geometry3Sharp.Tests
             Assert.Null(TetFeatureSurface.Recover(new DMesh3(s, true), floor, 1000, () => true));                 // cancelled
         }
 
+        // Slow: wrap, feature pass, recovery and two tetrahedralizations: 3.6 s alone, 5.1 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Slot_NeedsEdgeSplits_AndStaysValidAndCloser()
         {

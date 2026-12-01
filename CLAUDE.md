@@ -120,7 +120,7 @@ CI has two stages on a ready PR (owner 2026-11-23, [docs/qa/ci-and-gates.md](doc
 runs the job `quick` (the library builds for net10.0 and netstandard2.0 and the net10.0 tests of the changed areas,
 `tools/ci_scope.py --quick`; a signal); the full matrix (linux, netstandard a/b with net48, isolated, time-rule, tier-rule,
 new-tests-on-base, determinism) runs only while the PR has the label `full-ci`, which the coordinator sets (like
-`bugfix`, best after it: setting `bugfix` later re-runs the full matrix, other labels start nothing). The merge rule: the
+`bugfix`, best after it: setting `bugfix` later re-runs the full matrix, `bugfix` without `full-ci` and other labels start nothing). The merge rule: the
 commit status `full-ci` green on the final head (it covers all of these; for a PR of Markdown that no test reads `docs.yml`
 posts it). Master runs batched every 2 hours (skipped when only Markdown that no test reads changed, tools-only batches without
 the library suites; `tools/master_batch.py`; a red batch: `tools/master_bisect.py`), manual runs and tags run everything; a PR that changes only

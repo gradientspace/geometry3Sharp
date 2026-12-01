@@ -94,6 +94,7 @@ namespace geometry3Sharp.Tests
             Assert.NotSame(m, a);
         }
 
+        // Guide claim: remeshing-and-deformation#reducer
         [Fact]
         public void Guarantees_ClosedAndFreeOfSelfIntersections()
         {

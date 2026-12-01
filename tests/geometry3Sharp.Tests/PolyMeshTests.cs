@@ -628,15 +628,21 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Ply_Reader_SkipsInvalidFacesWithWarning_KeepsRepeatedVertices()
+        public void Ply_Reader_RefusesInvalidFaces_KeepsRepeatedVertices()
         {
-            string text = "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\n"
-                + "element face 5\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n"
-                + "4 0 1 2 3\n2 0 1\n3 0 1 9\n3 0 -1 2\n4 0 1 1 2\n";
-            DPolyMesh m = PolyMeshTestUtil.ReadPly(Encoding.ASCII.GetBytes(text));
+            string header = "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\n"
+                + "element face {0}\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n";
+            // a face that repeats a vertex is read as it is (and reported by Validate)
+            DPolyMesh m = PolyMeshTestUtil.ReadPly(Encoding.ASCII.GetBytes(string.Format(header, 2) + "4 0 1 2 3\n4 0 1 1 2\n"));
             Assert.Equal(2, m.FaceCount);
             Assert.Equal(new[] { 0, 1, 1, 2 }, m.GetFace(1));
             Assert.Equal(PolyFaceIssues.RepeatedVertex, m.Validate().Issues.Single());
+            // a face with fewer than 3 vertices or a bad index is an error (skipped with a warning until #1871)
+            foreach (string bad in new[] { "2 0 1", "3 0 1 9", "3 0 -1 2" }) {
+                IOReadResult r = PolyMeshIO.ReadPLY(new BinaryReader(new MemoryStream(Encoding.ASCII.GetBytes(string.Format(header, 2) + "4 0 1 2 3\n" + bad + "\n"))),
+                    ReadOptions.Defaults, out DPolyMesh unused);
+                Assert.Equal(IOCode.FileParsingError, r.code);
+            }
         }
 
         [Fact]

@@ -1,6 +1,6 @@
 # A degenerate triangle the rounding repair leaves, and why no edit removes it (#1465, 2026-11-24)
 
-Diagnosis of issue #1465 on master f11323390 (after #1464, input order, and #1467, caps first). **No library change in sections 1 to 9; section 10 (2026-11-24) builds the joint move that section 5 found and repairs half of the states.** The
+Diagnosis of issue #1465 on master f11323390 (after #1464, input order, and #1467, caps first). **No library change in sections 1 to 9; section 10 (2026-11-24) builds the joint move that section 5 found and repairs half of the states.** **Section 11 (2026-11-30) diagnoses the three states that are still open after the joint stage and its extension: the triangle is in the neck of a handle of the exact result, and only a change of topology removes it (options for the owner).** The
 reproducer of the issue no longer fails (the order no longer reaches its state), so this note first finds a state of the same kind
 that holds on this master, then lists every edit the repair considers on it and the rule that refuses each.
 
@@ -480,3 +480,89 @@ An independent review judged the change sound to merge after fixes. Per finding:
 4. The 1 872 is a measurement, not a bound (code comment and SAFE_ROUNDING.md).
 5. The script test whose "both onto one position" is refused by the drift bound is renamed; the shared-position rule is tested without a script.
 
+
+## 11. The three open states: the neck of a handle (2026-11-30)
+
+Diagnosis on master cfdc5540, after the joint stage and its extension (#1573, #1659, #1679). **No library change**; the obstruction is
+pinned by `MeshRoundingRepairTestsHandleNeck`. The owner chose to keep the topology (option C, 11.4): a documented limit.
+
+### 11.1 What is left
+
+- `tessellations --orders 1` (624 cases): 67 results are not clean, and **none leaves a degenerate triangle**. All 67 are removed
+  components that their coordinates resolve (`removed N resolvable M`, the cause of #1216), a different issue.
+- `plates --orders 1` (396 cases): 8 are not clean. 6 are removed and resolvable. 2 (`bowl n14 grid+2 D`, t 0.02 and 0.002) leave 2 and 5
+  degenerate triangles; the pipeline's `Grid` retry makes both succeed (11.5).
+- `search --count 1500 --seed 2`: none. `search --count 4000 --seed 3 --tiny`: **3**, exactly the three states the oracle left open
+  (`ROUNDING_Z3_ORACLE_2026-11.md`, s3_10, s3_23, s3_27):
+
+| case | triangles | left | pipeline (default) |
+|---|---|---|---|
+| `wave,2,2,0.2,1.8692150461303523E-09,0.3,0,D` | 32 + 96 | 1 degenerate | `Grid` 2^-40, clean |
+| `wave,2,2,0.2,2.8027567423689835E-09,0.3,100,D` | 32 + 96 | 1 degenerate | `Grid` 2^-34, RoundingNotClean |
+| `wave,2,2,0.02,8.780489247846238E-09,0.3,10000,D` | 32 + 96 | 1 degenerate | `Grid` 2^-27, success with contacts only (`NotCleanReason`: self-intersections) |
+
+`SmallestRejectedDrift` is finite now (0.02 to 0.08: large edits of other defects), not the cause.
+
+### 11.2 The configuration (the first case)
+
+- The triangle (127*, 134, 133), `*` fixed, has edges 2.5e-10, 2.1e-9 and 2.2e-9 and area 2.3e-19; the degenerate area is 2.1e-12 and the bound 1.42e-5.
+- Its corners belong to a **cluster of five vertices** (127, 131, 133, 134, 137) within 2.3e-9 of each other. Every edge out of the
+  cluster is longer than 0.2, and the cluster is joined to the rest by long slivers (areas 1e-11 to 5e-10).
+- The triangle's component is closed and of **genus 1** (V - E + F = 0, pinned by the test). The exact result's component is of genus 1 as well, by
+  inference: every contraction of the repair passes the link condition and keeps the topology, and no component was removed here (not checked on the exact result itself).
+- **The triangles at the cluster** (21) form a surface of genus 1 with one border: Euler characteristic -1, not a disk. Their border,
+  the edges opposite the cluster, is one cycle through its 9 other vertices.
+- So the cluster is the **neck of a handle about 1e-9 wide**. The edges 127-131, 131-134 and 134-127 form a 3-cycle that bounds no triangle.
+- The other two cases are the same: a cluster of 5 vertices (diameter 2.4e-9; 2.3e-8 in the case with shift 100), one fixed corner, genus 1.
+
+### 11.3 Why no edit removes it
+
+- **Contractions.** No edge of the cluster passes the link condition. No sequence of contractions of single edges that pass it
+  contracts any two vertices of the cluster (exhaustive over every order). No connected part of the cluster has a star that is a disk
+  whose contraction leaves a disk (exhaustive over every part, the pinned test). The **whole cluster** contracted into its fixed
+  vertex leaves a manifold fan without a degenerate triangle (smallest area 34 times the degenerate area), but it closes the handle:
+  the component's genus changes from 1 to 0.
+- **Moves.** The triangle needs its corners about 2e-6 apart in two directions. The walls of the neck around it are 1e-9 to 1e-10 apart,
+  so every move that large crosses them: the position search, the joint stage (5 216 proposals, every round to its end) and the
+  oracle's grid and ring-1 samples found none (sections 5 and 10 of this note, oracle section 7).
+- **Flips and zips**, as in section 4: the diagonal exists, the fold rule, or no gain.
+
+The triangle can only go with the handle. Keeping the handle needs the corners of the neck spread over far more than its width.
+
+### 11.4 Prototype and options
+
+A **cluster contraction** was built locally (not committed): all vertices of a cluster of short edges at a degenerate triangle go into
+one of them (a fixed one, if any) in one edit. The triangles with one vertex of the cluster keep their reference, the others become ghosts,
+and the ghosts at the vanished vertices move to the kept one. The edit is accepted by the unchanged `improves`: the drift bound, no defect more, the
+orientation rule.
+- With its disk check, it makes no move on these states, as 11.3 predicts.
+- Without the check, all three become clean. StrictRounding succeeds, `NotCleanReason` is empty, the drift is 1.6e-8 to 3.3e-8 against a bound of 1.4e-5, and 256 triangles become 244 in the first case. The handle is closed.
+
+The options sent to the owner:
+
+| option | what | effect on the three |
+|---|---|---|
+| A | cluster contraction that may close a handle only where the cluster is narrower than 1e-3 of the bound (the threshold below which a tiny component is removed without making the result not clean, #1216); a closed handle above it would count as not clean, so the edit is not proposed there | 2 clean (shift 0 and 10000); shift 100 (2.3e-8) stays |
+| B | the same without the threshold (any cluster within the drift bound) | 3 clean |
+| C | no library change: a known limit, pinned by the test; the `Grid` retry | 1 clean, 1 with contacts only, 1 fails |
+
+Every option runs only after the joint stage, so a result that is clean today is unchanged bit for bit.
+
+**Owner decision (2026-11-30): option C.** The rounding keeps the topology; no library change. The limit and the `Grid` retry's outcome on the three cases are stated in [SAFE_ROUNDING.md](../design/SAFE_ROUNDING.md) 9.1.2, the prototype is dropped.
+
+### 11.5 The other not-clean results
+
+- **The removed and resolvable components** of `tessellations` and `plates` are the cause of #1216 (thin solids), not this one.
+- **The two bowl cases** leave needles with an edge of 0 to 1e-16 and two of 0.013 to 0.04. The two ends of the short edge both border
+  one edge (66-133 in t 0.02) from either side: the flat wedge of section 3. Its contraction would make a folded double face, which is also a
+  change of topology. The pipeline's `Grid` retry succeeds on both.
+
+### 11.6 How to repeat
+
+```
+dotnet run --project benchmarks/BooleanInputOrder -c Release -- tessellations --orders 1
+dotnet run --project benchmarks/BooleanInputOrder -c Release -- search --count 4000 --seed 3 --tiny
+dotnet run --project benchmarks/BooleanInputOrder -c Release -- search --case wave,2,2,0.2,1.8692150461303523E-09,0.3,0,D --pipeline
+dotnet run --project benchmarks/BooleanInputOrder -c Release -- oracle dump --case wave,2,2,0.2,1.8692150461303523E-09,0.3,0,D --out state.json
+dotnet test tests/geometry3Sharp.Tests -c Release --filter "FullyQualifiedName~MeshRoundingRepairTestsHandleNeck"
+```

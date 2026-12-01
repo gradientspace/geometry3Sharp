@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
+using System.Threading;
 using g3;
 using gs;
 
@@ -20,7 +21,8 @@ namespace g3cli
     {
         public static readonly List<Command> All = new List<Command>() {
             Measure(), Repair(), Boolean(), Resolve(), Remesh(), Simplify(), Uv(), Convert(), Mesh2d(), Query2d(), Slope(), Dgm(), DgmTin(), CellVolumes(),
-            Fidelity(), Quality(), DeviationCommand(), Thickness(), Fit(), Wrap(), Geodesic(), Query3d(), Polygon2dCommand(), PolygonSolidsCommand(), Curvature(), Offset(), Hull2d(), Tpms(), TetMesh(), Quad()
+            Fidelity(), Quality(), DeviationCommand(), Thickness(), Fit(), Wrap(), Geodesic(), Query3d(), Polygon2dCommand(), PolygonSolidsCommand(), Curvature(), Offset(), Hull2d(), Tpms(), TetMesh(), Quad(),
+            SolidBoolean(), SolidBooleanDiagnose(), SheetExtend(), SheetExtendDiagnose()
         };
 
         public static Command Find(string name)
@@ -45,18 +47,32 @@ namespace g3cli
         {
             var sw = Stopwatch.StartNew();
             JsonObject result;
+            CancellationTokenSource localCts = null;
+            CancellationToken prevToken = args.Cancellation;
             try {
+                if (args.Has("timeout_ms")) {
+                    int timeoutMs = args.Integer("timeout_ms");
+                    if (timeoutMs < 0)
+                        throw new CommandException(ResultCodes.InvalidArguments, "'timeout_ms' must be >= 0");
+                    if (timeoutMs > 0) {
+                        localCts = prevToken != CancellationToken.None
+                            ? CancellationTokenSource.CreateLinkedTokenSource(prevToken)
+                            : new CancellationTokenSource();
+                        localCts.CancelAfter(timeoutMs);
+                        args.Cancellation = localCts.Token;
+                    }
+                }
                 result = cmd.Run(args);
                 result = Ok(cmd.Name, result);
             } catch (CommandException e) {
-                result = Error(cmd.Name, e.Code, e.Message);
-                if (e.Data != null)
-                    foreach (var kv in e.Data.ToList()) {
-                        e.Data.Remove(kv.Key);
-                        if (result.ContainsKey(kv.Key) == false) result[kv.Key] = kv.Value;
-                    }
+                result = Error(cmd.Name, e);
+            } catch (OperationCanceledException) {
+                result = Error(cmd.Name, ResultCodes.Cancelled, "operation cancelled (timeout or cancellation requested)");
             } catch (Exception e) {
                 result = Error(cmd.Name, ResultCodes.InternalError, e.GetType().Name + ": " + e.Message);
+            } finally {
+                args.Cancellation = prevToken;
+                localCts?.Dispose();
             }
             result["elapsed_ms"] = sw.ElapsedMilliseconds;
             return result;
@@ -75,6 +91,17 @@ namespace g3cli
         public static JsonObject Error(string command, string code, string message)
         {
             return new JsonObject() { ["command"] = command, ["status"] = "error", ["code"] = code, ["message"] = message };
+        }
+
+        public static JsonObject Error(string command, CommandException e)
+        {
+            JsonObject result = Error(command, e.Code, e.Message);
+            if (e.Data != null)
+                foreach (var kv in e.Data.ToList()) {
+                    e.Data.Remove(kv.Key);
+                    if (result.ContainsKey(kv.Key) == false) result[kv.Key] = kv.Value;
+                }
+            return result;
         }
 
 
@@ -120,6 +147,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "measure",
+                ReadOnly = true,
                 Description = "Measure a mesh: counts, components, closedness, volume, area, bounds, genus, " +
                     "degenerate triangles, bowties, inconsistently oriented edges, inside-out components, self-intersections (exact) and whether it is a clean solid. " +
                     "With 'compare', also the certified Hausdorff distance to a second mesh.",
@@ -397,7 +425,7 @@ namespace g3cli
             };
         }
 
-        /// <summary> the short machine code of MeshRobustRepair's ScaleNotFinite, ScaleDisparity, OutsideRange, LostFarPart, LostFarOpenPart, LostSeparatePart, WrapTooCoarse, NestingAmbiguous and ThinShellWrap reasons, else null (a test checks that every reason constant has one) </summary>
+        /// <summary> the short machine code of MeshRobustRepair's ScaleNotFinite, ScaleDisparity, OutsideRange, LostFarPart, LostFarOpenPart, LostSeparatePart, WrapTooCoarse, NestingAmbiguous, ThinShellWrap, SolidifyTooCoarse and WrapPartNotKept reasons, else null (a test checks that every reason constant has one) </summary>
         internal static JsonNode ReasonCode(string reason)
         {
             // (MeshRobustRepair appends text to a reason: the code is set where the constant's text is part of it)
@@ -411,6 +439,8 @@ namespace g3cli
             if (reason.Contains(MeshRobustRepair.WrapTooCoarse)) return "wrap_too_coarse";
             if (reason.Contains(MeshRobustRepair.NestingAmbiguous)) return "nesting_ambiguous";
             if (reason.Contains(MeshRobustRepair.ThinShellWrap)) return "thin_shell_wrap";
+            if (reason.Contains(MeshRobustRepair.SolidifyTooCoarse)) return "solidify_too_coarse";
+            if (reason.Contains(MeshRobustRepair.WrapPartNotKept)) return "wrap_part_not_kept";
             return null;
         }
 
@@ -447,7 +477,7 @@ namespace g3cli
                 ["vertex_removals"] = r.VertexRemovals,
                 // (infinity: no edit was rejected by the bound)
                 ["smallest_rejected_drift"] = double.IsPositiveInfinity(r.SmallestRejectedDrift) ? null : MeshReport.Num(r.SmallestRejectedDrift),
-                // (only where a defect is left: a scale problem alone has no position)
+                // (only where triangles or contacts are left; a component kept for scale disparity or removed has its place in RemainingDefectAt, but is not a defect of this report)
                 ["remaining_defect_at"] = r.RemainingIntersections + r.RemainingDegenerate + r.RemainingFalseContacts > 0 ? MeshReport.Vec(r.RemainingDefectAt) : null,
             };
         }
@@ -554,6 +584,8 @@ namespace g3cli
             c.Params.Add(SelfIntersections());
             c.Params.Add(Binary());
             c.Params.Add(VolumeGradientParam());
+            c.Params.Add(MomentsGradientParam());
+            c.Params.Add(Se3PivotParam());
             c.Run = args => {
                 MeshFiles.CheckWritable(args.String("output"));
                 string opName = args.String("op");
@@ -566,6 +598,23 @@ namespace g3cli
                 // (off unless given: the boolean then runs as before, without RetainClassification)
                 string gradientPath = args.Has("volume_gradient") ? args.String("volume_gradient") : null;
                 string gradientFormat = gradientPath != null ? VolumeGradientFormat(gradientPath) : null;
+                string momentsPath = args.Has("moments_gradient") ? args.String("moments_gradient") : null;
+                if (momentsPath != null)
+                    CheckMomentsGradientPath(momentsPath);
+                if (args.Has("se3_pivot") && momentsPath == null)
+                    throw new CommandException(ResultCodes.InvalidArguments, "se3_pivot is only used with moments_gradient");
+                Vector3d se3Pivot = args.Has("se3_pivot") ? ParseSe3Pivot(args.String("se3_pivot")) : Vector3d.Zero;
+                string outFull = Path.GetFullPath(args.String("output"));
+                string gradFull = gradientPath != null ? Path.GetFullPath(gradientPath) : null;
+                string momFull = momentsPath != null ? Path.GetFullPath(momentsPath) : null;
+                StringComparison pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (gradFull != null && string.Equals(outFull, gradFull, pathCmp))
+                    throw new CommandException(ResultCodes.InvalidArguments, "volume_gradient path must differ from output");
+                if (momFull != null && string.Equals(outFull, momFull, pathCmp))
+                    throw new CommandException(ResultCodes.InvalidArguments, "moments_gradient path must differ from output");
+                if (gradFull != null && momFull != null && string.Equals(gradFull, momFull, pathCmp))
+                    throw new CommandException(ResultCodes.InvalidArguments, "moments_gradient path must differ from volume_gradient");
                 var files = new List<string>() { args.String("a"), args.String("b") };
                 if (args.Has("more"))
                     files.AddRange(args.String("more").Split(';').Select(f => f.Trim()).Where(f => f.Length > 0));
@@ -595,13 +644,21 @@ namespace g3cli
                 op.SafeRounding = args.Bool("safe_rounding");
                 ApplyRoundingTolerances(op, args);
                 op.SimplifyFlatRegions = args.Bool("simplify_flat_regions");
-                op.RetainClassification = gradientPath != null;
+                op.RetainClassification = gradientPath != null || momentsPath != null;
                 if (op.Compute() == false)
                     throw new CommandException(ResultCodes.OperationFailed, "boolean failed (" + op.Status + "): " + op.Error, BooleanFailure(op));
-                // (the gradient first, to a temporary file: if it, the mesh or the move fails, neither file is left)
-                string gradientTemp = null;
+                // (the gradients first, to temporary files: if any computation, mesh write or move fails, no file is left)
+                string gradientTemp = null, momentsTemp = null;
                 JsonObject gradient = gradientPath != null ? VolumeGradient(op, meshes, gradientPath, gradientFormat, out gradientTemp) : null;
-                WriteMeshAndGradient(args.String("output"), op.Result, args.Bool("binary"), gradientTemp, gradientPath, warnings);
+                JsonObject moments = null;
+                try {
+                    if (momentsPath != null)
+                        moments = MomentsGradient(op, meshes, momentsPath, se3Pivot, out momentsTemp);
+                } catch (Exception) {
+                    if (gradientTemp != null) TryDelete(gradientTemp);
+                    throw;
+                }
+                WriteMeshAndGradient(args.String("output"), op.Result, args.Bool("binary"), gradientTemp, gradientPath, momentsTemp, momentsPath, warnings);
                 var o = new JsonObject() { ["a"] = args.String("a"), ["b"] = args.String("b"), ["output"] = args.String("output"), ["op"] = opName };
                 o["inputs"] = new JsonArray(files.Select(f => (JsonNode)f).ToArray());
                 if (opName == "at_least")
@@ -614,6 +671,8 @@ namespace g3cli
                 o["empty_result"] = op.Result.TriangleCount == 0;
                 if (gradient != null)
                     o["volume_gradient"] = gradient;
+                if (moments != null)
+                    o["moments_gradient"] = moments;
                 o["warnings"] = Warnings(warnings);
                 return o;
             };

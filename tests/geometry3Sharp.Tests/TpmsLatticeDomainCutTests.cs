@@ -104,6 +104,8 @@ namespace geometry3Sharp.Tests
                      && rb.Max.x >= db.Max.x - margin && rb.Max.y >= db.Max.y - margin && rb.Max.z >= db.Max.z - margin, "the result spans the domain");
         }
 
+        // Slow: the torus lattice under all 10 similarities, then serial and parallel: 1.3 to 3.4 s alone, 5.3 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData("Skeletal")]
         [InlineData("Sheet")]

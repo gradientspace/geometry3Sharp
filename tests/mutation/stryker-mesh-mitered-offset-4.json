@@ -6,7 +6,7 @@
     ],
     "target-framework": "net10.0",
     "mutate": [
-      "**/mesh_ops/MeshMiteredOffset.cs{78616..100407}"
+      "**/mesh_ops/MeshMiteredOffset.cs{80455..102724}"
     ],
     "test-case-filter": "FullyQualifiedName~MeshMiteredOffsetTests|FullyQualifiedName~SolidBooleanPipelineTests.ThickenOpenSheet|FullyQualifiedName~DocExamplesTests.MiteredOffsetExample",
     "coverage-analysis": "perTest",

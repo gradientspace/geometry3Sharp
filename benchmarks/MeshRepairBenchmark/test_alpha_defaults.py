@@ -39,6 +39,8 @@ class Select(unittest.TestCase):
         self.assertEqual(ad.CONFIG_ENV["E"], {"BENCH_WRAP_BUDGET": "300000", "BENCH_WRAP_COARSEN_CAP": "1.2"})
         self.assertEqual(ad.CONFIG_ENV["F"], {"BENCH_WRAP_PULL": "1"})
         self.assertIn("BENCH_WRAP_PULL", ad.UNSET)
+        self.assertEqual(ad.CONFIG_ENV["G"], {"BENCH_WRAP_SNAP": "1"})
+        self.assertIn("BENCH_WRAP_SNAP", ad.UNSET)
 
 
 class RawBoundsSummary(unittest.TestCase):
@@ -68,6 +70,39 @@ class RawBoundsSummary(unittest.TestCase):
             tsv = open(os.path.join(t, "raw_bounds_per_mesh.tsv")).read().splitlines()
             self.assertEqual(len(tsv), 3)
             self.assertTrue(tsv[0].startswith("file\tA_raw_below_bound"))
+
+
+class SnapSummary(unittest.TestCase):
+    # G (SnapToInput, #1478): criterion (a), the snap report's aggregates
+    def test_snap_section(self):
+        def row(f, clean=True, snap=None):
+            r = {"file": f, "after_tris": 10, "after_closed": clean, "after_bowties": 0, "after_boundary_edges": 0,
+                 "after_selfint_exact": 0, "after_valid": True, "wrap_status": "Success", "wrap_ms": 50, "pipe_ms": 80}
+            if snap is not None:
+                moved, partly, refused, up, conv, nc = snap
+                r.update({"snap_vertices": 100, "snap_moved_fully": moved, "snap_moved_partly": partly, "snap_not_moved": 100 - moved - partly,
+                          "snap_refused_intersection": refused, "snap_refused_flip": 0, "snap_refused_degenerate": 0,
+                          "snap_hd_lower_rel": up / 2, "snap_hd_upper_rel": up, "snap_hd_converged": conv,
+                          "snap_min_angle": 0.5, "snap_max_angle": 179.0, "snap_below5": 0.04, "snap_above170": 0.03, "snap_not_clean": nc})
+            return r
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "raw"))
+            a = [row("1.stl"), row("2.stl"), row("3.stl")]
+            g = [row("1.stl", snap=(98, 2, 5, 0.01, True, "")), row("2.stl", snap=(90, 8, 40, 0.02, False, "")),
+                 row("3.stl", snap=(99, 1, 1, 0.001, True, "self-intersections"))]
+            for c, rows in (("A", a), ("G", g)):
+                open(os.path.join(t, "raw", c + ".jsonl"), "w").write("".join(json.dumps(r) + "\n" for r in rows))
+            lst = os.path.join(t, "list.txt")
+            open(lst, "w").write("1\n2\n3\n")
+            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "alpha_defaults_summary.py"), t, lst], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("## G (SnapToInput) against A", r.stdout)
+            self.assertIn("Snap report present on 3 of 3 meshes", r.stdout)
+            self.assertIn("**2 of 3 (66.7 %)**, not met (at least 99 %)", r.stdout)
+            self.assertIn("| moved fully (share of the vertices) | 0.9800 | 0.9000 | 0.9900 |", r.stdout)
+            self.assertIn("| refused intersections (trial moves) | 5 | 1 | 40 |", r.stdout)
+            self.assertIn("| Hausdorff upper bound / diagonal | 0.010000 | 0.001000 | 0.020000 |", r.stdout)
+            self.assertIn("Moved fully on at least 95 % of the vertices: 2 of 3. Hausdorff interval converged (tolerance 0.1 offset): 2 of 3.", r.stdout)
 
 
 class RunAndMerge(unittest.TestCase):
@@ -133,6 +168,49 @@ class RunAndMerge(unittest.TestCase):
             p = os.path.join(t, "A.jsonl")
             open(p, "w").write('{"file":"1.stl"}\n{"file":"2.st')
             self.assertEqual(ad.done_files(p), {"1.stl"})
+
+
+class RepairMode(unittest.TestCase):
+    """The repair_mode input (default wrappipe, a fixed list; robust only with the configs it reads)."""
+
+    def test_modes_and_configs_are_checked(self):
+        self.assertEqual(ad.REPAIR_MODES, ("wrappipe", "robust"))
+        for mode, cfgs in (("wrappipe", "ABCDEFG"), ("robust", "A"), ("robust", "ACDE")):
+            ad.check_mode(mode, cfgs)
+        for mode, cfgs in (("default", "A"), ("", "A"), ("Robust", "A"), ("robust;rm", "A"), ("robust", "AB"), ("robust", "F"), ("robust", "G")):
+            with self.assertRaises(ValueError, msg=(mode, cfgs)):
+                ad.check_mode(mode, cfgs)
+
+    def test_run_one_passes_the_mode_default_wrappipe(self):
+        with tempfile.TemporaryDirectory() as t:
+            fake = os.path.join(t, "bench")
+            os.makedirs(fake)
+            open(os.path.join(fake, "run.sh"), "w").write(
+                '#!/bin/bash\nf=$(basename "$1")\necho "{\\"file\\":\\"$f\\",\\"mode\\":\\"$BENCH_REPAIR\\"}"\n')
+            os.chmod(os.path.join(fake, "run.sh"), 0o755)
+            row, _ = ad.run_one("/x/1.stl", "A", 5, fake)
+            self.assertEqual(json.loads(row)["mode"], "wrappipe")
+            row, _ = ad.run_one("/x/1.stl", "C", 5, fake, repair_mode="robust")
+            self.assertEqual(json.loads(row)["mode"], "robust")
+            with self.assertRaises(ValueError):
+                ad.run_one("/x/1.stl", "A", 5, fake, repair_mode="exact")
+
+    def test_cmd_run_refuses_an_unknown_mode_before_running(self):
+        with tempfile.TemporaryDirectory() as t:
+            ids = os.path.join(t, "ids.txt")
+            open(ids, "w").write("1\n")
+            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "alpha_defaults.py"), "run", ids, os.path.join(t, "out"),
+                                "--configs", "A", "--repair-mode", "hybrid"], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("not one of wrappipe, robust", r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(t, "out", "raw", "A.jsonl")))
+
+    def test_the_workflow_has_the_input_and_the_same_list(self):
+        wf = open(os.path.join(HERE, "..", "..", ".github", "workflows", "alpha-defaults.yml")).read()
+        self.assertRegex(wf, r"repair_mode:\n\s+description: '[^']*'\n\s+default: 'wrappipe'")
+        self.assertIn('if e["REPAIR_MODE"] not in (' + ", ".join(f'"{m}"' for m in ad.REPAIR_MODES) + "):", wf)
+        self.assertIn('re.fullmatch(r"[' + ad.ROBUST_CONFIGS + ']*", e["CONFIGS"])', wf)
+        self.assertIn('--repair-mode "$REPAIR_MODE"', wf)
 
 
 if __name__ == "__main__":

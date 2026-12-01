@@ -4181,9 +4181,10 @@ namespace Meshing2Acceptance
                 if (o.BadTriangles != null) {
                     // a list is a set of existing triangles; without a bound nothing can be below it (second review, finding 7)
                     if (o.BadTriangles.Distinct().Count() != o.BadTriangles.Length) r.Add(Violation.BadListWrong, "a triangle is listed twice");
-                    if (input.MinAngleDeg == null && o.BadTriangles.Length > 0) r.Add(Violation.BadListWrong, o.BadTriangles.Length + " triangles listed below no minimum angle");
+                    if (input.MinAngleDeg == null && input.MaxAngleDeg == null && o.BadTriangles.Length > 0) r.Add(Violation.BadListWrong, o.BadTriangles.Length + " triangles listed below no minimum angle");
                 }
                 if (input.MinAngleDeg != null && !e.InvalidAngle) AngleBound(input.MinAngleDeg.Value);
+                if (input.MaxAngleDeg != null && !e.InvalidAngle) MaxAngleCheck(input.MaxAngleDeg.Value);
                 if (e.MinTriangles != null && o.Triangles.Length < e.MinTriangles.Value) r.Add(Violation.CountOutOfRange, o.Triangles.Length + " triangles, at least " + e.MinTriangles.Value + " required");
                 // merged input slots stay in the list as aliases (Q8) but are no vertices of the mesh, so they do not count
                 if (e.MaxVertices != null && v.Length - aliases > e.MaxVertices.Value) r.Add(Violation.CountOutOfRange, (v.Length - aliases) + " vertices, at most " + e.MaxVertices.Value + " allowed");
@@ -4205,6 +4206,8 @@ namespace Meshing2Acceptance
                     }
                     if (triAreas.Count == 0) triAreas = null;
                 }
+                double jointFloor = input.MaxAngleDeg != null && !e.InvalidAngle ? JointAreaFloor(input.MinAngleDeg ?? 0, input.MaxAngleDeg.Value) : 0;
+                Q jointFloorQ = jointFloor > 0 ? Q.FromDouble(jointFloor * (1 + 1e-9)) : Q.Zero;
                 Q? angleFloorSin2 = null;
                 if (input.MinAngleDeg != null && input.MinAngleDeg.Value > 0 && input.MinAngleDeg.Value < 60 && !e.InvalidAngle) {
                     double s = Math.Sin(input.MinAngleDeg.Value * Math.PI / 180);
@@ -4232,6 +4235,9 @@ namespace Meshing2Acceptance
                     // no area floor (F-25). Exact: 16 * area^2 * (1 - sin^2 theta) < locked2^2 * sin^2 theta.
                     bool areaExempt = locked2.Sign > 0 && angleFloorSin2 != null
                         && area * area * new Q(16, 1) * (Q.One - angleFloorSin2.Value) < locked2 * locked2 * angleFloorSin2.Value;
+                    // with a maximum angle too: the joint floor of the Q3 theorem (docs/design/Q3_MAX_ANGLE.md, section 3), in doubles with a
+                    // relative 1e-9 in the mesher's disfavour, ie the exemption is a hair wider here than there
+                    if (!areaExempt && locked2.Sign > 0 && jointFloor > 0) areaExempt = area < locked2 * jointFloorQ;
                     if (bound != null && area > bound.Value && !areaExempt) r.Add(Violation.AreaAboveBound, "triangle " + t[0] + " " + t[1] + " " + t[2] + " has area " + area);
                     if (input.SizeFunction != null) {
                         Pt centroid = centroidCache ?? Centroid(t);
@@ -4304,6 +4310,79 @@ namespace Meshing2Acceptance
             }
             List<(Pt a, Pt b, int marker, int sourceId, bool locked)> lockedSources;
 
+            /// <summary>
+            /// A_min / L^2 for a triangle on a locked edge of length L under both angle bounds (the theorem of Q3 section 3: the base angles
+            /// are at least alpha = max(theta_min, 180 - 2 theta_max), and the area grows with both): 0 when there is no floor
+            /// </summary>
+            static double JointAreaFloor(double minDeg, double maxDeg)
+            {
+                if (double.IsNaN(maxDeg) || maxDeg <= 60 || maxDeg > 180) return 0;
+                double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
+                double eff = Math.Max(tmin, Math.PI - 2 * tmax);
+                if (!(eff > 0)) return 0;
+                if (tmax >= Math.PI - 2 * tmin) return 0.25 * Math.Tan(tmin);
+                return 0.5 * Math.Sin(eff) * Math.Sin(tmax + eff) / Math.Sin(tmax);
+            }
+
+            /// <summary> listed triangles that the minimum angle does not explain (listed, clearly above its upper threshold): the maximum angle must </summary>
+            readonly HashSet<int> listedNotBelowMin = new HashSet<int>();
+
+            /// <summary>
+            /// The maximum angle (Q3): per corner the signed squared cosine r = sign(u.v) (u.v)^2 / (|u|^2 |v|^2) in exact rationals; the angle
+            /// there is above theta when r is below t = sign(cos theta) cos^2 theta. t is exact for 90, 120, 135 and 150 degrees, otherwise
+            /// the double of cos^2 with a slack of 2^-30 (the mesher's refinement bound lies 2^-45 inside it). A triangle clearly above (by
+            /// the slack) must be listed in BadTriangles and, from 90 degrees up, is a violation unless something the mesher cannot
+            /// split excuses it (as for the minimum angle); below 90 degrees the bound is best effort and only the list is judged. A
+            /// listed triangle must be below the minimum angle or possibly above the maximum.
+            /// </summary>
+            void MaxAngleCheck(double degrees)
+            {
+                if (double.IsNaN(degrees) || degrees <= 60 || degrees > 180) return;
+                Q t = Q.Zero, slack = Q.Zero;
+                bool none = degrees >= 180;
+                if (degrees == 120) t = new Q(-1, 4);
+                else if (degrees == 135) t = new Q(-1, 2);
+                else if (degrees == 150) t = new Q(-3, 4);
+                else if (degrees != 90 && !none) {
+                    double c = Math.Cos(degrees * Math.PI / 180);
+                    Q c2 = Q.FromDouble(c * c);
+                    t = degrees > 90 ? Q.Zero - c2 : c2;
+                    slack = new Q(1, BigInteger.One << 30);
+                }
+                var listed = o.BadTriangles == null ? null : new HashSet<int>(o.BadTriangles);
+                if (listed == null && o.IdentityRules && !none && input.MinAngleDeg == null) r.Add(Violation.MissingReport, "no list of triangles beyond the maximum angle (Q3)");
+                if (listed != null && input.MinAngleDeg == null)
+                    foreach (int id in listed) if (id < 0 || id >= o.Triangles.Length) r.Add(Violation.BadListWrong, "listed triangle " + id + " does not exist");
+                for (int i = 0; i < o.Triangles.Length; ++i) {
+                    var tri = o.Triangles[i];
+                    bool definitely = false, possibly = false;
+                    if (!none) {
+                        Q minR = Q.One;
+                        for (int j = 0; j < 3; ++j) {
+                            Pt p = v[tri[j]], p1 = v[tri[(j + 1) % 3]], p2 = v[tri[(j + 2) % 3]];
+                            Q ux = p1.Qx - p.Qx, uy = p1.Qy - p.Qy, vx = p2.Qx - p.Qx, vy = p2.Qy - p.Qy;
+                            Q d = ux * vx + uy * vy, lu = ux * ux + uy * uy, lv = vx * vx + vy * vy;
+                            if (lu.Sign == 0 || lv.Sign == 0) continue;
+                            Q rr = d * d / (lu * lv);
+                            if (d.Sign < 0) rr = Q.Zero - rr;
+                            if (rr < minR) minR = rr;
+                        }
+                        definitely = minR < t - slack;
+                        possibly = minR < t + slack;
+                    }
+                    if (definitely) r.AboveMaxAngle++;
+                    if (listed != null) {
+                        if (definitely && !listed.Contains(i)) r.Add(Violation.BadListWrong, "triangle " + i + " is above the maximum angle but not listed");
+                        bool unexplained = input.MinAngleDeg == null || listedNotBelowMin.Contains(i);
+                        if (listed.Contains(i) && unexplained && !possibly) r.Add(Violation.BadListWrong, "triangle " + i + " is listed but neither below the minimum angle nor above the maximum");
+                    }
+                    if (!definitely || degrees < 90 || o.SteinerLimitReached || !e.AngleGuaranteed) continue;
+                    if (CircumcentreBehindLocked(tri) || AtPrecisionLimit(tri)) { r.MaxAngleExcused++; continue; }
+                    if (BelowGridFloor(tri) || GridBlocked(tri) || CircumcentreBehindGridUnsplittable(tri) || CircumcentreBehindO11Unsplittable(tri)) { r.MaxAngleExcused++; continue; }
+                    r.Add(Violation.MaxAngleAboveBound, "triangle " + tri[0] + " " + tri[1] + " " + tri[2] + " has an angle above " + degrees + " degrees");
+                }
+            }
+
             void AngleBound(double degrees)
             {
                 // the threshold is the sine of an angle in double; the slack is far above the runtime differences of Math.Sin
@@ -4336,7 +4415,7 @@ namespace Meshing2Acceptance
                     if (below) r.BelowAngle++;
                     if (listed != null) {
                         if (below && !listed.Contains(i)) r.Add(Violation.BadListWrong, "triangle " + i + " is below the angle but not listed");
-                        if (!below && atHigh && listed.Contains(i)) r.Add(Violation.BadListWrong, "triangle " + i + " is listed but not below the angle");
+                        if (!below && atHigh && listed.Contains(i)) { if (input.MaxAngleDeg == null) r.Add(Violation.BadListWrong, "triangle " + i + " is listed but not below the angle"); else listedNotBelowMin.Add(i); }
                     }
                     if (!below || o.SteinerLimitReached || !e.AngleGuaranteed) continue;
                     if (ForcedByInputAngle(t, low, thresholds, lowLo, lowHi, around) || CircumcentreBehindLocked(t)

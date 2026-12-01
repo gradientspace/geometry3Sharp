@@ -37,6 +37,7 @@ namespace geometry3Sharp.Tests
             return d;
         });
 
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Similarities(string name)

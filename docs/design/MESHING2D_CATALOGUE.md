@@ -1,6 +1,6 @@
 # 2D meshing: the failure catalogue
 
-The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 119 covered, 0 pending, 8 deferred by the owner's scope, 2 blocked.
+The F cases of [MESHING2D_SPEC.md](MESHING2D_SPEC.md), section 2, as procedural fixtures, one state per row. Rows now: 124 covered, 0 pending, 3 deferred by the owner's scope, 2 blocked.
 The table is generated from `benchmarks/Meshing2Benchmark/Oracle/Catalogue.cs` by `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- catalogue` (it prints the table only: replace the table below the legend with it, never redirect over this file); a test keeps it in sync.
 
 - **covered**: runs now through the oracle (or the named test), on the registered production mesher.
@@ -74,12 +74,12 @@ Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic 
 | F-25/b | No segment splitting: rectangle 10 x 30 | covered | f-25/b |  |
 | F-26 | Precision limit at needle regions | covered | f-26 |  |
 | F-27 | Needle refinement scaling (performance row) | covered | f-27 | time target: over 50 000 vertices in about 2 s; the time is measured by the benchmark |
-| F-28 | A max angle alone is ignored | deferred |  | Q3: no maximum angle bound in scope |
-| F-29 | Refining again with a max angle crashes | deferred |  | Q3: no maximum angle bound in scope |
+| F-28 | A max angle alone refines | covered | f-28 | Q3: MinAngle 0 and MaxAngle 100, nothing else asks for refinement; every triangle ends at most 100 degrees |
+| F-29 | Refining again with a max angle | covered | QualityMesh2MaxAngleTests.MaxAngle_ChainedRefine_AddsTheBound | Q3: Refine of a mesh with MaxAngle set refines for it |
 | F-30/a | Invalid minimum angle next to a max area | covered | QualityMesh2Tests.InvalidMinAngle_IsAnArgumentError | D12: an angle below 0 or at 60 and above is an argument error, so it cannot disable the area limit (until M3 this row expected a mesh) |
-| F-30/b | Invalid maximum angle | deferred |  | Q3: no maximum angle bound in scope |
+| F-30/b | Invalid maximum angle | covered | QualityMesh2MaxAngleTests.MaxAngle_OutsideTheRange_Throws | Q3: a maximum angle of 60 or below, above 180 or NaN is an argument error |
 | F-31/a | Min angle and area with locked outer boundary | covered | f-31/a |  |
-| F-31/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
+| F-31/b | The same with a max angle | covered | f-31/b | Q3: the area exemption on a locked edge is the joint floor of both angle bounds |
 | F-32 | Extreme edge lengths in refinement | covered | f-32 |  |
 | F-33 | Per-triangle area limits on a point-set mesh | covered | f-33 | I8. Per-triangle area limits 1/4 on three unique Delaunay triangles around vertices 1 and 6 of the point-set mesh |
 | F-34 | Area-only refinement (performance row) | covered | f-34 | time target about 14 ms; the time is measured by the benchmark |
@@ -96,7 +96,7 @@ Inputs are integer or dyadic, without trigonometry, so many fixtures are dyadic 
 | F-40/angle-34.5 | High minimum angle | covered | f-40/angle-34.5 |  |
 | F-40/angle-40 | High minimum angle | covered | f-40/angle-40 |  |
 | F-41/a | Thin rectangle, 20 degrees | covered | f-41/a |  |
-| F-41/b | The same with a max angle | deferred |  | Q3: no maximum angle bound in scope |
+| F-41/b | The same with a max angle | covered | f-41/b |  |
 | F-42 | Bounded memory in refinement | covered | f-42 | bounded by the limit; memory is measured by the benchmark |
 | F-43/a | Touching holes, 25 degrees | covered | f-43/a |  |
 | F-43/b | A hole on the outer boundary with a seed | covered | f-43/b |  |

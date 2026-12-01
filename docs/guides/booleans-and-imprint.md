@@ -144,7 +144,7 @@ A sheet meant as a through cut can end a little short of the workpiece's surface
 | `CurveRule`, `CoplanarContact`, `MeetsSheet`, `MeetsItself`, `MeetsOtherTool` | the exact checks of the strip: it pierces a pin or wall between two rim vertices, lies in a face's plane, or meets the sheet, itself or another tool |
 | `BowtieVertex`, `NoDirection`, `SheetNotSurface`, `WorkpieceNotClosed`, `InvalidInput` | the input: a rim vertex with more than two rim edges (no per-wedge points are built), cancelling normals, an edge used by more than two triangles or a seam at a rim edge, an open workpiece, empty or non-finite input |
 | `SheetRoleRefused`, `CutFailed`, `CutNotClean`, `UncertaintyAboveLimit` | the last check: the sheet role refuses the extended sheet (`Report.SheetReason`), the cut failed or is not clean, or `U` relative to the smaller part is above `MaxUOverSmallerPart` (off by default) |
-| `GapBelowResolution` | the next surface behind an exit is closer than twice the least overshoot (a very narrow slot): the new point could not be kept short of it |
+| `GapBelowResolution` | the next surface behind an exit (a triangle the ray hits, or an edge it passes within the tolerance `tolOn`) is closer than twice the least overshoot (a very narrow slot): the new point could not be kept short of it |
 
 `NoExit`, `ImprintFailed`, `ConstructionFailed` and `CutFailed` are defensive: no input is known that produces them (a point inside a closed workpiece has an exit; the imprint, the append and the cut of finite inputs do not fail), and they are never Success. Every refusal has a witness: `Report.Witness` (text), `WitnessPoint`, the free edge and the rim vertex of the sheet it is about (`WitnessEdge`, `WitnessVertex`), and the run (`Report.Runs[i].Refusal`).
 
@@ -283,10 +283,17 @@ every input vertex position, for shape and topology optimization.
 
 First run the boolean with `RetainClassification = true`. The option is off by default. It keeps, for each piece of the
 arrangement, whether the piece was kept or flipped, its coplanar stack, and the winding numbers in front of the pieces
-that are stacked. The memory is linear in the number of pieces, and the result does not change. Then:
+that are stacked. The memory is linear in the number of pieces, and the result does not change. In an optimization loop
+that does not need a rounded output mesh on every iteration, also set `SkipMeshOutput = true` (default `false`; requires
+`RetainClassification = true`, otherwise `Compute()` fails with `InvalidInput`): `Compute()` stops after exact
+classification with `Status == Success` and `Result == null`, skipping planar simplification, mesh assembly, and
+`SafeRounding` while keeping bit-identical classification and `BooleanVolumeGradient` outputs. Then:
 
 ```csharp
-var boolean = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union) { RetainClassification = true };
+var boolean = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union) {
+    RetainClassification = true,
+    SkipMeshOutput = true,                       // optional: skip mesh assembly & rounding in optimization loops
+};
 boolean.Compute();
 var g = new BooleanVolumeGradient(boolean);
 if (g.Compute()) {
@@ -423,6 +430,41 @@ The area of the result is not covered:
 - it grows like 1/sin θ at nearly tangential seams;
 - it also has kinks at edge-on-face contacts.
 
+**Volumetric moments and pullbacks (opt-in).**
+By the Reynolds transport theorem, any smooth volumetric integral $\int_\Omega f(x)\,dx$ also has no intersection-curve
+term in exact arithmetic: only kept faces contribute. `BooleanVolumeGradient` exposes additive opt-in switches (all
+`false` by default; with all off, the volume-only path is unchanged and bit-identical):
+
+- `ComputeFirstMoment = true`: computes `FirstMoment` ($M_1 = \int_\Omega x\,dx$), `ShiftedFirstMoment` (relative to
+  `MomentOrigin`, UTM-cancellation-free), `CenterOfMass` ($M_1 / V$), their certified `*Bound` fields, per-vertex
+  gradients `FirstMomentGradient[0..2]` and `ShiftedFirstMomentGradient[0..2]`, and the UTM-safe helper
+  `CenterOfMassGradient(axis, out bound)`.
+- `ComputeSecondMoment = true`: also enables first-moment outputs and computes `SecondMoment`
+  ($M_2 = \int_\Omega x x^T\,dx$, `Symmetric3`), `ShiftedSecondMoment`, `CentralSecondMoment` (about `CenterOfMass`),
+  `InertiaTensor` (unit density about `CenterOfMass`, $I = \mathrm{tr}(M_{2,\mathrm{cm}}) I_3 - M_{2,\mathrm{cm}}$),
+  their certified `*Bound` fields, per-vertex gradients `SecondMomentGradient[0..5]` / `ShiftedSecondMomentGradient[0..5]`,
+  and UTM-safe helpers `CentralSecondMomentGradient(component, out bound)` and `InertiaTensorGradient(component, out bound)`.
+- `ComputeWeightedIntegral = true` with `WeightConstant` ($c_0$) and `WeightLinear` ($c_1$): evaluates
+  `WeightedIntegral` $= \int_\Omega (c_0 + c_1 \cdot x)\,dx$ and `WeightedGradient` (e.g., hydrostatic buoyancy or
+  cut-fill volume weighted by depth). Non-finite weights fail `Compute()` with `Error`.
+- `BooleanVolumeGradient.PullbackSE3(vertexGradients, inputMesh, pivot, vertexBounds = null)`: certified $SE(3)$ rigid-body
+  pullback (`RigidBodyGradient`: `Translation` $= \sum_v g_v$, `Rotation` $= \sum_v (x_v - \mathrm{pivot}) \times g_v$,
+  plus certified `TranslationBound` / `RotationBound` via Knuth's `TwoDiff` + `ExactInterval`).
+- `BooleanVolumeGradient.PullbackParameters(vertexGradients, dVertex_dParams, paramCount)`: chain-rule pullback
+  (plain `double` accumulation, no interval bounds) to arbitrary parameter vectors $\theta$.
+- **Zero-straddling volume (slivers):** if the certified volume interval straddles $0$ without being exact $[0, 0]$
+  (for example a $\sim 10^{-16}$ sliver), `Compute()` still returns `true` with `Volume` and `VolumeBound` unchanged,
+  while `CenterOfMass`, `CentralSecondMoment`, `InertiaTensor` (and active-vertex outputs of their gradient helpers)
+  report `0` with `+∞` bounds rather than failing the run.
+- **Memory footprint:** volume-only uses about `100 B` per input vertex; enabling `ComputeSecondMoment = true` allocates
+  normalized `IV3` accumulators plus shifted/world gradient arrays totaling about `1.3 KB` per input vertex (e.g.,
+  `~1.3 GB` for a 1M-vertex input). The normalized accumulators (about `480 B` per vertex, the cached ones behind
+  `CenterOfMassGradient`, `CentralSecondMomentGradient` and `InertiaTensorGradient`) stay alive after `Compute()` for
+  as long as the `BooleanVolumeGradient` instance does; drop the instance to free them. The helpers are 2^k
+  bit-identical down to about `2^-511`, where the volume accumulator turns subnormal (as the volume gradient does).
+- Command line & MCP: `g3cli boolean ... --moments-gradient out.json [--se3-pivot "x,y,z"]`
+  ([mesh commands](../../tools/g3cli/docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot)).
+
 See the research note for details.
 
 ### Coplanar Clusters: One Region, Fewer Cuts (Release Note, #1630)
@@ -483,6 +525,9 @@ What it does **not** say:
 - **Namespace & class:** `g3.ExactMesh` (`FromDMesh`, `Union`, `Difference`, `Intersection`, `Round`, `ToBoolean`)
 - **Input / mutability:** Immutable lazy expression tree; evaluates into a new `DMesh3` on `Round()`.
 - **Guarantees & limits:** Keeps intermediate faces in their exact original planes and runs a single n-ary exact boolean with one rounding pass at the end, avoiding cumulative rounding drift across chained operations.
+- **One rounding can be worse than many:** the exact result keeps near-coincident sources apart by a fraction of an ulp until the single final rounding. Rounding then puts two distinct exact points on one double, which can leave a degenerate triangle or a contact that the rounding repair cannot remove within its bound. A chain of eager booleans does not hit this, because each rounded intermediate makes such sources coincide, and the next exact step resolves them.
+  - Typical case: faces meant to be coplanar that are not exactly coplanar in doubles, eg the coplanar faces of a CAD part in a rotated frame. In one procedural scene (a plate, a rib, a hole and a boss, rotated), 6 of 90 rotations gave an unclean result. In the case of the report, a degenerate triangle and a contact remained, while the sequential chain was clean (#1804).
+  - With the default `StrictRounding = false` such a run is `Success` with `RoundingClean == false`. Check `RoundingClean` (or `MeshRobustRepair.NotCleanReason(Result)`), set `StrictRounding` to get `RoundingNotClean` instead, or round an intermediate result explicitly where it matters (`ExactMesh.FromDMesh(x.Round())`).
 - **Example:** [LazyExactMeshExample.cs](../examples/LazyExactMeshExample.cs)
 - **Further reading:** [EXACT_BOOLEAN_40_DESIGN.md](../design/EXACT_BOOLEAN_40_DESIGN.md)
 
@@ -490,7 +535,7 @@ What it does **not** say:
 using g3;
 
 ExactMesh expr = ExactMesh.FromDMesh(cube).Difference(ExactMesh.FromDMesh(hole));
-ExactMeshBoolean op = expr.ToBoolean();   // or expr.Round(out string error)
+ExactMeshBoolean op = expr.ToBoolean();   // or DMesh3 result = expr.Round();
 ```
 
 ---
@@ -559,7 +604,7 @@ It flags self-overlapping or inside-out inputs, **not wrong results**: the resul
 ### Key Options
 
 - **Open tool of a Difference (sheet route, the default):** an open input of a Difference that is not the first and has no entry in `InputRoles` is tried as a sheet first (unless `InputRepair = ThickenOpenSheet`; see the [sheet role](#open-cutting-surface-sheet-role)): the first input is cut along it exactly and nothing is repaired. If the sheet role refuses, the run is done again with the inputs as solids, so `InputRepair` decides as before; with `Refuse` the status is `OpenInput` and `Error` ends with the sheet's refusal. Details: [the route and its report](#the-route-of-an-open-input-reportroute).
-- **`InputRepair`:** Default `Refuse` fails with `OpenInput` if an input fails `ExactMeshBoolean.IsWindingClosed` and is not used as a sheet. Opt-in `AutoRepair` repairs small holes on a copy (use only for solids, not open cutting sheets); `AutoRepairThenRobust` adds `MeshRobustRepair` as fallback (`Report.RepairedInputs`); its result is used only if `Apply()` is true: a refused one (false: eg `ThinShellWrap`, `NestingAmbiguous`, `ScaleDisparity` (components far apart compared with their size, a mesh clean but for the degenerate-area diagnostic), a lost part, even if the mesh is closed) is not a repair of the input and is not used, the run fails with `OpenInput` and `Error` names the `ResultReason`. MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections), and the pipeline still uses such a winding-closed result: a known gap, a candidate follow-up. A `MeshAutoRepair` copy that self-intersects where the input as given does not (its fill crosses the input, eg the fill of an open sheet's rim) is refused with `OpenInput`, also with `AutoRepairThenRobust` (no fallback to `MeshRobustRepair`); an input that self-intersects as given is used as before. Opt-in `ThickenOpenSheet` thickens open components on a copy using `MeshMiteredOffset` (`DoubleSided`, `Report.RepairedInputs[].Method = "MeshMiteredOffset"`) with half-thickness `OpenSheetHalfThickness` (when `0`, `RelativeOpenSheetHalfThickness` times the open part's diagonal; default `0.01`) and `OpenSheetMiterLimit` (default `4.0`), keeping planar faces and sharp creases crisp in Union, Intersection, or Difference while leaving closed inputs, separate closed components inside a mixed open input (a closed body sharing an edge/T-junction with an open fin forms one open edge-connected component and is thickened as a whole), and explicit `InputRole.Sheet` tools untouched. Use `ThickenOpenSheet` only for intentional open sheets/shells, not broken solids missing a face: a nearly closed solid with one missing face is thickened into a hollow shell rather than filled (use `AutoRepair` or `AutoRepairThenRobust` to close broken solids). Because `ThickenOpenSheet` bypasses the auto sheet route for unstated open Difference tools, `SheetExtension` (`AlsoAutoRoutedTools`) does not trigger when `ThickenOpenSheet` is active (explicit `InputRole.Sheet` tools still use the sheet route and `SheetExtension = StatedSheets`). Note: `MinThickness` inspects the original unthickened inputs before repair (open sheets have thickness 0), and `VerificationModes.NoInventedSurface` compares against the unthickened inputs (flagging thickened sheet faces as invented surface).
+- **`InputRepair`:** Default `Refuse` fails with `OpenInput` if an input fails `ExactMeshBoolean.IsWindingClosed` and is not used as a sheet. Opt-in `AutoRepair` repairs small holes on a copy (use only for solids, not open cutting sheets); `AutoRepairThenRobust` adds `MeshRobustRepair` as fallback (`Report.RepairedInputs`); its result is used only if `Apply()` is true: a refused one (false: eg `ThinShellWrap`, `NestingAmbiguous`, `ScaleDisparity` (components far apart compared with their size, a mesh clean but for the degenerate-area diagnostic), a lost part, even if the mesh is closed) is not a repair of the input and is not used, the run fails with `OpenInput` and `Error` names the `ResultReason`. MeshRobustRepair returns Apply() true also for an unclean solidify result (ResultReason = SolidifyReason, eg self-intersections), and the pipeline still uses such a winding-closed result: `Report.RepairedInputs[].ResultReason` names the reason (empty for a clean repair, and for `MeshAutoRepair` and `MeshMiteredOffset`), and the final check of the result (`Report.Clean`, `Report.NotCleanReason`) reports the defects the result still has (a union can swallow the defective region, so the result can be clean while `ResultReason` is not). A `MeshAutoRepair` copy that self-intersects where the input as given does not (its fill crosses the input, eg the fill of an open sheet's rim) is refused with `OpenInput`, also with `AutoRepairThenRobust` (no fallback to `MeshRobustRepair`); an input that self-intersects as given is used as before. Opt-in `ThickenOpenSheet` thickens open components on a copy using `MeshMiteredOffset` (`DoubleSided`, `Report.RepairedInputs[].Method = "MeshMiteredOffset"`) with half-thickness `OpenSheetHalfThickness` (when `0`, `RelativeOpenSheetHalfThickness` times the open part's diagonal; default `0.01`) and `OpenSheetMiterLimit` (default `4.0`), keeping planar faces and sharp creases crisp in Union, Intersection, or Difference while leaving closed inputs, separate closed components inside a mixed open input (a closed body sharing an edge/T-junction with an open fin forms one open edge-connected component and is thickened as a whole), and explicit `InputRole.Sheet` tools untouched. Use `ThickenOpenSheet` only for intentional open sheets/shells, not broken solids missing a face: a nearly closed solid with one missing face is thickened into a hollow shell rather than filled (use `AutoRepair` or `AutoRepairThenRobust` to close broken solids). Because `ThickenOpenSheet` bypasses the auto sheet route for unstated open Difference tools, `SheetExtension` (`AlsoAutoRoutedTools`) does not trigger when `ThickenOpenSheet` is active (explicit `InputRole.Sheet` tools still use the sheet route and `SheetExtension = StatedSheets`). Note: `MinThickness` inspects the original unthickened inputs before repair (open sheets have thickness 0), and `VerificationModes.NoInventedSurface` compares against the unthickened inputs (flagging thickened sheet faces as invented surface).
 - **The volume the rounding moved (`Report.RoundingVolumeBefore`, `RoundingVolumeAfter`):** the signed volume of the boolean's result before and after its rounding repair (`MeshRoundingRepair.VolumeBefore`, `VolumeAfter`, also on `ExactMeshBoolean.Rounding`). Equal when the repair changed nothing; both 0 when no rounding repair ran. The repair bounds the distance the surface moves, not the volume: on a thin solid the difference can be of the order of 1 % while the run is a clean success, see [ROUNDING_THIN_VOLUME_2026-11.md](../research/ROUNDING_THIN_VOLUME_2026-11.md). Compare the difference with the volume that matters to you (the result's, or the thin part's).
 - **Verification of the result (`Verification`, opt-in):** `NoInventedSurface` refuses a result with surface that lies on none of the inputs as passed (a repair made it up), `RoundingVolume` refuses a rounding that moved the volume of a thin result; status `VerificationFailed`. Off by default, and then it costs nothing. See [Verification](#verification-of-the-result-verification).
 - **Reduction targets:** Set one of `TargetTriangleCount`, `TargetFraction`, `MinEdgeLength`, or `MaxQuadricError`. `Report.StopReason` and `StopDetail` explain why reduction stopped if the target was not reached.
@@ -578,7 +623,7 @@ It flags self-overlapping or inside-out inputs, **not wrong results**: the resul
 | `Grid` | By default: the sheet role refused an open tool it had routed itself with `RimInsideWorkpiece`, or a run ended with `RoundingNotClean` (the failure is in `Reason`); with `AutomaticSteps = Grid` also a sheet stated in `InputRoles` that refused. | The inputs are snapped to the cell in `Grid` and the run is done again; see [the Grid step](#the-grid-step-automaticsteps). |
 | `SheetExtension` | `SheetExtension` is on and the sheet role refused a sheet with `RimInsideWorkpiece` (the caller's stated one, or with `AlsoAutoRoutedTools` a routed tool) that the grid retry did not cure. | The rim of that sheet is continued to the first input's surface (`MeshSheetExtension`) and the run is done again, or the helper's refusal and that the run goes on without it; see [the extension in the pipeline](#a-short-sheet-in-the-pipeline-sheetextension). |
 | `Fallback` | The sheet role refused (`SheetReason`, the boolean's text in `Reason`), eg `RimInsideWorkpiece`, `NotSurface`, `OrientationInconsistent`, `SidesInconsistent`, `UncutComponents`, `FloatingComponent`, or `WorkpieceNotClosed` for an open first input. | The run is done again with the inputs as solids, as without the route. |
-| `InputRepair` | An open input was closed on a copy (`InputRepair` is `AutoRepair`, `AutoRepairThenRobust`, or `ThickenOpenSheet`). | The repair method and the triangle counts, as in `Report.RepairedInputs`. |
+| `InputRepair` | An open input was closed on a copy (`InputRepair` is `AutoRepair`, `AutoRepairThenRobust`, or `ThickenOpenSheet`). | The repair method and the triangle counts, as in `Report.RepairedInputs` (whose `ResultReason` names the reason of an unclean `MeshRobustRepair` result). |
 | `BatchUnion` | `BatchUnion` is `Auto` (with `N >= 24`) or `ForceBatched` (with `N >= 3`) on a closed `Union`. | Either routes to Morton-ordered batches + balanced binary merge tree (multi-pass rounding), or records why the run stayed single-pass (`meanDegree < 11.0` or `TrackFaceProvenance`). |
 | `Verification` | `Verification` is not `None` and a result exists. | Nothing: it says which checks ran with their numbers, and "refused" when a limit was exceeded; see [Verification](#verification-of-the-result-verification). |
 | `Refused` | An open input is left: `InputRepair` is `Refuse`, or no allowed repair closed it (also `MeshRobustRepair` did not repair it: `Apply()` false), or `MeshAutoRepair` closed it into a self-intersecting copy (the input as given has none). | No result, status `OpenInput`. |
@@ -681,6 +726,46 @@ if (!pipeline.Compute() && pipeline.Status == SolidBooleanPipeline.PipelineStatu
 **`Standard` preset.** `NoInventedSurface | RoundingVolume | ExactQuantities | TopologyPreservation`. With `Verification = None`, none of these checks run and the output is bit-identical to `None`.
 
 **Cost of `ExactQuantities` and `TopologyPreservation`.** Either flag makes the pipeline set `RecordCertificate` on its boolean, so the boolean records its exact result (the pieces, their points and labels) and keeps the arrangement alive until the checks have run: the peak memory holds the arrangement next to the result, and the recording is paid on every run with the flag, also when the checks pass. The checks themselves are one pass over the kept pieces (interval volume and area, serial) and a union-find over the exact mesh for the components and the Euler characteristic, once for the exact result and once per later snapshot. When the fast interval is not tight (width above `1e-11` of the value, as on a thin result far from the origin), the quantities are recomputed in `BigInteger` per component, which costs more the longer the exact points are. Measured once, on a machine loaded by other work (medians of six runs, `SolidBooleanPipeline` union of two spheres of 192 to 588 triangles each, results of 404 to 1014 triangles): `None` 12 to 24 ms, `ExactQuantities | TopologyPreservation` 21 to 33 ms, `Standard` 29 to 42 ms (the two older checks add the rest), and 15 to 25 % more allocated memory with the two new flags. These are small inputs and a noisy machine, so read them as the order of magnitude (the new flags cost about as much as the boolean itself on a small input), not as a benchmark; the cost grows with the number of kept pieces and the size of the exact points, like the boolean.
+
+### Pre-Flight Diagnosis, Structured Remediations & Non-Finite Refusal
+
+Before committing to an exact boolean, call `SolidBooleanPipeline.Diagnose()` to inspect the configured options and `Inputs` without mutating any mesh or running `ExactMeshBoolean`. Both `Diagnose()` and `Compute()` populate typed, deterministic remediation suggestions in `Report.Remediations`.
+
+- **Example:** [SolidBooleanDiagnoseExample.cs](../examples/SolidBooleanDiagnoseExample.cs)
+- **Benchmark:** `dotnet run --project benchmarks/SolidBooleanBenchmark -c Release -- diagnose` ([SolidBooleanBenchmark README](../../benchmarks/SolidBooleanBenchmark/README.md))
+
+#### Upfront non-finite refusal
+
+Both `Compute()` and `Diagnose()` scan every vertex of every input (`VertexIndices()`, including isolated vertices) for `NaN` or `Infinity` before snapping, dropping thin components, or early-exiting via `ThinInputs = TreatAsEmpty`. Any non-finite vertex fails immediately with `PipelineStatus.InvalidInput` (`Result == null`), names the input index and vertex ID in `Error`, and emits an `InspectOnly` remediation (`fix_non_finite_coordinates` with `TargetInput` and `Metrics["vertex_id"]`). Note that this intentionally refuses runs that previously exited early as empty when a thin operand was paired with a non-finite operand under `ThinInputs = TreatAsEmpty`.
+
+#### Pre-flight `Diagnose()` and `SolidBooleanInputDiagnosis`
+
+`Diagnose()` runs an $O(V + T)$ non-mutating pass over `Inputs` (fast direct edge loop for clean closed manifold meshes; open-addressing welded-vertex and welded-edge scan plus degree-2 orientation BFS for unwelded soups, holes, sheets, and flipped faces) and fills `Report.InputDiagnostics` (one `SolidBooleanInputDiagnosis` per input, reflecting the effective input after any `InputGrid` snap and `DropThinInsideOut` drop), `Report.InputTriangles`, `Report.InputClosed`, `Report.InputSnappedVertices` (when `InputGrid > 0`), `Report.DroppedInsideOutComponents` (when thin inside-out residues are dropped), `Report.ThinInputs` (when `MinThickness > 0`), and `Report.Remediations`. `Result` stays `null`.
+
+- **Per-input fields (`SolidBooleanInputDiagnosis`):** `Index`, `IsNull`, `VertexCount`, `TriangleCount`, `Finite`, `NonFiniteVertexId`, `HasSubnormalCoordinates`, `OutsideRoundingRange` (nonzero triangle-used coordinates outside `SafeRounding`'s `[2^-200, 2^200]` normal range), `MaxAbsCoordinate`, `MinPositiveCoordinate`, `Closed` (matches `ExactMeshBoolean.IsWindingClosed`), `ClosedIgnoringOrientation`, `BoundaryEdgeCount`, `BoundaryLoopCount`, `BoundaryLength`, `BoundaryLengthRatio` (`BoundaryLength / sqrt(SurfaceArea)`), `SurfaceArea`, `InconsistentOrientationFlipCount`, `HasInconsistentOrientation`, `SignedVolume`, `IsInsideOut` (decided via `ExactPredicates.VolumeSign`'s certified filter + exact fallback), `BoundingExtent`, `EstimatedThickness` (`2|V|/A` closed, `2A/L` open), `HasWitnessPoint`, and deterministic 3D `WitnessPoint`.
+- **Parity with `Compute()`:** `Diagnose()` validates options, checks non-finite coordinates first, applies `InputGrid` snapping on copies (without mutating `Inputs`), runs `DropThinInsideOut` on every closed non-sheet input (matching `Compute()`'s `Report.DroppedInsideOutComponents` and updating `Report.InputDiagnostics[i]` to the post-drop diagnosis when components are dropped), applies `MinThickness` / `ThinInputs` (including `TreatAsEmpty` early success), then checks `InconsistentOrientation`, `OpenInput` (skipping unstated open `Difference` tools when `InputRepair != ThickenOpenSheet`, matching `Compute()`'s automatic sheet route and emitting an advisory `set_input_role_sheet` remediation), and `InsideOutInput`. Because `Diagnose()` does not run `ExactMeshBoolean`, it does not perform per-cell winding checks on self-overlapping multi-component meshes or test whether an open cutting sheet's rim ends inside the workpiece. `Diagnose()` is therefore optimistic for an open tool with no stated role: an open box tool whose rim ends inside the workpiece passes `Diagnose()` (with the advisory `set_input_role_sheet`), while `Compute()` refuses it as `OpenInput` after the sheet role refuses it. `Report.InputClosed` keeps the value before the drop, as in `Compute()`.
+- **Inside-out lock on `ConfigureBoolean`:** When `!AllowInsideOutInputs`, `SolidBooleanPipeline` forces `CountInsideOutCells = true` after the caller's `ConfigureBoolean` callback (both single-pass and `BatchUnion` merge nodes) while leaving `SafeRounding` configurable.
+
+#### Structured remediations (`Report.Remediations` and `RemediationRiskClass`)
+
+`Report.Remediations` is a list of `SolidBooleanRemediation` records emitted on every refusal (`Status != PipelineStatus.Success`) and on actionable `Success` warnings (`InputsWithWindingOutsideZeroOne`, `EmptyAfterRounding`, `SolidWithContacts`, `SolidNotClean`, `ThinComponentsKept > 0`, reduction `StopReason` other than `NotReduced`/`TargetReached`/`EmptyResult`, `OutsideRoundingRange` advisory diagnostics, and advisory `set_input_role_sheet` when `Diagnose()` accepts an unstated open `Difference` tool via the automatic sheet route). Each record carries `ActionId`, `Risk` (`RemediationRiskClass`), `RequiresIntentConfirmation`, `TargetInput` (`-1` for pipeline-wide actions), `ParameterDelta` (suggested `SolidBooleanPipeline` option settings), `Assumption`, `Metrics`, and optional `HasWitnessPoint` / `WitnessPoint`. All `Refuse` defaults and `Report.Clean` (`NotCleanReason.Length == 0`) remain unchanged.
+
+| `RemediationRiskClass` | Meaning | Typical examples |
+|---|---|---|
+| `GeometryPreserving` | Keeps exact input geometry; adjusts configuration, budgets, or retries | `use_single_reduction_criterion`, `disable_pair_contacts`, `increase_max_pieces`, `disable_min_thickness`, `retry_without_cancellation` |
+| `BoundedGeometryChange` | Modifies input or output geometry within an explicit tolerance | `enable_grid_after_rounding`, `snap_inputs_to_grid`, `enable_sheet_extension`, `separate_self_contacts`, `enable_pair_contacts_auto`, `filter_thin_solids`, `relax_max_deviation` |
+| `IntentDependent` | Geometry alone cannot decide intent; requires caller confirmation (`RequiresIntentConfirmation = true`) | `set_input_role_sheet`, `set_input_repair_auto`, `set_input_repair_robust`, `thicken_open_sheet`, `orient_by_nesting`, `orient_by_area_majority`, `allow_inside_out_inputs`, `set_uncut_side_outside`, `treat_thin_inputs_as_empty` |
+| `InspectOnly` | Diagnostic / witness only; caller must inspect or fix the input geometry | `fix_non_finite_coordinates`, `rescale_inputs_into_rounding_range`, `inspect_open_boundary`, `inspect_sheet_rim`, `inspect_rounding_defect`, `inspect_invented_surface`, `inspect_rounding_volume_change`, `inspect_topology_change` |
+
+```csharp
+var pipeline = new SolidBooleanPipeline(solid, openBox, ExactMeshBoolean.Operations.Union);
+if (!pipeline.Diagnose()) {
+    SolidBooleanInputDiagnosis d = pipeline.Report.InputDiagnostics[1];
+    Console.WriteLine($"Input 1: closed={d.Closed}, boundaryEdges={d.BoundaryEdgeCount}, loops={d.BoundaryLoopCount}");
+    foreach (SolidBooleanRemediation r in pipeline.Report.Remediations)
+        Console.WriteLine($"  {r.ActionId} [{r.Risk}] confirm={r.RequiresIntentConfirmation} target={r.TargetInput}: {r.Assumption}");
+}
+```
 
 ---
 

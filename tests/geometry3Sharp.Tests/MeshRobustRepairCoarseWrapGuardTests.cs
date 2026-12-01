@@ -202,8 +202,11 @@ namespace geometry3Sharp.Tests
             Assert.InRange(Ratio(above), 13.09, 13.11);
             var rb = CoarseRr(below);
             rb.Apply();
-            Assert.Equal("", rb.WrapReason);
-            Assert.True(rb.UsedAlphaWrap);
+            // below 13 the ratio rule does not refuse the wrap; at alpha = diagonal / 10 (4.45, above the sphere's diagonal 3.46) the wrap is a blob
+            // (the sphere 7.91 against 4.15, the cube 3.75 against 1), which the per-part guard of #1882 refuses since
+            Assert.NotEqual(MeshRobustRepair.WrapTooCoarse, rb.WrapReason);
+            Assert.Equal(MeshRobustRepair.WrapPartNotKept, rb.WrapReason);
+            Assert.False(rb.UsedAlphaWrap);
             var ra = CoarseRr(above);
             Assert.False(ra.Apply());
             Assert.Equal(MeshRobustRepair.WrapTooCoarse, ra.WrapReason);

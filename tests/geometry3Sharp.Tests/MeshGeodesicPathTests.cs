@@ -117,6 +117,7 @@ namespace geometry3Sharp.Tests
 
         // ---------------------------------------------------------------- exact geodesics
 
+        // Guide claim: geodesics-and-uv#path
         [Fact]
         public void Plane_GivesTheStraightLine()
         {
@@ -279,6 +280,7 @@ namespace geometry3Sharp.Tests
 
         // ---------------------------------------------------------------- invariance, reuse, input
 
+        // Guide claim: geodesics-and-uv#path
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void BumpySphere_InvariantUnderSimilarities(string name)

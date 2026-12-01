@@ -175,6 +175,7 @@ namespace geometry3Sharp.Tests
             Assert.True(sc.Eigenvalue > 1e-12 && sc.Eigenvalue < 1e-8, $"eigenvalue {sc.Eigenvalue}");
         }
 
+        // Guide claim: geodesics-and-uv#parameterisation
         [Theory]
         [InlineData(8, 3, 0.6)]
         [InlineData(48, 12, 0.3)]

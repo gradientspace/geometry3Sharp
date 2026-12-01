@@ -1,0 +1,26 @@
+# Probe, not committed (master cfdc5540): the worst-first queue's key replaced by the environment variable G3_PROBE_KEY
+# (area: smallest doubled area first; -area: largest; edge: shortest squared edge first; -edge: longest; unset: master's MinSin2),
+# in TriangleQueue.Enqueue, only for triangles below the angle bound (the heap); everything else as master. Command per line:
+#   G3_PROBE_KEY=<key> dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 --no-build -- angles --no-oracle --repeats 1 [--reduce] --angles case \
+#     --cases f-11/a,f-11/b,f-40/angle-33.75,p/cluster-30,p/slit-16,p/random-64
+# Output: case : triangles ( ratio to the reference row )
+== key= 
+ f-11/a : 215 ( 1.99 )  f-11/b : 363 ( 1.77 )  f-40/angle-33.75 : 184 ( 1.42 )  p/cluster-30 : 340 (  )  p/slit-16 : 297 (  )  p/random-64 : 227 (  ) 
+== key= --reduce
+ f-11/a : 185 ( 1.71 )  f-11/b : 275 ( 1.34 )  f-40/angle-33.75 : 182 ( 1.40 )  p/cluster-30 : 262 (  )  p/slit-16 : 261 (  )  p/random-64 : 215 (  ) 
+== key=area 
+ f-11/a : 183 ( 1.69 )  f-11/b : 310 ( 1.51 )  f-40/angle-33.75 : 202 ( 1.55 )  p/cluster-30 : 266 (  )  p/slit-16 : 292 (  )  p/random-64 : 217 (  ) 
+== key=area --reduce
+ f-11/a : 161 ( 1.49 )  f-11/b : 262 ( 1.28 )  f-40/angle-33.75 : 198 ( 1.52 )  p/cluster-30 : 236 (  )  p/slit-16 : 238 (  )  p/random-64 : 211 (  ) 
+== key=-area 
+ f-11/a : 235 ( 2.18 )  f-11/b : 416 ( 2.03 )  f-40/angle-33.75 : 199 ( 1.53 )  p/cluster-30 : 408 (  )  p/slit-16 : 356 (  )  p/random-64 : 228 (  ) 
+== key=-area --reduce
+ f-11/a : 165 ( 1.53 )  f-11/b : 296 ( 1.44 )  f-40/angle-33.75 : 197 ( 1.52 )  p/cluster-30 : 274 (  )  p/slit-16 : 270 (  )  p/random-64 : 216 (  ) 
+== key=edge 
+ f-11/a : 173 ( 1.60 )  f-11/b : 345 ( 1.68 )  f-40/angle-33.75 : 213 ( 1.64 )  p/cluster-30 : 279 (  )  p/slit-16 : 285 (  )  p/random-64 : 231 (  ) 
+== key=edge --reduce
+ f-11/a : 155 ( 1.44 )  f-11/b : 285 ( 1.39 )  f-40/angle-33.75 : 213 ( 1.64 )  p/cluster-30 : 249 (  )  p/slit-16 : 253 (  )  p/random-64 : 217 (  ) 
+== key=-edge 
+ f-11/a : 219 ( 2.03 )  f-11/b : 423 ( 2.06 )  f-40/angle-33.75 : 199 ( 1.53 )  p/cluster-30 : 372 (  )  p/slit-16 : 309 (  )  p/random-64 : 224 (  ) 
+== key=-edge --reduce
+ f-11/a : 179 ( 1.66 )  f-11/b : 279 ( 1.36 )  f-40/angle-33.75 : 199 ( 1.53 )  p/cluster-30 : 282 (  )  p/slit-16 : 241 (  )  p/random-64 : 216 (  ) 

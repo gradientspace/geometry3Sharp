@@ -441,6 +441,15 @@ better; 0.75 is 1.09-1.22x.
 
 ### Done / history
 
+#### Alpha wrap: opt-in snap back onto the input (#1478, 2026-11-30)
+
+`MeshAlphaWrap.SnapToInput` (default off, bit-identical off): the safe snap of the accuracy spikes ([ALPHA_WRAP_ACCURACY_2026-11.md](../research/ALPHA_WRAP_ACCURACY_2026-11.md),
+option A1) with a certified two-sided Hausdorff report (`SnapReport`). Owner decisions: go (2026-11-26); without angle floors (2026-11-30): the feature pass's floors moved a median of
+86 % of the vertices onto the input on 66 procedural configurations (go criterion 95 %), without them 98 %; the triangle quality is measured and reported instead (slivers at sharp
+convex edges: below 5 degrees 0.5 % -> 4.2 %, above 170 degrees 0.2 % -> 2.9 %, medians). The Hausdorff report's subdivisions are capped at min(64 T, 2^19) for T triangles (a ceiling: time bounded, the bound loosens on large wraps):
+at most 8.7 s on the 66 configurations, 49 converged, the others a looser certified upper bound. Guide: [repair-and-wrapping.md](../guides/repair-and-wrapping.md), "Snap back
+onto the input"; numbers: `benchmarks/WrapAccuracyProbe` README. Not done: an 800-mesh Thingi10K run (criterion a of the note: clean on 99 %; 283 of 283 in the spikes).
+
 #### Stage 7: envelope containment
 
 Phase 5 #2 (Wang et al. 2020; `fast-envelope` is MIT; `MeshEnvelope` is the prototype). One piece of work serves four tasks: quality passes that stay near the input, the alpha-wrap simplification, the `Reducer` `MaxDeviation` check (92-97 % of its time) and the envelope-guaranteed pipeline. It was planned before the alpha-wrap stage (7b), which keeps failing on the trade-off between quality and fidelity; since the stop, 7b uses `IsWithin` for that (see 7b). **Stopped 2026-11-01 (owner decision)** after its stop criterion was met; the code merges as an internal tool (#263, #268), see the hotspot row on `MaxDeviation`.
@@ -630,8 +639,11 @@ of 9 configurations, 3 of them `RemesherPro` on two procedural inputs of up to a
    **Lost-area report** (#1479, owner decision: built as the first step): `MeasureLostArea` (opt-in, default off; 40 % of the repair's time on a 99k-triangle
    sphere with a hole, `benchmarks/LostAreaBenchmark`) sets `LostArea`, `LostAreaShare`, `LostTriangleIds` and `LostAreaMaxDistance`: the input's surface (sampled, both sides of a sheet) farther than a tolerance
    from the result (twice the solidify cell, twice the wrap offset, else `RoundingMaxDisplacement` times the diagonal; `LostAreaTolerance` overrides). It reports and does not
-   judge: an interior wall removed by design and a damaged result read the same (guide `repair-and-wrapping.md`, "Lost-area report"). Open: the share of lost area outside the
-   result's solid of the diagnosis note (it separates the by-design cases from the damaged one), the acceptance option O2 (an owner decision), the reference guard O3.
+   judge: an interior wall removed by design and a damaged result read the same (guide `repair-and-wrapping.md`, "Lost-area report"). The share of lost area outside the
+   result's solid (O1 of the diagnosis note, `LostOutsideArea` / `LostOutsideShare`, 2026-11-30) is built: it separates the by-design cases (at most about 1.3 %) from the damaged ones
+   (6.8 % fin, 72 % 100040). The mechanism of the damaged mesh (a volume check against an input reference without a solid, then `Solidify`) was fixed by #1579 (#1548, the
+   oriented, welded reference): its procedural reproducers now end in the repair stage with nothing lost (pinned in `MeshRobustRepairLostOutsideTests`); 100040 itself was not
+   re-measured. Open: the acceptance option O2 (an owner decision); O3 (reference guard) is superseded by #1579 for this mechanism.
    *#1096, is the wrap or the reference wrong? Neither: the two solids differ, for two reasons the IoU cannot tell apart.* Procedural
    reproducers of open, not winding-closed, self-intersecting inputs that end in the wrap (default `MeshRobustRepair`; the exact resolve
    fails with "not closed (winding number)", the solidify with self-intersections), each with the IoU against the input

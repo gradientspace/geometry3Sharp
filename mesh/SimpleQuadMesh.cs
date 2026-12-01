@@ -337,10 +337,8 @@ namespace g3
             bool bVtxColors = options.bPerVertexColors && mesh.HasVertexColors;
             bool bNormals = options.bPerVertexNormals && mesh.HasVertexNormals;
 
-            // use separate UV set if we have it, otherwise write per-vertex UVs if we have those
+            // per-vertex UVs (a SimpleQuadMesh has no separate UV set: UVs is the per-vertex buffer, which was dropped here, #1868)
             bool bVtxUVs = options.bPerVertexUVs && mesh.HasVertexUVs;
-            if (mesh.UVs != null)
-                bVtxUVs = false;
 
             int[] mapV = new int[mesh.MaxVertexID];
 

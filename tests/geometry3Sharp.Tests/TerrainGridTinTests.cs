@@ -76,6 +76,7 @@ namespace geometry3Sharp.Tests
 
         // ---- the guarantee ----
 
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Theory]
         [InlineData(0.05, false)]
         [InlineData(0.2, false)]
@@ -233,6 +234,7 @@ namespace geometry3Sharp.Tests
             return (g, line);
         }
 
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Theory]
         [MemberData(nameof(SimilarityNames))]
         public void Invariance_ScaleAndTranslation(string name)
@@ -275,8 +277,10 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // (one test of five Compute() calls took 5.9 s in the full run: split in two, #1773)
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Fact]
-        public void Compute_Twice_AndRepeated_GiveTheSameResult()
+        public void Compute_Twice_OnOneInstance_GivesTheSameResult()
         {
             HeightGrid g = Terrain(65, true);
             var t = new TerrainGridTin { Grid = g, Epsilon = 0.1, Breaklines = { Circle(g, 20) } };
@@ -285,6 +289,15 @@ namespace geometry3Sharp.Tests
             Assert.True(t.Compute());          // reuse of the instance
             AssertSameMesh(first, t.Result);
             Assert.Equal(err, t.SurfaceError); Assert.Equal(rounds, t.Rounds);
+        }
+
+        [Fact]
+        public void Compute_OnNewInstances_RepeatedlyGivesTheSameResult()
+        {
+            HeightGrid g = Terrain(65, true);
+            var t = new TerrainGridTin { Grid = g, Epsilon = 0.1, Breaklines = { Circle(g, 20) } };
+            Assert.True(t.Compute());
+            DMesh3 first = t.Result;
             for (int k = 0; k < 3; ++k) {      // new instances (the error scan runs in parallel)
                 var u = new TerrainGridTin { Grid = g, Epsilon = 0.1, Breaklines = { Circle(g, 20) } };
                 Assert.True(u.Compute());

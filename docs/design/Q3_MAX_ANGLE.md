@@ -1,0 +1,128 @@
+# Q3: the maximum angle of `QualityMesh2`
+
+Status: implemented (`QualityMesh2.MaxAngle`, [`comp_geom/QualityMesh2AnglePredicates.cs`](../../comp_geom/QualityMesh2AnglePredicates.cs)), opened by the owner on
+2026-11-29 for the catalogue rows F-28, F-29, F-30/b, F-31/b and F-41/b. Arbitrary user predicates stay out of scope (D9, the size function).
+
+**Clean room.** No Triangle or Triangle.NET code or documentation was read, opened or used (Triangle.NET also offers a maximum-angle option; this design does not
+come from it). Everything here follows the repository's own specification, existing code and the papers listed in [SOURCES.md](../SOURCES.md) (Ruppert 1995,
+Shewchuk 2002, Üngör 2004, Edelsbrunner and Guoy 2002, Chew 1993).
+
+## 1. The option and its contract
+
+`public double? MaxAngle;` on `QualityMesh2`, null by default (no bound). Valid range (60, 180]; 60 or below, above 180 and NaN throw `ArgumentException`
+(F-30/b). 180 is valid and vacuous (no triangle can exceed it; nothing changes, bit for bit). Every pair (MinAngle, MaxAngle) in [0, 60) x (60, 180] is feasible
+(the equilateral triangle), so no valid pair is rejected.
+
+* **Best effort.** The minimum-angle termination proofs (Ruppert, Shewchuk) do not cover splitting for the maximum angle: not F-28 (MinAngle 0, MaxAngle 100), not
+  small input angles. Shewchuk's 26.45 degrees give a largest angle of at most 127.1 degrees as a corollary of the minimum-angle proof only. A run is bounded by
+  `SteinerLimit` and the refinement work cap and always ends with a valid triangulation. Below 90 degrees (all angles acute) there is no guarantee at all.
+* **`BadTriangles`** is, with MaxAngle set, the union of the triangles below `MinAngle` and those above `MaxAngle` (the nominal bound, section 2.3). Without
+  MaxAngle it is what it was.
+* Refinement runs when MaxAngle is set (F-28), also in `Refine` of an existing mesh (F-29). `ReduceSteiner` refuses a deletion that makes a triangle exceed the
+  bound; `SmoothSteiner` refuses a move that makes a triangle exceed it. Not applied on the snap grid below its two-pixel floor, and not to triangles a locked
+  edge forces.
+
+## 2. The exact predicate
+
+### 2.1 Algebra (no acos, no atan2)
+
+At the corner A of a triangle ABC with u = B - A and v = C - A, write d = u.v, lu = |u|^2, lv = |v|^2. The angle alpha at A exceeds theta = MaxAngle iff
+cos alpha < c = cos theta (cosine is strictly decreasing on (0, 180)), so:
+
+| theta | alpha > theta iff |
+|---|---|
+| 90 | d < 0 |
+| above 90 (c < 0) | d < 0 and d^2 > c^2 lu lv |
+| below 90 (c > 0) | d <= 0 or d^2 < c^2 lu lv |
+
+### 2.2 The threshold c^2
+
+A dyadic rational num / 2^shift: exact for 90, 120, 135, 150 degrees (0, 1/4, 1/2, 3/4), otherwise the exact value of the double `c * c` with
+`c = CoreMath.Cos(theta * (pi / 180))`, the library's correctly rounded cosine, identical on every runtime. The radians conversion and the cosine carry at most a
+few units of 2^-53 relative error, and the square one more.
+
+### 2.3 Two bounds
+
+* **Refinement** splits against c^2 moved by 2^-45 towards more triangles being bad (down above 90 degrees, up below). A triangle refinement accepts therefore lies
+  clear of the nominal bound by about 2^-45, which is far above the error of 2.2 (at most about 2^-49, from the conversions of pi/180 and the square), and the 90, 120, 135 and 150 degree bounds are exact and carry no margin.
+* **Reporting** (`BadTriangles`) uses the nominal c^2. The oracle (independent code, `Oracle.cs`, `MaxAngleCheck`) judges with exact rationals and a band of 2^-30
+  around the nominal value (none at 90, 120, 135, 150 where the value is exact): a triangle clearly above must be listed, a listed one must be below the minimum
+  or possibly above the maximum.
+
+### 2.4 Filter and error bounds (review class 5)
+
+u = 2^-53. FMA is banned in the file (`G3E0003`), so every operation rounds once. Coordinates are at most 1e70 in magnitude (`CoordinateLimit`), so B - A cannot
+overflow. eta = 2^-1074.
+
+**Step 1, edge vectors.** fl(b_i - a_i) = (b_i - a_i)(1 + delta_i), |delta_i| <= u (exact when the operands are close, Sterbenz, or the difference is subnormal;
+at UTM coordinates it is not exact, and that is the rounding counted here). Each vector is scaled by its own power of two (exact unless a component falls
+subnormal: then an additive error of at most eta), so that its larger component lies in [1, 2): tu, tv with |tu_i - u_i| <= u |u_i| + eta, and |tu|^2, |tv|^2 in [1, 8).
+Scaling a vector by a power of two does not change the angle.
+
+**Step 2, the sign of d (filter 1).** With p_i = fl(tu_i tv_i) and d^ = fl(p_x + p_y): each product has three roundings (two for the vector components, one for the
+multiplication), the sum one more, so with S = |tu_x tv_x| + |tu_y tv_y|
+
+    | d^ - u.v | <= ((1 + u)^3 - 1) S + u (1 + u) S + 12 eta <= 4.03 u S + 12 eta.
+
+The sign of d^ is taken as the sign of d when `|d^| > 16 u S^ + 2^-1000` (S^ the computed S, within 2u relative of S): a margin of 3.9 over the proved bound, the
+absolute term covering the subnormal case. The bound is relative to S, **not** an absolute constant (an absolute 4.5e-16 would be wrong for S up to 8, where the
+error reaches 1.8e-15). Otherwise: exact.
+
+**Step 3, d^2 against c^2 lu lv (filter 2).** The computed lu^, lv^ in [1, 8] satisfy |lu^ - |tu|^2| <= 4.03 u lu^ + 12 eta (same argument, sums of two squares);
+P^ = fl(lu^ lv^) in [1, 64] is within 9.08 u P^ of |tu|^2 |tv|^2; R^ = fl(c2^ P^) with c2^ the double of c^2 (one conversion rounding, one product rounding) is within
+11.1 u P^ of c^2 |tu|^2 |tv|^2. L^ = fl(d^ d^): by Cauchy-Schwarz S <= |tu| |tv| (a loose bound, sqrt 2 times larger is used, which is safe) and |u.v| <= |tu| |tv|, so |L^ - (u.v)^2| <= (1 + 2 x 4.03 sqrt 2) u P^ + O(u^2 P^)
+<= 12.5 u P^. Together
+
+    | (L^ - R^) - ((u.v)^2 - c^2 lu lv) | <= 24 u P^.
+
+The comparison is taken as decided when `|L^ - R^| > 128 u P^` (= 2^-46 P^): a margin of 5. Otherwise: exact. The margin of 2^-45 does not depend on this
+threshold: both bounds end in the exact fallback, so refinement and reporting are exact decisions against their own c^2.
+
+**Exact fallback.** `ExactPoint3.Decompose` of the six coordinates, a common exponent, `BigInteger` d, lu, lv, and the test of 2.1 as `(d d) << shift` against
+`num lu lv`. A test (`Predicate_FilterAgreesWithTheExactFallback_NearTheBound`) compares filter and fallback at 1 ulp steps around 75, 90, 100, 120, 135, 150
+degrees at scales 2^-500 .. 1e60 and offsets up to UTM.
+
+## 3. The joint area floor on a locked edge (F-31/b)
+
+A locked edge is never split, so a triangle on it cannot shrink below the least area the angle bounds allow. Without MaxAngle that is (L^2 / 4) tan(MinAngle). With
+both bounds:
+
+**Theorem.** Let ABC have the locked edge AB of length L, base angles alpha, beta and apex gamma = 180 - alpha - beta, with all angles in [tmin, tmax], tmin in
+[0, 60) degrees, tmax in (60, 180]. Let a = max(tmin, 180 - 2 tmax). The least area is
+
+* 0 if a = 0;
+* (L^2 / 4) tan tmin if tmax >= 180 - 2 tmin;
+* (L^2 / 2) sin a sin(tmax + a) / sin tmax otherwise.
+
+**Proof.** By the law of sines the area is (L^2 / 2) / (cot alpha + cot beta), strictly increasing in both alpha and beta (cot is strictly decreasing on (0, 180)).
+The feasible set F = {(alpha, beta): alpha, beta in [tmin, tmax], 180 - tmax <= alpha + beta <= 180 - tmin} is a nonempty convex polygon ((60, 60) lies in it).
+
+*Case tmax >= 180 - 2 tmin.* (tmin, tmin) lies in F and every point has both angles at least tmin, so the area is at least that at (tmin, tmin), which is
+(L^2 / 4) tan tmin.
+
+*Case tmax < 180 - 2 tmin.* Then 2 tmin < 180 - tmax, so a point of F with alpha + beta > s = 180 - tmax can be moved to alpha + beta = s by decreasing alpha or beta
+(not both are at tmin), which decreases the area while staying in F. The minimum is therefore on the segment alpha + beta = s, where sin(alpha + beta) = sin tmax is
+constant and the area is (L^2 / (4 sin s)) (cos(2 alpha - s) - cos s), strictly decreasing in |2 alpha - s| < 180, so it is least at the ends of the segment. On it
+alpha >= tmin and beta = s - alpha <= tmax, ie alpha >= 180 - 2 tmax, so alpha >= a; symmetrically beta >= a. If a = 0 the end is the limit alpha -> 0, area -> 0.
+Otherwise [a, s - a] is nonempty (2a <= s, because 2 tmin < s and 2 (180 - 2 tmax) <= 180 - tmax iff tmax >= 60) and the minimum is at (a, s - a):
+(L^2 / 2) sin a sin(s - a) / sin s = (L^2 / 2) sin a sin(tmax + a) / sin tmax. []
+
+The mesher exempts a triangle on a locked edge from the area bound below this floor (the same exemption as before, now with the joint floor); the oracle
+exempts below the floor with a relative 1e-9 more. The test `AreaFloor_IsTheMinimumOverTheFeasibleAngles` checks the theorem against a grid of 1800 x 1800 feasible
+angle pairs for eight (tmin, tmax) pairs. Sanity: L = 16.03, tmin = 20: 23.38 without MaxAngle, 38.65 with MaxAngle 100.
+
+## 4. What refinement does, and what it does not (yet)
+
+A triangle above MaxAngle is bad (`BadByMaxAngle`). Its split point is its circumcentre, with the existing walk, encroachment (the subsegment is split first) and locked
+handling. A triangle that is also below MinAngle takes the existing choice (off-centre, candidates). Triangles bad only for the maximum angle wait in the FIFO
+behind those below the minimum angle. Not built: the candidate search of the original design (longest-edge midpoint, altitude foot, pullbacks) and a heap
+ordered by the largest angle. A bad triangle behind a locked edge is a genuine exemption (as for the minimum angle); the oracle excuses it.
+
+**Baseline (2026-11-30, master 252d9b7c, `Meshing2Benchmark angles` with a MaxAngle override; 8 cases f-11/a, f-11/b, f-40, f-23,
+f-34, p/random-64, p/comb-8, p/slit-16 at MinAngle 0, 20, 30 and 33°, SteinerLimit 200 000, every result valid).** Triangles against no
+maximum angle, summed: 150° 1.00×, 120° 1.02× (worst run 1.6×), 110° 1.33× (2.8×), 100° 6.6× (16.8×: f-11/b at 33° 3183 → 53 411), with
+the bound met in every run; 95° 275× with 15 of the 32 runs at the Steiner limit, 90° 521× with 29 of 32. Where the limit stops a run
+the bound is missed (largest angle 114 to 151°, what the minimum angle alone gives). The catalogue rows: F-28 5 triangles, largest
+90°; F-31/b 139, largest 179.8° on the locked-edge exemption; F-41/b 16 384, largest 90°. So the circumcentre split meets bounds down to
+about 110° cheaply and 100° at a high count; at or below about 95° it does not finish in practice. An obtuse-repair pass (delete a free
+obtuse vertex, else split at the altitude foot or the longest-edge midpoint; Abdelkader et al., CGF 36(5), 2017) is the planned spike.

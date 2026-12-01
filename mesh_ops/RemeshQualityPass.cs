@@ -14,7 +14,11 @@ namespace gs
         Unchanged,
         /// <summary> CancelF returned true: the mesh is partly improved, every guard still holds for what was done </summary>
         Cancelled,
-        /// <summary> MaxDeviation not positive and finite, an empty mesh or reference, or a non-finite vertex: nothing was done </summary>
+        /// <summary>
+        /// MaxDeviation not positive and finite, an empty mesh or reference, the mesh as its own reference, a non-finite vertex, or an
+        /// invalid option (TargetMinAngleDegrees or CreaseAngleDegrees not in [0, 180], MaxTriangleGrowth negative or NaN, MaxPasses
+        /// negative): nothing was done; RemeshQualityResult.Error names the cause
+        /// </summary>
         InvalidInput
     }
 
@@ -22,6 +26,8 @@ namespace gs
     public class RemeshQualityResult
     {
         public RemeshQualityStatus Status;
+        /// <summary> the cause of InvalidInput (null otherwise) </summary>
+        public string Error;
         /// <summary>
         /// the smallest angle of the mesh (from atan2, independent of the corner order: the measure the pass keeps from
         /// dropping), and the smallest angle at the 1 % rank (TriangleQualityStatistics), before and after
@@ -164,9 +170,10 @@ namespace gs
         public RemeshQualityResult Compute()
         {
             res = new RemeshQualityResult() { CertifiedBand = MaxDeviation };
-            if (!(MaxDeviation > 0) || double.IsInfinity(MaxDeviation) || Mesh == null || Reference == null || ReferenceEquals(Mesh, Reference) || Mesh.TriangleCount == 0 || Reference.TriangleCount == 0
-                || !finite(Mesh) || !finite(Reference)) {
+            string invalid = InvalidReason();
+            if (invalid != null) {
                 res.Status = RemeshQualityStatus.InvalidInput;
+                res.Error = invalid;
                 return res;
             }
             var before = TriangleQualityStatistics.Compute(Mesh);
@@ -218,6 +225,23 @@ namespace gs
                 if (!(p.x - p.x == 0 && p.y - p.y == 0 && p.z - p.z == 0)) return false;
             }
             return true;
+        }
+
+        // the cause of InvalidInput, or null. The options checked here gave a silent Unchanged or no splits before (#1786): a NaN
+        // TargetMinAngleDegrees improves nothing, a NaN MaxTriangleGrowth allows no split, a NaN CreaseAngleDegrees finds no crease
+        string InvalidReason()
+        {
+            if (!(MaxDeviation > 0) || double.IsInfinity(MaxDeviation)) return "MaxDeviation must be positive and finite";
+            if (Mesh == null || Mesh.TriangleCount == 0) return "the mesh has no triangles";
+            if (Reference == null || Reference.TriangleCount == 0) return "the reference has no triangles";
+            if (ReferenceEquals(Mesh, Reference)) return "the mesh is its own reference (pass a copy of it as Reference)";
+            if (!(TargetMinAngleDegrees >= 0 && TargetMinAngleDegrees <= 180)) return "TargetMinAngleDegrees must be in [0, 180]";
+            if (!(CreaseAngleDegrees >= 0 && CreaseAngleDegrees <= 180)) return "CreaseAngleDegrees must be in [0, 180]";
+            if (!(MaxTriangleGrowth >= 0)) return "MaxTriangleGrowth must be non-negative";
+            if (MaxPasses < 0) return "MaxPasses must not be negative";
+            if (!finite(Mesh)) return "the mesh has a non-finite vertex";
+            if (!finite(Reference)) return "the reference has a non-finite vertex";
+            return null;
         }
 
         /// <summary> (tests) builds the queries and the crease sets for the current mesh (Compute does it) </summary>

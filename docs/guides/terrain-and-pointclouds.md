@@ -75,7 +75,7 @@ if (design.Status != TerrainSlopeDesign.Statuses.Success
 |---|---|---|
 | Cut/fill volumes per regular XY lattice cell | `gs.TerrainCellVolumes`, `gs.TerrainVolumeDifference` | Exact up to rounding; cell sums match whole-footprint `TerrainVolumeDifference`; reports outside-lattice remainder; deterministic |
 | 3D blocks: cut/fill per cell and elevation band | `gs.TerrainCellVolumes.BandBoundaries`, `BlockCutVolume`, `BlockFillVolume` | See [3D blocks](#3d-blocks-elevation-bands); exact up to rounding; bands add up to the 2D cell volumes; CLI `cell_volumes --bands` |
-| Terrain dual contouring & safety lines | `gs.TerrainDualContouring`, `gs.TerrainSafetyLines` | Deterministic overlap removal; bounded safety-line certification (`MaxCertifySteps`, `MaxSourcePoints`, `MaxRefinedTriangles`) |
+| Terrain dual contouring & safety lines | `gs.TerrainDualContouring`, `gs.TerrainSafetyLines` | Deterministic overlap removal; bounded safety-line certification (`MaxCertifySteps`, `MaxSourcePoints`, `MaxRefinedTriangles`); what `Success` means per mode: see [Safety lines: what Success means](#safety-lines-what-success-means) |
 | LiDAR ground classification | `gs.ClothSimulationFilter` | Separates ground vs. non-ground points from 3D point clouds (Zhang et al. 2016) |
 
 - **Example:** [TerrainToolsExample.cs](../examples/TerrainToolsExample.cs) (`CellCutFillVolumes`, `CellBlockVolumes`)
@@ -87,9 +87,26 @@ Set `BandBoundaries` on a `TerrainCellVolumes` before `Compute()` to split every
 - **Result:** `BlockCutVolume` / `BlockFillVolume`, index `band * NX * NY + i + NX * j` for the cell `(i, j)`; `BandCount` bands. A block holds the volume of the part of the column between the surfaces whose z lies in the band: cut where `After` is below `Before`, fill where it is above. Heights outside `[b0, bm]` are not counted; with infinite ends the bands add up to `CutVolume` / `FillVolume` of the cell (relative 1e-12 in the tests).
 - **Exactness:** the overlay polygons are additionally split at the lines where either surface crosses a band boundary, so the clamped thickness is linear on every part and is integrated exactly like the 2D case. Without `BandBoundaries` nothing changes (the 2D outputs are bit for bit the same, with or without bands).
 - **Failure:** `Compute()` returns `false` for fewer than two boundaries, a NaN, boundaries that are not strictly increasing, or more than `MaxCells` (2^20) blocks (bands times cells).
-- **Limits:** a thickness below 1e-10 times the largest bounds extent counts as zero (as in 2D); volumes only (no per-block areas); the cost grows with the bands that a polygon touches, not with the number of bands.
+- **Limits:** a thickness below 1e-10 times the larger of 1 and the largest bounds extent counts as zero (as in 2D; for an extent below 1 the tolerance is 1e-10, not scaled with the extent); volumes only (no per-block areas); the cost grows with the bands that a polygon touches, not with the number of bands.
 - **CLI:** `g3cli cell_volumes before after --cell-size 10 --bands -inf,100,110,inf --blocks_output blocks.csv` ([2D & Terrain](../../tools/g3cli/docs/2d-and-terrain.md#cell_volumes--tpms)).
 - **Example:** `TerrainToolsExample.CellBlockVolumes()`.
+
+### Safety lines: what Success means
+
+`TerrainSafetyLines.Status == Success` means that the lines were drawn; what they guarantee depends on the mode (#1833):
+
+- **Horizontal:** the lines lie within `Tolerance` of `SafetyDistance` (chords of arcs inside it).
+- **Guaranteed:** the lines lie on the safe side (`MinLineDistance >= SafetyDistance`, the straight 3D distance, exact). That they lie at most `ExcessTolerance` beyond it holds only if `Certified` is true: with `RequireCertified` false (the default) an uncertified result is still `Success`, with `MaxExcess` possibly infinite. Check `Certified`, or set `RequireCertified` to get `NotCertified` instead.
+- **Failures:** `Error` names the cause of a failed `Compute()` (null after a success). A null terrain or a source vertex id that is not a vertex of the terrain is `InvalidInput`; a `SteinerPoints` whose certificate graph would exceed `MaxCertifySteps` nodes is `TooLarge` (it threw before, #1786).
+- **Units:** `Tolerance` (0.01) and `ExcessTolerance` (0.2) are absolute lengths in the terrain's units (1 cm and 20 cm for metres), not relative to `SafetyDistance`: set them for other units or scales.
+- **AlongSurface:** no distance guarantee. The heat method overestimates the distance, so the line can lie inside `SafetyDistance` (on a rough 1 m grid at 12 m: up to 0.61 m at 74 of 210 points). `MeasureAlongSurface = true` measures it: `MinLineGeodesic` (the smallest distance of a line point, by `PolyhedralGeodesicDistance` on the band, refined and not remeshed, with the source points inserted) and `LinePointsBelowSafetyDistance`, valid only when `AlongSurfaceMeasured` is true (false if the measurement failed). A measurement, not a certificate (0.2 s of a 1.5 s run on an 81 x 81 grid); for a certified safe side use Guaranteed.
+- **`DistanceGuaranteed`** says it in one flag after a successful `Compute()`: `true` for Horizontal, for Guaranteed only if `Certified`, and always `false` for AlongSurface (a `MeasureAlongSurface` measurement is not a certificate, so it does not set it); `false` after a `Compute()` that returned false. With no lines (sources off the terrain, a distance beyond it) it is `true` in Horizontal and, as `Certified`, in Guaranteed: there is nothing that could be wrong.
+
+### Refusals of the ground filter and the terrain offset
+
+- **`ClothSimulationFilter.Compute()`** returns `false` for no points, no finite point, a cloth larger than `MaxCells`, a cancel, or an invalid option: `ClothResolution` not finite and positive, `TimeStep` zero or not finite (it is used squared, so a negative step is the positive one), `ClassThreshold` not finite and non-negative, `SlopeStep` or `SlopeStepDown` NaN (before #1786 these gave `true` with a meaningless classification). A `false` leaves no output of an earlier run (`IsGround` and `ClothHeight` null, `ClothOrigin` zero, `Iterations` 0). `Error` says why (it names the invalid option); a null `Points` or `CancelF` is refused there too.
+- **Units of the ground filter.** The defaults of `ClothResolution` (1), `ClassThreshold` (0.5), `SlopeStep` (1.5) and `SlopeStepDown` (20) are absolute lengths in the units of the points, chosen for metres and an airborne cloud of about one point per square metre. For another unit or point spacing, scale all four with the cloud (for millimetres, multiply them by 1000).
+- **`TerrainOffset.Compute()`** also returns `false` for a null terrain and for a `|Distance|` below 2^-40 of the largest terrain coordinate (rounded down to a power of two): below it the stepping cannot advance (#1786). A small `Distance` under a high relief, eg 1e-5 under 3000 m, is computed (it returned `false` before). `TerrainOffset.Error` says why `Compute()` returned `false`.
 
 ---
 

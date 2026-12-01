@@ -1093,6 +1093,8 @@ namespace geometry3Sharp.Tests
         /// 1, 2^20, and 2^-560, 2^-545 and 2^500, where the squares of the distances underflow or overflow (the review of #1520: at
         /// 2^-560 the accept answered true where the exact test says false).
         /// </summary>
+        // Slow: exact distance oracle: 1.4 s alone, 6.9 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void CoverageFilters_AgreeWithTheExactDistanceTest()
         {

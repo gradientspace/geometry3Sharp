@@ -283,7 +283,11 @@ namespace gs
     ///     EdgeLength in tests with 75 degree faces), which would put the line too close to the crest:
     ///     the line is drawn at SafetyDistance + SafetyMargin (default 0.35 x EdgeLength). Not guaranteed:
     ///     on real crests (open pit, 1 m DGM) the heat method still overestimates by up to 1-2 m in places,
-    ///     which puts the line that much too close.
+    ///     which puts the line that much too close (#1833: on a rough 1 m grid at SafetyDistance 12, 74 of 210 line
+    ///     points lie up to 0.61 m inside it, by MeasureAlongSurface). Status Success in this mode means that the line was drawn, not that it
+    ///     keeps the distance; Certified stays false. MeasureAlongSurface (off by default) measures how far inside the
+    ///     line lies (MinLineGeodesic, LinePointsBelowSafetyDistance): a measurement with PolyhedralGeodesicDistance,
+    ///     not a certificate. For a certified safe side use Guaranteed.
     ///   - Guaranteed: the straight 3D distance to the sources, which is never more than the distance
     ///     along the terrain: the line lies on the safe side for certain (computed like Horizontal, at
     ///     SafetyDistance + Tolerance, so the chords between the line points stay outside SafetyDistance).
@@ -294,11 +298,17 @@ namespace gs
     ///     bound minus SafetyDistance, ie at most how far beyond SafetyDistance the point lies. The whole
     ///     segments are bounded (samples every ExcessTolerance / 8, the distance is 1-Lipschitz); while not
     ///     certified, the bound is computed again with twice the points per edge (up to MaxSteinerPoints). Certified if the lines lie at least SafetyDistance (MinLineDistance, exact)
-    ///     and at most ExcessTolerance (default 0.2 m) beyond it; RequireCertified makes Compute fail otherwise.
+    ///     and at most ExcessTolerance (default 0.2 m) beyond it; RequireCertified makes Compute fail otherwise. With
+    ///     RequireCertified false (the default) Status Success does not mean Certified: check Certified (the lines are
+    ///     on the safe side, MinLineDistance >= SafetyDistance, even when not certified; what Certified adds is the
+    ///     bound ExcessTolerance on how far beyond, MaxExcess, which is +infinity where nothing was bounded).
     ///     On the open pit test data: median excess 5-18 cm, 3% (5 m) to 44% (20 m) of the points above 20 cm.
     ///     An empty certificate: with sources off the terrain, or a distance beyond the terrain, Compute returns
     ///     true, also with RequireCertified, with Certified true, no lines and MinLineDistance double.MaxValue. It
     ///     means that no line exists and nothing was certified: check Lines.
+    ///
+    /// DistanceGuaranteed says in one flag whether Success comes with the distance guarantee of the mode: true for Horizontal, for Guaranteed
+    /// if Certified, never for AlongSurface (#1833).
     ///
     /// NoData and outliers: an edge near the sources (within the reach of the mode) with an end at NoDataValue, or
     /// steeper than MaxTerrainSlope, makes Compute fail with Status NoDataVertex or OutlierVertex and the vertices in
@@ -325,6 +335,11 @@ namespace gs
         /// <summary> why Compute returned false (Success if it returned true) </summary>
         public enum Statuses
         {
+            /// <summary>
+            /// the lines were drawn. Horizontal: within Tolerance of the distance. AlongSurface: no distance guarantee
+            /// (see the class comment and MeasureAlongSurface). Guaranteed: on the safe side; within ExcessTolerance beyond
+            /// it only if Certified (RequireCertified makes an uncertified result NotCertified instead)
+            /// </summary>
             Success,
             /// <summary> a parameter, the terrain or a source is invalid (see Compute) </summary>
             InvalidInput,
@@ -340,6 +355,8 @@ namespace gs
             Failed
         }
         public Statuses Status;
+        /// <summary> the cause of a failed Compute() (null after a success): which input or parameter is invalid, which limit was exceeded </summary>
+        public string Error;
         /// <summary> NoDataVertex, OutlierVertex: the vertices found (ids of Terrain), sorted </summary>
         public List<int> OutlierVertices = new List<int>();
 
@@ -362,20 +379,35 @@ namespace gs
         /// <summary> AlongSurface: break lines bending more than this (degrees) are kept by the remeshing </summary>
         public double FeatureAngle = 20;
         /// <summary>
+        /// AlongSurface: also measure how far the lines keep the distance (MinLineGeodesic, LinePointsBelowSafetyDistance):
+        /// the distance along the band near the sources (refined, cut out like the band of the lines, not remeshed), with
+        /// the source points inserted as vertices (within 1e-4 x EdgeLength of a corner or an edge: there), by PolyhedralGeodesicDistance (exact propagation of geodesic windows, whose accuracy is measured on the
+        /// tested families, not certified), at each line point projected onto that terrain (the line lies on the remeshed band,
+        /// within the remeshing's deviation of it). A measurement, not a certificate: it does not change
+        /// the lines or the status; AlongSurfaceMeasured says whether it succeeded. Off by default (the outputs are then false,
+        /// NaN and 0); costs one more geodesic distance on the band (0.2 s of a 1.5 s run on an 81 x 81 grid at 12 m)
+        /// </summary>
+        public bool MeasureAlongSurface = false;
+        /// <summary>
         /// Horizontal: the line lies at most this much inside the distance (chords of arcs; +infinity: no limit,
-        /// only the edge length limit of SafetyDistance); Guaranteed: the line is drawn this much outside
+        /// only the edge length limit of SafetyDistance); Guaranteed: the line is drawn this much outside.
+        /// An absolute length in the units of the terrain (the default 0.01 is 1 cm for a terrain in metres), not relative to
+        /// SafetyDistance: for data in other units or at another scale set it (eg at 2^-10 of metres with the default, a Guaranteed line
+        /// is drawn about 6 SafetyDistances away, #1786)
         /// </summary>
         public double Tolerance = 0.01;
         /// <summary>
         /// Guaranteed: line points farther than this beyond SafetyDistance (upper bound) are not certified;
-        /// +infinity: no upper limit, only the lower bound (MinLineDistance) is certified
+        /// +infinity: no upper limit, only the lower bound (MinLineDistance) is certified. An absolute length in the units of the
+        /// terrain (the default 0.2 is 20 cm for metres), not relative to SafetyDistance: set it for other units or scales
         /// </summary>
         public double ExcessTolerance = 0.2;
         /// <summary> Guaranteed: Compute fails if a line point is not certified </summary>
         public bool RequireCertified = false;
         /// <summary>
         /// Guaranteed: points per edge for the upper bound (more = tighter bound, slower); doubled up to
-        /// MaxSteinerPoints while not certified
+        /// MaxSteinerPoints while not certified, and while the graph (vertices + edges * points) has at most MaxCertifySteps nodes
+        /// (a SteinerPoints above that is TooLarge)
         /// </summary>
         public int SteinerPoints = 3, MaxSteinerPoints = 12;
 
@@ -406,6 +438,12 @@ namespace gs
         public List<List<Vector3d>> Lines = new List<List<Vector3d>>();
         /// <summary> Horizontal: the terrain with its edges near the sources split (same surface) </summary>
         public DMesh3 RefinedTerrain;
+        /// <summary>
+        /// AlongSurface: the band around the sources, remeshed to EdgeLength, on which Geodesic is computed. The remesh refuses collapses that
+        /// leave a flat triangle (#1898), so it has no triangle of zero area on the inputs tested (PolyhedralGeodesicDistance accepts it); a model
+        /// of millimetre cells far from the origin (coordinates of 5.7e6) can still keep a zero-length interior edge with two zero-area
+        /// triangles on it (#1921)
+        /// </summary>
         public DMesh3 RemeshedTerrain;
         public MeshGeodesicDistance Geodesic;
         /// <summary>
@@ -426,15 +464,44 @@ namespace gs
         /// ExcessTolerance beyond it along the terrain
         /// </summary>
         public bool Certified;
+        /// <summary>
+        /// The lines keep the distance, certified, as far as the mode promises it: true after a successful Compute in Horizontal mode (within Tolerance of
+        /// SafetyDistance) and in Guaranteed mode only if Certified (at least SafetyDistance, at most ExcessTolerance beyond it); false in AlongSurface
+        /// mode always (no distance guarantee: a measurement by MeasureAlongSurface is not a certificate, so it does not set it) and after a Compute
+        /// that returned false. Success alone does not say it (#1833); with no lines (sources off the terrain, a distance beyond it) it is true
+        /// in Horizontal mode and, as Certified, in Guaranteed mode: there is nothing that could be wrong
+        /// </summary>
+        public bool DistanceGuaranteed;
         /// <summary> Guaranteed: points per edge used for the bound </summary>
         public int UsedSteinerPoints;
+        /// <summary>
+        /// AlongSurface with MeasureAlongSurface: the smallest measured distance along the terrain of a line point to the
+        /// sources (see MeasureAlongSurface; below SafetyDistance: the line lies that much too close there); double.MaxValue
+        /// with no line points; NaN unless AlongSurfaceMeasured
+        /// </summary>
+        public double MinLineGeodesic = double.NaN;
+        /// <summary>
+        /// AlongSurface with MeasureAlongSurface: the number of line points whose measured distance is below SafetyDistance;
+        /// meaningless (0) unless AlongSurfaceMeasured
+        /// </summary>
+        public int LinePointsBelowSafetyDistance;
+        /// <summary>
+        /// AlongSurface with MeasureAlongSurface: true if the measurement ran to the end for every line point. False if it was
+        /// off, or failed: a source point could not be inserted, the distance computation stopped (eg WindowLimit, degenerate
+        /// triangles in the band, #1898), or a line point lies off the band or was not reached. Then MinLineGeodesic is NaN and
+        /// LinePointsBelowSafetyDistance means nothing: read them only when this is true
+        /// </summary>
+        public bool AlongSurfaceMeasured;
 
         public TerrainSafetyLines(DMesh3 terrain, IEnumerable<int> sourceVertices, double distance)
         {
             Terrain = terrain;
             SafetyDistance = distance;
-            foreach (int v in sourceVertices)
-                SourcePoints.Add(terrain.GetVertex(v));
+            // (an id that is not a vertex of the terrain, or a null terrain, is reported by Compute as InvalidInput; it threw here)
+            foreach (int v in sourceVertices) {
+                if (terrain != null && terrain.IsVertex(v)) SourcePoints.Add(terrain.GetVertex(v));
+                else if (invalidSourceVertex == null) invalidSourceVertex = v;
+            }
         }
 
         /// <summary> sources given as polylines (eg surveyed break lines) </summary>
@@ -445,6 +512,7 @@ namespace gs
             polyLines = new List<List<Vector3d>>(polylines);
         }
         List<List<Vector3d>> polyLines;
+        int? invalidSourceVertex;
 
         /// <summary>
         /// false (with no lines, no certificate, no outputs of an earlier Compute) if SafetyDistance is not
@@ -460,17 +528,34 @@ namespace gs
             failStatus = Statuses.InvalidInput;
             // (an exception leaves Failed, not the status of an earlier Compute)
             Status = Statuses.Failed;
-            bool ok = compute();
+            Error = null;
+            bool ok = false, returned = false;
+            try {
+                ok = compute();
+                returned = true;
+            } finally {
+                // (set here, not before: a step of compute() that sets Error would hide that it threw)
+                if (returned == false) Error = "an exception was thrown";
+            }
+            if (ok) Error = null;
+            else if (Error == null) Error = failStatus.ToString();
             Status = ok ? Statuses.Success : failStatus;
+            DistanceGuaranteed = ok && (Mode == Modes.Horizontal || (Mode == Modes.Guaranteed && Certified));
             return ok;
         }
         Statuses failStatus;
 
+        // sets the status of a failure and its cause
+        bool fail(Statuses s, string error) { failStatus = s; Error = error; return false; }
+
         bool compute()
         {
-            if (positive_finite(SafetyDistance) == false || Terrain.TriangleCount == 0 || terrain_finite() == false || sources_finite() == false
-                || !(MaxTerrainSlope > 0))
-                return false;
+            if (Terrain == null || Terrain.TriangleCount == 0) return fail(Statuses.InvalidInput, "the terrain has no triangles");
+            if (invalidSourceVertex != null) return fail(Statuses.InvalidInput, "source vertex " + invalidSourceVertex + " is not a vertex of the terrain");
+            if (positive_finite(SafetyDistance) == false) return fail(Statuses.InvalidInput, "SafetyDistance must be positive and finite");
+            if (terrain_finite() == false) return fail(Statuses.InvalidInput, "a vertex of a terrain triangle is not finite");
+            if (sources_finite() == false) return fail(Statuses.InvalidInput, "a source point is not finite, or a source segment's length is not");
+            if (!(MaxTerrainSlope > 0)) return fail(Statuses.InvalidInput, "MaxTerrainSlope must be positive");
             if (Mode == Modes.Guaranteed)
                 return compute_guaranteed();
             return (Mode == Modes.Horizontal) ? compute_horizontal() : compute_along_surface();
@@ -480,8 +565,9 @@ namespace gs
         {
             Lines.Clear(); Excess.Clear(); OutlierVertices.Clear();
             segments = null;
-            MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; UsedSteinerPoints = 0;
+            MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; DistanceGuaranteed = false; UsedSteinerPoints = 0;
             RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null;
+            MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
         }
 
         // steps along the source segments at this spacing, as the densifying loops take them (in double: the casts
@@ -556,7 +642,7 @@ namespace gs
         {
             if (expected_refined_triangles(reach, edge) <= MaxRefinedTriangles)
                 return false;
-            failStatus = Statuses.TooLarge;
+            fail(Statuses.TooLarge, "the refinement near the sources would exceed MaxRefinedTriangles");
             return true;
         }
 
@@ -579,12 +665,12 @@ namespace gs
             }
             if (noData.Count > 0) {
                 OutlierVertices.AddRange(noData);
-                failStatus = Statuses.NoDataVertex;
+                fail(Statuses.NoDataVertex, noData.Count + " vertices within reach of the sources have the NoDataValue height (see OutlierVertices)");
                 return true;
             }
             if (outliers.Count > 0) {
                 OutlierVertices.AddRange(outliers);
-                failStatus = Statuses.OutlierVertex;
+                fail(Statuses.OutlierVertex, outliers.Count + " vertices within reach of the sources are steeper than MaxTerrainSlope to a neighbour (see OutlierVertices)");
                 return true;
             }
             return false;
@@ -602,6 +688,13 @@ namespace gs
             };
             double da = dev(va), db = dev(vb);
             return (da > db || (da == db && va < vb)) ? va : vb;
+        }
+
+        /// <summary> (tests) p lies on the segment (a, b) up to 64 ulps of its coordinates (2^-46 of their magnitude): see certify </summary>
+        internal static bool OnEdgeUpToRounding(Vector3d a, Vector3d b, Vector3d p)
+        {
+            double tol = Math.Max(a.MaxAbs, b.MaxAbs) * 1.4210854715202004e-14;
+            return new Segment3d(a, b).DistanceSquared(p) <= tol * tol;
         }
 
         static bool positive_finite(double x)
@@ -712,8 +805,8 @@ namespace gs
         {
             Lines.Clear();
             build_segments();
-            if (segments.Count == 0 || !(Tolerance > 0))
-                return false;
+            if (segments.Count == 0) return fail(Statuses.InvalidInput, "no sources");
+            if (!(Tolerance > 0)) return fail(Statuses.InvalidInput, "Tolerance must be positive (Horizontal)");
             // the line points are exact on the edges; between them a chord of an arc of radius
             // SafetyDistance (around convex corners and line ends) lies at most len^2 / (8 SafetyDistance)
             // inside it: edges near the sources are split down to the length that keeps this below Tolerance
@@ -735,18 +828,19 @@ namespace gs
         bool compute_guaranteed()
         {
             build_segments();
-            if (segments.Count == 0 || positive_finite(Tolerance) == false || !(ExcessTolerance > 0))
-                return false;
+            if (segments.Count == 0) return fail(Statuses.InvalidInput, "no sources");
+            if (positive_finite(Tolerance) == false) return fail(Statuses.InvalidInput, "Tolerance must be positive and finite (Guaranteed)");
+            if (!(ExcessTolerance > 0)) return fail(Statuses.InvalidInput, "ExcessTolerance must be positive (Guaranteed)");
             // as Horizontal, with the 3D distance (a lower bound of the distance along the terrain); the
             // chords between the line points lie at most Tolerance inside the level, so outside SafetyDistance
             double level = SafetyDistance + Tolerance;
             double maxLength = Math.Min(Math.Sqrt(8 * level * Tolerance), level);
             if (has_outliers(level))
                 return false;
-            if (refinement_too_large(level, maxLength) || !(source_steps(0.25 * maxLength) <= MaxCertifySteps)) {
-                failStatus = Statuses.TooLarge;
+            if (refinement_too_large(level, maxLength))
                 return false;
-            }
+            if (!(source_steps(0.25 * maxLength) <= MaxCertifySteps))
+                return fail(Statuses.TooLarge, "the certificate would need more than MaxCertifySteps steps along the sources");
             MinLineDistance = double.MaxValue;
             RefinedTerrain = refine_near_sources(maxLength, level);
             Func<Vector3d, double> field = (p) => Math.Min(distance_3d(p, 2 * level), 2 * level) - level;
@@ -759,8 +853,7 @@ namespace gs
             // (only now are the lines known)
             if (!(certify_samples() <= MaxCertifySteps)) {
                 clear_outputs();
-                failStatus = Statuses.TooLarge;
-                return false;
+                return fail(Statuses.TooLarge, "the certificate would need more than MaxCertifySteps samples along the lines");
             }
             // safe side, for the whole line: the smallest 3D distance of its segments to the sources (exact)
             foreach (var line in Lines)
@@ -769,13 +862,21 @@ namespace gs
             // excess: upper bounds of the distance along the terrain, for the whole lines. The graph paths
             // zigzag (eg 0.4 m too long on flat ground with 3 points per edge, where the line lies 0.01 m
             // beyond the distance): more points per edge while not certified
-            for (int S = Math.Max(1, SteinerPoints); ; S *= 2) {
+            // the graph has MaxVertexID + MaxEdgeID * S nodes: counted in double (the int sum overflowed for a large SteinerPoints and threw,
+            // Failed instead of TooLarge, #1786); a doubling that would exceed MaxCertifySteps nodes is not made
+            Func<int, bool> fits = (S) => (double)RefinedTerrain.MaxVertexID + (double)RefinedTerrain.MaxEdgeID * S <= MaxCertifySteps;
+            int S0 = Math.Max(1, SteinerPoints);
+            if (!fits(S0)) {
+                clear_outputs();
+                return fail(Statuses.TooLarge, "SteinerPoints " + S0 + " would give more than MaxCertifySteps graph nodes");
+            }
+            for (int S = S0; ; S *= 2) {
                 certify(RefinedTerrain, maxLength, S);
-                if (Certified || 2 * S > MaxSteinerPoints) break;
+                if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
             }
             Certified = Certified && MinLineDistance >= SafetyDistance;
             if (Certified == false && RequireCertified)
-                failStatus = Statuses.NotCertified;
+                fail(Statuses.NotCertified, "a line point is not certified (RequireCertified): MaxExcess " + MaxExcess + " above ExcessTolerance, or MinLineDistance below SafetyDistance");
             return Certified || RequireCertified == false;
         }
 
@@ -912,7 +1013,11 @@ namespace gs
                 Index3i te = m.GetTriEdges(tid);
                 for (int j = 0; j < 3; ++j) {
                     Index2i ev = m.GetEdgeV(te[j]);
-                    if (new Segment3d(m.GetVertex(ev.a), m.GetVertex(ev.b)).DistanceSquared(p) < 1e-18 * (1 + p.LengthSquared)) {
+                    // on the edge up to rounding: 64 ulps of the edge's coordinates (2^-46 of their magnitude). Treating a point as off the
+                    // edge is safe (the bound then goes through its own triangle only); treating it as on the edge when it is not lets a chord
+                    // cut across the fold, below any path on the surface. The tolerance 1e-18 * (1 + |p|^2) was 5.7 mm at UTM coordinates
+                    // and made the upper bound up to 7 mm too low there (#1786)
+                    if (OnEdgeUpToRounding(m.GetVertex(ev.a), m.GetVertex(ev.b), p)) {
                         Index2i et = m.GetEdgeT(te[j]);
                         int other = (et.a == tid) ? et.b : et.a;
                         if (other >= 0) incident.Add(other);
@@ -989,16 +1094,16 @@ namespace gs
             // (0 and negative mean the default; a NaN would pass as the default too, +infinity in SafetyMargin
             // as a line out of reach: success with no lines)
             if (MathUtil.IsFinite(EdgeLength) == false || MathUtil.IsFinite(SafetyMargin) == false)
-                return false;
+                return fail(Statuses.InvalidInput, "EdgeLength and SafetyMargin must be finite (AlongSurface)");
             double h = (EdgeLength > 0) ? EdgeLength : SafetyDistance / 8;
             if (h <= 0)
-                return false;
+                return fail(Statuses.InvalidInput, "the edge length is not positive (AlongSurface)");
             if (has_outliers(3 * SafetyDistance + 2 * h))
                 return false;
-            if (!(source_steps(0.5 * h) <= MaxSourcePoints) || refinement_too_large(3 * SafetyDistance + 2 * h, h)) {
-                failStatus = Statuses.TooLarge;
+            if (!(source_steps(0.5 * h) <= MaxSourcePoints))
+                return fail(Statuses.TooLarge, "the densified sources would have more than MaxSourcePoints points");
+            if (refinement_too_large(3 * SafetyDistance + 2 * h, h))
                 return false;
-            }
 
             // source points: densified polylines and the given points
             var pts = new List<Vector3d>(SourcePoints);
@@ -1011,7 +1116,7 @@ namespace gs
                             pts.Add(Vector3d.Lerp(a, b, (double)k / steps));
                     }
             if (pts.Count == 0)
-                return false;
+                return fail(Statuses.InvalidInput, "no sources");
 
             // only the band within 3 x SafetyDistance of the sources matters (the distance along the
             // surface is at least the straight distance; the margin keeps the band boundary, where the
@@ -1049,10 +1154,18 @@ namespace gs
             if (keep.Count == 0)
                 return true;        // no terrain near the sources
             RemeshedTerrain = new DSubmesh3(refined, keep).SubMesh;
+            // (MeasureAlongSurface: the same band before the remeshing, connected to the sources and bowtie-free)
+            DMesh3 measureBand = MeasureAlongSurface ? new DSubmesh3(refined, keep).SubMesh : null;
             var remesher = new Remesher(RemeshedTerrain);
             MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, FeatureAngle);
             remesher.SetTargetEdgeLength(h);
             remesher.SmoothSpeedT = 0.5;
+            // (#1898) refuse a collapse that leaves a flat triangle (and a smoothing move that turns one over): the band's break lines and its
+            // boundary are constrained, so a collapse along such a straight line could leave three collinear corners, all fixed, that no later
+            // pass removes. Zero-area triangles have no cotangent weights for the heat method, and PolyhedralGeodesicDistance refuses them
+            remesher.PreventNormalFlips = true;
+            // (#1921) a split whose midpoint rounds onto a vertex of the cap beside the edge leaves a zero-length edge, in frames of small cells at large coordinates
+            remesher.PreventCoincidentSplits = true;
             for (int k = 0; k < 8; ++k)
                 remesher.BasicRemeshPass();
             // a last pass without smoothing collapses / flips away triangles the last smoothing made degenerate
@@ -1076,10 +1189,8 @@ namespace gs
             if (sources.Count == 0)
                 return true;        // all sources off the terrain
             Geodesic = new MeshGeodesicDistance(mesh) { TimeFactor = 0.25 };
-            if (Geodesic.Compute(sources) == false) {
-                failStatus = Statuses.Failed;
-                return false;
-            }
+            if (Geodesic.Compute(sources) == false)
+                return fail(Statuses.Failed, "the distance along the surface (MeshGeodesicDistance) failed");
             double[] dist = Geodesic.Distance;
             double level = SafetyDistance + ((SafetyMargin >= 0) ? SafetyMargin : 0.35 * h);
             var iso = new MeshIsoCurves(mesh, (v) => 0) {
@@ -1089,7 +1200,105 @@ namespace gs
             };
             iso.Compute();
             chain_graph(iso.Graph);
+            if (MeasureAlongSurface)
+                measure_along_surface(measureBand, pts, band, h);
             return true;
+        }
+
+        // MeasureAlongSurface: the distance along the refined terrain (not remeshed) from the source points, by
+        // PolyhedralGeodesicDistance: the source points are inserted as vertices into a copy (a corner within 1e-9 x h is
+        // taken as it is, a point within 1e-9 x h of an edge splits the edge, any other point pokes its triangle), and each
+        // line point, projected onto the copy, gets the distance of the window propagation at its point (TracePath)
+        void measure_along_surface(DMesh3 refined, List<Vector3d> pts, double band, double h)
+        {
+            // (refined: the band cut out of the refined terrain, unchanged; mesh: its copy that gets the source points)
+            var mesh = new DMesh3(refined, false, MeshComponents.None);
+            var tree0 = new DMeshAABBTree3(refined, true);
+            // the triangles of the copy by the triangle of refined they come from (ids of refined stay valid in the copy)
+            var parts = new Dictionary<int, List<int>>();
+            foreach (int t in refined.TriangleIndices()) parts[t] = new List<int> { t };
+            var origin = new Dictionary<int, int>();
+            var sources = new HashSet<int>();
+            // a source point within 1e-4 x h of a corner is taken at the corner, within 1e-4 x h of an edge at the edge: closer
+            // pokes or splits make slivers that the window propagation does not get through (WindowLimit); the measured distance
+            // then starts up to 1e-4 x h from the source point
+            double eps = 1e-4 * h;
+            foreach (Vector3d p in pts) {
+                int t0 = tree0.FindNearestTriangle(p, h);   // (sources farther than h from the band are off the terrain, as in the main path)
+                if (t0 < 0) continue;
+                // the candidates: the parts of t0 and of its neighbours (a point near an edge of t0)
+                var cand = new List<int>(parts[t0]);
+                Index3i nb = refined.GetTriNeighbourTris(t0);
+                for (int k = 0; k < 3; ++k) if (nb[k] >= 0) cand.AddRange(parts[nb[k]]);
+                int best = -1; double bestD = double.MaxValue; Vector3d bary = Vector3d.Zero;
+                foreach (int t in cand) {
+                    Vector3d a = Vector3d.Zero, b = Vector3d.Zero, c = Vector3d.Zero;
+                    mesh.GetTriVertices(t, ref a, ref b, ref c);
+                    var d = new DistPoint3Triangle3(p, new Triangle3d(a, b, c)).Compute();
+                    if (d.DistanceSquared < bestD) { bestD = d.DistanceSquared; best = t; bary = d.TriangleBaryCoords; }
+                }
+                if (best < 0) continue;
+                Index3i tv = mesh.GetTriangle(best);
+                Vector3d q = bary.x * mesh.GetVertex(tv.a) + bary.y * mesh.GetVertex(tv.b) + bary.z * mesh.GetVertex(tv.c);
+                int vNear = -1;
+                for (int k = 0; k < 3; ++k) if (mesh.GetVertex(tv[k]).Distance(q) <= eps) vNear = tv[k];
+                if (vNear >= 0) { sources.Add(vNear); continue; }
+                int from = origin.TryGetValue(best, out int o) ? o : best;
+                int edgeK = -1;
+                for (int k = 0; k < 3; ++k) {
+                    Vector3d ea = mesh.GetVertex(tv[k]), eb = mesh.GetVertex(tv[(k + 1) % 3]);
+                    if (new Segment3d(ea, eb).DistanceSquared(q) <= eps * eps) edgeK = k;
+                }
+                if (edgeK >= 0) {
+                    int va = tv[edgeK], vb = tv[(edgeK + 1) % 3];
+                    int eid = mesh.FindEdge(va, vb);
+                    Index2i et = mesh.GetEdgeT(eid);
+                    double tpar = mesh.GetVertex(va).Distance(q) / mesh.GetVertex(va).Distance(mesh.GetVertex(vb));
+                    Index2i ev = mesh.GetEdgeV(eid);
+                    if (ev.a != va) tpar = 1 - tpar;
+                    if (mesh.SplitEdge(eid, out DMesh3.EdgeSplitInfo info, tpar) != MeshResult.Ok) return;
+                    int o0 = origin.TryGetValue(et.a, out int x0) ? x0 : et.a;
+                    parts[o0].Add(info.eNewT2); origin[info.eNewT2] = o0;
+                    if (et.b >= 0 && info.eNewT3 >= 0) {
+                        int o1 = origin.TryGetValue(et.b, out int x1) ? x1 : et.b;
+                        parts[o1].Add(info.eNewT3); origin[info.eNewT3] = o1;
+                    }
+                    sources.Add(info.vNew);
+                } else {
+                    if (mesh.PokeTriangle(best, bary, out DMesh3.PokeTriangleInfo info) != MeshResult.Ok) return;
+                    parts[from].Add(info.new_t1); origin[info.new_t1] = from;
+                    parts[from].Add(info.new_t2); origin[info.new_t2] = from;
+                    sources.Add(info.new_vid);
+                }
+            }
+            if (sources.Count == 0) return;
+            var list = new List<int>(sources);
+            list.Sort();
+            var pg = new PolyhedralGeodesicDistance(mesh) { MaxDistance = band };
+            PolyhedralGeodesicStatus st = pg.Compute(list);
+            if (st != PolyhedralGeodesicStatus.Ok && st != PolyhedralGeodesicStatus.PartiallyReached) return;
+            var tree = new DMeshAABBTree3(mesh, true);
+            double min = double.MaxValue;
+            int below = 0;
+            foreach (var line in Lines)
+                foreach (Vector3d p in line) {
+                    int tid = tree.FindNearestTriangle(p);
+                    double dp = double.MaxValue;
+                    if (tid >= 0) {
+                        Vector3d a = Vector3d.Zero, b = Vector3d.Zero, c = Vector3d.Zero;
+                        mesh.GetTriVertices(tid, ref a, ref b, ref c);
+                        var d = new DistPoint3Triangle3(p, new Triangle3d(a, b, c)).Compute();
+                        PolyhedralGeodesicPath path = pg.TracePath(tid, d.TriangleBaryCoords);
+                        if (path.Status == PolyhedralGeodesicPathStatus.Ok && path.Distance < double.MaxValue) dp = path.Distance;
+                    }
+                    // a line point that is off the band, unreached or not traced: the measurement failed (it is no safe point)
+                    if (!(dp < double.MaxValue)) { LinePointsBelowSafetyDistance = 0; return; }
+                    min = Math.Min(min, dp);
+                    if (dp < SafetyDistance) below++;
+                }
+            MinLineGeodesic = min;
+            LinePointsBelowSafetyDistance = below;
+            AlongSurfaceMeasured = true;
         }
 
         // The line is the border of the region within the distance (field < 0); a value of exactly 0 counts as outside.

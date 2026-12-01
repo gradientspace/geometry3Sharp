@@ -15,7 +15,7 @@ using gs;
 class BackStats
 {
     public int Vertices, Full, Partial, None, Rounds;
-    public int RejFlip, RejDegenerate, RejSelf;       // rejected trial moves (a vertex has up to 4 trials per round)
+    public int RejFlip, RejDegenerate, RejSelf, RejAngle;       // rejected trial moves (a vertex has up to 4 trials per round)
     public double MaxMoveRel;                        // longest full move / diagonal
     public double Ms;
 }
@@ -47,6 +47,27 @@ static class SnapBack
         public bool CheckFlip = true, CheckDegenerate = true, CheckSelf = true;
         public int Rounds = 4;
         public double[] Fractions = { 1.0, 0.5, 0.25, 0.125 };
+        // angle floors (#1478 variants): 0 none; 1 per move against the triangle before it (the feature pass: min >= min(old, Floor),
+        // max <= max(old, Ceiling)); 2 global: min >= min(the wrap's smallest angle, Floor), max <= max(the wrap's largest, Ceiling);
+        // 3 per move with slack: min >= min(Slack * old, Floor), max <= max(old + (180 - old) * (1 - Slack), Ceiling)
+        public int AngleMode = 0;
+        public double Floor = 10, Ceiling = 150, Slack = 0.5;
+        public double GlobalMin, GlobalMax;   // set by Safe for mode 2
+    }
+
+    public static double Ang(Vector3d u, Vector3d v) { return Math.Acos(Math.Max(-1, Math.Min(1, u.Normalized.Dot(v.Normalized)))) * 180 / Math.PI; }
+    public static void MinMax(Triangle3d t, out double lo, out double hi)
+    {
+        double x = Ang(t.V1 - t.V0, t.V2 - t.V0), y = Ang(t.V0 - t.V1, t.V2 - t.V1), z = Ang(t.V0 - t.V2, t.V1 - t.V2);
+        lo = Math.Min(x, Math.Min(y, z)); hi = Math.Max(x, Math.Max(y, z));
+    }
+    static bool AnglesOk(Triangle3d o, Triangle3d n, Options opt)
+    {
+        if (opt.AngleMode == 0) return true;
+        MinMax(o, out double lo0, out double hi0); MinMax(n, out double lo1, out double hi1);
+        if (opt.AngleMode == 1) return lo1 >= Math.Min(lo0, opt.Floor) - 1e-9 && hi1 <= Math.Max(hi0, opt.Ceiling) + 1e-9;
+        if (opt.AngleMode == 2) return lo1 >= Math.Min(opt.GlobalMin, opt.Floor) - 1e-9 && hi1 <= Math.Max(opt.GlobalMax, opt.Ceiling) + 1e-9;
+        return lo1 >= Math.Min(opt.Slack * lo0, opt.Floor) - 1e-9 && hi1 <= Math.Max(hi0 + (180 - hi0) * (1 - opt.Slack), opt.Ceiling) + 1e-9;
     }
 
     public static DMesh3 Safe(DMesh3 wrap, DMesh3 input, DMeshAABBTree3 tree, double diag, Options o, BackStats st)
@@ -59,6 +80,8 @@ static class SnapBack
         var target = new Vector3d[nv];
         var done = new bool[nv];        // reached its target exactly
         st.Vertices = mesh.VertexCount;
+        o.GlobalMin = 180; o.GlobalMax = 0;
+        foreach (int tid in mesh.TriangleIndices()) { MinMax(Snap.Tri(mesh, tid), out double lo, out double hi); o.GlobalMin = Math.Min(o.GlobalMin, lo); o.GlobalMax = Math.Max(o.GlobalMax, hi); }
         foreach (int vid in mesh.VertexIndices()) target[vid] = Nearest(tree, input, mesh.GetVertex(vid));
         var ring = new List<int>(); var oldTris = new List<Triangle3d>(); var newTris = new List<Triangle3d>();
         var ids = new List<Index3i>(); var removed = new HashSet<int>();
@@ -82,7 +105,7 @@ static class SnapBack
                         if (s == 1.0) done[vid] = true;
                         break;
                     }
-                    if (reason == 1) st.RejFlip++; else if (reason == 2) st.RejDegenerate++; else st.RejSelf++;
+                    if (reason == 1) st.RejFlip++; else if (reason == 2) st.RejDegenerate++; else if (reason == 4) st.RejAngle++; else st.RejSelf++;
                 }
             }
             st.Rounds = round + 1;
@@ -120,6 +143,7 @@ static class SnapBack
             var tn = new Triangle3d(a, b, c);
             if (o.CheckDegenerate && (!(0.5 * nNew.Length >= minArea) || ExactTriangleIntersection.IsDegenerate(ref tn))) return 2;
             if (o.CheckFlip && !(nOld.Dot(nNew) > 0)) return 1;
+            if (!AnglesOk(t, tn, o)) return 4;
             newTris.Add(tn); ids.Add(tv); removed.Add(ring[i]);
         }
         if (!o.CheckSelf) return 0;

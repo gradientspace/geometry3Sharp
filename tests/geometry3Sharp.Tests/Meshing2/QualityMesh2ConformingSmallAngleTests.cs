@@ -115,14 +115,20 @@ namespace geometry3Sharp.Tests
         public void ChainRule_StillMattersWithRuleC()
         {
             var input = StarPolygonFuzz.Make(15);
-            QualityMesh2.Refiner.KeepChainsApartForTests = false;
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
             try {
-                var r = Oracle.Check(input, new QualityMesh2Candidate().Run(input), new OracleExpect { Milestone = Milestone.M3 });
-                Assert.Contains(r.Violations, v => v.Kind == Violation.RefinementCoincidence);
+                QualityMesh2.Refiner.KeepChainsApartForTests = false;
+                try {
+                    var r = Oracle.Check(input, new QualityMesh2Candidate().Run(input), new OracleExpect { Milestone = Milestone.M3 });
+                    Assert.Contains(r.Violations, v => v.Kind == Violation.RefinementCoincidence);
+                }
+                finally { QualityMesh2.Refiner.KeepChainsApartForTests = null; }
+                var ok = Oracle.Check(input, new QualityMesh2Candidate().Run(input), new OracleExpect { Milestone = Milestone.M3 });
+                Assert.DoesNotContain(ok.Violations, v => v.Kind == Violation.RefinementCoincidence);
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
             }
-            finally { QualityMesh2.Refiner.KeepChainsApartForTests = null; }
-            var ok = Oracle.Check(input, new QualityMesh2Candidate().Run(input), new OracleExpect { Milestone = Milestone.M3 });
-            Assert.DoesNotContain(ok.Violations, v => v.Kind == Violation.RefinementCoincidence);
         }
 
         public static IEnumerable<object[]> Similarities() => Similarity.All2D().Select(s => new object[] { s.Name });

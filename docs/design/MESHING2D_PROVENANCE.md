@@ -20,7 +20,7 @@ Literature (full references in [SOURCES.md](../SOURCES.md), section 2D meshing):
 - [LL86] D. T. Lee, A. K. Lin, *Generalized Delaunay triangulations for planar graphs*, DCG 1, 1986; [C89] L. P. Chew, *Constrained Delaunay triangulations*, Algorithmica 4, 1989.
 - [S93] S. W. Sloan, *A fast algorithm for generating constrained Delaunay triangulations*, Computers & Structures 47(3), 1993 (segment recovery by flips).
 - [R95] J. Ruppert, *A Delaunay refinement algorithm for quality 2-dimensional mesh generation*, J. Algorithms 18(3), 1995.
-- [U04] A. Üngör, *Off-centers: a new type of Steiner points for computing size-optimal quality-guaranteed Delaunay triangulations*, LATIN 2004.
+- [U04] A. Üngör, *Off-centers: a new type of Steiner points for computing size-optimal quality-guaranteed Delaunay triangulations*, LATIN 2004; journal version Computational Geometry 42(2), 2009, 109-118.
 - [S02] J. R. Shewchuk, *Delaunay refinement algorithms for triangular mesh generation*, CGTA 22, 2002: §3 (Ruppert, encroachment), §4.1 (concentric shells), §4 (small input angles). Diametral lenses: section 6.4 ("Terminator Chew", pp. 36-38) of the draft of May 21, 2001, read for the lens definition and its bound (owner allowed the host, 2026-11-02).
 - [S02-6] [S02] §6.2-6.5, §7 and Appendix A (small input angles: concentric shells, the conservative cure of §6.2 for subsegments encroached by
   segment vertices, the Terminator, Theorems 11 and 12, Terminator Chew, the pseudocode, the convex-hull caveat of Fig. 40): read by the
@@ -44,6 +44,7 @@ Literature (full references in [SOURCES.md](../SOURCES.md), section 2D meshing):
 - [H91] D. Hilbert 1891; [B71] A. R. Butz, IEEE Trans. Computers 1971 (Hilbert index).
 - [Sh97] J. R. Shewchuk, *Adaptive precision floating-point arithmetic and fast robust geometric predicates*, DCG 18, 1997 (the library's `ExactPredicates`).
 - [GG26] Geogram (Inria, BSD-3), commit 16440c45, read 2026-11-17 for the survey [GEOGRAM_SURVEY_2026-11.md](../research/GEOGRAM_SURVEY_2026-11.md) by a session that did not change the mesher; ideas only, nothing built from it. Read (header checked first): `src/lib/geogram/delaunay/CDT_2d.h` lines 1-800, 1000-1100, 1300-1380, 1520-1751 (the rest seen only as a grep outline of declarations); `CDT_2d.cpp` lines 1-1160, 1309-1452, 1520-1770, 1990-2019 (1160-1309, 1453-1519, 1770-1990 not read, function signatures seen by grep); `LFS.h` and `LFS.cpp` in full. `delaunay_triangle.*` and `third_party/triangle` were not opened. A later change that takes an idea from it (crossings from the original input segments, section 2a idea A2) names this entry. No implementation was made from it, so SOURCES.md has no row for it yet; a change that uses it adds one.
+- [MI17] MeshImp (A. Abdelkader, UC Davis, BSD 2-Clause; LICENSE.md and the headers of `src/` checked 2026-11-30), read 2026-11-30 to compare the region of the (2,1) move of `QualityMesh2.CoarseningRounds` (#1989); read, not ported: `src/constraint/Constraints.cpp` (`Direction`, `Delaunay`, `MinMaxAngle`) and `src/operator/Operator.cpp` (`Ejection`, `Sampler` outline). Nothing under `data/` was opened. The sources row in `docs/sources/meshing-and-repair.md` names it.
 
 ## M1: `comp_geom/DelaunayKernel2.cs`, `DelaunayMesh2.cs`, `TriangulationMesh2.cs`, `Triangulation2Result.cs`
 

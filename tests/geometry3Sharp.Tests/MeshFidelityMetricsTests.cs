@@ -12,7 +12,7 @@ namespace geometry3Sharp.Tests
     /// MeshTopologySummary: analytic cases, and the cases Hausdorff distance and volume IoU do not see
     /// (lifted half, reversed patch, bevelled edge, closed handle).
     /// </summary>
-    public class MeshFidelityMetricsTests
+    public class MeshFidelityMetricsTests : IClassFixture<MeshFidelityMetricsTests.StalledFixture>
     {
         // n x n grid of quads in [x0, x1] x [0, 1] at height z, normal +z
         static DMesh3 Plate(double x0, double x1, double z, int n)
@@ -952,14 +952,32 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1.0, f.OuterVolumeIoU);
         }
 
-        [Fact]
-        public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll()
+        // the stalled reference and its identity result: computed once in the class fixture (outside the time of the rows)
+        public sealed class StalledFixture
         {
-            DMesh3 reference = StalledReference(60, out DMesh3 box);
-            var baseF = new MeshFidelityMetrics(reference, box) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
-            Assert.True(baseF.Compute());
-            Assert.False(baseF.OuterFacesConverged);
-            foreach (Similarity s in Similarity.All()) {
+            public readonly DMesh3 Reference, Box;
+            public readonly MeshFidelityMetrics Identity;
+            public StalledFixture()
+            {
+                Reference = StalledReference(60, out Box);
+                Identity = new MeshFidelityMetrics(Reference, Box) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
+                Assert.True(Identity.Compute());
+                Assert.False(Identity.OuterFacesConverged);
+            }
+        }
+
+        readonly StalledFixture stalled;
+        public MeshFidelityMetricsTests(StalledFixture stalled) { this.stalled = stalled; }
+
+        // (a row per similarity, #1928: the loop over Similarity.All() took 4 s alone in one test; the identity result comes from the class fixture)
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void OuterVolumeIoU_StalledRounds_InvariantUnderSimilarityAll(string name)
+        {
+            DMesh3 reference = stalled.Reference, box = stalled.Box;
+            MeshFidelityMetrics baseF = stalled.Identity;
+            Similarity s = Similarity.ByName(name);
+            {
                 var f = new MeshFidelityMetrics(Invariance.Transformed(reference, s), Invariance.Transformed(box, s)) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 2000, Curvature = false };
                 Assert.True(f.Compute(), s.Name);
                 Assert.False(f.OuterFacesConverged, s.Name);
@@ -1331,24 +1349,31 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Trait("Category", "Slow")]
+        // a quarter of the default samples (the six runs at the defaults took 7 s): still several chunks for the parallel path
+        static MeshFidelityMetrics Fewer(DMesh3 reference, DMesh3 mesh, bool parallel = true, int seed = -1)
+        {
+            var f = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = 12500, EdgeSamples = 2500, VolumeSamples = 25000, Parallel = parallel };
+            if (seed >= 0) f.Seed = seed;
+            return f;
+        }
+
         [Fact]
         public void Determinism_ParallelEqualsSerial_RepeatedRuns()
         {
             DMesh3 reference, mesh;
             Pair(out reference, out mesh);
-            var p = new MeshFidelityMetrics(reference, mesh);
+            var p = Fewer(reference, mesh);
             Assert.True(p.Compute());
-            var s = new MeshFidelityMetrics(reference, mesh) { Parallel = false };
+            var s = Fewer(reference, mesh, parallel: false);
             Assert.True(s.Compute());
             AssertBitEqual(Values(p), Values(s));
             for (int k = 0; k < 3; ++k) {
-                var r = new MeshFidelityMetrics(reference, mesh);
+                var r = Fewer(reference, mesh);
                 Assert.True(r.Compute());
                 AssertBitEqual(Values(p), Values(r));
             }
             // another seed gives other samples, but about the same values
-            var other = new MeshFidelityMetrics(reference, mesh) { Seed = 7 };
+            var other = Fewer(reference, mesh, seed: 7);
             Assert.True(other.Compute());
             Assert.NotEqual(p.Chamfer, other.Chamfer);
             Assert.InRange(other.Chamfer, p.Chamfer * 0.95, p.Chamfer * 1.05);

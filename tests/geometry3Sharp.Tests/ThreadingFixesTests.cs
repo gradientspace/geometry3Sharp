@@ -344,8 +344,12 @@ namespace geometry3Sharp.Tests
             ResultChecks.AssertValid(serialMesh, "serial");
             List<string> serial = TriangleSet(serialMesh);
             Assert.True(serial.Count > 1000);
-            for (int k = 0; k < 4; ++k)
-                Assert.True(serial.SequenceEqual(TriangleSet(run(true))), "parallel run " + k);
+            for (int k = 0; k < 4; ++k) {
+                DMesh3 par = run(true);
+                Assert.True(serial.SequenceEqual(TriangleSet(par)), "parallel run " + k);
+                // and the ids and order of the serial path (#1877)
+                Assert.Equal("", Invariance.Difference(serialMesh, par));
+            }
         }
 
         [Fact]
