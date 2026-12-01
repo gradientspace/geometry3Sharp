@@ -154,11 +154,27 @@ made fan) stops the coarsening for the run with a diagnostic. Cost: about linear
 rounds; on 200k (`p/area-130000`) at 20 / 30 / 33°: 163 886 / 168 361 / 169 157 triangles in 7.8 / 7.5 / 8.4 s with the idle rule,
 163 558 / 167 987 / 168 695 in 37 / 39 / 71 s before. On the 56 default cases of the `angles` benchmark nothing changes.
 Measured and not built (#1990): a frontier across rounds (only vertices whose neighbourhood changed are tried again) gives the same
-results but no gain, since the smoothing moves about 70 % of the vertices in every round; smoothing only near removals after the
-first round: about 4.8 s for about 1 % more triangles (a possible later opt-in). The idle rule is a stopping rule: each round
-still visits every vertex, and a run that keeps removing one in a thousand Steiner vertices per round can use all
-`CoarseningRounds`; scaled linearly, about 500k triangles would pass 20 s again. The open follow-up of #1990 is a worklist across
-rounds that pays off, which needs the smoothing to settle or to run only near removals.
+results but no gain, since the smoothing moves about 70 % of the vertices in every round. The idle rule is a stopping rule: each
+round still visits every vertex, and a run that keeps removing one in a thousand Steiner vertices per round can use all
+`CoarseningRounds`; scaled linearly, about 500k triangles would pass 20 s again.
+
+**Opt-in `CoarseningLocalSmoothing` (2026-12-01, #1990).** After the first round the smoothing moves only vertices near the
+removals and (2,1) moves, and each pass tries only the vertices whose neighbourhood changed since it last tried them (one flag per
+vertex and pass, set from the kernel's written slots: the vertices of the changed triangles, of the triangles sharing an edge with
+them, and their neighbours for the (2,1) move; a smoothing move sets the flags of the removal and the (2,1) move only). Every
+decision of the three passes reads only that neighbourhood, so the frontier alone is exact: with the global smoothing kept (a test
+switch) it gives the default's mesh bit for bit. Measured with 100 rounds:
+
+| case | default | `CoarseningLocalSmoothing` |
+|---|---|---|
+| p/area-130000 (200k triangles) at 20° | 163 886 triangles, 7.7 s | 165 226 (+0.82 %), 4.7 s |
+| at 30° | 168 361, 8.8 s | 169 571 (+0.72 %), 5.5 s |
+| at 33° | 169 157, 9.2 s | 170 291 (+0.67 %), 6.0 s |
+| the 56 default cases of `angles` | 14 753 triangles, 1.7 s | 15 065 (+2.1 %), 1.6 s |
+| the unit square at area 1/4000, 20°: vertices tried by the passes | 75 663 | 24 938 |
+
+The default is unchanged. Not on the snap grid (its pixel checks reach beyond a vertex's neighbourhood; the option is ignored
+there). A default change would be an owner decision with corpus and Herne numbers.
 Refinement never runs again after a coarsening step, so termination is that of refinement plus a bounded number of passes.
 
 **Results** (100 rounds; `benchmarks/Meshing2Benchmark/perf/angles-coarsen-2026-11-30-net10.txt`, every run judged ok, both modes):

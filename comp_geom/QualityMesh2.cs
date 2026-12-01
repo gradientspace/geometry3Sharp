@@ -140,6 +140,16 @@ namespace g3
         /// </summary>
         public int CoarseningRounds;
 
+        /// <summary>
+        /// Opt-in for <see cref="CoarseningRounds"/> (default false: every round visits every vertex): after the first round, the
+        /// smoothing moves only vertices near the removals and (2,1) moves of the rounds, and each pass tries only the vertices whose
+        /// neighbourhood changed since that pass last tried them. The later rounds then cost in proportion to what changes, not to
+        /// the mesh (#1990); the result has somewhat more triangles than with the global smoothing (about 1 % on 200k triangles, up
+        /// to 2 % on small meshes, for a quarter to a half of the time; docs/design/MESHING2D_GRADED_SEEDING.md). Every bound is kept
+        /// as with the default; deterministic. Ignored on the snap grid (its pixel checks reach beyond a vertex's neighbourhood).
+        /// </summary>
+        public bool CoarseningLocalSmoothing;
+
         /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, an invalid WedgeTolerance, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
         /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
@@ -944,6 +954,11 @@ namespace g3
                     // steps that free nothing, measured 2026-11-30. A round is idle when it removes fewer than ceil(S / IdleRemovalRatio) of
                     // the S live Steiner vertices, at least one: the rounds stop on small relative progress (#1990: on 200 000 triangles
                     // the rounds 10 to 30 removed 220 triangles in 18 s). Integers only: the same rounds at every 2^k scale)
+                    if ((options.CoarseningLocalSmoothing || FrontierOnlyForTests) && grid == null) {
+                        coarseDirty = new byte[k.VertexCount + 16];
+                        for (int v = 0; v < coarseDirty.Length; ++v) coarseDirty[v] = DirtyAll;
+                        k.Dirty = new List<int>();
+                    }
                     for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
                         CoarseningRoundsRunForTests = round + 1;
                         int removed = ReduceSteiner();
@@ -954,6 +969,7 @@ namespace g3
                         idle = IdleRound(removed, LiveSteinerCount()) ? idle + 1 : 0;
                         if ((moved == 0 && removed == 0) || idle >= 2) break;
                     }
+                    coarseDirty = null; k.Dirty = null;
                 }
                 if (options.SmoothingPasses > 0) SmoothSteiner();
                 return null;
@@ -990,6 +1006,77 @@ namespace g3
             }
 
             /// <summary>
+            /// The frontier of <see cref="QualityMesh2.CoarseningLocalSmoothing"/>: per vertex, one bit per pass (removal, (2,1) move,
+            /// smoothing), set while the vertex's neighbourhood changed since that pass last tried it. Every decision of the three passes
+            /// reads only the triangles at the vertex and those sharing an edge with them (the (2,1) move: also those of its neighbours),
+            /// so a vertex whose bit is clear would be refused again: skipping it changes nothing. The smoothing bit is set only by
+            /// removals and (2,1) moves, not by the smoothing's own moves: that is the local smoothing (after the first round, which tries
+            /// every vertex). Null when the option is off and on the snap grid (every vertex is tried).
+            /// </summary>
+            byte[] coarseDirty;
+            const byte DirtyReduce = 1, DirtySift = 2, DirtyOdt = 4, DirtyAll = 7;
+
+            /// <summary> v is to be tried by the pass of <paramref name="bit"/> (clears the bit: it is tried now) </summary>
+            bool TakeDirty(int v, byte bit)
+            {
+                if (coarseDirty == null || v >= coarseDirty.Length) return true;
+                if ((coarseDirty[v] & bit) == 0) return false;
+                coarseDirty[v] &= (byte)~bit;
+                return true;
+            }
+
+            void MarkDirty(int v, byte bits)
+            {
+                if (v < 0 || v == k.Infinite) return;
+                if (v >= coarseDirty.Length) {
+                    int old = coarseDirty.Length;
+                    Array.Resize(ref coarseDirty, Math.Max(v + 1, 2 * old));
+                    for (int i = old; i < coarseDirty.Length; ++i) coarseDirty[i] = DirtyAll;
+                }
+                coarseDirty[v] |= bits;
+            }
+
+            /// <summary>
+            /// Marks the neighbourhood of every triangle slot the kernel wrote since the last call (k.Dirty) and of the star of
+            /// <paramref name="moved"/> (a vertex the smoothing moved, or -1): the vertices of those triangles and of the triangles sharing
+            /// an edge with them, and their neighbours for the (2,1) move (a pair is tried from its smaller vertex). A smoothing move marks
+            /// the removal and the (2,1) move only
+            /// </summary>
+            void FlushChanges(int moved)
+            {
+                if (coarseDirty == null) return;
+                var touched = coarseTouched; touched.Clear();
+                void Around(int t)
+                {
+                    if (t < 0 || t >= k.TriangleSlots) return;
+                    for (int j = 0; j < 3; ++j) {
+                        int e = 3 * t + j;
+                        touched.Add(k.V[e]);
+                        int f = k.H[e];
+                        if (f >= 0) touched.Add(k.V[Prev(f)]);
+                    }
+                }
+                foreach (int t in k.Dirty) Around(t);
+                k.Dirty.Clear();
+                if (moved >= 0) foreach (int e in k.Star(moved)) Around(e / 3);
+                byte bits = moved >= 0 && !FrontierOnlyForTests ? (byte)(DirtyReduce | DirtySift) : DirtyAll;
+                for (int i = 0; i < touched.Count; ++i) {
+                    int v = touched[i];
+                    if (v < 0 || v == k.Infinite || v >= k.VertexCount) continue;
+                    MarkDirty(v, bits);
+                    foreach (int e in k.Star(v)) MarkDirty(k.V[Next(e)], DirtySift);
+                }
+            }
+
+            readonly List<int> coarseTouched = new List<int>(64);
+
+            /// <summary> tests only (per thread): the frontier with the global smoothing (a smoothing move marks every pass); the result
+            /// must be the default's bit for bit </summary>
+            [ThreadStatic] internal static bool FrontierOnlyForTests;
+            /// <summary> tests only (per thread): the vertices the coarsening's three passes tried, summed over the runs </summary>
+            [ThreadStatic] internal static long CoarseningTriesForTests;
+
+            /// <summary>
             /// Post-refinement Steiner-point reduction (spec O14): deterministically removes redundant free interior
             /// Steiner vertices when the exact Delaunay retriangulation of their star polygon satisfies every active
             /// minimum-angle, area, non-encroachment, and Delaunay constraint. Disabled when SizeFunction is set.
@@ -1004,6 +1091,7 @@ namespace g3
                 var frontier = new List<int>(vc - firstSteiner);
                 for (int v = firstSteiner; v < vc; ++v)
                     if (v != k.Infinite) frontier.Add(v);
+                bool first = true;
                 var nextFrontier = new List<int>(64);
                 var inNext = new bool[vc];
                 var neighbors = new List<int>(32);
@@ -1014,6 +1102,11 @@ namespace g3
                     for (int fi = 0; fi < frontier.Count; ++fi) {
                         if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
                         int v = frontier[fi];
+                        // (with the local smoothing, the first sweep tries only the vertices whose neighbourhood changed since their last try,
+                        // read when they are reached: a removal before them in this sweep marks them; the later sweeps try what the removals
+                        // collected)
+                        if (first) { if (!TakeDirty(v, DirtyReduce)) continue; } else TakeDirty(v, DirtyReduce);
+                        ++CoarseningTriesForTests;
                         neighbors.Clear();
 
                         bool deleted = k.DeleteVertexIf(v, (tV, tH, outer, outerSeg, m, tag) => {
@@ -1069,6 +1162,7 @@ namespace g3
                         }, maxStarDegree);
 
                         if (deleted) {
+                            FlushChanges(-1);
                             ++removed;
                             for (int ni = 0; ni < neighbors.Count; ++ni) {
                                 int u = neighbors[ni];
@@ -1079,6 +1173,7 @@ namespace g3
                             }
                         }
                     }
+                    first = false;
                     if (nextFrontier.Count == 0) break;
                     nextFrontier.Sort();
                     for (int i = 0; i < nextFrontier.Count; ++i) inNext[nextFrontier[i]] = false;
@@ -1381,7 +1476,8 @@ namespace g3
                 int moved = 0, checkedCount = 0;
                 for (int v = firstSteiner; v < k.VertexCount; ++v) {
                     if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
-                    if (v == k.Infinite) continue;
+                    if (v == k.Infinite || !TakeDirty(v, DirtyOdt)) continue;
+                    ++CoarseningTriesForTests;
                     star.Clear();
                     bool free = true;
                     foreach (int e in k.Star(v)) {
@@ -1432,6 +1528,7 @@ namespace g3
                             pixels[v] = (grid.Pixel(cand.x), grid.Pixel(cand.y));
                         }
                         if (b.heights != null) b.SetHeightOnReference(v);
+                        FlushChanges(v);
                         ++moved;
                         break;
                     }
@@ -1492,13 +1589,15 @@ namespace g3
                 for (int v = firstSteiner; v < k.VertexCount; ++v) {
                     if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
                     if (siftAborted) return sifted;
-                    if (v == k.Infinite || !FreeSteiner(v)) continue;
+                    if (v == k.Infinite || !TakeDirty(v, DirtySift)) continue;
+                    ++CoarseningTriesForTests;
+                    if (!FreeSteiner(v)) continue;
                     nbrs.Clear();
                     foreach (int e in k.Star(v)) nbrs.Add(k.V[Next(e)]);
                     for (int ni = 0; ni < nbrs.Count; ++ni) {
                         int w = nbrs[ni];
                         if (w <= v || !FreeSteiner(w)) continue;
-                        if (TrySift(v, w, cav, next, outerOf, ring, cands)) { ++sifted; break; }
+                        if (TrySift(v, w, cav, next, outerOf, ring, cands)) { FlushChanges(-1); ++sifted; break; }
                         if (siftAborted) return sifted;
                     }
                 }
