@@ -85,17 +85,19 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void FarApartPlates_TheRepairsResultVolumeIoU_ShowsTheBlob()
+        public void FarApartPlates_TheRepairDoesNotAcceptTheBlob()
         {
-            // #1985's scene: MeshRobustRepair with the exact resolve off returns a wrap blob of volume about 83 (the plates about 4.3); ResultVolumeIoU
-            // read 1.
+            // #1985's scene: MeshRobustRepair with the exact resolve off returned a wrap blob of volume about 83 (the plates about 4.3) with
+            // Apply() true, and ResultVolumeIoU read 1. Since #1987 the wrap is judged by parts and refused (WrapPartNotKept): Apply() is false,
+            // no wrap is returned, and no blob is accepted. (The volume IoU of such a blob against the plates, which ResultVolumeIoU would read,
+            // is FarApartPlates_ABlobOfTenTimesTheVolume_IsNotOneAnyMore: below 0.2.)
             var rr = new MeshRobustRepair(PlateScene(32)) { ExactResolve = false, SolidifyResolution = 16, MeasureResultVolumeIoU = true };
-            // (#1994: the scene is oriented right, so the volume check refuses the wrap blob, which it accepted by the closed parts' fallback: Apply() is false,
-            // "not repaired"; the number is measured all the same)
             Assert.False(rr.Apply());
-            Assert.Equal("not repaired", rr.ResultReason);
-            // (ResultVolumeIoU is NaN for a result that is not taken; the number of the blob is FarApartPlates_ABlobOfTenTimesTheVolume_IsNotOneAnyMore)
-            Assert.True(double.IsNaN(rr.ResultVolumeIoU));
+            Assert.Equal(MeshRobustRepair.WrapPartNotKept, rr.WrapReason);
+            Assert.False(rr.UsedAlphaWrap);
+            Assert.True(Invariance.Volume(rr.Mesh) < 40, "volume " + Invariance.Volume(rr.Mesh));
+            // (no result taken: not measured; a blob taken would read below 0.2, never 1)
+            Assert.True(double.IsNaN(rr.ResultVolumeIoU), "ResultVolumeIoU " + rr.ResultVolumeIoU);
         }
 
         [Fact]
