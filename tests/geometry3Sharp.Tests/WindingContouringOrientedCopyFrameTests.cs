@@ -81,5 +81,44 @@ namespace geometry3Sharp.Tests
             output.WriteLine($"{parts} parts, {name}: {rev} of {scene.TriangleCount} triangles reversed");
             Assert.Equal(0, rev);
         }
+
+        // the copy is the scene's, scaled, in the 2^k frames: bit for bit, as the decision does not depend on the frame
+        [Theory]
+        [InlineData(16)]
+        [InlineData(32)]
+        public void OpenPlateScene_Pow2Frames_GiveTheSameCopy_BitForBit(int parts)
+        {
+            DMesh3 scene = PlateScene(parts), reference = WindingContouring.OrientedCopy(scene);
+            foreach (var s in Similarity.All().Where(f => f.IsExact)) {
+                DMesh3 copy = WindingContouring.OrientedCopy(Invariance.Transformed(scene, s));
+                Assert.Equal("", Invariance.Difference(reference, Invariance.MappedBack(copy, s)));
+            }
+        }
+
+        // the whole scene inside out: its closed components are inside out for themselves and are reversed in every frame (36 triangles per part: three
+        // boxes); the open box of a part has no volume of its own and stays as given (the same in every frame)
+        [Theory]
+        [MemberData(nameof(Cases))]
+        public void InsideOutOpenPlateScene_IsReversedAsAWhole_InAnyFrame(int parts, string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            DMesh3 outward = Invariance.Transformed(PlateScene(parts), s);
+            DMesh3 inside = new DMesh3(outward);
+            inside.ReverseOrientation(false);
+            DMesh3 copy = WindingContouring.OrientedCopy(inside);
+            Assert.Equal(36 * parts, Reversed(inside, copy));
+        }
+
+        // without a closed component the old rule stays: an open box inside out as a whole (its flux relative to the center) is reversed, an outward one is not
+        [Fact]
+        public void OnlyOpenParts_KeepTheRuleOfTheWholeVolume()
+        {
+            DMesh3 box = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 2, 3)) }.Generate().MakeDMesh();
+            box.RemoveTriangle(3, true, false);
+            Assert.Equal(0, Reversed(box, WindingContouring.OrientedCopy(box)));
+            DMesh3 inside = new DMesh3(box);
+            inside.ReverseOrientation(false);
+            Assert.Equal(inside.TriangleCount, Reversed(inside, WindingContouring.OrientedCopy(inside)));
+        }
     }
 }

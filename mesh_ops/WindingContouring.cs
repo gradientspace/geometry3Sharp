@@ -141,10 +141,43 @@ namespace gs
             foreach (int[] comp in flagged)
                 foreach (int tid in comp)
                     copy.ReverseTriOrientation(tid);
-            Vector3d c = copy.CachedBounds.Center;
-            if (MeshMeasurements.VolumeArea(copy, copy.TriangleIndices(), (vid) => copy.GetVertex(vid) - c).x < 0)
+            if (InsideOutAsAWhole(copy))
                 copy.ReverseOrientation(false);
             return copy;
+        }
+
+        /// <summary>
+        /// Is the whole mesh inside out (to be reversed by OrientedCopy, #1994)? By the total signed volume of its closed components,
+        /// each relative to the center of its own bounds (a closed surface has one volume whatever the origin; the sum is the same in every
+        /// frame). Open parts do not count: the volume of an open surface is the flux of its hole, hole area times the distance from the
+        /// origin, which for far-apart open parts swamps the solids and decides by the scene and the frame. Without a closed component:
+        /// by the signed volume of the whole relative to the center of its bounds (for an open mesh it depends on that point).
+        /// </summary>
+        internal static bool InsideOutAsAWhole(DMesh3 mesh)
+        {
+            var comps = new MeshConnectedComponents(mesh);
+            comps.FindConnectedT();
+            double closedVolume = 0;
+            bool anyClosed = false;
+            foreach (var comp in comps.Components) {
+                bool closed = true;
+                foreach (int tid in comp.Indices) {
+                    Index3i te = mesh.GetTriEdges(tid);
+                    if (mesh.IsBoundaryEdge(te.a) || mesh.IsBoundaryEdge(te.b) || mesh.IsBoundaryEdge(te.c)) { closed = false; break; }
+                }
+                if (closed == false)
+                    continue;
+                var box = AxisAlignedBox3d.Empty;
+                foreach (int tid in comp.Indices)
+                    box.Contain(mesh.GetTriBounds(tid));
+                Vector3d c = box.Center;
+                closedVolume += MeshMeasurements.VolumeArea(mesh, comp.Indices, (vid) => mesh.GetVertex(vid) - c).x;
+                anyClosed = true;
+            }
+            if (anyClosed)
+                return closedVolume < 0;
+            Vector3d center = MeshRepairMetrics.TriangleBounds(mesh).Center;   // (= the bounds of the mesh without unused vertices)
+            return MeshMeasurements.VolumeArea(mesh, mesh.TriangleIndices(), (vid) => mesh.GetVertex(vid) - center).x < 0;
         }
 
         static DMesh3 oriented_copy(DMesh3 m, bool count, out int flippedByNesting)
@@ -157,8 +190,7 @@ namespace gs
                 foreach (int tid in comp)
                     copy.ReverseTriOrientation(tid);
             }
-            Vector3d c = copy.CachedBounds.Center;
-            if (MeshMeasurements.VolumeArea(copy, copy.TriangleIndices(), (vid) => copy.GetVertex(vid) - c).x < 0)
+            if (InsideOutAsAWhole(copy))
                 copy.ReverseOrientation(false);
             return copy;
         }
@@ -1152,7 +1184,7 @@ namespace gs
         {
             var comps = new MeshConnectedComponents(mesh);
             comps.FindConnectedT();
-            Vector3d center = mesh.CachedBounds.Center;
+            Vector3d center = MeshRepairMetrics.TriangleBounds(mesh).Center;   // (= the bounds of the mesh without unused vertices)
             int removed = 0;
             foreach (var c in comps.Components) {
                 bool closed = true;

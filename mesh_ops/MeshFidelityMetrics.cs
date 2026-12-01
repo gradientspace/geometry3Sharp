@@ -423,14 +423,13 @@ namespace gs
         }
 
         // VolumeIoU (solid of the whole reference) and OuterVolumeIoU (solid of its outer faces) against the mesh's solid;
-        // the reference reversed as a whole if its signed volume is negative (relative to the center of its triangles' bounds,
-        // as WindingContouring.OrientedCopy decides it for a mesh without unused vertices: for an open reference the sign
+        // the reference reversed as a whole if WindingContouring.InsideOutAsAWhole says so (as OrientedCopy decides it: by the signed volume of
+        // its closed components, #1994; without one by the volume of the whole relative to the center of its bounds, which for an open reference
         // depends on that point, and near zero it can change with rounding)
         void volume_ious(DMesh3 reference, DMesh3 mesh, Surface meshSurface, double size, double degenerateArea)
         {
             DMesh3 oriented = reference;
-            Vector3d bc = MeshRepairMetrics.TriangleBounds(reference).Center;
-            if (MeshMeasurements.VolumeArea(reference, reference.TriangleIndices(), (vid) => reference.GetVertex(vid) - bc).x < 0) {
+            if (WindingContouring.InsideOutAsAWhole(reference)) {
                 oriented = new DMesh3(reference, false, MeshComponents.None);
                 oriented.ReverseOrientation(false);
             }
