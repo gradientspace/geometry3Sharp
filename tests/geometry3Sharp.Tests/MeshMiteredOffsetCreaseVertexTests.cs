@@ -163,5 +163,66 @@ namespace geometry3Sharp.Tests
             }
             Assert.True(exactFrames > 0);
         }
+
+        // the Inward offset of the same defect on a REFLEX straight crease: an L-shaped prism whose reflex vertical edge has a vertex in its middle (both adjacent faces split), rotated
+        // and shuffled: the wedges of the two collinear halves (the negative side, isNegSide) must share their cap as well. (seed, variant, d) each failed on master
+        static DMesh3 LPrismWithCreaseVertex(int seed, int variant)
+        {
+            var rng = new Random(seed);
+            var P = new[] { new Vector2d(0, 0), new Vector2d(2, 0), new Vector2d(2, 1), new Vector2d(1, 1), new Vector2d(1, 2), new Vector2d(0, 2) };
+            var m = new DMesh3();
+            int n = P.Length;
+            var lo = new int[n]; var hi = new int[n];
+            for (int i = 0; i < n; ++i) { lo[i] = m.AppendVertex(new Vector3d(P[i].x, P[i].y, 0)); hi[i] = m.AppendVertex(new Vector3d(P[i].x, P[i].y, 1)); }
+            int mid = m.AppendVertex(new Vector3d(1, 1, 0.3 + 0.1 * variant));
+            var tris = new List<Index3i>();
+            int[][] fan = { new[] { 0, 1, 2 }, new[] { 0, 2, 3 }, new[] { 0, 3, 4 }, new[] { 0, 4, 5 } };
+            foreach (var f in fan) { tris.Add(new Index3i(lo[f[0]], lo[f[2]], lo[f[1]])); tris.Add(new Index3i(hi[f[0]], hi[f[1]], hi[f[2]])); }
+            for (int i = 0; i < n; ++i)
+            {
+                int j = (i + 1) % n;
+                if (i == 2) { tris.Add(new Index3i(lo[2], lo[3], mid)); tris.Add(new Index3i(lo[2], mid, hi[2])); tris.Add(new Index3i(hi[2], mid, hi[3])); }
+                else if (i == 3) { tris.Add(new Index3i(lo[3], lo[4], hi[4])); tris.Add(new Index3i(lo[3], hi[4], mid)); tris.Add(new Index3i(mid, hi[4], hi[3])); }
+                else { tris.Add(new Index3i(lo[i], lo[j], hi[j])); tris.Add(new Index3i(lo[i], hi[j], hi[i])); }
+            }
+            var rr = new Random(seed * 7 + variant);
+            foreach (var f in tris.OrderBy(_ => rr.Next()))
+            {
+                int k = rr.Next(3);
+                m.AppendTriangle(k == 0 ? f.a : k == 1 ? f.b : f.c, k == 0 ? f.b : k == 1 ? f.c : f.a, k == 0 ? f.c : k == 1 ? f.a : f.b);
+            }
+            Vector3d ax = new Vector3d(rng.NextDouble() - .5, rng.NextDouble() - .5, rng.NextDouble() - .5).Normalized;
+            var q = new Quaterniond(ax, 360.0 * rng.NextDouble());
+            foreach (int vid in m.VertexIndices().ToList()) m.SetVertex(vid, q * m.GetVertex(vid));
+            return m;
+        }
+
+        [Theory]
+        [InlineData(1, 0, 0.05)]
+        [InlineData(1, 0, 0.11)]
+        [InlineData(2, 0, 0.11)]
+        [InlineData(2, 2, 0.11)]
+        [InlineData(4, 2, 0.11)]
+        [InlineData(5, 0, 0.11)]
+        [InlineData(10, 1, 0.05)]
+        [InlineData(10, 2, 0.11)]
+        public void ReflexCreaseVertex_Inward_Succeeds(int seed, int variant, double d)
+        {
+            DMesh3 mesh = LPrismWithCreaseVertex(seed, variant);
+            Assert.True(mesh.IsClosed());
+            double volume = Invariance.Volume(mesh);
+            Assert.InRange(volume, 2.999999, 3.000001);
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetEnabled = false };
+            Assert.True(op.Compute(), $"seed {seed} variant {variant} d {d}: {op.Status} {op.Error}");
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(op.Result, checkSelfIntersections: true));
+            // the inset lies inside the input and its surface is at least 0.9 d from it
+            Assert.True(Invariance.Volume(op.Result) < volume);
+            var tree = new DMeshAABBTree3(mesh, true);
+            foreach (int v in op.Result.VertexIndices())
+            {
+                tree.FindNearestTriangleByClosestPoint(op.Result.GetVertex(v), out double dist);
+                Assert.True(dist >= 0.9 * d, $"seed {seed} variant {variant} d {d}: vertex at {dist / d} d");
+            }
+        }
     }
 }

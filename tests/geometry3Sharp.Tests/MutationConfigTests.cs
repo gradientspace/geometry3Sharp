@@ -25,6 +25,7 @@ namespace geometry3Sharp.Tests
                 "static void pair_nonmanifold_shell_edge(", "bool try_coupled_edge_collapse(", "int pick_absorption_target(" },
             ["mesh_ops/PolyhedralEnvelope.cs"] = new[] { "void add(", "static long bit_length(", "public bool ContainsTriangle(" },
             ["mesh_ops/ExactMeshGeodesicDistance.cs"] = new[] { "void Add(" },
+            ["mesh_ops/PolyhedralGeodesicDistance.cs"] = new[] { "double Len(", "int PopMin(", "void MakeChild(", "internal static double OpeningCharge(" },
             ["math/ExactPredicates.cs"] = new[] { "static void negate128(" },
             // (generated: a regeneration that moves the split fails here, then move the span of bisector-1 / -2)
             ["math/Generated/BisectorPredicates.cs"] = new[] { "internal static int DetSitesNormal(ref FixedPoint3 o," },
