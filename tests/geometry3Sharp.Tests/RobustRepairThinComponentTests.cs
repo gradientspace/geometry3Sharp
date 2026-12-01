@@ -12,10 +12,11 @@ namespace geometry3Sharp.Tests
     /// solid (a pseudo-solid): exactly flat in the identity frame (the exact union dropped it but kept its line imprinted), a sliver of a few
     /// hundredths of an ulp in a rotated frame (its slivers survived: area 6.6 instead of 6; far from the origin a separate sliver). The exact
     /// resolve now removes, before the union, the closed components of numerically zero volume (MeshRoundingRepair.numerically_zero_volume,
-    /// the rule of #1067: thinner than one ulp of their largest coordinate, decided exactly) and counts them (ThinComponentsRemoved). Real
-    /// plates, however thin, are many ulps thick and stay, in every frame and whatever the rounding settings (the review of #2000: a threshold
-    /// of the rounding bound dropped them). The geometry of the box + sheet case in every frame, with members of the base only, is in
-    /// RobustRepairPseudoSolidFrameTests.
+    /// the rule of #1067: thinner than one ulp of their largest coordinate, decided exactly) that come from no closed component of the input,
+    /// and counts them (ThinComponentsRemoved). Real plates are many ulps thick and stay in every frame and whatever the rounding settings
+    /// (the first review of #2000: a threshold of the rounding bound dropped them); small solids that the repair stage thins below one ulp
+    /// far from the origin come from closed input components and stay (the second review). The geometry of the box + sheet case in every
+    /// frame, with members of the base only, is in RobustRepairPseudoSolidFrameTests.
     /// </summary>
     public class RobustRepairThinComponentTests
     {
@@ -264,22 +265,149 @@ namespace geometry3Sharp.Tests
             Assert.Equal(m.TriangleCount, kept.TriangleCount);
         }
 
-        [Fact]
-        public void TheScaleDisparityResult_CarriesTheCount()
+        // the far-part scene of RobustRepairScaleDisparityTests (Apply() false with ScaleDisparity and the resolved mesh) with a flat closed
+        // tetrahedron at its first part. That path needs a closed input, and a pseudo-solid of the repair stage needs an open one, so the
+        // tetrahedron, a closed input component, is dropped here with the provenance off (ZeroVolumeProvenance, tests)
+        static DMesh3 FarSceneWithFlatTetrahedron()
         {
-            // the far-part scene of RobustRepairScaleDisparityTests (Apply() false with ScaleDisparity and the resolved mesh) with a flat
-            // closed tetrahedron at its first part: the resolve that gives that result removed it, and the counts say so
             DMesh3 scene = RobustRepairFarPartTests.Scene(1e8, 2);
             AxisAlignedBox3d first = MeshConnectedComponents.Separate(scene).Select(c => c.CachedBounds).OrderBy(b => b.Min.x).First();
             DMesh3 flat = FlatTetrahedron(0);
             MeshTransforms.Scale(flat, 0.25 * first.Width);
             MeshTransforms.Translate(flat, first.Center);
             MeshEditor.Append(scene, flat);
-            var r = new MeshRobustRepair(scene) { PassThroughCleanParts = false };
+            return scene;
+        }
+
+        [Fact]
+        public void TheScaleDisparityResult_CarriesTheCount()
+        {
+            var r = new MeshRobustRepair(FarSceneWithFlatTetrahedron()) { PassThroughCleanParts = false, ZeroVolumeProvenance = false };
             Assert.False(r.Apply());
             Assert.Equal(MeshRobustRepair.ScaleDisparity, r.ResultReason);
             Assert.Equal(1, r.ThinComponentsRemoved);
             Assert.True(r.ThinComponentsArea > 0);
+            // with the provenance (the default) the tetrahedron, a closed component of the input, is not dropped
+            var kept = new MeshRobustRepair(FarSceneWithFlatTetrahedron()) { PassThroughCleanParts = false };
+            kept.Apply();
+            Assert.Equal(0, kept.ThinComponentsRemoved);
+        }
+
+        [Fact]
+        public void Reuse_ScaleDisparityThenANormalRun_TheCountsAreReset()
+        {
+            var r = new MeshRobustRepair(FarSceneWithFlatTetrahedron()) { PassThroughCleanParts = false, ZeroVolumeProvenance = false };
+            Assert.False(r.Apply());
+            Assert.Equal(1, r.ThinComponentsRemoved);
+            r.Mesh = BoxAndPlate(1e-3);
+            Assert.True(r.Apply());
+            Assert.Equal(MeshRobustRepair.ResultPaths.ExactResolve, r.ResultPath);
+            Assert.Equal(0, r.ThinComponentsRemoved);
+            Assert.Equal(0.0, r.ThinComponentsArea);
+        }
+
+        [Theory]
+        // the review of #2000: far from the origin (3e10, ulp 3.8e-6) the repair stage thins a small real solid below one ulp (a bar of 2.6
+        // ulps became 0.64); it comes from a closed component of the input and is kept, as on master. Cubes of side 2e-5 and 1e-5 on the box's
+        // top corner, bars 0.5 x w x w through its top face (w/2 of them above)
+        [InlineData(false, 2e-5)]
+        [InlineData(false, 1e-5)]
+        [InlineData(true, 2e-5)]
+        [InlineData(true, 1e-5)]
+        public void SmallSolidsFarFromTheOrigin_ComeFromAClosedComponent_AreKept(bool bar, double w)
+        {
+            DMesh3 m = UnitBox();
+            if (bar)
+                MeshEditor.Append(m, Box(new Vector3d(0.5, 0.5, 1), new Vector3d(0.25, w / 2, w / 2)));
+            else
+                MeshEditor.Append(m, Box(new Vector3d(1, 1, 1), new Vector3d(w / 2, w / 2, w / 2)));
+            MeshTransforms.Translate(m, new Vector3d(3e10, 0, 0));
+            var r = new MeshRobustRepair(m);
+            r.Apply();
+            Assert.Equal(0, r.ThinComponentsRemoved);
+            // (the repair stage thins the bar: its top is at 1 + w/4 instead of 1 + w/2, as on master; a dropped part leaves the box's top, 1)
+            Assert.True(r.Mesh.CachedBounds.Max.z > 1 + w / 8, $"top {r.Mesh.CachedBounds.Max.z}");
+        }
+
+        [Fact]
+        public void TheLargestCoordinate_IsTakenOverAllThreeCorners()
+        {
+            // a closed tetrahedron whose apex (the largest coordinate, 2.5) is the third corner of every triangle it is in: 0.713 ulp of 2.5,
+            // removed; with the largest coordinate of the first two corners only (1.9) it would read 1.43 ulp and stay (review of #2000)
+            var tet = new DMesh3();
+            int v0 = tet.AppendVertex(new Vector3d(0, 0, 0)), v1 = tet.AppendVertex(new Vector3d(1.9, 0, 0)), v2 = tet.AppendVertex(new Vector3d(0, 1.9, 0)),
+                v3 = tet.AppendVertex(new Vector3d(2.5, 0.5, 1.5e-15));
+            tet.AppendTriangle(v0, v2, v1); tet.AppendTriangle(v0, v1, v3); tet.AppendTriangle(v1, v2, v3); tet.AppendTriangle(v2, v0, v3);
+            Assert.True(tet.IsClosed());
+            DMesh3 m = Box(new Vector3d(10.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5));
+            MeshEditor.Append(m, tet);
+            var log = new List<double>();
+            new MeshRobustRepair(new DMesh3()).DropThinComponents(m, out int removed, out _, log);
+            Assert.Equal(1, removed);
+            Assert.Contains(log, u => Math.Abs(u - 0.713) < 0.01);
+        }
+
+        [Fact]
+        public void AZeroVolumeComponent_ThatComesFromAClosedInputComponent_IsKept()
+        {
+            // provenance: the same flat tetrahedron next to the box goes without, stays with a vertex of a closed input component at one of its
+            // corners (the positions of ClosedComponentVertices), and goes again if the input component there is open
+            DMesh3 m = UnitBox();
+            MeshEditor.Append(m, FlatTetrahedron(2));
+            var r = new MeshRobustRepair(new DMesh3());
+            r.DropThinComponents(m, out int none, out _, null, () => new HashSet<Vector3d>());
+            Assert.Equal(1, none);
+            // (the box x 1 .. 2, y 1 .. 2: its corner (2, 1, 0) is the tetrahedron's vertex d, which is the first corner of none of its triangles,
+            // so every corner of every triangle is looked at)
+            DMesh3 closedInput = Box(new Vector3d(1.5, 1.5, 0.5), new Vector3d(0.5, 0.5, 0.5));
+            r.DropThinComponents(m, out int kept, out _, null, () => MeshRobustRepair.ClosedComponentVertices(closedInput));
+            Assert.Equal(0, kept);
+            DMesh3 openInput = new DMesh3(closedInput);
+            openInput.RemoveTriangle(openInput.TriangleIndices().First());
+            r.DropThinComponents(m, out int gone, out _, null, () => MeshRobustRepair.ClosedComponentVertices(openInput));
+            Assert.Equal(1, gone);
+        }
+
+        // a closed prism over a bowtie outline (two triangles that meet at a point, opposite orientation: signed volume 0, two real lobes of
+        // 0.25 each), height 1, at x0
+        static DMesh3 BowtiePrism(double x0)
+        {
+            var o = new[] { new Vector2d(0, 0), new Vector2d(1, 1), new Vector2d(1, 0), new Vector2d(0, 1) };
+            var m = new DMesh3();
+            for (int k = 0; k < 2; ++k)
+                foreach (Vector2d p in o)
+                    m.AppendVertex(new Vector3d(x0 + p.x, p.y, k));
+            // (the outline 0-1-2-3 crosses itself; each cap two triangles, (0, 1, 2) and (0, 2, 3) of opposite orientation, walls as quads)
+            m.AppendTriangle(0, 2, 1); m.AppendTriangle(0, 3, 2);
+            m.AppendTriangle(4, 5, 6); m.AppendTriangle(4, 6, 7);
+            for (int i = 0; i < 4; ++i) {
+                int j = (i + 1) % 4;
+                m.AppendTriangle(i, j, 4 + j);
+                m.AppendTriangle(i, 4 + j, 4 + i);
+            }
+            return m;
+        }
+
+        [Fact]
+        public void ASelfIntersectingInputComponentOfZeroVolume_IsKept()
+        {
+            // N2 of the review: a prism over a bowtie outline has signed volume 0 exactly but real lobes; it is a closed component of the input,
+            // so whatever the repair stage makes of it is not dropped as zero volume
+            DMesh3 prism = BowtiePrism(3);
+            Assert.True(prism.IsClosed());
+            DMesh3 m = UnitBox();
+            MeshEditor.Append(m, prism);
+            var r = new MeshRobustRepair(new DMesh3());
+            r.DropThinComponents(m, out int removed, out _, null, () => MeshRobustRepair.ClosedComponentVertices(m));
+            Assert.Equal(0, removed);
+            // (without provenance the rule alone would remove it)
+            r.DropThinComponents(m, out int alone, out _);
+            Assert.Equal(1, alone);
+            // through the repair: the lobes stay (volume above the box's 1)
+            var rr = new MeshRobustRepair(m);
+            rr.Apply();
+            Assert.Equal(0, rr.ThinComponentsRemoved);
+            Assert.True(Invariance.Volume(rr.Mesh) > 1.2, "volume " + Invariance.Volume(rr.Mesh));
         }
 
         [Fact]
