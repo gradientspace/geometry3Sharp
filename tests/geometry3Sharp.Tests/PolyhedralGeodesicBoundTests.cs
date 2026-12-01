@@ -508,6 +508,11 @@ namespace geometry3Sharp.Tests
                 bool aIsP = rnd.Next(2) == 0;
                 var a = new Hop(sx, sy, Px, Py, Qx, Qy, aIsP, 8); var b = new Hop(k * sx, k * sy, k * Px, k * Py, k * Qx, k * Qy, aIsP, 8 * k);
                 Assert.Equal(k * a.dHop, b.dHop);
+                // (the emission's and the collapse's bounds, #1965)
+                Assert.Equal(k * PolyhedralGeodesicDistance.EmissionError(Qx, Qy, a.cEps), PolyhedralGeodesicDistance.EmissionError(k * Qx, k * Qy, b.cEps));
+                PolyhedralGeodesicDistance.CollapseErrors(a.Ax, a.Ay, a.Bx, a.By, 3 * sx, 1e3 + sx, a.cEps, out double pa, out double xa);
+                PolyhedralGeodesicDistance.CollapseErrors(b.Ax, b.Ay, b.Bx, b.By, k * (3 * sx), k * (1e3 + sx), b.cEps, out double pb, out double xb);
+                Assert.Equal(k * pa, pb); Assert.Equal(k * xa, xb);
                 if (!a.Crossing(t0, out double ua0) || !a.Crossing(t1, out double ua1)) continue;
                 Assert.True(b.Crossing(k * t0, out double ub0));
                 Assert.True(b.Crossing(k * t1, out double ub1));
@@ -519,6 +524,223 @@ namespace geometry3Sharp.Tests
                 double cb = PolyhedralGeodesicDistance.OpeningCharge(2 * eb, 0, b.len, k * t0, k * t1, b.Ax, b.Ay, b.ux, b.uy, b.sgn, b.csx, b.csy, b.len, aIsP, b.dHop, false, false, true, true, k * t0, k * t1, k * t0);
                 Assert.Equal(k * ca, cb);
             }
+        }
+
+        // ---- the per-hop position model (GEODESICS.md A.10, #1965): Place, the hop, the emission and the collapse against exact arithmetic
+
+        // the exact placement of c in the frame of the edge (a, b) from the doubles of the input (L* and c* = (x*, y*), y* >= 0)
+        static (X L, X x, X y) ExactPlace(double[] a, double[] b, double[] c)
+        {
+            X ux = X.Of(b[0]) - X.Of(a[0]), uy = X.Of(b[1]) - X.Of(a[1]), uz = X.Of(b[2]) - X.Of(a[2]);
+            X wx = X.Of(c[0]) - X.Of(a[0]), wy = X.Of(c[1]) - X.Of(a[1]), wz = X.Of(c[2]) - X.Of(a[2]);
+            X L = (ux * ux + uy * uy + uz * uz).Sqrt();
+            X dot = ux * wx + uy * wy + uz * wz;
+            X cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+            return (L, dot / L, (cx * cx + cy * cy + cz * cz).Sqrt() / L);
+        }
+
+        // the class's Len and Place in doubles
+        static double Len(double[] a, double[] b) { double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2]; return Math.Sqrt(dx * dx + dy * dy + dz * dz); }
+        static void Place(double[] a, double[] b, double[] c, double L, out double x, out double y) =>
+            PolyhedralGeodesicDistance.PlaceCoords(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], L, out x, out y);
+
+        // faces: generic, slivers (c near the line of the edge), c near a and c near b, at scales 10^-3 .. 10^3 and far from the origin
+        static IEnumerable<(double[] a, double[] b, double[] c)> Faces(int seed, int count)
+        {
+            var rnd = new Random(seed);
+            for (int i = 0; i < count; ++i) {
+                double sc = Math.Pow(10, rnd.Next(-3, 4)), off = rnd.Next(4) == 0 ? 1e6 * sc : 0;
+                double[] a = { off + sc * (rnd.NextDouble() * 2 - 1), sc * (rnd.NextDouble() * 2 - 1), sc * (rnd.NextDouble() * 2 - 1) };
+                double[] b = { a[0] + sc * (rnd.NextDouble() * 2 - 1), a[1] + sc * (rnd.NextDouble() * 2 - 1), a[2] + sc * (rnd.NextDouble() * 2 - 1) };
+                double sl = sc * Math.Pow(10, -1 - 8 * rnd.NextDouble());
+                double[] c = new double[3];
+                int kind = i % 4;
+                double t = kind == 1 ? rnd.NextDouble() * 1.4 - 0.2 : (kind == 2 ? 0 : 1);
+                for (int j = 0; j < 3; ++j)
+                    c[j] = kind == 0 ? a[j] + sc * (rnd.NextDouble() * 2 - 1) : a[j] + t * (b[j] - a[j]) + sl * (rnd.NextDouble() * 2 - 1);
+                yield return (a, b, c);
+            }
+        }
+
+        // A.10 (1): Place errs by at most 16 Eps (|x| + |y|) (13.87 Eps |c - a| to first order), and L by at most 3.5 Eps L; the emission's
+        // position error EmissionError covers the first. The face found by an ulp walk errs by 4.05 Eps |c - a|: above the 4 Eps that A.7 (P)
+        // assumed for a placed vertex (#1965), so that premise is false and the bound of the hop has to be derived from (1)
+        [Fact]
+        public void Place_ErrsByAtMostItsBound_AgainstExactArithmetic()
+        {
+            int n = 0; double worst = 0;
+            foreach (var (a, b, c) in Faces(1965, 3000)) {
+                double L = Len(a, b);
+                Place(a, b, c, L, out double x, out double y);
+                var (Lx, xx, yx) = ExactPlace(a, b, c);
+                if (!(y > 0) || yx.ToDouble() <= 0) continue;
+                ++n;
+                double err = Dist(X.Of(x), X.Of(y), xx, yx).ToDouble();
+                Assert.True(err <= 16 * Eps * (Math.Abs(x) + Math.Abs(y)), $"face {n}: Place errs by {err:R}");
+                Assert.True(err <= PolyhedralGeodesicDistance.EmissionError(x, y, 0), $"face {n}: the emission's P");
+                Assert.True((X.Of(L) - Lx).Abs().ToDouble() <= 3.5 * Eps * L * (1 + 1e-12), $"face {n}: L");
+                double w = Math.Sqrt((c[0] - a[0]) * (c[0] - a[0]) + (c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2]));
+                worst = Math.Max(worst, err / (Eps * w));
+            }
+            Assert.True(n > 2500, "faces " + n);
+            // the adversarial face (an ulp walk of the #1965 probe)
+            double[] fa = { 0.15489033295107024, 0.10249952996610262, 0.3935283636946343 }, fb = { -0.6046468842895578, -0.4987652288650759, 0.07580468315387875 }, fc = { 0.338562155871978, -0.09736059977772647, 0.5073987870720658 };
+            double fL = Len(fa, fb);
+            Place(fa, fb, fc, fL, out double fx, out double fy);
+            var (_, fxx, fyx) = ExactPlace(fa, fb, fc);
+            double ferr = Dist(X.Of(fx), X.Of(fy), fxx, fyx).ToDouble();
+            double fw = Math.Sqrt((fc[0] - fa[0]) * (fc[0] - fa[0]) + (fc[1] - fa[1]) * (fc[1] - fa[1]) + (fc[2] - fa[2]) * (fc[2] - fa[2]));
+            Assert.True(ferr > 4 * Eps * fw, $"the adversarial face errs by {ferr / (Eps * fw):F3} Eps |c - a|");
+            Assert.True(ferr <= 16 * Eps * (Math.Abs(fx) + Math.Abs(fy)));
+        }
+
+        // the child's coordinates of the origin S as MakeChild computes them (the frame of the canonical end A, direction to B)
+        static void ChildCoords(double Ax, double Ay, double Bx, double By, double sx, double sy, out double csx, out double csy, out double len)
+        {
+            len = Math.Sqrt((Bx - Ax) * (Bx - Ax) + (By - Ay) * (By - Ay));
+            double ux = (Bx - Ax) / len, uy = (By - Ay) / len, rx = sx - Ax, ry = sy - Ay;
+            csx = ux * rx + uy * ry; csy = -Math.Abs(ux * ry - uy * rx);
+        }
+
+        // the true child coordinates of the true origin S* in the frame of the true ends A*, B*
+        static (X x, X y) ExactChild(X Ax, X Ay, X Bx, X By, X sx, X sy)
+        {
+            X vx = Bx - Ax, vy = By - Ay, l = Hyp(vx, vy);
+            X ux = vx / l, uy = vy / l, rx = sx - Ax, ry = sy - Ay;
+            return (ux * rx + uy * ry, X.Of(0) - (ux * ry - uy * rx).Abs());
+        }
+
+        // A.10 (4) against the worst case the model allows: the child's ends A, B each displaced by 0.999 of their placement bound 16 Eps |.|_1,
+        // against each other (perpendicular to the edge, the largest turn, or partly along it), and the true origin 0.999 Pin from the stored
+        // one, both ways along the edge's normal; and the collapse's position (A.10 (6)) for the same ends. The bound of A.7 (P) (8 Eps |r| (|A| + |B|) / len, no Pin term) fails here for every short child edge
+        // far from the frame origin: the turn of the placed ends alone is 32 Eps |r| (|A| + |B|) / len
+        [Fact]
+        public void HopError_CoversTheWorstPlacementTheModelAllows()
+        {
+            var rnd = new Random(1965);
+            int n = 0, aboveOld = 0, degenerate = 0;
+            for (int s = 0; s < 3000; ++s) {
+                double L = 0.5 + rnd.NextDouble();
+                // a short child edge: c near b (the right child c -> b) or near a (the left child a -> c), or a long one; every fourth short edge
+                // as short as its placement error (1e-15 .. 1e-13 of L: DirectionError's unknown direction, an error of 2)
+                int kind = s % 3;
+                double sl = (s / 3) % 4 == 3 ? L * Math.Pow(10, -15 + 2 * rnd.NextDouble()) : Math.Pow(10, -2 - 7 * rnd.NextDouble());
+                double cx = kind == 0 ? L - sl * rnd.NextDouble() : (kind == 1 ? sl * rnd.NextDouble() : L * rnd.NextDouble()), cy = kind == 2 ? 0.1 + rnd.NextDouble() : sl * (0.1 + rnd.NextDouble());
+                bool right = kind == 0 || (kind == 2 && rnd.Next(2) == 0), aIsP = rnd.Next(2) == 0;
+                double Px = right ? cx : 0, Py = right ? cy : 0, Qx = right ? L : cx, Qy = right ? 0 : cy;
+                double Ax = aIsP ? Px : Qx, Ay = aIsP ? Py : Qy, Bx = aIsP ? Qx : Px, By = aIsP ? Qy : Py;
+                double R = Math.Pow(10, -1 + 4 * rnd.NextDouble());
+                double sx = R * (rnd.NextDouble() * 2 - 1), sy = -R * (0.01 + rnd.NextDouble());
+                int pk = rnd.Next(3);       // the parent's position error: none, small, or comparable to |r| (its turn by the direction error matters)
+                double pin = pk == 0 ? 0 : (pk == 1 ? R * Math.Pow(10, -14 + 6 * rnd.NextDouble()) : R * (0.1 + 3 * rnd.NextDouble()));
+                ChildCoords(Ax, Ay, Bx, By, sx, sy, out double csx, out double csy, out double len);
+                if (!(len > 0)) continue;
+                double dHop = PolyhedralGeodesicDistance.HopError(Ax, Ay, Bx, By, sx - Ax, sy - Ay, sx, sy, len, 0);
+                if (18 * Eps * (Math.Abs(Ax) + Math.Abs(Ay) + Math.Abs(Bx) + Math.Abs(By)) >= len) ++degenerate;
+                // the worst placement: A and B displaced against each other, perpendicular to the edge (the largest turn) or partly along it towards
+                // each other (it also shortens the edge: for a displacement near the length the direction turns by more than Delta / len)
+                double nx = -(By - Ay) / len, ny = (Bx - Ax) / len, tx = (Bx - Ax) / len, ty = (By - Ay) / len;
+                double dA = 0.999 * 16 * Eps * (Math.Abs(Ax) + Math.Abs(Ay)), dB = 0.999 * 16 * Eps * (Math.Abs(Bx) + Math.Abs(By));
+                PolyhedralGeodesicDistance.CollapseErrors(Ax, Ay, Bx, By, 0, 0, 0, out double cpos, out _);
+                foreach (double ang in new[] { 0.0, 0.5, 1.0, 1.3, 1.45 })
+                foreach (int sg in new[] { -1, 1 })
+                    foreach (int sp in new[] { -1, 1 }) {
+                        // (direction of A's displacement: the normal turned by ang towards B; B's the opposite)
+                        double mx = sg * Math.Cos(ang) * nx + Math.Sin(ang) * tx, my = sg * Math.Cos(ang) * ny + Math.Sin(ang) * ty;
+                        X tAx = X.Of(Ax) + X.Of(dA * mx), tAy = X.Of(Ay) + X.Of(dA * my), tBx = X.Of(Bx) - X.Of(dB * mx), tBy = X.Of(By) - X.Of(dB * my);
+                        // the collapse's position at q = B (A.10 (6)): the stored len against the true |B* - A*|
+                        double lerr = (X.Of(len) - Dist(tAx, tAy, tBx, tBy)).Abs().ToDouble();
+                        Assert.True(lerr <= cpos, $"case {s}: the collapse's position errs by {lerr:R}, P {cpos:R}");
+                        X tsx = X.Of(sx) + X.Of(sp * 0.999 * pin * nx), tsy = X.Of(sy) + X.Of(sp * 0.999 * pin * ny);
+                        var (ex, ey) = ExactChild(tAx, tAy, tBx, tBy, tsx, tsy);
+                        double err = Dist(X.Of(csx), X.Of(csy), ex, ey).ToDouble();
+                        Assert.True(err <= pin + dHop, $"case {s}: the hop errs by {err:R}, the bound {pin + dHop:R} (Pin {pin:R})");
+                        double old = 8 * Eps * ((Math.Abs(sx - Ax) + Math.Abs(sy - Ay)) * (Math.Abs(Ax) + Math.Abs(Ay) + Math.Abs(Bx) + Math.Abs(By)) / len + Math.Abs(sx) + Math.Abs(sy) + Math.Abs(Ax) + Math.Abs(Ay) + Math.Abs(Bx) + Math.Abs(By));
+                        if (err > pin + old) ++aboveOld;
+                        ++n;
+                    }
+            }
+            Assert.True(aboveOld > 1000, $"the old bound is exceeded in {aboveOld} of {n} cases");      // (the model's worst case is what the old bound missed)
+            Assert.True(degenerate > 50, "degenerate edges " + degenerate);
+        }
+
+        // A.10 (4) on real faces: the placement by Place in doubles, the true one exact from the input doubles, at the scales 2^-20, 1 and 2^20
+        // (the errors and the bound scale exactly). The origin is a double (Pin 0) or a double within Pin of the true one
+        [Fact]
+        public void HopError_BoundsTheTrueHop_OfRealFaces()
+        {
+            var rnd = new Random(19650);
+            int n = 0; double worst = 0;
+            foreach (var (a0, b0, c0) in Faces(4242, 1500))
+                foreach (double k in new[] { Math.Pow(2, -20), 1, Math.Pow(2, 20) }) {
+                    double[] a = { k * a0[0], k * a0[1], k * a0[2] }, b = { k * b0[0], k * b0[1], k * b0[2] }, c = { k * c0[0], k * c0[1], k * c0[2] };
+                    double L = Len(a, b); if (!(L > 0)) continue;
+                    Place(a, b, c, L, out double x, out double y);
+                    var (Lx, xx, yx) = ExactPlace(a, b, c);
+                    if (!(y > 0) || yx.ToDouble() <= 0) continue;
+                    bool right = rnd.Next(2) == 0, aIsP = rnd.Next(2) == 0;
+                    double Px = right ? x : 0, Py = right ? y : 0, Qx = right ? L : x, Qy = right ? 0 : y;
+                    X tPx = right ? xx : X.Of(0), tPy = right ? yx : X.Of(0), tQx = right ? Lx : xx, tQy = right ? X.Of(0) : yx;
+                    double Ax = aIsP ? Px : Qx, Ay = aIsP ? Py : Qy, Bx = aIsP ? Qx : Px, By = aIsP ? Qy : Py;
+                    X tAx = aIsP ? tPx : tQx, tAy = aIsP ? tPy : tQy, tBx = aIsP ? tQx : tPx, tBy = aIsP ? tQy : tPy;
+                    double R = L * Math.Pow(10, -1 + 4 * rnd.NextDouble());
+                    double sx = R * (rnd.NextDouble() * 2 - 1), sy = -R * (0.01 + rnd.NextDouble());
+                    double pin = rnd.Next(2) == 0 ? 0 : R * 1e-12;
+                    ChildCoords(Ax, Ay, Bx, By, sx, sy, out double csx, out double csy, out double len);
+                    if (!(len > 0)) continue;
+                    double dHop = PolyhedralGeodesicDistance.HopError(Ax, Ay, Bx, By, sx - Ax, sy - Ay, sx, sy, len, 0);
+                    double nx = -(By - Ay) / len, ny = (Bx - Ax) / len;
+                    var (ex, ey) = ExactChild(tAx, tAy, tBx, tBy, X.Of(sx) + X.Of(0.999 * pin * nx), X.Of(sy) + X.Of(0.999 * pin * ny));
+                    double err = Dist(X.Of(csx), X.Of(csy), ex, ey).ToDouble();
+                    Assert.True(err <= pin + dHop, $"face {n}: the hop errs by {err:R}, the bound {pin + dHop:R}");
+                    worst = Math.Max(worst, (err - 0.999 * pin) / dHop);
+                    ++n;
+                }
+            Assert.True(n > 3000, "hops " + n);
+        }
+
+        // A.10 (6): the collapsed window at q. Its position (q = B: the stored len against the true |B* - A*|) and its value: sigma + |S q~|
+        // computed (rounded twice) and Sx against the real path sigma + |S q*| + |q* x|. The value's rounding is relative to sigma and |S q|,
+        // which an unfolding can make far larger than the mesh: the old charge 8 cEps fails for sigma = 10^6 extent
+        [Fact]
+        public void CollapseErrors_BoundThePositionAndTheValue_OfRealFaces()
+        {
+            var rnd = new Random(1966);
+            int n = 0, aboveOld = 0;
+            foreach (var (a, b, c) in Faces(77, 1500)) {
+                double L = Len(a, b); if (!(L > 0)) continue;
+                Place(a, b, c, L, out double x, out double y);
+                var (Lx, xx, yx) = ExactPlace(a, b, c);
+                if (!(y > 0) || yx.ToDouble() <= 0) continue;
+                bool right = rnd.Next(2) == 0, aIsP = rnd.Next(2) == 0;
+                double Px = right ? x : 0, Py = right ? y : 0, Qx = right ? L : x, Qy = right ? 0 : y;
+                X tPx = right ? xx : X.Of(0), tPy = right ? yx : X.Of(0), tQx = right ? Lx : xx, tQy = right ? X.Of(0) : yx;
+                double Ax = aIsP ? Px : Qx, Ay = aIsP ? Py : Qy, Bx = aIsP ? Qx : Px, By = aIsP ? Qy : Py;
+                X tAx = aIsP ? tPx : tQx, tAy = aIsP ? tPy : tQy, tBx = aIsP ? tQx : tPx, tBy = aIsP ? tQy : tPy;
+                double len = Math.Sqrt((Qx - Px) * (Qx - Px) + (Qy - Py) * (Qy - Py));
+                double extent = 4 * L;
+                double R = L * Math.Pow(10, -1 + 4 * rnd.NextDouble()), sigma = rnd.Next(2) == 0 ? 0 : extent * Math.Pow(10, 6 * rnd.NextDouble());
+                double sx = R * (rnd.NextDouble() * 2 - 1), sy = -R * (0.01 + rnd.NextDouble());
+                foreach (bool qIsA in new[] { true, false }) {
+                    double qx = qIsA ? Ax : Bx, qy = qIsA ? Ay : By; X tqx = qIsA ? tAx : tBx, tqy = qIsA ? tAy : tBy;
+                    double sq = Math.Sqrt((sx - qx) * (sx - qx) + (sy - qy) * (sy - qy)), sigq = sigma + sq;
+                    PolyhedralGeodesicDistance.CollapseErrors(Ax, Ay, Bx, By, sq, sigq, 16 * Eps * extent, out double pos, out double xi);
+                    double sxStored = qIsA ? 0 : len;
+                    double posErr = qIsA ? 0 : (X.Of(len) - Dist(tAx, tAy, tBx, tBy)).Abs().ToDouble();
+                    Assert.True(posErr <= pos, $"face {n}: the collapse's position errs by {posErr:R}, P {pos:R}");
+                    // the value at x = the edge's other end (the largest |x - Sx| the window covers): computed sigq + |x - Sx| against the real
+                    // sigma + |S q*| + |q* x*| through the stored origin (realisability, A.7). x is the point at the parameter t, t from A* on the
+                    // true edge: from q = A that is t itself, from q = B (x = A*) the true length |B* - A*|
+                    double t = qIsA ? len : 0;
+                    X real = X.Of(sigma) + Dist(X.Of(sx), X.Of(sy), tqx, tqy) + (qIsA ? X.Of(len) : Dist(tAx, tAy, tBx, tBy));
+                    double under = (real - (X.Of(sigq) + X.Of(Math.Abs(t - sxStored)))).ToDouble();
+                    Assert.True(under <= xi, $"face {n}: the collapse undercuts the real path by {under:R}, its charge {xi:R}");
+                    if (under > 8 * 16 * Eps * extent) ++aboveOld;
+                    ++n;
+                }
+            }
+            Assert.True(n > 2000, "collapses " + n);
+            Assert.True(aboveOld > 100, $"the old charge 8 cEps is exceeded in {aboveOld} of {n} cases");
         }
     }
 }

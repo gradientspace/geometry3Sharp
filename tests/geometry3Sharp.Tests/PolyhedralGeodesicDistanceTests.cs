@@ -445,7 +445,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> Pins()
         {
-            yield return new object[] { "sliver 1e-6", 2753L, 331L };      // #1792: was 1661 / 57 (P includes the hop error of the strip's short edges: more windows; xi below xiCap: more merges); 3084 / 291 before each end opened by its own error (#1850), 2934 / 305 before the review of 2026-11-29 (the margin 8 dHop: 2969 / 306; the opening's R in the canonical frame: 2753 / 331)
+            yield return new object[] { "sliver 1e-6", 2753L, 332L };      // #1965: was 2753 / 331 (the hop error derived in GEODESICS.md A.10: the parent's P turned by the direction error, the placement 16 Eps |A|: one more merge). #1792: was 1661 / 57 (P includes the hop error of the strip's short edges: more windows; xi below xiCap: more merges); 3084 / 291 before each end opened by its own error (#1850), 2934 / 305 before the review of 2026-11-29 (the margin 8 dHop: 2969 / 306; the opening's R in the canonical frame: 2753 / 331)
             yield return new object[] { "sliver 1e-4 rotated", 551L, 54L };   // #1792: was 1591 / 110 (xi no longer grows at the ring: more pruning)
             yield return new object[] { "pyramid rotated", 3340L, 265L };     // #1792: was 3387 (smaller xi: more pruning)
             yield return new object[] { "plane corner", 2927L, 637L };
@@ -522,6 +522,23 @@ namespace geometry3Sharp.Tests
             Assert.Equal(PolyhedralGeodesicStatus.Ok, g.Compute(new[] { 0 }));
             Assert.Equal(PolyhedralGeodesicStatus.Ok, g.Compute(src));
             Assert.Equal(d1, g.Distance); Assert.Equal(w1, g.Windows);
+        }
+
+        // the strip of height 1e-6 is where the derived hop error (GEODESICS.md A.10, #1965) passes its floor: short child edges far from the
+        // frame's origin. Its bounds are homogeneous, so the exact similarities (the 2^k scales, the exact shifts) run the same bits: the same
+        // distances, windows and merges. The inexact ones round the strip out of its exact flatness, and a strip of aspect 2e6 that is not
+        // flat ends in WindowLimit (or DegenerateTriangles when rounding collapses a row), on master as well: the documented limit of the
+        // class (GEODESICS.md A.7 "Limits", #1825), not a property of the hop's bound
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void SliverStrip_UnderSimilarities_ExactScalesGiveTheSameBits(string name)
+        {
+            Similarity sim = Similarity.ByName(name);
+            if (!sim.IsExact) return;       // (see above)
+            var (m0, src) = PinMesh("sliver 1e-6");
+            var g0 = Run(m0, src); var g = Run(Invariance.Transformed(m0, sim), src);
+            foreach (int v in m0.VertexIndices()) Assert.Equal(g0.Distance[v] * sim.Scale, g.Distance[v]);
+            Assert.Equal(g0.Windows, g.Windows); Assert.Equal(g0.Merges, g.Merges);
         }
 
         [Theory]

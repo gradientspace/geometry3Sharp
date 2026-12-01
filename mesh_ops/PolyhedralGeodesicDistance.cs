@@ -254,9 +254,13 @@ namespace g3
         static double Hyp(double x, double y) => Math.Sqrt(x * x + y * y);
 
         // the position of c in the frame of the edge (a at the origin, b on +x), on the side y >= 0
-        void Place(int a, int b, int c, double L, out double x, out double y)
+        // (within 16 Eps (|x| + |y|) of the true position, and L within 3.5 Eps L: GEODESICS.md A.10 (1))
+        void Place(int a, int b, int c, double L, out double x, out double y) =>
+            PlaceCoords(vx[a], vy[a], vz[a], vx[b], vy[b], vz[b], vx[c], vy[c], vz[c], L, out x, out y);
+
+        internal static void PlaceCoords(double ax, double ay, double az, double bx, double by, double bz, double cx0, double cy0, double cz0, double L, out double x, out double y)
         {
-            double ux = vx[b] - vx[a], uy = vy[b] - vy[a], uz = vz[b] - vz[a], wx = vx[c] - vx[a], wy = vy[c] - vy[a], wz = vz[c] - vz[a];
+            double ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx0 - ax, wy = cy0 - ay, wz = cz0 - az;
             double dot = ux * wx + uy * wy + uz * wz;
             double cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
             x = dot / L; y = Math.Sqrt(cx * cx + cy * cy + cz * cz) / L;
@@ -350,7 +354,9 @@ namespace g3
                 if (f2 < 0) continue;
                 int sIn = SideOf(e, t);
                 double L = elen[e];
-                var w = new Window { Side = sIn ^ 1, Origin = v, B0 = 0, B1 = L, Sx = sideCx[sIn], Sy = -sideCy[sIn], Sigma = sl, Xi = xiV[v] + cEps + PinSlack * cEps, E = 8 * Eps, P = cEps };
+                // (the origin is the placed third vertex: its position error, GEODESICS.md A.10 (5), is also the error of f = sigma + |x - S|)
+                double pe = EmissionError(sideCx[sIn], sideCy[sIn], cEps);
+                var w = new Window { Side = sIn ^ 1, Origin = v, B0 = 0, B1 = L, Sx = sideCx[sIn], Sy = -sideCy[sIn], Sigma = sl, Xi = xiV[v] + pe + PinSlack * cEps, E = 8 * Eps, P = pe };
                 Add(ref w);
             }
         }
@@ -630,16 +636,12 @@ namespace g3
             double ux = (Bx - Ax) / len, uy = (By - Ay) / len;
             double rx = sx - Ax, ry = sy - Ay;
             double csx = ux * rx + uy * ry, csy = -Math.Abs(ux * ry - uy * rx);
-            // the position error of the origin in the child's frame: the parent's, the clamp of Sy to 0 and the rounding of the hop (4 cEps).
+            // the position error of the origin in the child's frame: the parent's (with the clamp of Sy to 0) and the hop's (GEODESICS.md A.10 (4)).
             // Rule 4 (GEODESICS.md A.7) asks whether the origin can be on the line of the child's edge: that is a question of position, so it is
             // P, not Xi (Xi also holds the openings 2 errU of every hop and grew to the size of the mesh next to slivers, #1792)
-            // the rounding of the hop (GEODESICS.md A.7 (c), corrected #1792): the child's unit direction (B - A) / len carries the rounding of A
-            // and B (their placement and the difference), up to 4 Eps (|A| + |B|) / len, which turns r = S - A into an error |r| times that; the
-            // differences and the dot and cross products add 4 Eps (|S| + |A| + |B|). For a short child edge next to long ones (a sliver) the
-            // first term is far above the 4 cEps that rule 2 (c) assumed; that value stays the floor.
-            // (L1 norms: they bound the Euclidean ones from above and cost no root)
+            double Pin = w.P + Math.Max(w.Sy, 0);
             double dHop = HopError(Ax, Ay, Bx, By, rx, ry, sx, sy, len, cEps);
-            double Pc = w.P + Math.Max(w.Sy, 0) + dHop;
+            double Pc = Pin + dHop;
             double tolS = Pc + 4 * cEps, h = Math.Abs(csy);
             // rule 4': within the distance error Xi (but beyond the position error) the window may still be collapsed to the ray along
             // the edge when the fan it drops is covered by another window within the slack (GEODESICS.md A.7 rule 4'): the origin
@@ -667,7 +669,11 @@ namespace g3
                 // (q may lie beyond the clip, within the end error EP: then the window's rays may not reach it, and the collapsed window's xi carries
                 // the excess of the real path through the nearer clip end, as a record in RecordEnds does; bound review of #1943)
                 double qex = CollapseExcess(sx, w.Sy, sy, xq, t0, t1, w.B0, w.B1, qxp, qyp);
-                var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = w.Sigma + Hyp(sx - qxp, sy - qyp), Xi = w.Xi + 8 * cEps + qex, E = w.E + 16 * Eps, P = cEps };
+                double sq = Hyp(sx - qxp, sy - qyp), sigq = w.Sigma + sq;
+                // (its position and its value against the true ones: the placement of q and of the edge's far end, the rounding of |S q| and of the
+                // sum, GEODESICS.md A.10 (6))
+                CollapseErrors(Ax, Ay, Bx, By, sq, sigq, cEps, out double qPos, out double qXi);
+                var cw = new Window { Side = s2 < 0 ? 0 : s2, Origin = w.Origin, Sx = qIsA ? 0 : len, Sy = 0, Sigma = sigq, Xi = w.Xi + qXi + qex, E = w.E + 16 * Eps, P = qPos };
                 double ww = Math.Min(len, Math.Max(8 * cEps, Math.Min(Math.Max(tolS, h), 1e-9 * extent)));
                 if (qIsA) { cw.B0 = len - ww; cw.B1 = len; } else { cw.B0 = 0; cw.B1 = ww; }
                 Finish(ref cw, e2, s2);
@@ -753,12 +759,36 @@ namespace g3
             return Math.Min(open, Math.Max(Math.Min(lo0, lo1), Math.Min(hi0, hi1)));
         }
 
-        // the position error of one hop (GEODESICS.md A.7 (P)): the rounding of the child's direction (B - A) / len, |r| times it, and of the
-        // differences and products; L1 norms (they bound the Euclidean ones from above and cost no root); at least rule 2 (c)'s 4 cEps
+        // the position error one hop adds to the parent's (GEODESICS.md A.10 (4)): r = S - A turned by the error Du of the child's unit direction,
+        // the placement of A (16 Eps |A|_1, A.10 (1)) and the rounding of the frame change (the parent's error and A's placement enter through the
+        // true frame, unturned); L1 norms (they bound the Euclidean ones from above and cost no root); at least rule 2 (c)'s 4 cEps. The nB term
+        // is for the rounding margin of the opening charge (A.10, (e) revisited)
         internal static double HopError(double Ax, double Ay, double Bx, double By, double rx, double ry, double sx, double sy, double len, double cEps)
         {
             double nA = Math.Abs(Ax) + Math.Abs(Ay), nB = Math.Abs(Bx) + Math.Abs(By);
-            return Math.Max(4 * cEps, 8 * Eps * ((Math.Abs(rx) + Math.Abs(ry)) * (nA + nB) / len + Math.Abs(sx) + Math.Abs(sy) + nA + nB));
+            return Math.Max(4 * cEps, DirectionError(nA, nB, len) * (Math.Abs(rx) + Math.Abs(ry)) + 24 * Eps * (Math.Abs(sx) + Math.Abs(sy) + nA + nB));
+        }
+
+        // the error of the child's unit direction (B - A) / len against the true one (GEODESICS.md A.10 (2)): its own rounding 3 Eps, and the
+        // turn of the placed ends, Delta' = 18 Eps (|A|_1 + |B|_1), by Dunkl-Williams (exact, so also for an edge as short as its placement
+        // error: the direction is then unknown, an error of 2)
+        internal static double DirectionError(double nA, double nB, double len)
+        {
+            double dl = 18 * Eps * (nA + nB);
+            return 3 * Eps + (dl < len ? 2 * dl / (2 * len - dl) : 2);
+        }
+
+        // the position error of an emission window's origin, the placed third vertex (GEODESICS.md A.10 (5)), at least cEps
+        internal static double EmissionError(double cx, double cy, double cEps) => Math.Max(cEps, 16 * Eps * (Math.Abs(cx) + Math.Abs(cy)));
+
+        // the collapsed window at the end vertex q (GEODESICS.md A.10 (6)): its position error (q = A is exact, q = B errs by the length of the
+        // edge, at most 20 Eps (|A|_1 + |B|_1)) and the growth of its Xi: the placement of q, the rounding of |S q| (sq) and of the sum
+        // sigma + sq (sigq), the position error; at least the 8 cEps of before
+        internal static void CollapseErrors(double Ax, double Ay, double Bx, double By, double sq, double sigq, double cEps, out double pos, out double xi)
+        {
+            double n = Math.Abs(Ax) + Math.Abs(Ay) + Math.Abs(Bx) + Math.Abs(By);
+            pos = Math.Max(cEps, 20 * Eps * n);
+            xi = Math.Max(8 * cEps, 36 * Eps * n + 4 * Eps * sq + 2 * Eps * sigq);
         }
 
         // the crossing of the end ray from the origin S = (sx, sy) through the parent's clip end (t, 0) with the line of the child's edge (P, the
