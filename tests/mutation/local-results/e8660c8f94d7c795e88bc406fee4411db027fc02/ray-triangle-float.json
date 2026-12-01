@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "sha": "e8660c8f94d7c795e88bc406fee4411db027fc02",
+  "shard": "ray-triangle-float",
+  "config": "tests/mutation/stryker-mesh-ray-triangle-float.json",
+  "config_sha256": "b675f49ca461d1bb7cdc81451234be5d064d5daff4d7952e2b3036c36fbca938",
+  "stryker_version": "5.0.0",
+  "mode": "full",
+  "clean_tree": true,
+  "score": 98.0159,
+  "break": 96,
+  "counts": {
+    "killed": 247,
+    "timeout": 0,
+    "survived": 5,
+    "nocoverage": 0
+  },
+  "survivors": [
+    "Survived IntrRay3Triangle3.cs:168 Equality mutation",
+    "Survived IntrRay3Triangle3.cs:168 Equality mutation",
+    "Survived IntrRay3Triangle3.cs:273 Equality mutation",
+    "Survived IntrRay3Triangle3.cs:342 Bitwise mutation",
+    "Survived IntrRay3Triangle3.cs:374 Bitwise mutation"
+  ],
+  "finished_utc": "2026-12-01T01:19:53Z",
+  "platform": "Linux x86_64"
+}
