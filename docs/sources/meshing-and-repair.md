@@ -287,6 +287,7 @@ Clean room ([MESHING2D_SPEC.md](../design/MESHING2D_SPEC.md)): implemented from 
 ## Maximum triangle angle (`QualityMesh2.MaxAngle`, [design/Q3_MAX_ANGLE.md](../design/Q3_MAX_ANGLE.md))
 
 - Maximum-angle bounds in Delaunay refinement: Ruppert 1995 (J. Algorithms 18), Chew 1993 (Cornell TR 93-1332), Shewchuk 2002 (Computational Geometry 22), Edelsbrunner and Guoy 2002 (SoCG), Üngör 2004 (Computational Geometry 28). Implemented from the papers; best effort, no termination guarantee by the maximum angle alone.
+- The split point of a triangle bad only by its largest angle (`QualityMesh2.MaxAngleCandidate`: Voronoi-edge candidates whose whole cavity meets both bounds): H. Erten, A. Üngör, *Computing triangulations without small and large angles*, ISVD 2009 (paper only; its software, an extension of Triangle, not opened).
 - The exact angle predicate (sign of a squared cosine) uses the repo's own filter-plus-`BigInteger` pattern and the correctly rounded `CoreMath.Cos`.
 - No Triangle or Triangle.NET code or documentation was used.
 
