@@ -16,8 +16,19 @@ namespace geometry3Sharp.Tests
         readonly ITestOutputHelper output;
         public MeshMiteredOffsetCellGraphTests(ITestOutputHelper output) { this.output = output; }
 
-        // a small smooth non-convex solid: every Inward polyhedron overlaps its neighbours, thousands of patches, still well under a second
-        static DMesh3 SmallSphere() => new Sphere3Generator_NormalizedCube { Radius = 1, EdgeVertices = 3 }.Generate().MakeDMesh();
+        // a small non-convex solid (an L-shaped prism: a reflex edge, so wedges and prisms of all kinds in the arrangement): thousands of patches, a few tens of milliseconds
+        // (before: a cube sphere of 3 edge vertices, 2 s alone and 5 to 5.5 s in the full parallel run, over the 5 s of the test time rule)
+        static DMesh3 SmallSolid()
+        {
+            var P = new[] { new Vector2d(0, 0), new Vector2d(2, 0), new Vector2d(2, 1), new Vector2d(1, 1), new Vector2d(1, 2), new Vector2d(0, 2) };
+            var m = new DMesh3();
+            int n = P.Length;
+            var lo = new int[n]; var hi = new int[n];
+            for (int i = 0; i < n; ++i) { lo[i] = m.AppendVertex(new Vector3d(P[i].x, P[i].y, 0)); hi[i] = m.AppendVertex(new Vector3d(P[i].x, P[i].y, 1)); }
+            foreach (var f in new[] { new[] { 0, 1, 2 }, new[] { 0, 2, 3 }, new[] { 0, 3, 4 }, new[] { 0, 4, 5 } }) { m.AppendTriangle(lo[f[0]], lo[f[2]], lo[f[1]]); m.AppendTriangle(hi[f[0]], hi[f[1]], hi[f[2]]); }
+            for (int i = 0; i < n; ++i) { int j = (i + 1) % n; m.AppendTriangle(lo[i], lo[j], hi[j]); m.AppendTriangle(lo[i], hi[j], hi[i]); }
+            return m;
+        }
 
         static DMesh3 Box() => DegenerateFamilies.Box(new Vector3d(-1, -1, -1), new Vector3d(1, 1, 1));
 
@@ -37,20 +48,20 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", MeshRobustRepair.NotCleanReason(a.Result, checkSelfIntersections: true));
         }
 
-        // above the patch gate (the sphere has thousands of patches): on by default, the same result as off (Inward, Outward; DoubleSided is in the box test, it takes 4 s on the sphere); the second run is the repeat (determinism)
+        // above the patch gate (the L-prism has thousands of patches): on by default, the same result as off (Inward, Outward; DoubleSided is in the box test); the second run is the repeat (determinism)
         [Theory]
         [InlineData(MeshMiteredOffset.OffsetModes.Inward)]
         [InlineData(MeshMiteredOffset.OffsetModes.Outward)]
         public void AboveTheGate_CellGraphIsUsedByDefault_AndTheResultIsTheSameAsWithoutIt(MeshMiteredOffset.OffsetModes mode)
         {
-            DMesh3 sphere = SmallSphere();
-            var on = Run(sphere, mode, 0.1);
+            DMesh3 solid = SmallSolid();
+            var on = Run(solid, mode, 0.1);
             Assert.True(on.UsedCellGraph);
             Assert.True(on.BooleanPatches >= 64);
-            var off = Run(sphere, mode, 0.1, minMeshes: int.MaxValue);
+            var off = Run(solid, mode, 0.1, minMeshes: int.MaxValue);
             Assert.False(off.UsedCellGraph);
             AssertSame(on, off, mode.ToString());
-            var again = Run(sphere, mode, 0.1);
+            var again = Run(solid, mode, 0.1);
             Assert.Equal("", Invariance.Difference(on.Result, again.Result));
         }
 
@@ -75,10 +86,10 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void TheGateIsThePatchCount()
         {
-            DMesh3 sphere = SmallSphere();
-            int patches = Run(sphere, MeshMiteredOffset.OffsetModes.Inward, 0.1).BooleanPatches;
-            Assert.True(Run(sphere, MeshMiteredOffset.OffsetModes.Inward, 0.1, minPatches: patches).UsedCellGraph);
-            Assert.False(Run(sphere, MeshMiteredOffset.OffsetModes.Inward, 0.1, minPatches: patches + 1).UsedCellGraph);
+            DMesh3 solid = SmallSolid();
+            int patches = Run(solid, MeshMiteredOffset.OffsetModes.Inward, 0.1).BooleanPatches;
+            Assert.True(Run(solid, MeshMiteredOffset.OffsetModes.Inward, 0.1, minPatches: patches).UsedCellGraph);
+            Assert.False(Run(solid, MeshMiteredOffset.OffsetModes.Inward, 0.1, minPatches: patches + 1).UsedCellGraph);
         }
 
         // frames: in every similarity the cell graph's result is the per-patch result of the same frame bit for bit (the cell graph is not used in a frame where the arrangement culls
@@ -86,14 +97,14 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Similarities_EveryFrameGivesTheSamePerPatchResult_Pow2FramesScaleBitForBit()
         {
-            DMesh3 sphere = Box();
+            DMesh3 box = Box();
             double d = 0.1;
-            var reference = Run(sphere, MeshMiteredOffset.OffsetModes.Inward, d);
+            var reference = Run(box, MeshMiteredOffset.OffsetModes.Inward, d);
             Assert.True(reference.UsedCellGraph);
             int used = 0, frames = 0;
             foreach (Similarity s in Similarity.All())
             {
-                DMesh3 input = Invariance.Transformed(sphere, s);
+                DMesh3 input = Invariance.Transformed(box, s);
                 var on = Run(input, MeshMiteredOffset.OffsetModes.Inward, s.ApplyLength(d));
                 var off = Run(input, MeshMiteredOffset.OffsetModes.Inward, s.ApplyLength(d), minMeshes: int.MaxValue);
                 AssertSame(on, off, s.Name);
@@ -113,7 +124,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Reuse_ComputeTwice_FollowsTheSwitches()
         {
-            var op = new MeshMiteredOffset { Mesh = SmallSphere(), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1, ConvexInsetEnabled = false };
+            var op = new MeshMiteredOffset { Mesh = SmallSolid(), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1, ConvexInsetEnabled = false };
             Assert.True(op.Compute(), op.Error);
             Assert.True(op.UsedCellGraph);
             DMesh3 first = new DMesh3(op.Result);
