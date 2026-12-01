@@ -2375,21 +2375,44 @@ namespace gs
         {
             internal readonly List<long> Edges = new List<long>();       // directed boundary edges (from << 32 | to), sorted
             internal readonly List<bool> Used = new List<bool>();
+            internal readonly List<CanonicalTriangle> Triangles = new List<CanonicalTriangle>();
             internal readonly List<int> Corners = new List<int>();
             internal readonly List<int> Loop = new List<int>();
         }
 
+        // a triangle rotated to start at its smallest vertex id (a, b, c in its own orientation); ordered by its sorted vertex-id triple,
+        // then by b (the two orientations of one vertex set), so the order of a component's triangles depends on their vertex ids only
+        internal struct CanonicalTriangle
+        {
+            internal int A, B, C;
+            internal CanonicalTriangle(Index3i tv)
+            {
+                int k = tv.a <= tv.b && tv.a <= tv.c ? 0 : (tv.b <= tv.c ? 1 : 2);
+                A = tv[k]; B = tv[(k + 1) % 3]; C = tv[(k + 2) % 3];
+            }
+            internal static readonly Comparison<CanonicalTriangle> Order = (x, y) => {
+                int c = x.A.CompareTo(y.A);
+                if (c != 0) return c;
+                c = Math.Min(x.B, x.C).CompareTo(Math.Min(y.B, y.C));
+                if (c != 0) return c;
+                c = Math.Max(x.B, x.C).CompareTo(Math.Max(y.B, y.C));
+                return c != 0 ? c : x.B.CompareTo(y.B);
+            };
+        }
+
         /// <summary>
         /// Whether the open component tris of input has a numerically zero volume (MeshRoundingRepair.numerically_zero_volume, the rule of
-        /// #1067) once its boundary loops are capped; false for a closed component (it is not capped and qualifies whatever its volume) and
-        /// for one whose boundary does not close into loops (it qualifies: kept, the conservative side). Canonical (review of #2000): the
-        /// decision depends on the triangles and their vertex ids, not on the order of the triangles. The boundary is the component's own (a
-        /// bowtie vertex shared with another component does not lead into it): its edges with one triangle, directed as that triangle has
-        /// them, sorted by (start, end) vertex id. A loop starts at the smallest unused start and follows the edge from the current vertex
-        /// with the smallest end vertex id; it starts at its smallest vertex. Its cap is the fan from its first vertex v0, (v0, v[i+1], v[i]),
-        /// against the boundary's direction, so the capped surface is oriented as the component. The cap is only a volume sum: a fan triangle
-        /// along an existing edge of the component is not refused. The decision is exact (the volume sum against the threshold), so the order
-        /// in which the floating-point sums are formed does not change it.
+        /// #1067) once its boundary loops are capped; false for a closed component (it is not capped and qualifies whatever its volume), for
+        /// one whose boundary does not close into loops, and for one with an interior edge whose two triangles use it in the same direction
+        /// (inconsistently oriented: the capped surface would not be closed, its volume would depend on the reference point): those qualify,
+        /// kept, the conservative side. Canonical (reviews of #2000): the decision, and the floating-point sums it starts from, depend on the
+        /// triangles and their vertex ids only, not on the order of the triangles. The boundary is the component's own (a bowtie vertex
+        /// shared with another component does not lead into it): its edges with one triangle, directed as that triangle has them, sorted by
+        /// (start, end) vertex id. A loop starts at the smallest unused start and follows the edge from the current vertex with the smallest
+        /// end vertex id; it starts at its smallest vertex. Its cap is the fan from its first vertex v0, (v0, v[i+1], v[i]), against the
+        /// boundary's direction, so the capped surface is oriented as the component. The cap is only a volume sum: a fan triangle along an
+        /// existing edge of the component is not refused. The sums run over the component's triangles in their canonical order
+        /// (CanonicalTriangle), then the caps in loop order, relative to the component's smallest vertex id.
         /// </summary>
         internal static bool CappedZeroVolume(DMesh3 input, int[] tris, CapBuffers buffers = null)
         {
@@ -2398,9 +2421,18 @@ namespace gs
             edges.Clear();
             foreach (int t in tris) {
                 Index3i tv = input.GetTriangle(t), te = input.GetTriEdges(t);
-                for (int k = 0; k < 3; ++k)
-                    if (input.IsBoundaryEdge(te[k]))
-                        edges.Add(((long)tv[k] << 32) | (uint)tv[(k + 1) % 3]);
+                for (int k = 0; k < 3; ++k) {
+                    int from = tv[k], to = tv[(k + 1) % 3];
+                    if (input.IsBoundaryEdge(te[k])) {
+                        edges.Add(((long)from << 32) | (uint)to);
+                    } else {
+                        // an interior edge: its other triangle must use it from to to from
+                        Index2i et = input.GetEdgeT(te[k]);
+                        Index3i ov = input.GetTriangle(et.a == t ? et.b : et.a);
+                        if ((ov.a == from && ov.b == to) || (ov.b == from && ov.c == to) || (ov.c == from && ov.a == to))
+                            return false;   // (inconsistently oriented: the component qualifies)
+                    }
+                }
             }
             if (edges.Count == 0)
                 return false;
@@ -2409,11 +2441,15 @@ namespace gs
             used.Clear();
             for (int i = 0; i < edges.Count; ++i)
                 used.Add(false);
+            List<CanonicalTriangle> sorted = b.Triangles;
+            sorted.Clear();
+            foreach (int t in tris)
+                sorted.Add(new CanonicalTriangle(input.GetTriangle(t)));
+            sorted.Sort(CanonicalTriangle.Order);
             List<int> corners = b.Corners;
             corners.Clear();
-            foreach (int t in tris) {
-                Index3i tv = input.GetTriangle(t);
-                corners.Add(tv.a); corners.Add(tv.b); corners.Add(tv.c);
+            foreach (CanonicalTriangle ct in sorted) {
+                corners.Add(ct.A); corners.Add(ct.B); corners.Add(ct.C);
             }
             List<int> loop = b.Loop;
             int next = 0;
@@ -2440,6 +2476,7 @@ namespace gs
                 }
             }
             int count = corners.Count / 3;
+            // (corners[0]: the first canonical triangle starts at the component's smallest vertex id)
             Vector3d o = input.GetVertex(corners[0]);
             double area = 0, volume = 0, tripleNorms = 0, largest = 0;
             for (int k = 0; k < count; ++k) {

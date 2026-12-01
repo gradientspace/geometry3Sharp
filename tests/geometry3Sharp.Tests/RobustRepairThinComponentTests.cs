@@ -590,6 +590,133 @@ namespace geometry3Sharp.Tests
             Assert.False(MeshRobustRepair.CappedZeroVolume(m, m.TriangleIndices().ToArray()));
         }
 
+        // the 3 x 3 unit grid (ids (n + 1) i + j), all z = 0 but (1, 1) at z = 1e-3, its cell (1, 1) flipped: the boundary still closes into one
+        // loop, but the four edges between the flipped cell and its neighbours are used twice in one direction. swap: the ids of the grid
+        // vertices 0 and 1 swapped
+        static DMesh3 FlippedPatch(bool swap)
+        {
+            const int n = 3;
+            Func<int, int> id = g => swap && g < 2 ? 1 - g : g;
+            var m = new DMesh3();
+            for (int k = 0; k < (n + 1) * (n + 1); ++k) {
+                int g = id(k), i = g / (n + 1), j = g % (n + 1);
+                m.AppendVertex(new Vector3d(i, j, i == 1 && j == 1 ? 1e-3 : 0));
+            }
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    int a0 = (n + 1) * i + j, b0 = a0 + n + 1;
+                    int a = id(a0), b = id(b0), a1 = id(a0 + 1), b1 = id(b0 + 1);
+                    if (i == 1 && j == 1) {
+                        Assert.True(m.AppendTriangle(a, b1, b) >= 0);
+                        Assert.True(m.AppendTriangle(a, a1, b1) >= 0);
+                    } else {
+                        m.AppendTriangle(a, b, b1);
+                        m.AppendTriangle(a, b1, a1);
+                    }
+                }
+            return m;
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void AnInconsistentlyOrientedSheet_Qualifies_InEveryOrder(bool swap)
+        {
+            // review of #2000: with a flipped patch the capped surface is not closed (its shared edges counted twice), so its volume depended on
+            // the reference point, the first corner of the first triangle: 46 of 200 orders said zero, and P lost the sheet's 16 positions. An
+            // interior edge used twice in one direction now makes the component qualify, as an open span does: in every order. (The volume of
+            // the unclosed chain relative to the smallest id is -1/3 of the bump times the cell for the grid's ids, exactly 0 with the ids
+            // 0 and 1 swapped: without the check the second would say zero in every order)
+            DMesh3 m = FlippedPatch(swap);
+            for (int seed = 0; seed < 200; ++seed) {
+                DMesh3 q = Permuted(m, seed);
+                Assert.False(MeshRobustRepair.CappedZeroVolume(q, q.TriangleIndices().ToArray()), $"order {seed}");
+                Assert.Equal(16, MeshRobustRepair.ProvenancePositions(q).Count);
+            }
+        }
+
+        // the 6 x 6 unit grid, z = delta times a fixed jitter in [-1, 1] per vertex (Random(7), drawn in vertex order); xy: its interior
+        // vertices also moved by up to 0.2 in x and y (so the triangle areas, and their sum, are not exact)
+        static DMesh3 JitteredGrid(double delta, bool xy = false)
+        {
+            var rnd = new Random(7);
+            var z = new double[7, 7];
+            for (int i = 0; i <= 6; ++i)
+                for (int j = 0; j <= 6; ++j)
+                    z[i, j] = rnd.NextDouble() * 2 - 1;
+            DMesh3 m = Grid(6, (i, j) => delta * z[i, j]);
+            if (xy)
+                foreach (int v in m.VertexIndices()) {
+                    Vector3d p = m.GetVertex(v);
+                    if (p.x > 0 && p.x < 6 && p.y > 0 && p.y < 6)
+                        m.SetVertex(v, new Vector3d(p.x + 0.2 * Math.Sin(3 * v), p.y + 0.2 * Math.Cos(5 * v), p.z));
+                }
+            return m;
+        }
+
+        [Theory]
+        // review of #2000 (N1, N2): the capped volume of the jittered sheet within a few ulps of the threshold ulp(6) area, from a bisection
+        // of delta (consecutive doubles). There the floating-point filter cannot decide (its margin is about 1e4 times the volume), the
+        // exact comparison does: zero up to 4.758098237516506e-15, not zero from the next double. The floating-point comparison
+        // 2 |volume| < t alone says "not zero" at 4.758098237516505e-15
+        [InlineData(4.758098237516504E-15, true)]
+        [InlineData(4.758098237516505E-15, true)]
+        [InlineData(4.758098237516506E-15, true)]
+        [InlineData(4.7580982375165066E-15, false)]
+        [InlineData(4.758098237516507E-15, false)]
+        public void NearTheThreshold_TheExactComparisonDecides(double delta, bool zero)
+        {
+            DMesh3 m = JitteredGrid(delta);
+            Assert.Equal(zero, MeshRobustRepair.CappedZeroVolume(m, m.TriangleIndices().ToArray()));
+        }
+
+        [Fact]
+        public void NearTheThreshold_TheDecisionIsTheSameInEveryOrder()
+        {
+            // review of #2000 (N1): the grid jittered in x and y too, its decision boundary in delta found by bisection, and the 24 consecutive
+            // doubles around it, each in 30 triangle orders. The threshold ulp(largest) area and with it the exact decision follow the last bits
+            // of the area sum: summed in the triangle order, some doubles near the boundary flip with the order
+            Func<double, bool> zeroAt = d => { DMesh3 g = JitteredGrid(d, true); return MeshRobustRepair.CappedZeroVolume(g, g.TriangleIndices().ToArray()); };
+            double lo = 1e-20, hi = 1e-10;
+            Assert.True(zeroAt(lo));
+            Assert.False(zeroAt(hi));
+            while (BitConverter.DoubleToInt64Bits(hi) - BitConverter.DoubleToInt64Bits(lo) > 1) {
+                double mid = BitConverter.Int64BitsToDouble((BitConverter.DoubleToInt64Bits(lo) + BitConverter.DoubleToInt64Bits(hi)) / 2);
+                if (zeroAt(mid)) lo = mid; else hi = mid;
+            }
+            long first = BitConverter.DoubleToInt64Bits(lo) - 12;
+            for (long k = 0; k < 24; ++k) {
+                DMesh3 m = JitteredGrid(BitConverter.Int64BitsToDouble(first + k), true);
+                bool zero = MeshRobustRepair.CappedZeroVolume(m, m.TriangleIndices().ToArray());
+                for (int seed = 0; seed < 30; ++seed) {
+                    DMesh3 q = Permuted(m, seed);
+                    Assert.True(zero == MeshRobustRepair.CappedZeroVolume(q, q.TriangleIndices().ToArray()), $"double {k}, order {seed}");
+                }
+            }
+        }
+
+        [Theory]
+        // review of #2000 (N3): the 4 x 4 grid without the cells (1, 2) and (2, 1), which touch at the vertex (2, 2) (id 12): one component
+        // whose inner boundary is a figure eight through 12. Following the smallest end at 12 it splits into two loops (7 8 13 12, 11 12 17 16);
+        // following the largest it is one loop (7 8 13 12 17 16 11 12), fanned from 7. The capped volume is linear in the heights: with z(2, 2)
+        // = h and z(3, 3) = -h it is exactly 0 for the two loops (the coefficients of both heights are 1/3 of their link areas, equal) and
+        // -h / 3 for the figure eight (the coefficient of 12 drops to 2/3). The decomposition is part of the rule: zero, in every order
+        [InlineData(1e-9)]
+        [InlineData(1e-3)]
+        [InlineData(0.25)]
+        public void APinchedBoundary_SplitsAtTheSmallestEnd(double h)
+        {
+            DMesh3 m = Grid(4, (i, j) => i == 2 && j == 2 ? h : (i == 3 && j == 3 ? -h : 0), (i, j) => (i == 1 && j == 2) || (i == 2 && j == 1));
+            var comps = new MeshConnectedComponents(m);
+            comps.FindConnectedT();
+            Assert.Equal(1, comps.Count);
+            Assert.False(m.IsClosed());
+            for (int seed = 0; seed < 20; ++seed) {
+                DMesh3 q = seed == 0 ? m : Permuted(m, seed);
+                Assert.True(MeshRobustRepair.CappedZeroVolume(q, q.TriangleIndices().ToArray()), $"order {seed}");
+            }
+        }
+
         [Fact]
         public void TheLargestCoordinate_IsTakenOverAllThreeCorners()
         {
