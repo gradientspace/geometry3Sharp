@@ -34,7 +34,8 @@ namespace g3cli.Tests
         static JsonObject Handle(McpServer server, JsonObject request) =>
             server.Handle(request.ToJsonString())?.AsObject();
 
-        static McpServer Server(int defaultTimeoutMs = 0) => new McpServer(TextReader.Null, TextWriter.Null, defaultTimeoutMs);
+        static McpServer Server(int defaultTimeoutMs = 0, TimeProvider clock = null) =>
+            new McpServer(TextReader.Null, TextWriter.Null, defaultTimeoutMs) { Clock = clock ?? TimeProvider.System };
 
         static void AssertOk(int exit, JsonObject r)
         {
@@ -285,7 +286,9 @@ namespace g3cli.Tests
         [Fact]
         public void Mcp_TimeoutMs_CancelsCleanly_AndDoesNotWedgeSubsequentRequests()
         {
-            // Dense intersecting spheres so 1 ms timeout reliably triggers cancellation
+            // Intersecting spheres, on a clock under which every call takes 1 s (#2013): a 1 ms limit fires before the work's first
+            // cancellation check, whatever the machine's speed (on the wall clock it could miss a call that finished first)
+            var clock = new ElapsedClock(TimeSpan.FromSeconds(1));
             DMesh3 s1 = new Sphere3Generator_NormalizedCube() { EdgeVertices = 36, Radius = 1.0 }.Generate().MakeDMesh();
             DMesh3 s2 = new Sphere3Generator_NormalizedCube() { EdgeVertices = 36, Radius = 1.0 }.Generate().MakeDMesh();
             foreach (int vid in s2.VertexIndices())
@@ -295,7 +298,7 @@ namespace g3cli.Tests
             string cancelOut = m.Path_("to_cancelled.obj");
             string okOut = m.Path_("to_followup_ok.obj");
 
-            var server = Server();
+            var server = Server(clock: clock);
             JsonObject r1 = Handle(server, Call(1, "solid_boolean", new JsonObject() {
                 ["a"] = s1Path, ["b"] = s2Path, ["output"] = cancelOut, ["op"] = "union", ["timeout_ms"] = 1
             }));
@@ -313,7 +316,7 @@ namespace g3cli.Tests
             AssertValidClosedSolid(okOut, 12.0);
 
             // Server-level defaultTimeoutMs also cancels cleanly, and explicit timeout_ms=0 cannot lift it (the server limit is a cap)
-            var timedServer = Server(defaultTimeoutMs: 1);
+            var timedServer = Server(defaultTimeoutMs: 1, clock);
             JsonObject r3 = Handle(timedServer, Call(3, "solid_boolean", new JsonObject() {
                 ["a"] = s1Path, ["b"] = s2Path, ["output"] = cancelOut, ["op"] = "union"
             }));
