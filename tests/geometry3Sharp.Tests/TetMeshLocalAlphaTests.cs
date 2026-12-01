@@ -100,6 +100,8 @@ namespace geometry3Sharp.Tests
             Assert.True(loc.Result.Tets.Count < 0.75 * fine.Result.Tets.Count, loc.Result.Tets.Count + " tets against " + fine.Result.Tets.Count);
         }
 
+        // Slow: one tetrahedralization with two local-alpha passes on the comb, 3.4 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void ResultIsValid_TheInputInside_AndTheFloorIsMet()
         {
@@ -247,6 +249,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(counts, tm.Counts);
         }
 
+        // Slow: each row one tetrahedralization of the comb in its frame against the shared reference, 2.4-3.2 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(SimilarityNames))]
         public void Similarity_ValidAndPow2ScalesBitForBit(string simName)

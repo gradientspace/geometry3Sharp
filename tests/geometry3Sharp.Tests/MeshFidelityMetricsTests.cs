@@ -1249,6 +1249,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: two measures at the default sample counts, whose F-score the test compares exactly, 2.6 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Soup_SameSurfaceMeasuresAsWelded()
         {
