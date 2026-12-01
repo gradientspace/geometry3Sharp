@@ -35,6 +35,7 @@ namespace geometry3Sharp.Tests
             return Invariance.MappedBack(m, s);
         }
 
+        // Guide claim: remeshing-and-deformation#smoothing
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Smooth_SameResultUnderSimilarity(string name)

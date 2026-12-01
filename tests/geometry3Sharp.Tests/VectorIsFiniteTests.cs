@@ -102,6 +102,7 @@ namespace geometry3Sharp.Tests
         /// <summary> a plane cut of a sphere through its centre at 2^k scales up to 2^1020 (about 1e307, so the coordinate sums and the
         /// diagonal overflow) gives the cut of the unit sphere, scaled bit for bit. 1.0.324 (and this fork before the fix) collapsed
         /// every edge there: the tolerance squared, or the diagonal of the bounds, was infinite </summary>
+        // Guide claim: remeshing-and-deformation#plane-cut
         [Theory]
         [InlineData(0)]
         [InlineData(200)]
