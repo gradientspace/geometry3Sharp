@@ -2045,4 +2045,559 @@ namespace g3
             }
         }
     }
+
+    // ---- Stage 5 Commit 2a: boundary tree and closed-set walks (spec: COPLANAR_REGION_CLIPPING.md, 10.4 "Commit 2a addendum") ----
+
+    /// <summary>
+    /// Static AABB tree over the geometric boundary edges of one certified (m, Pi): one leaf per boundary edge (box = the
+    /// exact input vertices of the edge), nodes of at most 4 leaves, median split along the longest axis. Deterministic.
+    /// </summary>
+    internal sealed class CoplanarBoundaryTree
+    {
+        const int LeafSize = 4;
+
+        struct Node
+        {
+            public Vector3d Min;
+            public Vector3d Max;
+            public int Lo;      // range [Lo, Hi) into leafEdges / leafMin / leafMax
+            public int Hi;
+            public int Left;    // -1 for a leaf node
+            public int Right;
+        }
+
+        sealed class CentreComparer : IComparer<int>
+        {
+            readonly Vector3d[] min;
+            readonly Vector3d[] max;
+            readonly int[] edgeOf;
+            readonly int axis;
+
+            public CentreComparer(Vector3d[] min, Vector3d[] max, int[] edgeOf, int axis)
+            {
+                this.min = min;
+                this.max = max;
+                this.edgeOf = edgeOf;
+                this.axis = axis;
+            }
+
+            public int Compare(int x, int y)
+            {
+                double cx = min[x][axis] + max[x][axis], cy = min[y][axis] + max[y][axis];
+                if (cx < cy) return -1;
+                if (cx > cy) return 1;
+                return edgeOf[x].CompareTo(edgeOf[y]);
+            }
+        }
+
+        readonly List<Node> nodes = new List<Node>();
+        readonly int[] leafEdges;
+        readonly Vector3d[] leafMin;
+        readonly Vector3d[] leafMax;
+
+        /// <summary>Number of boundary edges (leaves).</summary>
+        public int BoundaryEdgeCount { get { return leafEdges.Length; } }
+        /// <summary>Number of tree nodes (0 if there is no boundary edge).</summary>
+        public int NodeCount { get { return nodes.Count; } }
+
+        CoplanarBoundaryTree(int[] edgeIdx, Vector3d[] min, Vector3d[] max)
+        {
+            int n = edgeIdx.Length;
+            var order = new int[n];
+            for (int i = 0; i < n; ++i)
+                order[i] = i;
+            if (n > 0)
+                build(order, 0, n, edgeIdx, min, max);
+            leafEdges = new int[n];
+            leafMin = new Vector3d[n];
+            leafMax = new Vector3d[n];
+            for (int i = 0; i < n; ++i) {
+                leafEdges[i] = edgeIdx[order[i]];
+                leafMin[i] = min[order[i]];
+                leafMax[i] = max[order[i]];
+            }
+        }
+
+        static Vector3d corner_position(ExactMeshArrangement.InputTriangle t, int pointId)
+        {
+            Index3i c = t.Corners;
+            if (c.a == pointId) return t.V0;
+            if (c.b == pointId) return t.V1;
+            return t.V2;
+        }
+
+        public static CoplanarBoundaryTree Build(ExactMeshArrangement arr, CoplanarEmbeddingResult emb)
+        {
+            if (arr == null)
+                throw new ArgumentNullException(nameof(arr));
+            if (emb == null)
+                throw new ArgumentNullException(nameof(emb));
+            if (emb.IsEmbedded == false)
+                throw new ArgumentException("CoplanarBoundaryTree requires a certified embedded CoplanarEmbeddingResult.", nameof(emb));
+            var edgeIdx = new List<int>();
+            var mins = new List<Vector3d>();
+            var maxs = new List<Vector3d>();
+            for (int e = 0; e < emb.Edges.Count; ++e) {
+                CoplanarEdge ce = emb.Edges[e];
+                if (ce.IsBoundary == false)
+                    continue;
+                ExactMeshArrangement.InputTriangle t = arr.Triangles[ce.AboveTri >= 0 ? ce.AboveTri : ce.BelowTri];
+                Vector3d p = corner_position(t, ce.P), q = corner_position(t, ce.Q);
+                edgeIdx.Add(e);
+                mins.Add(new Vector3d(Math.Min(p.x, q.x), Math.Min(p.y, q.y), Math.Min(p.z, q.z)));
+                maxs.Add(new Vector3d(Math.Max(p.x, q.x), Math.Max(p.y, q.y), Math.Max(p.z, q.z)));
+            }
+            return new CoplanarBoundaryTree(edgeIdx.ToArray(), mins.ToArray(), maxs.ToArray());
+        }
+
+        int build(int[] order, int lo, int hi, int[] edgeIdx, Vector3d[] min, Vector3d[] max)
+        {
+            Vector3d bmin = min[order[lo]], bmax = max[order[lo]];
+            for (int i = lo + 1; i < hi; ++i) {
+                Vector3d a = min[order[i]], b = max[order[i]];
+                bmin = new Vector3d(Math.Min(bmin.x, a.x), Math.Min(bmin.y, a.y), Math.Min(bmin.z, a.z));
+                bmax = new Vector3d(Math.Max(bmax.x, b.x), Math.Max(bmax.y, b.y), Math.Max(bmax.z, b.z));
+            }
+            int self = nodes.Count;
+            nodes.Add(new Node { Min = bmin, Max = bmax, Lo = lo, Hi = hi, Left = -1, Right = -1 });
+            if (hi - lo <= LeafSize)
+                return self;
+            double ex = bmax.x - bmin.x, ey = bmax.y - bmin.y, ez = bmax.z - bmin.z;
+            int axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ez ? 1 : 2);
+            Array.Sort(order, lo, hi - lo, new CentreComparer(min, max, edgeIdx, axis));
+            int mid = lo + ((hi - lo) >> 1);
+            int left = build(order, lo, mid, edgeIdx, min, max);
+            int right = build(order, mid, hi, edgeIdx, min, max);
+            Node nd = nodes[self];
+            nd.Left = left;
+            nd.Right = right;
+            nodes[self] = nd;
+            return self;
+        }
+
+        static bool overlap(in Vector3d amin, in Vector3d amax, in AxisAlignedBox3d b)
+        {
+            return amin.x <= b.Max.x && b.Min.x <= amax.x
+                && amin.y <= b.Max.y && b.Min.y <= amax.y
+                && amin.z <= b.Max.z && b.Min.z <= amax.z;
+        }
+
+        /// <summary>
+        /// Appends to hits the indices (into CoplanarEmbeddingResult.Edges) of all boundary edges whose closed box meets the
+        /// closed box, in ascending edge index.
+        /// </summary>
+        public void Query(in AxisAlignedBox3d box, List<int> hits)
+        {
+            if (hits == null)
+                throw new ArgumentNullException(nameof(hits));
+            if (nodes.Count == 0)
+                return;
+            int first = hits.Count;
+            var stack = new Stack<int>();
+            stack.Push(0);
+            while (stack.Count > 0) {
+                Node nd = nodes[stack.Pop()];
+                if (overlap(in nd.Min, in nd.Max, in box) == false)
+                    continue;
+                if (nd.Left < 0) {
+                    for (int i = nd.Lo; i < nd.Hi; ++i)
+                        if (overlap(in leafMin[i], in leafMax[i], in box))
+                            hits.Add(leafEdges[i]);
+                } else {
+                    stack.Push(nd.Right);
+                    stack.Push(nd.Left);
+                }
+            }
+            hits.Sort(first, hits.Count - first, null);
+        }
+    }
+
+    /// <summary>One vertex of E lying on the walked set, with its incidence counts (N-S1).</summary>
+    internal readonly struct CoplanarWalkVertexEvent
+    {
+        public readonly int Vertex;
+        /// <summary>all triangles of E incident to Vertex</summary>
+        public readonly int Degree;
+        /// <summary>proxied triangles of E incident to Vertex (== Degree without an IsProxied predicate)</summary>
+        public readonly int DegreeProxied;
+        /// <summary>distinct visited triangles incident to Vertex</summary>
+        public readonly int Visited;
+        /// <summary>distinct visited proxied triangles incident to Vertex</summary>
+        public readonly int VisitedProxied;
+
+        public CoplanarWalkVertexEvent(int vertex, int degree, int degreeProxied, int visited, int visitedProxied)
+        {
+            Vertex = vertex;
+            Degree = degree;
+            DegreeProxied = degreeProxied;
+            Visited = visited;
+            VisitedProxied = visitedProxied;
+        }
+    }
+
+    internal sealed class CoplanarWalkResult
+    {
+        /// <summary>triangles T of E with T ∩ S != ∅ that are not a corner-only touch, ascending triangle index</summary>
+        public IReadOnlyList<int> Visited { get; }
+        /// <summary>vertices of E on S, ascending point id</summary>
+        public IReadOnlyList<CoplanarWalkVertexEvent> VertexEvents { get; }
+
+        internal CoplanarWalkResult(IReadOnlyList<int> visited, IReadOnlyList<CoplanarWalkVertexEvent> events)
+        {
+            Visited = visited;
+            VertexEvents = events;
+        }
+    }
+
+    /// <summary>
+    /// Closed-set walks of a segment, a point or a line through one certified (m, Pi) (spec: COPLANAR_REGION_CLIPPING.md 10.4,
+    /// "Commit 2a addendum"): trapezoidal-map location of the endpoints, boundary-tree seeds, triangle steps across 2-triangle
+    /// edges and O(log deg(v)) vertex steps through the sorted angular fans. Read-only after construction (walks keep their state
+    /// local, so concurrent walks are safe). Uses only CanonicalOrient and LexCompare (no new predicate, no error bound).
+    /// </summary>
+    internal sealed class CoplanarRegionIndex
+    {
+        struct EdgeHit
+        {
+            public bool POn;
+            public bool QOn;
+            public bool Open;
+            public bool Overlap;
+        }
+
+        readonly ExactMeshArrangement arr;
+        readonly CoplanarEmbeddingResult emb;
+        readonly CoplanarPlaneRef pr;
+        readonly CoplanarTrapMap map;
+        readonly CoplanarBoundaryTree bd;
+        readonly Dictionary<long, int> edgeByKey;
+        readonly Func<int, bool> isProxied;
+        readonly Dictionary<int, int> proxiedDegree;
+
+        public CoplanarEmbeddingResult Embedding { get { return emb; } }
+        public CoplanarBoundaryTree BoundaryTree { get { return bd; } }
+        public CoplanarTrapMap TrapMap { get { return map; } }
+
+        CoplanarRegionIndex(
+            ExactMeshArrangement arr, CoplanarEmbeddingResult emb, CoplanarTrapMap map, Func<int, bool> isProxied)
+        {
+            this.arr = arr;
+            this.emb = emb;
+            this.map = map;
+            this.isProxied = isProxied;
+            pr = emb.PlaneRef;
+            bd = CoplanarBoundaryTree.Build(arr, emb);
+            edgeByKey = new Dictionary<long, int>(emb.Edges.Count * 2);
+            for (int e = 0; e < emb.Edges.Count; ++e)
+                edgeByKey[ExactMeshArrangement.EdgeKey(emb.Edges[e].P, emb.Edges[e].Q)] = e;
+            if (isProxied != null) {
+                proxiedDegree = new Dictionary<int, int>();
+                for (int e = 0; e < emb.Edges.Count; ++e) {
+                    add_proxied_degree(emb.Edges[e].P);
+                    add_proxied_degree(emb.Edges[e].Q);
+                }
+            }
+        }
+
+        void add_proxied_degree(int v)
+        {
+            if (proxiedDegree.ContainsKey(v))
+                return;
+            int n = 0;
+            IReadOnlyList<VertexWedge> fan = emb.VertexFan(v);
+            for (int i = 0; i < fan.Count; ++i)
+                if (isProxied(fan[i].TriIndex))
+                    n++;
+            proxiedDegree[v] = n;
+        }
+
+        /// <summary>
+        /// Builds the index for a certified embedding. Returns null if the trapezoidal map exceeds its depth cap in every seed attempt
+        /// (the caller then treats (m, Pi) as not certified, 10.4). isProxied (may be null = all) selects the triangles that count in
+        /// DegreeProxied / VisitedProxied.
+        /// </summary>
+        public static CoplanarRegionIndex TryBuild(ExactMeshArrangement arr, CoplanarEmbeddingResult emb, Func<int, bool> isProxied = null)
+        {
+            if (arr == null)
+                throw new ArgumentNullException(nameof(arr));
+            if (emb == null)
+                throw new ArgumentNullException(nameof(emb));
+            if (emb.IsEmbedded == false)
+                throw new ArgumentException("CoplanarRegionIndex requires a certified embedded CoplanarEmbeddingResult.", nameof(emb));
+            CoplanarTrapMap map = CoplanarTrapMap.Build(arr, emb);
+            if (map.BuildSucceeded == false)
+                return null;
+            return new CoplanarRegionIndex(arr, emb, map, isProxied);
+        }
+
+        /// <summary>Walk of the closed segment [a, b] (a == b by position: the point a). queryBox must contain S ∩ E.</summary>
+        public CoplanarWalkResult WalkSegment(int a, int b, in AxisAlignedBox3d queryBox)
+        {
+            return walk(false, a, b, in queryBox);
+        }
+
+        /// <summary>Walk of the whole line through a != b. queryBox must contain L ∩ E.</summary>
+        public CoplanarWalkResult WalkLine(int a, int b, in AxisAlignedBox3d queryBox)
+        {
+            if (pr.LexCompare(arr, a, b) == 0)
+                throw new ArgumentException("A line needs two distinct points.", nameof(b));
+            return walk(true, a, b, in queryBox);
+        }
+
+        int co(int p, int q, int r)
+        {
+            return pr.CanonicalOrient(arr, p, q, r);
+        }
+
+        bool on_closed(int lo, int hi, int p)
+        {
+            return co(lo, hi, p) == 0 && pr.LexCompare(arr, lo, p) <= 0 && pr.LexCompare(arr, p, hi) <= 0;
+        }
+
+        EdgeHit classify(bool line, int a, int b, int p, int q)
+        {
+            var h = new EdgeHit();
+            if (line) {
+                int l1 = co(a, b, p), l2 = co(a, b, q);
+                if (l1 == 0 && l2 == 0) {
+                    h.Overlap = true;
+                    h.POn = true;
+                    h.QOn = true;
+                } else if (l1 == 0)
+                    h.POn = true;
+                else if (l2 == 0)
+                    h.QOn = true;
+                else if (l1 != l2)
+                    h.Open = true;
+                return h;
+            }
+            if (pr.LexCompare(arr, a, b) == 0) {
+                if (pr.LexCompare(arr, a, p) == 0)
+                    h.POn = true;
+                else if (pr.LexCompare(arr, a, q) == 0)
+                    h.QOn = true;
+                else if (on_closed(pr.LexCompare(arr, p, q) < 0 ? p : q, pr.LexCompare(arr, p, q) < 0 ? q : p, a))
+                    h.Open = true;
+                return h;
+            }
+            int o1 = co(a, b, p), o2 = co(a, b, q);
+            if (o1 == 0 && o2 == 0) {
+                int sLo = pr.LexCompare(arr, a, b) < 0 ? a : b, sHi = sLo == a ? b : a;
+                int eLo = pr.LexCompare(arr, p, q) < 0 ? p : q, eHi = eLo == p ? q : p;
+                int lo = pr.LexCompare(arr, sLo, eLo) >= 0 ? sLo : eLo;
+                int hi = pr.LexCompare(arr, sHi, eHi) <= 0 ? sHi : eHi;
+                int c = pr.LexCompare(arr, lo, hi);
+                if (c > 0)
+                    return h;
+                h.POn = on_closed(sLo, sHi, p);
+                h.QOn = on_closed(sLo, sHi, q);
+                if (c < 0)
+                    h.Overlap = true;
+                return h;
+            }
+            if ((o1 > 0 && o2 > 0) || (o1 < 0 && o2 < 0))
+                return h;
+            int o3 = co(p, q, a), o4 = co(p, q, b);
+            if ((o3 > 0 && o4 > 0) || (o3 < 0 && o4 < 0))
+                return h;
+            if (o1 == 0)
+                h.POn = true;
+            else if (o2 == 0)
+                h.QOn = true;
+            else
+                h.Open = true;
+            return h;
+        }
+
+        int ray_half(int v, int p)
+        {
+            int dv = arr.compare_along(in pr.DirV, p, v);
+            if (dv > 0) return 0;
+            if (dv < 0) return 1;
+            return arr.compare_along(in pr.DirU, p, v) > 0 ? 0 : 1;
+        }
+
+        // kind 0: the ray from v to point ta; kind 1: the direction ta -> tb of a line through v; kind 2: tb -> ta
+        int cmp_start(int v, int start, int kind, int ta, int tb)
+        {
+            if (kind == 0)
+                return ExactMeshCoplanarPlane.CompareRayAngle(arr, in pr, v, start, ta);
+            int hs = ray_half(v, start);
+            int ht = kind == 1 ? ray_half(ta, tb) : ray_half(tb, ta);
+            if (hs != ht)
+                return hs < ht ? -1 : 1;
+            int o = co(ta, tb, start);
+            if (kind == 1)
+                return o < 0 ? -1 : (o > 0 ? 1 : 0);
+            return o > 0 ? -1 : (o < 0 ? 1 : 0);
+        }
+
+        // sign of the cross product (start - v) x target
+        int orient_to_target(int v, int start, int kind, int ta, int tb)
+        {
+            if (kind == 0)
+                return co(v, start, ta);
+            int o = co(ta, tb, start);
+            return kind == 1 ? -o : o;
+        }
+
+        VertexRayHit locate_ray(int v, int kind, int ta, int tb)
+        {
+            IReadOnlyList<VertexWedge> fan = emb.VertexFan(v);
+            int k = fan.Count;
+            if (k == 0)
+                return new VertexRayHit(RayHitKind.Outside, -1, -1, -1);
+            int lo = 0, hi = k;
+            while (lo < hi) {
+                int mid = lo + ((hi - lo) >> 1);
+                if (cmp_start(v, fan[mid].StartVertex, kind, ta, tb) <= 0)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            int idx = lo - 1;
+            if (idx < 0)
+                idx = k - 1;
+            VertexWedge w = fan[idx];
+            if (cmp_start(v, w.StartVertex, kind, ta, tb) == 0) {
+                VertexWedge prev = fan[(idx + k - 1) % k];
+                int triRight = (prev.EndVertex == w.StartVertex) ? prev.TriIndex : -1;
+                return new VertexRayHit(RayHitKind.Edge, w.TriIndex, triRight, w.StartVertex);
+            }
+            if (cmp_start(v, w.EndVertex, kind, ta, tb) == 0) {
+                VertexWedge next = fan[(idx + 1) % k];
+                int triLeft = (next.StartVertex == w.EndVertex) ? next.TriIndex : -1;
+                return new VertexRayHit(RayHitKind.Edge, triLeft, w.TriIndex, w.EndVertex);
+            }
+            if (orient_to_target(v, w.StartVertex, kind, ta, tb) > 0 && orient_to_target(v, w.EndVertex, kind, ta, tb) < 0)
+                return new VertexRayHit(RayHitKind.Interior, w.TriIndex, -1, -1);
+            return new VertexRayHit(RayHitKind.Outside, -1, -1, -1);
+        }
+
+        CoplanarWalkResult walk(bool line, int a, int b, in AxisAlignedBox3d queryBox)
+        {
+            var visited = new HashSet<int>();
+            var triStack = new Stack<int>();
+            var vertices = new HashSet<int>();
+            var vertexStack = new Stack<int>();
+            var edgeDone = new HashSet<int>();
+
+            void visit(int t)
+            {
+                if (t >= 0 && visited.Add(t))
+                    triStack.Push(t);
+            }
+            void vertex(int v)
+            {
+                if (vertices.Add(v))
+                    vertexStack.Push(v);
+            }
+
+            bool isPoint = line == false && pr.LexCompare(arr, a, b) == 0;
+
+            // 1. seeds: the located endpoints and the boundary edges that meet S
+            if (line == false) {
+                TrapLocation la = map.Locate(arr, a);
+                seed(la, visit, vertex);
+                if (isPoint == false)
+                    seed(map.Locate(arr, b), visit, vertex);
+            }
+            var cands = new List<int>();
+            bd.Query(in queryBox, cands);
+            foreach (int e in cands) {
+                CoplanarEdge ce = emb.Edges[e];
+                EdgeHit h = classify(line, a, b, ce.P, ce.Q);
+                if (h.POn) vertex(ce.P);
+                if (h.QOn) vertex(ce.Q);
+                if (h.Open || h.Overlap)
+                    visit(ce.AboveTri >= 0 ? ce.AboveTri : ce.BelowTri);
+            }
+
+            while (triStack.Count > 0 || vertexStack.Count > 0) {
+                if (triStack.Count > 0) {
+                    int t = triStack.Pop();
+                    Index3i c = arr.Triangles[t].Corners;
+                    for (int k = 0; k < 3; ++k) {
+                        int e = edgeByKey[ExactMeshArrangement.EdgeKey(c[k], c[(k + 1) % 3])];
+                        if (edgeDone.Add(e) == false)
+                            continue;
+                        CoplanarEdge ce = emb.Edges[e];
+                        EdgeHit h = classify(line, a, b, ce.P, ce.Q);
+                        if (h.POn) vertex(ce.P);
+                        if (h.QOn) vertex(ce.Q);
+                        if ((h.Open || h.Overlap) && ce.IsBoundary == false)
+                            visit(ce.AboveTri);
+                        if ((h.Open || h.Overlap) && ce.IsBoundary == false)
+                            visit(ce.BelowTri);
+                    }
+                } else {
+                    int v = vertexStack.Pop();
+                    if (isPoint)
+                        continue;
+                    VertexRayHit r1, r2;
+                    if (line) {
+                        r1 = locate_ray(v, 1, a, b);
+                        r2 = locate_ray(v, 2, a, b);
+                    } else {
+                        r1 = pr.LexCompare(arr, v, a) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, a, -1);
+                        r2 = pr.LexCompare(arr, v, b) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, b, -1);
+                    }
+                    foreach (VertexRayHit r in new[] { r1, r2 }) {
+                        if (r.Kind == RayHitKind.Outside)
+                            continue;
+                        visit(r.TriA);
+                        visit(r.TriB);
+                    }
+                }
+            }
+
+            var visitedList = new List<int>(visited);
+            visitedList.Sort();
+            var vertexList = new List<int>(vertices);
+            vertexList.Sort();
+            var seen = new Dictionary<int, int>(vertexList.Count);
+            var seenProxied = new Dictionary<int, int>(vertexList.Count);
+            foreach (int t in visitedList) {
+                bool px = isProxied == null || isProxied(t);
+                Index3i c = arr.Triangles[t].Corners;
+                for (int k = 0; k < 3; ++k) {
+                    if (vertices.Contains(c[k]) == false)
+                        continue;
+                    int n;
+                    seen.TryGetValue(c[k], out n);
+                    seen[c[k]] = n + 1;
+                    if (px) {
+                        seenProxied.TryGetValue(c[k], out n);
+                        seenProxied[c[k]] = n + 1;
+                    }
+                }
+            }
+            var events = new List<CoplanarWalkVertexEvent>(vertexList.Count);
+            foreach (int v in vertexList) {
+                int deg = emb.VertexDegree(v), degP = deg, vis, visP;
+                if (proxiedDegree != null)
+                    degP = proxiedDegree[v];
+                seen.TryGetValue(v, out vis);
+                seenProxied.TryGetValue(v, out visP);
+                events.Add(new CoplanarWalkVertexEvent(v, deg, degP, vis, visP));
+            }
+            return new CoplanarWalkResult(visitedList, events);
+        }
+
+        static void seed(TrapLocation loc, Action<int> visit, Action<int> vertex)
+        {
+            switch (loc.Kind) {
+                case TrapLocationKind.Interior:
+                    visit(loc.Triangle);
+                    break;
+                case TrapLocationKind.Edge:
+                    visit(loc.TriA);
+                    visit(loc.TriB);
+                    break;
+                case TrapLocationKind.Vertex:
+                    vertex(loc.VertexId);
+                    break;
+            }
+        }
+    }
 }
