@@ -101,6 +101,7 @@ namespace geometry3Sharp.Tests
         }
 
         // Slow: one tetrahedralization with two local-alpha passes on the comb, 3.4 s alone (#1928)
+        // Guide claim: meshing-2d-and-tet#tet
         [Trait("Category", "Slow")]
         [Fact]
         public void ResultIsValid_TheInputInside_AndTheFloorIsMet()
