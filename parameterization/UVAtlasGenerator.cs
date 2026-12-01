@@ -70,6 +70,7 @@ namespace g3
         public bool Pack = true;
 
         public UVAtlasStatus Status = UVAtlasStatus.Success;
+        /// <summary> why Status is not Success; null on Success </summary>
         public string Error;
         /// <summary> the input triangles, split along the seams, with vertex UVs </summary>
         public DMesh3 AtlasMesh;
@@ -505,7 +506,8 @@ namespace g3
             } else if (ChartsOverLimit > 0) {
                 Status = UVAtlasStatus.DistortionLimitExceeded;
                 Error = ChartsOverLimit + " of " + ChartCount + " charts exceed the distortion limits";
-            }
+            } else
+                Error = null;   // a chart attempt that failed and was replaced (eg a disc cut, then a split) is not an error of the result
         }
 
         static Vector2d[] storedUV(Vector2d[] uv)
