@@ -230,7 +230,7 @@ namespace geometry3Sharp.Tests
 
         /// <summary> the campaign with a random ramp per scene (TERRAIN_RAMPS.md, R1): the same properties, with the ramp's oracles </summary>
         // Slow: 5 random scenes, each designed, repeated and checked against the oracles at several scales; in two rows of the same cases
-        // (0-2 and 3-4: the five in one test took 9.9 s alone, #1928), each up to about 5 s alone
+        // (0-2 and 3-4: the five in one test took 9.9 s alone, #1928), 4.4-5.7 s alone each (a case is 3-4 s alone with the setup, so three rows would not get them under 5 s)
         [Trait("Category", "Slow")]
         [Theory]
         [InlineData(0, 3)]
