@@ -37,7 +37,10 @@ namespace gs
     ///     result is the one near the origin translated, not one with the rounding of the position in every step (#1802: needle
     ///     triangles on creases). Parts nearer the origin are computed as before, bit for bit. The way back can still move a
     ///     near-collinear triple by half an ulp of the position, so far away a result without degenerate triangles is likely (all
-    ///     the tested cases), not guaranteed (degenerate triangles are not promised, see below).
+    ///     the tested cases), not guaranteed (degenerate triangles are not promised, see below). It can also turn a fold that the
+    ///     exact check allowed into an intersection (#1977: 4 of 141 offsets in the UTM frames, none at the origin): the contouring
+    ///     is then repeated with another grid shift, up to four attempts: the first free result is returned, or else the first attempt's
+    ///     (with SelfIntersectionFree false).
     ///
     /// Only the vertices of triangles are used: isolated vertices (in bounds, finiteness and the grid) are ignored.
     ///
@@ -168,8 +171,61 @@ namespace gs
 
         // an odd fraction of a cell, so that faces at round coordinates (CAD data) do not land on grid nodes (as WindingContouring)
         static readonly Vector3d GridShift = new Vector3d(0.1371, 0.2713, 0.3891);
+        // the shifts of the repeated attempts (see Compute): other odd fractions of a cell, so another grid and another contour
+        static readonly Vector3d[] GridShifts = {
+            GridShift, new Vector3d(0.2893, 0.4417, 0.1259), new Vector3d(0.4631, 0.0873, 0.3347), new Vector3d(0.0911, 0.3769, 0.4723) };
+        int gridAttempt;
+        bool wayBackBroke;
+        /// <summary> (tests) the attempts of the last Compute(): 1, or more where the way back from a far position made an intersection-free contour self-intersecting </summary>
+        internal int Attempts;
+        /// <summary> (tests) the most attempts of Compute (4, the number of grid shifts) </summary>
+        internal int MaxAttempts = 4;
 
         public bool Compute()
+        {
+            // Far from the origin the contour is made near it and translated back (position, class comment): the rounding of the way back (half an ulp of the
+            // position) can turn a fold that the exact check allowed (two triangles within the rounding of each other) into an intersection, in some frames only
+            // (#1977: 4 of 141 offsets in the UTM frames, none at the origin). Then the contouring is repeated with another grid shift, up to 4 attempts in all: the
+            // first that is free is returned, or else the first attempt's result (a contour that succeeds with SelfIntersectionFree false is better than one that
+            // does not resolve on another grid). Nothing changes where the contour is made at its own position.
+            Snapshot first = null;
+            for (int attempt = 0; ; ++attempt) {
+                gridAttempt = attempt; wayBackBroke = false;
+                bool ok = compute_once();
+                Attempts = attempt + 1;
+                if (attempt == 0) {
+                    if (!(ok && wayBackBroke))
+                        return ok;
+                    first = new Snapshot(this);
+                } else if (ok && SelfIntersectionFree)
+                    return true;
+                if (attempt + 1 >= Math.Min(MaxAttempts, GridShifts.Length)) {
+                    first.Restore(this);
+                    return true;
+                }
+            }
+        }
+
+        // the results of an attempt
+        sealed class Snapshot
+        {
+            Status status; DMesh3 result; bool selfFree, bandCertified; double bandDeviation; int uncertified, nonManifold; double usedCell, suggestedCell; bool limited;
+            Dictionary<string, long> phases;
+            public Snapshot(MeshOffset o)
+            {
+                status = o.ResultStatus; result = o.Result; selfFree = o.SelfIntersectionFree; bandCertified = o.BandCertified; bandDeviation = o.BandDeviation;
+                uncertified = o.UncertifiedTriangles; nonManifold = o.NonManifoldTriangles; usedCell = o.UsedCellSize; suggestedCell = o.SuggestedCellSize; limited = o.RefinementLimited;
+                phases = new Dictionary<string, long>(o.PhaseMilliseconds);
+            }
+            public void Restore(MeshOffset o)
+            {
+                o.ResultStatus = status; o.Result = result; o.SelfIntersectionFree = selfFree; o.BandCertified = bandCertified; o.BandDeviation = bandDeviation;
+                o.UncertifiedTriangles = uncertified; o.NonManifoldTriangles = nonManifold; o.UsedCellSize = usedCell; o.SuggestedCellSize = suggestedCell; o.RefinementLimited = limited;
+                o.PhaseMilliseconds = phases;
+            }
+        }
+
+        bool compute_once()
         {
             ResultStatus = Status.Failed;   // until a check below says otherwise (also if a call throws)
             Result = null; SelfIntersectionFree = false; BandCertified = false; BandDeviation = double.PositiveInfinity;
@@ -267,7 +323,7 @@ namespace gs
                 // the grid: the box of the input, the offset and two cells, shifted by an odd fraction of a cell
                 AxisAlignedBox3d box = new AxisAlignedBox3d(s * box0.Min - refPt, s * box0.Max - refPt);   // exact: a power of two, and Sterbenz (refPt)
                 double margin = Math.Max(d, 0) + 2 * h;
-                Vector3d origin = box.Min - margin * Vector3d.One - h * GridShift;
+                Vector3d origin = box.Min - margin * Vector3d.One - h * GridShifts[gridAttempt];
                 Vector3d far = box.Max + margin * Vector3d.One;
                 double nxd = Math.Ceiling((far.x - origin.x) / h) + 1, nyd = Math.Ceiling((far.y - origin.y) / h) + 1, nzd = Math.Ceiling((far.z - origin.z) / h) + 1;
                 if (!(nxd * nyd * nzd <= MaxGridNodes) || !(nxd * nyd * nzd <= (1 << 28)) || !(Math.Max(nxd, Math.Max(nyd, nzd)) <= int.MaxValue))
@@ -412,6 +468,7 @@ namespace gs
                 result.SetVertex(v, sInv * result.GetVertex(v));
             if (recentred && SelfIntersectionFree) {
                 SelfIntersectionFree = !MeshRepairMetrics.HasSelfIntersections(result);   // decided again on the returned coordinates
+                wayBackBroke = !SelfIntersectionFree;
                 phase("selfcheck");
             }
             Result = result;

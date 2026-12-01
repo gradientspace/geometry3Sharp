@@ -117,3 +117,12 @@ A triangle above MaxAngle is bad (`BadByMaxAngle`). Its split point is its circu
 handling. A triangle that is also below MinAngle takes the existing choice (off-centre, candidates). Triangles bad only for the maximum angle wait in the FIFO
 behind those below the minimum angle. Not built: the candidate search of the original design (longest-edge midpoint, altitude foot, pullbacks) and a heap
 ordered by the largest angle. A bad triangle behind a locked edge is a genuine exemption (as for the minimum angle); the oracle excuses it.
+
+**Baseline (2026-11-30, master 252d9b7c, `Meshing2Benchmark angles` with a MaxAngle override; 8 cases f-11/a, f-11/b, f-40, f-23,
+f-34, p/random-64, p/comb-8, p/slit-16 at MinAngle 0, 20, 30 and 33°, SteinerLimit 200 000, every result valid).** Triangles against no
+maximum angle, summed: 150° 1.00×, 120° 1.02× (worst run 1.6×), 110° 1.33× (2.8×), 100° 6.6× (16.8×: f-11/b at 33° 3183 → 53 411), with
+the bound met in every run; 95° 275× with 15 of the 32 runs at the Steiner limit, 90° 521× with 29 of 32. Where the limit stops a run
+the bound is missed (largest angle 114 to 151°, what the minimum angle alone gives). The catalogue rows: F-28 5 triangles, largest
+90°; F-31/b 139, largest 179.8° on the locked-edge exemption; F-41/b 16 384, largest 90°. So the circumcentre split meets bounds down to
+about 110° cheaply and 100° at a high count; at or below about 95° it does not finish in practice. An obtuse-repair pass (delete a free
+obtuse vertex, else split at the altitude foot or the longest-edge midpoint; Abdelkader et al., CGF 36(5), 2017) is the planned spike.
