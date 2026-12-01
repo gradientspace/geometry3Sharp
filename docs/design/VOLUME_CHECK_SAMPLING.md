@@ -178,7 +178,7 @@ the estimate was NaN, `has_solid` found nothing either, and the closed-parts fal
 
 **Fix (option A of the diagnosis, coordinator decision).** `SampleStrata`: the box of both meshes is split on a uniform grid into the core (the
 cells that the tight box of any connected component of either mesh meets: a closed component's solid lies in it) and the rest. Both are sampled,
-7/8 of the samples in the core and 1/8 in the rest (by rejection from the box), so the estimate stays unbiased wherever the solids are (an open
+7/8 of the samples in the core and 1/8 in the rest (each drawn from its own list of cells: a cell picked uniformly, a point in it), so the estimate stays unbiased wherever the solids are (an open
 component's winding solid can reach beyond its box). With V_s the volumes and n_s, b_s, u_s the samples of stratum s, in both solids and in the
 union, IoU = (V1 b1 / n1 + V2 b2 / n2) / (V1 u1 / n1 + V2 u2 / n2) (stratified estimation, Cochran ch. 5). `VolumeIoUAtLeast`'s early answer
 takes the interval of p = 1 - IoU from four Wilson intervals (per stratum the union share a_s and the only-one share q_s, each at
@@ -186,9 +186,14 @@ takes the interval of p = 1 - IoU from four Wilson intervals (per stratum the un
 16 corners. The cells are marked with a 3D difference array (cost: boxes plus cells, at most 2^21 cells); V1 is exact.
 
 **Where it applies.** Only in the whole-box fallback of `sample_region` (above 64 components), and there only where the region's own samples
-found no point in the input's solid (the NaN that the fallback turned into 1), and in `has_solid` (the core after the region). Up to 64 components
+found no point in the input's solid (the NaN that the fallback turned into 1), and in `has_solid` (the core after the region; the strata the
+estimate built are shared with it, not built again). Up to 64 components
 the region stays as it was, also where it misses a tiny solid: an inside-out oriented copy can have one (the cavity of `VolumeCheckClosedReferenceTests`'
-open L-shape turns into a small solid ball), and the closed-parts fallback of #1932 is meant to judge such inputs; strata there changed that verdict. Everywhere else the estimate is the one before, bit for
+open L-shape turns into a small solid ball), and the closed-parts fallback of #1932 is meant to judge such inputs; strata there changed that verdict.
+Above 64 components the strata do run on such inputs, but they sample the cells at the components, no finer than the boxes around them below 64
+components, so they hit such a ball no more often than the region does there: `VolumeIoUSparseSceneTests.CavityInAnOpenBody_AboveMaxSampledComponents_DecidesAsBelow`
+gives the same decision with 3 and with 73 components for three cavity sizes (the small one accepted, NaN; the two larger ones refused with 0,
+as below 64 components). Everywhere else the estimate is the one before, bit for
 bit (the same points; pinned in `VolumeIoUSparseSceneTests` against master).
 
 **Not changed: the closed-parts fallback.** Where the input's oriented copy has no solid at all (#1932) the closed parts stand in for it and only
@@ -203,3 +208,7 @@ both) and a pilot of 4096 samples of both strata runs; an input without a solid 
 more queries than before. Only a pilot hit starts the full stratified pass: on the 32-part scene about 1.5 s for 100000 samples. The cell is a
 power of two (rounded up from the parts' median extent), so a 2^k scaled scene has the same grid; the rest is drawn from its own list of cells
 (no rejection loop).
+
+**Residual limit (the pilot).** The full pass runs only after a pilot sample hits the input's solid. A solid below about 1/3000 of the core's
+volume (3584 pilot samples in the core) is often missed: the estimate is NaN as before, and the closed-parts fallback decides, which does not
+judge extra volume and can read 1. Accepted for the pilot's cost (#1993 review); the full pass is not made unconditional.

@@ -181,9 +181,10 @@ namespace gs
         static double volume_iou_oriented(DMesh3 oriented, DMesh3 original, DMesh3 result, out double missing, out double extra, int samples, int seed)
         {
             Func<Vector3d, bool> inside = winding_inside(oriented);
-            double iou = volume_iou(inside, sample_region(oriented, result), result, out missing, out extra, samples, seed);
+            SampleRegion region = sample_region(oriented, result);
+            double iou = volume_iou(inside, region, result, out missing, out extra, samples, seed);
             if (double.IsNaN(iou)) {
-                if (has_solid(inside, oriented, seed)) {
+                if (has_solid(inside, oriented, seed, region)) {
                     missing = extra = double.NaN;
                     return 0;
                 }
@@ -657,6 +658,7 @@ namespace gs
             var timer = System.Diagnostics.Stopwatch.StartNew();
             bool atLeast;
             bool sort = stats?.SortSamplesByMorton ?? SortsSamplesByMorton(input.Mesh.TriangleCount, result.Mesh.TriangleCount);
+            SampleRegion sampled = null;        // (the region the estimate sampled, if any: its strata are shared with has_solid)
             if (useCells && result.Mesh.TriangleCount > 0 && input.WindingClosed && result.WindingClosed) {
                 AxisAlignedBox3d root = TriangleBounds(input.Mesh);
                 root.Contain(TriangleBounds(result.Mesh));
@@ -666,6 +668,7 @@ namespace gs
                 // components far apart, the cells at the depth the budget allows can be far larger
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
                 if (cells.SampledVolume > region.Volume()) {
+                    sampled = region;
                     if (stats != null) {
                         stats.CellsRejected = true;
                         stats.BuildTicks = timer.ElapsedTicks;
@@ -690,6 +693,7 @@ namespace gs
                 atLeast = volume_iou_at_least(input.Inside, null, cells, result.Inside, minIoU, out iou, samples, seed, z, stats, sort);
             } else {
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
+                sampled = region;
                 if (stats != null)
                     stats.BuildTicks = timer.ElapsedTicks;
                 timer.Restart();
@@ -699,7 +703,7 @@ namespace gs
             if (stats != null)
                 stats.SampleTicks = timer.ElapsedTicks;
             if (double.IsNaN(iou)) {
-                if (has_solid(input.Inside, input.Mesh, seed)) {
+                if (has_solid(input.Inside, input.Mesh, seed, sampled)) {
                     iou = 0;
                     return iou >= minIoU;
                 }
@@ -968,7 +972,10 @@ namespace gs
 
         // Does the input (with no sample of the IoU in its solid) enclose a volume after all, too small to be hit?
         // Sampled only near the input itself.
-        internal static bool has_solid(Func<Vector3d, bool> inside, DMesh3 input, int seed)
+        // shared: the region the caller's estimate sampled (of input and its result), whose strata, if built, are taken here instead of building
+        // those of input alone again (#1985: the components and a grid of up to 2^21 cells). Their core holds input's components (and the
+        // result's), so its samples reach input's solids as those of input's own strata; the first loop, on input's own region, is as before
+        internal static bool has_solid(Func<Vector3d, bool> inside, DMesh3 input, int seed, SampleRegion shared = null)
         {
             SampleRegion region = sample_region(input, null);
             var rnd = new Random(seed);
@@ -977,7 +984,9 @@ namespace gs
                     return true;
             // (then the core of the strata, the cells at the components: in a region far larger than the solids, eg parts far apart, a solid is
             // too small a share of it to be hit, #1985)
-            SampleStrata strata = region.Strata;
+            // (only where input's own region is the whole-box fallback, as before: a shared region can be that fallback for the result's
+            // components alone)
+            SampleStrata strata = region.StrataSource == null ? null : (shared?.Strata ?? region.Strata);
             if (strata != null && strata.CoreVolume > 0)
                 for (int k = 0; k < 4096; ++k)
                     if (inside(strata.NextCore(rnd)))

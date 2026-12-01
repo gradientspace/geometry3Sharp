@@ -13,7 +13,7 @@ namespace gs
     /// <para>
     /// The box is split on a uniform grid into two strata: the core, the cells that the box of any connected component of either mesh meets
     /// (the triangles' bounds, so a closed component's solid lies in it), and the rest. Both are sampled, the core with 7/8 of the samples, the
-    /// rest with 1/8 (by rejection from the box), so the estimate stays unbiased wherever the solids are (an open component's winding solid
+    /// rest with 1/8 (each from its own list of cells: a cell picked uniformly, a point in it), so the estimate stays unbiased wherever the solids are (an open component's winding solid
     /// can reach beyond its box). With V1, V2 the strata's volumes, n_s the samples of stratum s and b_s, u_s, o_s its samples in both
     /// solids, in their union and in only one,
     ///   IoU = (V1 b1 / n1 + V2 b2 / n2) / (V1 u1 / n1 + V2 u2 / n2),
@@ -25,6 +25,11 @@ namespace gs
     /// are summed serially. 2^k scale invariant: the cell is a power of two (rounded up from the parts' median extent), so a 2^k scaled scene
     /// has the same grid, the same points scaled and the same counts. Cost on an input without a solid (the estimators come here only after
     /// the region found none): the build and a pilot of PilotSamples samples of both strata, which find none either (the full pass runs only after a hit).
+    /// <para>
+    /// Residual limit of the pilot: a solid below about 1/3000 of the core's volume (7/8 of 4096 samples in the core: hit with probability
+    /// about 1 - e^-1 at 1/3584) is often missed by it; the estimate is then NaN as before #1985, and the closed-parts fallback of #1932 decides,
+    /// which does not judge extra volume and can read 1. Accepted for the pilot's cost (coordinator, #1993 review).
+    /// </para>
     /// </summary>
     internal sealed class SampleStrata
     {
@@ -42,6 +47,8 @@ namespace gs
         readonly int[] coreCells, restCells;
         /// <summary> the volumes of the core and of the rest (the box minus the core) </summary>
         internal readonly double CoreVolume, RestVolume;
+        /// <summary> strata built on this thread (Build runs on the caller's thread, in the Lazy of SampleRegion): for tests of the sharing in has_solid </summary>
+        [ThreadStatic] internal static int BuildsOnThisThread;
 
         SampleStrata(AxisAlignedBox3d box, List<AxisAlignedBox3d> parts)
         {
@@ -55,7 +62,9 @@ namespace gs
             if (!(cell > 0)) cell = Math.Max(box.Width, Math.Max(box.Height, box.Depth));
             cell = pow2_at_least(cell);
             nx = dims(box.Width, cell); ny = dims(box.Height, cell); nz = dims(box.Depth, cell);
-            while ((long)nx * ny * nz > MaxCells) {
+            // (the product in double: each factor is at most MaxCells = 2^21, so a long product could reach 2^63 and wrap; in double it is
+            // exact up to 2^53 and rounds, never wraps, above)
+            while ((double)nx * ny * nz > MaxCells) {
                 cell *= 2;
                 nx = dims(box.Width, cell); ny = dims(box.Height, cell); nz = dims(box.Depth, cell);
             }
@@ -138,6 +147,7 @@ namespace gs
                 add_components(b, box, parts);
             if (parts.Count == 0 || !(box.Volume > 0))
                 return null;
+            BuildsOnThisThread++;
             return new SampleStrata(box, parts);
         }
 
@@ -202,7 +212,7 @@ namespace gs
         }
 
         // the counts of one stratum: samples, in both solids, in only the input's, in only the result's
-        struct Counts
+        internal struct Counts
         {
             public int N, Both, OnlyIn, OnlyOut;
             public int Union => Both + OnlyIn + OnlyOut;
@@ -320,7 +330,7 @@ namespace gs
         }
 
         // the interval of p = 1 - IoU (see VolumeIoUAtLeast)
-        void interval(Counts c1, Counts c2, double zEach, out double pLow, out double pHigh)
+        internal void interval(Counts c1, Counts c2, double zEach, out double pLow, out double pHigh)
         {
             stratum_intervals(c1, zEach, out double a1Lo, out double a1Hi, out double q1Lo, out double q1Hi);
             stratum_intervals(c2, zEach, out double a2Lo, out double a2Hi, out double q2Lo, out double q2Hi);
@@ -338,7 +348,7 @@ namespace gs
                         }
         }
 
-        static void stratum_intervals(Counts c, double z, out double aLo, out double aHi, out double qLo, out double qHi)
+        internal static void stratum_intervals(Counts c, double z, out double aLo, out double aHi, out double qLo, out double qHi)
         {
             aLo = 0; aHi = 1; qLo = 0; qHi = 1;
             if (c.N > 0) {
