@@ -172,11 +172,11 @@ namespace gs
         ///    and their total, not a single one, can decide the sign (SummationTerm_IsNeeded);
         ///  - each term: the determinant x . (y x z) is computed from the 3 differences p - c (relative error u each), a cross product (each component a
         ///    difference of 2 products) and a dot product of 3 products, 8 u |x||y||z| at most with the differences taken as given, so a term is off by 8 u |x||y||z| / 6;
-        ///  - the corners: a double coordinate that came out of a rotation (a sum of three products) is known to about 3 ulps, 4 u |p| is taken, with |p| the
-        ///    largest absolute coordinate of the corner as given or of the center, whichever is larger (the difference p - c is rounded to u |p - c|, which is below
-        ///    u (|p| + |c|) per coordinate, so this covers the rounding of the differences as well: a UTM corner is only known to its own ulp, not to that of its
-        ///    difference). Moving a corner x by d changes the term by at most |d| |y x z| / 6, so 4 u M |y x z| / 6 for each of the three corners: a sheet that a
-        ///    frame has turned is flat only up to that.
+        ///  - the corners: the rounding of the differences p - c, which each carry a relative error u of their own size, |p - c| &lt;= |p| + |c|: moving a corner by d
+        ///    changes the term by at most |d| |y x z| / 6, with |d| &lt;= 2 sqrt(3) u M (M the larger of the largest absolute coordinate of the corner as given and
+        ///    of the center, three coordinates of one corner at most 2 u M each), so 4 u M |y x z| / 6 for each of the three corners covers it. A coordinate that
+        ///    came out of a rotation is known to a few ulps of its own, which this does not claim to cover: a sheet that a frame has turned is flat only
+        ///    up to that, and the tie test with a rotated flat sheet (every frame of Similarity.All()) is what shows the margin is enough for the frames there are.
         /// The sum of the three is the bound: a volume within it is a tie, one below its negative reverses the mesh.
         /// All of it is computed in a frame of the mesh scaled by a power of two (exact) so that its largest coordinate is in [1, 2): the bound is 3 orders of
         /// magnitude above u times the volume's scale and does not overflow for coordinates near 1e103 (their cubes reach 1e308), nor underflow for tiny ones, and

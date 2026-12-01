@@ -803,7 +803,7 @@ namespace gs
                 }
         }
 
-        static bool volume_iou_at_least(Func<Vector3d, bool> referenceInside, SampleRegion region, VolumeSampleCells cells, Func<Vector3d, bool> resultInside,
+        internal static bool volume_iou_at_least(Func<Vector3d, bool> referenceInside, SampleRegion region, VolumeSampleCells cells, Func<Vector3d, bool> resultInside,
             double minIoU, out double iou, int samples, int seed, double z, VolumeCheckStats stats, bool sortSamples)
         {
             double K = 0, Ko = 0, Kb = 0, S = 0, knownInput = 0;
@@ -924,23 +924,31 @@ namespace gs
             for (int k = 0; k < samples; ++k)
                 pts[k] = region.Next(rnd);
             int[] cls = new int[samples];
-            // (the reference's test first, on its own: the strata may take over, and then the result's test is not run on the region's points)
-            gParallel.BlockStartEnd(0, samples - 1, (start, end) => {
-                for (int k = start; k <= end; ++k)
-                    cls[k] = referenceInside(pts[k]) ? 1 : 0;
-            }, 256, serial);
+            // (the reference's test first, on its own, and a pilot of the region's first samples before the rest: the strata may take over, and then neither the
+            // rest of the region's points nor the result's test on them is evaluated)
+            SampleStrata strata = region.Strata;
+            int pilot = strata == null ? 0 : Math.Min(samples, SampleStrata.PilotSamples);
+            if (pilot > 0) {
+                classify_reference(referenceInside, pts, cls, 0, pilot, serial);
+                int pilotHits = 0;
+                for (int k = 0; k < pilot; ++k)
+                    pilotHits += cls[k];
+                // the strata sample the cells at the components: where they hit the reference's solid more often per sample than the region did (#2005: a few hits
+                // in a region far larger than the parts see a lost part by chance, 100 boxes and a far sheet read IoU 1 with a tenth of them missing; the solid may be
+                // too small a share of the region to be hit at all, parts far apart, #1985). Both are unbiased; the one that puts more samples in the solid decides
+                if (strata.PilotHitRate(referenceInside, seed) > (double)pilotHits / pilot)
+                    return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
+            }
+            classify_reference(referenceInside, pts, cls, pilot, samples, serial);
             int inputSolid = 0;
             foreach (int c in cls)
                 inputSolid += c;
-            // the strata sample the cells at the components: where no sample of the region is in the reference's solid (the solid may be too small a share of the
-            // region to be hit, parts far apart, #1985; NaN if the strata find none either, eg a single open sheet: not defined), and where they hit the solid more
-            // often per sample than the region did (#2005: a few hits in a region far larger than the parts see a lost part by chance, 100 boxes and a far sheet
-            // read IoU 1 with a tenth of them missing). Both are unbiased; the one that puts more samples in the solid decides
-            SampleStrata strata = region.Strata;
-            if (strata != null && (inputSolid == 0 || strata.PilotHitRate(referenceInside, seed) > (double)inputSolid / samples))
-                return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
-            if (inputSolid == 0)
+            if (inputSolid == 0) {
+                // no sample in the reference's solid: the strata (NaN if they find none either, eg a single open sheet: not defined)
+                if (strata != null)
+                    return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
                 return double.NaN;
+            }
             Vector3d[] known = resultCache != null && resultCache.Points != null && resultCache.Points.Length == samples ? resultCache.Points : null;
             bool[] knownInside = known != null ? resultCache.Inside : null;
             bool[] inside = resultCache != null ? new bool[samples] : null;
@@ -963,6 +971,16 @@ namespace gs
             extra = (double)onlyOut / inputSolid;
             int union = both + onlyIn + onlyOut;
             return (double)both / union;
+        }
+
+        static void classify_reference(Func<Vector3d, bool> referenceInside, Vector3d[] pts, int[] cls, int from, int to, bool serial)
+        {
+            if (to <= from)
+                return;
+            gParallel.BlockStartEnd(from, to - 1, (start, end) => {
+                for (int k = start; k <= end; ++k)
+                    cls[k] = referenceInside(pts[k]) ? 1 : 0;
+            }, 256, serial);
         }
 
         static Func<Vector3d, bool> winding_inside(DMesh3 mesh)

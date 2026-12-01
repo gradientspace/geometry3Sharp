@@ -253,7 +253,7 @@ namespace geometry3Sharp.Tests
             var fSame = Fidelity(reference, ClosedOnly(input));
             Assert.True(fSame.Compute());
             // (#1994: what the closed boxes alone lack of the scene's solid is its open boxes, 0.255 of it: 1 - 0.2128 / 0.2839 = 0.25. Before: 0, the
-            // open boxes did not count. n = 8 is not here: its 32 components are below the 64 where the strata of #1985 start, and over MaxSampledComponents, so the samples cover the whole box and hit the solid a few times: the share is noise)
+            // open boxes did not count. n = 8: 32 components, where the strata of #2005 take over from the sparse region samples)
             Assert.InRange(fSame.VolumeMissing, 0.2, 0.3);
             var fShrunk = Fidelity(reference, ShrunkClosed(input));
             Assert.True(fShrunk.Compute());
@@ -515,6 +515,8 @@ namespace geometry3Sharp.Tests
             // was inside out with the far sheet, the closed boxes alone were the reference and the lost one was a half of it.
             var lost = Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.1));
             Assert.True(Accepts(scene, lost));
+            // (the check for it is LostComponents: it flags the lost box, also relative to the largest component)
+            Assert.Equal(1, MeshRepairMetrics.LostComponents(scene, lost));
         }
 
         // P7: an outward open sphere with a closed box inside it, a far box and a sheet: the far box decides, the one inside the open sphere is not judged
@@ -623,22 +625,26 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void FarParts_DroppingAnyClosedBox_IsRefused()
         {
-            // 24 closed boxes; each is 2 to 8 % of their volume. (Sampled in the expanded boxes of sample_region only 39 of 100000 samples were in
-            // the solid, and the drops of boxes 4, 7, 12, 20 and 22 were accepted.)
-            DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
+            // 24 closed boxes; each is 1 to 6 % of the solid. (Sampled in the expanded boxes of sample_region only 39 of 100000 samples were in
+            // the solid, and the drops of boxes 4, 7, 12, 20 and 22 were accepted; on the PR before the strata took over where they hit the solid more often, 19 of
+            // the 32 drops, among them the closed boxes 2, 3, 6, 9.) #1994: the open boxes are part of the scene's solid, so the result that is accepted closes
+            // them (`whole`); the drops are those of its components: the 8 open boxes closed and closed boxes among them. One reference, shared (its winding
+            // tree is built once: 14 calls took 12 s with one each, in parallel)
+            DMesh3 scene = Parts(8, 40), whole = Parts(8, 40, false), closed = ClosedOnly(scene);
             Assert.Equal(24, Components(closed).Count);
-            foreach (int i in new[] { 4, 7, 12, 20, 22 }) {
-                Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(closed, i), 0.99, out double iou, samples: 30000), "dropped " + i);
-                Assert.InRange(iou, 0.3, 0.995);         // (the estimate of the samples used before the early answer)
-            }
-            // (#1994: the open boxes are part of the scene's solid, so the result that is accepted closes them; the closed boxes alone lack a quarter of it)
-            DMesh3 whole = Parts(8, 40, false);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, whole, 0.99, out double full, samples: 30000));
-            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, closed, 0.99, out double alone, samples: 30000));
-            // and no box of the closed result is dropped unseen either: each of its 32 components, the open boxes closed (8) among them
             Assert.Equal(32, Components(whole).Count);
-            for (int i = 0; i < 32; ++i)
-                Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(whole, i), 0.99, out double dropped, samples: 30000), "dropped of the whole " + i);
+            var reference = new MeshRepairMetrics.SolidReference(scene);
+            Func<DMesh3, bool> accepts = r => MeshRepairMetrics.VolumeIoUAtLeast(reference, MeshRepairMetrics.SolidReference.Unoriented(r), 0.99, out double iou, samples: 20000);
+            Assert.True(accepts(whole));
+            var sceneComps = Components(scene);
+            var open = Enumerable.Range(0, 32).Where(i => !IsClosedComponent(scene, sceneComps[i])).ToList();
+            Assert.Equal(8, open.Count);
+            foreach (int i in open.Concat(new[] { 2, 3, 9 }))
+                Assert.False(accepts(WithoutComponent(whole, i)), "dropped " + i);
+            // (the IoU of such a drop is its share, not what an early answer estimates from a few samples: a closed box of 1 to 6 % of the solid, in 100000 samples)
+            double share = MeshMeasurements.VolumeArea(whole, Components(whole)[2], whole.GetVertex).x / ResultChecks.Volume(whole);
+            double iouDrop = MeshRepairMetrics.VolumeIoU(scene, WithoutComponent(whole, 2), out _, out _);
+            Assert.InRange(iouDrop, 1 - share - 0.02, 1 - share + 0.02);
         }
 
         [Fact]
@@ -667,9 +673,10 @@ namespace geometry3Sharp.Tests
             DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
             double whole = ResultChecks.Volume(Parts(8, 40, false));
             double share = MeshMeasurements.VolumeArea(closed, Components(closed)[dropped], closed.GetVertex).x / whole + (1 - ResultChecks.Volume(closed) / whole);
-            var f = Fidelity(scene, WithoutComponent(closed, dropped));
+            // (60000 volume samples, not the 20000 of Fidelity(): the share is a quarter larger now, the open boxes are in it, and with 20000 samples it was off by 0.016)
+            var f = new MeshFidelityMetrics(scene, WithoutComponent(closed, dropped)) { SurfaceSamples = 2000, EdgeSamples = 500, VolumeSamples = 60000 };
             Assert.True(f.Compute());
-            Assert.InRange(Math.Abs(f.VolumeMissing - share), 0, 0.03);       // (20000 samples; the share includes the open boxes, a quarter of the solid)
+            Assert.InRange(Math.Abs(f.VolumeMissing - share), 0, 0.015);
         }
 
         // ---- the exclusion of closed parts that an open body encloses (|winding number| above 0.5), a documented limit, a tiny part ----

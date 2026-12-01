@@ -241,5 +241,35 @@ namespace geometry3Sharp.Tests
             MeshEditor.Append(m, Octahedron(5 * Math.Pow(2, -18), true));
             Assert.False(WindingContouring.InsideOutAsAWhole(m));
         }
+
+        // the arithmetic runs in a power-of-two frame: a box of half-size 1e103 or 1e150 (volumes of 1e309 and 1e450 overflow a double), 2^600, 2^-600 and 1e-300 (volumes that
+        // underflow) is decided like a unit box: inward reversed, outward kept
+        [Theory]
+        [InlineData(1e103)]
+        [InlineData(1e150)]
+        [InlineData(1.0e300)]
+        [InlineData(1e-300)]
+        [InlineData(2.0e-150)]
+        public void ExtremeScales_DecideLikeAUnitBox(double s)
+        {
+            DMesh3 outward = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(s, 2 * s, 3 * s)) }.Generate().MakeDMesh();
+            DMesh3 inward = new DMesh3(outward);
+            inward.ReverseOrientation(false);
+            Assert.False(WindingContouring.InsideOutAsAWhole(outward));
+            Assert.True(WindingContouring.InsideOutAsAWhole(inward));
+        }
+
+        [Theory]
+        [InlineData(600)]
+        [InlineData(-600)]
+        public void ExtremePowersOfTwo_DecideLikeAUnitBox(int k)
+        {
+            double s = Math.Pow(2, k);
+            DMesh3 outward = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(s, 2 * s, 3 * s)) }.Generate().MakeDMesh();
+            DMesh3 inward = new DMesh3(outward);
+            inward.ReverseOrientation(false);
+            Assert.False(WindingContouring.InsideOutAsAWhole(outward));
+            Assert.True(WindingContouring.InsideOutAsAWhole(inward));
+        }
     }
 }

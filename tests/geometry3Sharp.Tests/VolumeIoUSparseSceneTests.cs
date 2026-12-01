@@ -128,16 +128,17 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData(2, 0.012009290205630772)]
-        [InlineData(8, 0.01161751563896336)]
-        public void WhereTheRegionFindsTheInput_TheEstimateAgreesWithMasters(int parts, double onMaster)
+        [InlineData(2, 0.01036)]
+        [InlineData(8, 0.00981)]
+        public void WhereTheRegionFindsTheInput_TheEstimateIsTheTrueIoU(int parts, double trueIoU)
         {
-            // the region's own samples hit the plates, but few of them (the plates are about 1e-5 of the region): since #1994 / #2005 the strata decide where their pilot hits the
-            // solid more often per sample, which here it does, so the estimate is no longer the one of master (0.0116 / 0.0120 from some hundred hits) bit for bit but
-            // the stratified one (0.0090 / 0.0094), which has more hits; both estimate the same IoU (the plates over the blob, about 1 %)
+            // the plates over their blob. The true IoU (the plates' volume over the blob's: 400000 samples in the box of each part, summed over the parts, which is
+            // exact up to 0.5 %): 0.01036 for 2 parts, 0.00981 for 8. Master's region estimate (some hundred hits in a region 1e5 times larger than the plates) read
+            // 0.01201 / 0.01162, 16 to 18 % high; since #1994 / #2005 the strata decide where their pilot hits the solid more often per sample, which here it does
+            // (0.0090 / 0.0094 before the pilot of the region's first samples, within 9 %). The rule's two halves are pinned in VolumeSampleStrataTests.PilotRule_*
             DMesh3 scene = PlateScene(parts), blob = Blobs(parts, 0.5);
             double iou = MeshRepairMetrics.VolumeIoU(scene, blob, out double missing, out double extra);
-            Assert.InRange(iou, 0.6 * onMaster, 1.4 * onMaster);
+            Assert.InRange(iou, 0.85 * trueIoU, 1.15 * trueIoU);
         }
 
         [Fact]
