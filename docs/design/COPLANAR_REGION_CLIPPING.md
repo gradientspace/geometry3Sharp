@@ -314,7 +314,436 @@ in the classification and the merge. Where the corpus run still shows slower med
 - F. Martinez, A. J. Rueda, F. R. Feito, *A new algorithm for computing Boolean operations on polygons*, Computers & Geosciences
   35(6), 1177-1185, 2009: output-sensitive 2D polygon booleans in O((n + k) log n), n edges, k intersections: the size that E' gives
   the cap overlay.
+- R. Seidel, *A simple and fast incremental randomized algorithm for computing trapezoidal decompositions and for triangulating polygons*,
+  Computational Geometry: Theory and Applications 1(1), 51-64, 1991 (also de Berg et al., *Computational Geometry*, Ch. 6): O(n log n)
+  build, O(n) space, O(log n) exact point location in an arbitrary planar subdivision (including fans with high-degree vertices).
+- O. Devillers, S. Pion, M. Teillaud, *Walking in a triangulation*, International Journal of Foundations of Computer Science 13(2), 181-199,
+  2002: exact orientation-based straight-line walks across adjacent triangles of a planar triangulation.
+- H. G. Mairson, J. Stolfi, *Reporting and counting intersections between two sets of line segments*, NATO ASI Series F40, 307-325, 1988;
+  L. Palazzi, J. Snoeyink, *Counting and reporting red/blue segment intersections*, Algorithmica 12(4-5), 408-420, 1994: reporting all
+  red-blue crossings between interior-disjoint planar subdivisions in O((n + m) log(n + m) + k) without enumerating blue-blue crossings.
 
 The statement that polygon- or plane-based pipelines keep coplanar faces together while triangle-based arrangements (this library,
 and the arrangement papers above) split triangle by triangle is the author's reading of the designs, not a claim of these papers
 about coplanar fans; the numbers of sections 1 to 3 are this library's.
+
+---
+
+## 10. Stage 5 (`4B-1`): Output-sensitive coplanar pair stage and 3+ layer conformity proof (draft design, 2026-12-01)
+
+- **Status:** **Draft design only — awaiting owner review and approval before any code.** No library code is changed here; per the approved
+  speed program (PR `#2032`), implementation starts only after PR `#2017` (`feat/exact-mesh-partition-2b`) merges. Refs `#1630`.
+- **Output contract (owner 2026-12-01):** **Bit-identical to current `RegionClipping = true` by default.** As proved in section 10.5 (P1–P2),
+  strict bit-identity to current `RegionClipping = true` **does not force O(n^2) work**, even with 3+ coplanar layers and interior-vertex
+  flat-edge touches — so no triangulation change and no owner exception are needed.
+
+### 10.1 Fresh Phase 0 profile (`master` `a9f483d5`) and the four quadratic terms
+
+Measured on `master` `a9f483d5` (2 vCPUs, Intel Xeon 2.30 GHz, `DOTNET_TieredPGO=0`, `RegionClipping = true`, single warm run for phase
+breakdown; median of 3 warm runs for `CoplanarRegionClipping` totals):
+
+| Case | Ring | Total ms | `pairs` | `planes` | `intersect` | `merge` | `tri` | `classify` | `assembly` | `rounding` | Candidate pairs | Intersecting pairs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| S (2 ulps) | 241 | 1,561 | 159 | 12 | 1,151 | 35 | 24 | 47 | 18 | 109 | 89,288 | 31,450 |
+| S (2 ulps) | 481 | 4,064 | 325 | 7 | 3,070 | 146 | 48 | 135 | 37 | 288 | 351,368 | 120,490 |
+| S (2 ulps) | 961 | **15,893** | **1,272** | 29 | **12,587** | **574** | 100 | **449** | 116 | 758 | 1,393,928 | 471,370 |
+| R (0.25) | 241 | 549 | 70 | 4 | 350 | 30 | 9 | 62 | 14 | 6 | 77,856 | 23,614 |
+| R (0.25) | 481 | 2,066 | 281 | 7 | 1,432 | 101 | 17 | 173 | 37 | 10 | 306,336 | 88,870 |
+| R (0.25) | 961 | **7,761** | **1,119** | 21 | **5,512** | **381** | 50 | **516** | 139 | 15 | 1,210,632 | 344,354 |
+
+On general coplanar CAD inputs (`CoplanarRegionClipping` `SizeCases`, 339,864 triangles, 2 vCPUs, median of 3):
+- Two grid boxes, face contact, 120/edge: `5,445 ms` total, `intersections.intersect` = **`1,772 ms` (32.5 %)**.
+- Two grid boxes overlapping, faces flush, 120/edge: `6,858 ms` total, `intersections.intersect` = **`2,687 ms` (39.2 %)**.
+- Control (two spheres crossing, 120/edge, no coplanar faces): `1,383 ms` total, `intersections.intersect` = `18 ms` (`1.3 %`).
+
+**Why replacing `intersect_coplanar` alone misses the `<= x2.5` doubling gate.** Four phases grow quadratically (`x3.3`–`x4.1` per doubling):
+1. **`intersections.intersect`** (`12,587 ms`, **79.2 %** of S at ring 961; `x4.10`): clips all 6 edges of all 471,370 intersecting coplanar
+   pairs, creating O(n^2) ghost segments and O(n^2) flat-vs-flat implicit crossings that `prepare_touched` later discards.
+2. **`intersections.pairs`** (`1,272 ms`, **8.0 %** of S / **14.4 %** of R at ring 961; `x3.91`–`x3.98`): both cross-mesh `candidates`
+   (1,393,928 coplanar triangle pairs tested by `separated`) and same-mesh `self_pairs` (within each n-wedge cap fan, all n boxes contain
+   the apex and run O(n^2) `touch_only` tests). Leaving `pairs` quadratic leaves `1,272 ms + 758 ms` at ring 961 vs `325 ms + 288 ms` at
+   ring 481 (~`x3.1` growth), missing `<= x2.5`.
+3. **`merge`** (`574 ms`, **3.6 %** of S; `x3.93`): merges the O(n^2) temporary implicit points created by flat-edge clips before
+   `prepare_touched` drops the ghosts.
+4. **`classification`** (`449 ms` S / `516 ms` R; `x3.33` / `x2.98`): `coplanar_stack` scans `T.Coplanar`, which holds O(n) coplanar wedges
+   per cap triangle across O(n) output pieces = O(n^2) box and exact containment tests.
+
+Stage 5 (`4B-1`) removes all four quadratic terms in one unified design.
+
+---
+
+### 10.2 Architecture: Region-Proxy 3D BVH + Exact 2D Coplanar Plane Arrangement
+
+#### Pipeline order inside `ExactMeshArrangement.find_intersections`
+
+1. **Per-triangle trees & operation-aware culling (unchanged):** Build `Trees[m]` (O(n log n), kept for winding rays and `cull`) and run
+   `cull(boxes, trees)`.
+2. **Early lean region build:** Run `build_regions()` over non-culled, non-degenerate triangles that share a coplanar edge (filtered
+   `ExactPredicates.Orient3d(a, b, c, d) == 0`, exact adaptive fallback — identical to `4B-0`). Mark any region containing a culled
+   triangle `regionClipped[R] = false`.
+   - **Zero-overhead fast path:** Define a *large region* as a region `R` with `regionClipped[R] == true` and `|R| >= K_min` (`K_min = 4`).
+     If a mesh has **no** large regions (e.g., crossing spheres or curved meshes without coplanar clusters), it uses `Trees[m]` directly and
+     takes the exact existing path with zero extra tree build and zero coplanar overhead.
+3. **Exact plane grouping (order-independent, no lossy buckets):** For each large region `R`, compute its exact normalized integer plane
+   `(a, b, c, d)` (divided by `gcd`, first nonzero normal component positive — the same canonical plane key used in
+   `ExactPlanarSimplify.group_of`; one `gcd` per region, not per triangle). Group coplanar regions across meshes by exact normalized plane.
+   Equal planes never split across `round_key` or `MaxPlaneCandidates = 8`.
+4. **Exact planar embedding certificate (Theorem E1, section 10.3):** For each `(mesh m, exact plane Pi)` containing at least one large
+   region, run Theorem E1 in O(n_Pi log n_Pi) to certify which large regions `R` of mesh `m` on `Pi` are globally embedded and disjoint
+   from every other triangle of `m` on `Pi`. Any region that fails Theorem E1 has `regionClipped[R] = false` and falls back to individual
+   triangles (no proxy).
+5. **Region-Proxy 3D BVH (`proxyTree[m]`):** For any mesh `m` with at least one certified large region (`regionClipped[R] == true`,
+   `|R| >= K_min`), build `proxyTree[m]` whose leaves are:
+   - **One proxy box** `Box(R)` per certified large region `R`, plus
+   - **Individual triangle boxes** for all remaining triangles of `m` (small regions `< K_min`, non-embedded regions, non-coplanar faces).
+   For meshes without certified large regions, `proxyTree[m] = Trees[m]` (no build).
+6. **Proxy pair search (`intersections.pairs` on `proxyTree`):**
+   - **Same-mesh `self_pairs` on `proxyTree[m]`:**
+     - `(R, R)`: skipped — already certified coplanar-self-intersection-free by Theorem E1 (eliminates O(n^2) fan self-pairs).
+     - `(R, R')` on the same plane `Pi`: skipped — Theorem E1 already verified disjointness of all certified regions of mesh `m` on `Pi`.
+     - `(R, W)` (non-coplanar triangle `W` of mesh `m`) and `(R, R')` (non-coplanar proxy `R'`): handled by the non-coplanar proxy routine
+       below.
+     - `(T, U)` (two individual triangles): unchanged `touch_only` path.
+   - **Cross-mesh `candidates` between `proxyTree[ma]` and `proxyTree[mb]`:**
+     - `(R_A, R_B)` on the **same exact plane `Pi`**: recorded as **one region pair** on plane `Pi` (2 pairs total on `#1630` instead of
+       1,393,928 triangle pairs).
+     - `(R_A, U)` where `U` is a coplanar individual triangle on `Pi` (small region `< K_min` or non-embedded): recorded in plane `Pi`'s
+       active singleton set `S(Pi)`.
+     - `(R_A, W)` where `W` is **not** coplanar with `Pi(R_A)`: compute `sW[k] = Orient3d(r0, r1, r2, W.v[k])` (exact double predicates).
+       If all 3 signs are strictly the same, return in O(1). Otherwise `s = W ∩ Pi(R_A)` is a single point or segment; walk `s` through
+       `R_A`'s planar triangulation (section 10.4), visiting only the triangles `T in R_A` that `s` actually meets, and run the standard
+       non-coplanar `intersect(ti, wi)` on each visited pair (for same-mesh `W`, apply `touch_only(T, W)` first). If `Pi(R_A)` is an active
+       coplanar plane (has another mesh's region/triangle on `Pi`), record the segment `s` in `B(Pi)` so all coplanar layers receive its
+       split points.
+     - `(R_A, R_B)` on **two different planes** `Pi_A != Pi_B`: intersect the single 3D line `L = Pi_A ∩ Pi_B` with `∂R_A` and `∂R_B` via
+       their 2D boundary-edge trees to obtain the 1D overlap intervals `(L ∩ R_A) ∩ (L ∩ R_B)`, then walk each overlap segment through `R_A`
+       and `R_B` in O(log n + k), emitting the exact same non-coplanar `intersect(ti, ui)` pairs.
+     - `(T, U)` (two individual triangles): unchanged `separated` + `intersect` path.
+7. **Exact 2D coplanar plane arrangement (section 10.4):** Run Pass 2A, Pass 2B, and Pass 2C on every active coplanar plane `Pi` (a plane
+   with at least one cross-mesh embedded region pair or embedded-vs-singleton pair).
+8. **Region-aware `coplanar_stack` in `ExactMeshBoolean` (section 10.5 P3):** For triangles belonging to an embedded region on an active
+   coplanar plane `Pi`, query each other mesh's embedded regions on `Pi` via their 2D trapezoidal point-location structure in O(log |R_B|)
+   instead of scanning an O(n) `T.Coplanar` list. Any non-embedded/singleton coplanar triangles on `Pi` remain in `T.Coplanar` and are
+   tested as today.
+
+---
+
+### 10.3 Theorem E1: Exact O(n log n) Planar Embedding Certificate for Coplanar Regions
+
+**Statement.** Let `m` be one input mesh, `Pi` an exact plane, and `R_1, ..., R_q` the candidate regions of `m` on `Pi` formed by
+`build_regions` (joined across `flat_edge`, no culled or degenerate triangles), together with any singleton/small coplanar triangles of `m`
+on `Pi`. Let `f : U -> Pi` be the piecewise-linear map on the union `U = union_j R_j`. Then `f` is **globally injective on the interiors
+of triangles and flat edges** (no triangle of `R_j` overlaps another triangle of `m` on `Pi` beyond shared vertices/edges, and no two
+triangles share all 3 corners) **if and only if** all four conditions hold:
+
+1. **Interior vertices have link winding number `+1`:** For every interior vertex `v` of a region `R_j` (all incident edges of `v` in `R_j`
+   are flat edges): the triangles of `R_j` at `v` form a single closed cycle (verified from flat-edge adjacency) and the link polygon around
+   `v` has exact winding number `+1` about `v` (counted in O(deg(v)) exact `Orient` tests against a fixed coordinate ray from `v`: rules out
+   multi-sheet branch points wrapping by `2 pi k`, `k >= 2`).
+2. **Boundary vertices have non-overlapping wedges:** For every vertex `v` incident to at least one boundary edge of `union_j ∂R_j` (or
+   singleton triangle on `Pi`), sort all incident open triangle wedges of `m` on `Pi` around `v` by exact angular order (`Orient` around
+   `v`, O(deg(v) log deg(v))) and verify that consecutive wedges do not overlap (including identical-corner triangles, which have overlapping
+   wedges).
+3. **Boundary edges are pairwise interior-disjoint:** Using a 2D box tree (conservative double AABBs of input vertices) over all edges in
+   `E_bd = (union_j ∂R_j) union (all edges of singletons of m on Pi)`, verify by exact `Orient` that no two edges of `E_bd` cross properly
+   and no edge contains a vertex of another edge in its open interior, and that no boundary edge appears with duplicate identical endpoints
+   from two triangles on the same side.
+4. **Jordan-loop nesting is alternating (unsigned covering degree in `{0, 1}`):** Normalize every triangle of `m` on `Pi` to positive 2D
+   orientation in `Pi`'s projection (if a region `R_j` has 3D normal opposite to `Pi`'s canonical normal, reverse its boundary edge
+   directions when forming `E_bd+` so that **every** triangle of `m` on `Pi` contributes `+1` and opposite-normal sheets on the same
+   unoriented plane can never cancel). Because (1)–(3) hold, `f` is a local immersion on every `R_j` and `f(E_bd+)` decomposes into
+   edge-disjoint simple closed curves (possibly meeting only at non-overlapping pinch vertices where wedges are disjoint). The unsigned
+   covering degree `d(x) = |f^-1(x)|` equals the signed winding number `W(E_bd+, x)` on `Pi \ f(E_bd+)`, is locally constant on each face,
+   equals `0` on the unbounded component, and jumps by `+1` from right to left across every directed edge `e in E_bd+`. Therefore `d(x) <= 1`
+   everywhere on `Pi \ f(E_bd+)` **iff** for one directed edge `e` of each boundary loop of `E_bd+`, the exact right-side limit
+   `d_right(e) = lim_{eps -> 0+} W(E_bd+, midpoint(e) + eps * n_right(e))` equals `0` (hence `d_left(e) = d_right(e) + 1 = 1`; this holds
+   identically for outer loops, hole loops, and opposite-normal overlapping sheets).
+
+**Proof.**
+- *Necessity (`=>`):* If `f` is globally injective on open triangles and flat edges, then `d(x) in {0, 1}` everywhere on `Pi \ f(E_bd+)`,
+  so `d_right(e) = 0` and `d_left(e) = 1` on every boundary edge `e in E_bd+`; every interior vertex has link winding `+1`; wedges at
+  every boundary vertex are disjoint; and no two boundary edges cross or overlap improperly.
+- *Sufficiency (`<=`):* Every triangle is non-degenerate and, after orientation normalization into `E_bd+`, positively oriented (`Orient > 0`),
+  and every flat edge joins two triangles on strictly opposite sides (`flat_edge`), so `f` is a local homeomorphism at every interior point
+  of every triangle and flat edge. Conditions (1) and (2) extend local injectivity to every vertex of `U`. Thus `f : U -> Pi` is a compact
+  branched-free local immersion with positively oriented boundary `E_bd+`. Because every triangle contributes `+1` (never `-1`, even when
+  two regions of `m` on `Pi` carry opposite 3D normals), internal flat edges cancel pairwise and `d(x) = W(E_bd+, x) >= 0` on every face of
+  `Pi \ f(E_bd+)`. By (3), `d(x)` is constant on each face and jumps by `+1` across `E_bd+` from right to left. Since `d(x) = 0` on the
+  unbounded face, a face with `d(x) >= 2` exists iff some boundary edge `e in E_bd+` bounds such a face on its left (so `d_right(e) =
+  d_left(e) - 1 >= 1`), and since `d_right` is constant along each loop of `E_bd+` (crossing no other edge by (3)), condition (4) detects
+  it on that loop's representative edge.
+- *Fallback:* Whenever any condition (1)–(4) fails for a region `R_j` (or a boundary conflict involves `R_j` and `R_k`), mark the affected
+  region(s) `regionClipped[R] = false`. On `Spiral()` (450° self-overlapping bar), condition (3) immediately catches the crossing outer
+  boundary edges and marks the top/bottom regions not embedded, preserving the exact per-triangle winding (`w[0] == 2`). On two identical
+  or overlapping opposite-normal sheets of one mesh on `Pi`, condition (2)/(3)/(4) catches `d_right >= 1` and falls back cleanly.
+- *Complexity:* Conditions (1) and (2) take O(n_Pi log n_Pi); condition (3) takes O(|E_bd+| log |E_bd+| + k_self); condition (4) takes
+  O(|E_bd+| log |E_bd+|) via a single 2D sweep (or O(L_loops * log |E_bd+|) with a horizontal ray tree) — O(n_Pi log n_Pi) total, using only
+  exact in-plane `Orient` of input vertices.
+
+---
+
+### 10.4 Exact 2D Coplanar Arrangement: Why Naive 2D AABB Trees Fail on Case R, and the Walk + Trapezoidal Map Solution
+
+**Why a naive 2D triangle AABB tree stays Theta(n^2) on Case R.**
+On Case S (2-ulp shift), the outer chords of `∂R_B` lie on the outer circle of `R_A`, where only O(1) wedges of `R_A` have overlapping 2D
+AABBs. On Case R (0.25 shift), however, the outer chords of `∂R_B` pass through the **interior** of `R_A`'s disc: for any point `(x, y)` in
+the first quadrant inside the disc, every fan wedge `(0, 0) - p_i - p_{i+1}` with `x_i >= x` and `y_i >= y` contains `(x, y)` in its 2D
+AABB `[0, x_i] x [0, y_i]`. That produces Theta(n) wedge-box overlaps per chord across Theta(n) chords = **Theta(n^2)** queries.
+
+**The O((n + k) log n) structure for an embedded region `R` on plane `Pi`:**
+Each certified embedded region `R` on an active coplanar plane `Pi` has:
+1. **Flat-edge adjacency (`adj[t][k]`):** Already known from `build_regions` (`first[e]`): for every triangle `t in R` and edge `k in {0,1,2}`,
+   the neighbouring triangle `t' in R` across flat edge `k` (or `-1` if edge `k` is a boundary edge of `∂R`). Space O(|R|), build O(|R|).
+2. **2D boundary-edge box tree (`bdTree(R)`):** A 2D `BoxTree` over ONLY the boundary edges `∂R` (conservative double AABBs of input corners).
+   Build O(|∂R| log |∂R|).
+3. **Deterministic trapezoidal map (`TrapMap(R)`, Seidel 1991):** Built over the edges of `R`'s triangulation (all endpoints are input
+   vertices with exact `double` coordinates; no edges cross because `R` is certified embedded by Theorem E1!).
+   - *Determinism (Stage 1 closed world, `.editorconfig` `G3D0001-9`):* Edges are inserted in a fixed deterministic pseudo-random permutation
+     computed from pure `ulong` integer arithmetic (SplitMix64 seeded with `0` over indices sorted by canonical `(ComparePoints(p), ComparePoints(q))`
+     — zero `System.Random`, zero floating-point, bit-identical across all runtimes and input orders).
+   - *Complexity:* Expected O(|R| log |R|) build, O(|R|) space, **O(log |R|) exact point location** even on arbitrary n-wedge fans!
+   - *Exact predicates:* Queries compare the query point `p` (input point or exact arrangement point) against trapezoid vertex x-coordinates
+     and bounding edge lines using existing exact `Orient(t, a, b, p)` and exact coordinate comparison (`CompareCoord`). When `p` lies on a
+     flat edge `e`, point location returns both incident triangles `(t1, t2)` of `R`; when `p` lies on a vertex `v` of `R`, it returns the
+     incident triangle(s) of `v`.
+
+**The three passes on an active coplanar plane `Pi`:**
+Let `E(Pi)` be the certified embedded regions on `Pi`, `S(Pi)` the non-embedded/small coplanar triangles on `Pi`, and `B(Pi)` the set of
+all **real segments** on `Pi`:
+- every boundary edge `f in ∂R` of every `R in E(Pi)` (with its owning triangle and edge line key `4 * ti + 1 + k`),
+- every edge of every triangle `U in S(Pi)` (line key `4 * ui + 1 + k`),
+- every non-coplanar cut segment `s = W ∩ Pi` collected during proxy intersection (line key `4 * wi`).
+
+For each segment `s in B(Pi)`, maintain:
+- `carriers[s]`: list of `(triangle T, sub-segment s_T = s ∩ T)` across all meshes on `Pi` (starting with `s`'s own triangle if `s` is a
+  boundary/singleton edge);
+- `splitPoints[s]`: list of exact points where any flat edge or vertex of any embedded region `R in E(Pi)` meets `s`.
+
+1. **Pass 2A — Walk every real segment `s in B(Pi)` through every other mesh's embedded region `R in E(Pi)` (and intersect against `S(Pi)`):**
+   - **Boundary-chain fast path:** Group the boundary edges `∂R_B` of each region `R_B` into connected chains/loops `e_0, e_1, ...`. Locate
+     only the first vertex `v_0` of each chain in `TrapMap(R)` (1 O(log |R|) query per loop; on `#1630`, 1 query for the entire outer ring
+     of `B`). For each consecutive edge `e_i = (v_i, v_{i+1})`:
+     - If `v_i` is inside `R` (at known triangle `T`), walk straight along `e_i` from `T` across flat edges `adj[T][k]` using exact `Orient`
+       (Devillers–Pion–Teillaud 2002) until either `v_{i+1}` is reached inside `R` (carrying the ending triangle directly to `e_{i+1}`!) or
+       the walk exits through a boundary edge `f in ∂R`.
+     - Whenever `e_i` is outside `R` (or exits `∂R`), query `bdTree(R)` for any boundary edges of `∂R` that `e_i` re-enters (exact `Orient`
+       crossing sorted along `e_i`'s direction `d`), resuming the walk inside `R` at each re-entry triangle.
+   - **Isolated segments (non-coplanar cuts `W ∩ Pi` and singleton edges):** Locate endpoint `p` in `TrapMap(R)` (O(log |R|)) and check
+     `bdTree(R)` for any entries across `∂R`, then walk across `R` identically.
+   - **Per visited triangle `T in R` (with `M(s) != M(R)`):**
+     - Clip `s` to `T` (producing the exact same segment `s_T = s ∩ T` as `clip_into(T, s)`): add `s_T` to `T.Segments` (or single point if
+       `lo == hi`), and append `(T, s_T)` to `carriers[s]`.
+     - For every flat edge `e in F(R)` crossed strictly by `s` at `x = s ∩ e` (constructed via `SegmentsPointImplicit` / `PlanesPointImplicit`,
+       same canonical exact point in `merge_points`), add `x` to `splitPoints[s]`.
+     - For every vertex `v` of `R` that `s` passes through (hit on the boundary of `T`), add `v` to `splitPoints[s]`.
+   - **Against non-embedded/singleton triangles `S(Pi)`:** Query a 2D box tree of `S(Pi)` with `s` and clip `s` into each overlapping
+     `U in S(Pi)` (`M(s) != M(U)`), appending `(U, s ∩ U)` to `carriers[s]`.
+
+2. **Pass 2B — Distribute `splitPoints[s]` to all carriers of `s` (3+ layer conformity):**
+   - For each `s in B(Pi)` with non-empty `splitPoints[s]`, deduplicate and sort `splitPoints[s]` along `s`'s direction `d` (O(m_s log m_s)).
+   - For each carrier `(T, s_T) in carriers[s]`, binary-search the sorted `splitPoints[s]` for points `x` in `[s_T.P, s_T.Q]` (exact
+     `compare_along(d, ...)`): add every such `x` to `T.Points` (unless `x` is a corner of `T`, which `prepare_touched` removes anyway).
+
+3. **Pass 2C — Interior-vertex flat-edge touch pass (for strict bit-identity to `clip_into` line 2871):**
+   - For each pair of overlapping embedded regions `(R_A, R_B)` from different meshes on `Pi`, and each **interior vertex** `v` of `R_B`
+     (a vertex of `R_B` with no incident boundary edge in `∂R_B`) whose coordinates lie in `Box(R_A)`:
+     - Query `TrapMap(R_A)` at `v` (O(log |R_A|)).
+     - If `v` lands strictly in the open interior of a **flat edge** `e_A` shared by triangles `T_1, T_2 in R_A`, add `v` to `T_1.Points`
+       and `T_2.Points`.
+
+---
+
+### 10.5 Exactness, Conformity, and Bit-Identity Proofs (P1–P6)
+
+#### P1 — 3+ coplanar-layer conformity (Pass 2A + Pass 2B)
+
+**Claim.** For any number of coplanar layers `L >= 2` on plane `Pi` (any combination of certified embedded regions `E(Pi)`, non-embedded or
+culled triangles `S(Pi)`, and non-coplanar cuts `W ∩ Pi`), every real constraint segment `s in B(Pi)` receives the **exact same** set of
+split vertices on every triangle `T` that carries a sub-segment `s_T = s ∩ T` (whether `s_T` is an interior constraint of `T` or a non-flat
+side of `T`), so the triangulations of all coplanar layers are mutually conforming along every shared boundary edge and cut line.
+
+**Proof.**
+1. By construction, every output boundary between pieces of different regions/meshes on `Pi` lies on some real segment `s in B(Pi)` (either
+   a boundary edge `f in ∂R`, an edge of a non-embedded triangle `U in S(Pi)`, or a non-coplanar intersection `W ∩ Pi`). No flat edge
+   `e in F(R)` of an embedded region `R` separates two different stacks (P1–P3 of section 8 Stage 2).
+2. Fix any real segment `s in B(Pi)` and any point `x` in the open interior of `s`. Where can a triangulation vertex `x` appear on `s` in
+   ANY triangle `T` on `Pi` carrying `s`?
+   - *Source 1 (another real segment `s' in B(Pi)`):* If `x = s ∩ s'` or `x` is an endpoint of `s'` on `s`, then `s'` is also in `B(Pi)` and
+     is clipped into every triangle `T` containing `x` (by Pass 2A, for every layer containing `x`, since `T` contains an open neighbourhood
+     of `x` or carries `s` on its non-flat side). Both `s` and `s'` are real constraints in `T` (or sides of `T`), so `prepare_touched` adds
+     `x = s ∩ s'` to `T.Points` identically on every layer containing `x`.
+   - *Source 2 (a flat edge `e in F(R_C)` or interior vertex `v` of an embedded region `R_C in E(Pi)`):* Because `x in s` lies inside `R_C`,
+     Pass 2A walks `s` across `R_C` (entering via `TrapMap(R_C)` or `bdTree(R_C)` and stepping across every flat edge of `R_C` that `s`
+     crosses without skipping any). Therefore Pass 2A visits `e` (or `v`) and inserts `x` into `splitPoints[s]`.
+   - Because `splitPoints[s]` depends **only** on `s` and the set of all embedded regions `E(Pi)`, and Pass 2B distributes every
+     `x in splitPoints[s] ∩ s_T` to **every** carrier `(T, s_T) in carriers[s]` — including `s`'s own triangle (non-flat side, rule (c)),
+     every embedded triangle carrying `s` as a constraint (rules (a) and (b)), and every non-embedded triangle in `S(Pi)` carrying `s` —
+     every layer carrying any interval of `s` containing `x` splits `s` at `x`.
+3. In particular, this directly covers every `#1725` 3-layer counterexample (`ExactMeshBooleanRegionClippingTests`):
+   - *Rule (a) (3 layers: flat edge of `C` crosses boundary edge `f` of `B` inside `A`):* Pass 2A walks `f in B(Pi)` through `R_C`, adds
+     `x = f ∩ e_C` to `splitPoints[f]`; Pass 2B adds `x` to both `B`'s triangle (owner of `f`) and `A`'s triangle (carrier of `f`).
+   - *Rule (b) (flat edge of `C` ends at vertex `v` in the interior of constraint `s`):* Pass 2A walks `s` through `R_C`, hits vertex `v`,
+     adds `v` to `splitPoints[s]`; Pass 2B adds `v` to every carrier of `s`.
+   - *Rule (c) (flat edge of `C` crosses non-flat side `f` of `T`, embedded or non-embedded `Spiral()`):* `f in B(Pi)` is walked through
+     `R_C`, adds `y = f ∩ e_C` to `splitPoints[f]`, and Pass 2B adds `y` to `T`.
+
+---
+
+#### P2 — Strict bit-identity to current `RegionClipping = true` (exhaustive analysis of `clip_into` line 2871)
+
+**Empirical observation (Case R, `master` `a9f483d5`).** On Case R (`Cylinder(16)` + copy shifted by `+0.25`, `RegionClipping = true`),
+the union result has `524` triangles and **contains the apex vertex `cB = (0.25, 0, 0)`** on the bottom cap (and `(0.25, 1, 0)` on the top
+cap), even though `cB` is an interior vertex of `R_B` (not on `∂R_B`) and `R_A` wins the overlap. Why? Because `cB` lies strictly on
+`R_A`'s horizontal flat spoke from `(0, 0, 0)` to `(0.5, 0, 0)`: under current `RegionClipping = true`, flat spokes of `R_B` starting at
+`cB` touch the adjacent wedge of `R_A` in the single point `cB` (`lo == hi`), triggering `clip_into` line 2871 (`t.AddPoint(lo)`), which
+`prepare_touched` never strips as a ghost; and because `cB` is an input vertex (`keep[cB] = true`), `ExactPlanarSimplify` keeps it.
+
+**Theorem (Bit-identity of Stage 5 to Stage 2/4 `RegionClipping = true`).**
+For every triangle `T` on plane `Pi`, the canonical geometric sets `(T.Segments, T.Points)` produced by Passes 2A + 2B + 2C equal those
+produced by current `RegionClipping = true` (`intersect_coplanar` + `prepare_touched` + `ghost_points`). Consequently, `ExactMeshBoolean.Result`
+is **bit-identical** (same vertices, triangles, IDs, and SHA-256 hash).
+
+**Proof (exhaustive case analysis).**
+1. **`T.Segments` (real constraints):** Every segment surviving ghost removal in current `prepare_touched` is the clip `s ∩ T` (with `lo != hi`)
+   of a non-coplanar cut `W ∩ T`, an edge of a non-embedded/culled coplanar triangle `U`, or a non-flat edge `f in ∂R_B` of an embedded
+   region `R_B` (`M(B) != M(T)`). Pass 2A visits every triangle `T` that any such `s in B(Pi)` meets and adds the exact same clipped
+   segment with the exact same `Line` key. Thus `T.Segments` is identical (same set, same tie-breaking `Line` keys after `prepare_touched`'s
+   sort).
+2. **`T.Points` from real constraints and `ghost_points` rules (a)–(c):**
+   - Endpoints and pairwise crossings of real constraints come from identical `T.Segments` in `prepare_touched`.
+   - Every point added by `ghost_points(T, ti, g, grid, real)` is either (a) a proper crossing `g ∩ a`, (b) an endpoint of `g` in the open
+     interior of a real constraint `a`, or (c) an endpoint of `g` on a non-flat side `f` of `T`, where `g = e_C ∩ T` is the clip of a flat
+     edge `e_C in F(R_C)` (`M(C) != M(T)`). In all three cases the point lies on a real segment `s in B(Pi)` carried by `T` (either `a ⊂ s`
+     or `f = s`) and on `e_C` (crossing or endpoint). Pass 2A + Pass 2B add every such point to `T.Points` (and no others).
+3. **`T.Points` from degenerate single-point flat-edge clips (`clip_into` line 2871, `lo == hi`):**
+   Suppose a flat edge `e_C = [v_1, v_2] in F(R_C)` meets closed triangle `T in R_A` in a single point `{p} = e_C ∩ T`. Four exhaustive
+   subcases for the location of `p in T`:
+   - *Subcase 3.1 (`p` is a corner of `T`):* `prepare_touched` line 2987 removes all three corners of `T` from `T.Points`. Zero effect.
+   - *Subcase 3.2 (`p` lies in the open interior of a non-flat side `f` of `T`):* `f in B(Pi)`, so Pass 2A walks `f` through `R_C`, hits `p`
+     (an endpoint of `e_C` on `f`), and Pass 2B adds `p` to `T.Points`.
+   - *Subcase 3.3 (`p` lies in the open interior of `T`):* Impossible for non-degenerate `e_C` (`v_1 != v_2`): a segment containing an
+     interior point of `T` intersects `T` in a non-degenerate segment (`lo != hi`).
+   - *Subcase 3.4 (`p` lies in the open interior of a flat side `e_A in F(R_A)` of `T`):* Since `T` fills an open half-plane on one side of
+     line `e_A` near `p`, `e_C ∩ T = {p}` is possible **only if** `p` is an endpoint of `e_C` (`p in {v_1, v_2}`) and the open segment `e_C`
+     lies in the opposite half-plane from `T`.
+     - If `p in ∂R_C` (boundary vertex of `R_C`), then `p` is an endpoint of a boundary edge `f_C in ∂R_C ⊂ B(Pi)`. Pass 2A walks `f_C`
+       through `R_A` and hits `p` on `e_A` (or adds `p` directly as an endpoint of `f_C ∩ T` in `T.Segments` / `T.Points`).
+     - If `p not in ∂R_C` (interior vertex of `R_C`), then `R_C` has a full 360° fan of flat edges around `p` (Theorem E1 condition 1), so
+       edges of `R_C` enter both open half-planes of `e_A`; current `RegionClipping = true` adds `p` via line 2871 to **both** triangles
+       `T_1, T_2 in R_A` sharing `e_A`. **Pass 2C** queries `TrapMap(R_A)` at every interior vertex `p` of `R_C` and adds `p` to `T_1.Points`
+       and `T_2.Points` whenever `p` lands in the open interior of a flat edge `e_A`.
+4. **From identical `(T.Segments, T.Points)` to bit-identical `ExactMeshBoolean.Result`:**
+   - `touched_points(T)` sorts `T.Points` by exact geometric `ComparePoints`; `prepare_touched` sorts `T.Segments` by `(ComparePoints, Line)`.
+   - `ExactTriangulation2` evaluates exact geometric `Orient`/`InCircle` in `ComparePoints` order.
+   - `ExactMeshBoolean` orders kept pieces geometrically (`#1464`), `ExactPlanarSimplify` runs in `ComparePoints` order (`#1464`), and
+     `ExactPoint3.ToDouble()` is correctly rounded to nearest-even (`#1484`) depending only on exact coordinates, never on `PointKey` or
+     construction provenance.
+   - Together with P3 (identical `coplanar_stack` sets and region ranks), `ExactMeshBoolean.Result` is **bit-identical**.
+
+*(Note: Pass 2C costs O(n log n) total — on `#1630` it queries only the single cap apex `cB` in `R_A` and `cA` in `R_B`, i.e., **2 queries**!
+Keeping Pass 2C guarantees bit-identity at negligible cost without needing an owner exception for Case R.)*
+
+---
+
+#### P3 — Exact `coplanar_stack` via 2D point location
+
+In `ExactMeshBoolean.coplanar_stack`, for a piece `ot` of source triangle `T` belonging to a certified embedded region `R_A` on active plane
+`Pi`, we need the ascending list of coplanar triangles `U` (`M(U) != M(T)`) whose closed set contains `c = centroid(ot)`.
+- For each other mesh's certified embedded region `R_B in E(Pi)` with `Box(R_B)` containing `c` (conservative piece box filter): query
+  `TrapMap(R_B)` at `c` (exact `Orient`, O(log |R_B|)). Because `R_B` is embedded (Theorem E1), `c` lies in:
+  - `0` triangles of `R_B` if `c not in R_B`;
+  - `1` triangle `U in R_B` if `c` is strictly inside `U` (or on a boundary edge of `∂R_B`);
+  - `2` triangles `U_1, U_2 in R_B` if `c` lies on a flat edge of `R_B`;
+  - `deg(v)` triangles of `R_B` if `c` equals an interior vertex `v` of `R_B` (never happens for a piece centroid unless degenerate, handled
+    by returning the incident triangles around `v` if `c == v`).
+- Confirm with `inside_coplanar` (or directly from exact `TrapMap` containment), merge with any hits from `T.Coplanar` (non-embedded /
+  singleton coplanar triangles on `Pi`), and sort ascending.
+- **Result:** Identical stack entries, identical `representative` flag, and identical `region_listed_before` windings, in O(log |R_B|) per
+  piece instead of O(|R_B|).
+
+---
+
+#### P4 — Output-sensitive complexity bound
+
+Let `n` be the number of triangles on plane `Pi`, `b = |B(Pi)|` the number of real segments on `Pi`, `k_BB` the number of crossings among
+real segments, `k_FB` the number of crossings between real segments and flat edges of embedded regions, and `P` the number of output pieces
+on `Pi`:
+- `build_regions` + plane grouping: O(n).
+- Theorem E1 embedding certificate: O(n log n + b log b + k_self).
+- `proxyTree` build + proxy pair search (coplanar region pairs + non-coplanar walks): O(n log n + k_NC).
+- `TrapMap(R)` and `bdTree(R)` builds: O(n log n) time, O(n) space.
+- Pass 2A (chained boundary walks + isolated segment walks): O(b log n + k_BB + k_FB).
+- Pass 2B (split-point distribution): O((b + k_FB) log n).
+- Pass 2C (interior-vertex flat-edge touch queries): O(n log n).
+- `coplanar_stack` (P3): O(P * L_Pi * log n).
+
+**Total on `#1630` (both Case S and Case R):** `b = O(n)`, `k_BB = O(1)`, `k_FB = O(n)`, `k_NC = O(n)`, `P = O(n)` => **strictly O(n log n)**
+across every stage of the arrangement and classification (`<= x2.2` theoretical doubling factor, well below the `<= x2.5` gate!).
+**Total on non-coplanar inputs (e.g., spheres, curved T6 models):** 0 large regions => **zero overhead** beyond `build_regions`'s single
+filtered `Orient3d` check per shared edge.
+
+---
+
+#### P5 — No new predicate or error bound, and Determinism Stage 1 compliance
+
+Every geometric predicate in Stage 5 calls an existing exact predicate of `ExactMeshArrangement` / `ExactPredicates`:
+
+| Site | Predicate called | Error bound added? |
+|---|---|---|
+| `build_regions` / `flat_edge` | `ExactPredicates.Orient3d`, `Orient` (input points) | None (unchanged from `4B-0`) |
+| Exact normalized plane key | `BigInteger.GreatestCommonDivisor` (once per region) | None (exact integer arithmetic) |
+| Theorem E1 (vertex links, wedges, `E_bd`, nesting) | `Orient` (input points) + exact double AABBs | None |
+| Non-coplanar proxy `(R_A, W)` | `ExactPredicates.Orient3d`, `plane_points`, existing `intersect` | None |
+| `TrapMap(R)` build & query | `Orient(t, a, b, p)`, exact `CompareCoord` (input `double` vs `ExactPoint3`/filtered approx) | None (existing point interval / exact fallback) |
+| Pass 2A walk & `clip_into` | `Orient`, `between`, `compare_along`, `SegmentsPointImplicit` / `PlanesPointImplicit` | None |
+| Pass 2B / 2C / `coplanar_stack` | `compare_along`, `TrapMap` query, `inside_coplanar` | None |
+
+**Determinism Stage 1 (`G3D0001-9`, `.editorconfig`):**
+- `TrapMap(R)` uses a pure-integer SplitMix64 permutation over edges sorted by canonical `(ComparePoints(p), ComparePoints(q))` — no
+  `System.Random`, no `Dictionary` iteration order, no floating-point tie-breaking.
+- Region lists, plane groups, and `carriers[s]` are processed in deterministic canonical order (region root ID / exact plane key / edge
+  line key).
+- Any new parallel loop (e.g., parallel per-plane Stage 2 execution or parallel `proxyTree` queries) gets a reviewed entry in
+  [core/ExactCodeAllowList.cs](../../core/ExactCodeAllowList.cs) (`G3E0002`) and must pass `ExactBooleanDeterminismTests`
+  (`SerialEqualsParallel_BitIdentical`).
+
+---
+
+#### P6 — Compatibility with existing features and gates
+
+- **`BooleanCertificate`:** Unchanged — `RegionOf`, `regionClipped`, pieces, and stacks have the exact same meaning and values.
+- **`PreserveTriangleGroups` (`#1764` 2A):** Unchanged — group seams remain non-flat edges in `build_regions` and therefore real segments in
+  `B(Pi)`.
+- **`RegionClipping = false`:** Unchanged — bypasses Stage 5 completely.
+- **`EnableEarlyPieceBudgetCheck`:** Already gated on `!RegionClipping`; unchanged.
+
+---
+
+### 10.6 Staged implementation & verification plan (starts only after PR `#2017` merges)
+
+One feature PR (clean commits, no stacked PRs) gated behind an internal comparison flag `internal bool LinearCoplanarPairs = true;` (allowing
+direct bit-for-bit differential tests `LinearCoplanarPairs = true` vs `false` on every test case):
+
+1. **Commit 1 — Theorem E1 embedding certificate + deterministic `TrapMap` (2D point location):**
+   - Pure exact 2D helpers in `ExactMeshArrangementRegions.cs` (or new `mesh_ops/ExactMeshCoplanarPlane.cs`, added to `.editorconfig` exact
+     & determinism lists and appropriate Stryker shard).
+   - Unit tests: fans (`K = 16..240`), grids, polygons with holes, nested islands, pinch vertices, `Spiral()` (450° self-overlap rejected),
+     branch-point double-wrap (rejected), identical-corner duplicate triangles (rejected), `Similarity.All()`, `SerialEqualsParallel`.
+2. **Commit 2 — Region-Proxy 3D BVH + non-coplanar proxy intersections:**
+   - Wire `proxyTree[m]` and non-coplanar `(R_A, W)` / `(R_A, R_B)` walks into `find_intersections`.
+   - Differential tests: exact same non-coplanar segments and output hashes vs `LinearCoplanarPairs = false`.
+3. **Commit 3 — Passes 2A, 2B, 2C + `coplanar_stack` 2D point location:**
+   - Wire Stage 2 coplanar plane arrangement and `ExactMeshBoolean.coplanar_stack` region query.
+   - Differential bit-identity gate: `LinearCoplanarPairs = true` vs `false` produces **bit-identical SHA-256 hashes** on:
+     - all `ExactMeshBooleanRegionClippingTests` (including Case S, Case R with `cB`, all 3-layer `#1725` cases, `Spiral()`, culled regions,
+       and `Rule (b)` flat-edge-ending-on-constraint),
+     - `region-clipping-corpus`,
+     - T6 (294/294) and seam tubes,
+     - `Similarity.All()` (`2^k` scales bit-identical), reuse (`Compute()` twice), determinism (`SerialEqualsParallel`).
+4. **Commit 4 — Benchmarks, gates, and review:**
+   - Order-balanced median-of-5 A/B on `CoplanarRegionClipping` (S and R rings 61..961, `SizeCases` grid boxes & crossing spheres) and T6:
+     - **Gate:** S ring 481 `<= 0.6 s` (4 cores), ring 961 `<= 1.8 s`, doubling factor **`<= x2.5`** through ring 961; zero regression on
+       crossing spheres and T6.
+   - Independent exact-code review (`docs/REVIEW_CHECKLIST.md`, `tools/review_triggers.py`), full local CI, and incremental mutation gate on
+     `arrangement-1..4` and `boolean-1..9`.
+
