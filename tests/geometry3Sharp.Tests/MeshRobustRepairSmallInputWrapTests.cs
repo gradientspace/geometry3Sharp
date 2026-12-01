@@ -76,7 +76,8 @@ namespace geometry3Sharp.Tests
             foreach (int v in b.VertexIndices().ToArray()) b.SetVertex(v, b.GetVertex(v) + new Vector3d(1e7, 0, 0));
             new MeshEditor(two).AppendMesh(b);
             MeshRobustRepair Run(int threshold) {
-                var r = new MeshRobustRepair(new DMesh3(two)) { WrapRelativeAlpha = 20, WrapRelativeOffset = 200, SmallInputWrapTriangles = threshold };
+                // (the whole-scene rule: without the per-cluster repair of #1930, which applies the rule to each part on its own)
+                var r = new MeshRobustRepair(new DMesh3(two)) { WrapRelativeAlpha = 20, WrapRelativeOffset = 200, SmallInputWrapTriangles = threshold, NoClusterRepair = true };
                 r.Apply();
                 return r;
             }
