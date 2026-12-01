@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "sha": "725e5ba6f0c560be949f73b6dd6fd58c24145555",
+  "shard": "geodesic-polyhedral-1",
+  "config": "tests/mutation/stryker-mesh-geodesic-polyhedral-1.json",
+  "config_sha256": "eecf4508e74b9e95647b39f22466c573bd79ef7a8532d4819d57e4f88e5e3aef",
+  "stryker_version": "5.0.0",
+  "mode": "full",
+  "clean_tree": true,
+  "score": 95.3917,
+  "break": 86,
+  "counts": {
+    "killed": 124,
+    "timeout": 83,
+    "survived": 2,
+    "nocoverage": 8
+  },
+  "survivors": [
+    "NoCoverage PolyhedralGeodesicDistance.cs:177 Equality mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:177 Equality mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:177 Equality mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:177 Logical mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:177 Logical mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:243 PreIncrementExpression to PreDecrementExpression mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:243 Statement mutation",
+    "NoCoverage PolyhedralGeodesicDistance.cs:246 Block removal mutation",
+    "Survived PolyhedralGeodesicDistance.cs:185 Boolean mutation",
+    "Survived PolyhedralGeodesicDistance.cs:185 Statement mutation"
+  ],
+  "finished_utc": "2026-12-01T09:40:07Z",
+  "platform": "Linux x86_64"
+}
