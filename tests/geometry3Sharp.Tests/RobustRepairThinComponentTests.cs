@@ -384,6 +384,80 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, r.ThinComponentsRemoved);
         }
 
+        // the unit box and k disjoint flat open quads (each its own open component), or one flat sheet of about the same number of triangles
+        static DMesh3 BoxAndQuads(int k)
+        {
+            DMesh3 m = UnitBox();
+            for (int i = 0; i < k; ++i) {
+                double x = 3 + 2 * (i % 100), y = 2 * (i / 100);
+                int a = m.AppendVertex(new Vector3d(x, y, 0)), b = m.AppendVertex(new Vector3d(x + 1, y, 0)), c = m.AppendVertex(new Vector3d(x + 1, y + 1, 0)), d = m.AppendVertex(new Vector3d(x, y + 1, 0));
+                m.AppendTriangle(a, b, c); m.AppendTriangle(a, c, d);
+            }
+            return m;
+        }
+
+        static DMesh3 BoxAndOneSheet(int k)
+        {
+            DMesh3 m = UnitBox();
+            MeshEditor.Append(m, Sheet((u, v) => new Vector3d(3 + 100 * u, 100 * v, 0), (int)Math.Sqrt(k)));
+            return m;
+        }
+
+        static long FastestMs(Action run)
+        {
+            long best = long.MaxValue;
+            for (int i = 0; i < 3; ++i) {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                run();
+                best = Math.Min(best, sw.ElapsedMilliseconds);
+            }
+            return best;
+        }
+
+        [Fact]
+        public void ProvenancePositions_ManyOpenComponents_CostLikeOneSheet()
+        {
+            // review of #2000: a submesh and a copy per open component made the step k times the input's size (7000 quads: 1.3 s, one sheet of
+            // the same size 0.01 s). One pass over the input now: 7000 quads cost about twice one sheet of 14000 triangles; bounded by 8 times
+            // plus 50 ms (the per-component copies are 100 times)
+            DMesh3 quads = BoxAndQuads(7000), sheet = BoxAndOneSheet(7000);
+            MeshRobustRepair.ProvenancePositions(quads);
+            long tq = FastestMs(() => MeshRobustRepair.ProvenancePositions(quads)), ts = FastestMs(() => MeshRobustRepair.ProvenancePositions(sheet));
+            Assert.True(tq <= 8 * ts + 50, $"7000 quads {tq} ms, one sheet {ts} ms");
+            // (a single quad's fan from its first vertex runs along its own diagonal, an edge with two triangles already, so its cap cannot be
+            // built and the quad counts as qualifying: kept, the conservative side, as the cap per component decides it too, see
+            // ProvenancePositions_OnePass_DecidesAsTheCapPerComponent; the box's 8 corners and the quads' 4 each)
+            Assert.Equal(8 + 4 * 7000, MeshRobustRepair.ProvenancePositions(quads).Count);
+        }
+
+        [Fact]
+        public void ProvenancePositions_OnePass_DecidesAsTheCapPerComponent()
+        {
+            // the open components of the scenes of this class and the contact scenes, in every frame: the cap summed from the input's loops
+            // (capped_zero_volume_of) decides as the cap of a copy of the component (capped_zero_volume, the fallback)
+            var scenes = new List<Func<DMesh3>> {
+                () => MeshRobustRepairLostOutsideTests.BoxWithSheetThroughTop(), BoxWithHalfCylinderSheet, () => CrackedCornerCubeFar(1e-5),
+                () => CrackedCornerCubeFar(2e-5), () => BoxAndQuads(20),
+            };
+            int compared = 0;
+            foreach (Func<DMesh3> scene in scenes)
+                foreach (Similarity s in Similarity.All()) {
+                    DMesh3 m = Invariance.Transformed(scene(), s);
+                    var comps = new MeshConnectedComponents(m);
+                    comps.FindConnectedT();
+                    var loops = new MeshBoundaryLoops(m);
+                    foreach (var c in comps.Components) {
+                        var set = new HashSet<int>(c.Indices);
+                        List<EdgeLoop> own = loops.Loops.Where(l => set.Contains(m.GetEdgeT(l.Edges[0]).a)).ToList();
+                        if (own.Count == 0)
+                            continue;
+                        Assert.Equal(MeshRobustRepair.capped_zero_volume(m, c.Indices), MeshRobustRepair.capped_zero_volume_of(m, c.Indices, own));
+                        compared++;
+                    }
+                }
+            Assert.True(compared > 100, "compared " + compared);
+        }
+
         [Fact]
         public void TheCap_IsOrientedAgainstTheLoop()
         {
@@ -402,6 +476,8 @@ namespace geometry3Sharp.Tests
             }
             Assert.False(m.IsClosed());
             Assert.False(MeshRobustRepair.capped_zero_volume(m, m.TriangleIndices().ToArray()));
+            // (the same with the one-pass cap, from the loops of the whole input)
+            Assert.False(MeshRobustRepair.capped_zero_volume_of(m, m.TriangleIndices().ToArray(), new MeshBoundaryLoops(m).Loops));
         }
 
         [Fact]

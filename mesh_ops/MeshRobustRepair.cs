@@ -2347,20 +2347,49 @@ namespace gs
         // if it is closed, whatever its volume, or open with a capped volume that is not numerically zero (capped_zero_volume). A flat open
         // sheet caps to zero volume and does not qualify, so the positions it shares with a box (a vertex of its interior or boundary on the
         // box's face or corner, a cube at its corner) are not in P, and its pseudo-solid has no vertex in P
+        // One pass over input (review of #2000: a submesh and a copy per open component cost k times the input's size for k open
+        // components): the components, the boundary loops of the whole input once, each assigned to the component of its first edge, and
+        // each open component's capped volume summed from the input's positions (capped_zero_volume_of). If the loops of the whole input
+        // cannot be walked, each open component is capped on its own (capped_zero_volume, as before)
         internal static HashSet<Vector3d> ProvenancePositions(DMesh3 input)
         {
             var qualifying = new HashSet<Vector3d>();
             var other = new HashSet<Vector3d>();
             var comps = new MeshConnectedComponents(input);
             comps.FindConnectedT();
-            foreach (var comp in comps.Components) {
-                bool open = false;
-                foreach (int t in comp.Indices) {
+            var componentOf = new int[input.MaxTriangleID];
+            var open = new bool[comps.Count];
+            for (int c = 0; c < comps.Count; ++c)
+                foreach (int t in comps.Components[c].Indices) {
+                    componentOf[t] = c;
                     Index3i te = input.GetTriEdges(t);
-                    open |= input.IsBoundaryEdge(te.a) || input.IsBoundaryEdge(te.b) || input.IsBoundaryEdge(te.c);
+                    open[c] |= input.IsBoundaryEdge(te.a) || input.IsBoundaryEdge(te.b) || input.IsBoundaryEdge(te.c);
                 }
-                HashSet<Vector3d> into = open == false || capped_zero_volume(input, comp.Indices) == false ? qualifying : other;
-                foreach (int t in comp.Indices) {
+            List<EdgeLoop>[] loopsOf = null;
+            bool anyOpen = false;
+            foreach (bool o in open) anyOpen |= o;
+            if (anyOpen) {
+                var loops = new MeshBoundaryLoops(input, false);
+                bool walked;
+                try {
+                    walked = loops.Compute();
+                } catch (MeshBoundaryLoopsException) {
+                    walked = false;
+                }
+                if (walked) {
+                    loopsOf = new List<EdgeLoop>[comps.Count];
+                    foreach (EdgeLoop loop in loops.Loops) {
+                        int c = componentOf[input.GetEdgeT(loop.Edges[0]).a];
+                        (loopsOf[c] ?? (loopsOf[c] = new List<EdgeLoop>())).Add(loop);
+                    }
+                }
+            }
+            for (int c = 0; c < comps.Count; ++c) {
+                int[] tris = comps.Components[c].Indices;
+                bool qualifies = open[c] == false
+                    || (loopsOf != null ? capped_zero_volume_of(input, tris, loopsOf[c]) : capped_zero_volume(input, tris)) == false;
+                HashSet<Vector3d> into = qualifies ? qualifying : other;
+                foreach (int t in tris) {
                     Index3i tv = input.GetTriangle(t);
                     into.Add(input.GetVertex(tv.a));
                     into.Add(input.GetVertex(tv.b));
@@ -2371,10 +2400,71 @@ namespace gs
             return qualifying;
         }
 
-        // whether the open component (triangles comp of input) has a numerically zero volume once each of its boundary loops is capped with
-        // a fan from the loop's first vertex, oriented against the loop's edges (zero_volume_closed on the capped copy). A cap that cannot be
-        // built (a loop the walk cannot close, a fan triangle that would make an edge non-manifold) counts as not zero: the component qualifies
-        // (kept, as before)
+        // capped_zero_volume of the open component tris of input with its boundary loops (input's vertex ids), without a copy: the
+        // triangles of tris and then the fan of each loop (from its first vertex, oriented against the loop's first edge), in the order and
+        // with the sums of zero_volume_closed on capped_zero_volume's copy. A fan that the copy would refuse (a loop of fewer than three
+        // vertices, a fan triangle with two equal corners or on an edge that already has two triangles, eg the fan of a single quad, which
+        // runs along its own diagonal) counts as not zero: the component qualifies, as there (kept, the conservative side)
+        internal static bool capped_zero_volume_of(DMesh3 input, int[] tris, List<EdgeLoop> loops)
+        {
+            var corners = new List<int>(3 * tris.Length + 16);
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t);
+                corners.Add(tv.a); corners.Add(tv.b); corners.Add(tv.c);
+            }
+            if (loops == null)
+                return false;
+            var added = new Dictionary<Index2i, int>();       // (fan triangles on each edge, by sorted vertex pair)
+            foreach (EdgeLoop loop in loops) {
+                int[] v = loop.Vertices;
+                if (v.Length < 3)
+                    return false;
+                Index3i tri = input.GetTriangle(input.GetEdgeT(input.FindEdge(v[0], v[1])).a);
+                bool forward = (tri.a == v[0] && tri.b == v[1]) || (tri.b == v[0] && tri.c == v[1]) || (tri.c == v[0] && tri.a == v[1]);
+                for (int i = 1; i + 1 < v.Length; ++i) {
+                    int a = v[0], b = forward ? v[i + 1] : v[i], d = forward ? v[i] : v[i + 1];
+                    if (a == b || b == d || d == a)
+                        return false;
+                    foreach (var (p, q) in new[] { (a, b), (b, d), (d, a) }) {
+                        var key = p < q ? new Index2i(p, q) : new Index2i(q, p);
+                        int eid = input.FindEdge(p, q);
+                        int existing = eid == DMesh3.InvalidID ? 0 : (input.GetEdgeT(eid).b == DMesh3.InvalidID ? 1 : 2);
+                        added.TryGetValue(key, out int n);
+                        if (existing + n + 1 > 2)
+                            return false;
+                        added[key] = n + 1;
+                    }
+                    corners.Add(a); corners.Add(b); corners.Add(d);
+                }
+            }
+            int count = corners.Count / 3;
+            Vector3d o = input.GetVertex(corners[0]);
+            double area = 0, volume = 0, tripleNorms = 0, largest = 0;
+            for (int k = 0; k < count; ++k) {
+                Vector3d pa = input.GetVertex(corners[3 * k]), pb = input.GetVertex(corners[3 * k + 1]), pc = input.GetVertex(corners[3 * k + 2]);
+                area += 0.5 * (pb - pa).Cross(pc - pa).Length;
+                volume += (pa - o).Dot((pb - o).Cross(pc - o)) / 6;
+                tripleNorms += (pa - o).Length * (pb - o).Length * (pc - o).Length;
+                largest = Math.Max(largest, Math.Max(pa.MaxAbs, Math.Max(pb.MaxAbs, pc.MaxAbs)));
+            }
+            return MeshRoundingRepair.numerically_zero_volume(count, () => {
+                var index = new Dictionary<int, int>();
+                var xyz = new List<double>();
+                var ids = new int[corners.Count];
+                for (int k = 0; k < corners.Count; ++k) {
+                    if (index.TryGetValue(corners[k], out int id) == false) {
+                        index[corners[k]] = id = xyz.Count / 3;
+                        Vector3d p = input.GetVertex(corners[k]);
+                        xyz.Add(p.x); xyz.Add(p.y); xyz.Add(p.z);
+                    }
+                    ids[k] = id;
+                }
+                return (xyz.ToArray(), ids);
+            }, volume, area, largest, tripleNorms);
+        }
+
+        // (the per-component cap of before: a submesh and a copy of it per open component, O(size of the input) each; the fallback where
+        // the loops of the whole input cannot be walked)
         internal static bool capped_zero_volume(DMesh3 input, int[] comp)
         {
             DMesh3 sub = new DSubmesh3(input, comp).SubMesh;
