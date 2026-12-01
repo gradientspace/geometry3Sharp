@@ -8,8 +8,8 @@ namespace geometry3Sharp.Tests
 {
     /// <summary>
     /// PassageWrap when the underlying alpha wrap refuses the input: the pin checks and the bound pass (the wrap supports
-    /// coordinates only within [2^-128, 2^128]; PassageWrap refuses input outside it at once as InvalidInput, with the
-    /// wrap's wording, no result and no pin results claiming a pass.
+    /// inputs whose largest coordinate magnitude lies in [2^-128, 2^128] with no subnormal coordinates; PassageWrap refuses
+    /// input outside it at once as InvalidInput, with the wrap's wording, no result and no pin results claiming a pass).
     /// </summary>
     public class CoverageGate3PassageWrapTests
     {
@@ -79,6 +79,42 @@ namespace geometry3Sharp.Tests
             Assert.NotEqual(PassageWrap.PassageStatus.WrapFailed, w.Status);
             Assert.Equal(MeshAlphaWrap.WrapStatus.Success, w.WrapStatus);
             Assert.NotNull(w.Result);
+        }
+
+        [Fact]
+        public void TinyNormalCoordinateInNormalScaleMesh_IsWrapped()
+        {
+            // (the pin runs through a solid cube, so the passage is not kept: the point is that the wrap accepts the tiny normal coordinate and succeeds)
+            DMesh3 m = Cube(0.5);
+            foreach (int v in m.VertexIndices()) {
+                Vector3d p = m.GetVertex(v);
+                if (p.x < 0) m.SetVertex(v, new Vector3d(1e-50, p.y, p.z));
+            }
+            var axis = new List<Vector3d> { new Vector3d(0.25, 0, -0.25), new Vector3d(0.25, 0, 0.25) };
+            var w = new PassageWrap(m) { Pins = { new PassagePin(axis, 0.05) }, MaxThreads = 1 };
+            w.Compute();
+            Assert.NotEqual(PassageWrap.PassageStatus.InvalidInput, w.Status);
+            Assert.NotEqual(PassageWrap.PassageStatus.WrapFailed, w.Status);
+            Assert.Equal(MeshAlphaWrap.WrapStatus.Success, w.WrapStatus);
+            Assert.NotNull(w.Result);
+            Assert.True(w.Result.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(w.Result, true));
+        }
+
+        [Fact]
+        public void SubnormalCoordinateInNormalScaleMesh_IsInvalidInputAtOnce()
+        {
+            DMesh3 m = Cube(0.5);
+            Vector3d p0 = m.GetVertex(0);
+            m.SetVertex(0, new Vector3d(double.Epsilon, p0.y, p0.z));
+            var axis = new List<Vector3d> { new Vector3d(0, 0, -0.25), new Vector3d(0, 0, 0.25) };
+            var w = new PassageWrap(m) { Pins = { new PassagePin(axis, 0.05) }, MaxThreads = 1 };
+            Assert.False(w.Compute());
+            Assert.Equal(PassageWrap.PassageStatus.InvalidInput, w.Status);
+            Assert.Contains("subnormal", w.Error);
+            Assert.Null(w.Result);
+            Assert.Equal(0, w.FallbackSteps);
+            Assert.False(w.AllPassed);
         }
     }
 }

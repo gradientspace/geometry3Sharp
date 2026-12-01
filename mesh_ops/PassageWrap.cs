@@ -512,15 +512,19 @@ namespace gs
                 Vector3d p = Mesh.GetVertex(v);
                 if (!p.IsFinite) { Error = "non-finite input coordinates"; return PassageStatus.InvalidInput; }      // (per component: the sum of finite large ones overflowed)
             }
-            // the alpha wrap supports nonzero coordinates with a magnitude in [2^-128, 2^128] only (MeshAlphaWrap): refuse
-            // such input here at once, not as a late WrapFailed (the wrap's extent rule, 2^-40 of the largest magnitude, is left to the wrap)
+            // the alpha wrap supports inputs whose largest coordinate magnitude lies in [2^-128, 2^128] with no subnormal
+            // coordinates (MeshAlphaWrap): refuse outside inputs here at once, not as a late WrapFailed (the wrap's extent
+            // rule, 2^-40 of the largest magnitude, is left to the wrap)
+            double biggest = 0;
             foreach (int v in Mesh.VertexIndices()) {
                 Vector3d p = Mesh.GetVertex(v);
                 for (int c = 0; c < 3; ++c) {
                     double a = Math.Abs(p[c]);
-                    if (!(a == 0 || (a >= WrapRangeMin && a <= WrapRangeMax))) { Error = "outside the supported range: a nonzero coordinate has a magnitude outside [2^-128, 2^128]"; return PassageStatus.InvalidInput; }
+                    if (a != 0 && a < MinNormal) { Error = "outside the supported range: a coordinate is subnormal (below 2^-1022)"; return PassageStatus.InvalidInput; }
+                    if (a > biggest) biggest = a;
                 }
             }
+            if (biggest > 0 && (biggest < WrapRangeMin || biggest > WrapRangeMax)) { Error = "outside the supported range: the largest coordinate magnitude is outside [2^-128, 2^128]"; return PassageStatus.InvalidInput; }
             if (Pins == null || Pins.Count == 0) { Error = "no pins"; return PassageStatus.InvalidPins; }
             for (int i = 0; i < Pins.Count; ++i) {
                 PassagePin pin = Pins[i];
