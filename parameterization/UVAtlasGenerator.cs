@@ -113,6 +113,18 @@ namespace g3
         public ParameterizationDistortion Distortion;
         /// <summary> fraction of the unit square covered (after packing) </summary>
         public double Coverage;
+        /// <summary>
+        /// the gap kept between the charts' bounding rectangles and to the border of the unit square after packing
+        /// (UVPacker.AchievedPadding): at least Padding, within 1e-9 relative and the rounding of placing the charts, unless
+        /// PaddingLowered; 0 without Pack or when packing failed (#2085)
+        /// </summary>
+        public double AchievedPadding;
+        /// <summary>
+        /// the packer lowered the gap to AchievedPadding: it found no layout with Padding within its iteration limit (many charts, or a
+        /// Padding near UVPacker.MaxPadding; such a layout may still exist). The layout is valid, but a caller that needs the gap
+        /// (eg bleed for texture filtering) must check this
+        /// </summary>
+        public bool PaddingLowered;
         /// <summary> per chart: how it was flattened and its distortion </summary>
         public List<ChartInfo> Charts = new List<ChartInfo>();
 
@@ -158,7 +170,7 @@ namespace g3
         public bool Compute()
         {
             Status = UVAtlasStatus.Success; Error = null; AtlasMesh = null; UV = null;
-            ChartCount = ChartsOverLimit = ConeCount = ConeComponents = ComponentCount = CollapsedTriangleCount = FloatRoundingDefects = 0; SeamLength = 0; Coverage = 0;
+            ChartCount = ChartsOverLimit = ConeCount = ConeComponents = ComponentCount = CollapsedTriangleCount = FloatRoundingDefects = 0; SeamLength = 0; Coverage = 0; AchievedPadding = 0; PaddingLowered = false;
             Charts = new List<ChartInfo>();
             Overlap = null; Distortion = null; StoredOverlap = null;
             AtlasToInputVertex = AtlasToInputTriangle = TriangleChart = null;
@@ -483,6 +495,8 @@ namespace g3
                 if (pr.Succeeded) {
                     UV = pr.UV;
                     Coverage = packer.Coverage;
+                    AchievedPadding = packer.AchievedPadding;
+                    PaddingLowered = !pr.Converged;
                 } else
                     packError = "packing failed (" + pr.Status + "): " + pr.Error;   // fails closed below: the UVs are unpacked
             }
