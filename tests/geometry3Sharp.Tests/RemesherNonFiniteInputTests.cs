@@ -22,6 +22,7 @@ namespace geometry3Sharp.Tests
 
         static int NonFinite(DMesh3 mesh) => mesh.VertexIndices().Count(v => mesh.GetVertex(v).IsFinite == false);
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Theory]
         [InlineData(false, false, double.NaN)]
         [InlineData(false, true, double.NaN)]

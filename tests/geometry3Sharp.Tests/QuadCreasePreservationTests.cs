@@ -1037,6 +1037,7 @@ namespace geometry3Sharp.Tests
             AssertSame(first, qr.Result, 1);
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void PreserveCreases_WithPureQuads_IsInvalidInput_NotASilentSuccess()
         {

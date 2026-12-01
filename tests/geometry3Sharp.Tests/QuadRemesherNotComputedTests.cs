@@ -8,6 +8,7 @@ namespace geometry3Sharp.Tests
     /// <summary> #1786 (API pass): the new status values NotComputed (CrossField, QuadRemesher) and CrossFieldStatus.InvalidInput. </summary>
     public class QuadRemesherNotComputedTests
     {
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void InitialStatus_IsNotComputed()
         {
