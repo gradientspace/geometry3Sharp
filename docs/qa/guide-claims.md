@@ -4,7 +4,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 
 ## 1. Method and limits
 
-- A row groups the claim sentences of one guide section that one test group checks (about 280 sentences became 138 rows; 147 after the contract audit of terrain-and-pointclouds on 2026-12-01, which split rows that held several defaults or statuses). The section column is a short label of the guide section, not a heading anchor.
+- A row groups the claim sentences of one guide section that one test group checks (about 280 sentences became 138 rows; 147 after the contract audit of terrain-and-pointclouds on 2026-12-01, which split rows that held several defaults or statuses, and 154 after the one of file-formats). The section column is a short label of the guide section, not a heading anchor.
 - Evidence was assigned by hand and every cited test method exists (checked by script); the tests were matched to the claim by their name and class, not re-read assertion by assertion. A row marked tested says a test of that behaviour exists, not that it pins every detail of the sentence; details known to be unpinned are in the cell.
 - The first cited test of a tested row carries a `// Guide claim: <guide>#<section>` comment in its source.
 - Status: **tested** (a named test), **gap** (no test found or the sentence is only partly pinned: candidate for a new test or a softer guide text), **benchmark** (cost claim: measurement, not a test), **not testable** (advice or a documented limit).
@@ -18,10 +18,10 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | bound / certified | 23 | 0 | 0 | 0 |
 | frame invariance | 32 | 0 | 0 | 0 |
 | determinism / reuse | 12 | 0 | 0 | 0 |
-| contract / status | 35 | 0 | 0 | 0 |
+| contract / status | 42 | 0 | 0 | 0 |
 | cost | 0 | 0 | 3 | 2 |
 | prose / advice | 0 | 0 | 0 | 3 |
-| **Total** | 139 | 0 | 3 | 5 |
+| **Total** | 146 | 0 | 3 | 5 |
 
 ## 3. Claims
 
@@ -70,10 +70,17 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 
 | Claim | Section | Class | Status | Test or issue |
 |---|---|---|---|---|
-| ReadMesh returns null on read failure and throws if a file reads cleanly but holds no mesh | `triangle-mesh` | contract / status | tested | `CoreIOFixesTests.HBitArray_ClearingOneBit_KeepsOtherBitsOfSameBlockEnumerable`, `OBJRobustnessTests.Variants_ReadTheSameTetrahedron` |
+| ReadMesh returns null on read failure and throws if a file reads cleanly but holds no mesh | `triangle-mesh` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_ReadMesh_NullOnAFailedRead_ThrowsWhenTheReadSucceedsWithoutAMesh` (2026-12-01; the tests cited before did not check it) |
+| WriteMesh returns IOWriteResult without throwing: unknown extension, no extension, a path that cannot be created | `triangle-mesh` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_WriteMesh_UnknownExtensionAndUnwritablePath_AreResultCodes_NotExceptions`, `WriterNonFiniteTests.StandardMeshWriter_NonFinite_IsAWriterError_WithoutAFile` |
+| Non-finite coordinates are FileParsingError unless AllowNonFiniteCoordinates, every format (the text .gltf container too); glTF axes not converted | `triangle-mesh` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_GltfText_NonFinitePosition_IsAParseErrorUnlessAllowed_AndTheAxesAreNotConverted`, `NonFiniteCoordinatesTests.NonFiniteCoordinate_IsAParseError_UnlessAllowed` (and the 3MF, XYZ, g3mesh tests) |
+| glTF: indices must be unsigned integer accessors (float, signed byte and short refused), nothing appended on an error; Draco and meshopt not supported | `supported-formats` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_Gltf_SignedIndexAccessors_AreRefused_NothingAppended`, `ApiPassValidationTests.Gltf_FloatIndices_AreRefused`, `ApiPassValidationTests.Gltf_AnInvalidMeshIndexAfterAValidOne_AppendsNothing`, `GuideFileFormatsClaimsTests.Guide_Gltf_MeshoptRequired_IsNotSupported`, `GLTFFormatTests.Read_DracoRequired_NotSupported_OtherExtensionsIgnored` |
+| PLY positions are double unless RealPrecisionDigits <= 7; binary is written little endian | `precision` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_PlyWriter_PositionType_FollowsRealPrecisionDigits_BinaryIsLittleEndian` (the 7 / 8 boundary, ASCII and binary) |
+| Face-less .ply loads as a vertex-only DMesh3 that MeshAlphaWrap accepts | `precision` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_FacelessPly_IsAVertexOnlyMesh_ThatTheAlphaWrapAccepts`, `PointCloudIoTests.PlyPoints_RoundTrip` |
+| 3MF: the reader converts to mm by default; the writer writes unscaled in its Unit (millimeter by default) | `precision` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_ThreeMFWriter_WritesUnscaledInItsUnit_TheReaderConvertsToMillimetres`, `ThreeMFFormatTests.Read_ItemTransform_And_Units` |
+| SVGWriter exports 2D curves, polygons and polylines | `specialised` | contract / status | tested | `GuideFileFormatsClaimsTests.Guide_SVGWriter_ExportsPolygonsPolylinesAndCircles`, `CoreIOFixesTests.SVGWriter_Arc_SeparatesFlagsFromEndPoint` |
 | STL ASCII/binary precision: float32 binary, ASCII written with RealPrecisionDigits decimals, exact decimal rounding | `precision` | frame invariance | tested | `STLReaderDoubleTests.Ascii_SmallBoxAtUtm_RoundTripIsClosedAndExact`, `WriterFixedFormatTests.Off_UtmPositions_ReadBackBitForBit` |
 | OFF / OBJ / SimpleQuadMesh.WriteOBJ use the fixed / shortest exact format, invariant culture; OFF reads back exactly where 17 significant digits are written | `precision` | frame invariance | tested | `WriterFixedFormatTests.Off_UtmPositions_ReadBackBitForBit`, `OFFPLYRobustnessTests.OffVariants_ReadTheSameMesh` |
-| GLTFWriter centres each mesh (bounding-box centre in the node translation) to keep precision at UTM coordinates | `precision` | closed / manifold / clean | tested | `GLTFFormatTests.LargeCoordinates_KeepPrecision_WithCenteredNodes` |
+| GLTFWriter centres each mesh (bounding-box centre in the node translation) to keep precision at UTM coordinates | `precision` | closed / manifold / clean | tested | `GLTFFormatTests.LargeCoordinates_KeepPrecision_WithCenteredNodes`, `GuideFileFormatsClaimsTests.Guide_GltfWriter_NodeTranslation_IsTheBoundingBoxCentre` (the translation is the centre, bit for bit) |
 | 3MF writer: every zip entry has the fixed time, same bytes for the same mesh | `precision` | determinism / reuse | tested | `ThreeMFFormatTests.Write_EveryZipEntry_HasTheFixedTime`, `ThreeMFFormatTests.Write_Twice_SameBytes_AndTheSameMeshBack` |
 | XYZWriter writes round-trip exact decimal values (point clouds) | `precision` | frame invariance | tested | `PointCloudIoTests.Xyz_RoundTripIsExact` |
 | Height-grid readers report status codes, no-data gaps become NaN | `specialised` | contract / status | tested | `HeightGridTests.Xyz_Statuses`, `HeightGridTests.Esri_Statuses` |
