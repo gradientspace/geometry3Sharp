@@ -264,7 +264,9 @@ namespace geometry3Sharp.Tests
         /// solidify was not wrapped, ResultReason says why); the same input gives the same result bit for bit; the
         /// scene scaled by 2^s gives the result scaled by 2^s bit for bit.
         /// </summary>
-        internal static string RobustProperties(Scene scene, int shift)
+        // part (for the examples, #1928): null = every check; "base" = the result's own checks and the repeat; "scale" = the scaled run
+        // against the base run. Each part runs the base repair itself (no shared state between tests)
+        internal static string RobustProperties(Scene scene, int shift, string part = null)
         {
             // (the edge shifts compare two large scales: the base scene at 2^20 has no feature near the absolute tolerances of the spatial
             // queries, which the scene at scale 1 can have, F3; the scaled run is then 2^(shift - 20) times it)
@@ -274,13 +276,15 @@ namespace geometry3Sharp.Tests
             DMesh3 m = a.Result;
             string kind = scene.Chain ? "clean" : "any";
             Cover(kind + ":" + (a.Ok ? "ok" : "false") + "/" + (a.Repair.UsedAlphaWrap ? "wrap" : a.Repair.Solidify != null ? "solidify" : a.Repair.UsedExactResolve ? "resolve" : "repair") + (a.Repair.UsedInput ? "+input" : ""));
+            bool baseChecks = part == null || part == "base", scaleCheck = part == null || part == "scale";
+            if (!baseChecks && !scaleCheck) throw new ArgumentException("part " + part);
             return First(
-                () => Invariance.AllFinite(m) ? "" : "result not finite",
-                () => !input.CheckValidity(true, FailMode.ReturnOnly) || m.CheckValidity(true, FailMode.ReturnOnly) ? "" : "result invalid (CheckValidity) for a valid input",
-                () => a.Ok == false ? "" : Prefix("Apply() true but " + a.Path, NotCleanButTrue(a)),
+                () => !baseChecks || Invariance.AllFinite(m) ? "" : "result not finite",
+                () => !baseChecks || !input.CheckValidity(true, FailMode.ReturnOnly) || m.CheckValidity(true, FailMode.ReturnOnly) ? "" : "result invalid (CheckValidity) for a valid input",
+                () => !baseChecks || a.Ok == false ? "" : Prefix("Apply() true but " + a.Path, NotCleanButTrue(a)),
                 // (a repeat on the expensive paths is left to the scaled run: a nondeterminism shows there as well)
-                () => a.Repair.Solidify != null || a.Repair.UsedAlphaWrap ? "" : Prefix("repeat", Same(a, Robust(input))),
-                () => Prefix($"scale 2^{shift}", SameScaled(a, Robust(Scaled(input, shift - pre)), shift - pre)));
+                () => !baseChecks || a.Repair.Solidify != null || a.Repair.UsedAlphaWrap ? "" : Prefix("repeat", Same(a, Robust(input))),
+                () => !scaleCheck ? "" : Prefix($"scale 2^{shift}", SameScaled(a, Robust(Scaled(input, shift - pre)), shift - pre)));
         }
 
         static string NotCleanButTrue(RobustRun a)
@@ -339,11 +343,14 @@ namespace geometry3Sharp.Tests
         /// result (matched by its center, within 1e-3 relative; a solid moves only by the rounding bound), and
         /// each part has its own component in the result. Where parts lie so far apart that a triangle of a part is below the degenerate area of all triangles and Apply() is false, the check is skipped (F1b, RepairCampaignFindings).
         /// </summary>
-        internal static string CleanSceneProperties(Scene scene, int shift)
+        // part: null = every check; "base" and "scale" = those of RobustProperties; "lost" = the run with CheckLostComponents and the volumes
+        internal static string CleanSceneProperties(Scene scene, int shift, string part = null)
         {
             DMesh3 input = scene.Build();
-            string general = RobustProperties(scene, shift);
-            if (general != "") return general;
+            if (part != "lost") {
+                string general = RobustProperties(scene, shift, part);
+                if (general != "" || part != null) return general;
+            }
             // (CheckLostComponents is off by default: a part too small for MinVolumeIoU may be lost by design)
             RobustRun a = Robust(input, r => r.CheckLostComponents = true);
             if (PartsTooCloseForTheCoordinates(input)) return "";

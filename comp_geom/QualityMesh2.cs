@@ -130,18 +130,13 @@ namespace g3
         /// <summary>
         /// Coarsening after refinement (opt-in, default 0: off): at most this many rounds, each a pass of the vertex removal of
         /// <see cref="ReduceSteiner"/>, a pass of the (2,1) move that replaces two adjacent free Steiner vertices by one point
-        /// ("Delaunay sifting", M. A. Abdelkader, S. A. Mitchell, M. S. Ebeida, CG:YRF 2014; not on the snap grid) and one
-        /// optimal-Delaunay-triangulation smoothing pass (L. Chen, J. Xu, <i>Optimal Delaunay triangulations</i>, J. Comput. Math. 22,
-        /// 2004: each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres). The smoothing makes room for
-        /// further removals; the rounds stop early when a round neither removes nor moves a vertex, or two rounds in a row remove
-        /// nothing. Every removal, replacement and move is checked exactly as in <see cref="ReduceSteiner"/> and
-        /// <see cref="SmoothingPasses"/> (angle, area, encroachment, Delaunay, maximum angle, the snap grid), except that a move need
-        /// not raise the star's smallest angle, only keep it above <see cref="MinAngle"/> (or not lower it where it is already below):
-        /// so the result meets every bound refinement met, with fewer triangles. Runs after <see cref="ReduceSteiner"/> and before
-        /// <see cref="SmoothingPasses"/>; disabled like <see cref="ReduceSteiner"/> (a size function, per-triangle areas, the Steiner
-        /// limit reached; a diagnostic says so). Serial and in vertex-index order: deterministic. Measured in
-        /// docs/design/MESHING2D_GRADED_SEEDING.md. Cost: about linear in the mesh; with 100 rounds about 0.15 / 0.8 / 5 s for
-        /// 2.4k / 10k / 43k triangles at 30 degrees, 30 s for 200k (every round visits every vertex: issue #1990).
+        /// (M. A. Abdelkader, S. A. Mitchell, M. S. Ebeida, CG:YRF 2014; not on the snap grid) and one optimal-Delaunay-triangulation
+        /// smoothing pass (L. Chen, J. Xu 2004). Every step is checked exactly as in <see cref="ReduceSteiner"/> and
+        /// <see cref="SmoothingPasses"/> (a move need only keep the smallest angle above <see cref="MinAngle"/>), so the result meets
+        /// every bound refinement met, with fewer triangles. The rounds stop when one neither removes nor moves a vertex, or after two
+        /// idle rounds in a row (fewer removals than one in a thousand of the live Steiner vertices, at least one). Disabled like
+        /// <see cref="ReduceSteiner"/>, with a diagnostic; serial and deterministic. Each round visits every vertex: about 8 to 10 s
+        /// for 200k triangles with 100 rounds (docs/design/MESHING2D_GRADED_SEEDING.md).
         /// </summary>
         public int CoarseningRounds;
 
@@ -822,6 +817,7 @@ namespace g3
 
             internal ConstrainedTriangulation2Result Run(ConstrainedDelaunayMesh2.Builder builder)
             {
+                CoarseningRoundsRunForTests = 0;
                 k = b.k;
                 anyLocked = false;
                 for (int si = 0; si < b.sources.Count; ++si) if (b.sources[si].Locked) { anyLocked = true; break; }
@@ -850,6 +846,22 @@ namespace g3
                 int sweepStart = k.VertexCount;
                 while (true) {
                     if (segments.Count == 0 && triangles.Count == 0) {
+                        // the second phase: relocation, then every triangle again, now also judged by the maximum angle
+                        if (hasMax && !maxPhase) {
+                            maxPhase = true;
+                            // (the relocation judges again the triangles it changes that the first phase gave up: their exemptions
+                            // are dropped there; the others stay, so a bound no triangle reaches changes nothing)
+                            RelocateForMaxAngle();
+                            // on the grid the switch takes the place of the re-sweep below: after a sweep that inserted vertices the
+                            // refusals are dropped and the counts start again, as there
+                            if (grid != null && k.VertexCount != sweepStart) {
+                                unsplittable.Clear(); exempt.Clear();
+                                GridBlocked = 0; GridUnsplittable = 0;
+                            }
+                            sweepStart = k.VertexCount;
+                            QueueAll();
+                            continue;
+                        }
                         // On the grid a refusal is not final: a split point or circumcentre refused because a constraint crossed its pixel
                         // becomes valid when that constraint is split and its pieces bend away (found by the grid fuzz test). When the
                         // queues drain after a sweep that inserted vertices, the refusals are dropped and everything is looked at again;
@@ -928,15 +940,18 @@ namespace g3
                 if (options.CoarseningRounds > 0 && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) {
                     siftAborted = false;
                     // (bounded: at most CoarseningRounds rounds, each one removal pass (O(V) frontier work) and one smoothing pass)
-                    // (stops when a round changes nothing, or after two rounds in a row without a removal: the smoothing alone keeps drifting
-                    // by small steps that free nothing, measured 2026-11-30)
+                    // (stops when a round changes nothing, or after two idle rounds in a row: the smoothing alone keeps drifting by small
+                    // steps that free nothing, measured 2026-11-30. A round is idle when it removes fewer than ceil(S / IdleRemovalRatio) of
+                    // the S live Steiner vertices, at least one: the rounds stop on small relative progress (#1990: on 200 000 triangles
+                    // the rounds 10 to 30 removed 220 triangles in 18 s). Integers only: the same rounds at every 2^k scale)
                     for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
+                        CoarseningRoundsRunForTests = round + 1;
                         int removed = ReduceSteiner();
                         removed += SiftPass();
                         // (a (2,1) move whose made fan is not the checked one stops the coarsening: reported, never silent)
                         if (siftAborted) { b.diagnostics.Add("coarsening stopped: " + siftAbortReason); break; }
                         int moved = OdtSmooth();
-                        idle = removed == 0 ? idle + 1 : 0;
+                        idle = IdleRound(removed, LiveSteinerCount()) ? idle + 1 : 0;
                         if ((moved == 0 && removed == 0) || idle >= 2) break;
                     }
                 }
@@ -945,6 +960,26 @@ namespace g3
             }
 
             static int Prev(int e) => e % 3 == 0 ? e + 2 : e - 1;
+
+            /// <summary> a coarsening round is idle when it removes fewer than ceil(steiner / this) live Steiner vertices (#1990) </summary>
+            internal const int IdleRemovalRatio = 1000;
+
+            /// <summary> tests only (per thread): the coarsening rounds the last run started (0 when it did not coarsen) </summary>
+            [ThreadStatic] internal static int CoarseningRoundsRunForTests;
+
+            /// <summary> removed &lt; max(1, ceil(steiner / IdleRemovalRatio)), in integers </summary>
+            internal static bool IdleRound(int removed, int steiner) => removed == 0 || (long)removed * IdleRemovalRatio < steiner;
+
+            /// <summary> the Steiner vertices still in the mesh (a deleted vertex keeps its index with an empty star) </summary>
+            int LiveSteinerCount()
+            {
+                int n = 0;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if (v == k.Infinite) continue;
+                    foreach (int e in k.Star(v)) { ++n; break; }
+                }
+                return n;
+            }
 
             bool LockedSeg(int segId)
             {
@@ -1180,6 +1215,155 @@ namespace g3
                     }
                     if (moved == 0) break;
                 }
+            }
+
+            /// <summary> at most this many passes of <see cref="RelocateForMaxAngle"/> (a work bound: each pass visits every free Steiner vertex
+            /// once; the passes stop earlier when one moves nothing) </summary>
+            internal const int MaxAngleRelocationPasses = 16;
+            /// <summary> tests only (per thread): the passes of <see cref="RelocateForMaxAngle"/> to run, instead of the constant </summary>
+            [ThreadStatic] internal static int? RelocationPassesForTests;
+            /// <summary> tests only (per thread): vertices moved by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
+            [ThreadStatic] internal static int RelocatedForTests;
+            /// <summary> tests only (per thread): candidate positions evaluated by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
+            [ThreadStatic] internal static long RelocationEvaluationsForTests;
+            /// <summary>
+            /// The relocation leaves stars of more triangles than this alone: a candidate's evaluation costs O(degree) and a star has
+            /// O(degree) candidates, so the cap keeps a pass linear in the mesh (review of PR 2: a fan of 1897 triangles at a Steiner-limited
+            /// run took 72 s). Refinement with an angle bound makes stars of about 6 triangles; 32 leaves room for the graded ones
+            /// </summary>
+            internal const int MaxRelocationDegree = 32;
+            /// <summary> tests only (per thread): the degree cap to use instead of <see cref="MaxRelocationDegree"/> </summary>
+            [ThreadStatic] internal static int? MaxRelocationDegreeForTests;
+            readonly List<int> relocStar = new List<int>(16);
+            readonly List<int> relocAbove = new List<int>(16);
+            readonly List<Vector2d> relocCandidates = new List<Vector2d>(24);
+
+            /// <summary>
+            /// Between the two phases of the maximum angle (<see cref="maxPhase"/>): every free Steiner vertex (<see cref="FreeSteiner"/>:
+            /// made by refinement, no constraint and no hull edge at it; input vertices and vertices on constraints never move) whose star
+            /// has a triangle above the maximum angle moves, in vertex-index order, to the candidate that lowers the largest angle of its star most: the
+            /// centroid of its link, the area-weighted mean of its triangles' circumcentres (the ODT point, L. Chen, J. Xu 2004; over the triangles whose circumcentre
+            /// lies within 4 times the triangle's own scale (a power of two), so the flattest ones may be left out) and, for each
+            /// star triangle, the apex of the equilateral triangle over its link edge, each at the steps 1, 1/2, 1/4 towards it (ties to
+            /// the earlier). A move is made only if it lowers that largest angle (judged by rounded cosines: a guide, not a proof) and <see cref="CanMoveSteiner"/> accepts it (orientation,
+            /// the minimum angle kept or not lowered, no triangle newly above the maximum angle, area, encroachment, Delaunay: the exact
+            /// checks of every move). The moves need not settle by themselves (a neighbour's move can raise a star's angle again):
+            /// the passes stop when one moves nothing, or after <see cref="MaxAngleRelocationPasses"/> (cut there, more obtuse triangles are
+            /// left to the second phase: the result stays correct). The offsets are taken in a frame scaled by a power of two per star: an
+            /// input scaled by 2^k moves by 2^k times the same offsets. Not on the snap grid (the moves would need rounding), not after the
+            /// Steiner limit stopped the first phase, not in stars of more than <see cref="MaxRelocationDegree"/> triangles: a candidate's
+            /// test costs O(degree) and a star has O(degree) candidates, so a pass costs at most a constant per vertex.
+            /// The idea of moving vertices to lower the largest angle: H. Erten, A. Ungor, ISVD 2009 (paper only).
+            /// </summary>
+            void RelocateForMaxAngle()
+            {
+                // (not on the snap grid: the moves would need rounding; not after the Steiner limit stopped the first phase: its stars
+                // can have thousands of triangles, and the second phase stops at once anyway)
+                if (grid != null || b.SteinerLimitReached) return;
+                int passes = RelocationPassesForTests ?? MaxAngleRelocationPasses;
+                for (int pass = 0; pass < passes; ++pass) {
+                    b.cancel.ThrowIfCancellationRequested();
+                    if (RelocationPass() == 0) break;
+                }
+            }
+
+            /// <summary> the smallest cosine of the corners of v's star with v at p (the cosine of its largest angle), in the frame
+            /// scaled by 2^-ex around p </summary>
+            double StarLargestAngleCos(Vector2d p, List<int> star, int ex)
+            {
+                double minCos = 1;
+                for (int i = 0; i < star.Count; ++i) {
+                    int e = star[i];
+                    var u = ScaleB(k.Point(k.V[Next(e)]) - p, -ex); var w = ScaleB(k.Point(k.V[Prev(e)]) - p, -ex);
+                    var o = Vector2d.Zero;
+                    minCos = Math.Min(minCos, CornerCos(o, u, w));
+                    minCos = Math.Min(minCos, CornerCos(u, w, o));
+                    minCos = Math.Min(minCos, CornerCos(w, o, u));
+                }
+                return minCos;
+            }
+
+            static double CornerCos(Vector2d a, Vector2d b, Vector2d c)
+            {
+                var d1 = b - a; var d2 = c - a;
+                double l = Math.Sqrt(d1.LengthSquared * d2.LengthSquared);
+                return l > 0 ? d1.Dot(d2) / l : -1;
+            }
+
+            int RelocationPass()
+            {
+                var star = relocStar; var cands = relocCandidates;
+                int moved = 0, checkedCount = 0, degreeCap = MaxRelocationDegreeForTests ?? MaxRelocationDegree;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (v == k.Infinite || !FreeSteiner(v)) continue;
+                    star.Clear();
+                    foreach (int e in k.Star(v)) { star.Add(e); if (star.Count > degreeCap) break; }
+                    if (star.Count < 3 || star.Count > degreeCap) continue;
+                    var p0 = k.Point(v);
+                    int ex = int.MinValue;
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = k.Point(k.V[Next(star[i])]) - p0;
+                        ex = Math.Max(ex, ScaleOf(u.x, u.y, 0, 0));
+                    }
+                    // only stars with a triangle above the maximum angle (a bound no triangle reaches changes nothing)
+                    var aboveTri = relocAbove; aboveTri.Clear();
+                    for (int i = 0; i < star.Count; ++i) {
+                        int e = star[i];
+                        if (maxRefine.AnyCornerAbove(p0, k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]))) aboveTri.Add(i);
+                    }
+                    if (aboveTri.Count == 0) continue;
+                    double old = StarLargestAngleCos(p0, star, ex);
+                    double oldMinSin2 = double.MaxValue; int oldBelow = 0;
+                    for (int i = 0; i < star.Count; ++i) {
+                        double s2 = TriMinSin2ForTriangle(star[i] / 3, v, p0);
+                        oldMinSin2 = Math.Min(oldMinSin2, s2);
+                        if (options.MinAngle > 0 && s2 < sin2Min) ++oldBelow;
+                    }
+                    // the candidates as offsets from p0 in the frame scaled by 2^-ex
+                    cands.Clear();
+                    Vector2d cen = Vector2d.Zero, sc = Vector2d.Zero; double sa = 0;
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
+                        cen += u;
+                        if (TryLocalCircumcentreOffset(u.x, u.y, w.x, w.y, out double cx, out double cy)) {
+                            double a = Math.Abs(u.x * w.y - u.y * w.x);
+                            sa += a; sc += new Vector2d(cx, cy) * a;
+                        }
+                    }
+                    cands.Add(cen / star.Count);
+                    if (sa > 0) cands.Add(sc / sa);
+                    // (the apexes over every link edge: taking only those of the triangles above the bound cost 25 to 38 % more
+                    // triangles on the pinned graded inputs; the degree cap bounds the work instead)
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
+                        var m = (u + w) * 0.5; var d = w - u; var n = new Vector2d(-d.y, d.x);
+                        // (towards p0's side of uw: the apex of the equilateral triangle on that side)
+                        if (n.Dot(-m) < 0) n = -n;
+                        double nl = n.Length;
+                        if (nl > 0) cands.Add(m + n * (0.8660254037844386 * d.Length / nl));
+                    }
+                    double best = old; Vector2d bestPos = p0;
+                    double required = options.MinAngle > 0 ? Math.Min(oldMinSin2, sin2Min) : oldMinSin2;
+                    for (int ci = 0; ci < cands.Count; ++ci)
+                        for (double step = 1; step >= 0.25; step *= 0.5) {
+                            var off = cands[ci] * step;
+                            var c = new Vector2d(p0.x + ExactPoint3.ScaleB(off.x, ex), p0.y + ExactPoint3.ScaleB(off.y, ex));
+                            if (!Usable(c) || c == p0) continue;
+                            ++RelocationEvaluationsForTests;
+                            double nc = StarLargestAngleCos(c, star, ex);
+                            if (!(nc > best)) continue;
+                            if (!CanMoveSteiner(v, p0, c, star, oldBelow, required, out _)) continue;
+                            best = nc; bestPos = c;
+                        }
+                    if (bestPos == p0) continue;
+                    k.X[v] = bestPos.x; k.Y[v] = bestPos.y;
+                    if (b.heights != null) b.SetHeightOnReference(v);
+                    // (the star's triangles changed shape, same vertex sets: a refusal of the first phase is no longer final)
+                    for (int i = 0; i < star.Count; ++i) exempt.Remove(TriangleKey(star[i] / 3));
+                    ++moved; ++RelocatedForTests;
+                }
+                return moved;
             }
 
             /// <summary>
@@ -2212,8 +2396,18 @@ namespace g3
 
             bool AboveMaxReport(int t) => maxReport.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 
-            /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine) </summary>
-            bool BadByMaxAngle(int t) => hasMax && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+            /// <summary>
+            /// The maximum angle is refined for in a second phase (Q3_MAX_ANGLE.md 4.2): the first phase refines for every other bound and
+            /// leaves the triangles above the maximum angle alone; when its queues drain, the free Steiner vertices are moved to lower the
+            /// largest angles of their stars (<see cref="RelocateForMaxAngle"/>), every triangle is queued again, and those still above the
+            /// maximum angle are split. Neither part gains alone; together they need about a third fewer triangles at 100 degrees and a quarter fewer at 95
+            /// (measured 2026-12-01, Q3_MAX_ANGLE.md 4.2)
+            /// </summary>
+            bool maxPhase;
+
+            /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine),
+            /// counted only in the second phase </summary>
+            bool BadByMaxAngle(int t) => hasMax && maxPhase && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 
             /// <summary> t is bad by either angle bound (the angle part of Bad, and what a candidate point's score counts) </summary>
             bool BadByAnyAngle(int t) => BadByAngle(t) || BadByMaxAngle(t);
@@ -3382,6 +3576,10 @@ namespace g3
                 // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
                 // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
                 bool voronoi = false;
+                // (!BadBySize: a triangle too big keeps its point, which the insertion-radius argument covers. Without a size function
+                // the size refinement ends before the maximum angle counts and the relocation grows no triangle over the bounds; with
+                // one, the fan triangles of a second-phase insertion can be too big and too obtuse at once (review of PR 2,
+                // SizeFunction_SizeBadObtuseTriangles_KeepTheCircumcentre))
                 if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && !BadBySize(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
                 else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;

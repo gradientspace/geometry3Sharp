@@ -582,11 +582,14 @@ namespace geometry3Sharp.Tests
             return parts;
         }
 
+        // (name, part): "spheres turned" in two rows, the orders 1-4 and 5-7 against the shared result of order 0 (its eight orders in one test took
+        // 4.3 s alone, #1928); part -1 = every order
         public static IEnumerable<object[]> StressCaseNames()
         {
             foreach (string name in new[] { "spheres turned", "spheres two tessellations", "balls tangent", "balls gap 1e-12", "balls overlap 1e-12", "balls overlap 1e-6",
                 "balls cavity", "fork 4 degrees", "tubes 1e-6 apart" })
-                yield return new object[] { name };
+                foreach (int part in name == "spheres turned" ? new[] { 0, 1 } : new[] { -1 })
+                    yield return new object[] { name, part };
         }
 
         static void StressCase(string name, out List<DMesh3> meshes, out ExactMeshBoolean.Operations op)
@@ -639,28 +642,48 @@ namespace geometry3Sharp.Tests
         /// </summary>
         [Theory]
         [MemberData(nameof(StressCaseNames))]
-        public void NearCoincidentAndTangentInputs_AreBitIdentical_WhateverTheInputOrder(string name)
+        public void NearCoincidentAndTangentInputs_AreBitIdentical_WhateverTheInputOrder(string name, int part)
         {
             List<DMesh3> meshes;
             ExactMeshBoolean.Operations op;
             StressCase(name, out meshes, out op);
-            string first = null, firstPipe = null;
-            foreach (int[] order in Orders) {
-                List<DMesh3> inputs = meshes.Select(m => Reordered(m, order)).ToList();
-                var b = new ExactMeshBoolean(inputs, op);
-                b.Compute();
-                string mesh = b.Status + " " + b.RoundingClean + " " + (b.Rounding != null ? Counts(b.Rounding) : "") + "\n" + Mesh(b.Result);
-                var pipe = new SolidBooleanPipeline(inputs, op);
-                pipe.Compute();
-                string piped = pipe.Status + " " + pipe.BooleanStatus + " " + pipe.Report.NotCleanReason + "\n" + Mesh(pipe.Result);
-                if (first == null) {
-                    first = mesh;
-                    firstPipe = piped;
-                    Assert.Equal(ExactMeshBoolean.BooleanStatus.Success, b.Status);
-                    Assert.True(b.Result.TriangleCount > 0);
-                }
+            var (first, firstPipe) = OrderZero(name, meshes, op);
+            for (int i = 1; i < Orders.Length; ++i) {
+                if (part >= 0 && (i <= 4) != (part == 0))
+                    continue;
+                int[] order = Orders[i];
+                var (mesh, piped) = Results(meshes, op, order, out _);
                 Assert.True(first == mesh, name + ": another result of the boolean for " + Order(order));
                 Assert.True(firstPipe == piped, name + ": another result of the pipeline for " + Order(order) + ": " + piped.Split('\n')[0] + " instead of " + firstPipe.Split('\n')[0]);
+            }
+        }
+
+        // the Boolean's and the pipeline's results of one order, as text (status, counts, mesh with ids)
+        static (string, string) Results(List<DMesh3> meshes, ExactMeshBoolean.Operations op, int[] order, out ExactMeshBoolean b)
+        {
+            List<DMesh3> inputs = meshes.Select(m => Reordered(m, order)).ToList();
+            b = new ExactMeshBoolean(inputs, op);
+            b.Compute();
+            string mesh = b.Status + " " + b.RoundingClean + " " + (b.Rounding != null ? Counts(b.Rounding) : "") + "\n" + Mesh(b.Result);
+            var pipe = new SolidBooleanPipeline(inputs, op);
+            pipe.Compute();
+            string piped = pipe.Status + " " + pipe.BooleanStatus + " " + pipe.Report.NotCleanReason + "\n" + Mesh(pipe.Result);
+            return (mesh, piped);
+        }
+
+        // the results of order 0 (the identity order) of each case, made once for its rows; a success with a result
+        static readonly Dictionary<string, (string, string)> orderZero = new Dictionary<string, (string, string)>();
+
+        static (string, string) OrderZero(string name, List<DMesh3> meshes, ExactMeshBoolean.Operations op)
+        {
+            lock (orderZero) {
+                if (!orderZero.TryGetValue(name, out var r)) {
+                    r = Results(meshes, op, Orders[0], out ExactMeshBoolean b);
+                    Assert.Equal(ExactMeshBoolean.BooleanStatus.Success, b.Status);
+                    Assert.True(b.Result.TriangleCount > 0);
+                    orderZero[name] = r;
+                }
+                return r;
             }
         }
 

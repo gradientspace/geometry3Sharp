@@ -62,7 +62,7 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class RepairCampaignFindings
     {
-        static DMesh3 BoxAndFarSphere(double far)
+        internal static DMesh3 BoxAndFarSphere(double far)
         {
             DMesh3 m = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh();
             DMesh3 s = DegenerateFamilies.Sphere(4);
@@ -115,7 +115,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void FarSphere_LostBox_FinalCheck_IsNotReportedAsRepaired()
         {
-            var r = new MeshRobustRepair(BoxAndFarSphere(2.2e6)) { BypassEarlyLostPartChecks = true, PassThroughCleanParts = false };
+            // (the final check of the repair as a whole: without the per-cluster repair of #1930, which repairs the two parts one by one)
+            var r = new MeshRobustRepair(BoxAndFarSphere(2.2e6)) { BypassEarlyLostPartChecks = true, PassThroughCleanParts = false, NoClusterRepair = true };
             bool ok = r.Apply();
             Assert.True(r.UsedExactResolve);
             Assert.False(ok);

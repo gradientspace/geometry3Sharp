@@ -138,19 +138,31 @@ namespace geometry3Sharp.Tests
             output.WriteLine($"{name}: {rec.Count} passes, {mesh.TriangleCount} triangles, below {Remesher.SafePresetMinTriangleQuality}: {below}");
         }
 
-        [Fact]
-        public void SafePreset_Pow2Scales_GiveTheSameResultBitForBit()
+        // one row per scale against the identity's result, made once (#1928: the three remeshes in one test took 2.9 s alone)
+        [Theory]
+        [InlineData("scale 2^-10")]
+        [InlineData("scale 2^10")]
+        public void SafePreset_Pow2Scales_GiveTheSameResultBitForBit(string frame)
         {
-            DMesh3 reference = null;
-            foreach (Similarity s in new[] { Similarity.Identity, Similarity.Pow2Small, Similarity.Pow2Large }) {
-                DMesh3 input = Box(s);
-                DMesh3 mesh = new DMesh3(input);
-                Remesher r = Setup(mesh, input, true);
-                RunUntilConverged(mesh, input, r);
-                DMesh3 back = Invariance.MappedBack(mesh, s);
-                if (reference == null) { reference = back; continue; }
-                Assert.Equal("", Invariance.Difference(reference, back));
-            }
+            Assert.Equal("", Invariance.Difference(SafeIdentity(), SafeRemesh(Similarity.ByName(frame))));
+        }
+
+        // (RunUntilConverged writes to this instance's output, so the shared identity result is made by the first row's instance)
+        static DMesh3 safeIdentity;
+        static readonly object safeIdentityLock = new object();
+        DMesh3 SafeIdentity()
+        {
+            lock (safeIdentityLock)
+                return safeIdentity ?? (safeIdentity = SafeRemesh(Similarity.Identity));
+        }
+
+        DMesh3 SafeRemesh(Similarity s)
+        {
+            DMesh3 input = Box(s);
+            DMesh3 mesh = new DMesh3(input);
+            Remesher r = Setup(mesh, input, true);
+            RunUntilConverged(mesh, input, r);
+            return Invariance.MappedBack(mesh, s);
         }
 
         [Fact]
