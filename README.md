@@ -38,16 +38,16 @@ See [docs/OPERATIONS.md](docs/OPERATIONS.md) for compiled, test-verified example
 
 ### Exact Geometry, Booleans & Mesh Repair
 - **Exact predicates & arithmetic:** `ExactPredicates` (`Orient2d`, `Orient3d`, `InCircle`, `InSphere`) and fixed-width indirect predicates; bit-identical deterministic math (`math/CoreMath`).
-- **Exact mesh booleans & imprinting:** `ExactMeshBoolean` (union, intersection, difference, n-ary winding predicates, `Resolve`, `SafeRounding`, optional exact rational coordinates), lazy exact boolean chains (`ExactMesh`), soup-to-solid pipeline (`SolidBooleanPipeline`), and exact surface imprinting (`ExactMeshImprint`).
-- **Mesh repair & wrapping:** `MeshAutoRepair` + `MeshPostRepairCleanup`, guaranteed-clean `MeshRobustRepair`, `MeshWindingNumberSolidify`, `MeshWindingNumberBoolean`, `MeshAlphaWrap` (Portaneri et al. 2022, built on exact `Delaunay3`), and clearance-certified `PassageWrap`.
+- **Exact mesh booleans & imprinting:** `ExactMeshBoolean` (union, intersection, difference, n-ary winding predicates, `Resolve`, `SafeRounding`, optional exact rational coordinates), lazy exact boolean chains (`ExactMesh`), soup-to-solid pipeline (`SolidBooleanPipeline`, `MeshSheetExtension`), differentiable volumetric CSG (`BooleanVolumeGradient`), and exact surface imprinting (`ExactMeshImprint`).
+- **Mesh repair & wrapping:** `MeshAutoRepair` + `MeshPostRepairCleanup`, guaranteed-clean `MeshRobustRepair`, `MeshWindingNumberSolidify`, `MeshWindingNumberBoolean`, `MeshAlphaWrap` (Portaneri et al. 2022, built on exact `Delaunay3`, optional `SnapToInput`), and clearance-certified `PassageWrap`.
 - **Hole filling & validation:** `MinimalHoleFill`, `SmoothedHoleFill`, `AutoHoleFill`, `PlanarHoleFiller`, `SimpleHoleFiller`, `MeshRepairMetrics`, `MeshRobustRepair.NotCleanReason`.
 
 ### Meshing, Remeshing, Contouring & Deformation
 - **2D Delaunay & quality meshing:** `DelaunayMesh2`, `ConstrainedDelaunayMesh2` (segments, holes, crossing splits), and `QualityMesh2` (Ruppert/Shewchuk refinement with exact predicates and 2.5D `ToDMesh3()`).
 - **3D tetrahedral & quad remeshing:** `MeshTetrahedralization` (with `TetMeshMarkers` and Medit/Gmsh/VTK `TetMeshWriter`), `QuadRemesher` (`CrossField`, `PositionField`, optional `PureQuads`, `DPolyMesh`, `PolyMeshIO`).
-- **Isotropic remeshing, simplification & smoothing:** `Remesher` (with opt-in `ApplySafePreset()`), `RemesherPro`, `RegionRemesher`, `EdgeLoopRemesher`, QEM `Reducer` (certified `MaxDeviation`, `PreventSelfIntersections`, `PreventFoldOver`), `MeshEnvelope`, `MeshIterativeSmooth`, `LaplacianMeshSmoother`.
+- **Isotropic remeshing, simplification & smoothing:** `Remesher` (`ApplySafePreset()`, `MaxDeviation`), `RemesherPro`, `RemeshQualityPass`, `CertifiedRemesher`, `RegionRemesher`, `EdgeLoopRemesher`, QEM `Reducer` (certified `MaxDeviation`, `PreventSelfIntersections`, `PreventFoldOver`), `MeshEnvelope`, `MeshIterativeSmooth`, `LaplacianMeshSmoother`.
 - **Mesh deformation:** `ArapMeshDeformer` (as-rigid-as-possible) and `BiharmonicMeshDeformer` (cotangent biharmonic handles), plus `LaplacianMeshDeformer`.
-- **Contouring, offsets, lofting & lattices:** `MarchingCubes`, `DualContouring` (exact Hermite data, adaptive simplification, self-intersection resolution), `MeshOffset` (certified offset/inset band), `ContourLoft` / `ContourLoftStack`, and `TpmsLattice` (gyroid, Schwarz P/D, Neovius, I-WP, Lidinoid).
+- **Contouring, offsets, lofting & lattices:** `MarchingCubes`, `DualContouring` (exact Hermite data, adaptive simplification, self-intersection resolution), `TwoLevelMarchingTetrahedra`, `MeshOffset` (certified offset/inset band), `MeshMiteredOffset` (sharp-feature offset & sheet thickening), `ContourLoft` / `ContourLoftStack`, and `TpmsLattice` (gyroid, Schwarz P/D, Neovius, I-WP, Lidinoid).
 
 ### Surface Processing, Geodesics & Parameterization
 - **Intrinsic triangulations & geodesics:** `IntrinsicTriangulation` (intrinsic Delaunay flips, signposts, refinement, `IntrinsicCommonSubdivision`), `MeshGeodesicDistance` (heat method), `PolyhedralGeodesicDistance` / `PolyhedralGeodesicPath` (exact polyhedral shortest paths), `VectorHeatMethod` (parallel transport, log map), `MeshGeodesicPath` (FlipOut), and `MeshGeodesicBezier`.
@@ -115,7 +115,7 @@ Additional specialized I/O classes include `PolyMeshIO` (quad/polygon OBJ & PLY)
 - **[docs/UPSTREAM_CHANGES.md](docs/UPSTREAM_CHANGES.md)** — behavioral changes and bug fixes relative to upstream `1.0.324`.
 - **[tools/g3cli/README.md](tools/g3cli/README.md)** — command-line tool and MCP server reference.
 - **[addons/geometry3Sharp.Clipper2/README.md](addons/geometry3Sharp.Clipper2/README.md)** — optional 2D polygon booleans/offsets package.
-- **[benchmarks/README.md](benchmarks/README.md)** — index of all 66 performance and quality benchmarks.
+- **[benchmarks/README.md](benchmarks/README.md)** — index of performance and quality benchmarks.
 - **[tools/README.md](tools/README.md)** — index of analyzers, fuzzers, verification pilots, and CI tools.
 - **[docs/ROADMAP.md](docs/ROADMAP.md)** & **[docs/OPEN_TOPICS.md](docs/OPEN_TOPICS.md)** — direction, milestones, and active open items.
 - **[CLAUDE.md](CLAUDE.md)** & **[AGENTS.md](AGENTS.md)** — engineering rules, test requirements, and coding-agent workflow.

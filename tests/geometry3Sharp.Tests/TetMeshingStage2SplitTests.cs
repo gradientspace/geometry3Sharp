@@ -170,14 +170,20 @@ namespace geometry3Sharp.Tests
         // boundary triangles (in one tet) the same as before
         static bool MergeIsAComplex(List<Index4i> tets, Dictionary<int, List<int>> vt, int u, int w)
         {
-            Func<Index4i, List<Index3i>> faces = (t) => Enumerable.Range(0, 4).Select(i => new Index3i(t[Delaunay3.FacetIndices[i, 0]], t[Delaunay3.FacetIndices[i, 1]], t[Delaunay3.FacetIndices[i, 2]])).ToList();
-            Func<Index3i, (int, int, int)> key = (f) => { var s = new[] { f.a, f.b, f.c }; Array.Sort(s); return (s[0], s[1], s[2]); };
+            // (the faces' sorted keys without per-face allocations: most of the test's time is this oracle)
+            Func<Index4i, int, (int, int, int)> faceKey = (t, i) => {
+                int a = t[Delaunay3.FacetIndices[i, 0]], b = t[Delaunay3.FacetIndices[i, 1]], c = t[Delaunay3.FacetIndices[i, 2]];
+                if (a > b) (a, b) = (b, a);
+                if (b > c) (b, c) = (c, b);
+                if (a > b) (a, b) = (b, a);
+                return (a, b, c);
+            };
             Func<IEnumerable<Index4i>, (HashSet<(int, int, int, int)>, Dictionary<(int, int, int), int>, bool)> census = (ts) => {
                 var tk = new HashSet<(int, int, int, int)>(); var fc = new Dictionary<(int, int, int), int>(); bool dup = false;
                 foreach (Index4i t in ts) {
                     var s = new[] { t.a, t.b, t.c, t.d }; Array.Sort(s);
                     if (!tk.Add((s[0], s[1], s[2], s[3]))) dup = true;
-                    foreach (var f in faces(t)) { var k = key(f); fc[k] = (fc.TryGetValue(k, out int c) ? c : 0) + 1; }
+                    for (int i = 0; i < 4; ++i) { var k = faceKey(t, i); fc[k] = (fc.TryGetValue(k, out int c) ? c : 0) + 1; }
                 }
                 return (tk, fc, dup);
             };
@@ -201,7 +207,7 @@ namespace geometry3Sharp.Tests
             if (dup1 || f1.Values.Any(c => c > 2)) return false;
             // boundary triangles: those in one tet, among the faces of the tets at u or w (the region's own rim is not boundary)
             Func<Index4i, bool> atUW = (t) => t.a == u || t.b == u || t.c == u || t.d == u || t.a == w || t.b == w || t.c == w || t.d == w;
-            var starFaces = new HashSet<(int, int, int)>(tets.Where(atUW).SelectMany(t => faces(t)).Select(key));
+            var starFaces = new HashSet<(int, int, int)>(tets.Where(atUW).SelectMany(t => Enumerable.Range(0, 4).Select(i => faceKey(t, i))));
             var b0 = new HashSet<(int, int, int)>(f0.Where(kv => kv.Value == 1 && starFaces.Contains(kv.Key)).Select(kv => kv.Key));
             var b1 = new HashSet<(int, int, int)>(f1.Where(kv => kv.Value == 1 && starFaces.Contains(kv.Key)).Select(kv => kv.Key));
             if (!b0.SetEquals(b1)) return false;
@@ -209,7 +215,14 @@ namespace geometry3Sharp.Tests
             // every link edge in one or two link triangles)
             var near = new HashSet<int> { w };
             foreach (Index4i t in merged) if (t.a == w || t.b == w || t.c == w || t.d == w) for (int i = 0; i < 4; ++i) near.Add(t[i]);
-            foreach (int x in near) if (!LinkIsSphereOrDisk(merged, x)) return false;
+            // (each vertex's link from its own tets: an index once, not a scan of the region per vertex)
+            var at = new Dictionary<int, List<Index4i>>();
+            foreach (Index4i t in merged)
+                for (int i = 0; i < 4; ++i) {
+                    if (!at.TryGetValue(t[i], out var l)) at[t[i]] = l = new List<Index4i>();
+                    l.Add(t);
+                }
+            foreach (int x in near) if (!LinkIsSphereOrDisk(at.TryGetValue(x, out var own) ? own : new List<Index4i>(), x)) return false;
             return true;
         }
 
@@ -218,7 +231,11 @@ namespace geometry3Sharp.Tests
             var tris = new List<int[]>();
             foreach (Index4i t in tets) {
                 if (!(t.a == x || t.b == x || t.c == x || t.d == x)) continue;
-                tris.Add(new[] { t.a, t.b, t.c, t.d }.Where(y => y != x).OrderBy(y => y).ToArray());
+                var o = new int[3];
+                int n = 0;
+                for (int i = 0; i < 4; ++i) if (t[i] != x) o[n++] = t[i];
+                Array.Sort(o);
+                tris.Add(o);
             }
             if (tris.Count == 0) return true;
             var edgeCount = new Dictionary<(int, int), int>();
@@ -231,12 +248,21 @@ namespace geometry3Sharp.Tests
             int chi = verts.Count - edgeCount.Count + tris.Count;
             bool hasBoundary = edgeCount.Values.Any(c => c == 1);
             if (chi != (hasBoundary ? 1 : 2)) return false;
+            // connected through shared edges (two distinct link triangles that share two vertices share that edge): by an edge -> triangles
+            // map, linear in the link (a pairwise search was quadratic, most of the test's time; the same answer)
+            var byEdge = new Dictionary<(int, int), List<int>>();
+            for (int j = 0; j < tris.Count; ++j)
+                foreach (var e in new[] { (tris[j][0], tris[j][1]), (tris[j][1], tris[j][2]), (tris[j][0], tris[j][2]) }) {
+                    if (!byEdge.TryGetValue(e, out var l)) byEdge[e] = l = new List<int>();
+                    l.Add(j);
+                }
             var seen = new HashSet<int> { 0 };
             var stack = new Stack<int>(); stack.Push(0);
             while (stack.Count > 0) {
-                int i = stack.Pop();
-                for (int j = 0; j < tris.Count; ++j)
-                    if (!seen.Contains(j) && tris[i].Intersect(tris[j]).Count() == 2) { seen.Add(j); stack.Push(j); }
+                int[] tr = tris[stack.Pop()];
+                foreach (var e in new[] { (tr[0], tr[1]), (tr[1], tr[2]), (tr[0], tr[2]) })
+                    foreach (int j in byEdge[e])
+                        if (seen.Add(j)) stack.Push(j);
             }
             return seen.Count == tris.Count;
         }
