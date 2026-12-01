@@ -31,7 +31,7 @@ static class Program
     {
         double[] slopes = args.Length > 0 ? Parse(args[0]) : new[] { 1.0, 3, 10, 30 };
         string[] orders = args.Length > 1 ? args[1].Split(',') : new[] { "queue", "longest" };
-        double[] budgets = args.Length > 2 ? Parse(args[2]) : new[] { double.PositiveInfinity, TerrainSafetyLines.DefaultMaxCertifyRelaxations };
+        double[] budgets = args.Length > 2 ? Parse(args[2]) : new[] { double.PositiveInfinity, 1e8 };
         Console.WriteLine("| slope | mode | order | budget | ms | refined triangles | min angle: min / p1 / p50 (deg) | S | relaxations | certified | line points |");
         Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (double k in slopes) {

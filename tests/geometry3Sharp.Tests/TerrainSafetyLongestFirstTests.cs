@@ -10,7 +10,7 @@ namespace geometry3Sharp.Tests
     /// <summary>
     /// Issue #2044: the refinement of TerrainSafetyLines (Horizontal, Guaranteed) splits the edges longest first instead of in queue order (needles,
     /// and many more triangles and certificate work on steep terrain: 59 s at slope 30, benchmarks/TerrainSafetySlope), and the certificate's doublings of the Steiner points are
-    /// bounded by a work budget (MaxCertifyRelaxations). The terrain: a ramp of slope k on a grid of 1 m, a crest polyline on it.
+    /// bounded by an optional work budget (MaxCertifyRelaxations, no budget by default). The terrain: a ramp of slope k on a grid of 1 m, a crest polyline on it.
     /// </summary>
     public class TerrainSafetyLongestFirstTests
     {
@@ -136,7 +136,6 @@ namespace geometry3Sharp.Tests
         public void Budget_AtItsEdge_StopsTheDoubling_Uncertified()
         {
             var free = Safety(Similarity.Identity, 3, TerrainSafetyLines.Modes.Guaranteed, 0.1);
-            free.MaxCertifyRelaxations = double.PositiveInfinity;
             Assert.True(free.Compute(), free.Error);
             Assert.True(free.Certified);
             Assert.Equal(6, free.UsedSteinerPoints);
@@ -150,7 +149,7 @@ namespace geometry3Sharp.Tests
             Assert.InRange(r3, 1, (long)first.relaxation_bound(T, 3));
             double bound6 = first.relaxation_bound(T, 6);
             Assert.InRange(free.CertifyRelaxations - r3, 1, (long)bound6);
-            Assert.Equal(TerrainSafetyLines.DefaultMaxCertifyRelaxations, new TerrainSafetyLines(Ramp(2, 0), new int[0], 1).MaxCertifyRelaxations);
+            Assert.Equal(double.PositiveInfinity, new TerrainSafetyLines(Ramp(2, 0), new int[0], 1).MaxCertifyRelaxations);      // (no budget by default)
 
             var edge = Safety(Similarity.Identity, 3, TerrainSafetyLines.Modes.Guaranteed, 0.1);
             edge.MaxCertifyRelaxations = r3 + bound6;
@@ -175,6 +174,36 @@ namespace geometry3Sharp.Tests
             Assert.False(below.Compute());
             Assert.Equal(TerrainSafetyLines.Statuses.NotCertified, below.Status);
             Assert.Contains("work budget", below.Error);
+        }
+
+        // a budget of 1e8 relaxations (about 6 s; no budget is the default): the ramp of slope 10 started at 9 points per edge with ExcessTolerance
+        // 0.02 is not certified there, and the next pass (18 points) could need 9 T 19^2 > 1e8: it is not made. With RequireCertified the status is
+        // NotCertified, the budget named in Error (the Success path of a stop: Budget_AtItsEdge_StopsTheDoubling_Uncertified); NaN and negative
+        // budgets are InvalidInput. One run at 9 points: about 2 s
+        [Fact]
+        public void Budget_1e8_StopsTheDoubling_StatusAndError()
+        {
+            Func<TerrainSafetyLines> make = () => {
+                var x = Safety(Similarity.Identity, 10, TerrainSafetyLines.Modes.Guaranteed, 0.02);
+                x.SteinerPoints = 9; x.MaxSteinerPoints = 18; x.MaxCertifyRelaxations = 1e8; x.RequireCertified = true;
+                return x;
+            };
+            var r = make();
+            Assert.False(r.Compute());
+            Assert.Equal(TerrainSafetyLines.Statuses.NotCertified, r.Status);
+            Assert.Contains("work budget ran out at SteinerPoints 9", r.Error);
+            Assert.False(r.Certified);
+            Assert.True(r.CertifyBudgetExhausted);
+            Assert.Equal(9, r.UsedSteinerPoints);
+            Assert.True(r.CertifyRelaxations + r.relaxation_bound(r.RefinedTerrain.TriangleCount, 18) > 1e8);
+            Assert.True(r.MinLineDistance >= r.SafetyDistance);
+            foreach (double bad in new[] { double.NaN, -1.0 }) {
+                var v = make();
+                v.MaxCertifyRelaxations = bad;
+                Assert.False(v.Compute());
+                Assert.Equal(TerrainSafetyLines.Statuses.InvalidInput, v.Status);
+                Assert.Contains("MaxCertifyRelaxations", v.Error);
+            }
         }
 
         // the bound is tight where every node of the graph is settled: a flat 4 x 4 m terrain whose whole graph lies within the certificate's cutoff
@@ -216,7 +245,7 @@ namespace geometry3Sharp.Tests
             a.MaxCertifyRelaxations = 1;
             Assert.True(a.Compute());
             Assert.True(a.CertifyBudgetExhausted);
-            a.MaxCertifyRelaxations = TerrainSafetyLines.DefaultMaxCertifyRelaxations;
+            a.MaxCertifyRelaxations = double.PositiveInfinity;
             Assert.True(a.Compute());
             same(a);
             var b = Safety(Similarity.Identity, 3, TerrainSafetyLines.Modes.Guaranteed, 0.1);

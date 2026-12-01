@@ -2,8 +2,8 @@
 
 `TerrainSafetyLines` on a ramp of slope k (a 40 x 40 m grid of 1 m, z = k x), a crest polyline from (10, 10) to (30, 25) on it, `SafetyDistance` 5,
 default `Tolerance` and `ExcessTolerance`, in Horizontal and Guaranteed mode. It compares the refinement in queue order (before #2044, the internal
-`RefineInQueueOrder`) with the longest-first refinement (after), and the certificate's work budget (`MaxCertifyRelaxations`, internal; default 1e8)
-with no budget.
+`RefineInQueueOrder`) with the longest-first refinement (after), and the certificate's work budget (`MaxCertifyRelaxations`, no budget by default)
+at 1e8 with no budget.
 
 ```
 dotnet run -c Release -- [slopes, eg 1,3,10,30,100] [orders: queue,longest] [budgets: inf,1e8]
@@ -59,11 +59,11 @@ Slope 100, longest first only (the queue order took 593 s in the spike, 4.95M tr
   no angle bound is claimed (a split at the border of the refined zone need not be at the triangle's longest edge).
 - **Certificate:** fewer and better shaped triangles need fewer Steiner points (slope 10: S 12 -> 6, 2.2e8 -> 3.8e7 relaxations, 11.0 -> 2.3 s;
   slope 30: 59.2 -> 12.9 s, 1.17e9 -> 1.96e8 relaxations).
-- **Budget:** with 1e8 relaxations, slope 30 stops after the pass with S 3 (4.8e7 relaxations; the next pass is bounded by 9 T (1 + S)^2 =
+- **Budget** (`MaxCertifyRelaxations` = 1e8; the default is no budget): slope 30 stops after the pass with S 3 (4.8e7 relaxations; the next pass is bounded by 9 T (1 + S)^2 =
   1.55e8): 4.9 s, `Certified` false, `Success` (with `RequireCertified`: `NotCertified`). Slopes 1 to 10 are not affected after #2044. Before
-  #2044 the budget would have stopped slope 10 (6.2e7 + the bound of S 12 > 1e8): the budget fits the longest-first refinement, not the queue.
+  #2044 such a budget would have stopped slope 10 (6.2e7 + the bound of S 12 > 1e8): the budget fits the longest-first refinement, not the queue.
 - **Not bounded:** the first pass (and the refinement): slope 100 still takes 52 s with the budget (4.2e8 relaxations at S 3, 3.0M triangles).
-  Bounding it too would leave a result without any excess bound (see the PR for the option). The budget is internal for now; a caller who
-  needs the certificate on such a terrain starts at more points (`SteinerPoints = 6`): the first pass is not limited.
-- **Cost per relaxation:** about 6e-8 s here (slope 30, no budget: 1.96e8 relaxations, 12.9 s with the refinement), so the default bounds
-  the doublings at about 6 s of certificate work.
+  A caller who needs the certificate on such a terrain within a budget starts at more points (`SteinerPoints = 6`): the first pass is not
+  limited.
+- **Cost per relaxation:** about 6e-8 s here (slope 30, no budget: 1.96e8 relaxations, 12.9 s with the refinement), so a budget of 1e8
+  bounds the doublings at about 6 s of certificate work.

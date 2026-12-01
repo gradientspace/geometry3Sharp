@@ -431,6 +431,17 @@ namespace gs
         /// (a SteinerPoints above that is TooLarge)
         /// </summary>
         public int SteinerPoints = 3, MaxSteinerPoints = 12;
+        /// <summary>
+        /// Guaranteed: a budget for the work of the certificate, in relaxations of its shortest-path passes (about 6e-8 s each on a current
+        /// machine). The first pass, with SteinerPoints, always runs; a doubling of the points is not made when the relaxations so far plus the
+        /// most the next pass can make (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then
+        /// stays uncertified at the points reached (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified). Default: no budget
+        /// (+infinity). Eg 1e8 (about 6 s) stops the 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in
+        /// 12.9 s (benchmarks/TerrainSafetySlope). NaN or negative is InvalidInput.
+        /// </summary>
+        public double MaxCertifyRelaxations { get; set; } = double.PositiveInfinity;
+        /// <summary> Guaranteed, after Compute: MaxCertifyRelaxations stopped the doublings of the points (the result is then not certified) </summary>
+        public bool CertifyBudgetExhausted { get; private set; }
 
         // Limits for finite values that would need more steps or memory than any sensible use: above them Compute
         // fails. They are counts, so the decision does not depend on the units. Counted in double before any work.
@@ -904,15 +915,8 @@ namespace gs
         internal int MarginRuleSplits;
         /// <summary> (tests, measurements) the refinement of Horizontal and Guaranteed mode in the queue order of before #2044 </summary>
         internal bool RefineInQueueOrder;
-        /// <summary>
-        /// (internal for now: a public setting needs the owner, #2044) the work of the certificate in Guaranteed mode: the relaxations of its
-        /// Dijkstra passes, over all doublings of the Steiner points. A doubling that would exceed it is not made (see compute_guaranteed)
-        /// </summary>
-        internal const double DefaultMaxCertifyRelaxations = 1e8;
-        internal double MaxCertifyRelaxations = DefaultMaxCertifyRelaxations;
-        /// <summary> (tests, measurements) the relaxations of the last Compute's certificate, and whether the budget stopped its doublings </summary>
+        /// <summary> (tests, measurements) the relaxations of the last Compute's certificate </summary>
         internal long CertifyRelaxations;
-        internal bool CertifyBudgetExhausted;
         long lastSeeds;
 
         /// <summary>
@@ -933,6 +937,7 @@ namespace gs
             if (segments.Count == 0) return fail(Statuses.InvalidInput, "no sources");
             if (positive_finite(tol) == false) return fail(Statuses.InvalidInput, "Tolerance must be positive and finite (Guaranteed)");
             if (!(excessTol > 0)) return fail(Statuses.InvalidInput, "ExcessTolerance must be positive (Guaranteed)");
+            if (!(MaxCertifyRelaxations >= 0)) return fail(Statuses.InvalidInput, "MaxCertifyRelaxations must not be NaN or negative (Guaranteed)");
             // as Horizontal, with the 3D distance (a lower bound of the distance along the terrain); the
             // chords between the line points lie at most Tolerance inside the level, so outside SafetyDistance
             // (the exact chord length, #2028: the first-order sqrt(8 level tol) let them dip below it)
