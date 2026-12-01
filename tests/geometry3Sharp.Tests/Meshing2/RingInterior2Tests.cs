@@ -53,6 +53,7 @@ namespace geometry3Sharp.Tests
             return ring;
         }
 
+        // Guide claim: meshing-2d-and-tet#delaunay
         [Fact]
         public void F50_ThinObtuseAndStarContours_FindStrictInterior()
         {

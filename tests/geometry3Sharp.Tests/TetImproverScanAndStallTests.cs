@@ -191,6 +191,7 @@ namespace geometry3Sharp.Tests
             for (int v = 0; v < ra.Vertices.Count; ++v) Assert.Equal(ra.Vertices[v] * s, rb.Vertices[v]);
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void MeshTetrahedralization_StallStopPasses_IsOffByDefault_PassedOn_AndReusable()
         {

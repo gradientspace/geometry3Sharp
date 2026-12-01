@@ -258,6 +258,7 @@ namespace geometry3Sharp.Tests
             Assert.Null(TetMeshQuality.NotValidReason(m));
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void Golden_Medit()
         {
@@ -512,6 +513,7 @@ namespace geometry3Sharp.Tests
             Assert.True(mk.BoundaryDistance.Min() > 0);
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void Markers_AreTheGroupIds_IfTheInputHasGroups()
         {

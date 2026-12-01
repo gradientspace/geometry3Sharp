@@ -226,6 +226,7 @@ namespace geometry3Sharp.Tests
             } else Assert.True(tm.InvalidSizeSamples > 0);                      // the NaN part
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void SizeBelowTheClamp_IsClampedAndReported_NotAnError_AndTheWorkBoundDoesNotCutIt()
         {
