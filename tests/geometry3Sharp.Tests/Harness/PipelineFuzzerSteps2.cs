@@ -125,10 +125,11 @@ namespace geometry3Sharp.Tests
     {
         static double AreaOf(DMesh3 m) { double a = 0; foreach (int t in m.TriangleIndices()) a += m.GetTriArea(t); return a; }
         /// <summary>
-        /// #2063: on a coarse open mesh with a target below its edges, Success can cover 0.4 % of it (an open input is not refined and run
-        /// again). Until that is fixed, the coverage of an open input is not judged (false); the fix sets the default to true
+        /// #2063: on a coarse open mesh with a target below its edges, Success covered 0.4 % of it (an open input was not refined and run
+        /// again). Fixed: Success on an open input covers at least QuadRemesher.MinOpenCoverage of each component, so the coverage of an open
+        /// input is judged too (true); false skips that check (the step as it ran before the fix)
         /// </summary>
-        public bool JudgeOpenCoverage = false;
+        public bool JudgeOpenCoverage = true;
         public override string Name => "QuadRemesh";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
