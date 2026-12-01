@@ -553,12 +553,13 @@ namespace geometry3Sharp.Tests
         }
 
         // #2087: the complexity is checked by the growth of the time with the size, measured in the same run, not by a wall-clock budget
-        // (4.4 s against 2 s on a loaded net48 runner, where BigInteger is slower). Each ring at n and 4n, the least of three calls after
-        // a warm-up: O(n log n) grows about 4.4 times (measured 2.5 to 5.0 times on linux net10.0: the comb 2.5, the zero-interior comb 4.4 to 5.0, the staircase
-        // 2.8), O(n^2) 16 times. The bound is 8
-        // times, with a floor of 2 ms on the small time (timer resolution and the fixed cost of a call). The work budgets of the search
-        // (exactBudget, sweepBudget: 64 Consider costs per edge) and the O(1) ExactRat.IsStrictlyBetween pre-filter each keep it
-        // subquadratic; without both, the staircase grows quadratically (125 to 501 ms from 1000 to 2000 steps) and this fails
+        // (4.4 s against 2 s on a loaded net48 runner, where BigInteger is slower). Each ring at n and 8n, the least of three calls after a
+        // warm-up: O(n log n) grows about 9 times (measured 4.0 to 8.6 times on linux net10.0 in three runs: the comb 4.0 to 6.7, the
+        // zero-interior comb 5.7 to 8.6, the staircase 5.1 to 7.1), O(n^2) 64 times. The bound is 24 times, about 2.8 times above the largest
+        // measured growth and below the quadratic one by as much, with a floor of 2 ms on the small time (timer resolution and the fixed cost
+        // of a call). The work budgets of the search (exactBudget, sweepBudget: 64 Consider costs per edge) and the O(1)
+        // ExactRat.IsStrictlyBetween pre-filter each keep it subquadratic; without both, the staircase grows 94 times (154 ms at 1000 steps,
+        // 14.6 s at 8000) and this fails. About 3 s on net10.0
         [Fact]
         public void AdversarialCombRings_ScaleSubquadratically()
         {
@@ -570,10 +571,10 @@ namespace geometry3Sharp.Tests
             };
             foreach (var c in cases) {
                 double small = LeastMilliseconds(c.ring(c.n), c.interior, c.name + " n=" + c.n);
-                double large = LeastMilliseconds(c.ring(4 * c.n), c.interior, c.name + " n=" + 4 * c.n);
+                double large = LeastMilliseconds(c.ring(8 * c.n), c.interior, c.name + " n=" + 8 * c.n);
                 double growth = large / Math.Max(small, 2.0);
-                Assert.True(growth < 8, c.name + ": " + small.ToString("F1") + " ms at n=" + c.n + ", " + large.ToString("F1") + " ms at n=" + 4 * c.n
-                    + " (" + growth.ToString("F1") + " times; O(n log n) about 4.4, O(n^2) 16)");
+                Assert.True(growth < 24, c.name + ": " + small.ToString("F1") + " ms at n=" + c.n + ", " + large.ToString("F1") + " ms at n=" + 8 * c.n
+                    + " (" + growth.ToString("F1") + " times; O(n log n) about 9, O(n^2) 64)");
             }
         }
 
