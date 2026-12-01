@@ -23,6 +23,7 @@ namespace geometry3Sharp.Tests
             ["mesh_ops/MeshMiteredOffset.cs"] = new[] { "bool compute_in_work_frame(", "static void extract_welded_work_mesh(", "static void link_umbrella_tris(", "static void collect_violated_endpoint_planes(", "static bool try_strict_cone_axis(" },
             ["mesh_ops/PolyhedralEnvelope.cs"] = new[] { "void add(", "static long bit_length(", "public bool ContainsTriangle(" },
             ["mesh_ops/ExactMeshGeodesicDistance.cs"] = new[] { "void Add(" },
+            ["mesh_ops/PolyhedralGeodesicDistance.cs"] = new[] { "double Len(", "int PopMin(", "void MakeChild(", "internal static double OpeningCharge(" },
             ["math/ExactPredicates.cs"] = new[] { "static void negate128(" },
             // (generated: a regeneration that moves the split fails here, then move the span of bisector-1 / -2)
             ["math/Generated/BisectorPredicates.cs"] = new[] { "internal static int DetSitesNormal(ref FixedPoint3 o," },
