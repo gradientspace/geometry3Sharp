@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using g3;
 
 namespace gs
@@ -794,9 +795,12 @@ namespace gs
             return (near.Key >= 0 && near.Value <= radius) ? near.Value : double.MaxValue;
         }
 
-        // Split the edges that come within reach (horizontally) of the sources until they are at most
-        // maxLength long. Splits at edge midpoints do not change the surface.
-        DMesh3 refine_near_sources(double maxLength, double reach)
+        // Split the edges that come within reach of the sources until they are at most maxLength long. Splits at edge
+        // midpoints do not change the surface. The reach is measured in the metric of the mode's field: horizontally
+        // (Horizontal, AlongSurface), in 3D (Guaranteed, its level is a 3D distance, #2037). This is what bounds the chords of
+        // the line (see compute_horizontal): every edge with a point within reach is split, and an edge that is not
+        // split although longer has its midpoint beyond reach + half its length, in the same metric
+        DMesh3 refine_near_sources(double maxLength, double reach, bool reach3d = false)
         {
             DMesh3 mesh = new DMesh3(Terrain);
             var queue = new Queue<int>(mesh.EdgeIndices());
@@ -808,8 +812,13 @@ namespace gs
                 double len = a.Distance(b);
                 if (len <= maxLength) continue;
                 // lower bound of the edge's distance: midpoint distance minus half the length
-                double r = reach + 0.5 * a.xy.Distance(b.xy);
-                if (horizontal_distance(0.5 * (a.xy + b.xy), r) > r) continue;
+                if (reach3d && ReachHorizontalInGuaranteed == false) {
+                    double r3 = reach + 0.5 * len;
+                    if (distance_3d(0.5 * (a + b), r3) > r3) continue;
+                } else {
+                    double r = reach + 0.5 * a.xy.Distance(b.xy);
+                    if (horizontal_distance(0.5 * (a.xy + b.xy), r) > r) continue;
+                }
                 DMesh3.EdgeSplitInfo split;
                 if (mesh.SplitEdge(eid, out split) != MeshResult.Ok) continue;
                 queue.Enqueue(eid); queue.Enqueue(split.eNewBN); queue.Enqueue(split.eNewCN);
@@ -829,9 +838,13 @@ namespace gs
             // Tolerance for a chord of up to 2 sqrt(Tolerance (2 SafetyDistance - Tolerance)) (exact, not the first-order
             // len^2 / (8 SafetyDistance), which let a chord of that length go Tolerance^2 / (2 SafetyDistance) further, and
             // 0.134 SafetyDistance where the cap below applied for a Tolerance above SafetyDistance / 8); a chord inside a
-            // triangle is at most its longest edge: the edges the line can cross (midpoint within SafetyDistance plus half the
-            // edge) are split down to that length (the third edge of a crossed triangle is not tested for this by itself; a random
-            // search of 2M triangles found its chord at most 0.967 Tolerances inside), and at most to
+            // triangle crossed by the line, V inside and A, B outside, is at most that length (#2037): VA and VB have a point at
+            // distance SafetyDistance, so they are split down to it; if AB is too (or is no longer), |PQ| <= max(|VA|, |VB|, |AB|);
+            // if AB is longer and not split, its midpoint M is beyond SafetyDistance + |AB| / 2, so the margins of A and B outside
+            // the distance add up to more than |AB| > maxLength (|M| <= (|A| + |B|) / 2 for a distance to convex sources), and
+            // with |PA| >= the margin of A, |QB| >= that of B, the chord PQ = s (A - V) - u (B - V) has s + u < 1, |PQ| < maxLength;
+            // the sagitta bound holds for the distance to any union of convex sources (segments). The edges are split to that
+            // length, and at most to
             // SafetyDistance (a chord of SafetyDistance has a sagitta of 0.134 SafetyDistance, below a Tolerance from SafetyDistance on)
             double maxLength = MaxChordLength(SafetyDistance, tol);
             if (has_outliers(SafetyDistance) || refinement_too_large(SafetyDistance, maxLength))
@@ -852,6 +865,9 @@ namespace gs
         /// the longest chord of a circle of radius d whose sagitta (the distance of its middle inside the circle) is at most tol,
         /// and at most d: 2 sqrt(tol (2 d - tol)) below d, d from tol = d on (+infinity: d); the edge length the Horizontal mode refines to
         /// </summary>
+        /// <summary> (tests) the reach of the refinement in Guaranteed mode measured horizontally, as before #2037: the seam that reaches the safe-side guard </summary>
+        internal bool ReachHorizontalInGuaranteed;
+
         internal static double MaxChordLength(double d, double tol)
         {
             if (!(tol < d)) return d;
@@ -878,7 +894,7 @@ namespace gs
             if (!(source_steps(0.25 * maxLength) <= MaxCertifySteps))
                 return fail(Statuses.TooLarge, "the certificate would need more than MaxCertifySteps steps along the sources");
             MinLineDistance = double.MaxValue;
-            RefinedTerrain = refine_near_sources(maxLength, level);
+            RefinedTerrain = refine_near_sources(maxLength, level, reach3d: true);
             Func<Vector3d, double> field = (p) => Math.Min(distance_3d(p, 2 * level), 2 * level) - level;
             var iso = new MeshIsoCurves(RefinedTerrain, field) {
                 RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40, WantGraphEdgeInfo = true
@@ -895,6 +911,14 @@ namespace gs
             foreach (var line in Lines)
                 for (int i = 0; i + 1 < line.Count; ++i)
                     MinLineDistance = Math.Min(MinLineDistance, segment_distance_3d(line[i], line[i + 1], 2 * level));
+            // the safe side is the promise of this mode, also without the certificate: a line inside SafetyDistance is refused,
+            // whatever RequireCertified says (the refinement makes it unreachable, #2037; this guards the invariant). The lines
+            // stay, for inspection
+            if (Lines.Count > 0 && !(MinLineDistance >= SafetyDistance)) {
+                Certified = false;
+                return fail(Statuses.NotCertified, "a line lies inside SafetyDistance (MinLineDistance " + MinLineDistance.ToString("R", CultureInfo.InvariantCulture)
+                    + " < " + SafetyDistance.ToString("R", CultureInfo.InvariantCulture) + "): the safe side of Guaranteed mode does not hold (an internal error)");
+            }
             // excess: upper bounds of the distance along the terrain, for the whole lines. The graph paths
             // zigzag (eg 0.4 m too long on flat ground with 3 points per edge, where the line lies 0.01 m
             // beyond the distance): more points per edge while not certified
