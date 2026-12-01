@@ -40,6 +40,10 @@ namespace gs
     /// Cost: all offset polyhedra enter one exact arrangement. Where Distance exceeds the local thickness of a finely
     /// tessellated sharp feature (eg Inward on a needle-like cone tip), all n polyhedra around it overlap and the time grows
     /// as n^3 (#1806); <see cref="MaxPieces"/> refuses such inputs early with <see cref="OffsetStatus.BudgetExceeded"/>.
+    /// Exception: an Inward inset of a convex solid is computed directly, in linear time, as the intersection of its face
+    /// planes moved inward by Distance (see "The convex Inward inset" in the source for the proof and the tolerance): a needle cone of 32 slices
+    /// takes milliseconds instead of 50 s. The result is the same solid with another triangulation (one face per plane, a fan of triangles); a
+    /// non-convex needle stays n^3 (#1806, known general fix: exact intermediate results in the arrangement).
     /// Usage: set the fields, call <see cref="Compute"/>, and read <see cref="Result"/> and <see cref="Status"/>.
     /// <see cref="Compute"/> can be called repeatedly on the same instance after changing parameters.
     /// </summary>
@@ -114,6 +118,21 @@ namespace gs
         /// <summary> Optional cancellation token propagated through polyhedron generation and <see cref="ExactMeshBoolean"/>, and checked around world-space rounding repair. </summary>
         public CancellationToken Cancellation = CancellationToken.None;
 
+        /// <summary> (tests) false: the convex fast path of <see cref="OffsetModes.Inward"/> (#1806) is not taken, the general path computes every input. </summary>
+        internal bool ConvexInsetEnabled = true;
+        /// <summary> (tests) the most face-by-vertex tests (faces times vertices) the convexity test of the fast path makes; a larger input takes the general path. </summary>
+        internal long ConvexInsetCheckBudget = 1L << 22;
+        /// <summary> (tests) how far, in units of Distance, a vertex may lie on the outer side of a face for the solid still to count as convex (0: exactly convex only). </summary>
+        internal double ConvexInsetTolerance = 1e-3;
+        /// <summary> (tests) set after <see cref="Compute"/>: the result came from the convex fast path. </summary>
+        internal bool UsedConvexInset;
+        /// <summary> (tests) set after <see cref="Compute"/>: the fast path was tried and its result failed the verification (the general path then ran). </summary>
+        internal bool ConvexInsetFellBack;
+        /// <summary> (tests) the number of the plane at which the clipping of the fast path reports a numerical failure (not an empty polytope); -1: never. </summary>
+        internal int ConvexInsetFailClipAt = -1;
+        /// <summary> (tests) called with the fast path's result before its verification; may return another mesh (eg a corrupted one) to exercise the fallback. </summary>
+        internal Func<DMesh3, DMesh3> ConvexInsetResultHook;
+
         /// <summary> Result mesh on <see cref="OffsetStatus.Success"/> (empty mesh on <see cref="OffsetStatus.Empty"/>, null on failure). </summary>
         public DMesh3 Result { get; private set; }
         /// <summary> Status of the last <see cref="Compute"/> call. </summary>
@@ -159,6 +178,8 @@ namespace gs
             PolyhedraCount = 0;
             Contacts = 0;
             RoundingClean = false;
+            UsedConvexInset = false;
+            ConvexInsetFellBack = false;
 
             if (is_cancelled()) {
                 fail(OffsetStatus.Cancelled, "cancelled");
@@ -491,6 +512,19 @@ namespace gs
             // share bit-identical offset planes and exact diagonal walls (avoiding 1-ulp coplanar normal drift).
             var patchId = canonicalize_coplanar_normals(nt, workVerts, tris, faceValid, faceNormal, edgeKeys, edgeInc);
 
+            // #1806: the Inward inset of an exactly convex solid is a convex polytope, computed directly; the general path below would build n
+            // overlapping prisms and an arrangement that grows as n^3 at a needle tip.
+            if (Mode == OffsetModes.Inward && ConvexInsetEnabled && validFaces == nt
+                && try_convex_inset(workVerts, tris, faceNormal, patchId, edgeKeys, edgeInc, vertTris, workMesh, dWork, out DMesh3 convexRes, out bool convexEmpty)) {
+                UsedConvexInset = true;
+                PolyhedraCount = nt;
+                res = convexEmpty ? null : convexRes;
+                booleanRoundingClean = true;
+                refWorkMesh = workMesh;
+                refBoundaryEdges = null;
+                return true;
+            }
+
             // Pre-build vertex umbrella links & boundary rim edges BEFORE emitting edge wedges so asymmetric convex
             // edge wedges can clip against adjacent endpoint faces (preventing protrusions on hip roofs / asymmetric vertices).
             var vertTriAdj = new Dictionary<long, List<int>>();
@@ -818,6 +852,217 @@ namespace gs
             if (res != null && res.TriangleCount > 0) {
                 if (!verify_result_distances(res, workMesh, boundaryEdgeSegs, dWork))
                     return false;
+            }
+            return true;
+        }
+
+        // ---- The convex Inward inset (#1806) ----
+        //
+        // For a closed solid S that is convex, the inward mitered offset by d is S intersected with the half-spaces of its face planes moved inward by d:
+        //   inset(S) = S  \  (union of the inward face prisms) = intersection over the faces f of { x : n_f . x <= c_f - d }.
+        // Proof. A point x of S has min_f dist(x, plane f) = dist(x, boundary of S): the ball of that radius around x lies inside every half-space of S, hence in S
+        // (a convex S is the intersection of its face half-spaces). Let f be the face with the least plane distance r. The ball touches plane f at the projection p of
+        // x, and p lies in S, so in S intersected with plane f, which is the (planar) face f, whose triangles' prisms cover p's column: x is in the prism of one
+        // triangle of f if its depth r is at most d. Conversely a point in a prism of f has plane distance at most d. So the shell, the union of the prisms, is exactly
+        // { x in S : min_f dist(x, plane f) <= d }, and S minus it is { x in S : n_f . x < c_f - d for all f }, the open polytope whose closure is the intersection above.
+        // A convex solid has no reflex edge and no wedge or corner polyhedron is emitted for it in Inward mode (only the reflex edges of S have them), so the prisms
+        // are all that the general path puts into its arrangement; the miter limit does not act. The fast path therefore computes the same solid.
+        //
+        // Convexity is decided by exact Orient3d with a tolerance: the mesh is a closed connected manifold with V - E + F = 2 (a sphere) all of whose faces have
+        // every vertex on their inner side or on their plane, or on the outer side by at most ConvexInsetTolerance * Distance (1e-3 d; 0 is the exact test). With the
+        // tolerance 0 every face lies in the boundary of P, the intersection of the face half-spaces, and a closed connected surface inside the sphere that is the
+        // boundary of P is all of it, so S = P is convex. The tolerance is there because a convex input from a generator is not exactly convex: the cone of #1806
+        // (float radii) has quads that are planar only up to 1e-14, a rotated or UTM-shifted box up to the ulp of its coordinates, and an exact test would send
+        // every such input to the general path. A solid convex within the tolerance has reflex edges of depth at most that; the general path would add wedges of
+        // that size to an otherwise identical shell, so the inset differs by O(tolerance), far below the 5 % of d that the rounding repair may move vertices and the 10 % of d
+        // of the distance check that every fast result passes. The test costs faces times vertices exact predicates (a distance only for the outer-side hits),
+        // bounded by ConvexInsetCheckBudget (about 4 million, 0.2 s); a larger solid takes the general path. Coplanar neighbouring faces are allowed.
+        //
+        // The result is the polytope clipped from a box by the shifted planes (one per patch of coplanar faces), emitted as fans. It goes through the checks of the
+        // general path's result (closed, manifold, no self-intersection, the vertex distances to the input); if one fails, or the polytope is degenerate, the general
+        // path runs as if the fast path did not exist (ConvexInsetFellBack). An empty inset is decided with a margin: empty also with the planes moved by 1e-3 d less;
+        // an empty inset only within that margin takes the general path. The polytope's vertices within 1e-3 d of each other are welded after every plane (where n shifted planes
+        // meet in an apex, as at a needle tip, the input's own noise scatters their rounded intersection points; as separate vertices they make slivers and failing cap loops).
+        bool try_convex_inset(Vector3d[] workVerts, List<Index3i> tris, Vector3d[] faceNormal, int[] patchId, List<long> edgeKeys,
+            Dictionary<long, List<HalfEdgeInc>> edgeInc, List<int>[] vertTris, DMesh3 workMesh, double dWork, out DMesh3 res, out bool empty)
+        {
+            res = null;
+            empty = false;
+            int nt = tris.Count, nv = workVerts.Length;
+            if (!is_convex_sphere(workVerts, tris, edgeKeys, edgeInc, vertTris, ConvexInsetCheckBudget, ConvexInsetTolerance * dWork))
+                return false;
+            if (anchored_signed_volume(workVerts, tris) <= 0)
+                return false;
+
+            // one plane per patch of coplanar faces: the canonical unit normal and the least n . v over the patch's corners, moved in by d
+            var patchNormal = new Dictionary<int, Vector3d>();
+            var patchBase = new Dictionary<int, double>();
+            var patchOrder = new List<int>();
+            double maxCoord = 0;
+            for (int t = 0; t < nt; ++t) {
+                int pid = patchId[t];
+                Vector3d n = faceNormal[t];
+                if (!patchNormal.ContainsKey(pid)) {
+                    patchNormal[pid] = n;
+                    patchBase[pid] = double.MaxValue;
+                    patchOrder.Add(pid);
+                }
+                Index3i f = tris[t];
+                double least = Math.Min(patchNormal[pid].Dot(workVerts[f.a]), Math.Min(patchNormal[pid].Dot(workVerts[f.b]), patchNormal[pid].Dot(workVerts[f.c])));
+                if (least < patchBase[pid])
+                    patchBase[pid] = least;
+                maxCoord = Math.Max(maxCoord, Math.Max(max_abs(workVerts[f.a]), Math.Max(max_abs(workVerts[f.b]), max_abs(workVerts[f.c]))));
+            }
+            double eps = 1e-9 * dWork;
+
+            DMesh3 candidate = clip_inset(patchOrder, patchNormal, patchBase, dWork, maxCoord, eps, out bool clipEmpty);
+            if (clipEmpty) {
+                // empty: also with a shift 1e-3 d less (the vertices of the clipped polytope are only as exact as the input's planes are concurrent, 1e-8 or more
+                // near an apex), else the boundary case is the general path's
+                DMesh3 lessShifted = clip_inset(patchOrder, patchNormal, patchBase, dWork * (1 - 1e-3), maxCoord, eps, out bool lessEmpty);
+                if (is_cancelled())
+                    return false;
+                if (lessEmpty) {
+                    empty = true;
+                    return true;
+                }
+                ConvexInsetFellBack = true;
+                return false;
+            }
+            if (candidate == null || candidate.TriangleCount == 0) {
+                ConvexInsetFellBack = true;
+                return false;
+            }
+            if (ConvexInsetResultHook != null)
+                candidate = ConvexInsetResultHook(candidate);
+            if (candidate == null || candidate.TriangleCount == 0
+                || (SafeRounding && MeshRobustRepair.NotCleanReason(candidate, checkSelfIntersections: true) != "")
+                || !verify_result_distances_core(candidate, workMesh, null, dWork, Mode, MiterLimit, Cancellation, out _, out _)) {
+                if (is_cancelled())
+                    return false;
+                ConvexInsetFellBack = true;
+                return false;
+            }
+            res = candidate;
+            return true;
+        }
+
+        // the polytope of the shifted patch planes inside a box, as a mesh; clipEmpty if a plane left nothing
+        DMesh3 clip_inset(List<int> patchOrder, Dictionary<int, Vector3d> patchNormal, Dictionary<int, double> patchBase, double d, double maxCoord, double eps, out bool clipEmpty)
+        {
+            clipEmpty = false;
+            var poly = ConvexPolyhedron.CreateBox(2 * maxCoord + 4 * d + 1);
+            int step = 0;
+            foreach (int pid in patchOrder) {
+                if (is_cancelled())
+                    return null;
+                if (step++ == ConvexInsetFailClipAt)
+                    return null;        // (a numerical failure of the cap loops, as the polyhedron reports it: not an empty inset)
+                if (!poly.Clip(patchNormal[pid], patchBase[pid] - d, eps)) {
+                    clipEmpty = poly.LastClipAllOutside;      // (else the cap loops failed numerically: not an empty inset)
+                    return null;
+                }
+                // (welded after every plane: near an apex the rounded points of many planes differ by the noise of the input, and clipping them as distinct
+                // vertices makes the cap loops inconsistent)
+                weld_close_vertices(poly, 1e-3 * d);
+            }
+            var dst = new DMesh3();
+            if (!poly.EmitScaled(dst, Vector3d.Zero, 1.0, 0.0))
+                return null;
+            return dst;
+        }
+
+        // merges the used vertices of poly that lie within rho of an earlier one (a grid of cells of size rho, first come first served in index order) and drops the
+        // faces that then have fewer than three distinct vertices
+        static void weld_close_vertices(ConvexPolyhedron poly, double rho)
+        {
+            var used = poly.CollectUsedVertexIndices();
+            var remap = new int[poly.Verts.Count];
+            for (int i = 0; i < remap.Length; ++i) remap[i] = i;
+            var grid = new Dictionary<(long, long, long), List<int>>();
+            foreach (int v in used) {
+                Vector3d p = poly.Verts[v];
+                long cx = (long)Math.Floor(p.x / rho), cy = (long)Math.Floor(p.y / rho), cz = (long)Math.Floor(p.z / rho);
+                int found = -1;
+                for (int dx = -1; dx <= 1 && found < 0; ++dx)
+                    for (int dy = -1; dy <= 1 && found < 0; ++dy)
+                        for (int dz = -1; dz <= 1 && found < 0; ++dz)
+                            if (grid.TryGetValue((cx + dx, cy + dy, cz + dz), out List<int> reps))
+                                foreach (int r in reps)
+                                    if ((poly.Verts[r] - p).LengthSquared <= rho * rho) { found = r; break; }
+                if (found >= 0) {
+                    remap[v] = found;
+                } else {
+                    if (!grid.TryGetValue((cx, cy, cz), out List<int> own))
+                        grid[(cx, cy, cz)] = own = new List<int>();
+                    own.Add(v);
+                }
+            }
+            var faces = new List<List<int>>(poly.Faces.Count);
+            foreach (var face in poly.Faces) {
+                var f = new List<int>(face.Count);
+                foreach (int v in face) {
+                    int r = remap[v];
+                    if (f.Count == 0 || f[f.Count - 1] != r)
+                        f.Add(r);
+                }
+                while (f.Count > 1 && f[f.Count - 1] == f[0])
+                    f.RemoveAt(f.Count - 1);
+                if (f.Count >= 3)
+                    faces.Add(f);
+            }
+            poly.Faces = faces;
+        }
+
+        // closed connected manifold sphere (V - E + F = 2) whose every face has all vertices on its inner side or its plane, by exact Orient3d; false if the test
+        // would need more than budget (faces times vertices) predicates
+        static bool is_convex_sphere(Vector3d[] workVerts, List<Index3i> tris, List<long> edgeKeys, Dictionary<long, List<HalfEdgeInc>> edgeInc,
+            List<int>[] vertTris, long budget, double tolerance)
+        {
+            int nt = tris.Count, nv = workVerts.Length;
+            int usedVerts = 0;
+            for (int v = 0; v < nv; ++v)
+                if (vertTris[v].Count > 0)
+                    usedVerts++;
+            if (usedVerts < 4 || (long)nt * usedVerts > budget)
+                return false;
+            // manifold: every edge has two faces that run opposite ways
+            foreach (long key in edgeKeys) {
+                var inc = edgeInc[key];
+                if (inc.Count != 2 || !(inc[0].u == inc[1].v && inc[0].v == inc[1].u))
+                    return false;
+            }
+            if (usedVerts - edgeKeys.Count + nt != 2)
+                return false;
+            // connected, over the edges
+            var parent = new int[nt];
+            for (int i = 0; i < nt; ++i) parent[i] = i;
+            foreach (long key in edgeKeys)
+                dsu_union(parent, edgeInc[key][0].tri, edgeInc[key][1].tri);
+            int root = dsu_find(parent, 0);
+            for (int i = 1; i < nt; ++i)
+                if (dsu_find(parent, i) != root)
+                    return false;
+            // exact convexity: no vertex on the outer side of any face
+            var used = new List<int>(usedVerts);
+            for (int v = 0; v < nv; ++v)
+                if (vertTris[v].Count > 0)
+                    used.Add(v);
+            for (int t = 0; t < nt; ++t) {
+                Index3i f = tris[t];
+                Vector3d a = workVerts[f.a], b = workVerts[f.b], c = workVerts[f.c];
+                foreach (int v in used) {
+                    if (v == f.a || v == f.b || v == f.c)
+                        continue;
+                    if (ExactPredicates.Orient3d(a, b, c, workVerts[v]) > 0) {
+                        if (!(tolerance > 0))
+                            return false;
+                        Vector3d nn = (b - a).Cross(c - a);
+                        double len = nn.Length;
+                        if (!(len > 0) || nn.Dot(workVerts[v] - a) / len > tolerance)
+                            return false;
+                    }
+                }
             }
             return true;
         }
@@ -2363,6 +2608,8 @@ namespace gs
         {
             public readonly List<Vector3d> Verts;
             public List<List<int>> Faces;
+            /// <summary> after a Clip that returned false: every vertex was outside the plane (the polyhedron is empty), not a numerical failure of the cap loops </summary>
+            public bool LastClipAllOutside;
 
             ConvexPolyhedron(List<Vector3d> verts, List<List<int>> faces)
             {
@@ -2466,10 +2713,12 @@ namespace gs
                     else { side[i] = 0; }
                 }
 
+                LastClipAllOutside = false;
                 if (!anyOutside)
                     return true;
                 if (!anyInside) {
                     Faces.Clear();
+                    LastClipAllOutside = true;
                     return false;
                 }
 
