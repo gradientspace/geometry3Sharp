@@ -136,5 +136,32 @@ namespace geometry3Sharp.Tests
                 Assert.InRange(vb, va * (1 - 1e-6), va * (1 + 1e-6));   // (the rounding repair snaps the two orders' vertices differently, by far less than 1e-6 of the volume)
             }
         }
+
+        // invariance over Similarity.All(): the 2^k frames give the scaled result bit for bit, every other frame (rotated, translated, UTM) a clean offset with every
+        // vertex at least 0.9 d from the input
+        [Theory]
+        [InlineData(-1, 0, 0.09, 4.0)]      // the folded polytope of the issue
+        [InlineData(4, 0, 0.11, 4.0)]
+        [InlineData(1, 2, 0.05, 1.0)]       // the bevel branch
+        public void CreaseVertex_Outward_EveryFrameSucceeds_Pow2FramesBitForBit(int seed, int variant, double d, double miterLimit)
+        {
+            DMesh3 input = seed < 0 ? FoldedPolytope() : BoxWithCreaseVertex(seed, variant);
+            var reference = Run(input, MeshMiteredOffset.OffsetModes.Outward, d, miterLimit);
+            AssertOffsetSucceeded(reference, input, d, "reference");
+            int exactFrames = 0;
+            foreach (Similarity s in Similarity.All())
+            {
+                DMesh3 framed = Invariance.Transformed(input, s);
+                double ds = s.ApplyLength(d);
+                var op = Run(framed, MeshMiteredOffset.OffsetModes.Outward, ds, miterLimit);
+                AssertOffsetSucceeded(op, framed, ds, s.Name);
+                if (s.IsExact && s.Scale != 1 && s.IsRotated == false && s.Translation == Vector3d.Zero)
+                {
+                    ++exactFrames;
+                    Assert.Equal("", Invariance.Difference(reference.Result, Invariance.MappedBack(op.Result, s)));
+                }
+            }
+            Assert.True(exactFrames > 0);
+        }
     }
 }
