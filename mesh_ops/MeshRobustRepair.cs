@@ -206,7 +206,7 @@ namespace gs
         public int WrapMaxEstimatedTriangles = 0;
         /// <summary> alpha wrap fallback: the limit of the coarsening that WrapMaxEstimatedTriangles applies (MeshAlphaWrap.MaxAlphaCoarsening; 0 = no limit, the default) </summary>
         public double WrapMaxAlphaCoarsening = 0;
-        /// <summary> threads of the alpha wrap's carving (MeshAlphaWrap.MaxThreads: 0 = all cores, 1 = one thread); the result is the same for every value </summary>
+        /// <summary> threads of the alpha wrap's carving and sharp-feature pass (MeshAlphaWrap.MaxThreads: 0 = all cores, 1 = one thread); the result is the same for every value </summary>
         public int WrapMaxThreads = 0;
         /// <summary>
         /// alpha wrap fallback: simplify the wrap (it has many small triangles, about alpha in size, also on flat
@@ -1265,7 +1265,7 @@ namespace gs
                     DMesh3 raw = AlphaWrap.Result;
                     if (AlphaWrapSharpFeatures) {
                         var features = new AlphaWrapFeaturePass(new DMesh3(raw, true), wrapFrom, AlphaWrap.UsedAlpha, AlphaWrap.UsedOffset) {
-                            CancelF = CancelF, VarifoldCreases = AlphaWrapSharpFeaturesOnSoups };
+                            CancelF = CancelF, VarifoldCreases = AlphaWrapSharpFeaturesOnSoups, MaxThreads = WrapMaxThreads };
                         ConfigureWrapFeatures?.Invoke(features);
                         bool computed = features.Compute();
                         end_phase("wrap.features");

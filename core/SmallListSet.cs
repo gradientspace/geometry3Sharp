@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
@@ -308,6 +308,65 @@ namespace g3
                         cur_ptr = linked_store[cur_ptr + 1];
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Zero-allocation struct enumerable over the values of list at list_index (exact same order as ValueItr).
+        /// </summary>
+        internal ValueEnumerable Values(int list_index)
+        {
+            return new ValueEnumerable(this, list_index);
+        }
+
+        internal readonly struct ValueEnumerable
+        {
+            readonly SmallListSet set;
+            readonly int list_index;
+            internal ValueEnumerable(SmallListSet set, int list_index) { this.set = set; this.list_index = list_index; }
+            public ValueEnumerator GetEnumerator() { return new ValueEnumerator(set, list_index); }
+        }
+
+        internal struct ValueEnumerator
+        {
+            readonly DVector<int> block_store, linked_store;
+            int idx, blockEnd, linkPtr, current;
+
+            internal ValueEnumerator(SmallListSet set, int list_index)
+            {
+                block_store = set.block_store;
+                linked_store = set.linked_store;
+                current = 0;
+                int block_ptr = set.list_heads[list_index];
+                if (block_ptr == Null) {
+                    idx = 0; blockEnd = -1; linkPtr = Null;
+                } else {
+                    int n = block_store[block_ptr];
+                    idx = block_ptr;
+                    if (n < BLOCKSIZE) {
+                        blockEnd = block_ptr + n;
+                        linkPtr = Null;
+                    } else {
+                        blockEnd = block_ptr + BLOCKSIZE;
+                        linkPtr = block_store[block_ptr + BLOCK_LIST_OFFSET];
+                    }
+                }
+            }
+
+            public int Current { get { return current; } }
+
+            public bool MoveNext()
+            {
+                if (++idx <= blockEnd) {
+                    current = block_store[idx];
+                    return true;
+                }
+                if (linkPtr != Null) {
+                    current = linked_store[linkPtr];
+                    linkPtr = linked_store[linkPtr + 1];
+                    return true;
+                }
+                return false;
             }
         }
 

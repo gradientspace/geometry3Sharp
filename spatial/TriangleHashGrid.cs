@@ -216,6 +216,109 @@ namespace g3
             }
         }
 
+        /// <summary> (internal) grid origin and base cell size (for spatial independent-set selection on the same grid) </summary>
+        internal Vector3d Origin { get { return origin; } }
+        internal double CellSize { get { return cellSize; } }
+
+        /// <summary>
+        /// (internal) caller-owned deduplication and output buffer for concurrent read-only queries (QueryReadOnly).
+        /// Uses a compact generation-stamped open-addressed table so Clear() is O(1) without touching large per-mesh arrays.
+        /// </summary>
+        internal sealed class QueryBuffer
+        {
+            int[] keys = new int[256];
+            int[] gens = new int[256];
+            int gen = 1;
+            int mask = 255;
+            public readonly List<int> Results = new List<int>(64);
+
+            public void Clear()
+            {
+                Results.Clear();
+                if (++gen == int.MaxValue) {
+                    Array.Clear(gens, 0, gens.Length);
+                    gen = 1;
+                }
+            }
+
+            public void Add(int tid)
+            {
+                if ((Results.Count + 1) * 2 > keys.Length)
+                    grow();
+                int slot = (int)(((uint)tid * 2654435761u) & (uint)mask);
+                while (gens[slot] == gen) {
+                    if (keys[slot] == tid) return;
+                    slot = (slot + 1) & mask;
+                }
+                keys[slot] = tid;
+                gens[slot] = gen;
+                Results.Add(tid);
+            }
+
+            void grow()
+            {
+                int newLen = keys.Length * 2;
+                int newMask = newLen - 1;
+                int[] newKeys = new int[newLen];
+                int[] newGens = new int[newLen];
+                int g = gen;
+                for (int i = 0; i < Results.Count; ++i) {
+                    int tid = Results[i];
+                    int slot = (int)(((uint)tid * 2654435761u) & (uint)newMask);
+                    while (newGens[slot] == g)
+                        slot = (slot + 1) & newMask;
+                    newKeys[slot] = tid;
+                    newGens[slot] = g;
+                }
+                keys = newKeys;
+                gens = newGens;
+                mask = newMask;
+            }
+        }
+
+        /// <summary>
+        /// (internal) thread-safe read-only query while no thread mutates the grid: collects every triangle id whose
+        /// (closed) box intersects the given box (or whose box is non-finite) into buf.Results, each id at most once.
+        /// </summary>
+        internal void QueryReadOnly(AxisAlignedBox3d box, QueryBuffer buf)
+        {
+            buf.Clear();
+            for (int level = 0; level < levels.Count; ++level) {
+                var cells = levels[level];
+                if (cells.Count == 0)
+                    continue;
+                Vector3i lo, hi;
+                bool inRange = cell_range(box, level, out lo, out hi);
+                if (inRange == false || count(lo, hi) > cells.Count) {
+                    foreach (var kv in cells) {
+                        Vector3i c = unkey(kv.Key);
+                        if (inRange == false || (c.x >= lo.x && c.x <= hi.x && c.y >= lo.y && c.y <= hi.y && c.z >= lo.z && c.z <= hi.z))
+                            visit_readonly(kv.Value, ref box, buf);
+                    }
+                    continue;
+                }
+                for (int k = lo.z; k <= hi.z; ++k)
+                    for (int j = lo.y; j <= hi.y; ++j)
+                        for (int i = lo.x; i <= hi.x; ++i) {
+                            List<int> list;
+                            if (cells.TryGetValue(key(i, j, k), out list))
+                                visit_readonly(list, ref box, buf);
+                        }
+            }
+            foreach (int tid in unplaced)
+                if (is_finite(ref entries[tid].Box) == false || overlap(ref entries[tid].Box, ref box))
+                    buf.Add(tid);
+        }
+
+        void visit_readonly(List<int> list, ref AxisAlignedBox3d box, QueryBuffer buf)
+        {
+            for (int q = 0; q < list.Count; ++q) {
+                int tid = list[q];
+                if (overlap(ref entries[tid].Box, ref box))
+                    buf.Add(tid);
+            }
+        }
+
         /// <summary>
         /// (internal) would Query(box) call f for the present triangle tid? Exactly its test: the closed boxes overlap,
         /// or the triangle is not on a level and its box is not finite

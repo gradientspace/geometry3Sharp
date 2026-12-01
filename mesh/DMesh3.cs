@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.ObjectModel;
 using System.Collections.Generic;
@@ -1710,6 +1710,47 @@ namespace g3
 				}
 			}
 		}
+
+        /// <summary>
+        /// Zero-allocation counterpart of VtxTrianglesItr(vID), appending the 1-ring triangles in the same order.
+        /// </summary>
+        internal void GetVtxTrianglesFast(int vID, List<int> vTriangles)
+        {
+            if (!IsVertex(vID)) return;
+            foreach (int eid in vertex_edges.Values(vID)) {
+                int vOther = edge_other_v(eid, vID);
+                int i = 4 * eid;
+                int et0 = edges[i + 2];
+                if (tri_has_sequential_v(et0, vID, vOther))
+                    vTriangles.Add(et0);
+                int et1 = edges[i + 3];
+                if (et1 != InvalidID && tri_has_sequential_v(et1, vID, vOther))
+                    vTriangles.Add(et1);
+            }
+        }
+
+        /// <summary>
+        /// Zero-allocation counterpart of VtxVerticesItr(vID), appending the 1-ring neighbor vertex IDs.
+        /// </summary>
+        internal void GetVtxNeighborsFast(int vID, List<int> vNeighbors)
+        {
+            if (!vertices_refcount.isValid(vID)) return;
+            foreach (int eid in vertex_edges.Values(vID))
+                vNeighbors.Add(edge_other_v(eid, vID));
+        }
+
+        /// <summary>
+        /// Closed bounding box of vID and all its 1-ring neighbor vertices (exact union of all 1-ring triangle boxes)
+        /// without allocating an iterator.
+        /// </summary>
+        internal AxisAlignedBox3d GetVtxOneRingBounds(int vID)
+        {
+            if (!vertices_refcount.isValid(vID)) return AxisAlignedBox3d.Empty;
+            var bx = new AxisAlignedBox3d(GetVertex(vID));
+            foreach (int eid in vertex_edges.Values(vID))
+                bx.Contain(GetVertex(edge_other_v(eid, vID)));
+            return bx;
+        }
 
 
         /// <summary>

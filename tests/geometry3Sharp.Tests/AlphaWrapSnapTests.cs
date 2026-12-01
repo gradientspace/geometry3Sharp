@@ -505,5 +505,268 @@ namespace geometry3Sharp.Tests
             Assert.Null(w.Result);
             Assert.Null(w.SnapReport);
         }
+
+        [Fact]
+        public void TriangleHashGrid_QueryReadOnly_MatchesQuery_AndConcurrentSafe()
+        {
+            var grid = new TriangleHashGrid(new Vector3d(-5, -5, -5), 1.0);
+            var rnd = new Random(42);
+            for (int t = 0; t < 400; ++t) {
+                Vector3d c = new Vector3d(rnd.NextDouble() * 10 - 5, rnd.NextDouble() * 10 - 5, rnd.NextDouble() * 10 - 5);
+                double ext = (t % 25 == 0) ? 3.5 : (t % 50 == 1) ? 50.0 : 0.4; // normal, multi-level, and wide/unplaced
+                var b = new AxisAlignedBox3d(c - new Vector3d(ext, ext, ext), c + new Vector3d(ext, ext, ext));
+                grid.Insert(t, b);
+            }
+            for (int t = 0; t < 400; t += 11)
+                grid.Remove(t);
+
+            var queries = new List<AxisAlignedBox3d>();
+            for (int q = 0; q < 120; ++q) {
+                Vector3d c = new Vector3d(rnd.NextDouble() * 12 - 6, rnd.NextDouble() * 12 - 6, rnd.NextDouble() * 12 - 6);
+                double r = (q % 15 == 0) ? 4.0 : 0.7;
+                queries.Add(new AxisAlignedBox3d(c - new Vector3d(r, r, r), c + new Vector3d(r, r, r)));
+            }
+            // Boundary-touching and non-finite boxes
+            queries.Add(new AxisAlignedBox3d(new Vector3d(0, 0, 0), new Vector3d(0, 0, 0)));
+            queries.Add(new AxisAlignedBox3d(new Vector3d(-5, -5, -5), new Vector3d(5, 5, 5)));
+            queries.Add(new AxisAlignedBox3d(new Vector3d(double.NaN, 0, 0), new Vector3d(1, 1, 1)));
+            queries.Add(new AxisAlignedBox3d(new Vector3d(double.NegativeInfinity, 0, 0), new Vector3d(double.PositiveInfinity, 1, 1)));
+
+            // Reference serial Query sets
+            var expected = new int[queries.Count][];
+            var buf = new TriangleHashGrid.QueryBuffer();
+            for (int q = 0; q < queries.Count; ++q) {
+                var set = new List<int>();
+                grid.Query(queries[q], tid => set.Add(tid));
+                set.Sort();
+                expected[q] = set.ToArray();
+
+                grid.QueryReadOnly(queries[q], buf);
+                var got = new List<int>(buf.Results);
+                // No duplicates
+                Assert.Equal(got.Count, new HashSet<int>(got).Count);
+                got.Sort();
+                Assert.Equal(expected[q], got.ToArray());
+            }
+
+            // Concurrent read stress test across 4 threads reusing per-thread QueryBuffers
+            var errors = new System.Collections.Concurrent.ConcurrentBag<string>();
+            using (var team = new WorkerTeam(4)) {
+                team.For(4, worker => {
+                    var localBuf = new TriangleHashGrid.QueryBuffer();
+                    for (int rep = 0; rep < 4; ++rep) {
+                        for (int q = 0; q < queries.Count; ++q) {
+                            grid.QueryReadOnly(queries[q], localBuf);
+                            var got = localBuf.Results.ToArray();
+                            Array.Sort(got);
+                            if (got.Length != expected[q].Length) {
+                                errors.Add($"w={worker} q={q}: len {got.Length} != {expected[q].Length}");
+                                return;
+                            }
+                            for (int i = 0; i < got.Length; ++i) {
+                                if (got[i] != expected[q][i]) {
+                                    errors.Add($"w={worker} q={q}: idx {i} {got[i]} != {expected[q][i]}");
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            Assert.Empty(errors);
+        }
+
+        [Fact]
+        public void BoxConflictSet_ClosedOverlap_WideBoxSolo_AndExactScaleInvariance()
+        {
+            var cs = new AlphaWrapVertexRounds.BoxConflictSet(Vector3d.Zero, 1.0);
+            cs.BeginRound();
+            var b0 = new AxisAlignedBox3d(new Vector3d(0.1, 0.1, 0.1), new Vector3d(1.0, 1.0, 1.0));
+            var bTouch = new AxisAlignedBox3d(new Vector3d(1.0, 0.1, 0.1), new Vector3d(1.9, 1.0, 1.0)); // shares x=1.0
+            var bDisjoint = new AxisAlignedBox3d(new Vector3d(2.1, 0.1, 0.1), new Vector3d(2.9, 0.9, 0.9));
+            var bWide = new AxisAlignedBox3d(new Vector3d(10, 10, 10), new Vector3d(20, 20, 20)); // > 27 cells
+
+            Assert.True(cs.TryReserve(ref b0));
+            Assert.False(cs.TryReserve(ref bTouch));
+            Assert.False(cs.TryReserve(ref bWide));
+            Assert.False(cs.HasWide);
+            Assert.True(cs.TryReserve(ref bDisjoint));
+
+            // Wide box admitted alone on fresh round, blocks any further box
+            cs.BeginRound();
+            Assert.True(cs.TryReserve(ref bWide));
+            Assert.True(cs.HasWide);
+            Assert.False(cs.TryReserve(ref b0));
+
+            // Exact 2^k scale invariance
+            double s = ExactPoint3.ScaleB(1.0, 20);
+            var csScaled = new AlphaWrapVertexRounds.BoxConflictSet(Vector3d.Zero, s);
+            csScaled.BeginRound();
+            var b0s = new AxisAlignedBox3d(b0.Min * s, b0.Max * s);
+            var bTouchS = new AxisAlignedBox3d(bTouch.Min * s, bTouch.Max * s);
+            var bDisjointS = new AxisAlignedBox3d(bDisjoint.Min * s, bDisjoint.Max * s);
+            Assert.True(csScaled.TryReserve(ref b0s));
+            Assert.False(csScaled.TryReserve(ref bTouchS));
+            Assert.True(csScaled.TryReserve(ref bDisjointS));
+        }
+
+        [Fact]
+        public void SnapPass_Rounds_BitIdenticalAcrossMaxThreads_AndSerialFallbackClean()
+        {
+            // Thin plate exercises intersection refusals and partial moves across multiple rounds
+            DMesh3 input = AlphaWrapFeaturePassTests.PolyCube(10, 10, 1, (x, y, z) => true);
+            MeshTransforms.Scale(input, 1, 1, 1e-3 * Math.Sqrt(200));
+            var wrap = new MeshAlphaWrap(input) { RelativeAlpha = 4, RelativeOffset = 300 };
+            Assert.True(wrap.Compute(), wrap.Error);
+
+            AlphaWrapSnapPass run(int maxThreads, int window)
+            {
+                var p = new AlphaWrapSnapPass(new DMesh3(wrap.Result, true), input) {
+                    MaxThreads = maxThreads, RoundWindow = window
+                };
+                Assert.True(p.Compute());
+                AssertClean(p.Mesh, $"threads={maxThreads} window={window}");
+                return p;
+            }
+
+            var t1 = run(1, AlphaWrapVertexRounds.DefaultRoundWindow);
+            Assert.True(t1.SubRoundsRun > 0, "expected sub-rounds to run");
+            Assert.True(t1.RefusedIntersection > 0, "expected intersection refusals on thin plate");
+            foreach (int mt in new[] { 2, 4, 8, 0 }) {
+                var tk = run(mt, AlphaWrapVertexRounds.DefaultRoundWindow);
+                Assert.Equal("", Invariance.GeometricDifference(t1.Mesh, tk.Mesh));
+                Assert.Equal(t1.MovedFully, tk.MovedFully);
+                Assert.Equal(t1.MovedPartly, tk.MovedPartly);
+                Assert.Equal(t1.NotMoved, tk.NotMoved);
+                Assert.Equal(t1.RoundsRun, tk.RoundsRun);
+                Assert.Equal(t1.SubRoundsRun, tk.SubRoundsRun);
+                Assert.Equal(t1.RefusedDegenerate, tk.RefusedDegenerate);
+                Assert.Equal(t1.RefusedFlip, tk.RefusedFlip);
+                Assert.Equal(t1.RefusedIntersection, tk.RefusedIntersection);
+            }
+
+            // Serial fallback (RoundWindow = 0) stays clean, moves most vertices, and matches RoundWindow = 1 bit-for-bit
+            var serial = run(1, 0);
+            Assert.True((double)serial.MovedFully / serial.Vertices >= 0.8);
+            var w1 = run(1, 1);
+            Assert.Equal("", Invariance.GeometricDifference(serial.Mesh, w1.Mesh));
+            Assert.Equal(serial.MovedFully, w1.MovedFully);
+            Assert.Equal(serial.MovedPartly, w1.MovedPartly);
+            Assert.Equal(serial.NotMoved, w1.NotMoved);
+            Assert.Equal(serial.RefusedDegenerate, w1.RefusedDegenerate);
+            Assert.Equal(serial.RefusedFlip, w1.RefusedFlip);
+            Assert.Equal(serial.RefusedIntersection, w1.RefusedIntersection);
+        }
+
+        [Fact]
+        public void SnapPass_CancelMidRounds_LeavesCleanMesh()
+        {
+            DMesh3 input = LShape();
+            var wrap = Wrap(input, false);
+            int calls = 0;
+            var pass = new AlphaWrapSnapPass(new DMesh3(wrap.Result, true), input) {
+                MaxThreads = 2,
+                RoundWindow = 32,
+                CancelF = () => ++calls >= 6
+            };
+            Assert.False(pass.Compute());
+            Assert.True(pass.SubRoundsRun > 0);
+            AssertClean(pass.Mesh, "cancelled mid-rounds");
+        }
+
+        [Fact]
+        public void FastOneRing_MatchesIterators_IncludingSpilledValence()
+        {
+            // Fan of 20 triangles around vertex 0 forces SmallListSet to spill past BLOCKSIZE (8) into linked_store
+            var mesh = new DMesh3();
+            int center = mesh.AppendVertex(Vector3d.Zero);
+            const int n = 20;
+            int[] rim = new int[n];
+            for (int i = 0; i < n; ++i) {
+                double a = 2 * Math.PI * i / n;
+                rim[i] = mesh.AppendVertex(new Vector3d(Math.Cos(a), Math.Sin(a), (i % 3) * 0.1));
+            }
+            for (int i = 0; i < n; ++i)
+                mesh.AppendTriangle(center, rim[i], rim[(i + 1) % n]);
+
+            foreach (int vid in mesh.VertexIndices()) {
+                var expTris = new List<int>(mesh.VtxTrianglesItr(vid));
+                var gotTris = new List<int>();
+                mesh.GetVtxTrianglesFast(vid, gotTris);
+                Assert.Equal(expTris, gotTris);
+
+                var expNbrs = new List<int>(mesh.VtxVerticesItr(vid));
+                var gotNbrs = new List<int>();
+                mesh.GetVtxNeighborsFast(vid, gotNbrs);
+                Assert.Equal(expNbrs, gotNbrs);
+
+                var expBox = new AxisAlignedBox3d(mesh.GetVertex(vid));
+                foreach (int t in expTris) {
+                    Index3i tv = mesh.GetTriangle(t);
+                    expBox.Contain(mesh.GetVertex(tv.a));
+                    expBox.Contain(mesh.GetVertex(tv.b));
+                    expBox.Contain(mesh.GetVertex(tv.c));
+                }
+                Assert.Equal(expBox, mesh.GetVtxOneRingBounds(vid));
+            }
+        }
+
+        [Fact]
+        public void WorkerTeam_ForWithWorkerId_CoversAllIndicesWithValidIds()
+        {
+            const int N = 500;
+            foreach (int threads in new[] { 1, 2, 4 }) {
+                var hits = new int[N];
+                var badWorker = 0;
+                using (var team = new WorkerTeam(threads)) {
+                    team.For(N, (idx, wid) => {
+                        if (wid < 0 || wid >= threads)
+                            System.Threading.Interlocked.Increment(ref badWorker);
+                        System.Threading.Interlocked.Increment(ref hits[idx]);
+                    });
+                }
+                Assert.Equal(0, badWorker);
+                for (int i = 0; i < N; ++i)
+                    Assert.Equal(1, hits[i]);
+            }
+        }
+
+        [Fact]
+        public void ClusteredSingleCell_StaysLinear_AndInvalidOneRingSafe()
+        {
+            // Invalid vertex IDs must not throw in GetVtxOneRingBounds
+            var tiny = Octahedron();
+            Assert.Equal(AxisAlignedBox3d.Empty, tiny.GetVtxOneRingBounds(-1));
+            Assert.Equal(AxisAlignedBox3d.Empty, tiny.GetVtxOneRingBounds(9999));
+
+            // Multi-scale input: a fine radius-0.1 sphere (~1538 vertices) plus a size-100 tetrahedron so mean_edge_length
+            // (~0.4 -> cellSize ~0.6 > sphere diameter 0.2) puts all sphere vertices into the same BoxConflictSet cell while
+            // sphere triangle area (~5e-5) stays well above minArea (~1e-8). Without MaxConsecutiveConflicts, this is O(K^2).
+            var gen = new Sphere3Generator_NormalizedCube() { Radius = 0.1, EdgeVertices = 16 };
+            gen.Generate();
+            DMesh3 mesh = gen.MakeDMesh();
+            DMesh3 input = new DMesh3(mesh, true);
+            MeshTransforms.Scale(mesh, 1.005, 1.005, 1.005); // offset shell around input
+            var big = new DMesh3();
+            int b0 = big.AppendVertex(new Vector3d(10, 0, 0));
+            int b1 = big.AppendVertex(new Vector3d(110, 0, 0));
+            int b2 = big.AppendVertex(new Vector3d(10, 100, 0));
+            int b3 = big.AppendVertex(new Vector3d(10, 0, 100));
+            big.AppendTriangle(b0, b2, b1);
+            big.AppendTriangle(b0, b1, b3);
+            big.AppendTriangle(b1, b2, b3);
+            big.AppendTriangle(b2, b0, b3);
+            MeshEditor.Append(mesh, big);
+            MeshEditor.Append(input, big);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var pass = new AlphaWrapSnapPass(mesh, input) { MaxThreads = 2 };
+            Assert.True(pass.Compute());
+            sw.Stop();
+            Assert.True(sw.Elapsed.TotalSeconds < 3.0, $"clustered snap took {sw.Elapsed.TotalSeconds:F2}s");
+            Assert.Equal(mesh.VertexCount, pass.MovedFully + pass.MovedPartly + pass.NotMoved);
+            Assert.True(pass.MovedFully > 1000, $"expected fine sphere vertices to snap, got {pass.MovedFully}");
+            AssertClean(pass.Mesh, "clustered single-cell snap");
+        }
     }
 }

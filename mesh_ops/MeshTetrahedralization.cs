@@ -141,7 +141,7 @@ namespace gs
         /// The surface stays closed, 2-manifold, intersection-free and around the input; it moves inwards by the sliver's height.
         /// </summary>
         public bool PeelBoundarySlivers = true;
-        /// <summary> threads of the wrap's carving (MeshAlphaWrap.MaxThreads: 0 = all cores, 1 = one thread); the result is the same for every value </summary>
+        /// <summary> threads of the wrap's carving and sharp-feature pass (MeshAlphaWrap.MaxThreads: 0 = all cores, 1 = one thread); the result is the same for every value </summary>
         public int MaxThreads = 0;
         /// <summary>
         /// stage 2: improve the refined mesh by flips and smoothing (TetMeshImprover, Klingner and Shewchuk 2007): every tet with a
@@ -555,7 +555,8 @@ namespace gs
         Delaunay3 FeaturedTriangulation(MeshAlphaWrap wrap)
         {
             creaseCounts = new Dictionary<string, long>();
-            var fp = new AlphaWrapFeaturePass(new DMesh3(wrap.Result, true), Mesh, wrap.UsedAlpha, wrap.UsedOffset) { CancelF = CancelF, CreaseAngleDegrees = CreaseAngleDegrees };
+            var fp = new AlphaWrapFeaturePass(new DMesh3(wrap.Result, true), Mesh, wrap.UsedAlpha, wrap.UsedOffset) {
+                CancelF = CancelF, CreaseAngleDegrees = CreaseAngleDegrees, MaxThreads = MaxThreads };
             if (!fp.Compute() || CancelF()) return null;
             if (fp.PlaneMoves + fp.CreaseSnaps + fp.Splits + fp.Flips == 0) return null;
             double floor = MinFeatureFactor * Math.Min(wrap.UsedOffset, wrap.UsedAlpha - wrap.UsedOffset);

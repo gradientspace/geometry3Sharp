@@ -750,5 +750,90 @@ namespace geometry3Sharp.Tests
             Assert.True((bool)anyWithinMi.Invoke(unitGrid, new object[] { new Vector3d(0, 1e11, 0), 1e12 }));
             Assert.False((bool)anyWithinMi.Invoke(unitGrid, new object[] { new Vector3d(0, 2e12, 0), 1e12 }));
         }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void FeaturePass_Rounds_BitIdenticalAcrossMaxThreads(bool varifold)
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+
+            AlphaWrapFeaturePass run(int maxThreads)
+            {
+                var p = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                    VarifoldCreases = varifold,
+                    MaxThreads = maxThreads
+                };
+                Assert.True(p.Compute());
+                return p;
+            }
+
+            var t1 = run(1);
+            Assert.True(t1.PlaneSubRounds > 0 && t1.CreaseSubRounds > 0, $"sub-rounds plane={t1.PlaneSubRounds}, crease={t1.CreaseSubRounds}");
+            Assert.True(ConcaveCoverage(t1.Mesh, w.UsedOffset, Similarity.Identity) > 0.8);
+            AssertGuarantees(t1.Mesh, input, w.UsedOffset, $"varifold={varifold} threads=1");
+            string refHash = AlphaWrapManifoldStepTests.Hash(t1.Mesh);
+
+            foreach (int mt in new[] { 2, 4, 8, 0 }) {
+                var tk = run(mt);
+                Assert.Equal(refHash, AlphaWrapManifoldStepTests.Hash(tk.Mesh));
+                Assert.Equal(t1.PlaneMoves, tk.PlaneMoves);
+                Assert.Equal(t1.CreaseSnaps, tk.CreaseSnaps);
+                Assert.Equal(t1.Splits, tk.Splits);
+                Assert.Equal(t1.Flips, tk.Flips);
+                Assert.Equal(t1.Rejected, tk.Rejected);
+                Assert.Equal(t1.CrossingEdges, tk.CrossingEdges);
+                Assert.Equal(t1.InputCreases, tk.InputCreases);
+                Assert.Equal(t1.VarifoldQueries, tk.VarifoldQueries);
+                Assert.Equal(t1.PlaneSubRounds, tk.PlaneSubRounds);
+                Assert.Equal(t1.CreaseSubRounds, tk.CreaseSubRounds);
+            }
+        }
+
+        [Fact]
+        public void FeaturePass_WindowOne_MatchesSerialPlaneAndCleanCreasePass()
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+            // Isolate plane_pass (MaxMiterDistance < 0 skips crease snaps and splits): RoundWindow = 1 matches RoundWindow = 0 bit-for-bit
+            var p0 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 0, MaxMiterDistance = -1
+            };
+            Assert.True(p0.Compute());
+            var p1 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 1, MaxThreads = 1, MaxMiterDistance = -1
+            };
+            Assert.True(p1.Compute());
+            Assert.Equal(p0.PlaneMoves, p1.PlaneMoves);
+            Assert.Equal(p0.Rejected, p1.Rejected);
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(p0.Mesh), AlphaWrapManifoldStepTests.Hash(p1.Mesh));
+
+            // Full pass with RoundWindow = 1 keeps guarantees and crease coverage (dirty-neighbor deferral changes crease visit order vs RoundWindow = 0)
+            var w0 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RoundWindow = 0 };
+            Assert.True(w0.Compute());
+            var w1 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RoundWindow = 1, MaxThreads = 1 };
+            Assert.True(w1.Compute());
+            Assert.Equal(w0.PlaneMoves, w1.PlaneMoves);
+            Assert.True(w1.CreaseSnaps > 0);
+            Assert.True(ConcaveCoverage(w1.Mesh, w.UsedOffset, Similarity.Identity) > 0.8);
+            AssertGuarantees(w1.Mesh, input, w.UsedOffset, "window=1");
+        }
+
+        [Fact]
+        public void FeaturePass_CancelMidRounds_KeepsGuarantees()
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+            int calls = 0;
+            var pass = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                MaxThreads = 2,
+                RoundWindow = 32,
+                CancelF = () => ++calls >= 5
+            };
+            Assert.False(pass.Compute());
+            Assert.True(pass.PlaneSubRounds > 0);
+            AssertGuarantees(pass.Mesh, input, w.UsedOffset, "cancelled mid-rounds");
+        }
     }
 }

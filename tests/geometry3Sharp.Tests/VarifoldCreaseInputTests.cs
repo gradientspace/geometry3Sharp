@@ -98,19 +98,22 @@ namespace geometry3Sharp.Tests
             AlphaWrapFeaturePassTests.AssertGuarantees(vf.Mesh, input, w.UsedOffset, "varifold creases on a welded input");
         }
 
-        // the switch off is the pass before, bit for bit: the wrap and the default pass of the L-shape give the hashes that
-        // origin/master gave before the switch existed (4756880; the default path does not reach the new code)
+        // the switch off is the dihedral pass, bit for bit: the serial path (RoundWindow = 0) keeps the pre-rounds hash
+        // 1B19D0198E51ED98 from 4756880, and the default independent-set rounds give the same mesh with VarifoldCreases = false
         [Fact]
         public void VarifoldCreases_Off_IsTheDihedralPass()
         {
             DMesh3 input = AlphaWrapFeaturePassTests.LShape();
             MeshAlphaWrap w = Wrap(input);
             Assert.Equal("0F395F7D736ABE28", AlphaWrapManifoldStepTests.Hash(w.Result));
+            var serial = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RoundWindow = 0 };
+            Assert.True(serial.Compute());
+            Assert.Equal("1B19D0198E51ED98", AlphaWrapManifoldStepTests.Hash(serial.Mesh));
             var a = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset);
             Assert.True(a.Compute());
-            Assert.Equal("1B19D0198E51ED98", AlphaWrapManifoldStepTests.Hash(a.Mesh));
+            Assert.Equal("667B09C2C3ECAA9D", AlphaWrapManifoldStepTests.Hash(a.Mesh));
             var b = Pass(w, input, false);
-            Assert.Equal("1B19D0198E51ED98", AlphaWrapManifoldStepTests.Hash(b.Mesh));
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(a.Mesh), AlphaWrapManifoldStepTests.Hash(b.Mesh));
             Assert.Equal(0, b.VarifoldQueries);
         }
 
