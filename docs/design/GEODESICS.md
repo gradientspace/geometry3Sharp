@@ -1237,6 +1237,9 @@ next flat vertex is lost (the gate-2 failure on the aligned ridge: 9.75e-3). Rul
 Xi is a distance error that also holds the openings, not a position error. Four changes, each with its bound.
 
 *(P) The position error.* Each window carries P, a bound of |S - S*|: the stored unfolded origin S against the true one S*.
+- **Derived in A.10 (#1965); where this list and A.10 differ, A.10 holds.** The two premises below (a placed vertex within 4 Eps of its coordinates, hence
+  the direction within 4 Eps (|A| + |B|) / len) were not derived and the first is false (`Place` errs by up to 13.9 Eps |c - a|). A.10 gives delta_hop =
+  max(4 cEps, D_u |r| + 24 Eps (|S| + |A| + |B|)), the emission's P = max(cEps, 16 Eps |c|_1), and the collapse's P and Xi charge.
 - Emission: P = cEps (the rounding of `Place`).
 - Child: P_c = P + max(Sy, 0) + delta_hop. These are the clamp of Sy to 0 and the frame change.
   - delta_hop = max(4 cEps, 8 Eps (|r| (|A| + |B|) / len + |S| + |A| + |B|)), with r = S - A, A and B the child edge's ends in the parent frame, and len its length.
@@ -1338,7 +1341,7 @@ where lo_k = E_k(u0) and hi_k = E_k(u1) for a certain end, and both equal max(E_
 
 *Below the true distance, within xi (#1850, open).* A window whose two end crossings both lie at one vertex (both clamped to the end of the edge) still opens by its error there, and its descendants hand on an origin that is not realised. On the torus's 2-ring that leaves a boundary vertex 1.9e-8 short (1.3e-7 relative), within the xi of 1.68e-6 of the window that sets it, as on master. Realisability holds, but `Distance` reports f, not a bound.
 
-The per-hop position model of rule 2 (c), 4 cEps, had a hole of its own (also in #1850): short child edges. It is corrected in (P) above (delta_hop), but that does not change this vertex: there delta_hop is about 2e-15.
+The per-hop position model of rule 2 (c), 4 cEps, had a hole of its own (also in #1850): short child edges. It is corrected in (P) above (delta_hop), but that does not change this vertex: there delta_hop is about 2e-15. (P)'s constants were themselves not derived; A.10 (#1965) derives them.
 
 The by-hand mutants: no snapping (kills: aligned ridge, L-shape), e = 0 (the same), D handled by the whole edge (kills: the sliver
 family and the cone), delta = 0 (a window budget on the plane), no position check or a large delta (the mesh with one origin
@@ -1575,3 +1578,114 @@ Measured (`benchmarks/GeodesicOracleBenchmark/README.md`, `DOTNET_TieredPGO=0`, 
 Tests: `FastCornerAngle_PGD1_GuardsAndExactOracle` and `FastVertexClassification_MatchesOracleAcrossCurvaturesSliversAndScales` in
 `PolyhedralGeodesicDistanceTests.cs`.
 
+
+### A.10 The per-hop position model, derived (#1965, 2026-12-01; for review)
+
+A.7 (P) stated the hop's position error `delta_hop` from two premises that were not derived. The first: each vertex of the child's edge is placed in the parent's frame
+within 4 Eps of its coordinates. The second: the direction (B - A) / len therefore errs by 4 Eps (|A| + |B|) / len. The factor 8 was a safety margin.
+This section derives the bound. The first premise is false: `Place` errs by up to 13.9 Eps |c - a|. An adversarial search over ulp perturbations
+measured 4.05 Eps |c - a|, already above 4 Eps. The rest follows from that. The code implements the bounds below; the tests are named at the end.
+
+**Setting.** u = Eps = 2^-53 and gamma_n = n u / (1 - n u). The standard model applies to `+ - * /` and `Math.Sqrt` (Higham 2002, 2.2):
+each operation is the exact result times (1 + theta), |theta| <= u.
+- The class works in unit scale (`Down`). There is no underflow or overflow: lengths are at least 2^-200 of the longest edge (`DisparityLimit`), so squares
+  and products of four lengths stay normal.
+- *The true frame of an edge side.* Edge e = (a, b), third vertex c on that side. The frame puts a* at (0, 0) and b* on +x at (L*, 0), with c* = (x*, y*) and y* > 0.
+  Starred values are exact functions of the input doubles.
+- *The computed frame.* `elen[e]` = L~ and `Place` = c~ = (x~, y~). These are the only frame data the class has. A point of the edge at parameter t is (t, 0) in both frames.
+- *The claim P.* A window stored on a side carries P >= |S - S*|. S is its stored origin; S* is the true origin unfolded into the true frame of that side.
+  The windows are consistent across hops because the true frames are: the child's true frame is the true frame of the child edge's target side, whatever
+  computed lengths were used on the way.
+- *First-order constants.* Every relative error below is at most 40 u. The second-order terms are below 2^-46 of the first-order ones. Each bound in the code
+  rounds its first-order constant up by at least 6 %, which covers them. The one bound that is not first order, the direction near a degenerate edge, is
+  taken exactly (Dunkl-Williams).
+
+**(1) The placement of a vertex.** `Len` and `Place` form u = b - a and w = c - a componentwise: each coordinate is u*_i (1 + alpha_i), |alpha_i| <= u.
+- *L.* The squares and the two additions give gamma_5 relative on L^2. The root halves that and adds u, so |L~ - L*| <= 3.5 u L*.
+- *x = dot / L.* The dot product of the rounded vectors errs by gamma_3 sum |u_i w_i|. The inputs add 2 u, so the error is at most gamma_5 |u| |w| (Cauchy-Schwarz).
+  The quotient adds L's 3.5 u and its own u relative, so |x~ - x*| <= 5 u |w| + 4.5 u |x*|.
+- *y = |u x w| / L.* Each cross component is fl(fl(u_j w_k) - fl(u_k w_j)), within gamma_4 (|u_j w_k| + |u_k w_j|) of the exact value with the input errors.
+  As a vector that is gamma_4 sqrt(sum_i (|u_j w_k| + |u_k w_j|)^2) <= 4 sqrt(2) u |u| |w|. The norm adds 2.5 u relative and the quotient 1 + 3.5 u relative,
+  so |y~ - y*| <= 5.66 u |w| + 7 u |y*|.
+- *Together.* With x* = |w| cos(phi) and y* = |w| sin(phi), the largest value of the Euclidean length of the two errors is 13.87 u |w|. Since |w| = |c*|
+  <= |c~|_1 (1 + 14 u), every vertex A of the child's edge, in the parent's frame, has
+
+    delta(A) = |A~ - A*| <= 16 u |A~|_1,
+
+  for a: delta = 0; for b: delta <= 3.5 u L~; for c: delta <= 13.87 u |w|. The norms are L1, as in the code, since they bound the Euclidean ones. The
+  premise of A.7 (P), 4 u |A|, is too small by a factor of about 3.5.
+
+**(2) The child's direction.** v' = B~ - A~ exactly, v~ its componentwise rounding, len = fl(Hyp(v~)) and u~ = fl(v~ / len). The true direction is
+u* = (B* - A*) / |B* - A*|.
+- |u~ - v~ / |v~|| <= 3 u: `Hyp` is 2 u relative and the quotient adds u.
+- |v~ - (B* - A*)| <= u |v'| + delta(A) + delta(B) <= 17 u (nA + nB) =: Delta, with nA = |A~|_1 and nB = |B~|_1. Here |v'| <= nA + nB.
+- *Dunkl-Williams.* In an inner-product space, |x / |x| - y / |y|| <= 2 |x - y| / (|x| + |y|). With |B* - A*| >= |v~| - Delta and |v~| >= len (1 - 2 u):
+
+    D_u := |u~ - u*| <= 3 u + 2 Delta' / (2 len - Delta')  if Delta' < len, else 3 u + 2,     Delta' = 18 u (nA + nB),
+
+  This is exact, not first order: for a short edge whose placement error is comparable to its length (len down to 2^-200 of the longest edge is allowed),
+  the direction is unknown, and the bound says so. For Delta' << len it is 3 u + Delta' / len to first order. Against the 4 u (nA + nB) / len of A.7 (P)
+  the factor is 4.5.
+- |u~| <= 1 + 3 u.
+
+**(3) The rounding of the frame change.** r~ = fl(S - A~) componentwise, csx = fl(fl(ux rx) + fl(uy ry)), and the cross product likewise.
+- The rounding of r costs |u~| u |r|.
+- The two products and the sum cost gamma_2 per component. As a 2-vector that is gamma_2 sqrt((|ux rx| + |uy ry|)^2 + (|ux ry| + |uy rx|)^2)
+  <= sqrt(2) gamma_2 |u~| |r|, since the sum of the squares is |u|^2 |r|^2 + 4 |ux uy rx ry| <= 2 |u|^2 |r|^2.
+- Together this is at most 4 u |r| <= 4 u (|S|_1 + nA).
+- `csy = -|cross|` takes the side: the absolute value is 1-Lipschitz, and the true value is -|u* x (S* - A*)| as well.
+
+**(4) The hop.** Let P' bound |S_used - S*|. S_used is the stored origin with Sy clamped to min(Sy, 0); since S*'s y is at most 0, the clamp moves S toward S*,
+so P' = P would do. The code keeps P' = P + max(Sy, 0), which only grows it.
+- R~ and R* are the maps x -> (u . x, u_perp . x). Then ||R*|| = 1 and ||R~ - R*|| = |u~ - u*| as 2 x 2 matrices.
+- With r = S_used - A~ exactly, the difference splits as
+
+    S_c - S_c* = R~ (r~ - r) + (rounding of the products, (3)) + (R~ - R*) r + R* ((S_used - S*) - (A~ - A*)).
+
+  The true map R* carries the origin's error and A's placement: they enter unturned. A first version of this section split it with R~ on those
+  errors and R* - R~ on S* - A*. That turned P' by the direction error too: correct, but larger, and the mutant that drops the term showed it is not needed.
+- So |S_c - S_c*| <= P' + delta(A) + 4 u |r| + D_u |r|, with 4 u |r| <= 4 u (|S|_1 + nA). Hence P_c = P' + delta_hop with
+
+    delta_hop = max(4 cEps, D_u |r|_1 + 24 u (|S|_1 + nA + nB)).
+
+  - The 24 u term covers 4 u |S| + 20 u nA with room. The nB term is not needed here; it is needed for (e) below.
+  - The floor 4 cEps of rule 2 (c) stays. It only raises the bound.
+- *What changed against A.7 (P).* The direction term was 8 u |r| (nA + nB) / len. It is now D_u |r|: about 18 u |r| (nA + nB) / len for a short edge, and
+  up to 2 |r| for a degenerate one. It exceeds the floor only for a child edge that is short against its distance from the parent's frame origin, with an
+  origin far from it: D_u |r| > 4 cEps.
+
+**(5) The emission.** The emission window's origin is the third vertex c~ of the face behind the edge, mirrored to y <= 0. By (1) its position error is at most
+16 u |c~|_1. That is above cEps = 16 u extent when |c~|_1 > extent: c - a is an edge vector, up to sqrt(3) extent long and up to 2.45 extent in L1.
+So P_emission = max(cEps, 16 u (|Sx| + |Sy|)). Its Xi carries the same value instead of cEps, since f = sigma + |x - S| errs by at most the error of S.
+
+**(6) The collapse (rule 4 / 4').** The window along the edge from its end vertex q has Sx = 0 or len and Sy = 0, and Sigma = sigma + fl(Hyp(S_used - q~)).
+- *Its position.* q = A is exact. For q = B the true end is at |B* - A*|, against the stored len: ||v~| - |B* - A*|| <= Delta, plus 2 u len for `Hyp`. So
+  P_collapse = max(cEps, 20 u (nA + nB)).
+- *Its realisability.* Realisability at the pivot (A.7, the recording charge) gives d(q*) <= sigma + |S_used q*| + xi_w + qex. The window's value
+  Sigma + |x - (Sx, 0)| then undercuts the real path q* -> x by at most:
+  - delta(q) <= 16 u (nA + nB): q~ instead of q*, in |S q|;
+  - 4 u |S_used q~|: the rounding of `Hyp` and its differences;
+  - u Sigma: the rounding of the sum;
+  - the position error of Sx, P_collapse.
+- So the collapse window's Xi grows by max(8 cEps, 36 u (nA + nB) + 4 u |S q| + 2 u Sigma) + qex. Before, it grew by 8 cEps + qex. The relative terms
+  4 u |S q| and u Sigma are not bounded by any multiple of the extent: an unfolding can be far longer than the mesh.
+
+**(e) revisited: the rounding margin 8 delta_hop of the opening charge.** The frame's error is one common motion of S and Xp: the translation delta(A)
+and the turn D_u about A. Seen from x, a point of the child's edge exact in the child's frame, it moves x by at most delta(A) + D_u len.
+- D_u len <= 3 u len + 2 Delta' <= 39 u (nA + nB) in both cases of (2): for Delta' < len, 2 Delta' len / (2 len - Delta') <= 2 Delta'.
+- So x moves by at most 55 u (nA + nB) <= 2.3 delta_hop, using the nB term of (4).
+- The coordinates of S round by at most 4 u (|S| + nA) <= delta_hop / 6. Those of Xp, with |Xp| <= L <= sqrt(3) extent, round by 4 u (|Xp| + nA)
+  <= 17 u extent <= delta_hop / 3.
+- a = |S Xp| moves by at most delta_hop / 2, b = |Xp x| by 2.6 delta_hop, and c = |S x| by 2.5 delta_hop. So E moves by at most 5.6 delta_hop: the margin
+  8 delta_hop holds with the new delta_hop. With the old one it held only under the premise this section withdraws.
+
+**Measured against the old bound.**
+- The probe computes `Place` and `MakeChild`'s frame change in IEEE doubles and the true frame change with 90 decimal digits.
+- Over 30,000 random hops and a hill climb over ulp perturbations of the vertices, the true hop error reached 0.28 of the old delta_hop. So no input searched
+  breaks the old bound: the hole is in the proof, not in a run.
+- The tests therefore check the bounds against the worst case the model allows, and the model's premise, `Place`'s error, against exact arithmetic.
+  - `PolyhedralGeodesicBoundTests.HopError_CoversTheWorstPlacementTheModelAllows` places A and B at the worst displacement of (1), turned against each other.
+    It fails on the old bound for every short child edge it draws.
+  - `Place_ErrsByAtMostItsBound_AgainstExactArithmetic` covers random faces, slivers and adversarial ulp walks, and the length.
+  - `HopError_BoundsTheTrueHop_OfRealFaces` uses real faces, as in the probe, at 2^k scales.
+  - The emission and collapse bounds have their own cases.
