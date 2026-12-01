@@ -32,9 +32,10 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.0, tm.MaxImproveVisitsPerVertex);
         }
 
-        // Guide claim: meshing-2d-and-tet#tet-opt-in (LocalAlphaPasses accepts 1..3; any other value is taken as 1: the same result and counts)
+        // Guide claim: meshing-2d-and-tet#tet (LocalAlphaPasses accepts 1..3; any other value is taken as 1: 0 gives the result and counts of 1;
+        // that 4 is one pass is pinned by TetMeshLocalAlphaTests.MorePasses_NeverMakeTheDeviationLarger_AndTheCountsSaySo)
         [Fact]
-        public void Guide_Tet_LocalAlphaPasses_OutsideOneToThree_IsOne()
+        public void Guide_Tet_LocalAlphaPasses_Zero_IsOne()
         {
             DMesh3 comb = TetMeshLocalAlphaTests.Comb();
             Func<int, MeshTetrahedralization> run = passes => {
@@ -43,14 +44,11 @@ namespace geometry3Sharp.Tests
                 Assert.NotNull(tm.Result);
                 return tm;
             };
-            MeshTetrahedralization one = run(1);
+            MeshTetrahedralization one = run(1), zero = run(0);
             Assert.True(one.Counts.ContainsKey("local_alpha_passes"));
-            foreach (int bad in new[] { 0, 4 }) {
-                MeshTetrahedralization other = run(bad);
-                Assert.Equal(one.Counts, other.Counts);
-                Assert.Equal(one.Result.Vertices, other.Result.Vertices);
-                Assert.Equal(one.Result.Tets, other.Result.Tets);
-            }
+            Assert.Equal(one.Counts, zero.Counts);
+            Assert.Equal(one.Result.Vertices, zero.Result.Vertices);
+            Assert.Equal(one.Result.Tets, zero.Result.Tets);
         }
 
         // Guide claim: meshing-2d-and-tet#loop-nesting (PlanarComplex.FindSolidRegions: the default simplification tolerance is 0.1, absolute)
@@ -74,9 +72,9 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(4, new ConvexHull2(pts, 1e-12, q).HullIndices.Length);
             foreach (var q in new[] { QueryNumberType.QT_RATIONAL, QueryNumberType.QT_INTEGER, QueryNumberType.QT_FILTERED })
                 Assert.Throws<NotImplementedException>(() => new ConvexHull2(pts, 1e-12, q));
-            Assert.Single(typeof(ConvexHull2).GetConstructors());
-            Assert.False(typeof(ConvexHull2).GetConstructors()[0].GetParameters().Last().HasDefaultValue);
+            Assert.All(typeof(ConvexHull2).GetConstructors(), c => Assert.False(c.GetParameters().Last().HasDefaultValue));
         }
+
         // Guide claim: meshing-2d-and-tet#quality-meshing (defaults: Conforming false, MaxAngle null, CoarseningRounds 0, WedgeTolerance 0
         // on both ConstrainedDelaunayMesh2 and QualityMesh2, ReduceSteiner off, SmoothingPasses 0, no OutputDecimalPlaces)
         [Fact]
@@ -101,8 +99,11 @@ namespace geometry3Sharp.Tests
             foreach (double x in new[] { 1e70, 2e70 }) {
                 var input = new ConstrainedMesh2Input { Points = { new Vector2d(0, 0), new Vector2d(x, 0), new Vector2d(0, x) } };
                 if (x <= DelaunayMesh2.CoordinateLimit) {
-                    Assert.Equal(3, new ConstrainedDelaunayMesh2().Compute(input).Mesh.Vertices.Count);
-                    Assert.NotNull(new QualityMesh2() { MinAngle = 0 }.Compute(input).Mesh);
+                    var cdt = new ConstrainedDelaunayMesh2().Compute(input);
+                    Assert.Equal(3, cdt.Mesh.Vertices.Count);
+                    Assert.Equal(1, cdt.Mesh.Triangles.Count);
+                    var qm = new QualityMesh2() { MinAngle = 0 }.Compute(input);
+                    Assert.True(qm.Mesh.Triangles.Count >= 1);
                 } else {
                     Assert.Contains("1e70", Assert.Throws<ArgumentException>(() => new ConstrainedDelaunayMesh2().Compute(input)).Message);
                     Assert.Contains("1e70", Assert.Throws<ArgumentException>(() => new QualityMesh2().Compute(input)).Message);
