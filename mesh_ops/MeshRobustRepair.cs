@@ -831,7 +831,7 @@ namespace gs
             double iou;
             if (input.TriangleCount == 0)
                 return double.NaN;
-            var inputSolid = new MeshRepairMetrics.SolidReference(input);
+            var inputSolid = new MeshRepairMetrics.SolidReference(WithoutFlatSheets(input));
             var resultSolid = MeshRepairMetrics.SolidReference.Unoriented(result);
             MeshRepairMetrics.VolumeIoUAtLeast(inputSolid, resultSolid, MinVolumeIoU > 0 ? MinVolumeIoU : 0.99, out iou, useCells: SampleCellsInVolumeCheck, childBudget: SampleCellsChildBudget);
             return iou;
@@ -1674,10 +1674,7 @@ namespace gs
         // largest connected component, not to all triangles (CheckLostComponents does that, and skips a small part next to a far one)
         bool lost_part(DMesh3 input, DMesh3 res)
         {
-            if (inputSolid == null || inputSolidOf != input) {
-                inputSolid = new MeshRepairMetrics.SolidReference(input);
-                inputSolidOf = input;
-            }
+            input_solid(input);
             var resultSolid = MeshRepairMetrics.SolidReference.Unoriented(res);
             return MeshRepairMetrics.LostComponents(inputSolid, resultSolid.Inside, relativeToLargest: true) > 0;
         }
@@ -1690,10 +1687,7 @@ namespace gs
             if (MinVolumeIoU <= 0)
                 return "";      // (no volume checks at all)
             // (the input's solid once per Apply(), the result's once for both checks)
-            if (inputSolid == null || inputSolidOf != input) {
-                inputSolid = new MeshRepairMetrics.SolidReference(input);
-                inputSolidOf = input;
-            }
+            input_solid(input);
             var resultSolid = MeshRepairMetrics.SolidReference.Unoriented(res);
             var stats = new MeshRepairMetrics.VolumeCheckStats { SortSamplesByMorton = BenchmarkSortVolumeSamplesByMorton };
             VolumeCheckStats.Add(stats);
@@ -1705,6 +1699,15 @@ namespace gs
         }
         MeshRepairMetrics.SolidReference inputSolid;
         DMesh3 inputSolidOf;
+        // the input's solid of the volume checks, once per Apply(): its flat open components left out (WithoutFlatSheets, #2010)
+        MeshRepairMetrics.SolidReference input_solid(DMesh3 input)
+        {
+            if (inputSolid == null || inputSolidOf != input) {
+                inputSolid = new MeshRepairMetrics.SolidReference(WithoutFlatSheets(input));
+                inputSolidOf = input;
+            }
+            return inputSolid;
+        }
 
         // the wrap simplified within half the offset, without self-intersections; null if that is not clean or certified
         DMesh3 simplify_wrap(DMesh3 wrap, double offset, DMesh3 input)
@@ -2368,6 +2371,41 @@ namespace gs
             }
             qualifying.ExceptWith(other);
             return qualifying;
+        }
+
+        /// <summary>
+        /// input without its flat open components (#2010): those whose capped volume is numerically zero (CappedZeroVolume; the components
+        /// that do not qualify in ProvenancePositions). The input's solid of the volume checks is where the generalized winding number
+        /// exceeds 0.5. An open sheet adds up to about +-0.5 next to it, so two crossing flat sheets, oriented alike, read as a solid in the
+        /// wedge between them (the unit box with two crossing sheets through its top: IoU 0.94 of the box against that reading, in every
+        /// frame, so the exact resolve's box was refused and the solidify grid, which depends on the frame, was taken). A flat sheet has no
+        /// solid (its capped pseudo-solid is dropped before the resolve's union, DropThinComponents), so it adds none to the reference
+        /// either. input itself if it has no boundary edge, no such component, or only such components (then there is no solid either way)
+        /// </summary>
+        internal static DMesh3 WithoutFlatSheets(DMesh3 input)
+        {
+            bool open = false;
+            foreach (int eid in input.BoundaryEdgeIndices()) {
+                open = true;
+                break;
+            }
+            if (open == false)
+                return input;
+            var comps = new MeshConnectedComponents(input);
+            comps.FindConnectedT();
+            var cap = new CapBuffers();
+            List<int> flat = null;
+            for (int c = 0; c < comps.Count; ++c) {
+                int[] tris = comps.Components[c].Indices;
+                if (CappedZeroVolume(input, tris, cap))
+                    (flat = flat ?? new List<int>()).AddRange(tris);
+            }
+            if (flat == null || flat.Count == input.TriangleCount)
+                return input;
+            var m = new DMesh3(input);
+            foreach (int t in flat)
+                m.RemoveTriangle(t, false);
+            return m;
         }
 
         // the buffers of CappedZeroVolume, reused across the components of one ProvenancePositions
