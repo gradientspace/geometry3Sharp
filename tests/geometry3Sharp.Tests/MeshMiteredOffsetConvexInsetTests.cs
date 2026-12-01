@@ -548,5 +548,94 @@ namespace geometry3Sharp.Tests
             Assert.True(Math.Abs(topFast - topGeneral) <= 1e-3 * d, $"top {topFast:R} against {topGeneral:R}: {(topFast - topGeneral) / d:F3} d");
             Assert.InRange(Invariance.Volume(fast.Result), Invariance.Volume(general.Result) * (1 - 1e-9), Invariance.Volume(general.Result) * (1 + 1e-9));
         }
+
+        // the plane check of the result (review B1): with every patch forced to one plane (the flatness test skipped) the tent of 9e-6 over d = 1e-5 is cut 0.9 d too deep, and no
+        // vertex of the result sees it (the maximum of the distance is inside a facet); the check of the input vertices of each plane's faces does, and the general path runs
+        [Theory]
+        [InlineData(9e-6, 1e-5)]
+        [InlineData(5e-6, 1e-5)]
+        [InlineData(9e-6, 1e-4)]
+        public void BulgingPatch_WithOnePlanePerPatchForced_TheResultIsRefusedAndTheGeneralPathRuns(double h, double d)
+        {
+            DMesh3 tent = BoxWithTent(h);
+            var general = Inset(tent, d, fast: false);
+            var op = new MeshMiteredOffset { Mesh = tent, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetForcePatchPlanes = true };
+            Assert.True(op.Compute(), op.Error);
+            Assert.True(op.ConvexInsetFellBack);
+            Assert.False(op.UsedConvexInset);
+            Assert.Equal("", Invariance.Difference(general.Result, op.Result));
+        }
+
+        // the slab of half thickness h far from the origin: the world coordinates are multiples of the ulp 2^-30 (5.6e6), the inset d = 1075 ulp is above 1024 ulp; tau is then the cap
+        // 1e-2 d (64 ulp would be 6 % d), above the weld 1e-3 d
+        static DMesh3 Translated(DMesh3 m, double t)
+        {
+            var r = new DMesh3(m);
+            foreach (int v in r.VertexIndices().ToList()) r.SetVertex(v, r.GetVertex(v) + new Vector3d(t, t, t));
+            return r;
+        }
+
+        const double Ulp56 = 1.0 / (1 << 30);     // the ulp of coordinates in [2^22, 2^23)
+
+        // the emptiness margin is max(1e-3 d, tau): a slab thinner than d by 5 ulp (4.7e-9: above 1e-3 d = 1e-9, below tau = 1e-8) is empty only within the margin, so the general path decides;
+        // a margin of 1e-3 d alone would call it empty
+        [Fact]
+        public void EmptyInset_ByLessThanTau_InAFarFrame_IsLeftToTheGeneralPath()
+        {
+            double d = 1075 * Ulp56, h = 1070 * Ulp56;
+            DMesh3 slab = Translated(DegenerateFamilies.Box(new Vector3d(-1, -1, -h), new Vector3d(1, 1, h)), 5.6e6);
+            var fast = Inset(slab, d);
+            var general = Inset(slab, d, fast: false);
+            Assert.False(fast.UsedConvexInset);
+            Assert.Equal(general.Status, fast.Status);
+        }
+
+        // the cap 1e-2 d of tau: at d = 1075 ulp the term 64 ulp is 6 % d; a box whose outer distance is about 3 % d (a dimple of 1.5 % d) is not convex within 1e-2 d and takes the general path;
+        // without the cap tau would be 6 % d and the fast path would take it
+        [Fact]
+        public void TauIsCappedAtAHundredthOfD_AnOuterDistanceOfThreePercentTakesTheGeneralPath()
+        {
+            double d = 1075 * Ulp56;
+            DMesh3 dimple = Translated(BoxWithDimple(0.015 * d), 5.6e6);
+            double outer = OuterDistance(dimple);
+            Assert.True(outer > 0.02 * d && outer < 64 * Ulp56, $"outer {outer / d:F3} d");
+            var op = Inset(dimple, d);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, op.Status);
+            Assert.False(op.UsedConvexInset);
+        }
+
+        // the vertex bounds of the result are tight: d - tau - weld to d + tau + weld, much narrower than the 0.9 d / 1.1 d window of the general checks. A box inset by 0.2 with its
+        // vertices scaled by 1.01 (4 % d shallower) or 0.99 (4 % d deeper) is refused, and the general path's result is returned
+        [Theory]
+        [InlineData(1.01)]
+        [InlineData(0.99)]
+        public void AResultFourPercentOffTheDistance_IsRefused(double scale)
+        {
+            DMesh3 box = Box(1, 1, 1);
+            var general = Inset(box, 0.2, fast: false);
+            var op = new MeshMiteredOffset { Mesh = box, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.2 };
+            op.ConvexInsetResultHook = c => { var bad = new DMesh3(c); foreach (int v in bad.VertexIndices().ToList()) bad.SetVertex(v, bad.GetVertex(v) * scale); return bad; };
+            Assert.True(op.Compute(), op.Error);
+            Assert.True(op.ConvexInsetFellBack);
+            Assert.False(op.UsedConvexInset);
+            Assert.Equal("", Invariance.Difference(general.Result, op.Result));
+        }
+
+        // in the far frame tau is 1e-2 d, so a result 0.5 % d off the distance (above the weld 1e-3 d, below tau) is still accepted: the bounds of the result are d +- (tau + weld), not d +- weld
+        [Theory]
+        [InlineData(0.0)]
+        [InlineData(1.0)]
+        [InlineData(-1.0)]
+        public void AResultHalfAPercentOffTheDistance_InAFarFrame_IsAcceptedWithinTau(double sign)
+        {
+            double d = 1075 * Ulp56, t = 5.6e6;
+            DMesh3 box = Translated(Box(1, 1, 1), t);
+            var op = new MeshMiteredOffset { Mesh = box, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d };
+            // (the hook sees the work frame, a power-of-two scaling of the world: the box's centre is the centroid of its vertices)
+            op.ConvexInsetResultHook = c => { var r = new DMesh3(c); var c0 = Vector3d.Zero; foreach (int v in r.VertexIndices()) c0 += r.GetVertex(v); c0 /= r.VertexCount; foreach (int v in r.VertexIndices().ToList()) r.SetVertex(v, c0 + (r.GetVertex(v) - c0) * (1 + sign * 0.005 * d)); return r; };
+            Assert.True(op.Compute(), op.Error);
+            Assert.True(op.UsedConvexInset, "fell back: " + op.ConvexInsetFellBack + " status " + op.Status + " " + op.Error);
+            Assert.False(op.ConvexInsetFellBack);
+        }
     }
 }

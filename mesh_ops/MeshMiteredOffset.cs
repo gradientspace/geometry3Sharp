@@ -125,6 +125,9 @@ namespace gs
         // coordinate by at most half an ulp, a vertex by at most sqrt(3)/2 ulp; the plane of a face through three such corners moves at a vertex of the face's
         // diameter L and smallest altitude w by at most (1 + 2 L / w) times that, so a face of L / w up to 36 (the cone of #1806 has 16, a measured 7.3 ulp in the
         // rotated, scale 1e-3, UTM frame: 6.8e-9 at coordinates of 5.6e6) is covered by 64 ulp, a power of two; slenderer faces take the general path, which is never wrong.
+        // The convexity test checks every vertex against every face, so the length that matters is not the face's own diameter but the distance from the face to the tested
+        // vertex, up to the extent of the patch or the solid: the plane's error grows with that lever arm, and a large gridded patch far from the origin (a UTM terrain top) has
+        // an outer distance above 64 ulp and takes the general path, which is slow there but correct.
         // The cap 1e-2 d: Compute accepts Distance down to 1024 ulp, where 64 ulp would be 6 % d, as large as the 5 % of d the rounding repair may move vertices.
         internal const double ConvexInsetToleranceFactor = 1e-6;
         internal const double ConvexInsetUlpMultiplier = 64;
@@ -142,6 +145,8 @@ namespace gs
         internal double ConvexInsetTolerance = ConvexInsetToleranceFactor;
         /// <summary> (tests) the ulp multiplier of the convexity tolerance (default <see cref="ConvexInsetUlpMultiplier"/>; 0 with ConvexInsetTolerance 0: the exact test). </summary>
         internal double ConvexInsetUlps = ConvexInsetUlpMultiplier;
+        /// <summary> (tests) true: every coplanar patch gets one plane even where it bulges (the flatness test of the fast path is skipped), so that the plane check of the result is what must catch the bulge. </summary>
+        internal bool ConvexInsetForcePatchPlanes;
         double convexNoiseWork;      // the ulp of the largest world coordinate in the work frame (set by Compute)
         /// <summary> (tests) set after <see cref="Compute"/>: the result came from the convex fast path. </summary>
         internal bool UsedConvexInset;
@@ -928,6 +933,7 @@ namespace gs
             // faces gets its own plane, with its own unit normal through its own least corner, as the general path extrudes every triangle from its own position
             var planeNormal = new List<Vector3d>();
             var planeBase = new List<double>();
+            var planeSrc = new List<int[]>();      // the input vertices each plane stands for
             var patchTris = new Dictionary<int, List<int>>();
             var patchOrder = new List<int>();
             double maxCoord = 0;
@@ -944,17 +950,20 @@ namespace gs
                 var list = patchTris[pid];
                 Vector3d n = faceNormal[list[0]];
                 double least = double.MaxValue, most = double.MinValue;
+                var srcVerts = new HashSet<int>();
                 foreach (int t in list) {
                     Index3i f = tris[t];
                     foreach (int v in new[] { f.a, f.b, f.c }) {
+                        srcVerts.Add(v);
                         double h = n.Dot(workVerts[v]);
                         least = Math.Min(least, h);
                         most = Math.Max(most, h);
                     }
                 }
-                if (most - least <= tau) {
+                if (ConvexInsetForcePatchPlanes || most - least <= tau) {
                     planeNormal.Add(n);
                     planeBase.Add(least);
+                    { var sa = new int[srcVerts.Count]; srcVerts.CopyTo(sa); planeSrc.Add(sa); }
                     continue;
                 }
                 foreach (int t in list) {
@@ -963,6 +972,7 @@ namespace gs
                     Vector3d nt1 = (b - a).Cross(c - a).Normalized;
                     planeNormal.Add(nt1);
                     planeBase.Add(Math.Min(nt1.Dot(a), Math.Min(nt1.Dot(b), nt1.Dot(c))));
+                    planeSrc.Add(new[] { f.a, f.b, f.c });
                 }
             }
             var normals = planeNormal.ToArray();
@@ -995,7 +1005,8 @@ namespace gs
             if (candidate == null || candidate.TriangleCount == 0
                 || MeshRobustRepair.NotCleanReason(candidate, checkSelfIntersections: true) != ""
                 || !verify_result_distances_core(candidate, workMesh, null, dWork, Mode, MiterLimit, Cancellation, out _, out _)
-                || !convex_result_not_too_deep(candidate, workMesh, dWork, tau + 2 * ConvexInsetWeldFactor * dWork)) {
+                || !convex_result_distances_ok(candidate, workMesh, dWork, tau + ConvexInsetWeldFactor * dWork)
+                || !convex_planes_not_too_deep(workVerts, normals, bases, planeSrc, dWork, tau + ConvexInsetWeldFactor * dWork)) {
                 if (is_cancelled())
                     return false;
                 ConvexInsetFellBack = true;
@@ -1005,16 +1016,34 @@ namespace gs
             return true;
         }
 
-        // every vertex of the fast result is at most d + slack from the input (the nearest triangle, plus the rounding of the distance, 64 ulp of the coordinate size)
-        static bool convex_result_not_too_deep(DMesh3 resWork, DMesh3 inputWork, double dWork, double slack)
+        // the vertices of the fast result are at the distance d from the input, within slack (tau and the weld) and the rounding of the distance (64 ulp of the coordinate size):
+        // not deeper than d + slack (nearest triangle) and not shallower than d - slack. The distance from a point of a convex solid to its boundary is concave, so its minimum
+        // over a facet is at the facet's vertices and this lower bound is sufficient; the maximum can lie inside a facet, which convex_planes_not_too_deep covers.
+        static bool convex_result_distances_ok(DMesh3 resWork, DMesh3 inputWork, double dWork, double slack)
         {
             var tree = new DMeshAABBTree3(inputWork, autoBuild: true);
             foreach (int vid in resWork.VertexIndices()) {
                 Vector3d v = resWork.GetVertex(vid);
                 tree.FindNearestTriangleByClosestPoint(v, out double dist);
                 double ulpSlack = ExactPoint3.ScaleB(1.0, pow2_exp(Math.Max(1.0, max_abs(v))) - 46);
-                if (!(dist <= dWork + slack + ulpSlack))
+                if (!(dist <= dWork + slack + ulpSlack) || !(dist >= dWork - slack - ulpSlack))
                     return false;
+            }
+            return true;
+        }
+
+        // the facet of a plane is the inset of the faces it was made from, so every input vertex of those faces must lie within d + slack of the shifted plane (signed distance
+        // along the facet's normal): a patch that bulges above its plane by the sag s is cut s too deep, and only an interior point of the facet, not its vertices, sees it
+        static bool convex_planes_not_too_deep(Vector3d[] workVerts, Vector3d[] normals, double[] bases, List<int[]> planeSrc, double dWork, double slack)
+        {
+            for (int k = 0; k < normals.Length; ++k) {
+                foreach (int v in planeSrc[k]) {
+                    Vector3d p = workVerts[v];
+                    double ulpSlack = ExactPoint3.ScaleB(1.0, pow2_exp(Math.Max(1.0, max_abs(p))) - 46);
+                    // signed distance of p inside the shifted plane n . x = base - d
+                    if (!(normals[k].Dot(p) - (bases[k] - dWork) <= dWork + slack + ulpSlack))
+                        return false;
+                }
             }
             return true;
         }
