@@ -17,27 +17,35 @@ namespace geometry3Sharp.Tests
     /// The 2D steps are checked over the plane's frames (Similarity.All2D: a profile lies in its plane), the 3D steps over
     /// Similarity.All() with the extruded solid placed in the frame; the 2^k scales give the same results bit for bit.
     /// </summary>
-    public class ScenarioS3ProfileSolidTests
+    public class ScenarioS3ProfileSolidTests : IClassFixture<ScenarioS3ProfileSolidTests.Inputs>
     {
+        /// <summary> builds the identity chain once per class, before its tests (its cost is not charged to the first test that needs it) </summary>
+        public sealed class Inputs
+        {
+            public Inputs() { _ = Identity.Value; }
+        }
+
         const double Height = 2;
         // the exact volumes: the profile is 10 x 6 minus the 2 x 3 notch minus the 24-gon of radius 1; the box takes 1.5 x 2 x 1.5
-        // out of the solid, and adds its 10.5 outside it
+        // out of the solid, and adds its 10.5 outside it; the flush box (2 x 2 x 1, faces on the solid's front wall and top) is inside
         static readonly double ProfileArea = 54 - 12 * Math.Sin(Math.PI / 12);
-        static readonly double SolidVolume = Height * ProfileArea, DifferenceVolume = SolidVolume - 4.5, UnionVolume = SolidVolume + 10.5;
+        static readonly double SolidVolume = Height * ProfileArea, DifferenceVolume = SolidVolume - 4.5, UnionVolume = SolidVolume + 10.5,
+            FlushVolume = SolidVolume - 4;
 
         sealed class Chain
         {
             public ConstrainedMesh2 Mesh2;
-            public DMesh3 Solid, Difference, Union, DifferenceImproved, UnionImproved;
-            public RemeshQualityResult DifferenceQuality, UnionQuality;
+            public DMesh3 Solid, Difference, Union, Flush, DifferenceImproved, UnionImproved, FlushImproved;
 
             public IEnumerable<(string step, DMesh3 mesh)> Steps()
             {
                 yield return ("solid", Solid);
                 yield return ("difference", Difference);
                 yield return ("union", Union);
+                yield return ("flush difference", Flush);
                 yield return ("difference improved", DifferenceImproved);
                 yield return ("union improved", UnionImproved);
+                yield return ("flush difference improved", FlushImproved);
             }
         }
 
@@ -72,10 +80,13 @@ namespace geometry3Sharp.Tests
             }
             double expected = ProfileArea * s.Scale * s.Scale;
             // (in a rotated or translated frame the profile's points are rounded: the area matches within that rounding)
-            double tol = s.IsExact || s == Similarity.Identity ? 1e-12 : 1e-6;
-            Assert.True(Math.Abs(area - expected) <= tol * expected, $"area {area} vs {expected}");
+            Assert.True(Math.Abs(area - expected) <= Tolerance(s) * expected, $"area {area} vs {expected}");
             return m;
         }
+
+        // the relative tolerance of a volume or area in frame s: exact in the 2^k frames, else a multiple of the frame's rounding of
+        // the profile's coordinates (12 units across)
+        static double Tolerance(Similarity s) => s.IsExact ? 1e-12 : 100 * s.Resolution(12) / 12;
 
         static double Angle(Vector2d u, Vector2d v) => Math.Atan2(Math.Abs(u.x * v.y - u.y * v.x), u.Dot(v)) * 180 / Math.PI;
 
@@ -121,6 +132,9 @@ namespace geometry3Sharp.Tests
             Assert.True(MeshRobustRepair.NotCleanReason(improved) == "", step + ": " + MeshRobustRepair.NotCleanReason(improved));
             Assert.True(ScenarioInputs.Finite(improved));
             double band = 1e-3 * reference.CachedBounds.DiagonalLength;
+            // every point within the band: the volume changes by at most the band times the area
+            Vector2d va = MeshMeasurements.VolumeArea(reference, reference.TriangleIndices(), reference.GetVertex);
+            Assert.True(Math.Abs(Invariance.Volume(improved) - va.x) <= band * va.y, $"{step}: volume {Invariance.Volume(improved)} vs {va.x}");
             List<Segment3d> a = SharpEdges(reference), b = SharpEdges(improved);
             Assert.True(CurveDistance(b, a) <= band * (1 + 1e-9), step + ": a crease of the result is off the reference's creases");
             Assert.True(CurveDistance(a, b) <= band * (1 + 1e-9), step + ": a crease of the reference was lost");
@@ -138,28 +152,68 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(referenceBefore, reference));
         }
 
-        // the 3D chain in frame s: the identity's extruded solid placed in the frame, the box too
+        // #2064 (in the exact Boolean core, not fixed here): in the rotated frames the flush box's corner on the solid's top front edge
+        // and the edge's point round to one double, a false contact the rounding repair misses (RoundingClean is true). Allowed
+        // here, and only that: closed, finite, the volume, and every self-intersecting pair meets at two vertices of one position
+        static void AssertOnlyIssue2064(DMesh3 m, double expectedVolume, double tolerance, string step)
+        {
+            Assert.Equal(MeshRobustRepair.Defects.SelfIntersections, MeshRobustRepair.FindDefects(m));
+            Assert.True(ScenarioInputs.Finite(m), step + ": not finite");
+            double v = Invariance.Volume(m);
+            Assert.True(Math.Abs(v - expectedVolume) <= tolerance * expectedVolume, $"{step}: volume {v:R} vs {expectedVolume:R}");
+            var coincident = new HashSet<Vector3d>(m.VertexIndices().GroupBy(m.GetVertex).Where(g => g.Count() > 1).Select(g => g.Key));
+            Assert.NotEmpty(coincident);
+            foreach (Index2i pair in MeshRepairMetrics.SelfIntersectionPairs(m)) {
+                Index3i a = m.GetTriangle(pair.a), b = m.GetTriangle(pair.b);
+                bool atTheContact = new[] { a.a, a.b, a.c }.Any(u => coincident.Contains(m.GetVertex(u))) && new[] { b.a, b.b, b.c }.Any(u => coincident.Contains(m.GetVertex(u)));
+                Assert.True(atTheContact, $"{step}: a self-intersection that is not the #2064 contact");
+            }
+        }
+
+        static DMesh3 Boolean(DMesh3 solid, DMesh3 cutter, ExactMeshBoolean.Operations op, string step)
+        {
+            DMesh3 r = ProfileToSolidExample.Boolean(solid, cutter, op, out string error);
+            Assert.True(r != null && error == null, step + ": " + error);
+            return r;
+        }
+
+        static DMesh3 Improved(DMesh3 reference, string step)
+        {
+            DMesh3 before = new DMesh3(reference);
+            RemeshQualityResult q = ProfileToSolidExample.Improve(reference, out DMesh3 improved);
+            AssertImproved(reference, before, improved, q, step);
+            return improved;
+        }
+
+        // the 3D chain in frame s: the identity's extruded solid placed in the frame (the extrusion's own frames: the 2D test), the
+        // boxes too
         static Chain Run(Similarity s)
         {
             var c = new Chain();
             c.Mesh2 = MeshProfile(Similarity.Identity);
             DMesh3 solid = ProfileToSolidExample.Extrude(c.Mesh2, Height);
             c.Solid = Invariance.Transformed(solid, s);
-            DMesh3 cutter = Invariance.Transformed(ProfileToSolidExample.Cutter(), s);
-            double s3 = s.Scale * s.Scale * s.Scale, tol = s.IsExact || s == Similarity.Identity ? 1e-12 : 1e-6;
+            DMesh3 cutter = Invariance.Transformed(ProfileToSolidExample.Cutter(), s), flush = Invariance.Transformed(ProfileToSolidExample.FlushCutter(), s);
+            double s3 = s.Scale * s.Scale * s.Scale, tol = Tolerance(s);
             AssertSolid(c.Solid, SolidVolume * s3, tol, s.Name + " solid");
             DMesh3 solidBefore = new DMesh3(c.Solid), cutterBefore = new DMesh3(cutter);
-            c.Difference = ProfileToSolidExample.Boolean(c.Solid, cutter, ExactMeshBoolean.Operations.Difference);
+            c.Difference = Boolean(c.Solid, cutter, ExactMeshBoolean.Operations.Difference, s.Name + " difference");
             AssertSolid(c.Difference, DifferenceVolume * s3, tol, s.Name + " difference");
-            c.Union = ProfileToSolidExample.Boolean(c.Solid, cutter, ExactMeshBoolean.Operations.Union);
+            c.Union = Boolean(c.Solid, cutter, ExactMeshBoolean.Operations.Union, s.Name + " union");
             AssertSolid(c.Union, UnionVolume * s3, tol, s.Name + " union");
+            // coplanar faces: the flush box shares the planes of the front wall and the top
+            c.Flush = Boolean(c.Solid, flush, ExactMeshBoolean.Operations.Difference, s.Name + " flush difference");
+            bool issue2064 = s.IsRotated && MeshRobustRepair.NotCleanReason(c.Flush) != "";
+            if (issue2064)
+                AssertOnlyIssue2064(c.Flush, FlushVolume * s3, tol, s.Name + " flush difference");
+            else
+                AssertSolid(c.Flush, FlushVolume * s3, tol, s.Name + " flush difference");
             Assert.Equal("", Invariance.Difference(solidBefore, c.Solid));          // the Booleans leave their inputs as they were
             Assert.Equal("", Invariance.Difference(cutterBefore, cutter));
-            DMesh3 dBefore = new DMesh3(c.Difference), uBefore = new DMesh3(c.Union);
-            c.DifferenceQuality = ProfileToSolidExample.Improve(c.Difference, out c.DifferenceImproved);
-            AssertImproved(c.Difference, dBefore, c.DifferenceImproved, c.DifferenceQuality, s.Name + " difference improved");
-            c.UnionQuality = ProfileToSolidExample.Improve(c.Union, out c.UnionImproved);
-            AssertImproved(c.Union, uBefore, c.UnionImproved, c.UnionQuality, s.Name + " union improved");
+            c.DifferenceImproved = Improved(c.Difference, s.Name + " difference improved");
+            c.UnionImproved = Improved(c.Union, s.Name + " union improved");
+            // (the quality pass needs a clean reference: not on the #2064 result)
+            c.FlushImproved = issue2064 ? null : Improved(c.Flush, s.Name + " flush difference improved");
             return c;
         }
 
@@ -198,7 +252,8 @@ namespace geometry3Sharp.Tests
             ConstrainedMesh2 m = MeshProfile(s);
             // the solid in the frame's plane (z of the frame's translation), Height scaled
             DMesh3 solid = ProfileToSolidExample.Extrude(m, Height * s.Scale, s.Translation.z);
-            double tol = s.IsExact || s == Similarity.Identity ? 1e-12 : 1e-6;
+            Assert.NotNull(solid);
+            double tol = Tolerance(s);
             AssertSolid(solid, SolidVolume * s.Scale * s.Scale * s.Scale, tol, s.Name + " extruded");
             if (s.IsExact) {
                 ConstrainedMesh2 id = Identity.Value.Mesh2;
@@ -224,18 +279,21 @@ namespace geometry3Sharp.Tests
             Assert.Equal(a.Mesh2.Triangles, first.Triangles);
         }
 
-        // the Booleans and the quality pass forced serial give the parallel results (the 2D mesher and the extrusion are serial)
+        // the Booleans forced serial give the parallel results, ids and order included, and so do three parallel runs (the
+        // quality pass and the 2D mesher have no parallel path; the extrusion's parallel normals are not used by its positions)
         [Fact]
-        public void Chain_SerialEqualsParallel()
+        public void Booleans_SerialEqualsParallel()
         {
             Chain p = Identity.Value;
-            DMesh3 cutter = ProfileToSolidExample.Cutter();
-            DMesh3 d = ScenarioParts.Serial(() => ProfileToSolidExample.Boolean(p.Solid, cutter, ExactMeshBoolean.Operations.Difference));
-            DMesh3 u = ScenarioParts.Serial(() => ProfileToSolidExample.Boolean(p.Solid, cutter, ExactMeshBoolean.Operations.Union));
-            Assert.Equal("", Invariance.GeometricDifference(p.Difference, d));
-            Assert.Equal("", Invariance.GeometricDifference(p.Union, u));
-            DMesh3 improved = ScenarioParts.Serial(() => { ProfileToSolidExample.Improve(p.Difference, out DMesh3 m); return m; });
-            Assert.Equal("", Invariance.GeometricDifference(p.DifferenceImproved, improved));
+            foreach (var (op, cutter, expected) in new[] {
+                (ExactMeshBoolean.Operations.Difference, ProfileToSolidExample.Cutter(), p.Difference),
+                (ExactMeshBoolean.Operations.Union, ProfileToSolidExample.Cutter(), p.Union),
+                (ExactMeshBoolean.Operations.Difference, ProfileToSolidExample.FlushCutter(), p.Flush) }) {
+                DMesh3 serial = ScenarioParts.Serial(() => Boolean(p.Solid, cutter, op, "serial"));
+                Assert.Equal("", Invariance.Difference(expected, serial));
+                for (int i = 0; i < 3; ++i)
+                    Assert.Equal("", Invariance.Difference(expected, Boolean(p.Solid, cutter, op, "parallel")));
+            }
         }
     }
 }
