@@ -72,6 +72,43 @@ namespace geometry3Sharp.Tests
             Assert.True(deepest <= tol + eps, $"{name}: {deepest / tol} Tolerances inside");
         }
 
+        // a chord of the full length of the fix (2 sqrt(tol (2 D - tol)), here 0.999999 of it so that the edge is not split): one chord,
+        // at most Tolerance inside and using it (the cases above split the edge PQ on the fixed code)
+        [Theory]
+        [InlineData(0.128)]
+        [InlineData(0.01 / 8)]
+        public void ExactFullLengthChord_OneChord_AtMostToleranceInside(double tolOverD)
+        {
+            double d = 8, tol = tolOverD * d, l = 2 * Math.Sqrt(tol * (2 * d - tol));
+            var safety = new TerrainSafetyLines(FullChordTriangle(d, 0.999999 * l), new[] { new List<Vector3d> { Vector3d.Zero } }, d) { Tolerance = tol };
+            Assert.True(safety.Compute(), safety.Error);
+            double deepest = DeepestInside(safety, Vector2d.Zero, d, out int segments);
+            Assert.Equal(1, segments);
+            Assert.True(deepest <= tol, $"{deepest / tol} Tolerances inside");
+            Assert.True(deepest > 0.99 * tol, $"{deepest / tol} Tolerances inside: the chord does not use the Tolerance");
+        }
+
+        // Guaranteed mode draws the line at the level D + Tolerance, its chords at most Tolerance inside the level, so on the safe side
+        // (MinLineDistance >= SafetyDistance, also when not certified). The same first-order length let a chord of the full length dip
+        // below D: Tolerance 0.145 D (above level / 8, the cap applied) and a chord of 0.99 level went 0.005 D inside D
+        [Theory]
+        [MemberData(nameof(Similarity.Names2D), MemberType = typeof(Similarity))]
+        public void Guaranteed_FullLengthChord_StaysOnTheSafeSide(string name)
+        {
+            Similarity s = Similarity.ByName(name);
+            double d = s.ApplyLength(8), tol = 0.145 * d, level = d + tol;
+            Vector3d source = s.Apply(Vector3d.Zero);
+            DMesh3 terrain = Invariance.Transformed(FullChordTriangle(8 + 0.145 * 8, 0.99 * (8 + 0.145 * 8)), s);
+            var safety = new TerrainSafetyLines(terrain, new[] { new List<Vector3d> { source } }, d) {
+                Mode = TerrainSafetyLines.Modes.Guaranteed, Tolerance = tol, ExcessTolerance = double.PositiveInfinity };
+            Assert.True(safety.Compute(), safety.Error);
+            double deepest = DeepestInside(safety, source.xy, d, out int segments);
+            Assert.True(segments > 0, name);
+            double eps = 64 * s.Resolution(10) * s.Scale;
+            Assert.True(safety.MinLineDistance >= d - eps, $"{name}: MinLineDistance {safety.MinLineDistance / d} D");
+            Assert.True(deepest <= eps, $"{name}: {deepest / d} D inside SafetyDistance");
+        }
+
         // the 2^k frames give the same lines, scaled, bit for bit
         [Fact]
         public void FullLengthChord_PowerOfTwoScales_BitForBit()

@@ -829,7 +829,9 @@ namespace gs
             // Tolerance for a chord of up to 2 sqrt(Tolerance (2 SafetyDistance - Tolerance)) (exact, not the first-order
             // len^2 / (8 SafetyDistance), which let a chord of that length go Tolerance^2 / (2 SafetyDistance) further, and
             // 0.134 SafetyDistance where the cap below applied for a Tolerance above SafetyDistance / 8); a chord inside a
-            // triangle is at most its longest edge: edges near the sources are split down to that length, and at most to
+            // triangle is at most its longest edge: the edges the line can cross (midpoint within SafetyDistance plus half the
+            // edge) are split down to that length (the third edge of a crossed triangle is not tested for this by itself; a random
+            // search of 2M triangles found its chord at most 0.967 Tolerances inside), and at most to
             // SafetyDistance (a chord of SafetyDistance has a sagitta of 0.134 SafetyDistance, below a Tolerance from SafetyDistance on)
             double maxLength = MaxChordLength(SafetyDistance, tol);
             if (has_outliers(SafetyDistance) || refinement_too_large(SafetyDistance, maxLength))
@@ -853,7 +855,9 @@ namespace gs
         internal static double MaxChordLength(double d, double tol)
         {
             if (!(tol < d)) return d;
-            return Math.Min(2 * Math.Sqrt(tol * (2 * d - tol)), d);
+            // in units of d: no underflow or overflow of tol (2 d - tol) at extreme scales, and exact under a scaling by 2^k
+            double t = tol / d;
+            return d * Math.Min(2 * Math.Sqrt(t * (2 - t)), 1);
         }
 
         bool compute_guaranteed()
@@ -864,8 +868,9 @@ namespace gs
             if (!(excessTol > 0)) return fail(Statuses.InvalidInput, "ExcessTolerance must be positive (Guaranteed)");
             // as Horizontal, with the 3D distance (a lower bound of the distance along the terrain); the
             // chords between the line points lie at most Tolerance inside the level, so outside SafetyDistance
+            // (the exact chord length, #2028: the first-order sqrt(8 level tol) let them dip below it)
             double level = SafetyDistance + tol;
-            double maxLength = Math.Min(Math.Sqrt(8 * level * tol), level);
+            double maxLength = MaxChordLength(level, tol);
             if (has_outliers(level))
                 return false;
             if (refinement_too_large(level, maxLength))
