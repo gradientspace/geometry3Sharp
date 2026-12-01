@@ -621,6 +621,7 @@ namespace gs
         // the state and outputs an Apply() starts from (also an instance that repairs a cluster)
         void reset_apply_state()
         {
+            CurvedSheetsCapped = CurvedSheetCapsRefused = 0;
             lostPartInput = null;
             wrapGuardInput = null;
             farParts = false;
@@ -2811,7 +2812,8 @@ namespace gs
         internal int CurvedSheetCapsRefused { get; private set; }
 
         /// <summary>
-        /// #2011: caps the qualifying curved open sheets of mesh before the repair stage, in place; returns how many. The repair stage's hole fill
+        /// #2011: caps the qualifying curved open sheets of mesh before the repair stage, in place (the caps stay in Mesh also where Apply()
+        /// is false or cancelled, as the repair stage's own changes do); returns how many. The repair stage's hole fill
         /// (MinimalHoleFill, MeshAutoRepair) chooses its triangulation by floating-point comparisons against absolute tolerances, so on a
         /// non-planar loop with near ties (a half-cylinder sheet) it chose a different fill in each frame, a thin lens hugging the sheet, and
         /// the resolve kept frame-dependent pieces of it. Here a component is capped if it is open, qualifies (its capped volume is not
@@ -2897,40 +2899,36 @@ namespace gs
             }
             int capped = 0;
             foreach (CapPlan plan in plans) {
-                var added = new List<int>();
                 var ids = new int[plan.Centroids.Count];
                 for (int k = 0; k < ids.Length; ++k)
                     ids[k] = mesh.AppendVertex(plan.Centroids[k]);
-                bool ok = true;
                 foreach (Index3i t in plan.Triangles) {
-                    int tid = mesh.AppendTriangle(plan.Id(t.a, ids), plan.Id(t.b, ids), plan.Id(t.c, ids));
-                    if (tid < 0) {
-                        ok = false;
-                        break;
-                    }
-                    added.Add(tid);
+                    // (cap_valid appended the same triangles to a copy of the component; the mesh refuses one only at an edge with two
+                    // triangles already, and the cap's edges are the component's boundary edges, which no other component shares, and edges
+                    // at the new centroids: unreachable)
+                    if (mesh.AppendTriangle(plan.Id(t.a, ids), plan.Id(t.b, ids), plan.Id(t.c, ids)) < 0)
+                        throw new InvalidOperationException("MeshRobustRepair.CapCurvedSheets: a valid cap was refused by the mesh");
                 }
-                if (ok) {
-                    ++capped;
-                } else {
-                    // (an edge the mesh refuses, eg one that another component shares: the component stays open)
-                    foreach (int tid in added)
-                        mesh.RemoveTriangle(tid, false);
-                    foreach (int v in ids)
-                        if (mesh.IsVertex(v) && mesh.GetVtxEdgeCount(v) == 0)
-                            mesh.RemoveVertex(v, false);
-                    ++refused;
-                }
+                ++capped;
             }
             return capped;
         }
 
-        // whether a boundary vertex of the component tris (number c in componentOf) lies on a triangle of another open component: closer
-        // than a hundredth of the shortest edge of positive length at the vertex (the weld scale of OrientedReference). (A closed component
-        // is a solid of its own: a sheet that touches it is no patch of it)
+        // whether a boundary vertex of the component tris (number c in componentOf) lies on a triangle of another open component, or on a
+        // triangle of its own component that is not incident to it (an unwelded seam): closer than a hundredth of the shortest edge of
+        // positive length at the vertex (the weld scale of OrientedReference). (A closed component is a solid of its own: a sheet that
+        // touches it is no patch of it)
         static bool boundary_touches_other(DMesh3 mesh, int[] tris, int c, int[] componentOf, bool[] open, DMeshAABBTree3 tree)
         {
-            tree.TriangleFilterF = t => componentOf[t] != c && open[componentOf[t]];
+            int current = -1;
+            // (another open component, or a triangle of this one that is not incident to the vertex: an unwelded seam, eg the columns u = 0
+            // and u = 1 of a UV sphere a rounding apart, which the repair stage's weld joins)
+            tree.TriangleFilterF = t => {
+                if (componentOf[t] != c)
+                    return open[componentOf[t]];
+                Index3i tv = mesh.GetTriangle(t);
+                return tv.a != current && tv.b != current && tv.c != current;
+            };
             try {
                 var seen = new HashSet<int>();
                 foreach (int t in tris) {
@@ -2941,6 +2939,7 @@ namespace gs
                         foreach (int v in new[] { tv[k], tv[(k + 1) % 3] }) {
                             if (seen.Add(v) == false)
                                 continue;
+                            current = v;
                             if (on_filtered_triangle(mesh, v, tree))
                                 return true;
                         }

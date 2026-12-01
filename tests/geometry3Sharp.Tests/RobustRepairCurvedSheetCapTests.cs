@@ -207,31 +207,121 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ARefusedCap_TheRepairTakesItsFormerPath()
         {
-            // through MeshRobustRepair: the saddle is refused (the repair stage fills it, as before), the half-cylinder capped; the results
-            // are clean where Apply() is true
+            // through MeshRobustRepair: the saddle is refused, the repair stage fills it as before; the result is clean
             var r = new MeshRobustRepair(BoxWithSaddle());
-            bool ok = r.Apply();
+            Assert.True(r.Apply(), r.ResultReason);
             Assert.Equal(0, r.CurvedSheetsCapped);
             Assert.Equal(1, r.CurvedSheetCapsRefused);
-            if (ok)
-                Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Mesh));
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Mesh));
+            Assert.True(r.Mesh.IsClosed());
+        }
+
+        [Fact]
+        public void TheCounts_AreThoseOfTheLastApply()
+        {
             var c = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet());
             Assert.True(c.Apply());
             Assert.Equal(1, c.CurvedSheetsCapped);
             Assert.Equal(0, c.CurvedSheetCapsRefused);
-            // (with RepairF the caller's repair stage owns the fill: nothing is capped)
-            var f = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { RepairF = x => new DMesh3(x) };
-            f.Apply();
-            Assert.Equal(0, f.CurvedSheetsCapped);
-            // (and with ConfigureRepair its settings, eg HoleFillMode)
-            var g = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { ConfigureRepair = x => x.HoleFillMode = MeshAutoRepair.HoleFillModes.Smoothed };
-            g.Apply();
-            Assert.Equal(0, g.CurvedSheetsCapped);
-            // (reuse: the counts are those of the last Apply())
             c.Mesh = UnitBox();
             Assert.True(c.Apply());
             Assert.Equal(0, c.CurvedSheetsCapped);
             Assert.Equal(0, c.CurvedSheetCapsRefused);
+            // (also where Apply() returns before the repair: a diagonal that is not finite)
+            c.Mesh = RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet();
+            Assert.True(c.Apply());
+            Assert.Equal(1, c.CurvedSheetsCapped);
+            DMesh3 far = UnitBox();
+            far.SetVertex(0, new Vector3d(1e300, 0, 0));
+            c.Mesh = far;
+            Assert.False(c.Apply());
+            Assert.Equal(MeshRobustRepair.ScaleNotFinite, c.ResultReason);
+            Assert.Equal(0, c.CurvedSheetsCapped);
+            Assert.Equal(0, c.CurvedSheetCapsRefused);
+        }
+
+        [Fact]
+        public void WithRepairFOrConfigureRepair_NothingIsCapped()
+        {
+            // the caller's repair stage (RepairF: here one that returns the box, so the run stays short) or its settings (ConfigureRepair, eg
+            // HoleFillMode) own the fill
+            var f = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { RepairF = x => UnitBox() };
+            f.Apply();
+            Assert.Equal(0, f.CurvedSheetsCapped);
+            var g = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { ConfigureRepair = x => x.HoleFillMode = MeshAutoRepair.HoleFillModes.Smoothed };
+            g.Apply();
+            Assert.Equal(0, g.CurvedSheetsCapped);
+        }
+
+        [Fact]
+        public void TheLostArea_ReadsTheInputAsGiven()
+        {
+            // MeasureLostArea compares with the input before the cap: the lost area is that of the sheet inside the box and of the box's top
+            // under the sheet, 0.285; with the cap's triangles inside the union counted too it would read 0.562
+            var r = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { MeasureLostArea = true };
+            Assert.True(r.Apply());
+            Assert.Equal(1, r.CurvedSheetsCapped);
+            Assert.InRange(r.LostArea, 0.27, 0.30);
+        }
+
+        // a UV sphere of radius 0.3 about (0.5, 0.5, 1) through the box's top (16 x 8, the poles shared), whose seam is not welded: the
+        // columns u = 0 and u = 1 are separate vertices a rounding apart (sin(2 pi) is -2.4e-16), as generators and exporters give it
+        internal static DMesh3 BoxWithSeamSphere()
+        {
+            const int nu = 16, nv = 8;
+            var s = new DMesh3();
+            Func<int, int, Vector3d> p = (i, j) => {
+                double phi = 2 * Math.PI * i / nu, theta = Math.PI * j / nv;
+                return new Vector3d(0.5 + 0.3 * Math.Sin(theta) * Math.Cos(phi), 0.5 + 0.3 * Math.Sin(theta) * Math.Sin(phi), 1 + 0.3 * Math.Cos(theta));
+            };
+            int north = s.AppendVertex(new Vector3d(0.5, 0.5, 1.3)), south = s.AppendVertex(new Vector3d(0.5, 0.5, 0.7));
+            var id = new int[nu + 1, nv];
+            for (int i = 0; i <= nu; ++i)
+                for (int j = 1; j < nv; ++j)
+                    id[i, j] = s.AppendVertex(p(i, j));
+            for (int i = 0; i < nu; ++i) {
+                s.AppendTriangle(north, id[i, 1], id[i + 1, 1]);
+                s.AppendTriangle(south, id[i + 1, nv - 1], id[i, nv - 1]);
+                for (int j = 1; j + 1 < nv; ++j) {
+                    s.AppendTriangle(id[i, j], id[i, j + 1], id[i + 1, j + 1]);
+                    s.AppendTriangle(id[i, j], id[i + 1, j + 1], id[i + 1, j]);
+                }
+            }
+            if (Invariance.Volume(s) < 0) s.ReverseOrientation(false);
+            Assert.False(s.IsClosed());
+            DMesh3 m = UnitBox();
+            MeshEditor.Append(m, s);
+            return m;
+        }
+
+        static readonly Lazy<MeshRobustRepair> seamIdentity = new Lazy<MeshRobustRepair>(() => {
+            var r = new MeshRobustRepair(BoxWithSeamSphere());
+            Assert.True(r.Apply(), r.ResultReason);
+            return r;
+        });
+
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void AnUnweldedSeam_IsNotCapped_EveryFrame(string name)
+        {
+            // review of #2011: the seam's columns lie on the sphere's own triangles (not incident to them), so the sphere is not capped: the
+            // repair stage welds it, as before. On the first head it was capped where the seam's halves were apart and refused where the
+            // rounding made them meet: a zero-volume slit of area 0.081 in some frames. Now the same result in every frame, master's
+            Similarity s = Similarity.ByName(name);
+            DMesh3 m = Invariance.Transformed(BoxWithSeamSphere(), s);
+            Assert.Equal(0, MeshRobustRepair.CapCurvedSheets(new DMesh3(m), out int refused));
+            Assert.Equal(0, refused);
+            var r = new MeshRobustRepair(m);
+            Assert.True(r.Apply(), r.ResultReason);
+            MeshRobustRepair r0 = seamIdentity.Value;
+            // (master's area in every frame: 6.271969; the capped slit read 6.353177 in the frames where the cap was taken)
+            Assert.True(Math.Abs(Invariance.Area(r0.Mesh) - 6.271969) < 1e-6, $"identity area {Invariance.Area(r0.Mesh)}");
+            Assert.Equal(r0.ResultPath, r.ResultPath);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Mesh));
+            Assert.True(r.Mesh.IsClosed());
+            DMesh3 back = Invariance.MappedBack(r.Mesh, s);
+            Assert.True(Math.Abs(Invariance.Area(back) - Invariance.Area(r0.Mesh)) < 1e-6, $"{name}: area {Invariance.Area(back)} against {Invariance.Area(r0.Mesh)}");
+            Assert.True(Math.Abs(Invariance.Volume(back) - Invariance.Volume(r0.Mesh)) < 1e-6, $"{name}: volume {Invariance.Volume(back)}");
         }
 
         // the triangles in a random order, the vertex ids kept
