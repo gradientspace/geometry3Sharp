@@ -108,7 +108,7 @@ namespace gs
         /// refreshes under RoundWindow > 0 and split-pass queries)
         /// </summary>
         internal int PlaneMoves, CreaseSnaps, Splits, Flips, Rejected, CrossingEdges, InputCreases;
-        internal int PlaneSubRounds, CreaseSubRounds;
+        internal int PlaneRejected, PlaneSubRounds, CreaseSubRounds;
         /// <summary> (benchmarks) VarifoldCreases: the queries asked (including dirty-neighbor refreshes under RoundWindow > 0), and Stopwatch ticks </summary>
         internal int VarifoldQueries;
         internal long VarifoldBuildTicks, VarifoldQueryTicks, VarifoldPlaneTicks;
@@ -169,6 +169,8 @@ namespace gs
         /// (tests) Replays a recorded independent-set vertex schedule sequentially (evaluate and commit one vertex at a time
         /// in the given planeOrder and creaseOrder, then split_pass and flip_pass). Must produce the exact same mesh bits as
         /// Compute() if and only if every batched sub-round was truly independent and no stale dirty vertex was admitted.
+        /// Keep the plane and crease candidate logic below in sync with plane_pass(), crease_snap_pass(), and
+        /// crease_snap_pass_rounds().
         /// </summary>
         internal bool ComputeReplayOrder(IList<int> planeOrder, IList<int> creaseOrder)
         {
@@ -186,7 +188,7 @@ namespace gs
                 Vector3d v = Mesh.GetVertex(vid);
                 double off = l.D - l.N.Dot(v);
                 if (Math.Abs(off) < 0.02 * offset) continue;
-                if (try_move(vid, v + off * l.N)) PlaneMoves++; else Rejected++;
+                if (try_move(vid, v + off * l.N)) PlaneMoves++; else { Rejected++; PlaneRejected++; }
             }
 
             var nbrs = new List<int>();
@@ -248,7 +250,7 @@ namespace gs
         bool prepare_core(ref WorkerTeam team)
         {
             PlaneMoves = CreaseSnaps = Splits = Flips = Rejected = CrossingEdges = InputCreases = VarifoldQueries = 0;
-            PlaneSubRounds = CreaseSubRounds = 0;
+            PlaneRejected = PlaneSubRounds = CreaseSubRounds = 0;
             VarifoldBuildTicks = VarifoldQueryTicks = VarifoldPlaneTicks = 0;
             VarifoldPlanesUsed = false;
             VarifoldMedianTilt = VarifoldMedianNoise = 0;
@@ -515,11 +517,13 @@ namespace gs
                 Vector3d v = Mesh.GetVertex(vid);
                 double off = l.D - l.N.Dot(v);
                 if (Math.Abs(off) < 0.02 * offset) continue;
-                if (try_move(vid, v + off * l.N)) PlaneMoves++; else Rejected++;
+                if (RecordPlaneOrder != null) RecordPlaneOrder.Add(vid);
+                if (try_move(vid, v + off * l.N)) PlaneMoves++; else { Rejected++; PlaneRejected++; }
             }
             return true;
         }
 
+        // Keep candidate selection in sync with crease_snap_pass_rounds() and ComputeReplayOrder().
         bool crease_snap_pass()
         {
             int maxV = Mesh.MaxVertexID;
@@ -685,6 +689,7 @@ namespace gs
                             PlaneMoves++;
                         } else {
                             Rejected++;
+                            PlaneRejected++;
                         }
                     }
                 }

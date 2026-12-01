@@ -510,25 +510,45 @@ namespace geometry3Sharp.Tests
         public void TriangleHashGrid_QueryReadOnly_MatchesQuery_AndConcurrentSafe()
         {
             var grid = new TriangleHashGrid(new Vector3d(-5, -5, -5), 1.0);
+            var truth = new Dictionary<int, AxisAlignedBox3d>();
             var rnd = new Random(42);
             for (int t = 0; t < 400; ++t) {
                 Vector3d c = new Vector3d(rnd.NextDouble() * 10 - 5, rnd.NextDouble() * 10 - 5, rnd.NextDouble() * 10 - 5);
                 double ext = (t % 25 == 0) ? 3.5 : (t % 50 == 1) ? 50.0 : 0.4; // normal and multi-level
                 var b = new AxisAlignedBox3d(c - new Vector3d(ext, ext, ext), c + new Vector3d(ext, ext, ext));
                 grid.Insert(t, b);
+                truth[t] = b;
             }
             // Truly unplaced triangles (Level < 0): huge box exceeding all 20 levels, out-of-key-range far box, and non-finite box
-            grid.Insert(400, new AxisAlignedBox3d(new Vector3d(-1e18, -1e18, -1e18), new Vector3d(1e18, 1e18, 1e18)));
-            grid.Insert(401, new AxisAlignedBox3d(new Vector3d(1e25, 0, 0), new Vector3d(1e25 + 1, 1, 1)));
-            grid.Insert(402, new AxisAlignedBox3d(new Vector3d(double.PositiveInfinity, 0, 0), new Vector3d(double.PositiveInfinity, 1, 1)));
-            for (int t = 0; t < 400; t += 11)
+            var b400 = new AxisAlignedBox3d(new Vector3d(-1e18, -1e18, -1e18), new Vector3d(1e18, 1e18, 1e18));
+            var b401 = new AxisAlignedBox3d(new Vector3d(1e25, 0, 0), new Vector3d(1e25 + 1, 1, 1));
+            var b402 = new AxisAlignedBox3d(new Vector3d(double.PositiveInfinity, 0, 0), new Vector3d(double.PositiveInfinity, 1, 1));
+            grid.Insert(400, b400); truth[400] = b400;
+            grid.Insert(401, b401); truth[401] = b401;
+            grid.Insert(402, b402); truth[402] = b402;
+            for (int t = 0; t < 400; t += 11) {
                 grid.Remove(t);
+                truth.Remove(t);
+            }
 
-            // Exercise TriangleHashGrid.Update: same-cell level-0 update, cross-cell move, and multi-level shrink
-            grid.Update(2, new AxisAlignedBox3d(new Vector3d(0.1, 0.1, 0.1), new Vector3d(0.2, 0.2, 0.2)));
-            grid.Update(2, new AxisAlignedBox3d(new Vector3d(0.11, 0.11, 0.11), new Vector3d(0.21, 0.21, 0.21))); // same level-0 cell
-            grid.Update(3, new AxisAlignedBox3d(new Vector3d(3.1, 3.1, 3.1), new Vector3d(3.2, 3.2, 3.2)));       // different cell
-            grid.Update(25, new AxisAlignedBox3d(new Vector3d(-0.1, -0.1, -0.1), new Vector3d(0.1, 0.1, 0.1)));  // level > 0 -> level 0
+            // Exercise TriangleHashGrid.Update: same-cell level-0 update, same-count cross-cell move (1 cell -> different 1 cell),
+            // and multi-level shrink (level > 0 -> level 0)
+            var u2a = new AxisAlignedBox3d(new Vector3d(0.1, 0.1, 0.1), new Vector3d(0.2, 0.2, 0.2));
+            var u2b = new AxisAlignedBox3d(new Vector3d(0.11, 0.11, 0.11), new Vector3d(0.21, 0.21, 0.21));
+            var u3a = new AxisAlignedBox3d(new Vector3d(-2.9, -2.9, -2.9), new Vector3d(-2.8, -2.8, -2.8));
+            var u3b = new AxisAlignedBox3d(new Vector3d(3.1, 3.1, 3.1), new Vector3d(3.2, 3.2, 3.2));
+            var u25 = new AxisAlignedBox3d(new Vector3d(-0.1, -0.1, -0.1), new Vector3d(0.1, 0.1, 0.1));
+            grid.Update(2, u2a); truth[2] = u2a;
+            grid.Update(2, u2b); truth[2] = u2b;   // same level-0 cell
+            grid.Update(3, u3a); truth[3] = u3a;   // single level-0 cell
+            grid.Update(3, u3b); truth[3] = u3b;   // different single level-0 cell (same count == 1, keys differ)
+            grid.Update(25, u25); truth[25] = u25; // level > 0 -> level 0
+
+            Assert.Equal(truth.Count, grid.Count);
+            foreach (var kv in truth) {
+                Assert.True(grid.TryGetBox(kv.Key, out AxisAlignedBox3d stored));
+                Assert.Equal(kv.Value, stored);
+            }
 
             var queries = new List<AxisAlignedBox3d>();
             for (int q = 0; q < 120; ++q) {
@@ -536,6 +556,11 @@ namespace geometry3Sharp.Tests
                 double r = (q % 15 == 0) ? 4.0 : 0.7;
                 queries.Add(new AxisAlignedBox3d(c - new Vector3d(r, r, r), c + new Vector3d(r, r, r)));
             }
+            // Explicit queries on updated triangles' old and new boxes (catches stale cells on cross-cell/level Update)
+            queries.Add(u3a);
+            queries.Add(u3b);
+            queries.Add(u2b);
+            queries.Add(u25);
             // Boundary-touching, far-unplaced, and non-finite boxes
             queries.Add(new AxisAlignedBox3d(new Vector3d(0, 0, 0), new Vector3d(0, 0, 0)));
             queries.Add(new AxisAlignedBox3d(new Vector3d(-5, -5, -5), new Vector3d(5, 5, 5)));
@@ -543,17 +568,38 @@ namespace geometry3Sharp.Tests
             queries.Add(new AxisAlignedBox3d(new Vector3d(double.NaN, 0, 0), new Vector3d(1, 1, 1)));
             queries.Add(new AxisAlignedBox3d(new Vector3d(double.NegativeInfinity, 0, 0), new Vector3d(double.PositiveInfinity, 1, 1)));
 
-            // Reference serial Query sets
+            static bool isFiniteBox(AxisAlignedBox3d b)
+            {
+                double s = b.Min.x + b.Min.y + b.Min.z + b.Max.x + b.Max.y + b.Max.z;
+                return !(double.IsNaN(s) || double.IsInfinity(s));
+            }
+            static bool closedOverlap(AxisAlignedBox3d a, AxisAlignedBox3d b)
+            {
+                return a.Min.x <= b.Max.x && b.Min.x <= a.Max.x
+                    && a.Min.y <= b.Max.y && b.Min.y <= a.Max.y
+                    && a.Min.z <= b.Max.z && b.Min.z <= a.Max.z;
+            }
+
+            // Independent brute-force reference over truth (does not read grid's cells), checked against both Query and QueryReadOnly
             var expected = new int[queries.Count][];
             var buf = new TriangleHashGrid.QueryBuffer();
             bool sawUnplacedHuge = false, sawUnplacedFar = false, sawUnplacedInf = false;
             for (int q = 0; q < queries.Count; ++q) {
-                var set = new List<int>();
-                grid.Query(queries[q], tid => set.Add(tid));
-                set.Sort();
-                expected[q] = set.ToArray();
+                AxisAlignedBox3d qb = queries[q];
+                var brute = new List<int>();
+                foreach (var kv in truth) {
+                    if (!isFiniteBox(kv.Value) || closedOverlap(kv.Value, qb))
+                        brute.Add(kv.Key);
+                }
+                brute.Sort();
+                expected[q] = brute.ToArray();
 
-                grid.QueryReadOnly(queries[q], buf);
+                var fromQuery = new List<int>();
+                grid.Query(qb, tid => fromQuery.Add(tid));
+                fromQuery.Sort();
+                Assert.Equal(expected[q], fromQuery.ToArray());
+
+                grid.QueryReadOnly(qb, buf);
                 var got = new List<int>(buf.Results);
                 // No duplicates
                 Assert.Equal(got.Count, new HashSet<int>(got).Count);
@@ -789,11 +835,13 @@ namespace geometry3Sharp.Tests
             MeshEditor.Append(mesh, big);
             MeshEditor.Append(input, big);
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
             var pass = new AlphaWrapSnapPass(mesh, input) { MaxThreads = 2 };
             Assert.True(pass.Compute());
-            sw.Stop();
-            Assert.True(sw.Elapsed.TotalSeconds < 3.0, $"clustered snap took {sw.Elapsed.TotalSeconds:F2}s");
+            // Deterministic O(N) bound: with MaxConsecutiveConflicts = 256, clustered single-cell probes stay <= ~130 * V per round
+            // (unbounded O(K^2) scan would take ~770 * V per round, > 1.1M probes per round for 1542 vertices).
+            long probeLimit = 200L * Math.Max(1, pass.RoundsRun) * pass.Vertices;
+            Assert.True(pass.ConflictProbes > 0 && pass.ConflictProbes <= probeLimit,
+                $"clustered snap probes {pass.ConflictProbes} exceeded O(N) bound {probeLimit} (rounds={pass.RoundsRun}, verts={pass.Vertices}, subRounds={pass.SubRoundsRun})");
             Assert.Equal(mesh.VertexCount, pass.MovedFully + pass.MovedPartly + pass.NotMoved);
             Assert.True(pass.MovedFully > 1000, $"expected fine sphere vertices to snap, got {pass.MovedFully}");
             AssertClean(pass.Mesh, "clustered single-cell snap");

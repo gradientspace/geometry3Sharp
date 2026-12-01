@@ -54,6 +54,7 @@ namespace gs
 
         // outputs
         internal int Vertices, MovedFully, MovedPartly, NotMoved, RoundsRun, SubRoundsRun;
+        internal long ConflictProbes;
         /// <summary> refused trial moves by the first check that refused them </summary>
         internal int RefusedDegenerate, RefusedFlip, RefusedIntersection;
 
@@ -94,6 +95,7 @@ namespace gs
         internal bool Compute()
         {
             Vertices = MovedFully = MovedPartly = NotMoved = RoundsRun = SubRoundsRun = 0;
+            ConflictProbes = 0;
             RefusedDegenerate = RefusedFlip = RefusedIntersection = 0;
             Vertices = Mesh.VertexCount;
             if (Mesh.TriangleCount == 0 || input == null || input.TriangleCount == 0) {
@@ -230,6 +232,7 @@ namespace gs
                         while (pos < active.Count && batch.Count < window && !conflicts.HasWide) {
                             int vid = active[pos++];
                             AxisAlignedBox3d bx = move_box_with_fractions(vid, target[vid]);
+                            ConflictProbes++;
                             if (conflicts.TryReserve(ref bx)) {
                                 batch.Add(vid);
                                 consecConflicts = 0;

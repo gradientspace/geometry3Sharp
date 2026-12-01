@@ -791,11 +791,12 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // Proves independent-set serialization soundness without relying on a pinned hash:
+        // Proves independent-set serialization soundness and plane-pass completeness without relying on a pinned hash:
         // Replaying the exact recorded vertex order one vertex at a time (evaluating and committing each vertex before the next)
-        // must produce the bit-identical mesh and counters. A broken conflict check, missing 1-ring in MoveBox, or skipped dirty
+        // must produce the bit-identical mesh and counters, and planeOrder must cover every eligible RoundWindow=0 plane vertex
+        // exactly once. A broken conflict check, dropped conflicted vertices, missing 1-ring in MoveBox, or skipped dirty
         // deferral in crease_snap_pass_rounds (exercised at RoundWindow = 2 where a neighbor snaps earlier in the same sweep)
-        // diverges immediately from sequential replay.
+        // fails immediately.
         [Theory]
         [InlineData(256, false)]
         [InlineData(256, true)]
@@ -804,6 +805,14 @@ namespace geometry3Sharp.Tests
         {
             DMesh3 input = LShape();
             MeshAlphaWrap w = Wrap(input);
+            var serialPlaneOrder = new List<int>();
+            var serial = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 0,
+                VarifoldCreases = varifold,
+                RecordPlaneOrder = serialPlaneOrder
+            };
+            Assert.True(serial.Compute());
+
             var planeOrder = new List<int>();
             var creaseOrder = new List<int>();
             var batched = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
@@ -817,6 +826,13 @@ namespace geometry3Sharp.Tests
             Assert.NotEmpty(planeOrder);
             Assert.NotEmpty(creaseOrder);
 
+            // Completeness: plane_pass_rounds must visit every eligible RoundWindow=0 plane vertex once and only once
+            var planeSet = new HashSet<int>(planeOrder);
+            Assert.Equal(planeOrder.Count, planeSet.Count);
+            Assert.True(planeSet.SetEquals(serialPlaneOrder), $"planeOrder count={planeOrder.Count} vs serial={serialPlaneOrder.Count}");
+            Assert.Equal(serial.PlaneMoves + serial.PlaneRejected, batched.PlaneMoves + batched.PlaneRejected);
+            AssertGuarantees(batched.Mesh, input, w.UsedOffset, $"replay window={window} varifold={varifold}");
+
             var replayed = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
                 VarifoldCreases = varifold
             };
@@ -824,9 +840,68 @@ namespace geometry3Sharp.Tests
 
             Assert.Equal(AlphaWrapManifoldStepTests.Hash(replayed.Mesh), AlphaWrapManifoldStepTests.Hash(batched.Mesh));
             Assert.Equal(replayed.PlaneMoves, batched.PlaneMoves);
+            Assert.Equal(replayed.PlaneRejected, batched.PlaneRejected);
             Assert.Equal(replayed.CreaseSnaps, batched.CreaseSnaps);
             Assert.Equal(replayed.Splits, batched.Splits);
             Assert.Equal(replayed.Flips, batched.Flips);
+            Assert.Equal(replayed.Rejected, batched.Rejected);
+        }
+
+        // Opposing sheets whose 1-rings sit in separated BoxConflictSet cells (empty cell between them), while plane_pass
+        // moves the bottom sheet up to z = 1.0 and the top sheet down to z = 0.95 (crossing at the gap midpoint).
+        // With target in MoveBox, the conflict boxes overlap in the middle cell so the moves serialize cleanly (no
+        // self-intersections, bit-identical to sequential replay). Without target in MoveBox, both are admitted in the same
+        // batch, cross each other, introduce exact self-intersections, and diverge from sequential replay.
+        [Fact]
+        public void FeaturePass_Rounds_OpposingSheets_RequiresTargetInMoveBox()
+        {
+            static DMesh3 makeBox(Vector3d min, Vector3d max, int edgeVerts)
+            {
+                var g = new GridBox3Generator() {
+                    Box = new Box3d(0.5 * (min + max), 0.5 * (max - min)),
+                    EdgeVertices = edgeVerts
+                };
+                g.Generate();
+                return g.MakeDMesh();
+            }
+
+            // Input: two boxes with opposing faces at z = 0 (+Z -> offset plane z = 1.0) and z = 1.95 (-Z -> offset plane z = 0.95)
+            DMesh3 input = makeBox(new Vector3d(-6, -6, -2), new Vector3d(6, 6, 0), 2);
+            MeshEditor.Append(input, makeBox(new Vector3d(-6, -6, 1.95), new Vector3d(6, 6, 3.95), 2));
+
+            // Starting wrap: two closed boxes whose facing sheets sit at z = 0.1 and z = 1.85 (> 1.5 grid cells apart)
+            DMesh3 start = makeBox(new Vector3d(-8, -8, -3.9), new Vector3d(8, 8, 0.1), 17);
+            MeshEditor.Append(start, makeBox(new Vector3d(-8, -8, 1.85), new Vector3d(8, 8, 5.85), 17));
+
+            const double alpha = 2.0, offset = 1.0;
+            var serialPlaneOrder = new List<int>();
+            var serial = new AlphaWrapFeaturePass(new DMesh3(start, true), input, alpha, offset) {
+                RoundWindow = 0,
+                RecordPlaneOrder = serialPlaneOrder
+            };
+            Assert.True(serial.Compute());
+
+            var planeOrder = new List<int>();
+            var creaseOrder = new List<int>();
+            var batched = new AlphaWrapFeaturePass(new DMesh3(start, true), input, alpha, offset) {
+                RoundWindow = AlphaWrapVertexRounds.DefaultRoundWindow,
+                MaxThreads = 2,
+                RecordPlaneOrder = planeOrder,
+                RecordCreaseOrder = creaseOrder
+            };
+            Assert.True(batched.Compute());
+            Assert.NotEmpty(planeOrder);
+            Assert.True(batched.PlaneMoves > 0);
+            Assert.True(new HashSet<int>(planeOrder).SetEquals(serialPlaneOrder));
+            Assert.Equal(serial.PlaneMoves + serial.PlaneRejected, batched.PlaneMoves + batched.PlaneRejected);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(batched.Mesh));
+
+            var replayed = new AlphaWrapFeaturePass(new DMesh3(start, true), input, alpha, offset);
+            Assert.True(replayed.ComputeReplayOrder(planeOrder, creaseOrder));
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(replayed.Mesh), AlphaWrapManifoldStepTests.Hash(batched.Mesh));
+            Assert.Equal(replayed.PlaneMoves, batched.PlaneMoves);
+            Assert.Equal(replayed.PlaneRejected, batched.PlaneRejected);
+            Assert.Equal(replayed.CreaseSnaps, batched.CreaseSnaps);
             Assert.Equal(replayed.Rejected, batched.Rejected);
         }
 

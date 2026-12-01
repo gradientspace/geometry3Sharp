@@ -194,3 +194,32 @@ Result at 100k ([design/VARIFOLD_CREASE_INPUT.md](../../docs/design/VARIFOLD_CRE
 - jittered soups with the fitted vertex planes (section 10) reach the oracle;
 - the varifold costs 0.20-0.65 s, 7-21 % of the wrap;
 - every result is clean.
+
+## Mode `postpasses`: parallel independent-set rounds for snap and feature post-passes (2026-12-01, PR #2053)
+
+`PostPassRounds.cs` benchmarks `AlphaWrapSnapPass` and `AlphaWrapFeaturePass` on procedural solids (`Gear24`, `BumpySphere`,
+`ThinPlate`) at normal and large wrap resolutions, reporting median wall time over 5 measured iterations (1 warm-up) and
+process-wide managed allocations (`GC.GetTotalAllocatedBytes(true)` across all threads).
+
+```
+dotnet run -c Release --project benchmarks/SharpFeatureProbe -- postpasses
+```
+
+Back-to-back comparison of clean `master` (`6188c1ff`, serial vid-order passes) vs PR #2053 (`f9b22457`, independent-set rounds
+with `RoundWindow = 256` at `T=1` and `T=all`, 2-core Linux x64, Release, median of 5):
+
+| Pass / Case (verts/tris) | `master` ms (MB) | PR `T=1` ms (vs `master`) | PR `T=all` (2 cores) ms (speedup) | PR alloc MB (delta) |
+|---|---:|---:|---:|---:|
+| Snap `Gear24` normal (13.2k/26.5k) | 530.1 (29.7) | 536.5 (+1.2%) | **309.5 (1.71x)** | 11.0 (-63%) |
+| Snap `BumpySphere` normal (7.1k/14.2k) | 216.4 (16.4) | 218.0 (+0.7%) | **136.2 (1.59x)** | 6.4 (-61%) |
+| Snap `ThinPlate` large (33.8k/67.5k) | 1411.4 (80.3) | **1317.0 (-6.7%)** | **821.2 (1.72x)** | 32.8 (-59%) |
+| Snap `Gear24` large (54.1k/108.1k) | 2255.9 (121.1) | **2147.7 (-4.8%)** | **1341.7 (1.68x)** | 44.6 (-63%) |
+| Feature `Gear24` dihedral normal | 524.8 (36.1) | **475.1 (-9.5%)** | **319.5 (1.64x)** | 22.2 (-39%) |
+| Feature `Gear24` varifold soup normal | 668.4 (68.3) | **623.0 (-6.8%)** | **408.5 (1.64x)** | 54.3 (-21%) |
+| Feature `ThinPlate` dihedral large | 396.8 (52.0) | **355.7 (-10.4%)** | **267.2 (1.49x)** | 47.7 (-8%) |
+| Feature `Gear24` dihedral large | 1287.3 (105.6) | **1263.2 (-1.9%)** | **860.0 (1.50x)** | 77.3 (-27%) |
+
+Note: the `W=0` column printed by `postpasses` runs `RoundWindow = 0` on the PR branch (pre-PR serial vertex order with the
+shared `ClearReadOnly` and in-place `TriangleHashGrid.Update` helpers, producing the bit-identical result as `master`), not the
+unmodified `master` binary.
+
