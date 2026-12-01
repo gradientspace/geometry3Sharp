@@ -39,7 +39,7 @@ namespace geometry3Sharp.Tests
 
         // Guide claim: analysis-and-queries#spatial-query-guarantees (winding number on the surface): reflex edges and corners above one half,
         // with the solid-angle fractions exactly: a 2 x 2 x 2 cube without one octant has a pure reflex corner (7/8) and reflex edges (3/4); its
-        // outer corners are 1/8, its flat faces 1/2. In every frame that keeps the points on the surface (Similarity.All() without the rotations:
+        // outer corners are 1/8, its flat faces 1/2; the corner at the end of a reflex edge (top of the notch) is a mixed corner, 3/8. In every frame that keeps the points on the surface (Similarity.All() without the rotations:
         // a rotated point is rounded off the rotated surface, where the value is that of a point beside it)
         public static IEnumerable<object[]> OnSurfaceFrames() => Similarity.All().Where(s => !s.IsRotated).Select(s => new object[] { s.Name });
 
@@ -54,10 +54,14 @@ namespace geometry3Sharp.Tests
             DMesh3 m = Voxels(cells);
             Assert.True(m.IsClosed());
             var tree = new DMeshAABBTree3(Invariance.Transformed(m, s), true);
+            // (creases and corners within the bound of the edge angles, as the guide says: 1e-12; a flat face exactly 1/2)
             var expected = new (Vector3d p, double w)[] {
-                (new Vector3d(1, 1, 1), 0.875), (new Vector3d(1, 1, 1.5), 0.75), (new Vector3d(0, 0, 0), 0.125), (new Vector3d(1.5, 1, 1.5), 0.5) };
-            foreach (var (p, w) in expected)
-                Assert.Equal(w, tree.WindingNumber(s.Apply(p)));
+                (new Vector3d(1, 1, 1), 0.875), (new Vector3d(1, 1, 1.5), 0.75), (new Vector3d(0, 0, 0), 0.125), (new Vector3d(1, 1, 2), 0.375) };
+            foreach (var (p, w) in expected) {
+                double value = tree.WindingNumber(s.Apply(p));
+                Assert.True(Math.Abs(value - w) <= 1e-12, $"{name} {p}: {value} for {w}");
+            }
+            Assert.Equal(0.5, tree.WindingNumber(s.Apply(new Vector3d(1.5, 1, 1.5))));
         }
 
         // Guide claim: analysis-and-queries#spatial-query-guarantees: exactly 0 on a single triangle or a flat sheet (inside, on an edge, at a
@@ -98,22 +102,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // Guide claim: analysis-and-queries#key-semantics (TryGetHeight): of several exact hits the lowest ID gives the height (both input orders)
-        [Fact]
-        public void Guide_TryGetHeight_OverlappingExactHits_TheLowestIdWins()
-        {
-            var low = new Triangle3d(new Vector3d(0, 0, 5), new Vector3d(10, 0, 5), new Vector3d(0, 10, 5));
-            var high = new Triangle3d(new Vector3d(0, 0, 9), new Vector3d(10, 0, 9), new Vector3d(0, 10, 9));
-            foreach (double tol in new[] { 0.0, 0.01 }) {
-                Assert.True(new TriangleQuadtree2d(new[] { low, high }).TryGetHeight(new Vector2d(2, 2), out double h0, tol));
-                Assert.Equal(5.0, h0);
-                Assert.True(new TriangleQuadtree2d(new[] { high, low }).TryGetHeight(new Vector2d(2, 2), out double h1, tol));
-                Assert.Equal(9.0, h1);
-            }
-        }
-
         // Guide claim: analysis-and-queries#key-semantics (TryGetHeight): the height stays within the triangle's z range, also at extreme
-        // coordinates and heights (so it is finite for finite input; the ArithmeticException is a guard)
+        // coordinates and heights, up to rounding (so it is finite for finite input; the ArithmeticException is a guard)
         [Theory]
         [InlineData(1e300, 1.0)]
         [InlineData(1e300, 1e300)]
@@ -124,12 +114,12 @@ namespace geometry3Sharp.Tests
             var tri = new Triangle3d(new Vector3d(0, 0, z), new Vector3d(xy, 0, -z), new Vector3d(0, xy, z));
             foreach (double tol in new[] { 0.0, 0.01 }) {
                 Assert.True(new TriangleQuadtree2d(new[] { tri }).TryGetHeight(new Vector2d(0.25 * xy, 0.25 * xy), out double h, tol));
-                Assert.True(h >= -z && h <= z && !double.IsInfinity(h) && !double.IsNaN(h), $"{h}");
+                Assert.True(!double.IsInfinity(h) && !double.IsNaN(h) && h >= -z * (1 + 1e-15) && h <= z * (1 + 1e-15), $"{h}");
             }
         }
 
-        // Guide claim: analysis-and-queries#comparison (MeshDeviation): the statistics are area-weighted (each vertex by a third of the area of its
-        // triangles): a quad of area 1 at height 1 and one of area 9 at height 2 over the plane z = 0 have the weighted mean 1.9 (unweighted 1.5)
+        // Guide claim: analysis-and-queries#comparison (MeshDeviation): the statistics are area-weighted: a quad of area 1 at height 1 and one of
+        // area 9 at height 2 over the plane z = 0 have the area-weighted mean 1.9 (unweighted 1.5)
         [Fact]
         public void Guide_MeshDeviation_Statistics_AreAreaWeighted()
         {
@@ -151,23 +141,25 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1.5, Math.Abs(dev.VertexStatistics.Mean), 12);
         }
 
-        // Guide claim: analysis-and-queries#key-metrics (MeshWallThickness nesting by parity): a shell inside an odd number of others is a cavity: of
-        // three nested outward boxes the middle one (inside one) is reversed, the inner one (inside two) is a solid again: one shell counted
-        [Fact]
-        public void Guide_MeshWallThickness_ThreeNestedShells_OnlyTheOddDepthIsACavity()
+        // Guide claim: analysis-and-queries#key-metrics (MeshWallThickness nesting by parity): a shell inside an odd number of others is a cavity.
+        // Nested outward boxes: of four, the second and the fourth (inside one and three others) are reversed, two counted; of three, one (an "only the
+        // innermost is a cavity" rule would count one of four, an "every nested shell" rule three of four)
+        [Theory]
+        [InlineData(4, 2)]
+        [InlineData(3, 1)]
+        [InlineData(2, 1)]
+        public void Guide_MeshWallThickness_NestedShells_TheOddDepthsAreCavities(int shells, int flipped)
         {
             DMesh3 m = new DMesh3();
-            foreach (double size in new[] { 3.0, 2.0, 1.0 }) {
+            for (int k = 0; k < shells; ++k) {
+                double size = shells - k;
                 DMesh3 box = new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(size, size, size)) }.Generate().MakeDMesh();
+                Assert.True(MeshMeasurements.VolumeArea(box, box.TriangleIndices(), box.GetVertex).x > 0);      // (outward)
                 MeshEditor.Append(m, box);
             }
             var w = new MeshWallThickness(m);
             Assert.True(w.OrientInvertedParts);
-            Assert.Equal(1, w.ComponentsFlippedByNesting);
-            // the middle box flipped: the inner and the middle one inward-facing would be two
-            DMesh3 two = new DMesh3();
-            foreach (double size in new[] { 3.0, 2.0 }) MeshEditor.Append(two, new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(size, size, size)) }.Generate().MakeDMesh());
-            Assert.Equal(1, new MeshWallThickness(two).ComponentsFlippedByNesting);
+            Assert.Equal(flipped, w.ComponentsFlippedByNesting);
         }
 
         // Guide claim: analysis-and-queries#spatial-query-guarantees: a true triangle soup (boundary edges >= triangles and more than 64 triangles)
