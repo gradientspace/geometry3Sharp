@@ -18,10 +18,10 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | bound / certified | 30 | 0 | 0 | 0 |
 | frame invariance | 36 | 0 | 0 | 0 |
 | determinism / reuse | 14 | 0 | 0 | 0 |
-| contract / status | 91 | 1 | 0 | 1 |
+| contract / status | 92 | 0 | 0 | 1 |
 | cost | 0 | 0 | 6 | 2 |
 | prose / advice | 0 | 0 | 0 | 4 |
-| **Total** | 212 | 1 | 6 | 7 |
+| **Total** | 213 | 0 | 6 | 7 |
 
 ## 3. Claims
 
@@ -137,7 +137,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | MeshBatchQueries: equal to single calls, deterministic across options and threads (the pinhole camera is a workload the caller generates, not an API: guide corrected 2026-12-01) | `spatial` | determinism / reuse | tested | `MeshBatchQueriesTests.IntersectBatch_EqualsSingleCalls`, `MeshBatchQueriesTests.Results_DoNotDependOnOptionsThreadsOrRepeats`, `MeshBatchQueriesTests.SerialOnThisThread_EqualsParallel` (+1) |
 | 2D quadtrees: exact inclusive AABB hits, exact segment intersections, exact height containment; differential tests against brute force | `quadtree` | closed / manifold / clean | tested | `Quadtree2dAcceptanceTests.D1_ClosedGridBordersIncludingOffsetsAndDegenerateQueries`, `Quadtree2dAcceptanceTests.SegmentIntersectionsIncludeDuplicatesCollinearityTouchingAndZeroLength`, `Quadtree2dAcceptanceTests.HeightContainmentUsesExactOrientationNotBarycentricSlopOrRoundedDeterminant` (corrected 2026-12-01: the test cited before checks the exact helper functions, not the tree), `QuadtreeExactQuery2dDifferentialTests.SegmentIntersects_EqualsTheExactOracle_OnGridAndAtEveryScale` |
 | TryGetHeight: the height within the triangle's z range up to rounding (the ArithmeticException a guard) | `quadtree` | contract / status | tested | `GuideAnalysisClaimsTests.Guide_TryGetHeight_ExtremeCoordinates_HeightWithinTheZRange`; guide corrected: the exception cannot occur for finite input |
-| TryGetHeight: the lowest ID among overlapping exact hits | `quadtree` | contract / status | gap | the first exact hit in the tree's order wins: after Insert a newer overlapping triangle wins over a lower ID (found 2026-12-01); the lowest ID holds for tolerance ties (`QuadtreeReviewRegressionTests.ToleranceHeight_ComesFromTheNearestTriangle_InAnyOrder`). Decision pending: code or guide |
+| TryGetHeight: the lowest ID among overlapping exact hits, whatever the order of building and inserting | `quadtree` | contract / status | tested | `TriangleQuadtreeHeightLowestIdTests.Inserted_OverlappingTriangle_TheLowerIdGivesTheHeight`, `TriangleQuadtreeHeightLowestIdTests.DifferentDepths_TheLowerIdGivesTheHeight`, `TriangleQuadtreeHeightLowestIdTests.Remove_TheNextLowestIdGivesTheHeight`, `QuadtreeReviewRegressionTests.ToleranceHeight_ComesFromTheNearestTriangle_InAnyOrder` (tolerance ties); the first exact hit in the tree's order won before (found 2026-12-01), the code fixed in #2058 |
 | MeshHausdorffDistance: proven Lower/UpperBound within Tolerance, scale-free power-of-two frame | `quality` | bound / certified | tested | `HausdorffDistanceTests.ParallelPlanes_Offset`, `HausdorffDistanceTests.DifferentTriangulations_ContainsDenseSamplingEstimate`, `HausdorffScaleTests.Spheres_AtEveryPowerOfTwoScale_AreTheUnitResultScaled` (corrected 2026-12-01: the second test cited before is a MeshDeviation test) |
 | MeshDeviation: signed distance by pseudo-normal; certified per-triangle bounds; area-weighted statistics (`GuideAnalysisClaimsTests.Guide_MeshDeviation_Statistics_AreAreaWeighted`) | `quality` | bound / certified | tested | `MeshDeviationTests.CertifiedBound_ContainsVertexMaximum`, `MeshDeviationTests.TriangleBounds_ContainSampledDistances`, `MeshDeviationTests.PseudoNormal_SignsAtEdgesAndVertices` |
 | MeshDeviation / MeshCurvature invariant under Similarity.All() | `quality` | frame invariance | tested | `MeshDeviationTests.PseudoNormal_InsertInHousing_UnderEverySimilarity_SameSignsAndScaledDistances`, `MeshCurvatureTests.Invariance_SimilarityAll` |
