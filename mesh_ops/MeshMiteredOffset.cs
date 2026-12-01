@@ -78,7 +78,7 @@ namespace gs
             InvalidParameters = 4,
             /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
-            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). An Outward offset of a thin blade (two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 2e-6 of its length) is refused with the message of <c>ThinBladeRefusal</c> (#2062): the rim corners of such a tip cannot be built. </summary>
+            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). The offset of a thin blade (Outward; Inward and DoubleSided for a thin slit or cavity of that shape: two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 2e-6 of its length) is refused with the message of <c>ThinBladeRefusal</c> (#2062): the rim corners of such a tip cannot be built. </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
             Cancelled = 7,
@@ -1971,7 +1971,7 @@ namespace gs
             if (edgesAtV == null)
                 return false;
             int near = 0;
-            bool merged = false;
+            var nearEdges = new List<ConvexEdgeInfo>(2);
             for (int i = 0; i < edgesAtV.Count; ++i) {
                 var e = edgesAtV[i];
                 if (!umbSet.Contains(e.triA) && !umbSet.Contains(e.triB))
@@ -1979,10 +1979,16 @@ namespace gs
                 if ((faceNormal[e.triA] + faceNormal[e.triB]).Length > NearRazorSumLength)
                     continue;
                 ++near;
-                // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more)
-                merged |= patch_has_several_faces(patchId, e.triA) || patch_has_several_faces(patchId, e.triB);
+                nearEdges.Add(e);
             }
-            return near >= 2 && merged;
+            if (near < 2)
+                return false;
+            // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more; looked up only now, the scan
+            // of patchId costs O(faces) per call and a vertex with fewer than two such edges is the common case)
+            for (int i = 0; i < nearEdges.Count; ++i)
+                if (patch_has_several_faces(patchId, nearEdges[i].triA) || patch_has_several_faces(patchId, nearEdges[i].triB))
+                    return true;
+            return false;
         }
 
         static bool patch_has_several_faces(int[] patchId, int tri)

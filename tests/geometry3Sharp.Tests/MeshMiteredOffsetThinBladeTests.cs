@@ -137,5 +137,30 @@ namespace geometry3Sharp.Tests
             Assert.False(op.Compute());
             Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
         }
+
+        // the same blade as a cavity of a solid (a box with the reversed blade inside it): the Inward and the DoubleSided offset meet the thin tip on their negative side (isNegSide)
+        static DMesh3 BoxWithBladeCavity(double t)
+        {
+            DMesh3 m = DegenerateFamilies.Box(new Vector3d(-3, -3, -3), new Vector3d(3, 3, 3));
+            int a = m.AppendVertex(new Vector3d(-1, 0, 0)), b = m.AppendVertex(new Vector3d(1.3, 0, 0));
+            int c = m.AppendVertex(new Vector3d(0.2, 1.1, 0)), c2 = m.AppendVertex(new Vector3d(0.3, 1.0, -t));
+            m.AppendTriangle(a, c, b); m.AppendTriangle(b, c2, a); m.AppendTriangle(b, c, c2); m.AppendTriangle(a, c2, c);
+            return m;
+        }
+
+        [Theory]
+        [InlineData(MeshMiteredOffset.OffsetModes.Inward)]
+        [InlineData(MeshMiteredOffset.OffsetModes.DoubleSided)]
+        public void BladeCavity_NegativeSide_ThinIsRefused_ThickSucceeds(MeshMiteredOffset.OffsetModes mode)
+        {
+            DMesh3 thick = BoxWithBladeCavity(1e-3), thin = BoxWithBladeCavity(1e-7);
+            var ok = new MeshMiteredOffset { Mesh = thick, Mode = mode, Distance = 0.05, ConvexInsetEnabled = false };
+            Assert.True(ok.Compute(), ok.Error);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(ok.Result, checkSelfIntersections: true));
+            var refused = new MeshMiteredOffset { Mesh = thin, Mode = mode, Distance = 0.05, ConvexInsetEnabled = false };
+            Assert.False(refused.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, refused.Status);
+            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, refused.Error);
+        }
     }
 }
