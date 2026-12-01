@@ -40,7 +40,7 @@ namespace geometry3Sharp.Tests
         public void DualContouring_ResolvesSelfIntersectionsByDefault()
         {
             var dc = new DualContouring {
-                Implicit = new ImplicitSphere3d { Origin = Vector3d.Zero, Radius = 1 }, IsoValue = 0, InsideIsLess = false, CellSize = 0.2,
+                Implicit = new ImplicitSphere3d { Origin = Vector3d.Zero, Radius = 1 }, IsoValue = 0, InsideIsLess = true, CellSize = 0.2,
                 Bounds = new AxisAlignedBox3d(Vector3d.Zero, 1.3)
             };
             Assert.True(dc.ResolveSelfIntersections);
@@ -64,8 +64,9 @@ namespace geometry3Sharp.Tests
             Assert.Equal(4000000L, defaults.MaxRefinementNodes);
             Assert.Equal(0.25, defaults.RelativeCellSize);
             var fits = new MeshOffset(Box(), -0.24) { MaxRefinementNodes = 41888 };
-            fits.Compute();
+            Assert.True(fits.Compute(), fits.ResultStatus.ToString());      // (the part, 0.02 thick, is found at the halved cell)
             Assert.Equal(0.03, fits.UsedCellSize, 12);
+            Assert.True(fits.Result.IsClosed());
             var over = new MeshOffset(Box(), -0.24) { MaxRefinementNodes = 41887 };
             Assert.False(over.Compute());
             Assert.Equal(MeshOffset.Status.NotResolved, over.ResultStatus);
@@ -104,10 +105,13 @@ namespace geometry3Sharp.Tests
             } finally {
                 MeshOffset.RecentreExtentsForTests = 0;
             }
-            Assert.NotEqual("", Invariance.Difference(before.Result, MeshOffsetRecentreTests.Offset(m, -1.5).Result));
+            MeshOffset recentred = MeshOffsetRecentreTests.Offset(m, -1.5);
+            Assert.NotEqual("", Invariance.Difference(before.Result, recentred.Result));
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(recentred.Result));
         }
 
-        // "up to four attempts in all" (kills 3); the far-frame seed needs three
+        // "up to four attempts in all" (the default; kills 3), "the first free result is returned": the far-frame seed needs exactly three (kills a run
+        // that does not stop at the first free result; no known input needs the fourth attempt, so a loop bound of one less is not caught here)
         // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void MeshOffset_AttemptsAreAtMostFour()
@@ -116,7 +120,9 @@ namespace geometry3Sharp.Tests
             var o = new MeshOffset(Invariance.Transformed(input, Similarity.Utm), d) { RelativeCellSize = 0.5, UseParallel = false };
             Assert.Equal(4, o.MaxAttempts);
             o.Compute();
-            Assert.InRange(o.Attempts, 2, 4);
+            Assert.Equal(3, o.Attempts);
+            Assert.True(o.SelfIntersectionFree);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(o.Result));
         }
 
         // ---- ContourLoft: MaxCells 2^22, the range of the caps
