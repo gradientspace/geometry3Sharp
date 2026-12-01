@@ -45,9 +45,6 @@ namespace geometry3Sharp.Tests
 
         // the union of the box and the plate: 1 + 0.6 t 0.7
         static double BoxAndPlateVolume(double t) => 1 + 0.6 * t * 0.7;
-        // the result's volume for the 1e-4 plate, as on master: the repair stage's needle rule flattens part of the plate (its 0.6 x 1e-4
-        // faces have an aspect ratio of 6000), #2001; the plate is kept (top at 1.7), with 1.57e-5 of its 4.2e-5 above the box
-        const double PlateVolumeAsOnMaster = 1.0000156799999997;
 
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
@@ -88,7 +85,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, r.ThinComponentsRemoved);
             DMesh3 back = Invariance.MappedBack(r.Mesh, s);
             Assert.Single(MeshConnectedComponents.Separate(back));
-            Assert.True(Math.Abs(Invariance.Volume(back) - PlateVolumeAsOnMaster) < 2e-7, $"{s.Name}: volume {Invariance.Volume(back)}");
+            // (the whole plate since #2001's volume guard; the rotated UTM frame rounds to 4e-7)
+            Assert.True(Math.Abs(Invariance.Volume(back) - BoxAndPlateVolume(1e-4)) < 1e-6, $"{s.Name}: volume {Invariance.Volume(back)}");
             Assert.True(Math.Abs(back.CachedBounds.Max.z - 1.7) < 1e-6, $"{s.Name}: top {back.CachedBounds.Max.z}");
             Assert.All(r.ZeroVolumeUlpsLog, u => Assert.True(u >= 30, $"{s.Name}: {u} ulps"));
         }
@@ -127,16 +125,16 @@ namespace geometry3Sharp.Tests
             var plate = Repair(Invariance.Transformed(BoxAndPlate(1e-4), Similarity.Rotated), cfg);
             Assert.Equal(0, plate.ThinComponentsRemoved);
             DMesh3 back = Invariance.MappedBack(plate.Mesh, Similarity.Rotated);
-            Assert.True(Math.Abs(Invariance.Volume(back) - PlateVolumeAsOnMaster) < 2e-7, "volume " + Invariance.Volume(back));
+            Assert.True(Math.Abs(Invariance.Volume(back) - BoxAndPlateVolume(1e-4)) < 2e-7, "volume " + Invariance.Volume(back));
         }
 
         [Theory]
         [InlineData(1e-3, 1.00042)]
-        [InlineData(1e-4, PlateVolumeAsOnMaster)]
+        [InlineData(1e-4, 1.000042)]
         public void ARealThinSolid_ThroughTheExactResolve_IsKept(double t, double volume)
         {
-            // overlapping solids, so the exact resolve decides: plates of 1e-3 (the exact union) and 1e-4 (as on master, see
-            // PlateVolumeAsOnMaster) through the box's top face
+            // overlapping solids, so the exact resolve decides: plates of 1e-3 and 1e-4 through the box's top face, the exact union (the 1e-4
+            // plate whole since #2001's volume guard)
             var r = Repair(BoxAndPlate(t));
             Assert.Equal(0, r.ThinComponentsRemoved);
             Assert.Equal(volume, Invariance.Volume(r.Mesh), 12);
