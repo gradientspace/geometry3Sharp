@@ -142,6 +142,7 @@ namespace g3
         }
 
         DMesh3 work;
+        int scaleExp;               // the unit scale: the atlas is computed on the input times 2^-scaleExp (see Compute)
         List<int[]> discToAtlasT;
         int[] workToV, workToT;
         List<Chart> charts;
@@ -168,7 +169,20 @@ namespace g3
                 if (!MathUtil.IsFinite(p.x) || !MathUtil.IsFinite(p.y) || !MathUtil.IsFinite(p.z))
                     return fail(UVAtlasStatus.InvalidMesh, "vertex " + vid + " is not finite");
             }
-            work = MeshDiscCut.SplitAlongEdges(Mesh, null, out workToV, out workToT);
+            // Unit scale (#2084, as MeshGeodesicDistance and QuadRemesher): the atlas is computed on the input times 2^-scaleExp, the
+            // exponent of its longest edge, so that the absolute thresholds of the flatteners and the packer act on edges of unit size
+            // (at 1e300 or 1e-150 they collapsed the layout) and every power-of-two scale of an input gives the same UVs; assemble
+            // puts the input positions back into AtlasMesh and scales SeamLength and the AreaScale of the distortions back.
+            scaleExp = gs.IntrinsicTriangulation.EdgeExponent(Mesh);
+            DMesh3 unit = Mesh;
+            if (scaleExp != 0) {
+                unit = new DMesh3(Mesh);
+                foreach (int vid in Mesh.VertexIndices()) {
+                    Vector3d p = Mesh.GetVertex(vid);
+                    unit.SetVertex(vid, new Vector3d(ExactPoint3.ScaleB(p.x, -scaleExp), ExactPoint3.ScaleB(p.y, -scaleExp), ExactPoint3.ScaleB(p.z, -scaleExp)));
+                }
+            }
+            work = MeshDiscCut.SplitAlongEdges(unit, null, out workToV, out workToT);
             if (work == null)
                 return fail(UVAtlasStatus.InvalidMesh, "could not split the bowtie vertices");
             charts = new List<Chart>();
@@ -508,6 +522,15 @@ namespace g3
                 Error = ChartsOverLimit + " of " + ChartCount + " charts exceed the distortion limits";
             } else
                 Error = null;   // a chart attempt that failed and was replaced (eg a disc cut, then a split) is not an error of the result
+            if (scaleExp != 0) {
+                // back to the input's scale: its positions, the seam length, UV area / surface area
+                foreach (int v in atlas.VertexIndices())
+                    atlas.SetVertex(v, Mesh.GetVertex(AtlasToInputVertex[v]));
+                SeamLength = ExactPoint3.ScaleB(SeamLength, scaleExp);
+                Distortion.AreaScale = ExactPoint3.ScaleB(Distortion.AreaScale, -2 * scaleExp);
+                foreach (ChartInfo ci in Charts)
+                    if (ci.Distortion != null) ci.Distortion.AreaScale = ExactPoint3.ScaleB(ci.Distortion.AreaScale, -2 * scaleExp);
+            }
         }
 
         static Vector2d[] storedUV(Vector2d[] uv)
