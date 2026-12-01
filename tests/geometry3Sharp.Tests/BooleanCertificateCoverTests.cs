@@ -354,6 +354,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: four coverage checks on one instance, in the order the test is about (fast, fast, the other path, fast), 3.6-5.1 s alone, 6.9 s in a full local run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void FastUnionCover_IsRepeatable_OnOneInstance_AndAfterTheOtherPath()
         {

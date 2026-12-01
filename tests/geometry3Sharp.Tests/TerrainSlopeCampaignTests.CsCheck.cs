@@ -229,14 +229,25 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> the campaign with a random ramp per scene (TERRAIN_RAMPS.md, R1): the same properties, with the ramp's oracles </summary>
-        // Slow: 5 random scenes, each designed, repeated and checked against the oracles at several scales, 6.8 s alone (6.4 s in the full run, #1773)
+        // Slow: 5 random scenes, each designed, repeated and checked against the oracles at several scales; in two rows of the same cases
+        // (0-2 and 3-4: the five in one test took 9.9 s alone, #1928), 4.4-5.7 s alone each (a case is 3-4 s alone with the setup, so three rows would not get them under 5 s)
         [Trait("Category", "Slow")]
-        [Fact]
-        public void RampCampaign()
+        [Theory]
+        [InlineData(0, 3)]
+        [InlineData(3, 2)]
+        public void RampCampaign(int first, int count)
         {
+            // (a local campaign, G3_PROPERTY_SAMPLES or a replay, runs as before, in the first row)
+            bool local = Environment.GetEnvironmentVariable("G3_PROPERTY_SAMPLES") != null || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("G3_PROPERTY_REPLAY"))
+                || Environment.GetEnvironmentVariable("G3_PROPERTY_FIRST") != null;
+            if (local && first > 0) return;
             accepted = rejected = volumeChecked = rampSuccess = rampNotOnWall = 0;
-            CampaignRunner.Run(log, nameof(TerrainSlopeCampaignTests), "terrainramp", GenRampScene, s => Property(s, Shifts), CampaignRunner.Samples(5), 412u);
-            if (CampaignRunner.Samples(5) >= 5 && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("G3_PROPERTY_REPLAY"))) Assert.True(rampSuccess > 0, $"{rampSuccess} ramps with a result");
+            if (local)
+                CampaignRunner.Run(log, nameof(TerrainSlopeCampaignTests), "terrainramp", GenRampScene, s => Property(s, Shifts), CampaignRunner.Samples(5), 412u);
+            else
+                CampaignRunner.Run(log, nameof(TerrainSlopeCampaignTests), "terrainramp", GenRampScene, s => Property(s, Shifts), count, 412u, first: first);
+            // (each row has a ramp with a result: the five cases together had to have one)
+            if ((local == false || CampaignRunner.Samples(5) >= 5) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("G3_PROPERTY_REPLAY"))) Assert.True(rampSuccess > 0, $"{rampSuccess} ramps with a result");
             log.WriteLine($"terrainramp: {accepted} designs with a result ({rampSuccess} checked with the ramp's oracles), {rejected} with another status ({rampNotOnWall} RampNotOnWall), {volumeChecked} volume checks");
         }
 

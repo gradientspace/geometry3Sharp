@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using g3;
 using gs;
 using Xunit;
@@ -45,16 +46,44 @@ namespace geometry3Sharp.Tests
 
         static readonly Vector3i[] Corners = Enumerable.Range(0, 8).Select(c => new Vector3i(c & 1, (c >> 1) & 1, (c >> 2) & 1)).ToArray();
 
+        // the witness of the parallel path: RegionF records the threads that visit nodes. A pool thread joining the loop is a matter of
+        // scheduling (a busy pool can leave all of a build to the caller), so the first visit of a child of the root, inside the parallel
+        // loop over the root's children, waits until a second thread has visited a node: the loop's helper takes the other children
+        // meanwhile. A serial loop has no helper: the wait runs out once (Timeout), and the witness counts one thread
+        sealed class Witness
+        {
+            static readonly TimeSpan Timeout = TimeSpan.FromSeconds(4);
+            readonly HashSet<int> threads = new HashSet<int>();
+            readonly ManualResetEventSlim second = new ManualResetEventSlim(false);
+            int rootSize;
+            bool gaveUp;
+
+            public int Threads { get { lock (threads) return threads.Count; } }
+
+            public bool Region(Vector3i min, int size)
+            {
+                bool wait;
+                lock (threads) {
+                    threads.Add(Environment.CurrentManagedThreadId);
+                    if (threads.Count > 1)
+                        second.Set();
+                    rootSize = Math.Max(rootSize, size);      // (the root is the first node of every build)
+                    wait = !gaveUp && !second.IsSet && size == rootSize / 2;
+                }
+                if (wait && !second.Wait(Timeout))
+                    lock (threads) gaveUp = true;
+                return true;
+            }
+        }
+
         // the bits of the node values at the corners of every surface cell, and the cells; the parallel builds record their threads
-        static (List<Vector3i> cells, List<long> bits) Run(DMesh3[] meshes, HashSet<int> threads = null)
+        static (List<Vector3i> cells, List<long> bits) Run(DMesh3[] meshes, Witness witness = null)
         {
             WindingNumberOctree o = meshes.Length == 1
                 ? new WindingNumberOctree(meshes[0], new DMeshAABBTree3(meshes[0], true)) { MaxDepth = 5 }
                 : new WindingNumberOctree(meshes, meshes.Select(m => new DMeshAABBTree3(m, true)).ToArray(), w => Math.Max(w[0], w[1])) { MaxDepth = 5 };
-            if (threads != null) {
-                // the witness: the refinement asks RegionF for every node it visits, on the thread that visits it
-                o.RegionF = (min, size) => { lock (threads) threads.Add(Environment.CurrentManagedThreadId); return true; };
-            }
+            if (witness != null)
+                o.RegionF = witness.Region;     // (the refinement asks RegionF for every node it visits, on the thread that visits it)
             o.Build();
             var bits = new List<long>();
             foreach (Vector3i c in o.SurfaceCells)
@@ -78,10 +107,10 @@ namespace geometry3Sharp.Tests
             Assert.Contains(reference.bits, b => b == BitConverter.DoubleToInt64Bits(0.0));        // the case of #1878 is in the input
             foreach (int order in Orders)
                 AssertSame(reference, Serial(order, () => Run(meshes)), "loop order " + order);
-            var threads = new HashSet<int>();
+            var witness = new Witness();
             for (int k = 0; k < 6; ++k)
-                AssertSame(reference, Run(meshes, threads), "parallel build " + k);
-            Assert.True(threads.Count > 1, "the parallel path never ran on a second thread");
+                AssertSame(reference, Run(meshes, witness), "parallel build " + k);
+            Assert.True(witness.Threads > 1, "the parallel path never ran on a second thread");
         }
 
         [NeedsCoresFact]
