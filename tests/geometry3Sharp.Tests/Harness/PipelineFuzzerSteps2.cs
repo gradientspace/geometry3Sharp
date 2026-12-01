@@ -33,9 +33,10 @@ namespace geometry3Sharp.Tests
     }
 
     /// <summary>
-    /// ExactMeshBoolean with a procedural tool (BooleanTool), union, difference or intersection. Success with RoundingClean is a clean solid; an
-    /// empty result (eg the intersection of solids that only touch) and the documented refusals of a budget are a no-op; any other status on a
-    /// clean closed solid is a finding (in the exact code: an issue only, #1786)
+    /// ExactMeshBoolean with a procedural tool (BooleanTool), union, difference or intersection. Success is closed; with RoundingClean and no
+    /// Contacts it is a clean solid, except for the documented rounding residue of RoundingClean (an inside-out sliver at coarse coordinates, eg
+    /// the UTM frame: then no solid is claimed). An empty result (eg the intersection of solids that only touch) and BudgetExceeded are a no-op;
+    /// any other status on a clean closed solid is a finding (in the exact code: an issue only, #1786)
     /// </summary>
     public sealed class ExactBooleanStep : PipelineStep
     {
@@ -52,15 +53,19 @@ namespace geometry3Sharp.Tests
                 return FuzzStepResult.Fail(op + ": status " + b.Status + " " + b.Error);
             }
             if (b.Result == null || b.Result.TriangleCount == 0) return FuzzStepResult.Skip();
-            // (RoundingClean: the rounded result is clean; where it is not, the result is closed and kept, but no solid is promised)
-            return new FuzzStepResult { Mesh = b.Result, Keeps = true, Solid = b.RoundingClean };
+            // (RoundingClean: the rounded result has no intersection, degenerate triangle or false contact; it exempts the contacts where solids
+            // touch, which NotCleanReason counts as self-intersections, and says nothing about the orientation: see its doc)
+            bool solid = b.RoundingClean && b.Contacts == 0 && MeshRobustRepair.NotCleanReason(b.Result, false) != "inside-out components";
+            return new FuzzStepResult { Mesh = b.Result, Keeps = true, Solid = solid };
         }
     }
 
     /// <summary>
     /// SolidBooleanPipeline with a procedural tool (BooleanTool). ResultKind Solid is a clean solid, SolidWithContacts a valid solid with contacts
-    /// (no clean one promised); the empty kinds are a no-op; SolidNotClean or a failed status on clean closed solids is a finding (an issue
-    /// only, #1786)
+    /// (no clean one promised); the empty kinds are a no-op. Documented refusals are a no-op too: BooleanFailed with BudgetExceeded or
+    /// RoundingNotClean (the pipeline rounds strictly), and SolidNotClean whose only defect is the inside-out rounding residue of
+    /// ExactMeshBoolean.RoundingClean (kept, closed, no solid claimed). Any other failed status or SolidNotClean on clean closed solids is a
+    /// finding (an issue only, #1786)
     /// </summary>
     public sealed class SolidBooleanStep : PipelineStep
     {
@@ -71,11 +76,17 @@ namespace geometry3Sharp.Tests
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
             if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
             var p = new SolidBooleanPipeline(m, tool, op);
-            if (!p.Compute()) return FuzzStepResult.Fail(op + ": status " + p.Status + " " + p.Error);
+            if (!p.Compute()) {
+                if (p.Status == SolidBooleanPipeline.PipelineStatus.BooleanFailed && (p.BooleanStatus == ExactMeshBoolean.BooleanStatus.BudgetExceeded
+                    || p.BooleanStatus == ExactMeshBoolean.BooleanStatus.RoundingNotClean)) return FuzzStepResult.Skip();
+                return FuzzStepResult.Fail(op + ": status " + p.Status + " (" + p.BooleanStatus + ") " + p.Error);
+            }
             switch (p.Report.ResultKind) {
                 case SolidBooleanResultKind.Solid:
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true, Solid = true };
                 case SolidBooleanResultKind.SolidWithContacts:
+                    return new FuzzStepResult { Mesh = p.Result, Keeps = true };
+                case SolidBooleanResultKind.SolidNotClean when MeshRobustRepair.NotCleanReasons(p.Result) == "inside-out components":
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true };
                 case SolidBooleanResultKind.EmptyExact:
                 case SolidBooleanResultKind.EmptyAfterRounding:
@@ -87,8 +98,8 @@ namespace geometry3Sharp.Tests
     }
 
     /// <summary>
-    /// MeshRobustRepair of a copy: Apply() true is a clean solid unless ResultReason names a defect (an unclean solidify result, documented);
-    /// false with a ResultReason is a documented refusal (a no-op), false without one is a finding
+    /// MeshRobustRepair of a copy: Apply() true is a clean solid (closed) unless ResultReason names a defect (an unclean solidify result,
+    /// documented: then nothing is claimed); false with a ResultReason is a documented refusal (a no-op), false without one is a finding
     /// </summary>
     public sealed class RobustRepairStep : PipelineStep
     {
@@ -99,15 +110,16 @@ namespace geometry3Sharp.Tests
             bool ok = r.Apply();
             if (!ok) return string.IsNullOrEmpty(r.ResultReason) ? FuzzStepResult.Fail("Apply() false without a ResultReason") : FuzzStepResult.Skip();
             if (r.Mesh == null || r.Mesh.TriangleCount == 0) return FuzzStepResult.Fail("Apply() true with an empty result");
-            return new FuzzStepResult { Mesh = new DMesh3(r.Mesh, true), Keeps = true, Solid = r.ResultReason == "" };
+            return new FuzzStepResult { Mesh = new DMesh3(r.Mesh, true), Keeps = r.ResultReason == "", Solid = r.ResultReason == "" };
         }
     }
 
     /// <summary>
     /// QuadRemesher (its own CrossField) at a target edge of 0.06 to 0.14 of the extent, the quads triangulated (DPolyMesh.ToDMesh3). Success on a
     /// closed input is closed (NoFaces is the documented status where the faces do not close up), and covers the input: at least half of its
-    /// area (the quads cut the curved parts: 0.93 to 0.99 of it on the fuzzer's inputs). The field's documented failures on a degenerate or
-    /// non-manifold mesh and NoFaces are a no-op. Inputs above 6000 triangles are skipped (the step's time)
+    /// area (the quads cut the curved parts: 0.93 to 0.99 of it on the fuzzer's inputs). NoFaces is a no-op, and so are the field's failures
+    /// (FieldFailed, PositionFieldFailed) on an input that is not a clean closed solid (a degenerate or non-manifold mesh, an open sheet the
+    /// earlier steps left); on a clean closed solid they are findings. Inputs above 6000 triangles are skipped (the step's time)
     /// </summary>
     public sealed class QuadRemeshStep : PipelineStep
     {
@@ -133,6 +145,9 @@ namespace geometry3Sharp.Tests
                     return new FuzzStepResult { Mesh = new DMesh3(t, true), Keeps = true };
                 case QuadRemeshStatus.FieldFailed:
                 case QuadRemeshStatus.PositionFieldFailed:
+                    if (IsClosedMesh(m) && MeshRobustRepair.NotCleanReason(m) == "")
+                        return FuzzStepResult.Fail("status " + s + " (field " + q.FieldStatus + ") on a clean closed solid: " + q.Error);
+                    return FuzzStepResult.Skip();
                 case QuadRemeshStatus.NoFaces:
                     return FuzzStepResult.Skip();
                 default:

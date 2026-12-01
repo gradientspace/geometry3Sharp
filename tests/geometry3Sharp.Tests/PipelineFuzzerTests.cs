@@ -35,34 +35,60 @@ namespace geometry3Sharp.Tests
         }
 
         // the chains over both step sets and every input kind (GenerateExtended: the Booleans, MeshRobustRepair, QuadRemesher, RemeshQualityPass and
-        // the extruded 2D profile, #1786): seeds that run in 0.7 s or less each here and together reach every step of the second set and the profile
-        public static IEnumerable<object[]> ExtendedSmokeSeeds() =>
-            new[] { 200001, 200003, 200006, 200011, 200014, 200041, 200045, 200048, 200050, 200064 }.Select(s => new object[] { s });
+        // the extruded 2D profile, #1786): seeds that run in 2 s or less each here; each names the second-set steps that run in its chain (not
+        // skipped), and together they run every step of the second set and start from the profile
+        public static IEnumerable<object[]> ExtendedSmokeSeeds() => new[] {
+            new object[] { 200001, "RobustRepair,SolidBoolean" },
+            new object[] { 200003, "SolidBoolean,ExactBoolean" },
+            new object[] { 200006, "RemeshQuality,RobustRepair,profile" },
+            new object[] { 200011, "ExactBoolean" },
+            new object[] { 200014, "ExactBoolean" },
+            new object[] { 200041, "QuadRemesh,ExactBoolean" },
+            new object[] { 200045, "ExactBoolean,QuadRemesh,RobustRepair" },
+            new object[] { 200048, "SolidBoolean,profile" },
+            new object[] { 200050, "RemeshQuality,ExactBoolean,profile" },
+            new object[] { 200064, "QuadRemesh,RobustRepair" }
+        };
 
         [Theory]
         [MemberData(nameof(ExtendedSmokeSeeds))]
-        public void Smoke_ExtendedChainKeepsTheContract(int seed)
+        public void Smoke_ExtendedChainKeepsTheContract(int seed, string mustRun)
         {
             var options = new PipelineOptions();
             PipelineChain chain = PipelineFuzzer.GenerateExtended(seed);
             AssertHolds(chain, options);
-            Assert.True(options.StepsRun >= 2, "fewer than two steps ran: " + chain);
+            foreach (string name in mustRun.Split(','))
+                Assert.True(name == "profile" ? chain.Input == "profile" : options.StepNamesRun.Contains(name), name + " did not run in " + chain + " (ran: " + string.Join(", ", options.StepNamesRun) + ")");
         }
 
         [Fact]
-        public void ExtendedSmokeSeeds_ReachEverySecondSetStepAndTheProfile()
+        public void ExtendedSmokeSeeds_RunEverySecondSetStepAndTheProfile()
         {
-            var chains = ExtendedSmokeSeeds().Select(o => PipelineFuzzer.GenerateExtended((int)o[0])).ToList();
-            foreach (PipelineStep st in PipelineFuzzer.SecondSteps)
-                Assert.Contains(chains, c => c.Steps.Any(s => s.Name == st.Name));
-            Assert.Contains(chains, c => c.Input == "profile");
+            var ran = new HashSet<string>(ExtendedSmokeSeeds().SelectMany(o => ((string)o[1]).Split(',')));
+            Assert.True(ran.SetEquals(PipelineFuzzer.SecondSteps.Select(s => s.Name).Concat(new[] { "profile" })), string.Join(", ", ran));
+            foreach (object[] o in ExtendedSmokeSeeds()) {
+                PipelineChain c = PipelineFuzzer.GenerateExtended((int)o[0]);
+                foreach (string name in ((string)o[1]).Split(','))
+                    Assert.True(name == "profile" ? c.Input == "profile" : c.Steps.Any(s => s.Name == name), name + " is not in " + c);
+            }
+        }
+
+        [Fact]
+        public void Run_ReportsAnInputThatCannotBeBuilt()
+        {
+            // (a profile of two points is no polygon: the 2D mesher refuses it; the run reports it instead of throwing out of a nightly loop)
+            var chain = new PipelineChain("profile", 2, 0, new[] { new PipelineStepSpec("Smooth", 1) });
+            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 });
+            Assert.NotNull(f);
+            Assert.Equal("input", f.Kind);
+            Assert.Equal(-1, f.StepIndex);
         }
 
         // Nightly: the run is the check (hundreds of chains, the reason for the tier). The seeds are fixed, so a failure is reproduced by its chain text
         // (a failing chain is also shrunk, 2 minutes at most each). Two parts within one cap of 40 minutes (the job allows 90): 1000 chains of the
         // first set (Generate; 0.85 s on average with the repeated runs and the frames, up to 13 s with MeshOffset on a large input: about 14
-        // minutes, at most 25), then 500 chains over both sets (GenerateExtended; 0.65 s on average, up to 12 s: about 6 minutes) until the 40
-        // minutes. Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles); #2063 (QuadRemesher on a
+        // minutes, at most 25), then 500 chains over both sets (GenerateExtended; 0.73 s on average over 300 chains, up to 13 s: about 6 minutes) until the 40
+        // minutes (measured locally: both parts, 1500 chains, in 14.4 minutes). Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles); #2063 (QuadRemesher on a
         // coarse open mesh, not judged until fixed: QuadRemeshStep.JudgeOpenCoverage)
         [Fact]
         [Trait("Category", "Nightly")]
