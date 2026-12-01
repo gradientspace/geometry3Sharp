@@ -2140,6 +2140,39 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2, corners);
         }
 
+        [Theory]
+        [InlineData(2.0, 1.5)] [InlineData(2.0, 3.0)] [InlineData(6.0, 2.0)]
+        public void ClampedKnifeEdgeEnd_CornerIsCutAcrossItsProtrudingVertex(double dihedral, double miterLimit)
+        {
+            // A knife edge along x (dihedral 2 to 6 degrees) ends at the face x = -1. Its edge wedge is bevel-clamped at MiterLimit d
+            // above the edge (z); its corner piece at v = (-1, 0, 0), before the final clamp (step 6), reaches past the end face to
+            // the vertices p = (-d, +-y, MiterLimit d) - v: the end face's offset plane, a knife face's offset plane and the bevel
+            // (y = (d - MiterLimit d sin h) / cos h). The corner's apex lies far outside the clipping box (miter about 1 / sin h),
+            // so neither the axis cap nor the oblique caps (steps 3a, 3b) apply, and step 6 cuts the corner at MiterLimit d across
+            // the direction u of p. Along u the result then reaches max(MiterLimit d, u . w), w = (0, +-y, MiterLimit d) the end
+            // corner of the edge's own bevel, not |p|. (mutation shard mitered-offset-5: without step 6 the corner keeps p, up to
+            // 0.43 d farther)
+            double h = 0.5 * dihedral * Math.PI / 180;
+            var hs = new List<(Vector3d n, double b)> {
+                (new Vector3d(0, Math.Cos(h), Math.Sin(h)), 0), (new Vector3d(0, -Math.Cos(h), Math.Sin(h)), 0),
+                (-Vector3d.AxisZ, 1), (Vector3d.AxisX, 1), (-Vector3d.AxisX, 1) };
+            DMesh3 mesh = ConvexPolytopeOracle.Mesh(ConvexPolytopeOracle.Faces(hs));
+            double d = 0.02;
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = miterLimit };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "clamped knife end");
+            Vector3d v = new Vector3d(-1, 0, 0);
+            double y = (d - miterLimit * d * Math.Sin(h)) / Math.Cos(h);
+            foreach (double s in new[] { 1.0, -1.0 }) {
+                Vector3d p = new Vector3d(-d, s * y, miterLimit * d), w = new Vector3d(0, s * y, miterLimit * d);
+                Assert.True(p.Length > miterLimit * d * 1.1, "the corner protrudes past the limit before step 6");
+                Vector3d u = p.Normalized;
+                double expected = Math.Max(miterLimit * d, u.Dot(w));
+                double reach = op.Result.Vertices().Where(q => (q - v).Length < 4 * miterLimit * d).Max(q => u.Dot(q - v));
+                Assert.True(Math.Abs(reach - expected) <= 1e-9 * d, $"side {s}: reach {reach / d} d along u, expected {expected / d} d (|p| = {p.Length / d} d)");
+            }
+        }
+
         [Fact]
         public void ReflexSolidAndWedgeAroundOneEdge_Inward_IsTheSumOfTheInsets()
         {
