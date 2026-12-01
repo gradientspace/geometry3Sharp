@@ -116,9 +116,17 @@ namespace g3cli.Tests
             Assert.Equal(g3.IOCode.Ok, g3.StandardMeshWriter.WriteMesh(input, outer, g3.WriteOptions.Defaults).code);
             var (exit, r) = Run(new[] { "tetmesh", input, m.Path_("hollow.mesh") }.Concat(Fast).ToArray());
             AssertError(exit, r, ResultCodes.OperationFailed);
-            Assert.Contains("cavity_input", S(r["message"]));
+            Assert.Equal("cavity_input", S(r["tet_status"]));
+            Assert.Null(r["wrap_status"]);      // (the wrap did not run)
+            Assert.Contains("tet mesh failed: cavity_input", S(r["message"]));
             Assert.Contains("is a cavity of", S(r["message"]));
+            Assert.Contains("--fill-enclosed-cavities", S(r["message"]));
             Assert.False(File.Exists(m.Path_("hollow.mesh")));
+            // the opt-out: meshed as before, the cavity filled
+            var (exit2, r2) = Run(new[] { "tetmesh", input, m.Path_("hollow_filled.mesh"), "--fill-enclosed-cavities" }.Concat(Fast).ToArray());
+            Assert.Equal(0, exit2);
+            Assert.Equal("success", S(r2["tet_status"]));
+            Assert.True(File.Exists(m.Path_("hollow_filled.mesh")));
         }
 
         [Fact]

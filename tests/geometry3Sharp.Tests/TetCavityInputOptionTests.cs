@@ -55,6 +55,45 @@ namespace geometry3Sharp.Tests
             Assert.Equal(count, MeshPostRepairCleanup.FindEnclosedCavities(TetCavityInputTests.Input(name)).Count);
         }
 
+        // two cavities side by side in one solid, and a cavity inside an island inside a cavity (depth 3): each is found, the error counts them
+        [Fact]
+        public void SeveralCavities_AndACavityInAnIsland_AreFound()
+        {
+            DMesh3 two = TetCavityInputTests.With(TetCavityInputTests.With(ScenarioParts.Box(Vector3d.Zero, new Vector3d(4, 2, 2)),
+                TetCavityInputTests.Reversed(ScenarioParts.Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5)))),
+                TetCavityInputTests.Reversed(ScenarioParts.Box(new Vector3d(2.5, 0.5, 0.5), new Vector3d(3.5, 1.5, 1.5))));
+            Assert.Equal(2, MeshPostRepairCleanup.FindEnclosedCavities(two).Count);
+            var tm = new MeshTetrahedralization(two) { RelativeAlpha = TetCavityInputTests.Alpha };
+            Assert.False(tm.Compute());
+            Assert.StartsWith("2 enclosed cavities: ", tm.Error);
+            Assert.Equal(2, tm.Counts["enclosed_cavities"]);
+            // outer [0,4]^3, its cavity [0.5,3.5]^3, an island [1,3]^3 in it, the island's cavity [1.5,2.5]^3: the cavity and the island's cavity
+            DMesh3 deep = TetCavityInputTests.With(TetCavityInputTests.With(TetCavityInputTests.With(ScenarioParts.Box(Vector3d.Zero, new Vector3d(4, 4, 4)),
+                TetCavityInputTests.Reversed(ScenarioParts.Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(3.5, 3.5, 3.5)))),
+                ScenarioParts.Box(new Vector3d(1, 1, 1), new Vector3d(3, 3, 3))),
+                TetCavityInputTests.Reversed(ScenarioParts.Box(new Vector3d(1.5, 1.5, 1.5), new Vector3d(2.5, 2.5, 2.5))));
+            var found = MeshPostRepairCleanup.FindEnclosedCavities(deep);
+            Assert.Equal(2, found.Count);
+            Assert.Contains(found, f => f.Cavity.Contains(12) && f.Encloser.Contains(0));      // the cavity of the outer box
+            Assert.Contains(found, f => f.Cavity.Contains(36) && f.Encloser.Contains(24));     // the island's cavity, enclosed by the island
+        }
+
+        // no cavity: both shells inside out with the same orientation (a box in a box, reversed as a whole), and a flat closed sliver (four
+        // coplanar points, zero exact volume: no orientation) inside a box, whatever the box's orientation
+        [Fact]
+        public void SameOrientationInverted_AndAZeroVolumeComponent_AreNotCavities()
+        {
+            Assert.Empty(MeshPostRepairCleanup.FindEnclosedCavities(TetCavityInputTests.Reversed(TetCavityInputTests.Input("box in box"))));
+            var flat = new DMesh3();
+            int a = flat.AppendVertex(new Vector3d(0.5, 0.5, 1)), b = flat.AppendVertex(new Vector3d(1.5, 0.5, 1)),
+                c = flat.AppendVertex(new Vector3d(0.5, 1.5, 1)), d = flat.AppendVertex(new Vector3d(1.5, 1.5, 1));
+            flat.AppendTriangle(a, b, c); flat.AppendTriangle(a, d, b); flat.AppendTriangle(a, c, d); flat.AppendTriangle(b, d, c);
+            Assert.True(flat.IsClosed());
+            DMesh3 box = ScenarioParts.Box(Vector3d.Zero, new Vector3d(2, 2, 2));
+            Assert.Empty(MeshPostRepairCleanup.FindEnclosedCavities(TetCavityInputTests.With(box, flat)));
+            Assert.Empty(MeshPostRepairCleanup.FindEnclosedCavities(TetCavityInputTests.With(TetCavityInputTests.Reversed(box), flat)));
+        }
+
         // nesting by parity: a solid island inside the cavity (inside two shells) is not a cavity, the cavity around it is; crossing boxes of
         // opposite orientation have no nesting (the inner one mostly inside the outer, so its samples vote nested and the surfaces decide)
         [Fact]

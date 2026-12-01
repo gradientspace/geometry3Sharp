@@ -36,7 +36,7 @@ namespace g3cli
                     "a valid tet mesh of a closed, 2-manifold boundary that encloses the input at about 'offset' and follows its detail down to about 'alpha'. " +
                     "Writes Medit .mesh, Gmsh .msh (4.1, or 2.2 with --format msh22) or VTK legacy .vtk (ASCII); no reader exists. Every boundary triangle has a marker " +
                     "(the group id of the nearest input triangle if the input has triangle groups, else its triangle id) and every tet a region id " +
-                    "(connected component); the file refs are marker + 1 and region + 1 (0 = unmarked). Result: tet_status (success, or " +
+                    "(connected component); the file refs are marker + 1 and region + 1 (0 = unmarked). An input with an enclosed cavity fails with tet_status cavity_input unless fill_enclosed_cavities. Result: tet_status (success, or " +
                     "point_limit_reached: a valid mesh, less refined (max_steiner_points or the work bound of the refinement), with a warning), counts, 'valid' (exact check), quality statistics and 'targets' " +
                     "(the min_dihedral and max_radius_edge targets checked on the output: counts and 'met' flags, not a proof), the marker distances " +
                     "(boundary centroid to nearest input triangle; with --deviation also the Hausdorff distance). Other statuses fail with operation_failed " +
@@ -53,6 +53,7 @@ namespace g3cli
             c.Params.Add(new Param("target_edge_length", ParamType.Number, "interior size control, uniform target edge length in mesh units (0 = none, the library default; at least 1/200 of the bounding box diagonal). The boundary keeps the wrap's spacing (relative_alpha), so it takes effect for sizes below it; sizes below a quarter of alpha are clamped (steps.size_clamped_tets)"));
             c.Params.Add(new Param("grading_factor", ParamType.Number, "interior size control, automatic: the edge length grows with the distance d to the boundary as (mean boundary edge length) + grading_factor * d (0 = none, the library default; at most 100)"));
             c.Params.Add(new Param("max_steiner_points", ParamType.Integer, "stop refining after this many inserted points (status point_limit_reached; library default 2000000; the library's work bound of the refinement gives the same status)"));
+            c.Params.Add(new Param("fill_enclosed_cavities", ParamType.Boolean, "an input with an enclosed cavity (a closed inward shell inside an outward one: a hollow solid) fails with tet_status cavity_input by default, as the tets would fill the cavity; true meshes it with the cavity filled (the solid of the outer shell)") { Default = false });
             c.Params.Add(new Param("improve", ParamType.Boolean, "flips, smoothing, splits and contractions after the refinement (library default true)"));
             c.Params.Add(new Param("markers", ParamType.Boolean, "compute the boundary markers and region ids and write them as refs (false: every ref is 0)") { Default = true });
             c.Params.Add(Deviation());
@@ -82,6 +83,7 @@ namespace g3cli
                     tm.MaxSteinerPoints = n;
                 }
                 if (args.Has("improve")) tm.Improve = args.Bool("improve");
+                tm.FillEnclosedCavities = args.Bool("fill_enclosed_cavities");
                 var warnings = new List<string>();
                 DMesh3 input = MeshFiles.Read(args.String("input"), warnings);
                 tm.Mesh = input;
@@ -106,13 +108,15 @@ namespace g3cli
                 }
                 tm.Compute();
                 string tetStatus = ToSnake(tm.Status.ToString()), wrapStatus = ToSnake(tm.WrapStatus.ToString());
-                var failure = new JsonObject() { ["tet_status"] = tetStatus, ["wrap_status"] = wrapStatus };
+                // (with cavity_input the wrap did not run: no wrap_status)
+                var failure = tm.Status == MeshTetrahedralization.TetStatus.CavityInput ? new JsonObject() { ["tet_status"] = tetStatus }
+                    : new JsonObject() { ["tet_status"] = tetStatus, ["wrap_status"] = wrapStatus };
                 if (tm.Status == MeshTetrahedralization.TetStatus.WrapFailed && tm.WrapStatus == MeshAlphaWrap.WrapStatus.InvalidParameters)
                     throw new CommandException(ResultCodes.InvalidArguments, "tet mesh: the alpha wrap has invalid parameters" + (tm.Wrap?.Error != null ? ": " + tm.Wrap.Error : ""), failure);
                 bool usable = tm.Status == MeshTetrahedralization.TetStatus.Success || tm.Status == MeshTetrahedralization.TetStatus.PointLimitReached;
                 if (!usable || tm.Result == null || tm.Result.Tets.Count == 0)
                     throw new CommandException(ResultCodes.OperationFailed, "tet mesh failed: " + tetStatus + (tm.Status == MeshTetrahedralization.TetStatus.WrapFailed ? " (" + wrapStatus + ")" : "")
-                        + (tm.Error != null ? ": " + tm.Error : ""), failure);
+                        + (tm.Error != null ? ": " + tm.Error.Replace("(FillEnclosedCavities)", "(--fill-enclosed-cavities)") : ""), failure);
                 if (tm.Status == MeshTetrahedralization.TetStatus.PointLimitReached)
                     warnings.Add((tm.Counts.ContainsKey("work_limit_reached") ? "the refinement work bound was reached" : "max_steiner_points reached") + ": the tet mesh is valid but not fully refined (see targets)");
 

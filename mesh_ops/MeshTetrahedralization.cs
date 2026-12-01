@@ -253,7 +253,8 @@ namespace gs
             /// <summary>
             /// the input has an enclosed cavity (#2081): a closed shell nested inside another with the opposite orientation (a hollow solid). The
             /// wrap would fill it (one boundary shell around the outer one), so it is refused unless FillEnclosedCavities is true; Error names the
-            /// components, Result is null (the wrap does not run: Wrap is null). Meshing the cavity as a hole is a roadmap item
+            /// components, Result is null (the wrap does not run: Wrap is null, WrapStatus says nothing). Checked before the wrap, so it takes
+            /// precedence over the wrap's own refusals (eg an input outside its coordinate range). Meshing the cavity as a hole is a roadmap item
             /// </summary>
             CavityInput = 4
         }
@@ -442,6 +443,7 @@ namespace gs
                     // (the state of a run that did not start: none of an earlier run is kept)
                     Result = null; Targets = null; Wrap = null; WrapStatus = MeshAlphaWrap.WrapStatus.Success;
                     UsedAlpha = UsedOffset = UsedFloor = 0; InvalidSizeSamples = 0; DiagnosticLines = null;
+                    RetryFirstWorstMinDihedral = double.NaN; GradationFirst = GradationRetry = 0;
                     Counts = new Dictionary<string, long> { ["enclosed_cavities"] = cavities.Count };
                     var (cav, enc) = cavities[0];
                     Error = cavities.Count + " enclosed cavit" + (cavities.Count == 1 ? "y" : "ies") + ": the closed component of " + cav.Length
