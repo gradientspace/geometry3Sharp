@@ -147,37 +147,83 @@ namespace gs
         }
 
         /// <summary>
-        /// Is the whole mesh inside out (to be reversed by OrientedCopy, #1994)? By the total signed volume of its closed components,
-        /// each relative to the center of its own bounds (a closed surface has one volume whatever the origin; the sum is the same in every
-        /// frame). Open parts do not count: the volume of an open surface is the flux of its hole, hole area times the distance from the
-        /// origin, which for far-apart open parts swamps the solids and decides by the scene and the frame. Without a closed component:
-        /// by the signed volume of the whole relative to the center of its bounds (for an open mesh it depends on that point).
+        /// Is the whole mesh inside out (to be reversed by OrientedCopy, #1994)? By the sign of its signed volume with every boundary loop capped by a
+        /// fan from the loop's centroid (the cone over a planar hole has no volume, so a nearly closed part counts as the solid it nearly encloses).
+        /// The volume of the capped surface does not depend on the point it is measured from, so the decision is the same in every frame; the
+        /// uncapped volume of an open part is the flux through its hole, hole area times the distance from that point, which for far-apart open
+        /// parts swamps the solids and decides by the scene and the frame.
+        ///
+        /// The loops are walked in a fixed order (boundary edges by edge id, the next edge at a vertex the lowest unused id among the edges that
+        /// leave it), so the result does not depend on any hash order. A walk that cannot close (a bowtie vertex used up, an edge that no other
+        /// leaves from the end) ends as a chain of its own, capped from its centroid like a loop: every boundary edge is capped exactly once, none is left
+        /// out. The volume is measured from the center of the bounds of the triangles, for conditioning.
+        ///
+        /// Ties: a volume that is zero within the rounding error of its own sum (a flat sheet, an open sheet with no volume) does not reverse
+        /// the mesh: the orientation as given stays, in every frame. The bound is the usual one for a sum of n terms, n u sum|t_i| (u = 2^-53), plus the
+        /// rounding of each term, 8 u |a| |b| |c| / 6 for the determinant of the three vectors, plus the effect of 4 ulps of each corner coordinate on the
+        /// term (4 u |p| |the cross product of the other two| / 6 each): a sheet that a frame has turned is flat only up to that.
         /// </summary>
+        static double Magnitude(Vector3d p) { return Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))); }
+
         internal static bool InsideOutAsAWhole(DMesh3 mesh)
         {
-            var comps = new MeshConnectedComponents(mesh);
-            comps.FindConnectedT();
-            double closedVolume = 0;
-            bool anyClosed = false;
-            foreach (var comp in comps.Components) {
-                bool closed = true;
-                foreach (int tid in comp.Indices) {
-                    Index3i te = mesh.GetTriEdges(tid);
-                    if (mesh.IsBoundaryEdge(te.a) || mesh.IsBoundaryEdge(te.b) || mesh.IsBoundaryEdge(te.c)) { closed = false; break; }
-                }
-                if (closed == false)
-                    continue;
-                var box = AxisAlignedBox3d.Empty;
-                foreach (int tid in comp.Indices)
-                    box.Contain(mesh.GetTriBounds(tid));
-                Vector3d c = box.Center;
-                closedVolume += MeshMeasurements.VolumeArea(mesh, comp.Indices, (vid) => mesh.GetVertex(vid) - c).x;
-                anyClosed = true;
+            const double u = 1.0 / 9007199254740992.0;        // 2^-53
+            Vector3d c = MeshRepairMetrics.TriangleBounds(mesh).Center;
+            double volume = 0, sumAbs = 0, termErrors = 0;
+            long terms = 0;
+            Action<Vector3d, Vector3d, Vector3d> add = (p0, p1, p2) => {
+                Vector3d x = p0 - c, y = p1 - c, z = p2 - c;
+                double t = x.Dot(y.Cross(z)) / 6;
+                volume += t; sumAbs += Math.Abs(t); ++terms;
+                termErrors += 8 * u * x.Length * y.Length * z.Length / 6;
+                // (the corners are doubles: each known to 4 ulps of its own size, what a coordinate that is the sum of three products, as after a rotation, carries; that moves the term by at most this, as a sheet turned into a
+                // frame is no longer exactly flat)
+                termErrors += 4 * u * (Magnitude(p0) * y.Cross(z).Length + Magnitude(p1) * z.Cross(x).Length + Magnitude(p2) * x.Cross(y).Length) / 6;
+            };
+            foreach (int tid in mesh.TriangleIndices()) {
+                Vector3d a = Vector3d.Zero, b = Vector3d.Zero, d = Vector3d.Zero;
+                mesh.GetTriVertices(tid, ref a, ref b, ref d);
+                add(a, b, d);
             }
-            if (anyClosed)
-                return closedVolume < 0;
-            Vector3d center = MeshRepairMetrics.TriangleBounds(mesh).Center;   // (= the bounds of the mesh without unused vertices)
-            return MeshMeasurements.VolumeArea(mesh, mesh.TriangleIndices(), (vid) => mesh.GetVertex(vid) - center).x < 0;
+            // the boundary edges, oriented as their triangle (a to b), by edge id
+            var starts = new Dictionary<int, List<int>>();
+            var oriented = new Dictionary<int, Index2i>();
+            var order = new List<int>();
+            foreach (int eid in mesh.EdgeIndices()) {
+                if (mesh.IsBoundaryEdge(eid) == false)
+                    continue;
+                Index2i ab = mesh.GetOrientedBoundaryEdgeV(eid);
+                oriented[eid] = ab;
+                order.Add(eid);
+                if (starts.TryGetValue(ab.a, out List<int> list) == false)
+                    starts[ab.a] = list = new List<int>();
+                list.Add(eid);                                   // (in edge id order: the loop is in it)
+            }
+            var used = new HashSet<int>();
+            foreach (int first in order) {
+                if (used.Contains(first))
+                    continue;
+                var chain = new List<int>();
+                int e = first;
+                while (true) {
+                    used.Add(e); chain.Add(e);
+                    int next = -1;
+                    if (starts.TryGetValue(oriented[e].b, out List<int> leaving))
+                        foreach (int cand in leaving)
+                        if (used.Contains(cand) == false) { next = cand; break; }
+                    if (next < 0)
+                        break;
+                    e = next;
+                }
+                Vector3d q = Vector3d.Zero;
+                foreach (int ce in chain)
+                    q += mesh.GetVertex(oriented[ce].a);
+                q /= chain.Count;
+                foreach (int ce in chain)                        // the cap runs the other way round than the edge: (b, a, q)
+                    add(mesh.GetVertex(oriented[ce].b), mesh.GetVertex(oriented[ce].a), q);
+            }
+            double bound = termErrors + (terms + 1) * u * sumAbs;
+            return volume < -bound;
         }
 
         static DMesh3 oriented_copy(DMesh3 m, bool count, out int flippedByNesting)

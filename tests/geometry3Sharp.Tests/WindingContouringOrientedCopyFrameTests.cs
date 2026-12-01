@@ -109,16 +109,58 @@ namespace geometry3Sharp.Tests
             Assert.Equal(36 * parts, Reversed(inside, copy));
         }
 
-        // without a closed component the old rule stays: an open box inside out as a whole (its flux relative to the center) is reversed, an outward one is not
-        [Fact]
-        public void OnlyOpenParts_KeepTheRuleOfTheWholeVolume()
+        static DMesh3 OpenBox(Vector3d at)
         {
             DMesh3 box = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(1, 2, 3)) }.Generate().MakeDMesh();
             box.RemoveTriangle(3, true, false);
+            MeshTransforms.Translate(box, at);
+            return box;
+        }
+
+        static DMesh3 Sheet(Vector3d at)
+        {
+            DMesh3 sheet = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(2, 1, 0.0)), EdgeVertices = 4 }.Generate().MakeDMesh();
+            // (the generator's box is flat in z, with a top and a bottom face of the same positions, a closed solid of no thickness: keep the top face only)
+            foreach (int t in sheet.TriangleIndices().ToArray())
+                if (sheet.GetTriNormal(t).z < 0.5) sheet.RemoveTriangle(t, true, false);
+            MeshTransforms.Translate(sheet, at);
+            return sheet;
+        }
+
+        // a nearly closed open box is outward whatever its offset from the origin (its hole flux there is 0.1 x 300 against a volume of 48 for
+        // the box: the old rule decided by the offset), an inside-out one is reversed, in every offset
+        [Theory]
+        [InlineData(0, 0, 0)]
+        [InlineData(300, 0, 0)]
+        [InlineData(-300, 0, 0)]
+        [InlineData(0, 3e5, -2e4)]
+        [InlineData(5.6e6, 3.5e5, 100)]
+        public void NearlyClosedOpenBox_IsOutward_AtAnyOffset(double x, double y, double z)
+        {
+            DMesh3 box = OpenBox(new Vector3d(x, y, z));
             Assert.Equal(0, Reversed(box, WindingContouring.OrientedCopy(box)));
             DMesh3 inside = new DMesh3(box);
             inside.ReverseOrientation(false);
             Assert.Equal(inside.TriangleCount, Reversed(inside, WindingContouring.OrientedCopy(inside)));
+        }
+
+        // a flat sheet has no volume: it keeps the orientation it has, in either direction, at any offset and in every frame
+        [Theory]
+        [MemberData(nameof(SheetCases))]
+        public void FlatSheet_KeepsItsOrientation(double x, bool down, string name)
+        {
+            DMesh3 sheet = Invariance.Transformed(Sheet(new Vector3d(x, 0, 0)), Similarity.ByName(name));
+            Assert.True(sheet.TriangleCount > 0);
+            if (down) sheet.ReverseOrientation(false);
+            Assert.Equal(0, Reversed(sheet, WindingContouring.OrientedCopy(sheet)));
+        }
+
+        public static IEnumerable<object[]> SheetCases()
+        {
+            foreach (double x in new[] { 0.0, 300, -300 })
+                foreach (bool down in new[] { false, true })
+                    foreach (var s in Similarity.All())
+                        yield return new object[] { x, down, s.Name };
         }
     }
 }
