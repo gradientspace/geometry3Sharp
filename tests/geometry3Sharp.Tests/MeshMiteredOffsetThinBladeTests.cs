@@ -10,10 +10,15 @@ namespace geometry3Sharp.Tests
     // other (1 - dot < 1e-10: a tip thinner than about 1.8e-6 of its length) they become one patch with the mean normal, which is no longer perpendicular to the creases of its own
     // faces; for the top face against that patch (normals antiparallel within a few 1e-6) the bevel direction of the wedge is the direction of the tilt, the corner polyhedra of the rim
     // vertices are dropped and the offset has a notch at each. That was refused late, by the verification of the result ("result vertex distance (0*d) ..."); it is now refused
-    // when the lost rim corner is detected, with a message that names the limit (MeshMiteredOffset.ThinBladeRefusal). The redesign of the sheet-rim corner that would
+    // when the lost rim corner is detected, with a message that names the limit (ThinBladeRefusalText). The redesign of the sheet-rim corner that would
     // make it succeed is left to #2062.
     public class MeshMiteredOffsetThinBladeTests
     {
+        // the documented refusal text and the coplanar threshold of the class, as test-local constants (the tests of this file use only the public API; the file
+        // MeshMiteredOffsetThinBladeRuleTests.cs asserts that they equal the library's internal ones)
+        internal const string ThinBladeRefusalText = "the offset of a thin blade is not supported: two faces that meet at an edge are antiparallel within 1e-4 (a tip dihedral below 1e-4 rad) and one of them is a patch of nearly coplanar faces (within CoplanarDotThreshold, 1.4e-5 rad), so the rim corner of the blade (at a vertex that is not in the middle of a straight tip) has no polyhedron and the offset would have a notch at its vertex; give the tip faces whose normals differ by more than 1.4e-5 rad (a tip thicker than about 1.8e-6 of its length), or merge the nearly coplanar faces of the tip into one beforehand";
+        internal const double CoplanarDotThresholdValue = 1.0 - 1e-10;
+
         // thin tetrahedron: the edge (a, b), a third vertex c in the plane of the top face, and a fourth c2 a distance t below that plane (on the line b - c, so its side face is a sliver)
         static DMesh3 Blade(double t)
         {
@@ -47,7 +52,7 @@ namespace geometry3Sharp.Tests
         static void AssertRefused(MeshMiteredOffset op, string label)
         {
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, op.Status);
-            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+            Assert.Equal(ThinBladeRefusalText, op.Error);
             Assert.True(op.Result == null, label);
         }
 
@@ -81,7 +86,7 @@ namespace geometry3Sharp.Tests
             {
                 DMesh3 m = Blade(t);
                 var ids = m.TriangleIndices().ToList();
-                return m.GetTriNormal(ids[1]).Dot(m.GetTriNormal(ids[3])) > MeshMiteredOffset.CoplanarDotThreshold;
+                return m.GetTriNormal(ids[1]).Dot(m.GetTriNormal(ids[3])) > CoplanarDotThresholdValue;
             }
             double lo = 1e-7, hi = 1e-4;       // merged at lo, not at hi
             Assert.True(Merged(lo) && !Merged(hi));
@@ -129,13 +134,13 @@ namespace geometry3Sharp.Tests
         {
             var op = new MeshMiteredOffset { Mesh = Blade(1e-7), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.05 };
             Assert.False(op.Compute());
-            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+            Assert.Equal(ThinBladeRefusalText, op.Error);
             op.Mesh = Blade(1e-3);
             Assert.True(op.Compute(), op.Error);
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, op.Status);
             op.Mesh = Blade(1e-7);
             Assert.False(op.Compute());
-            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+            Assert.Equal(ThinBladeRefusalText, op.Error);
         }
 
         // the same blade as a cavity of a solid (a box with the reversed blade inside it): the Inward and the DoubleSided offset meet the thin tip on their negative side (isNegSide)
@@ -160,7 +165,7 @@ namespace geometry3Sharp.Tests
             var refused = new MeshMiteredOffset { Mesh = thin, Mode = mode, Distance = 0.05, ConvexInsetEnabled = false };
             Assert.False(refused.Compute());
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, refused.Status);
-            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, refused.Error);
+            Assert.Equal(ThinBladeRefusalText, refused.Error);
         }
 
         // a wedge prism whose straight tip has an extra vertex in its middle (a subdivided knife edge, common in CAD tessellation): the tip edge from (0,0,0) to (0,0,1) with a vertex at
@@ -252,76 +257,6 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // ---- the refusal rule itself, on synthetic data (thin_rim_corner_lost): every condition and both sides of every threshold pinned ----
-
-        // vertex 0 at the origin; face 0 (top, normal +z) and face 1 (bottom, normal (s, 0, -1) normalized: |n0 + n1| about s); edges from vertex 0 to the vertices given, each between
-        // faces 0 and 1; faces 2 and 3 are another pair (a second umbrella of the vertex when umbSet leaves them out)
-        static bool Lost(double sum, Vector3d[] ends, bool merged = true, int[] umb = null, int nearEdges = -1, int[] patchFaces = null)
-        {
-            var verts = new List<Vector3d> { Vector3d.Zero };
-            verts.AddRange(ends);
-            var normals = new Vector3d[4];
-            normals[0] = new Vector3d(0, 0, 1);
-            normals[1] = new Vector3d(sum, 0, -1).Normalized;
-            normals[2] = normals[0]; normals[3] = normals[1];
-            var edges = new List<MeshMiteredOffset.ConvexEdgeInfo>();
-            for (int e = 0; e < ends.Length; ++e)
-            {
-                bool second = umb != null && e >= (nearEdges < 0 ? ends.Length : nearEdges);
-                edges.Add(new MeshMiteredOffset.ConvexEdgeInfo { triA = second ? 2 : 0, triB = second ? 3 : 1, endU = 0, endV = e + 1 });
-            }
-            patchFaces = patchFaces ?? (merged ? new[] { 2, 2, 2, 2 } : new[] { 1, 1, 1, 1 });
-            var umbSet = new HashSet<int>(umb ?? new[] { 0, 1, 2, 3 });
-            return MeshMiteredOffset.thin_rim_corner_lost(edges, 0, umbSet, verts.ToArray(), normals, patchFaces);
-        }
-
-        static readonly Vector3d East = new Vector3d(1, 0, 0), West = new Vector3d(-1, 0, 0), NorthWest = new Vector3d(-0.3, 1, 0);
-
-        [Fact]
-        public void Rule_TwoNonCollinearNearAntiparallelEdgesOfAMergedPatch_AreARimVertex()
-        {
-            Assert.True(Lost(1e-6, new[] { East, NorthWest }));
-            Assert.True(Lost(1.15e-5, new[] { East, NorthWest }));      // the largest sum of a merged blade found in a search of 4000 (above 1e-5: pins the threshold from below)
-            Assert.True(Lost(5e-5, new[] { East, NorthWest }));
-            Assert.True(Lost(9.9e-5, new[] { East, NorthWest }));
-        }
-
-        [Fact]
-        public void Rule_AboveTheNearRazorThreshold_IsNotARimVertex()
-        {
-            Assert.False(Lost(1.01e-4, new[] { East, NorthWest }));
-            Assert.False(Lost(1e-3, new[] { East, NorthWest }));
-            Assert.False(Lost(1e-2, new[] { East, NorthWest }));
-        }
-
-        [Fact]
-        public void Rule_TheTwoHalvesOfAStraightTip_AreNotARimVertex()
-        {
-            Assert.False(Lost(5e-5, new[] { East, West }));
-            Assert.False(Lost(1e-6, new[] { East, West }));
-            // collinear within the coplanar threshold: the directions are opposite up to 1.41e-5 rad (1 - cos = 1e-10): 1e-5 is collinear, 2e-5 is not
-            Vector3d Turned(double delta) => new Vector3d(-Math.Cos(delta), Math.Sin(delta), 0);
-            Assert.False(Lost(5e-5, new[] { East, Turned(1e-5) }));
-            Assert.True(Lost(5e-5, new[] { East, Turned(2e-5) }));
-        }
-
-        [Fact]
-        public void Rule_NeedsAMergedPatch_AndTwoNearEdges()
-        {
-            Assert.False(Lost(5e-5, new[] { East, NorthWest }, merged: false));
-            Assert.False(Lost(5e-5, new[] { East }));
-            Assert.False(Lost(5e-5, new Vector3d[0]));
-        }
-
-        // a vertex with two umbrellas (a bowtie): only the edges of the umbrella of the corner count
-        [Fact]
-        public void Rule_OnlyTheEdgesOfTheUmbrellaCount()
-        {
-            // edges 0 (faces 0, 1) in the umbrella {0, 1}; edge 1 (faces 2, 3) of the other umbrella: one near edge in the umbrella, one outside
-            Assert.False(Lost(5e-5, new[] { East, NorthWest }, umb: new[] { 0, 1 }, nearEdges: 1));
-            // with both umbrellas in the set the same data is a rim vertex
-            Assert.True(Lost(5e-5, new[] { East, NorthWest }, umb: new[] { 0, 1, 2, 3 }, nearEdges: 1));
-        }
 
         // a slightly BENT tip (the middle vertex moved by eps along the bisector): the fan faces are merged, the rim vertices of the tip have near-antiparallel non-collinear edges, but the
         // neighbouring wedges cover the dropped corner and the offset is clean (review of #2072): it must not be refused
@@ -361,7 +296,7 @@ namespace geometry3Sharp.Tests
                     {
                         Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, op.Status);
                         Assert.False(op.Error.StartsWith("result vertex distance"), $"alpha {alpha} rotation {rotation}: {op.Error}");
-                        Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+                        Assert.Equal(ThinBladeRefusalText, op.Error);
                         ++refused;
                     }
                 }
@@ -380,7 +315,7 @@ namespace geometry3Sharp.Tests
             var op = new MeshMiteredOffset { Mesh = wedge, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.05 };
             op.Compute();
             if (op.Status == MeshMiteredOffset.OffsetStatus.Success) AssertCleanOffset(op, wedge, 0.05, "kink " + kink);
-            else Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+            else Assert.Equal(ThinBladeRefusalText, op.Error);
         }
 
         // invariance over Similarity.All() for the bent tip: the 2^k scalings give the scaled result bit for bit, every other frame a clean offset; and the reuse of one instance
@@ -402,30 +337,14 @@ namespace geometry3Sharp.Tests
             }
             var instance = new MeshMiteredOffset { Mesh = Blade(1e-7), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.05 };
             Assert.False(instance.Compute());
-            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, instance.Error);
+            Assert.Equal(ThinBladeRefusalText, instance.Error);
             instance.Mesh = wedge;
             Assert.True(instance.Compute(), instance.Error);
             AssertCleanOffset(instance, wedge, 0.05, "reused");
             instance.Mesh = Blade(1e-7);
             Assert.False(instance.Compute());
-            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, instance.Error);
+            Assert.Equal(ThinBladeRefusalText, instance.Error);
         }
 
-        // the counts of the faces of each patch (a mutant that counts one too many made every singleton patch count as merged)
-        [Fact]
-        public void PatchFaceCounts_AreTheSizesOfTheGroups()
-        {
-            Assert.Equal(new[] { 1, 2, 2, 3, 3, 3, 1 }, MeshMiteredOffset.patch_face_counts(new[] { 7, 4, 4, 0, 0, 0, 9 }));
-            Assert.Empty(MeshMiteredOffset.patch_face_counts(new int[0]));
-        }
-
-        // the merged patch may be either face of the edge (a mutant looked at the second face only)
-        [Fact]
-        public void Rule_TheMergedFaceCanBeEitherOfTheEdge()
-        {
-            Assert.True(Lost(5e-5, new[] { East, NorthWest }, patchFaces: new[] { 2, 1, 1, 1 }));       // only the first face of each edge is merged
-            Assert.True(Lost(5e-5, new[] { East, NorthWest }, patchFaces: new[] { 1, 2, 1, 1 }));       // only the second
-            Assert.False(Lost(5e-5, new[] { East, NorthWest }, patchFaces: new[] { 1, 1, 2, 2 }));      // only the faces of another umbrella
-        }
     }
 }
