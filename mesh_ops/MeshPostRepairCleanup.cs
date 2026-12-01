@@ -10,11 +10,24 @@ namespace gs
     /// Cleanup pass to run after MeshAutoRepair (see MeshAutoRepair.PostRepairCleanup). Fixes defects
     /// that AutoRepair leaves behind or introduces:
     ///   - duplicate (two-sided) triangle pairs
-    ///   - degenerate triangles (collapse needles onto a corner or the end that keeps the volume, bounded by MaxCollapseDisplacement; flip caps)
+    ///   - degenerate triangles (collapse needles onto a corner or the end that keeps the volume, bounded by MaxCollapseDisplacement and by the
+    ///     volume guard below; flip caps)
     ///   - folded edges (flip, only if it reduces the local fold count)
     ///   - bowtie vertices
     ///   - inside-out closed components that are not cavities of another component
     /// Self-intersections are not handled, and holes are not filled (it does not close a mesh).
+    ///
+    /// Volume guard (#2001): a needle collapse between two interior vertices is refused if it changes the volume of its connected component
+    /// by more than the degenerate length L = sqrt(DegenerateAreaFactor) diag (the length whose square is the degenerate area) times half the
+    /// component's area: 2 |dV| &gt; L A, that is, if it changes the component's mean thickness 2 V / A by more than L. The change dV is the
+    /// volume term of Lindstrom and Turk (Fast and memory efficient polygonal simplification, IEEE Visualization 1998): the sum of the signed
+    /// tetrahedra between the old and the new fan. The aspect-ratio rule (MaxAspectRatio) also takes the long, narrow faces of a real thin
+    /// plate for needles, and MaxCollapseDisplacement lets a collapse move a corner by the plate's whole thickness: a 12 x 0.002 x 6 plate lost
+    /// two thirds of its volume (#2001). A collapse that removes a true needle changes the mean thickness by far less than L (at most 0.19 L
+    /// over the repair suites, the plate 15 L); a degenerate component (thinner than L) may lose all of its volume and still collapses. The
+    /// component's area is that at the start of the pass (the collapses of a pass remove degenerate triangles; recomputed every pass). Written
+    /// as a product, so a reference diagonal that is not finite (L or A not finite) refuses nothing, as before. Limitation: a thin fin welded
+    /// into a larger component is judged against the whole component's area, so its flattening can pass.
     ///
     /// Works on any mesh, in place (topology changes, no new mesh is created). Apply() returns no status; the
     /// statistics fields tell what was changed. Deterministic.
@@ -97,7 +110,7 @@ namespace gs
             creaseCos = Math.Cos(CreaseAngleDeg * MathUtil.Deg2Rad);
             refDiag = diag;
 
-            RemovedDuplicates = DisconnectedBowties = FixedDegenerate = FixedFolds = FlippedComponents = 0;
+            RemovedDuplicates = DisconnectedBowties = FixedDegenerate = FixedFolds = FlippedComponents = RefusedVolumeCollapses = 0;
 
             remove_duplicate_triangles();
             for (int pass = 0; pass < MaxPasses; ++pass) {
@@ -113,6 +126,14 @@ namespace gs
         }
 
         double areaEps, foldCos, creaseCos, refDiag;
+        // the volume guard (#2001): the area of each connected component at the start of the pass (by triangle id), computed on the first
+        // interior needle collapse of the pass; null until then
+        int[] componentOfTriangle;
+        double[] componentArea;
+        /// <summary> needle collapses the volume guard refused in the last Apply() (#2001) </summary>
+        public int RefusedVolumeCollapses;
+        // tests: if set, every interior needle collapse that reaches the guard appends 2 |dV| / (L A), the guard's ratio (refused above 1)
+        internal List<double> VolumeGuardRatios;
 
 
         // Two triangles with the same vertex set must be oppositely oriented (otherwise the edges
@@ -153,6 +174,8 @@ namespace gs
         int fix_degenerate_triangles()
         {
             int nFixed = 0;
+            componentOfTriangle = null;
+            componentArea = null;
             foreach (int tid in Mesh.TriangleIndices().ToArray()) {
                 if (!Mesh.IsTriangle(tid) || !is_bad(tid))
                     continue;
@@ -309,9 +332,66 @@ namespace gs
                 Vector3d newPos = keep == ev.a ? pa : pb;
                 if (creates_flip(keep, discard, newPos, et) || creates_flip(discard, keep, newPos, et))
                     continue;
+                if (changes_volume(keep, discard, newPos, et)) {
+                    // (not the other end: that is the end that changes the volume more, or the feature end's partner, whose collapse
+                    // would move the corner or crease itself, #1363)
+                    RefusedVolumeCollapses++;
+                    return false;
+                }
                 return collapse_into(keep, discard, newPos);
             }
             return false;
+        }
+
+        // the volume guard (#2001, see the class comment): whether collapsing discard onto keep (at newPos) changes the volume of their component
+        // by more than L A / 2 (L = sqrt(DegenerateAreaFactor) diag, A the component's area at the start of the pass). collapse_volume_change
+        // gives 6 dV: refused if 6 |dV| > 3 L A. NaN or infinite terms (a reference diagonal that is not finite) refuse nothing
+        bool changes_volume(int keep, int discard, Vector3d newPos, Index2i removedT)
+        {
+            if (componentArea == null)
+                component_areas();
+            Vector3d o = (Mesh.GetVertex(keep) + Mesh.GetVertex(discard)) * 0.5;
+            double dv6 = Math.Abs(collapse_volume_change(keep, discard, newPos, o, removedT));
+            double area = componentArea[componentOfTriangle[removedT.a]];
+            VolumeGuardRatios?.Add(dv6 / (3 * Math.Sqrt(areaEps) * area));
+            return VolumeGuardRefuses(dv6, areaEps, area);
+        }
+
+        // the comparison of the volume guard: 6 |dV| > 3 L A with L = sqrt(areaEps) (2 |dV| > L A). A product, so a term that is NaN or infinite
+        // (a reference diagonal that is not finite) refuses nothing, as before the guard
+        internal static bool VolumeGuardRefuses(double sixDeltaV, double areaEps, double componentArea)
+        {
+            return Math.Abs(sixDeltaV) > 3 * Math.Sqrt(areaEps) * componentArea;
+        }
+
+        // the connected components of the triangles now (by shared edges) and their areas
+        void component_areas()
+        {
+            componentOfTriangle = new int[Mesh.MaxTriangleID];
+            var areas = new List<double>();
+            var stack = new Stack<int>();
+            for (int t = 0; t < componentOfTriangle.Length; ++t)
+                componentOfTriangle[t] = -1;
+            foreach (int seed in Mesh.TriangleIndices()) {
+                if (componentOfTriangle[seed] != -1)
+                    continue;
+                int c = areas.Count;
+                double sum = 0;
+                componentOfTriangle[seed] = c;
+                stack.Push(seed);
+                while (stack.Count > 0) {
+                    int t = stack.Pop();
+                    sum += Mesh.GetTriArea(t);
+                    Index3i nb = Mesh.GetTriNeighbourTris(t);
+                    for (int j = 0; j < 3; ++j)
+                        if (nb[j] != DMesh3.InvalidID && componentOfTriangle[nb[j]] == -1) {
+                            componentOfTriangle[nb[j]] = c;
+                            stack.Push(nb[j]);
+                        }
+                }
+                areas.Add(sum);
+            }
+            componentArea = areas.ToArray();
         }
 
         // a corner or a crease: an edge at the vertex whose two (not degenerate) triangles differ in direction by more than CreaseAngleDeg
