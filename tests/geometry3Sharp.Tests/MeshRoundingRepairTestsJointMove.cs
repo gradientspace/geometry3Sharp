@@ -1109,7 +1109,8 @@ namespace geometry3Sharp.Tests
         {
             // cluster k36: 13 degenerate triangles no round repairs. With the caps of the constants (not reached) the stage searches all of them
             // (33 408 proposals, 49 764 probes); with the cap divided to 1 it ends after the first search of the extension that made no move
-            MeshRoundingRepair none = RunClusterCapped(1, 1).Rounding, capped = RunClusterCapped(ProposalsToOne, 0).Rounding;
+            // (capped: the shared run of the same call, CappedReference, #1928)
+            MeshRoundingRepair none = RunClusterCapped(1, 1).Rounding, capped = CappedReference.Value.Rounding;
             Assert.Equal(13, none.RemainingDegenerate);
             Assert.Equal(33408, none.JointSearchProposals);
             Assert.Equal(49764, none.JointProbes);
@@ -1151,16 +1152,16 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Fact]
-        public void Cap_SerialEqualsParallel_Repeated()
+        // the serial run and a repeated parallel run against the shared parallel one (two tests: the three runs in one took 6.0 s alone, #1928)
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Cap_SerialEqualsParallel_Repeated(bool serialRun)
         {
-            ExactMeshBoolean serial = RunClusterCapped(ProposalsToOne, 0, serial: true);
-            for (int i = 0; i < 2; ++i) {
-                ExactMeshBoolean parallel = i == 0 ? CappedReference.Value : RunClusterCapped(ProposalsToOne, 0);
-                Assert.Equal(serial.Rounding.JointSearchProposals, parallel.Rounding.JointSearchProposals);
-                Assert.Equal(serial.Rounding.JointProbes, parallel.Rounding.JointProbes);
-                Assert.Equal("", Invariance.Difference(serial.Result, parallel.Result));
-            }
+            ExactMeshBoolean other = RunClusterCapped(ProposalsToOne, 0, serial: serialRun), parallel = CappedReference.Value;
+            Assert.Equal(other.Rounding.JointSearchProposals, parallel.Rounding.JointSearchProposals);
+            Assert.Equal(other.Rounding.JointProbes, parallel.Rounding.JointProbes);
+            Assert.Equal("", Invariance.Difference(other.Result, parallel.Result));
         }
 
         [Fact]

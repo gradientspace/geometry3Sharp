@@ -32,7 +32,8 @@ namespace g3cli.Tests
         static JsonObject Sc(McpServer server, JsonObject request) =>
             server.Handle(request.ToJsonString()).AsObject()["result"]["structuredContent"].AsObject();
 
-        static McpServer Server(int defaultTimeoutMs = 0) => new McpServer(TextReader.Null, TextWriter.Null, defaultTimeoutMs);
+        static McpServer Server(int defaultTimeoutMs = 0, TimeProvider clock = null) =>
+            new McpServer(TextReader.Null, TextWriter.Null, defaultTimeoutMs) { Clock = clock ?? TimeProvider.System };
 
         string Write(string name, DMesh3 mesh)
         {
@@ -370,8 +371,12 @@ namespace g3cli.Tests
         [Fact]
         public void Mcp_ServerTimeout_IsACap_PerCallZeroOrLongerCannotLiftIt()
         {
+            // On a clock under which every call takes 1 s (#2013: on the wall clock a 1 ms limit missed a union that finished
+            // first): a limit of at most 1 s fires before the work's first cancellation check, one of 600 s never does. So the
+            // outcome tells which limits the call ran under, whatever the machine's speed.
+            var clock = new ElapsedClock(TimeSpan.FromSeconds(1));
             var (a, b) = Spheres();
-            var timed = Server(defaultTimeoutMs: 1);
+            var timed = Server(defaultTimeoutMs: 1, clock);
             foreach (int perCall in new[] { 0, 600000 }) {
                 string output = m.Path_($"pc_cap_{perCall}.obj");
                 JsonObject sc = Sc(timed, Call(1, "solid_boolean", new JsonObject() {
@@ -380,14 +385,18 @@ namespace g3cli.Tests
                 Assert.False(File.Exists(output));
             }
             // a shorter per-call limit still applies under a long server limit
-            var longServer = Server(defaultTimeoutMs: 600000);
+            var longServer = Server(defaultTimeoutMs: 600000, clock);
+            string shortOut = m.Path_("pc_cap_short.obj");
             JsonObject shortCall = Sc(longServer, Call(2, "solid_boolean", new JsonObject() {
-                ["a"] = a, ["b"] = b, ["output"] = m.Path_("pc_cap_short.obj"), ["op"] = "union", ["timeout_ms"] = 1 }));
+                ["a"] = a, ["b"] = b, ["output"] = shortOut, ["op"] = "union", ["timeout_ms"] = 1 }));
             Assert.Equal(ResultCodes.Cancelled, S(shortCall["code"]));
-            // and both long: the call runs to the end
+            Assert.False(File.Exists(shortOut));
+            // and both long: the call runs to the end on the same clock and inputs (so the cancellations above are the limits')
+            string longOut = m.Path_("pc_cap_long.obj");
             JsonObject longCall = Sc(longServer, Call(3, "solid_boolean", new JsonObject() {
-                ["a"] = m.Cube, ["b"] = m.Shifted, ["output"] = m.Path_("pc_cap_long.obj"), ["op"] = "union", ["timeout_ms"] = 600000 }));
+                ["a"] = a, ["b"] = b, ["output"] = longOut, ["op"] = "union", ["timeout_ms"] = 600000 }));
             Assert.Equal(ResultCodes.Ok, S(longCall["code"]));
+            Assert.True(File.Exists(longOut));
         }
 
         // ---- 8. diagnose_only refuses output and policy ----

@@ -261,10 +261,15 @@ namespace geometry3Sharp.Tests
             if (s.IsExact == false) return;       // (only the 2^k frames repeat the identity's result bit for bit; the others are covered by the identity frame's tests above)
             var d = Make(119, s);
             Assert.True(d.Compute(), d.Status + " " + d.Message);
+            Assert.Equal("", Invariance.Difference(SliverReference.Value.SlopeSurface, Invariance.MappedBack(d.SlopeSurface, s)));
+        }
+
+        // the identity's result of the rows above, made once (each row made it again: two designs a row, 3.2-4.1 s alone, #1928)
+        static readonly Lazy<TerrainSlopeDesign> SliverReference = new Lazy<TerrainSlopeDesign>(() => {
             var r = Make(119);
             Assert.True(r.Compute(), r.Message);
-            Assert.Equal("", Invariance.Difference(r.SlopeSurface, Invariance.MappedBack(d.SlopeSurface, s)));
-        }
+            return r;
+        });
 
         static readonly Lazy<TerrainSlopeDesign> Reference = new Lazy<TerrainSlopeDesign>(() => {
             var d = Make(127);
