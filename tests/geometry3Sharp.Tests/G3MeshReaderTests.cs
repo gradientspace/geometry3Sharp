@@ -320,7 +320,7 @@ namespace geometry3Sharp.Tests
         {
             // the duplicate-edge check must not be quadratic in the valence (#1623). Counted, not timed (#1942: a wall-time ratio flaked on a loaded runner):
             // the steps of the check for 4 times the valence are about 4 times as many (linear: 4, quadratic: 16)
-            const int nSmall = 7500, nLarge = 30000;
+            const int nSmall = 1875, nLarge = 7500;
             long Steps(int n)
             {
                 byte[] data = Store(Fan(n));

@@ -66,7 +66,9 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ManySlivers_QueriesEqualAScan_TreeBuiltRarely()
         {
-            DMesh3 m = SliverBox();
+            // (a 14 x 14 grid with a sliver on every third edge: 2028 degenerate triangles, 1014 contractions and 24 tree builds, as many as the
+            // 24 x 24 grid with every ninth had, on half the triangles; the check scans the mesh for every query, 5.2 s of the test alone, #1928)
+            DMesh3 m = SliverBox(14, 3);
             DMesh3 plainMesh = new DMesh3(m), checkedMesh = new DMesh3(m);
             MeshRoundingRepair plain = Repair(plainMesh);
             MeshRoundingRepair checkedRepair = Repair(checkedMesh, check: true);
