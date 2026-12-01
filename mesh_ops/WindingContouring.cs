@@ -146,94 +146,155 @@ namespace gs
             return copy;
         }
 
-        static double Magnitude(Vector3d p) { return Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))); }
-
         /// <summary>
-        /// Is the whole mesh inside out (to be reversed by OrientedCopy, #1994)? By the sign of its signed volume with every boundary loop capped by a
+        /// Is the whole mesh inside out (to be reversed by OrientedCopy, #1994)? By the sign of its signed volume with every open boundary loop capped by a
         /// fan from the loop's centroid (the cone over a planar hole has no volume, so a nearly closed part counts as the solid it nearly encloses).
         /// The volume of the capped surface does not depend on the point it is measured from, so the decision is the same in every frame; the
         /// uncapped volume of an open part is the flux through its hole, hole area times the distance from that point, which for far-apart open
         /// parts swamps the solids and decides by the scene and the frame.
         ///
-        /// The loops are walked in a fixed order (boundary edges by edge id, the next edge at a vertex the lowest unused id among the edges that
-        /// leave it), so the result does not depend on any hash order. A walk that cannot close (a bowtie vertex used up, an edge that no other
-        /// leaves from the end) ends as a chain of its own, capped from its centroid like a loop: every boundary edge is capped exactly once, none is left
-        /// out. The volume is measured from the center of the bounds of the triangles, for conditioning.
+        /// Open means open by position: the corners are welded by exact coordinates for this, and a triangle edge whose reverse exists between the same two
+        /// positions is interior, so a soup of a closed shell, or a mesh that is split along its creases (a box with a vertex per face), is closed and gets no
+        /// caps (a cap per triangle would close each patch on its own, the volume would be 0, a tie, and an inside-out soup would stay inside out).
+        ///
+        /// The open edges are walked in a fixed order (by triangle, then the edge in it; the next edge at a position is the first unused one that leaves it),
+        /// so the result does not depend on any hash order. A walk that cannot close (an edge that no other leaves from the end: inconsistent orientation, a
+        /// bowtie used up) ends as a chain of its own, capped from its centroid like a loop: every open edge is capped exactly once, none is left out. The
+        /// cap of such a chain depends on where the walk started, which does not change with the frame, but a mesh with an inconsistently oriented hole
+        /// has no capped volume to speak of: its sign is not guaranteed to be the same in every frame (as for any mesh whose orientation disagrees with itself).
         ///
         /// Ties: a volume that is zero within the rounding error of its own sum does not reverse the mesh (a flat sheet has none; the orientation as
         /// given stays, in every frame). The bound, with u = 2^-53 and t_i the n terms (the mesh triangles and the cap triangles, each
         /// det(x, y, z) / 6 of its corners relative to the center):
         ///  - the sum: floating-point summation of n terms is off by at most (n - 1) u sum|t_i| (Higham, Accuracy and Stability, 4.2), (n + 1) u sum|t_i| is taken
-        ///    (the two more cover the division by 6 and the last rounding);
-        ///  - each term: the determinant x . (y x z) is computed from 3 differences (relative error u each, in the corners relative to the center, taken into
-        ///    the next item), a cross product (each component a difference of 2 products: 3 u |y||z| at most) and a dot product of 3 products: its error is at
-        ///    most 8 u |x||y||z| in all, so a term is off by 8 u |x||y||z| / 6;
+        ///    (the two more cover the division by 6 and the last rounding). It is needed: many terms below half an ulp of the running sum are lost one by one,
+        ///    and their total, not a single one, can decide the sign (SummationTerm_IsNeeded);
+        ///  - each term: the determinant x . (y x z) is computed from the 3 differences p - c (relative error u each), a cross product (each component a
+        ///    difference of 2 products) and a dot product of 3 products, 8 u |x||y||z| at most with the differences taken as given, so a term is off by 8 u |x||y||z| / 6;
         ///  - the corners: a double coordinate that came out of a rotation (a sum of three products) is known to about 3 ulps, 4 u |p| is taken, with |p| the
-        ///    largest absolute coordinate of the corner as it is given (not relative to the center: a UTM corner is only known to its own ulp). Moving a corner
-        ///    x by d changes the term by at most |d| |y x z| / 6, so 4 u |p_x| |y x z| / 6 for each of the three corners: a sheet that a frame has turned is
-        ///    flat only up to that.
+        ///    largest absolute coordinate of the corner as given or of the center, whichever is larger (the difference p - c is rounded to u |p - c|, which is below
+        ///    u (|p| + |c|) per coordinate, so this covers the rounding of the differences as well: a UTM corner is only known to its own ulp, not to that of its
+        ///    difference). Moving a corner x by d changes the term by at most |d| |y x z| / 6, so 4 u M |y x z| / 6 for each of the three corners: a sheet that a
+        ///    frame has turned is flat only up to that.
         /// The sum of the three is the bound: a volume within it is a tie, one below its negative reverses the mesh.
+        /// All of it is computed in a frame of the mesh scaled by a power of two (exact) so that its largest coordinate is in [1, 2): the bound is 3 orders of
+        /// magnitude above u times the volume's scale and does not overflow for coordinates near 1e103 (their cubes reach 1e308), nor underflow for tiny ones, and
+        /// the decision is the same for a mesh and its 2^k scaled copy.
         /// </summary>
         internal static bool InsideOutAsAWhole(DMesh3 mesh)
         {
             const double u = 1.0 / 9007199254740992.0;        // 2^-53
-            Vector3d c = MeshRepairMetrics.TriangleBounds(mesh).Center;
+            // the frame: a power of two that brings the largest coordinate into [1, 2) (two exact steps, as 2^-k alone can leave the range of a double)
+            double max = 0;
+            foreach (int tid in mesh.TriangleIndices()) {
+                Index3i tv = mesh.GetTriangle(tid);
+                for (int k = 0; k < 3; ++k) {
+                    Vector3d p = mesh.GetVertex(tv[k]);
+                    max = Math.Max(max, Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))));
+                }
+            }
+            if (!(max > 0) || double.IsInfinity(max))
+                return false;
+            int e = binary_exponent(max);
+            int e1 = e / 2, e2 = e - e1;
+            double f1 = power_of_two(-e1), f2 = power_of_two(-e2);
+            Func<Vector3d, Vector3d> frame = (p) => new Vector3d(p.x * f1 * f2, p.y * f1 * f2, p.z * f1 * f2);
+            // the corners by exact position: one number per position (-0 and 0 are one position)
+            var ids = new Dictionary<(double, double, double), int>();
+            var pos = new List<Vector3d>();
+            var tris = new List<Index3i>();
+            var box = AxisAlignedBox3d.Empty;
+            foreach (int tid in mesh.TriangleIndices()) {
+                Index3i tv = mesh.GetTriangle(tid), w = Index3i.Zero;
+                for (int k = 0; k < 3; ++k) {
+                    Vector3d p = frame(mesh.GetVertex(tv[k]));
+                    var key = (p.x + 0.0, p.y + 0.0, p.z + 0.0);
+                    if (ids.TryGetValue(key, out int id) == false) {
+                        ids[key] = id = pos.Count;
+                        pos.Add(p);
+                    }
+                    w[k] = id;
+                    box.Contain(p);
+                }
+                tris.Add(w);
+            }
+            Vector3d c = box.Center;
+            double cm = Math.Max(Math.Abs(c.x), Math.Max(Math.Abs(c.y), Math.Abs(c.z)));
             double volume = 0, sumAbs = 0, termErrors = 0;
             long terms = 0;
-            Action<Vector3d, Vector3d, Vector3d> add = (p0, p1, p2) => {
+            Action<int, int, int> add = (i0, i1, i2) => {
+                Vector3d p0 = pos[i0], p1 = pos[i1], p2 = pos[i2];
                 Vector3d x = p0 - c, y = p1 - c, z = p2 - c;
                 double t = x.Dot(y.Cross(z)) / 6;
                 volume += t; sumAbs += Math.Abs(t); ++terms;
                 termErrors += 8 * u * x.Length * y.Length * z.Length / 6;
-                // (the corners are doubles: each known to 4 ulps of its own size, what a coordinate that is the sum of three products, as after a rotation, carries; that moves the term by at most this, as a sheet turned into a
-                // frame is no longer exactly flat)
-                termErrors += 4 * u * (Magnitude(p0) * y.Cross(z).Length + Magnitude(p1) * z.Cross(x).Length + Magnitude(p2) * x.Cross(y).Length) / 6;
+                termErrors += 4 * u * (Math.Max(Magnitude(p0), cm) * y.Cross(z).Length + Math.Max(Magnitude(p1), cm) * z.Cross(x).Length + Math.Max(Magnitude(p2), cm) * x.Cross(y).Length) / 6;
             };
-            foreach (int tid in mesh.TriangleIndices()) {
-                Vector3d a = Vector3d.Zero, b = Vector3d.Zero, d = Vector3d.Zero;
-                mesh.GetTriVertices(tid, ref a, ref b, ref d);
-                add(a, b, d);
-            }
-            // the boundary edges, oriented as their triangle (a to b), by edge id
+            // the directed edges by position, and which have their reverse: the others are open
+            var count = new Dictionary<(int, int), int>();
+            foreach (Index3i w in tris)
+                for (int k = 0; k < 3; ++k) {
+                    var edge = (w[k], w[(k + 1) % 3]);
+                    count.TryGetValue(edge, out int n);
+                    count[edge] = n + 1;
+                }
+            var openFrom = new List<(int a, int b)>();
             var starts = new Dictionary<int, List<int>>();
-            var oriented = new Dictionary<int, Index2i>();
-            var order = new List<int>();
-            foreach (int eid in mesh.EdgeIndices()) {
-                if (mesh.IsBoundaryEdge(eid) == false)
-                    continue;
-                Index2i ab = mesh.GetOrientedBoundaryEdgeV(eid);
-                oriented[eid] = ab;
-                order.Add(eid);
-                if (starts.TryGetValue(ab.a, out List<int> list) == false)
-                    starts[ab.a] = list = new List<int>();
-                list.Add(eid);                                   // (in edge id order: the loop is in it)
+            foreach (Index3i w in tris) {
+                add(w.a, w.b, w.c);
+                for (int k = 0; k < 3; ++k) {
+                    int a = w[k], b = w[(k + 1) % 3];
+                    if (a == b || count.ContainsKey((b, a)))
+                        continue;
+                    if (starts.TryGetValue(a, out List<int> list) == false)
+                        starts[a] = list = new List<int>();
+                    list.Add(openFrom.Count);
+                    openFrom.Add((a, b));
+                }
             }
-            var used = new HashSet<int>();
-            foreach (int first in order) {
-                if (used.Contains(first))
+            var used = new bool[openFrom.Count];
+            for (int first = 0; first < openFrom.Count; ++first) {
+                if (used[first])
                     continue;
                 var chain = new List<int>();
-                int e = first;
+                int e0 = first;
                 while (true) {
-                    used.Add(e); chain.Add(e);
+                    used[e0] = true; chain.Add(e0);
                     int next = -1;
-                    if (starts.TryGetValue(oriented[e].b, out List<int> leaving))
+                    if (starts.TryGetValue(openFrom[e0].b, out List<int> leaving))
                         foreach (int cand in leaving)
-                        if (used.Contains(cand) == false) { next = cand; break; }
+                            if (used[cand] == false) { next = cand; break; }
                     if (next < 0)
                         break;
-                    e = next;
+                    e0 = next;
                 }
                 Vector3d q = Vector3d.Zero;
                 foreach (int ce in chain)
-                    q += mesh.GetVertex(oriented[ce].a);
+                    q += pos[openFrom[ce].a];
                 q /= chain.Count;
+                int qi = pos.Count;
+                pos.Add(q);
                 foreach (int ce in chain)                        // the cap runs the other way round than the edge: (b, a, q)
-                    add(mesh.GetVertex(oriented[ce].b), mesh.GetVertex(oriented[ce].a), q);
+                    add(openFrom[ce].b, openFrom[ce].a, qi);
             }
             double bound = termErrors + (terms + 1) * u * sumAbs;
             return volume < -bound;
         }
+
+        static double Magnitude(Vector3d p) { return Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))); }
+
+        // the exponent of v > 0 (2^e <= v < 2^(e+1)), exact from the bits
+        static int binary_exponent(double v)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(v);
+            int e = (int)((bits >> 52) & 0x7FF);
+            if (e == 0)
+                return binary_exponent(v * 18014398509481984.0) - 54;     // (subnormal: 2^54 v)
+            return e - 1023;
+        }
+
+        // 2^e for -1022 <= e <= 1023, exact
+        static double power_of_two(int e) { return BitConverter.Int64BitsToDouble((long)(e + 1023) << 52); }
 
         static DMesh3 oriented_copy(DMesh3 m, bool count, out int flippedByNesting)
         {
@@ -1239,7 +1300,7 @@ namespace gs
         {
             var comps = new MeshConnectedComponents(mesh);
             comps.FindConnectedT();
-            Vector3d center = MeshRepairMetrics.TriangleBounds(mesh).Center;   // (= the bounds of the mesh without unused vertices)
+            Vector3d center = mesh.CachedBounds.Center;
             int removed = 0;
             foreach (var c in comps.Components) {
                 bool closed = true;
