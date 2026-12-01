@@ -349,7 +349,7 @@ namespace gs
         /// </summary>
         public bool MeasureResultVolumeIoU = false;
         /// <summary>
-        /// Diagnostic (MeasureResultVolumeIoU): the volume IoU of the FINAL result in Mesh against the input as given to Apply(),
+        /// Diagnostic (MeasureResultVolumeIoU): the volume IoU of the FINAL result in Mesh against the input as given to Apply() (with the caps of curved open sheets that cross a solid, #2011, as the volume checks read it),
         /// whichever stage produced it (pass-through, repair, exact resolve, solidify, alpha wrap): the same reference (the input's
         /// winding number solid, inside-out parts oriented as the metrics do), the same sampling and the same estimate as the volume
         /// checks (an estimate from as many samples as the check needs: it stops early where the interval lies clearly on one side of MinVolumeIoU, so
@@ -738,9 +738,9 @@ namespace gs
         {
             // (#2011) the qualifying curved open sheets capped first; the lost-area report compares with the input as given
             DMesh3 lostAreaInput = MeasureLostArea ? new DMesh3(Mesh) : null;
-            // (not with RepairF: the caller's repair stage owns the hole filling)
+            // (not with RepairF or ConfigureRepair: the caller's repair stage, or its settings, own the hole filling)
             int refusedCaps = 0;
-            CurvedSheetsCapped = RepairF == null ? CapCurvedSheets(Mesh, out refusedCaps) : 0;
+            CurvedSheetsCapped = RepairF == null && ConfigureRepair == null ? CapCurvedSheets(Mesh, out refusedCaps) : 0;
             CurvedSheetCapsRefused = refusedCaps;
             string skipped;
             List<MeshRobustRepairLostParts.Part> parts = null;
@@ -751,7 +751,8 @@ namespace gs
             else
                 parts = MeshRobustRepairLostParts.Parts(Mesh, out skipped);
             bool far = parts != null && global_scale_share(Mesh) > 0;
-            DMesh3 givenInput = MeasureResultVolumeIoU || MeasureLostArea ? new DMesh3(Mesh) : null;
+            // (the capped input: the volume checks and ResultVolumeIoU read the solid the repair works on, its caps included)
+            DMesh3 givenInput = MeasureResultVolumeIoU ? new DMesh3(Mesh) : null;
             // (the solid the volume checks used, for ResultVolumeIoU: see OrientedReference)
             // the welded, oriented copy of the input, once for the whole Apply() (apply_core, the volume IoU and the nesting reading take it)
             givenWelded = WeldedOriented(Mesh);
@@ -866,7 +867,8 @@ namespace gs
 
         static double LostAreaTerm(double x) { return x >= 0 && x < double.PositiveInfinity ? x : 0; }
 
-        // the volume IoU of the final result against the input as given (ResultVolumeIoU)
+        // the volume IoU of the final result against the input as the repair works on it (ResultVolumeIoU): as given, but for the caps of
+        // curved open sheets that cross a solid (CapCurvedSheets, #2011)
         double final_volume_iou(DMesh3 input, DMesh3 result)
         {
             double iou;
@@ -2681,8 +2683,13 @@ namespace gs
         /// numerically zero, CappedZeroVolume: a flat sheet is left to DropThinComponents), its boundary closes into consistently oriented
         /// loops (BoundaryLoops, canonical), and it crosses the solid of the closed components (a vertex with their winding number above
         /// 0.75 and one below 0.25: the resolve unions its cap with them). An open part on its own (an open sphere, a bowl, a cube without a
-        /// face) keeps the repair stage's fill, as before, and so does a component whose loops all have 3 vertices (the repair stage fills
-        /// such a loop with its triangle: nothing to choose), and every component with RepairF (the caller's repair stage). The cap of a loop of 3 is its triangle, of a longer loop the fan from its centroid (a
+        /// face) keeps the repair stage's fill, as before, and so do a component whose loops all have 3 vertices (the repair stage fills
+        /// such a loop with its triangle: nothing to choose), a component with a boundary vertex on another open component (a patch of a solid
+        /// stored apart, eg two hemispheres or a tube and its end disks, which the repair stage welds), and every component with RepairF or
+        /// ConfigureRepair (the caller's repair stage or its settings). Limits: the centroid and the exact checks read the rounded
+        /// coordinates of the frame, so a cap that nearly touches the sheet can be taken in one rotated frame and refused in another (the
+        /// 2^k scales give the same decision bit for bit); a sheet whose vertices all lie outside the solid is not capped, even where its
+        /// triangles pass through it. The cap of a loop of 3 is its triangle, of a longer loop the fan from its centroid (a
         /// new vertex, the mean of the loop's vertices in loop order), (c, v[i+1], v[i]): against the boundary's direction, oriented as the
         /// component. The choice depends on the vertex ids only, so it is the same in every frame (the 2^k scales bit for bit). A cap is
         /// taken only if it is valid, exactly: no cap triangle degenerate (ExactTriangleIntersection.IsDegenerate) and no intersection
@@ -2704,7 +2711,9 @@ namespace gs
             comps.FindConnectedT();
             var b = new CapBuffers();
             var plans = new List<CapPlan>();
-            DMeshAABBTree3 solidTree = null;
+            DMeshAABBTree3 solidTree = null, meshTree = null;
+            int[] componentOf = null;
+            bool[] openComponent = null;
             for (int c = 0; c < comps.Count; ++c) {
                 int[] tris = comps.Components[c].Indices;
                 if (CappedZeroVolume(mesh, tris, b) || BoundaryLoops(mesh, tris, b) == false || only_triangle_loops(b))
@@ -2729,6 +2738,20 @@ namespace gs
                     solidTree = new DMeshAABBTree3(solid, true);
                 }
                 if (crosses_solid(mesh, tris, solidTree) == false)
+                    continue;
+                // (a boundary vertex on another open component: a patch of a solid stored apart (two hemispheres, a tube and its end disks),
+                // which the repair stage's weld and crack repair join; the cap would close it on its own)
+                if (componentOf == null) {
+                    componentOf = new int[mesh.MaxTriangleID];
+                    openComponent = new bool[comps.Count];
+                    for (int k = 0; k < comps.Count; ++k) {
+                        openComponent[k] = closed_component(mesh, comps.Components[k].Indices) == false;
+                        foreach (int t in comps.Components[k].Indices)
+                            componentOf[t] = k;
+                    }
+                    meshTree = new DMeshAABBTree3(mesh, true);
+                }
+                if (boundary_touches_other(mesh, tris, c, componentOf, openComponent, meshTree))
                     continue;
                 // (CappedZeroVolume false and loops: open, consistently oriented, a capped volume that is not numerically zero)
                 CapPlan plan = cap_plan(mesh, b);
@@ -2765,6 +2788,41 @@ namespace gs
                 }
             }
             return capped;
+        }
+
+        // whether a boundary vertex of the component tris (number c in componentOf) lies on a triangle of another open component: closer
+        // than a hundredth of the shortest edge of positive length at the vertex (the weld scale of OrientedReference). (A closed component
+        // is a solid of its own: a sheet that touches it is no patch of it)
+        static bool boundary_touches_other(DMesh3 mesh, int[] tris, int c, int[] componentOf, bool[] open, DMeshAABBTree3 tree)
+        {
+            tree.TriangleFilterF = t => componentOf[t] != c && open[componentOf[t]];
+            try {
+                var seen = new HashSet<int>();
+                foreach (int t in tris) {
+                    Index3i tv = mesh.GetTriangle(t), te = mesh.GetTriEdges(t);
+                    for (int k = 0; k < 3; ++k) {
+                        if (mesh.IsBoundaryEdge(te[k]) == false)
+                            continue;
+                        foreach (int v in new[] { tv[k], tv[(k + 1) % 3] }) {
+                            if (seen.Add(v) == false)
+                                continue;
+                            Vector3d p = mesh.GetVertex(v);
+                            double shortest = double.PositiveInfinity;
+                            foreach (int w in mesh.VtxVerticesItr(v)) {
+                                double d = p.Distance(mesh.GetVertex(w));
+                                if (d > 0)
+                                    shortest = Math.Min(shortest, d);
+                            }
+                            double tol = 0.01 * shortest;
+                            if (tol > 0 && tol < double.PositiveInfinity && tree.FindNearestTriangle(p, tol) != DMesh3.InvalidID)
+                                return true;
+                        }
+                    }
+                }
+                return false;
+            } finally {
+                tree.TriangleFilterF = null;
+            }
         }
 
         // every loop of b has 3 vertices: the repair stage fills each with that triangle, nothing to choose
@@ -2837,8 +2895,8 @@ namespace gs
             return plan;
         }
 
-        // the caps valid (exact): no cap triangle degenerate, and no intersection beyond shared vertices and edges among the component's
-        // triangles and the caps (also none within the component: a self-intersecting sheet is not capped)
+        // the caps valid (exact): no cap triangle and no triangle of the component degenerate, and no intersection beyond shared vertices
+        // and edges among the component's triangles and the caps (also none within the component: a self-intersecting sheet is not capped)
         static bool cap_valid(DMesh3 mesh, int[] tris, CapPlan plan)
         {
             var test = new DMesh3();
@@ -2855,6 +2913,10 @@ namespace gs
             }
             foreach (int t in tris) {
                 Index3i tv = mesh.GetTriangle(t);
+                // (a degenerate triangle of the sheet: the exact test skips it, so a cap through it would not be seen)
+                var S = new Triangle3d(mesh.GetVertex(tv.a), mesh.GetVertex(tv.b), mesh.GetVertex(tv.c));
+                if (ExactTriangleIntersection.IsDegenerate(ref S))
+                    return false;
                 if (test.AppendTriangle(id(tv.a), id(tv.b), id(tv.c)) < 0)
                     return false;
             }

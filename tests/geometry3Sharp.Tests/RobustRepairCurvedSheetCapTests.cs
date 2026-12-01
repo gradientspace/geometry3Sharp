@@ -113,6 +113,66 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // a cylinder of radius 0.3 about (0.5, 0.5), z 0.8 .. 1.3, through the box's top, stored apart (review of #2011): its open tube (24 x 4
+        // quads) and two flat end disks with their own rim vertices at the tube's rim positions
+        static DMesh3 BoxWithTubeAndDisks()
+        {
+            DMesh3 m = UnitBox();
+            Func<double, double, Vector3d> tube = (u, v) => new Vector3d(0.5 + 0.3 * Math.Cos(2 * Math.PI * u), 0.5 + 0.3 * Math.Sin(2 * Math.PI * u), 0.8 + 0.5 * v);
+            var t = new DMesh3();
+            const int n = 24;
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j <= 4; ++j)
+                    t.AppendVertex(tube((double)i / n, j / 4.0));
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < 4; ++j) {
+                    int a = 5 * i + j, b = 5 * ((i + 1) % n) + j;
+                    t.AppendTriangle(a, b, b + 1);
+                    t.AppendTriangle(a, b + 1, a + 1);
+                }
+            MeshEditor.Append(m, t);
+            foreach (double v in new[] { 0.0, 1.0 }) {
+                var d = new DMesh3();
+                int centre = d.AppendVertex(new Vector3d(0.5, 0.5, 0.8 + 0.5 * v));
+                var rim = new int[n];
+                for (int i = 0; i < n; ++i)
+                    rim[i] = d.AppendVertex(tube((double)i / n, v));
+                for (int i = 0; i < n; ++i)
+                    if (v == 0) d.AppendTriangle(centre, rim[(i + 1) % n], rim[i]); else d.AppendTriangle(centre, rim[i], rim[(i + 1) % n]);
+                MeshEditor.Append(m, d);
+            }
+            return m;
+        }
+
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void APatchOfASolidStoredApart_IsNotCapped(string name)
+        {
+            // the tube qualifies and crosses the box, but its rims lie on the end disks: the repair stage joins them (its weld), the cap would
+            // close the tube on its own, a second disk on each end. Not capped, in every frame
+            Similarity s = Similarity.ByName(name);
+            DMesh3 m = Invariance.Transformed(BoxWithTubeAndDisks(), s);
+            DMesh3 before = new DMesh3(m);
+            Assert.Equal(0, MeshRobustRepair.CapCurvedSheets(m, out int refused));
+            Assert.Equal(0, refused);
+            Assert.Equal("", Invariance.Difference(before, m));
+        }
+
+        [Fact]
+        public void TwoSheets_AreBothCapped()
+        {
+            // the half-cylinder on the box and a second one on a box at x 3: two caps, two new vertices
+            DMesh3 m = RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet();
+            MeshEditor.Append(m, Box(new Vector3d(3.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5)));
+            MeshEditor.Append(m, Sheet((u, v) => RobustRepairCurvedSheetFrameTests.HalfCylinder(u, v) + new Vector3d(3, 0, 0), 12));
+            int vertices = m.VertexCount, triangles = m.TriangleCount;
+            Assert.Equal(2, MeshRobustRepair.CapCurvedSheets(m, out int refused));
+            Assert.Equal(0, refused);
+            Assert.Equal(vertices + 2, m.VertexCount);
+            Assert.Equal(triangles + 96, m.TriangleCount);
+            Assert.True(m.IsClosed());
+        }
+
         [Fact]
         public void AFanThatMeetsTheSheet_IsRefused_TheSheetStaysOpen()
         {
@@ -163,6 +223,10 @@ namespace geometry3Sharp.Tests
             var f = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { RepairF = x => new DMesh3(x) };
             f.Apply();
             Assert.Equal(0, f.CurvedSheetsCapped);
+            // (and with ConfigureRepair its settings, eg HoleFillMode)
+            var g = new MeshRobustRepair(RobustRepairCurvedSheetFrameTests.BoxWithCurvedSheet()) { ConfigureRepair = x => x.HoleFillMode = MeshAutoRepair.HoleFillModes.Smoothed };
+            g.Apply();
+            Assert.Equal(0, g.CurvedSheetsCapped);
             // (reuse: the counts are those of the last Apply())
             c.Mesh = UnitBox();
             Assert.True(c.Apply());

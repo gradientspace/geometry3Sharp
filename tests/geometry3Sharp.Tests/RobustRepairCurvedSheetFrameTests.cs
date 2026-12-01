@@ -81,6 +81,8 @@ namespace geometry3Sharp.Tests
             return sum;
         }
 
+        static readonly Lazy<MeshRobustRepair> identity = new Lazy<MeshRobustRepair>(() => Repair(Similarity.Identity));
+
         static MeshRobustRepair Repair(Similarity s)
         {
             var r = new MeshRobustRepair(Invariance.Transformed(BoxWithCurvedSheet(), s));
@@ -98,7 +100,7 @@ namespace geometry3Sharp.Tests
             // planar after the rounding and the exact resolve cuts them differently (master gives 56 and 100 triangles there for the box and a
             // closed cylinder alike)
             Similarity s = Similarity.ByName(name);
-            MeshRobustRepair r0 = Repair(Similarity.Identity), r = Repair(s);
+            MeshRobustRepair r0 = identity.Value, r = Repair(s);
             Assert.Equal(MeshRobustRepair.ResultPaths.ExactResolve, r.ResultPath);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Mesh));
             Assert.True(r.Mesh.IsClosed());
