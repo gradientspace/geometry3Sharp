@@ -39,14 +39,22 @@ namespace geometry3Sharp.Tests
             return sources.Min(s => in3d ? p.Distance(s) : p.xy.Distance(s.xy));
         }
 
-        [Theory]
-        [InlineData(TerrainSafetyLines.Modes.Horizontal)]
-        [InlineData(TerrainSafetyLines.Modes.Guaranteed)]
-        public void EveryLongEdge_HasMarginsBeyondItsLength(TerrainSafetyLines.Modes mode)
+        public static IEnumerable<object[]> Cases()
         {
-            double d = 5, tol = 0.01;
-            var sources = Sources(d);
-            var safety = new TerrainSafetyLines(Square(), new int[0], d) { Mode = mode, Tolerance = tol, ExcessTolerance = double.PositiveInfinity };
+            foreach (Similarity s in Similarity.All2D())
+                foreach (var mode in new[] { TerrainSafetyLines.Modes.Horizontal, TerrainSafetyLines.Modes.Guaranteed })
+                    yield return new object[] { s.Name, mode };
+        }
+
+        // in every frame of the plane (Similarity.All2D: the rotations about z keep a height field), with the lengths scaled
+        [Theory]
+        [MemberData(nameof(Cases))]
+        public void EveryLongEdge_HasMarginsBeyondItsLength(string name, TerrainSafetyLines.Modes mode)
+        {
+            Similarity sim = Similarity.ByName(name);
+            double d = sim.ApplyLength(5), tol = sim.ApplyLength(0.01);
+            var sources = Sources(5).Select(sim.Apply).ToList();
+            var safety = new TerrainSafetyLines(Invariance.Transformed(Square(), sim), new int[0], d) { Mode = mode, Tolerance = tol, ExcessTolerance = double.PositiveInfinity };
             safety.SourcePoints.AddRange(sources);
             Assert.True(safety.Compute(), safety.Error);
             bool in3d = mode == TerrainSafetyLines.Modes.Guaranteed;
@@ -61,16 +69,17 @@ namespace geometry3Sharp.Tests
                 if (len <= maxLength) continue;
                 longEdges++;
                 double margins = (Distance(a, sources, in3d) - reach) + (Distance(b, sources, in3d) - reach);
-                Assert.True(margins > len, $"{mode}: edge {a} - {b} of length {len} stays long with margins {margins}");
+                Assert.True(margins > len, $"{name} {mode}: edge {a} - {b} of length {len} stays long with margins {margins}");
             }
-            Assert.True(longEdges > 0);       // (the far part of the square is not refined)
+            Assert.True(longEdges > 0, name);       // (the far part of the square is not refined)
             // and the lines: at most Tolerance inside (Horizontal), on the safe side (Guaranteed)
             foreach (var line in safety.Lines)
                 for (int i = 0; i + 1 < line.Count; ++i)
                     for (int k = 0; k <= 32; ++k) {
                         Vector3d p = Vector3d.Lerp(line[i], line[i + 1], k / 32.0);
                         double dist = Distance(p, sources, in3d);
-                        Assert.True(in3d ? dist >= d - 1e-9 : dist >= d - tol - 1e-9, $"{mode}: {p} at {dist}");
+                        double eps = 64 * sim.Resolution(150) * sim.Scale;
+                        Assert.True(in3d ? dist >= d - eps : dist >= d - tol - eps, $"{name} {mode}: {p} at {dist}");
                     }
         }
     }
