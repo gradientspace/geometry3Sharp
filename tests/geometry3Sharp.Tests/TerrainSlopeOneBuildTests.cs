@@ -59,17 +59,22 @@ namespace geometry3Sharp.Tests
                 }
         }
 
-        [Trait("Category", "Slow")]
-        [Fact]
-        public void OneBuild_EqualsARebuildAtTheFinalLowering()
+        // One case per test (the whole set took 4 s alone, 11 s on the loaded CI runner). The old aggregate check "at least 3 cases
+        // raise the lowering" is exact per case now: RaisedCases are the cases whose lowering is realized again (6 of 19).
+        static readonly HashSet<int> RaisedCases = new HashSet<int> { 4, 7, 9, 10, 11, 12 };
+
+        public static IEnumerable<object[]> CaseIndices() { return Enumerable.Range(0, Cases().Count()).Select(i => new object[] { i }); }
+
+        [Theory]
+        [MemberData(nameof(CaseIndices))]
+        public void OneBuild_EqualsARebuildAtTheFinalLowering(int caseIndex)
         {
-            int saved = 0, raised = 0, n = 0;
-            foreach (var make in Cases()) {
+            {
+                var make = Cases().ElementAt(caseIndex);
                 var a = make();
                 var b = make();
                 b.RebuildForEachLowering = true;
                 bool ra = a.Compute(), rb = b.Compute();
-                n++;
                 Assert.Equal(b.Status, a.Status);
                 Assert.Equal(rb, ra);
                 Assert.Equal(b.UsedToeLowering, a.UsedToeLowering);
@@ -93,13 +98,10 @@ namespace geometry3Sharp.Tests
                 }
                 // the statistics count the build, not only the realizations
                 Assert.True(a.PredicateCalls > 1000, $"{a.PredicateCalls}");
-                saved += b.Attempts - a.Attempts;
-                if (a.Realizations > a.Attempts) raised++;
-                output.WriteLine($"{n}: {a.Status} builds {a.Attempts} (reference {b.Attempts}), realizations {a.Realizations}, λ {a.UsedToeLowering:G3}");
+                output.WriteLine($"{caseIndex}: {a.Status} builds {a.Attempts} (reference {b.Attempts}), realizations {a.Realizations}, λ {a.UsedToeLowering:G3}");
+                // (the comparison has to exercise the re-realization where it happens)
+                Assert.Equal(RaisedCases.Contains(caseIndex), a.Realizations > a.Attempts);
             }
-            output.WriteLine($"{n} cases, {saved} builds saved, {raised} with a raised lowering");
-            // (the comparison has to exercise the re-realization)
-            Assert.True(raised >= 3, $"{raised}");
         }
 
         // Two sizes of one check. The full stress set (14 cases x 5 orders, about 80 Computes: 29 s) is Nightly: the run is the check.
