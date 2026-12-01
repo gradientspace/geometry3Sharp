@@ -7,8 +7,9 @@ using Xunit;
 namespace geometry3Sharp.Tests
 {
     /// <summary>
-    /// UVAtlasGenerator.AchievedPadding and PaddingLowered (#2085): when the charts do not fit with Padding, the packer lowers the gap
-    /// and the layout stays valid; the generator now reports the gap kept and that it was lowered (it used to say nothing). The
+    /// UVAtlasGenerator.AchievedPadding and PaddingLowered (#2085): when the packer finds no layout with Padding within its iteration
+    /// limit (many charts, or a Padding near the bound; a 2 x 2 grid of 4 charts at 0.249 exists, but the packer stops first), it lowers
+    /// the gap and the layout stays valid; the generator now reports the gap kept and that it was lowered (it used to say nothing). The
     /// reported gap is checked against the placed charts: their bounding rectangles are at least that far apart and from the border.
     /// Over Similarity.All() (2^k scales: the same bits) and with a second Compute on one instance.
     /// </summary>
@@ -58,8 +59,8 @@ namespace geometry3Sharp.Tests
             return g;
         }
 
-        // fails on the old code (PaddingLowered and AchievedPadding did not exist: does not compile there); a Padding the charts do not
-        // fit lowers the gap, which is reported below Padding; one that fits is kept, at least Padding
+        // fails on the old code (PaddingLowered and AchievedPadding did not exist: does not compile there); a Padding the packer lowers
+        // is reported below Padding; one it keeps is at least Padding (the cases pin what the packer does today)
         [Theory]
         [InlineData(9, 0.249, true)]
         [InlineData(30, 0.1, true)]

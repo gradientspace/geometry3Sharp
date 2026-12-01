@@ -112,13 +112,15 @@ namespace g3
         /// <summary> fraction of the unit square covered (after packing) </summary>
         public double Coverage;
         /// <summary>
-        /// the gap kept between the charts and to the border of the unit square after packing (UVPacker.AchievedPadding), at least
-        /// Padding unless PaddingLowered; 0 without Pack or when packing failed (#2085)
+        /// the gap kept between the charts' bounding rectangles and to the border of the unit square after packing
+        /// (UVPacker.AchievedPadding): at least Padding, within 1e-9 relative and the rounding of placing the charts, unless
+        /// PaddingLowered; 0 without Pack or when packing failed (#2085)
         /// </summary>
         public double AchievedPadding;
         /// <summary>
-        /// the charts did not fit with Padding (many charts, or a Padding near UVPacker.MaxPadding), so the packer lowered the gap to
-        /// AchievedPadding: the layout is still valid, but a caller that needs the gap (eg bleed for texture filtering) must check this
+        /// the packer lowered the gap to AchievedPadding: it found no layout with Padding within its iteration limit (many charts, or a
+        /// Padding near UVPacker.MaxPadding; such a layout may still exist). The layout is valid, but a caller that needs the gap
+        /// (eg bleed for texture filtering) must check this
         /// </summary>
         public bool PaddingLowered;
         /// <summary> per chart: how it was flattened and its distortion </summary>
