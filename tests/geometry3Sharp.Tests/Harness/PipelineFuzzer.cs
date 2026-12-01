@@ -394,4 +394,41 @@ namespace geometry3Sharp.Tests
             return "pipeline fuzzer: " + failure + "\n  chain " + chain + "\n  shrunk " + small + " (" + again + ")\n" + RegressionTest(small, again);
         }
     }
+
+    /// <summary>
+    /// The seeds of a nightly run of the pipeline fuzzer (#1786: the exit criterion is "nothing new in 7 consecutive nightly runs", so every
+    /// night runs new chains). The base seed comes from the UTC date of the run: First + (days since Epoch) * PerDay, so two dates have disjoint
+    /// ranges and the same date the same one; the run takes GenerateCount seeds of Generate from the base and ExtendedCount seeds of
+    /// GenerateExtended after them. The variable OverrideVariable (a base seed) replaces the date, to repeat a run: the test prints the base.
+    /// First lies above the fixed seeds the tests use (the smoke sets, 100000 to 101000 and 200000 to 200500 of the nightly before #1786
+    /// rotated, MeshOffsetFrameVerdictTests' 300000s).
+    /// </summary>
+    public static class NightlySeeds
+    {
+        public static readonly DateTime Epoch = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        public const int First = 1000000, PerDay = 2000, GenerateCount = 1000, ExtendedCount = 500;
+        public const string OverrideVariable = "G3_FUZZ_NIGHTLY_BASE";
+
+        /// <summary> the base seed of the UTC date of utc (a date before Epoch is an error) </summary>
+        public static int BaseFor(DateTime utc)
+        {
+            if (utc.Kind == DateTimeKind.Local) utc = utc.ToUniversalTime();
+            long day = (long)(utc.Date - Epoch).TotalDays;
+            if (day < 0) throw new ArgumentOutOfRangeException(nameof(utc), "the nightly seeds start at " + Epoch.ToString("yyyy-MM-dd"));
+            return checked((int)(First + day * PerDay));
+        }
+
+        /// <summary> the override if it is set (a base seed, an integer from 0 to int.MaxValue - PerDay), else the base of the date </summary>
+        public static int Resolve(DateTime utcNow, string overrideValue)
+        {
+            if (string.IsNullOrWhiteSpace(overrideValue)) return BaseFor(utcNow);
+            int b = int.Parse(overrideValue.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture);
+            if (b < 0 || b > int.MaxValue - PerDay) throw new ArgumentOutOfRangeException(nameof(overrideValue), OverrideVariable + " must be from 0 to " + (int.MaxValue - PerDay));
+            return b;
+        }
+
+        /// <summary> the Generate seeds and the GenerateExtended seeds of a base </summary>
+        public static (int first, int count) GenerateRange(int baseSeed) => (baseSeed, GenerateCount);
+        public static (int first, int count) ExtendedRange(int baseSeed) => (baseSeed + GenerateCount, ExtendedCount);
+    }
 }
