@@ -75,7 +75,9 @@ def at(source, needle, status):
     raise KeyError(needle)
 
 
-NARROW_SPAN_FILES = {"comp_geom/QualityMesh2.cs"}   # (files mutated in narrow spans: MutationConfigTests.NarrowSpans)
+# (files mutated in narrow spans, read from MutationConfigTests.NarrowSpans as resplit.plan reads them)
+with open(os.path.join(ROOT, "tests", "geometry3Sharp.Tests", "MutationConfigTests.cs"), encoding="utf-8") as _f:
+    NARROW_SPAN_FILES = resplit.narrow_span_files(_f.read())
 
 
 class Detection(unittest.TestCase):

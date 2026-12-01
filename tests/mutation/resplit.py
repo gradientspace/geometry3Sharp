@@ -42,6 +42,13 @@ def split_methods(table_text):
     return out
 
 
+def narrow_span_files(table_text):
+    """the files of the NarrowSpans dictionary of MutationConfigTests.cs: mutated in narrow spans, not split from start to end
+    (their spans are pinned by NarrowSpans_StartAndEndAtTheirLines, not planned here)"""
+    block = re.search(r"NarrowSpans\s*=\s*new Dictionary<[^>]*\]>\(\)\s*\{(?P<body>.*?)\n\s*\};", table_text, re.S)
+    return set(re.findall(r'\["(?P<file>[^"]+)"\]\s*=', block.group("body"))) if block else set()
+
+
 def read_source(path):
     """the text as Stryker reads it on Linux: no byte order mark, LF line breaks"""
     with open(path, encoding="utf-8-sig", newline="") as f:
@@ -80,7 +87,8 @@ def plan(table_text, root=ROOT, directory=HERE):
     """[(config path, file, wanted start, wanted end, current start, current end, ok)] for every part; a part is ok when its
     start and end are acceptable offsets of the methods (the last end: anywhere from the end of the file on)"""
     methods = split_methods(table_text)
-    parts = configs_of(directory)
+    narrow = narrow_span_files(table_text)
+    parts = {k: v for k, v in configs_of(directory).items() if k not in narrow}
     if set(methods) != set(parts):
         raise ValueError("SplitMethod names %s, the configs split %s" % (sorted(methods), sorted(parts)))
     rows = []
