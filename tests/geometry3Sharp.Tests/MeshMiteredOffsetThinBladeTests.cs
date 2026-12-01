@@ -166,18 +166,32 @@ namespace geometry3Sharp.Tests
         // a wedge prism whose straight tip has an extra vertex in its middle (a subdivided knife edge, common in CAD tessellation): the tip edge from (0,0,0) to (0,0,1) with a vertex at
         // (0,0,0.5), back edges at (1, +-tan(alpha / 2), z), the two long faces as fans of exactly coplanar triangles (each a merged patch). The two near-antiparallel edges at the middle vertex
         // are the two halves of one straight tip, its missing corner is correct (the collinear wedges share their cap, #2051): it must be offset as before the refusal existed
-        static DMesh3 WedgePrism(double alpha, int rotationSeed)
+        // bend: the middle vertex of the tip moved by bend along the bisector of the wedge (the tip bent in the blade plane); kink: the -y side as two planes that meet along the line from
+        // the middle vertex to the middle of the back edge, the middle of the back edge moved by kink in y (negative: outwards, a convex kink)
+        static DMesh3 WedgePrism(double alpha, int rotationSeed, double bend = 0, double kink = 0)
         {
             double h = Math.Tan(alpha / 2);
             var m = new DMesh3();
-            int t0 = m.AppendVertex(new Vector3d(0, 0, 0)), tm = m.AppendVertex(new Vector3d(0, 0, 0.5)), t1 = m.AppendVertex(new Vector3d(0, 0, 1));
+            int t0 = m.AppendVertex(new Vector3d(0, 0, 0)), tm = m.AppendVertex(new Vector3d(bend, 0, 0.5)), t1 = m.AppendVertex(new Vector3d(0, 0, 1));
             int p0 = m.AppendVertex(new Vector3d(1, h, 0)), p1 = m.AppendVertex(new Vector3d(1, h, 1));
             int q0 = m.AppendVertex(new Vector3d(1, -h, 0)), q1 = m.AppendVertex(new Vector3d(1, -h, 1));
             var tris = new List<Index3i> {
                 new Index3i(tm, t0, p0), new Index3i(tm, p0, p1), new Index3i(tm, p1, t1),         // the +y face, a fan around the middle vertex
-                new Index3i(tm, q0, t0), new Index3i(tm, q1, q0), new Index3i(tm, t1, q1),         // the -y face
                 new Index3i(p0, q0, q1), new Index3i(p0, q1, p1),                                  // the back
                 new Index3i(t0, q0, p0), new Index3i(t1, p1, q1) };                                // the two ends
+            if (kink == 0)
+            {
+                tris.Add(new Index3i(tm, q0, t0)); tris.Add(new Index3i(tm, q1, q0)); tris.Add(new Index3i(tm, t1, q1));       // the -y face
+            }
+            else
+            {
+                // the back edge gets a middle vertex, the -y side two quads (each split in two triangles): lower (t0, q0, qm, tm), upper (tm, qm, q1, t1)
+                int qm = m.AppendVertex(new Vector3d(1, -h + kink, 0.5));
+                tris.RemoveAt(3); tris.RemoveAt(3);
+                tris.Add(new Index3i(p0, q0, qm)); tris.Add(new Index3i(p0, qm, p1)); tris.Add(new Index3i(p1, qm, q1));        // the back with the middle vertex of the edge q0-q1
+                tris.Add(new Index3i(t0, q0, qm)); tris.Add(new Index3i(t0, qm, tm));
+                tris.Add(new Index3i(tm, qm, q1)); tris.Add(new Index3i(tm, q1, t1));
+            }
             Vector3d c = new Vector3d(0.6, 0, 0.5);
             foreach (var f in tris)
             {
@@ -193,6 +207,22 @@ namespace geometry3Sharp.Tests
                 foreach (int v in m.VertexIndices().ToList()) m.SetVertex(v, q * m.GetVertex(v));
             }
             return m;
+        }
+
+        // the full contract of a clean offset, with the upper bound of the verification (MiterLimit * sqrt(3) * 1.05 d)
+        static void AssertCleanOffset(MeshMiteredOffset op, DMesh3 input, double d, string label)
+        {
+            Assert.True(op.Status == MeshMiteredOffset.OffsetStatus.Success, label + ": " + op.Status + " " + op.Error);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(op.Result, checkSelfIntersections: true));
+            Assert.True(Invariance.AllFinite(op.Result), label);
+            Assert.True(Invariance.Volume(op.Result) > Invariance.Volume(input), label);
+            var tree = new DMeshAABBTree3(input, true);
+            double upper = op.MiterLimit * Math.Sqrt(3.0) * 1.05;
+            foreach (int v in op.Result.VertexIndices())
+            {
+                tree.FindNearestTriangleByClosestPoint(op.Result.GetVertex(v), out double dist);
+                Assert.True(dist >= 0.9 * d && dist <= upper * d, label + ": vertex at " + dist / d + " d");
+            }
         }
 
         [Theory]
@@ -226,7 +256,7 @@ namespace geometry3Sharp.Tests
 
         // vertex 0 at the origin; face 0 (top, normal +z) and face 1 (bottom, normal (s, 0, -1) normalized: |n0 + n1| about s); edges from vertex 0 to the vertices given, each between
         // faces 0 and 1; faces 2 and 3 are another pair (a second umbrella of the vertex when umbSet leaves them out)
-        static bool Lost(double sum, Vector3d[] ends, bool merged = true, int[] umb = null, int nearEdges = -1, double[] sums = null)
+        static bool Lost(double sum, Vector3d[] ends, bool merged = true, int[] umb = null, int nearEdges = -1, int[] patchFaces = null)
         {
             var verts = new List<Vector3d> { Vector3d.Zero };
             verts.AddRange(ends);
@@ -240,7 +270,7 @@ namespace geometry3Sharp.Tests
                 bool second = umb != null && e >= (nearEdges < 0 ? ends.Length : nearEdges);
                 edges.Add(new MeshMiteredOffset.ConvexEdgeInfo { triA = second ? 2 : 0, triB = second ? 3 : 1, endU = 0, endV = e + 1 });
             }
-            int[] patchFaces = merged ? new[] { 2, 2, 2, 2 } : new[] { 1, 1, 1, 1 };
+            patchFaces = patchFaces ?? (merged ? new[] { 2, 2, 2, 2 } : new[] { 1, 1, 1, 1 });
             var umbSet = new HashSet<int>(umb ?? new[] { 0, 1, 2, 3 });
             return MeshMiteredOffset.thin_rim_corner_lost(edges, 0, umbSet, verts.ToArray(), normals, patchFaces);
         }
@@ -291,6 +321,111 @@ namespace geometry3Sharp.Tests
             Assert.False(Lost(5e-5, new[] { East, NorthWest }, umb: new[] { 0, 1 }, nearEdges: 1));
             // with both umbrellas in the set the same data is a rim vertex
             Assert.True(Lost(5e-5, new[] { East, NorthWest }, umb: new[] { 0, 1, 2, 3 }, nearEdges: 1));
+        }
+
+        // a slightly BENT tip (the middle vertex moved by eps along the bisector): the fan faces are merged, the rim vertices of the tip have near-antiparallel non-collinear edges, but the
+        // neighbouring wedges cover the dropped corner and the offset is clean (review of #2072): it must not be refused
+        [Theory]
+        [InlineData(MeshMiteredOffset.OffsetModes.Outward)]
+        [InlineData(MeshMiteredOffset.OffsetModes.DoubleSided)]
+        public void BentTip_IsOffsetAsBefore(MeshMiteredOffset.OffsetModes mode)
+        {
+            foreach (double alpha in new[] { 2e-5, 5e-5, 9e-5 })
+                foreach (double eps in new[] { 4e-6, 1e-4, 1e-3, 1e-2 })
+                    foreach (int rotation in new[] { 0, 1 })
+                    {
+                        DMesh3 wedge = WedgePrism(alpha, rotation, bend: eps);
+                        Assert.True(wedge.IsClosed());
+                        var op = new MeshMiteredOffset { Mesh = wedge, Mode = mode, Distance = 0.05 };
+                        op.Compute();
+                        AssertCleanOffset(op, wedge, 0.05, $"alpha {alpha} eps {eps} rotation {rotation} {mode}");
+                    }
+        }
+
+        // a bend that is too large for the neighbouring wedges: where the offset fails, it fails with the documented reason (the lost rim corner), never with the opaque
+        // distance message; and the refusal is only ever the reason of a failure (a Success is never replaced)
+        [Theory]
+        [InlineData(MeshMiteredOffset.OffsetModes.Outward)]
+        [InlineData(MeshMiteredOffset.OffsetModes.DoubleSided)]
+        public void BentTipOfOneTenth_SucceedsOrFailsWithTheDocumentedReason(MeshMiteredOffset.OffsetModes mode)
+        {
+            int refused = 0, succeeded = 0;
+            foreach (double alpha in new[] { 2e-5, 5e-5, 9e-5 })
+                foreach (int rotation in new[] { 0, 1 })
+                {
+                    DMesh3 wedge = WedgePrism(alpha, rotation, bend: 0.1);
+                    var op = new MeshMiteredOffset { Mesh = wedge, Mode = mode, Distance = 0.05 };
+                    op.Compute();
+                    if (op.Status == MeshMiteredOffset.OffsetStatus.Success) { AssertCleanOffset(op, wedge, 0.05, $"alpha {alpha} rotation {rotation}"); ++succeeded; }
+                    else
+                    {
+                        Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, op.Status);
+                        Assert.False(op.Error.StartsWith("result vertex distance"), $"alpha {alpha} rotation {rotation}: {op.Error}");
+                        Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+                        ++refused;
+                    }
+                }
+            Assert.Equal(6, refused + succeeded);
+        }
+
+        // a kinked dihedral (the -y side as two planes that meet at the middle vertex): clean, or the documented reason
+        [Theory]
+        [InlineData(5e-5, -2e-5)]
+        [InlineData(5.5e-5, -3e-5)]
+        [InlineData(5e-5, -1e-3)]
+        public void KinkedSide_SucceedsOrFailsWithTheDocumentedReason(double alpha, double kink)
+        {
+            DMesh3 wedge = WedgePrism(alpha, 1, bend: 1e-3, kink: kink);
+            Assert.True(wedge.IsClosed());
+            var op = new MeshMiteredOffset { Mesh = wedge, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.05 };
+            op.Compute();
+            if (op.Status == MeshMiteredOffset.OffsetStatus.Success) AssertCleanOffset(op, wedge, 0.05, "kink " + kink);
+            else Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, op.Error);
+        }
+
+        // invariance over Similarity.All() for the bent tip: the 2^k scalings give the scaled result bit for bit, every other frame a clean offset; and the reuse of one instance
+        // across a refused blade, the bent tip and the refused blade again (the lost-corner flag does not stick)
+        [Fact]
+        public void BentTip_Similarities_AndReuse()
+        {
+            DMesh3 wedge = WedgePrism(5e-5, 0, bend: 1e-3);
+            var reference = Run(wedge, 0.05);
+            AssertCleanOffset(reference, wedge, 0.05, "reference");
+            foreach (Similarity s in Similarity.All())
+            {
+                DMesh3 framed = Invariance.Transformed(wedge, s);
+                double ds = s.ApplyLength(0.05);
+                var op = Run(framed, ds);
+                AssertCleanOffset(op, framed, ds, s.Name);
+                if (s.IsExact && s.Scale != 1 && s.IsRotated == false && s.Translation == Vector3d.Zero)
+                    Assert.Equal("", Invariance.Difference(reference.Result, Invariance.MappedBack(op.Result, s)));
+            }
+            var instance = new MeshMiteredOffset { Mesh = Blade(1e-7), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = 0.05 };
+            Assert.False(instance.Compute());
+            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, instance.Error);
+            instance.Mesh = wedge;
+            Assert.True(instance.Compute(), instance.Error);
+            AssertCleanOffset(instance, wedge, 0.05, "reused");
+            instance.Mesh = Blade(1e-7);
+            Assert.False(instance.Compute());
+            Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, instance.Error);
+        }
+
+        // the counts of the faces of each patch (a mutant that counts one too many made every singleton patch count as merged)
+        [Fact]
+        public void PatchFaceCounts_AreTheSizesOfTheGroups()
+        {
+            Assert.Equal(new[] { 1, 2, 2, 3, 3, 3, 1 }, MeshMiteredOffset.patch_face_counts(new[] { 7, 4, 4, 0, 0, 0, 9 }));
+            Assert.Empty(MeshMiteredOffset.patch_face_counts(new int[0]));
+        }
+
+        // the merged patch may be either face of the edge (a mutant looked at the second face only)
+        [Fact]
+        public void Rule_TheMergedFaceCanBeEitherOfTheEdge()
+        {
+            Assert.True(Lost(5e-5, new[] { East, NorthWest }, patchFaces: new[] { 2, 1, 1, 1 }));       // only the first face of each edge is merged
+            Assert.True(Lost(5e-5, new[] { East, NorthWest }, patchFaces: new[] { 1, 2, 1, 1 }));       // only the second
+            Assert.False(Lost(5e-5, new[] { East, NorthWest }, patchFaces: new[] { 1, 1, 2, 2 }));      // only the faces of another umbrella
         }
     }
 }
