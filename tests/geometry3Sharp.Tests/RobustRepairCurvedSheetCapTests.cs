@@ -15,7 +15,7 @@ namespace geometry3Sharp.Tests
     {
         static DMesh3 Box(Vector3d c, Vector3d half) => new TrivialBox3Generator() { Box = new Box3d(c, half) }.Generate().MakeDMesh();
         static DMesh3 UnitBox() => Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5));
-        static DMesh3 Sheet(Func<double, double, Vector3d> f, int n) => SheetGrid.Sheet(f, n);
+        static DMesh3 Sheet(Func<double, double, Vector3d> f, int n) => RobustRepairCrossingSheetsFrameTests.Sheet(f, n);
 
         static int Components(DMesh3 m, out int closed)
         {

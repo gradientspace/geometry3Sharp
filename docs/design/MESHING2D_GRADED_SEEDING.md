@@ -146,10 +146,19 @@ is three passes, all in vertex-index order and checked exactly against every act
 3. one ODT smoothing pass (Chen and Xu 2004): each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres,
    by the first of the steps 1, 1/2, 1/4 that keeps its star above the minimum angle (or not lower where it is below).
 
-The rounds stop when a round neither removes nor moves a vertex, or two rounds in a row remove nothing, and never run more than
-`CoarseningRounds` times. A (2,1) move whose made fan is not the checked one (deletion refused, another fan, a bound broken on the
-made fan) stops the coarsening for the run with a diagnostic. Cost: about linear in the mesh, 5.2 s for 43k triangles and 29.5 s for
-200k at 30° with 100 rounds (issue #1990: every round re-scans every vertex).
+The rounds stop when a round neither removes nor moves a vertex, or after two idle rounds in a row, and never run more than
+`CoarseningRounds` times. A round is idle when it removes fewer than ceil(S / 1000) of the S live Steiner vertices, at least one
+(issue #1990, 2026-12-01; before: a round without a removal, which on 200k triangles let rounds 10 to 30 remove 220 triangles in
+18 s). The counts are integers, so the rounds are the same at every 2^k scale. A (2,1) move whose made fan is not the checked one (deletion refused, another fan, a bound broken on the
+made fan) stops the coarsening for the run with a diagnostic. Cost: about linear in the mesh, 5.2 s for 43k triangles at 30° with 100
+rounds; on 200k (`p/area-130000`) at 20 / 30 / 33°: 163 886 / 168 361 / 169 157 triangles in 7.8 / 7.5 / 8.4 s with the idle rule,
+163 558 / 167 987 / 168 695 in 37 / 39 / 71 s before. On the 56 default cases of the `angles` benchmark nothing changes.
+Measured and not built (#1990): a frontier across rounds (only vertices whose neighbourhood changed are tried again) gives the same
+results but no gain, since the smoothing moves about 70 % of the vertices in every round; smoothing only near removals after the
+first round: about 4.8 s for about 1 % more triangles (a possible later opt-in). The idle rule is a stopping rule: each round
+still visits every vertex, and a run that keeps removing one in a thousand Steiner vertices per round can use all
+`CoarseningRounds`; scaled linearly, about 500k triangles would pass 20 s again. The open follow-up of #1990 is a worklist across
+rounds that pays off, which needs the smoothing to settle or to run only near removals.
 Refinement never runs again after a coarsening step, so termination is that of refinement plus a bounded number of passes.
 
 **Results** (100 rounds; `benchmarks/Meshing2Benchmark/perf/angles-coarsen-2026-11-30-net10.txt`, every run judged ok, both modes):

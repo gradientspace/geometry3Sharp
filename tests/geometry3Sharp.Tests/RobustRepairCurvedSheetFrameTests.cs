@@ -18,7 +18,7 @@ namespace geometry3Sharp.Tests
     public class RobustRepairCurvedSheetFrameTests
     {
         static DMesh3 UnitBox() => new TrivialBox3Generator() { Box = new Box3d(new Vector3d(0.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh();
-        static DMesh3 Sheet(Func<double, double, Vector3d> f, int n) => SheetGrid.Sheet(f, n);
+        static DMesh3 Sheet(Func<double, double, Vector3d> f, int n) => RobustRepairCrossingSheetsFrameTests.Sheet(f, n);
 
         // the issue's sheet: (u, v) -> (0.5 + 0.3 cos(pi u), 0.2 + 0.6 v, 0.9 + 0.3 sin(pi u)), 12 x 12 quads
         internal static Vector3d HalfCylinder(double u, double v) => new Vector3d(0.5 + 0.3 * Math.Cos(Math.PI * u), 0.2 + 0.6 * v, 0.9 + 0.3 * Math.Sin(Math.PI * u));
@@ -158,25 +158,6 @@ namespace geometry3Sharp.Tests
             Assert.True(r.Apply());
             Assert.Equal(MeshRobustRepair.ResultPaths.ExactResolve, r.ResultPath);
             Assert.Equal("", Invariance.Difference(first, r.Mesh));
-        }
-    }
-
-    // the n x n quad grid over (u, v) in [0, 1]^2, vertex (i, j) has the id (n + 1) i + j
-    static class SheetGrid
-    {
-        internal static DMesh3 Sheet(Func<double, double, Vector3d> f, int n)
-        {
-            var m = new DMesh3();
-            for (int i = 0; i <= n; ++i)
-                for (int j = 0; j <= n; ++j)
-                    m.AppendVertex(f((double)i / n, (double)j / n));
-            for (int i = 0; i < n; ++i)
-                for (int j = 0; j < n; ++j) {
-                    int a = i * (n + 1) + j, b = a + n + 1;
-                    m.AppendTriangle(a, b, b + 1);
-                    m.AppendTriangle(a, b + 1, a + 1);
-                }
-            return m;
         }
     }
 }
