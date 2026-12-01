@@ -115,6 +115,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: three Booleans of the knot whose counts are pinned (serial, then one instance twice), 2.2 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Traced_SerialEqualsParallel_RepeatedAndReused()
         {

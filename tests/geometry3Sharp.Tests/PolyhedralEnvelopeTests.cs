@@ -931,7 +931,11 @@ namespace geometry3Sharp.Tests
                 }
         }
 
-        public class ContainsTriangleMesh0 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(0); }
+        // (two shards, as Mesh1's four: 3.0 s alone in one test, #1928)
+        public class ContainsTriangleMesh0 {
+            [Theory] [InlineData(0)] [InlineData(1)]
+            public void ContainsTriangle_MatchesOracle(int shard) => TriangleOracle(0, shard, 2);
+        }
 
         // ~1200 exact BigInteger oracle verdicts on the 300-triangle sphere (7 s in one test; 110 s before the box pre-filter of the oracle):
         // four shards, each takes a quarter of the query triangles and of the mesh triangles
@@ -1058,10 +1062,12 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> the triangle oracle at scales 1e-150, 1e150 and at UTM coordinates (no exceptions, same answers) </summary>
-        [Fact]
-        public void ContainsTriangle_MatchesOracle_ExtremeScales()
+        // (one row per scale: the three in one test took 2.4 s alone, 3.1 before #2012's runs, #1773)
+        [Theory]
+        [InlineData(0)] [InlineData(1)] [InlineData(2)]
+        public void ContainsTriangle_MatchesOracle_ExtremeScales(int row)
         {
-            foreach ((double sc, Vector3d off) in new[] { (1e-150, Vector3d.Zero), (1e150, Vector3d.Zero), (1.0, new Vector3d(632117.25, 5712043.5, 113.75)) }) {
+            foreach ((double sc, Vector3d off) in new[] { (1e-150, Vector3d.Zero), (1e150, Vector3d.Zero), (1.0, new Vector3d(632117.25, 5712043.5, 113.75)) }.Skip(row).Take(1)) {
                 DMesh3 mesh = Sphere(4);
                 foreach (int v in mesh.VertexIndices()) mesh.SetVertex(v, sc * mesh.GetVertex(v) + off);
                 var env = new PolyhedralEnvelope(mesh, sc * 0.05);

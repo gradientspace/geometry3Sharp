@@ -102,6 +102,8 @@ namespace geometry3Sharp.Tests
             Assert.True(cases > 0);
         }
 
+        // Slow: 320 BigInteger determinants for each of 12 inputs at each scale, 2.8 s alone; the random draws are interleaved with them, so the scales cannot be split without changing the cases (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void InCircle_BoundHolds_AtWorstCorners()
         {
