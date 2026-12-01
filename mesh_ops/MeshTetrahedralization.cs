@@ -73,7 +73,10 @@ namespace gs
         public double CreaseAngleDegrees = 0;
         /// <summary> (tests) the Steiner points the crease recovery may insert; negative = the default budget </summary>
         internal int CreaseSteinerLimit = -1;
-        /// <summary> radius-edge bound rho (> 2 for the termination argument without the floor) </summary>
+        /// <summary>
+        /// radius-edge bound rho (> 2 for the termination argument without the floor). Not checked (#1786): NaN, 0 or a negative value
+        /// marks every tet bad, so the refinement runs until the work bound (PointLimitReached; with a size bound until MaxSteinerPoints)
+        /// </summary>
         public double MaxRadiusEdgeRatio = 2;
         /// <summary> size bound: tets whose circumradius is larger than this are refined; 0, a negative value, NaN or +infinity = none (the mesh is graded by the surface) </summary>
         public double MaxCircumradius = 0;
@@ -213,7 +216,11 @@ namespace gs
         public double BoundarySlideFactor = 0.5;
         /// <summary> stage 2: boundary moves only in the tangent plane of the vertex's boundary fan (TET_MESHING.md 15: 39 of 40 instead of 40 of 40 on the subset) </summary>
         public bool BoundaryMovesTangentOnly = false;
-        /// <summary> the floor in units of the wrap's vertex separation min(Offset, Alpha - Offset) </summary>
+        /// <summary>
+        /// the floor in units of the wrap's vertex separation min(Offset, Alpha - Offset). Not checked (#1786): NaN, 0 or a negative value
+        /// turns the floor off (the termination argument below a radius-edge bound of 2 needs it; the work bound still holds), +infinity
+        /// refuses every insertion (Success without refinement)
+        /// </summary>
         public double MinFeatureFactor = 0.125;
         /// <summary> stop (status PointLimitReached, result still valid) after this many inserted points </summary>
         public int MaxSteinerPoints = 2000000;

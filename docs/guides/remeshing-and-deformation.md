@@ -84,6 +84,7 @@ for (int i = 0; i < 50; ++i) {
   - `PinCreaseCorners` (default true): corners, junctions and ends of crease spans keep their position. False lets them move along the reference's creases, each crease edge kept within `MaxDeviation` of them. The crease band is one-sided, so a cut L-shaped corner can end up to sqrt(2) times farther from the new crease than the crease is from the reference's; that is why the default pins them.
   - `MergeCreases` (default false): collapses an edge between two creases (a needle across a strip narrower than the band), joining the creases. It changes the crease graph, so it is opt-in. Most useful with `PinCreaseCorners = false`.
   - On 20 Thingi10K meshes (1 % worst angle, 9.67 before the pass; a session-container run): default 11.72, free corners 13.18, free corners and merged strips 13.82 ([design/REMESH_QUALITY_PASS.md](../design/REMESH_QUALITY_PASS.md) section 4).
+- **Refusals:** `InvalidInput` (nothing done) for `MaxDeviation` not positive and finite, an empty mesh or reference, the mesh as its own reference, a non-finite vertex, `TargetMinAngleDegrees` or `CreaseAngleDegrees` outside [0, 180], a NaN or negative `MaxTriangleGrowth`, or a negative `MaxPasses`; `RemeshQualityResult.Error` names the cause (#1786; NaN options gave a silent `Unchanged` before).
 - **Example:** [RemeshQualityExample.cs](../examples/RemeshQualityExample.cs)
 
 ```csharp
@@ -119,7 +120,7 @@ DMesh3 result = remesher.Status == CertifiedRemesher.ResultStatus.Certified ? re
 | `RadiusEdgeBound` | Default 1 (angles of at least 30 degrees): the goal for circumradius / shortest edge; its square finite and normal (about 1.5e-154 to 1.3e154). |
 | `MinSeparation` | Default 0, meaning `MaxBallRadius / 16`: no sample closer than this to another one; at least 2^-100 times 2^e (not the extent: a mesh far from the origin needs a larger value). |
 | `MaxSamples` | Default 2^20, more than 8, at most 2^21 used: the sample budget (8 internal box corners included). |
-| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left; or with `Violations.Total` 0 a nonzero result coordinate below 2^-970), `InvalidInput` (unclean input or a setting out of range; `Result` null), `LimitReached`. Reset at the start of `Compute`. |
+| `Status` | `NotComputed`, `Certified`, `Uncertified` (violations left; or with `Violations.Total` 0 a nonzero result coordinate below 2^-970), `InvalidInput` (unclean input or a setting out of range; `Result` null; `Error` names the cause), `LimitReached`. Reset at the start of `Compute`. |
 | `Violations` | Counts left at the end: `EdgeClause`, `ArcClause`, `CellClause` (the topological ball property), `CornerClause` (too few samples), `FarClause` (beyond `MaxBallRadius`); `Total`. |
 
 Cost: about 160-210 us per output vertex on smooth inputs of about 10k output vertices, plus about 0.25 s per run (`benchmarks/RestrictedDelaunaySpike`, `exact` mode).

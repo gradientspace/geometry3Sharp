@@ -69,7 +69,7 @@ namespace gs
             InsideOut = 3,
             /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, or MiterLimit outside [1, 1e4]. </summary>
             InvalidParameters = 4,
-            /// <summary> Inward inset consumed the entire solid cleanly (empty result). </summary>
+            /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
             /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
             Failed = 6,
@@ -126,7 +126,10 @@ namespace gs
             return status;
         }
 
-        /// <summary> Computes the mitered offset or thickened shell. Returns true on Success (or Empty for Inward). </summary>
+        /// <summary>
+        /// Computes the mitered offset or thickened shell. Returns true on Success, and also on Empty (Inward only: the inset consumed the
+        /// whole solid, Result is an empty mesh), so Compute() is not Status == Success here. MeshOffset differs: its Empty returns false.
+        /// </summary>
         public bool Compute()
         {
             Result = null;
@@ -321,7 +324,7 @@ namespace gs
                         if (Mode == OffsetModes.Inward && worldRepairOk) {
                             Result = new DMesh3();
                             Status = OffsetStatus.Empty;
-                            RoundingClean = true;
+                            RoundingClean = booleanRoundingClean;       // (as the other Empty path; it was true whatever the boolean's rounding, #1786)
                             return true;
                         }
                         fail(OffsetStatus.Failed, "rounding repair left an empty mesh");
@@ -1977,6 +1980,7 @@ namespace gs
                 for (int p = 1; p < profile.Count; ++p) {
                     if (n.Dot(profile[p]) > tol) {
                         violated = true;
+                        // Stryker disable once Statement: violated is already true, so the remaining profile points cannot change it
                         break;
                     }
                 }
@@ -1987,6 +1991,7 @@ namespace gs
                         if (clipPlanes[c].n.Dot(n) > CoplanarDotThreshold
                             && Math.Abs(n.Dot(vPos - clipPlanes[c].origin) + (d - clipPlanes[c].offset)) <= 1e-9 * d) {
                             dup = true;
+                            // Stryker disable once Statement: dup is already true; the remaining planes cannot unset it
                             break;
                         }
                     }
@@ -2007,6 +2012,7 @@ namespace gs
         {
             // 1. Collect deduplicated face normals and extra bevel/partner planes for this umbrella.
             var normals = new List<Vector3d>(umbrella.Count);
+            // Stryker disable once Arithmetic: initial capacity only
             var planes = new List<(Vector3d n, double rhs)>(umbrella.Count * 2 + 4);
             Vector3d vPos = workVerts[v];
             Vector3d normalSum = Vector3d.Zero;
@@ -2028,6 +2034,7 @@ namespace gs
                 return false;
 
             // Collect incident edge directions first so they can also supply a strict supporting axis for acute corners.
+            // Stryker disable once Arithmetic: initial capacity only
             var rawEdgePlanes = new List<(Vector3d dir, double rhs, double maxLenNorm)>(umbrella.Count + 2);
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
@@ -2141,6 +2148,7 @@ namespace gs
                     Vector3d p = poly.Verts[preUsed[i]];
                     if (nAvg.Dot(p) > miterLimit * (1.0 + 1e-5)) {
                         exceedsAlongAxis = true;
+                        // Stryker disable once Statement: exceedsAlongAxis is already true; the remaining vertices cannot unset it
                         break;
                     }
                 }
@@ -2243,7 +2251,8 @@ namespace gs
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
                 for (int k = 0; k < 3; ++k) {
-                    int w = k == 0 ? f.a : (k == 1 ? f.b : f.c);
+                    int w = f[k];
+                    // Stryker disable once Statement: for w == v the difference is zero, safe_normalize fails and the condition below is false
                     if (w == v) continue;
                     if (safe_normalize(workVerts[w] - vPos, out Vector3d diffUnit, out _) && rimOut.Dot(diffUnit) > 1e-6)
                         return true;

@@ -22,7 +22,7 @@ namespace gs
     /// Supported input range (docs/QA.md 2.5a): the terrain's coordinates are at most 2^200 in magnitude and its extent is in
     /// [2^-8, 2^200] (Distance at most 2^200 too, and at least 2^-40 of the largest coordinate, rounded down to a power of two);
     /// otherwise Compute() returns false and Result is null (before, an extent beyond 2^260 returned a wrong surface as a success).
-    /// A null terrain also returns false.
+    /// A null terrain also returns false. Error says why Compute() returned false.
     /// </summary>
     public class TerrainOffset
     {
@@ -39,6 +39,8 @@ namespace gs
 
         // output
         public DMesh3 Result;
+        /// <summary> why the last Compute() returned false; null after a success </summary>
+        public string Error;
 
 
         public TerrainOffset(DMesh3 terrain, double distance)
@@ -51,10 +53,18 @@ namespace gs
         public bool Compute()
         {
             Result = null;      // a failing Compute leaves no result of an earlier one
-            if (Terrain == null || Terrain.TriangleCount == 0 || Distance == 0 || double.IsNaN(Distance) || double.IsInfinity(Distance))
-                return false;
-            if (TerrainInputRange.Check(Terrain, "the terrain") != null || Math.Abs(Distance) > TerrainInputRange.MaxMagnitude)
-                return false;
+            Error = null;
+            if (Terrain == null)
+                return fail("Terrain is null");
+            if (Terrain.TriangleCount == 0)
+                return fail("the terrain has no triangles");
+            if (Distance == 0 || double.IsNaN(Distance) || double.IsInfinity(Distance))
+                return fail("Distance must be finite and not zero (is " + Distance + ")");
+            string range = TerrainInputRange.Check(Terrain, "the terrain");
+            if (range != null)
+                return fail(range);
+            if (Math.Abs(Distance) > TerrainInputRange.MaxMagnitude)
+                return fail("|Distance| is above 2^200, outside the supported range");
             spatial = new DMeshAABBTree3(Terrain, true);
             // bounds of the triangles (isolated vertices do not count)
             AxisAlignedBox3d b = AxisAlignedBox3d.Empty;
@@ -65,7 +75,7 @@ namespace gs
             // #1786). A power of two of the coordinates, so the 2^k scales refuse the same distances.
             double maxCoord = Math.Max(b.Min.MaxAbs, b.Max.MaxAbs);
             if (maxCoord > 0 && Math.Abs(Distance) < ExactPoint3.ScaleB(1.0, exponent(maxCoord) - 40))
-                return false;
+                return fail("|Distance| is below 2^-40 of the largest coordinate of the terrain (rounded down to a power of two)");
             // margins above and below relative to the terrain (a fixed 1 and 2 made the result depend on the scale, #1828)
             double pad = Math.Max(b.Depth, Math.Abs(Distance));
             top = b.Max.z + pad + Math.Abs(Distance);
@@ -73,14 +83,24 @@ namespace gs
             AxisAlignedBox3d bounds = b;
             bounds.Min.z -= Math.Abs(Distance);
             bounds.Max.z += Math.Abs(Distance);
+            // (the cancel is recorded from the contouring's own calls, not asked again afterwards)
+            Func<bool> cancelF = CancelF;
+            bool cancelled = false;
             var tdc = new TerrainDualContouring() {
                 SampleF = sample, SampleBounds = bounds, FootprintMesh = Terrain, CellSize = CellSize, GridResolution = GridResolution,
-                Tolerance = Tolerance, CancelF = CancelF
+                Tolerance = Tolerance, CancelF = () => { bool c = cancelF(); if (c) cancelled = true; return c; }
             };
             if (tdc.Compute() == false)
-                return false;
+                return fail(cancelled ? "cancelled" : "the dual contouring of the offset failed: CellSize not finite, a grid above "
+                    + "TerrainDualContouring.MaxCells, or no sample hit the terrain");
             Result = tdc.Result;
             return true;
+        }
+
+        bool fail(string reason)
+        {
+            Error = reason;
+            return false;
         }
 
         DMeshAABBTree3 spatial;
