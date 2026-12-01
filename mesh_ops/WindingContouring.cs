@@ -42,6 +42,8 @@ namespace gs
         /// WindingEvaluations independent of the thread schedule), summed like WindingEvaluations
         /// </summary>
         internal long WindingNodes;
+        /// <summary> (tests) every octree a contour of this instance builds, coarse and fine, so that WindingNodes can be checked against them </summary>
+        internal List<WindingNumberOctree> OctreesForTests;
         public int HiddenGapEdges;
         /// <summary> grid edges through material thinner than a cell (both ends outside), see HiddenWall </summary>
         public int HiddenWallEdges;
@@ -206,6 +208,13 @@ namespace gs
         }
 
         WindingNumberOctree build_octree(double cellSize)
+        {
+            WindingNumberOctree built = build_octree_inner(cellSize);
+            OctreesForTests?.Add(built);
+            return built;
+        }
+
+        WindingNumberOctree build_octree_inner(double cellSize)
         {
             WindingNumberOctree octree = new WindingNumberOctree(Meshes, Spatials, CombineF) {
                 TargetLeafCellSize = cellSize, WindingIso = Iso, UseExactWinding = UseExactWinding, CancelF = CancelF,
@@ -793,6 +802,7 @@ namespace gs
                 if (newLevel) {
                     fine = new WindingNumberOctree(Meshes, Spatials, CombineF) { WindingIso = Iso, UseExactWinding = UseExactWinding, CancelF = CancelF };
                     fineOctrees.Add(fine);
+                    OctreesForTests?.Add(fine);
                 }
                 fine.RegionF = region_filter(region, F);
                 fine.BuildOnGrid(octree.Origin, coarse / F, octree.MaxDepth + log2F);    // keeps the node values of the same grid
@@ -836,6 +846,7 @@ namespace gs
                 if (newLevel) {
                     fine = new WindingNumberOctree(Meshes, Spatials, CombineF) { WindingIso = Iso, UseExactWinding = UseExactWinding, CancelF = CancelF };
                     fineOctrees.Add(fine);
+                    OctreesForTests?.Add(fine);
                 }
                 fine.RegionF = region_filter(region, F);
                 fine.BuildOnGrid(octree.Origin, coarse / F, octree.MaxDepth + log2F);

@@ -39,14 +39,15 @@ namespace geometry3Sharp.Tests
         public void SphereAndFarCube_D150_Repaired()
         {
             // #1882's scene: master a blob (Apply() true, the sphere 6.35 against 4.15), #1987 refused it; now each part at its own resolution
-            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            // (resolution 32: cheaper; the whole scene's solidify is a blob at any resolution here, each part's is the part)
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 32 };
             Assert.True(rr.Apply());
             Assert.Equal("", rr.ResultReason);
             AssertClean(rr.Mesh);
             double[] vols = MeshConnectedComponents.Separate(rr.Mesh).Select(ResultChecks.Volume).OrderBy(v => v).ToArray();
             Assert.Equal(2, vols.Length);
             Assert.Equal(1.0, vols[0], 9);
-            Assert.InRange(vols[1], 0.97 * 4.1515, 1.03 * 4.1515);
+            Assert.InRange(vols[1], 0.95 * 4.1515, 1.05 * 4.1515);
         }
     }
 }

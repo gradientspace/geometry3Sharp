@@ -257,6 +257,30 @@ namespace geometry3Sharp.Tests
             Assert.True(free.ClusterCountedWork < MeshRobustRepair.MaxClusterCountedWork);
         }
 
+        [Fact]
+        public void AFailedCluster_StopsAsNotRepaired_AlsoAboveTheCountedBound()
+        {
+            // review N2 of #2007: which stop wins: the nested cubes (NestingAmbiguous alone) are the first cluster; with the counted bound at 1 the
+            // cluster is both failed and above the bound, and the stop is ClusterNotRepaired (the bound is checked only for a repaired cluster)
+            var rr = new MeshRobustRepair(NestedCubesAndSphere()) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 32 };
+            rr.MaxClusterCountedWorkForTests = 1;
+            Assert.False(rr.Apply());
+            Assert.Equal(MeshRobustRepair.ClusterStops.ClusterNotRepaired, rr.ClusterStop);
+            Assert.Single(rr.Clusters);
+            Assert.True(rr.ClusterCountedWork > 1);
+        }
+
+        [Fact]
+        public void CountedWork_ExactResolvePath_100PerTriangle()
+        {
+            // a cluster repaired by the exact resolve counts 100 per result triangle (no solidify): its cost per unit in the range of the solidify's
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.PlatePart(100, Vector3d.Zero));
+            Assert.True(rr.Apply());
+            Assert.Equal(MeshRobustRepair.ResultPaths.ExactResolve, rr.ResultPath);
+            Assert.Null(rr.Solidify);
+            Assert.Equal(100L * rr.Mesh.TriangleCount, rr.counted_work());
+        }
+
         public static IEnumerable<object[]> ExactSimilarities() => Similarity.All().Where(x => x.IsExact).Select(x => new object[] { x.Name });
 
         // the capped plate scene repaired once: its stop and counted work (computed once for the cases below)
@@ -305,12 +329,12 @@ namespace geometry3Sharp.Tests
             int calls = 0;
             var probe = PlateRr(MeshRobustRepairFarPartSolidifyTests.PlateScene(2));
             probe.NoClusterRepair = true;
-            probe.CancelF = () => { calls++; return false; };
+            probe.CancelF = () => { System.Threading.Interlocked.Increment(ref calls); return false; };
             probe.Apply();
             int whole = calls;
             calls = 0;
             var rr = PlateRr(MeshRobustRepairFarPartSolidifyTests.PlateScene(2));
-            rr.CancelF = () => ++calls > whole + 3;
+            rr.CancelF = () => System.Threading.Interlocked.Increment(ref calls) > whole + 3;
             Assert.False(rr.Apply());
             Assert.Equal(MeshRobustRepair.ClusterStops.Cancelled, rr.ClusterStop);
             Assert.Equal(0, rr.ClusterCount);
@@ -349,18 +373,22 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void RepairAsAWhole_AfterClusters_ClearsTheirReports()
+        public void RepairAsAWhole_AfterClusters_ClearsTheirReports_KeepsTheCountedWork()
         {
-            // review N1 of #2007: a repair as a whole after a per-cluster one within one Apply() (the fallback of the pass-through) reports no clusters
-            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            // review N1 of #2007: a repair as a whole after a per-cluster one within one Apply() (the fallback of the pass-through) reports no
+            // clusters, but the work counted so far stays (it bounds the clusters of the whole Apply()). #1882's scene at resolution 32 (cheaper)
+            var rr = new MeshRobustRepair(MeshRobustRepairFarPartSolidifyTests.SphereAndCube(150)) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 32 };
             Assert.True(rr.Apply());
             Assert.Equal(2, rr.ClusterCount);
+            long counted = rr.ClusterCountedWork;
+            Assert.True(counted > 0);
             rr.Mesh = MeshRobustRepairCoarseWrapGuardTests.Box(Vector3d.Zero, 0.5);
             rr.Mesh.RemoveTriangle(3, true, false);
             Assert.True(rr.ApplyCheckedWholeForTests());
             Assert.Equal(0, rr.ClusterCount);
             Assert.Empty(rr.Clusters);
             Assert.Equal(MeshRobustRepair.ClusterStops.None, rr.ClusterStop);
+            Assert.Equal(counted, rr.ClusterCountedWork);
         }
 
         [Fact]
@@ -401,16 +429,23 @@ namespace geometry3Sharp.Tests
             Assert.Empty(rr.Clusters);
         }
 
-        [Fact]
-        public void AClusterThatFails_TheWholeOutcomeIsKept()
+        // an outer cube around an inner cube oriented outward at x = 150 (alone: NestingAmbiguous), and an open sphere at the origin
+        static DMesh3 NestedCubesAndSphere()
         {
-            // an outer cube around an inner cube oriented outward (alone: NestingAmbiguous, Apply() false) far from an open sphere: the whole is
-            // refused, the nested cubes fail on their own, so the outcome of the whole stays, the same as without the per-cluster repair
             DMesh3 scene = MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(150, 0, 0), 1.0);
             MeshEditor.Append(scene, MeshRobustRepairCoarseWrapGuardTests.Box(new Vector3d(150, 0, 0), 0.4));
             DMesh3 sphere = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
             sphere.RemoveTriangle(5, true, false);
             MeshEditor.Append(scene, sphere);
+            return scene;
+        }
+
+        [Fact]
+        public void AClusterThatFails_TheWholeOutcomeIsKept()
+        {
+            // an outer cube around an inner cube oriented outward (alone: NestingAmbiguous, Apply() false) far from an open sphere: the whole is
+            // refused, the nested cubes fail on their own, so the outcome of the whole stays, the same as without the per-cluster repair
+            DMesh3 scene = NestedCubesAndSphere();
             Func<bool, MeshRobustRepair> run = (off) => {
                 var r = new MeshRobustRepair(new DMesh3(scene)) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 32, NoClusterRepair = off };
                 r.Apply();

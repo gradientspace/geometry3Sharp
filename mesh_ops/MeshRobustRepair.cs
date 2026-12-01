@@ -99,7 +99,9 @@ namespace gs
     /// same result up to that scale), and the results are joined. The outcome of the whole stays (ClusterStop says why) if a cluster is not
     /// repaired, if a cluster's result reaches the box of another cluster's input or result (the union would overlap), if it has triangles
     /// degenerate by the diagonal of the whole input (the union would not be clean), if the union is not clean by NotCleanReason, or if the
-    /// predicted work (SolidifyResolution^2 times area / diagonal^2 per cluster) is above a cap; the attempt stops at the first such cluster. See
+    /// predicted work (SolidifyResolution^2 times area / diagonal^2 per cluster) is above a cap (MaxClusterWork: not tried), or if the work counted
+    /// after a cluster (its solidify's octree nodes and its result's triangles, deterministic) is above MaxClusterCountedWork, a bound on counted
+    /// work, not on time; the attempt stops at the first such cluster. See
     /// ClusterCount, Clusters and ClusterStop; an input repaired as a whole is not changed.
     ///
     /// Clean parts (PassThroughCleanParts, on by default): a closed component that is clean on its own and whose box meets no other component's box is passed through
@@ -953,8 +955,8 @@ namespace gs
             Clusters = NoClusters;
             ClusterStop = ClusterStops.None;
             ClusterWork = 0;
-            ClusterCountedWork = 0;
             clusterStageTerm = 0;
+            // (ClusterCountedWork is kept: it bounds the clusters of the whole Apply(), also across the pass-through's fallback; reset per Apply())
             coreInput = null;
             bool ok = apply_checked_whole_once();
             DMesh3 input = coreInput;
@@ -1036,14 +1038,15 @@ namespace gs
         internal double ClusterWork { get; private set; }
         /// <summary>
         /// the pre-check of the per-cluster repair (#1930, decided by the coordinator from the numbers of PR #2007): clusters whose predicted work
-        /// (ClusterWork) is above this are not tried. About 30 to 55 microseconds per cell for solid parts (open boxes and spheres at resolution 32
+        /// (ClusterWork) is above this are not tried (the bound during the clusters is MaxClusterCountedWork). About 30 to 55 microseconds per cell for solid parts (open boxes and spheres at resolution 32
         /// to 128), so about 8 to 14 s; thin parts cost far more per predicted cell (plates 20 to 35 times), which the counted work bounds
         /// </summary>
         internal const double MaxClusterWork = 262144;
         /// <summary>
         /// The bound of the per-cluster repair on counted work, not on time (#1930): after each cluster, its solidify's winding number octree nodes
-        /// (each evaluated or copied: independent of the thread schedule, unlike WindingEvaluations, which they otherwise track) plus 10
-        /// times the triangles of its result (and the counted work of its own clusters) are added, deterministic integer counts in cluster order;
+        /// (each evaluated or copied: independent of the thread schedule, unlike WindingEvaluations, which they otherwise track) plus 10 per
+        /// triangle of its result (100 if the result is the exact resolve's or the repair stage's) and the counted work of its own clusters are
+        /// added, deterministic integer counts in cluster order, summed over the Apply() (also across the fallback of the pass-through);
         /// above this the attempt stops after that cluster (WorkCap; the overshoot is at most that one cluster's repair, the cost of repairing the
         /// part alone). Measured 2.1 to 10.1 microseconds per unit across open boxes, spheres, thin plates and mixes (PR #2007), so about 1.3 to 6 s
         /// plus that one cluster
@@ -1054,11 +1057,13 @@ namespace gs
         /// <summary> (tests) the work counted by the last per-cluster repair (see MaxClusterCountedWork; 0 if none was tried) </summary>
         internal long ClusterCountedWork { get; private set; }
 
-        // the work this instance counted in its last Apply() (see MaxClusterCountedWork): its solidify's winding octree nodes, 10 per triangle of its
-        // result, and the work of its own clusters
+        // the work this instance counted in its last Apply() (see MaxClusterCountedWork): its solidify's winding octree nodes, per triangle of its
+        // result 10 (100 where the result is the exact resolve's or the repair stage's: measured 87 to 150 ms for 110 to 220 result triangles of a
+        // #1930 plate part, 40 to 124 microseconds per unit at 10, 4 to 12 at 100, in the range of the solidify's), and the work of its own clusters
         internal long counted_work()
         {
-            return (Solidify != null ? Solidify.WindingNodes : 0) + 10L * Mesh.TriangleCount + ClusterCountedWork;
+            long perTriangle = ResultPath == ResultPaths.ExactResolve || ResultPath == ResultPaths.Repair ? 100 : 10;
+            return (Solidify != null ? Solidify.WindingNodes : 0) + perTriangle * Mesh.TriangleCount + ClusterCountedWork;
         }
         /// <summary> (tests) the pass-through is off for the current attempt (the fallback as a whole of apply_passing_through) </summary>
         internal bool PassThroughOffForTests { get { return passThroughOff; } set { passThroughOff = value; } }
@@ -1099,7 +1104,6 @@ namespace gs
         bool apply_clusters(List<DMesh3> clusters, DMesh3 input)
         {
             ClusterStop = ClusterStops.None;
-            ClusterCountedWork = 0;
             // the predicted work, deterministic: the clusters' surface cells at SolidifyResolution (see MaxClusterWork)
             ClusterWork = MeshRobustRepairClusters.PredictedWork(clusters, SolidifyResolution);
             if (!(ClusterWork <= MaxClusterWork)) {
