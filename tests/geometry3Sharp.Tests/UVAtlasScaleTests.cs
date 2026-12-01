@@ -85,10 +85,14 @@ namespace geometry3Sharp.Tests
             Assert.Equal(a.SeamLength * Math.Pow(2, k), b.SeamLength);
             Assert.Equal(a.Distortion.MeanAreaDistortion, b.Distortion.MeanAreaDistortion);
             Assert.Equal(a.Distortion.MeanConformal, b.Distortion.MeanConformal);
-            if (Math.Abs(k) <= 500) {
+            // UV area / surface area scales with 2^-2k: at 2^+-1000 that is out of the double range
+            if (Math.Abs(k) <= 500)
                 Assert.Equal(a.Distortion.AreaScale * Math.Pow(2, -2 * k), b.Distortion.AreaScale);
-                for (int c = 0; c < a.ChartCount; ++c)
-                    Assert.Equal(a.Charts[c].Distortion.AreaScale * Math.Pow(2, -2 * k), b.Charts[c].Distortion.AreaScale);
+            // each chart's distortion compares its UVs (flattened to its surface area) with its surface: the same at every scale
+            for (int c = 0; c < a.ChartCount; ++c) {
+                Assert.Equal(a.Charts[c].Distortion.AreaScale, b.Charts[c].Distortion.AreaScale);
+                Assert.Equal(a.Charts[c].Distortion.MeanConformal, b.Charts[c].Distortion.MeanConformal);
+                Assert.Equal(a.Charts[c].Distortion.SymmetricDirichlet, b.Charts[c].Distortion.SymmetricDirichlet);
             }
         }
 
@@ -102,6 +106,84 @@ namespace geometry3Sharp.Tests
             UVAtlasGenerator g = AssertValidAtlas(Invariance.Transformed(sphere, s), s.Name);
             if (s.IsExact)
                 Assert.Equal(AssertValidAtlas(sphere, "identity").UV, g.UV);
+        }
+
+        // without Pack the UVs are in surface lengths: a 2^k scale of the input scales them by 2^k exactly, the distortion is the same
+        [Theory]
+        [InlineData(3)]
+        [InlineData(-7)]
+        public void Unpacked_UVs_InSurfaceLengths(int k)
+        {
+            DMesh3 sphere = UVAtlasTests.Sphere(8);
+            var a = new UVAtlasGenerator(sphere) { Pack = false };
+            var b = new UVAtlasGenerator(Scaled(sphere, Math.Pow(2, k))) { Pack = false };
+            Assert.True(a.Compute(), a.Status + " " + a.Error);
+            Assert.True(b.Compute(), b.Status + " " + b.Error);
+            Assert.Equal(a.UV.Select(u => u * Math.Pow(2, k)).ToArray(), b.UV);
+            foreach (int v in b.AtlasMesh.VertexIndices())
+                Assert.Equal((Vector2f)b.UV[v], b.AtlasMesh.GetVertexUV(v));
+            Assert.Equal(a.Distortion.AreaScale, b.Distortion.AreaScale);
+            Assert.Equal(a.Distortion.SymmetricDirichlet, b.Distortion.SymmetricDirichlet);
+            Assert.Equal(a.Distortion.MeanConformal, b.Distortion.MeanConformal);
+            Assert.Equal(0, b.Overlap.OverlappingPairs);
+            Assert.Equal(0, b.Overlap.InvertedTriangles);
+            // the UV area of each chart is about its surface area
+            Assert.InRange(b.Distortion.AreaScale, 0.5, 2);
+        }
+
+        // the failure paths also give the input's positions and scale: DistortionLimitExceeded (one chart of a sphere) and a packer
+        // refusal (Padding 0, one collinear triangle: its chart's UVs are at one point, the same at every scale)
+        [Fact]
+        public void FailurePaths_AtScale_KeepTheInputScale()
+        {
+            DMesh3 sphere = Scaled(UVAtlasTests.Sphere(8), Math.Pow(2, 40));
+            var single = new UVAtlasGenerator(sphere) { Method = UVAtlasGenerator.Methods.SingleChart };
+            Assert.False(single.Compute());
+            Assert.Equal(UVAtlasStatus.DistortionLimitExceeded, single.Status);
+            foreach (int v in single.AtlasMesh.VertexIndices())
+                Assert.Equal(sphere.GetVertex(single.AtlasToInputVertex[v]), single.AtlasMesh.GetVertex(v));
+
+            DMesh3 Line(double s)
+            {
+                var m = new DMesh3();
+                m.AppendVertex(Vector3d.Zero); m.AppendVertex(new Vector3d(s, 0, 0)); m.AppendVertex(new Vector3d(2 * s, 0, 0));
+                m.AppendTriangle(0, 1, 2);
+                return m;
+            }
+            // the longest edge of Line(0.5) is 1: unit scale already, so a's UVs are the unit-scale ones
+            var a = new UVAtlasGenerator(Line(0.5)) { Padding = 0 };
+            var b = new UVAtlasGenerator(Line(Math.Pow(2, 39))) { Padding = 0 };
+            Assert.False(a.Compute());
+            Assert.False(b.Compute());
+            Assert.Equal(UVAtlasStatus.Failed, b.Status);
+            Assert.StartsWith("packing failed", b.Error);
+            Assert.Equal(a.UV.Select(u => u * Math.Pow(2, 40)).ToArray(), b.UV);
+            Assert.Equal(a.Distortion.AreaScale, b.Distortion.AreaScale);
+            foreach (int v in b.AtlasMesh.VertexIndices())
+                Assert.Equal(Line(Math.Pow(2, 39)).GetVertex(b.AtlasToInputVertex[v]), b.AtlasMesh.GetVertex(v));
+        }
+
+        // a triangle collapsed to a point far beyond the edges (EdgeExponent does not see it): no coordinate overflows at unit scale,
+        // the atlas is valid
+        [Fact]
+        public void FarCollapsedTriangle_NoOverflow()
+        {
+            DMesh3 m = Scaled(UVAtlasTests.Sphere(8), 1e-10);
+            int a = m.AppendVertex(new Vector3d(1e300, 0, 0)), b = m.AppendVertex(new Vector3d(1e300, 0, 0)), c = m.AppendVertex(new Vector3d(1e300, 0, 0));
+            m.AppendTriangle(a, b, c);
+            var g = new UVAtlasGenerator(m);
+            // (with the unit scale of the edges alone the far point overflowed to infinity: Failed, "vertex 0 is not finite")
+            Assert.True(g.Compute(), g.Status + " " + g.Error);
+            Assert.Equal(2, g.ChartCount);
+            foreach (int v in g.AtlasMesh.VertexIndices()) {
+                Assert.True(MathUtil.IsFinite(g.UV[v].x) && MathUtil.IsFinite(g.UV[v].y), "vertex " + v);
+                Assert.InRange(g.UV[v].x, 0, 1);
+                Assert.InRange(g.UV[v].y, 0, 1);
+                Assert.Equal(m.GetVertex(g.AtlasToInputVertex[v]), g.AtlasMesh.GetVertex(v));
+            }
+            UVOverlap ov = UVOverlap.Compute(g.AtlasMesh, g.UV);
+            Assert.Equal(0, ov.OverlappingPairs);
+            Assert.Equal(0, ov.InvertedTriangles);
         }
 
         // a second Compute on one instance gives the same bits
