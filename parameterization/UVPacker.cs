@@ -23,9 +23,9 @@ namespace g3
         public DMesh3 Mesh;
         /// <summary> UV per vertex id; null: the vertex UVs of the mesh </summary>
         public IList<Vector2d> UV;
-        /// <summary> minimum gap between charts and to the border, in units of the unit square; in [0, MaxPadding) </summary>
+        /// <summary> gap between charts and to the border, in units of the unit square; in [0, MaxPadding). With many charts it may not fit: then it is lowered until they do (AchievedPadding, Result.Converged false) </summary>
         public double Padding = 0.005;
-        /// <summary> the exclusive upper bound of Padding: a larger one leaves no room for a chart in the unit square </summary>
+        /// <summary> the exclusive upper bound of the accepted Padding range [0, MaxPadding) (a chosen bound, not a derived limit: a Padding too large for the charts is lowered to fit) </summary>
         public const double MaxPadding = 0.25;
         /// <summary> rotate charts to their minimum-area bounding rectangle and by 90 degrees when it packs better </summary>
         public bool AllowRotation = true;

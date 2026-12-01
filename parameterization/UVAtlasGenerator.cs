@@ -13,7 +13,7 @@ namespace g3
         InvalidMesh = 1,
         /// <summary> no overlaps, but some charts exceed the distortion limits (MaxCharts reached, or single charts that cannot be split) </summary>
         DistortionLimitExceeded = 2,
-        /// <summary> no overlap-free layout was found, or the packer failed (should not happen; the UVs are still returned) </summary>
+        /// <summary> no overlap-free layout was found (should not happen), or the packer refused (eg Padding 0 and every chart of zero size); the unpacked UVs are still returned, see Error </summary>
         Failed = 3,
         /// <summary> an invalid parameter (with Pack, Padding outside [0, UVPacker.MaxPadding)); nothing computed, see Error </summary>
         InvalidInput = 4
@@ -64,7 +64,7 @@ namespace g3
         /// <summary> cones: see ConeFlattening.MaxScaleFactor and MaxCones </summary>
         public double MaxConeScaleFactor = 0.2;
         public int MaxCones = 64;
-        /// <summary> gap between charts in the unit square (UVPacker.Padding), in [0, UVPacker.MaxPadding) when Pack is set (else InvalidInput); unused without Pack </summary>
+        /// <summary> gap between charts in the unit square (UVPacker.Padding), in [0, UVPacker.MaxPadding) when Pack is set (else InvalidInput); with many charts the packer lowers the gap to fit; unused without Pack </summary>
         public double Padding = 0.005;
         /// <summary> false: no packing, each chart keeps its own UVs (charts overlap each other; Overlap only tests within charts) </summary>
         public bool Pack = true;

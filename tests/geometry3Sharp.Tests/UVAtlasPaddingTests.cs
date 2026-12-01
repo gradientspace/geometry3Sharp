@@ -10,8 +10,8 @@ namespace geometry3Sharp.Tests
     /// UVAtlasGenerator.Padding (#2075): a Padding outside the packer's range [0, UVPacker.MaxPadding) is InvalidInput before any
     /// work (it used to leave the UVs unpacked, outside the unit square, with Success); a Padding just below the bound packs the
     /// charts into the unit square without overlaps. Over Similarity.All() (2^k scales: the same UVs bit for bit), and with a second
-    /// Compute on one instance. The packer's other refusals (non-finite or too few UVs, no triangles, charts of zero size) can not
-    /// be reached from the generator, whose own checks come first; its code fails closed on them (Failed with the packer's error).
+    /// Compute on one instance. Many charts at a high Padding: the packer lowers the gap to fit, inside the unit square. A packer
+    /// refusal the generator's own checks do not catch (Padding 0 and every chart of zero size) is Failed with the packer's error.
     /// </summary>
     public class UVAtlasPaddingTests
     {
@@ -121,6 +121,60 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(g.AtlasMesh);
             Assert.Equal(0, g.Overlap.OverlappingPairs);
             Assert.Equal(0, g.Overlap.InvertedTriangles);
+        }
+
+        // ten components, one chart each or more, at a Padding just below the bound: the gap is lowered to fit (not asserted),
+        // the charts stay inside the unit square, finite and free of overlaps
+        [Fact]
+        public void ManyCharts_HighPadding_FitInTheUnitSquare()
+        {
+            DMesh3[] parts = Enumerable.Range(0, 10).Select(i => {
+                DMesh3 s = UVAtlasTests.Sphere(4);
+                MeshTransforms.Translate(s, new Vector3d(3 * i, 0, 0));
+                return s;
+            }).ToArray();
+            DMesh3 input = UVAtlasTests.Append(parts);
+            var g = Atlas(input, NearMax);
+            Assert.True(g.Compute(), g.Status + " " + g.Error);
+            Assert.Equal(UVAtlasStatus.Success, g.Status);
+            Assert.True(g.ChartCount >= 10, "charts " + g.ChartCount);
+            foreach (int v in g.AtlasMesh.VertexIndices()) {
+                Vector2d uv = g.UV[v];
+                Assert.True(MathUtil.IsFinite(uv.x) && MathUtil.IsFinite(uv.y), $"vertex {v} {uv}");
+                Assert.InRange(uv.x, 0, 1);
+                Assert.InRange(uv.y, 0, 1);
+                Assert.Equal((Vector2f)uv, g.AtlasMesh.GetVertexUV(v));
+            }
+            UVOverlap ov = UVOverlap.Compute(g.AtlasMesh, g.UV);
+            Assert.Equal(0, ov.OverlappingPairs);
+            Assert.Equal(0, ov.InvertedTriangles);
+        }
+
+        public static IEnumerable<object[]> ZeroSizeCharts()
+        {
+            var line = new DMesh3();
+            line.AppendVertex(Vector3d.Zero); line.AppendVertex(new Vector3d(1, 0, 0)); line.AppendVertex(new Vector3d(2, 0, 0));
+            line.AppendTriangle(0, 1, 2);
+            DMesh3 tiny = UVAtlasTests.Sphere(8);
+            foreach (int v in tiny.VertexIndices().ToList()) tiny.SetVertex(v, tiny.GetVertex(v) * 1e-150);
+            yield return new object[] { "collinear triangle", line };
+            yield return new object[] { "sphere times 1e-150", tiny };
+        }
+
+        // Padding 0 and every chart of zero size: the packer refuses (no square to scale into); the generator fails closed
+        // with the packer's error and keeps the unpacked UVs (it used to report Success)
+        [Theory]
+        [MemberData(nameof(ZeroSizeCharts))]
+        public void PackerRefusal_IsFailed(string name, DMesh3 input)
+        {
+            var g = Atlas(input, 0);
+            Assert.False(g.Compute(), name);
+            Assert.Equal(UVAtlasStatus.Failed, g.Status);
+            Assert.StartsWith("packing failed (InvalidMesh): ", g.Error);
+            Assert.Contains("zero size", g.Error);
+            Assert.NotNull(g.AtlasMesh);
+            Assert.NotNull(g.UV);
+            Assert.Equal(0, g.Coverage);
         }
 
         // a second Compute on one instance: an invalid Padding clears the earlier result, a valid one after it gives the same bits
