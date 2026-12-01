@@ -274,16 +274,18 @@ namespace geometry3Sharp.Tests
             DMesh3 dimple = BoxWithDimple(1e-3 * d);
             double ratio = OuterDistance(dimple) / d;
             Assert.InRange(ratio, 1e-4, 1e-2);
-            MeshMiteredOffset At(double tolerance) { var o = new MeshMiteredOffset { Mesh = dimple, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetTolerance = tolerance }; Assert.True(o.Compute(), o.Error); return o; }
+            MeshMiteredOffset At(double tolerance) { var o = new MeshMiteredOffset { Mesh = dimple, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetTolerance = tolerance, ConvexInsetUlps = 0 }; Assert.True(o.Compute(), o.Error); return o; }
             var above = At(ratio * 1.2);
             var below = At(ratio * 0.8);
             Assert.True(above.UsedConvexInset);
             Assert.False(below.UsedConvexInset);
             Assert.InRange(Invariance.Volume(above.Result), Invariance.Volume(below.Result) * (1 - 1e-3), Invariance.Volume(below.Result) * (1 + 1e-3));
-            // the default tolerance, 1e-3 d: a dimple of 3e-2 d (ratio above it) is the general path, one of 1e-5 d (ratio below) the fast path
-            Assert.False(Inset(BoxWithDimple(3e-2 * d), d).UsedConvexInset);
-            Assert.True(Inset(BoxWithDimple(1e-5 * d), d).UsedConvexInset);
-            Assert.Equal(1e-3, MeshMiteredOffset.ConvexInsetToleranceFactor);
+            // the default floor, 1e-6 d (the ulp term of a box at the origin is 1e-13 d): a dimple of 1e-3 d (ratio above it) is the general path, one of 1e-9 d (ratio below) the fast path
+            Assert.False(Inset(BoxWithDimple(1e-3 * d), d).UsedConvexInset);
+            Assert.True(Inset(BoxWithDimple(1e-9 * d), d).UsedConvexInset);
+            Assert.Equal(1e-6, MeshMiteredOffset.ConvexInsetToleranceFactor);
+            Assert.Equal(64, MeshMiteredOffset.ConvexInsetUlpMultiplier);
+            Assert.Equal(1e-2, MeshMiteredOffset.ConvexInsetMaxToleranceFactor);
         }
 
         [Fact]
@@ -297,14 +299,14 @@ namespace geometry3Sharp.Tests
             Assert.True(shallow.UsedConvexInset);
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, shallow.Status);
             // the exact test (tolerance 0): the shallow dimple takes the general path, an exactly convex box the fast path, the cone (float radii) the general path
-            var exact = new MeshMiteredOffset { Mesh = BoxWithDimple(1e-12), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetTolerance = 0 };
+            var exact = new MeshMiteredOffset { Mesh = BoxWithDimple(1e-12), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetTolerance = 0, ConvexInsetUlps = 0 };
             Assert.True(exact.Compute(), exact.Error);
             Assert.False(exact.UsedConvexInset);
             Assert.InRange(Invariance.Volume(shallow.Result), Invariance.Volume(exact.Result) * (1 - 1e-6), Invariance.Volume(exact.Result) * (1 + 1e-6));
-            var box = new MeshMiteredOffset { Mesh = Box(2, 1, 1.5), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetTolerance = 0 };
+            var box = new MeshMiteredOffset { Mesh = Box(2, 1, 1.5), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetTolerance = 0, ConvexInsetUlps = 0 };
             Assert.True(box.Compute(), box.Error);
             Assert.True(box.UsedConvexInset);
-            var cone = new MeshMiteredOffset { Mesh = NeedleCone(6), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, ConvexInsetTolerance = 0 };
+            var cone = new MeshMiteredOffset { Mesh = NeedleCone(6), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, ConvexInsetTolerance = 0, ConvexInsetUlps = 0 };
             Assert.True(cone.Compute(), cone.Error);
             Assert.False(cone.UsedConvexInset);
         }
@@ -409,12 +411,13 @@ namespace geometry3Sharp.Tests
             DMesh3 cone = NeedleCone(8);
             var general = Inset(cone, 0.05, fast: false);
             var op = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05 };
-            // a corrupted fast result: one triangle missing (not closed), and one moved far from the input (the distance window)
-            foreach (int variant in new[] { 0, 1 }) {
+            // a corrupted fast result: one triangle missing (not closed), one moved out of the input (the lower bound of the distance window), one too deep (the upper bound)
+            foreach (int variant in new[] { 0, 1, 2 }) {
                 op.ConvexInsetResultHook = c => {
                     var bad = new DMesh3(c);
                     if (variant == 0) bad.RemoveTriangle(0, true, false);
-                    else foreach (int v in bad.VertexIndices().ToList()) bad.SetVertex(v, bad.GetVertex(v) * 1.5);
+                    else if (variant == 1) foreach (int v in bad.VertexIndices().ToList()) bad.SetVertex(v, bad.GetVertex(v) * 1.5);
+                    else foreach (int v in bad.VertexIndices().ToList()) bad.SetVertex(v, bad.GetVertex(v) * 0.9);        // deeper than d: only the upper bound sees it
                     return bad;
                 };
                 Assert.True(op.Compute(), op.Error);
@@ -490,6 +493,60 @@ namespace geometry3Sharp.Tests
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, cone64.Status);
             Assert.True(cone64.UsedConvexInset);
             Assert.True(cone64.Result.TriangleCount > 0);
+        }
+
+        // the ulp term of the tolerance: a cone far from the origin (UTM, millimetres) has its outer-side noise at the ulp of its coordinates, not at 1e-6 d. With the floor alone it
+        // takes the general path; with k ulp it takes the fast path if k ulp is above its measured outer distance D and the general path below it (so a mutant on the term dies)
+        [Fact]
+        public void UlpTerm_FollowsTheInputsPrecision_JustAboveTheNoiseFastPath_JustBelowTheGeneralPath()
+        {
+            Similarity utm = Similarity.RotatedUtmMillimetre;
+            DMesh3 cone = Invariance.Transformed(NeedleCone(8), utm);
+            double d = utm.ApplyLength(0.05);
+            double noise = OuterDistance(cone);
+            var box = cone.GetBounds();
+            double largest = Math.Max(Math.Max(Math.Abs(box.Min.x), Math.Abs(box.Max.x)), Math.Max(Math.Max(Math.Abs(box.Min.y), Math.Abs(box.Max.y)), Math.Max(Math.Abs(box.Min.z), Math.Abs(box.Max.z))));
+            double ulp = Math.Pow(2, Math.Floor(Math.Log(largest, 2)) - 52);
+            output.WriteLine($"noise {noise:E2} = {noise / ulp:F2} ulp = {noise / d:E2} d; floor 1e-6 d = {1e-6 * d:E2}");
+            Assert.True(noise > 1e-6 * d, "the cone's noise is below the floor: this frame does not test the ulp term");
+            Assert.True(noise < 64 * ulp);
+            MeshMiteredOffset At(double ulps) { var o = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d, ConvexInsetUlps = ulps }; Assert.True(o.Compute(), o.Error); return o; }
+            Assert.False(At(0).UsedConvexInset);
+            Assert.False(At(0.8 * noise / ulp).UsedConvexInset);
+            Assert.True(At(1.2 * noise / ulp).UsedConvexInset);
+            Assert.True(At(MeshMiteredOffset.ConvexInsetUlpMultiplier).UsedConvexInset);
+        }
+
+        // a convex patch that bulges (the top of the box [-1, 1]^3 as a fan around (0, 0, 1 + h), a tent of 9e-6 over a face of 2: its normals differ by 1e-5 rad, within the
+        // coplanarity threshold of the general path, which merges them) must not be cut at its rim: the inset follows the tent (the review of the first version: 0.9 d too deep)
+        static DMesh3 BoxWithTent(double h)
+        {
+            var m = new DMesh3();
+            var v = new int[8];
+            for (int i = 0; i < 8; ++i) v[i] = m.AppendVertex(new Vector3d((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+            Action<int, int, int, int> quad = (a, b, c, d) => { m.AppendTriangle(v[a], v[b], v[c]); m.AppendTriangle(v[a], v[c], v[d]); };
+            quad(0, 2, 3, 1); quad(0, 1, 5, 4); quad(2, 6, 7, 3); quad(0, 4, 6, 2); quad(1, 3, 7, 5);
+            int apex = m.AppendVertex(new Vector3d(0, 0, 1 + h));
+            int[] ring = { 4, 5, 7, 6 };
+            for (int i = 0; i < 4; ++i) m.AppendTriangle(v[ring[i]], v[ring[(i + 1) % 4]], apex);
+            return m;
+        }
+
+        [Theory]
+        [InlineData(9e-6, 1e-5)]
+        [InlineData(9e-6, 2e-5)]
+        [InlineData(5e-6, 1e-5)]
+        [InlineData(9e-6, 1e-4)]
+        public void BulgingPatch_TheFastInsetFollowsTheBulge_AsTheGeneralPathDoes(double h, double d)
+        {
+            DMesh3 tent = BoxWithTent(h);
+            var fast = Inset(tent, d);
+            var general = Inset(tent, d, fast: false);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, fast.Status);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, general.Status);
+            double topFast = fast.Result.GetBounds().Max.z, topGeneral = general.Result.GetBounds().Max.z;
+            Assert.True(Math.Abs(topFast - topGeneral) <= 1e-3 * d, $"top {topFast:R} against {topGeneral:R}: {(topFast - topGeneral) / d:F3} d");
+            Assert.InRange(Invariance.Volume(fast.Result), Invariance.Volume(general.Result) * (1 - 1e-9), Invariance.Volume(general.Result) * (1 + 1e-9));
         }
     }
 }
