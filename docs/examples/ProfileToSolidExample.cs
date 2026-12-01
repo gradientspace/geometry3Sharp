@@ -93,6 +93,20 @@ namespace g3.Examples
             return pass.Compute();
         }
 
+        /// <summary>
+        /// A certified remesh of a solid (stabilisation scenario S8): samples on its surface with a largest Delaunay ball radius of
+        /// relativeRadius times its diagonal, which is also the distance bound both ways. Only a Certified result is guaranteed
+        /// (homeomorphic to the input, within the radius both ways, closed, manifold, oriented like it); null otherwise, with the
+        /// status in status. The input is not changed.
+        /// </summary>
+        public static DMesh3 CertifiedRemesh(DMesh3 solid, out CertifiedRemesher.ResultStatus status, double relativeRadius = 1.0 / 24)
+        {
+            var remesher = new CertifiedRemesher { MaxBallRadius = relativeRadius * solid.CachedBounds.DiagonalLength };
+            remesher.Compute(solid);
+            status = remesher.Status;
+            return status == CertifiedRemesher.ResultStatus.Certified ? remesher.Result : null;
+        }
+
         /// <summary> the whole chain: the profile with the box cut out of its side wall, improved; null and the reason on a failure </summary>
         public static DMesh3 Run(out string error)
         {
