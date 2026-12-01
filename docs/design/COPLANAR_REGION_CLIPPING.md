@@ -455,14 +455,22 @@ On general coplanar CAD inputs (`CoplanarRegionClipping` `SizeCases`, 339,864 tr
      `proxyTree[m] = Trees[m]`.
 6. **Proxy pair search (`intersections.pairs` on `proxyTree`):**
    - **Same-mesh `self_pairs` on `proxyTree[m]`:**
-     - `(R, R)` or `(R, R')` or `(R, U)` where both sides lie on the **same certified `(m, Pi)`** (`planeEmbedded[m, Pi] == true`): **skipped**
-       — Theorem E1 already certified that EVERY pair of triangles of `m` on `Pi` is disjoint or `meets_only_at_shared` (`touch_only == true`,
-       so `SelfIntersectingPairs` contribution is provably **0**, resolving S3 & S4!).
-     - `(R, W)` (non-coplanar triangle `W` of mesh `m`) and `(R, R')` (non-coplanar proxy `R'` of mesh `m`): handled by the deduplicated
-       non-coplanar proxy routine below, which applies `touch_only(T, W)`, accounts for vertex shortcuts (N-S1), and increments BOTH
-       `SelfIntersectingPairs` and `arr.IntersectingPairs` identically to today (preserving `ExactMeshBoolean.IntersectingPairs >= 0`, N-S6)!
-     - `(T, U)` (two individual triangles not both on the same certified `(m, Pi)`): unchanged `touch_only` path (exact same
-       `SelfIntersectingPairs`!).
+     - `(R, R)`, `(R, R')`, `(R, U)`, or `(U_1, U_2)` where both sides lie on the **same certified `(m, Pi)`**
+       (`planeEmbedded[m, Pi] == true`): **skipped** — Theorem E1 already certified that EVERY pair of triangles of `m` on `Pi` is disjoint
+       or `meets_only_at_shared` (`touch_only == true`, so `SelfIntersectingPairs` contribution is provably **0**, resolving S3 & S4!).
+     - `(R, W)` (same-mesh non-coplanar triangle `W` of mesh `m`) and `(R, R')` (same-mesh non-coplanar proxy `R'` of mesh `m`):
+       - **Exact same-mesh `needed[W]` uses `!touch_only` (NOT `!separated`!):** Whenever `W`'s `(m, Pi(W))` is NOT certified
+         (`planeEmbedded[m, Pi(W)] == false`), query `Trees[m].Any(boxes[W], kb => kb in R && !touch_only(T_A, W))` (matching
+         `ExactMeshArrangement.cs:2482-2484, 2539`) and set `needed[W] = true` only on a `!touch_only` hit. A side-plane triangle `W'` that
+         merely shares a rim edge with a certified cap satisfies `touch_only == true` (even though `!separated == true`), so `needed[W']`
+         stays `false`, matching today's `self_pairs` bit-for-bit!
+       - Handled by the deduplicated non-coplanar proxy routine below (walking **only proxied components** `IsProxied[T] == true` so small
+         certified components are never double-counted against their leaf pairs), which applies `touch_only(T, W)`, accounts for vertex
+         shortcuts (N-S1), and increments BOTH `SelfIntersectingPairs` and `arr.IntersectingPairs` identically to today (preserving
+         `ExactMeshBoolean.IntersectingPairs >= 0`, N-S6)!
+     - `(T, U)` (two individual leaves not both on the same certified `(m, Pi)`): unchanged `touch_only` path (exact same
+       `SelfIntersectingPairs`!; when `T` or `U` is a small certified leaf on an active coplanar plane `Pi` and produces a non-empty cut
+       `W ∩ Pi`, record that cut in `B(Pi)` deduplicated per `(W, Pi)`).
    - **Cross-mesh `candidates` between `proxyTree[ma]` and `proxyTree[mb]`:**
      - `(R_A, R_B)` on the **same exact plane `Pi`**: mark `Pi` active (1 region pair instead of O(n^2) triangle pairs).
      - `(R_A, U)` where `U` is a coplanar individual triangle on `Pi`:
@@ -474,33 +482,42 @@ On general coplanar CAD inputs (`CoplanarRegionClipping` `SizeCases`, 339,864 tr
          query the existing per-triangle tree `Trees[ma]` with an early-exit overlap check (`trees[ma].Any(boxes[U], kb => kb in R_A &&
          !separated(T_A, U))`, O(log n) — zero cost on clean inputs where E1 passes) to set `needed[U]` identically to today's `candidates`,
          even if `U` sits inside an empty notch of `Box(R_A)`.
-     - `(R_A, W)` where `W` is **not** coplanar with `Pi(R_A)`:
+     - `(R_A, W)` where `W` is **not** coplanar with `Pi(R_A)` (cross-mesh `M(W) != ma`, or same-mesh `M(W) == ma` from `self_pairs` above):
        - **Exact `needed[W]` for non-certified `W` (fixes N-B5!):** Whenever `W`'s `(mesh, plane)` is NOT certified
-         (`planeEmbedded[M(W), Pi(W)] == false`), run the same early-exit `!separated` box query on `Trees[ma]`
-         (`trees[ma].Any(boxes[W], kb => kb in R_A && !separated(T_A, W))`, O(log n)) and set `needed[W] = true` if it hits — even when
-         `W ∩ Pi(R_A)` misses every triangle of `R_A`! This guarantees Step 7's `build_regions(needed)` receives the **bit-identical**
-         `needed` array to today's `candidates` + `self_pairs`.
-       - **Deduplicate per `(W, ma, Pi)` before walking (fixes N-S2!):** Collect unique `(W, ma, Pi)` triples across all proxies `R_A` on
-         `(ma, Pi)` before walking `E(ma, Pi)`, so a second proxy `R_A'` on the same plane never re-walks `s = W ∩ Pi` or duplicates
-         `Partners`, `Coplanar`, or `SelfIntersectingPairs`.
+         (`planeEmbedded[M(W), Pi(W)] == false`), run the early-exit box query on `Trees[ma]` using **`!touch_only(T_A, W)` when
+         `M(W) == ma`** (`ExactMeshArrangement.cs:2482-2484, 2539`) and **`!separated(T_A, W)` when `M(W) != ma`**
+         (`ExactMeshArrangement.cs:2485`), setting `needed[W] = true` on a hit — even when `W ∩ Pi(R_A)` misses every triangle of `R_A`! This
+         guarantees Step 7's `build_regions(needed)` receives the **bit-identical** `needed` array to today's `candidates` + `self_pairs`.
+       - **Deduplicate per `(W, ma, Pi)` and restrict Step 6 intersection to proxied components (fixes N-S2 & small-component double-walk!):**
+         Collect unique `(W, ma, Pi)` triples across all proxies `R_A` on `(ma, Pi)` before walking `E(ma, Pi)`, so a second proxy `R_A'` on
+         the same plane never re-walks `s = W ∩ Pi` or duplicates `Partners`, `Coplanar`, or `SelfIntersectingPairs`. During this walk, run
+         `intersect(ti, wi)` and pair/vertex-shortcut counting **only** for triangles `T in E(ma, Pi)` belonging to **proxied** components
+         (`IsProxied[T] == true`, `|R_T| >= K_min`): non-proxied small certified components (`|R_T| < K_min`) stay individual leaves in
+         `proxyTree[ma]` and are intersected with `W` **solely** through their unchanged leaf pair `(T_s, W)`, preventing double-counting of
+         `SelfIntersectingPairs` and `arr.IntersectingPairs`!
        - Compute `sW[k] = Orient3d(r0, r1, r2, W.v[k])`. If strictly same sign, return in O(1). Otherwise `s = W ∩ Pi(R_A)` is a single point
          `{p}` or segment `[p, q]`; walk `s` ONCE through `E(ma, Pi)` using the closed-set visit + vertex-shortcut rule (section 10.4, B3,
-         N-S1), running standard `intersect(ti, wi)` on each visited triangle `T in E(ma, Pi)`. If `Pi(R_A)` is an active coplanar plane,
-         add `s` to `B(Pi)` (regardless of whether `M(W) == ma` or `M(W) != ma` — **fixes B4**!).
+         N-S1), running standard `intersect(ti, wi)` on each visited proxied triangle `T`. If `Pi(R_A)` is an active coplanar plane, add `s`
+         to `B(Pi)` (regardless of whether `M(W) == ma` or `M(W) != ma` — **fixes B4**!).
      - `(R_A, R_B)` on **two different planes `Pi_A != Pi_B`**: deduplicate per `(ma, Pi_A, mb, Pi_B)` (N-S2), intersect the line
-       `L = Pi_A ∩ Pi_B` with `E(ma, Pi_A)` and `E(mb, Pi_B)` (section 10.4 N3 handling of tangent vertices, collinear flat edges, and N-S1
-       shared-vertex pair counts) to obtain exact overlap segments/points, walk each through both regions, run standard `intersect(ti, ui)`
-       on visited pairs, and add non-empty cuts on active coplanar planes to `B(Pi_A)` / `B(Pi_B)` (including same-mesh cuts, B4).
-     - `(T, U)` (two individual triangles not handled by a coplanar proxy pair): unchanged `separated` + `intersect` path.
+       `L = Pi_A ∩ Pi_B` with the proxied components of `E(ma, Pi_A)` and `E(mb, Pi_B)` (section 10.4 N3 handling of tangent vertices,
+       collinear flat edges, and N-S1 two-plane pair formula) to obtain exact overlap segments/points, walk each through both sides (pairing
+       only `IsProxied[T_A] && IsProxied[T_B]`), run standard `intersect(ti, ui)` on visited pairs, and add non-empty cuts on active coplanar
+       planes to `B(Pi_A)` / `B(Pi_B)` (including same-mesh cuts, B4).
+     - `(T, U)` (two individual leaves not handled by a coplanar proxy pair): unchanged `separated` / `touch_only` + `intersect` path (when a
+       small certified leaf on an active coplanar plane `Pi` meets a non-coplanar `W`, record `W ∩ Pi` in `B(Pi)` deduplicated per `(W, Pi)`).
 7. **Legacy `build_regions(needed)` and legacy triangle pairs for non-embedded `(m, Pi)`:** For any `(m, Pi)` with
    `planeEmbedded[m, Pi] == false`, run today's exact `build_regions(needed)` over its triangles (using the exact `needed` flags from Step 6,
    **fixing B1 & N-B5**!) and execute all legacy triangle-level pairs involving those triangles (including same-mesh `self_pairs` and
    non-embedded-vs-non-embedded pairs), finalizing `regionClipped[r]` for every sub-region of `S_nonemb(Pi)` before Step 8 runs.
 8. **Exact 2D coplanar plane arrangement (section 10.4):** Run Pass 2A, Pass 2B, and Pass 2C on every active coplanar plane `Pi`.
-9. **Region-aware `coplanar_stack` in `ExactMeshBoolean` (section 10.5 P3, fixes S4 & N-S6):** Bypass the `Coplanar.Count == 0` early exits
-   (`ExactMeshBoolean.cs:2643, 2830`) for every source triangle `T` on an active Stage 5 plane `Pi` — whether `T in E(m, Pi)` or
-   `T in S_nonemb(Pi)`. Query `TrapMap(m', Pi)` for every other mesh `m' != M(T)` with `planeEmbedded[m', Pi] == true`, query `S_nonemb(Pi)`'s
-   2D box tree (plus any legacy `T.Coplanar` entries) for non-embedded coplanar partners on `Pi`, **deduplicate**, and sort ascending.
+9. **Region-aware `coplanar_stack` in `ExactMeshBoolean` (section 10.5 P3, fixes S4 & N-S6):** For every source triangle `T` on an active
+   Stage 5 plane `Pi` — whether `T in E(m, Pi)` or `T in S_nonemb(Pi)` — bypass ALL legacy early exits that assume `src.Coplanar` is
+   complete: `src.Coplanar.Count == 0` (`ExactMeshBoolean.cs:2643`), the `CoplanarBoxFilter` early return (`ExactMeshBoolean.cs:2650-2656`),
+   the `boxes_meet` NaN-box skip for `TrapMap` / `S_nonemb(Pi)` partners (`ExactMeshBoolean.cs:2662`), and the `Coplanar.Count == 0` checks in
+   `build_coplanar_boxes` (`ExactMeshBoolean.cs:2830, 2836`). Query `TrapMap(m', Pi)` for every other mesh `m' != M(T)` with
+   `planeEmbedded[m', Pi] == true`, query `S_nonemb(Pi)`'s 2D box tree (plus any legacy `T.Coplanar` entries) for non-embedded coplanar
+   partners on `Pi`, **deduplicate**, and sort ascending.
 
 ---
 
@@ -513,9 +530,9 @@ let `U` be the set of all non-culled, non-degenerate triangles of `m` on `Pi`, p
 
 0. **No non-manifold welded edges (S6):** No undirected edge key `{a, b}` (by welded input point ID) occurs in `>= 3` triangles of `U`.
    For every 2-triangle edge `{a, b}`, the two third corners must lie strictly on opposite sides of `{a, b}` (otherwise rejected as a fold
-   or identical-corner duplicate). *(Under `PreserveTriangleGroups`, a 2-triangle opposite-side seam between two different triangle groups is
-   accepted geometrically here as a non-flat edge `IsFlat == false`, so it does not falsely fail Condition 3 and its two owner sides enter
-   `B(Pi)` per N-S7.)*
+   or identical-corner duplicate). *(A 2-triangle opposite-side edge rejected by `flat_edge` — either a `PreserveTriangleGroups` seam or a
+   flipped-neighbour edge traversing `a->b` in both triangles, `ExactMeshArrangementRegions.cs:156-160` — is accepted geometrically here as an
+   interior non-flat edge `IsFlat == false`, so it does not falsely fail Condition 3 and its two owner sides enter `B(Pi)` per N-S7.)*
 1. **Interior vertices have link winding number `+1`:** For every interior vertex `v` of `U` (every edge of `U` incident to `v` is a 2-triangle
    edge): the triangles of `U` at `v` form a single closed cycle (verified from the sorted angular fan) and the positively normalized link
    polygon around `v` has exact winding number `+1` about `v` (rules out `2 pi k`, `k >= 2` branch wraps).
@@ -532,11 +549,14 @@ let `U` be the set of all non-culled, non-degenerate triangles of `m` on `Pi`, p
    positively in `refTri(Pi)`'s 2D projection (reversing boundary edge directions of any component whose 3D normal opposes `+N`, so every
    triangle of `U` contributes strictly `+1` and opposite-normal sheets on `Pi` can never cancel). Because Condition (3) already proved
    `E_bd+` is pairwise interior-disjoint, build a deterministic trapezoidal decomposition `TrapMap(E_bd+)` in **expected O(|E_bd+| log
-   |E_bd+|)** time (`CoplanarTrapMap.VerifyBoundaryCoveringDegree`, Commit 1 `#2065`) and run an **O(|E_bd+|) BFS** over the trapezoid dual
-   graph starting from all unbounded trapezoids (`d = 0`), stepping `+0` across vertical walls and `+1` / `-1` across each `e in E_bd+`
-   according to positive orientation. Verify `d(tau) in {0, 1}` for every trapezoid `tau` and `d_above - d_below == ±1` across every edge
-   `e in E_bd+` (hence `d_right(e) == 0`, `d_left(e) == 1` everywhere, even on planes with `Θ(n)` disconnected small tiles!). *(If all 4
-   SplitMix64 seeds exceed the depth cap, conservatively fail E1 and fall back to the legacy path.)*
+   |E_bd+|)** time (`CoplanarTrapMap.VerifyBoundaryCoveringDegree`, Commit 1 `#2065`), collect per-segment **above/below trapezoid lists**
+   from the trapezoid leaves (since Seidel's trapezoid struct stores only left/right vertical-wall neighbours), and run an **O(|E_bd+|) BFS**
+   over the combined vertical-wall + segment-adjacency dual graph starting from all unbounded trapezoids (`d = 0`), stepping `+0` across
+   vertical walls and `+1` / `-1` across each `e in E_bd+` according to positive orientation. While `d_above - d_below == ±1` holds by
+   construction on the first step across an edge, the BFS checks that **every trapezoid reached by multiple paths receives the exact same
+   `d(tau)`** (consistency across all vertical-wall and segment cycles) AND that **`d(tau) in {0, 1}`** for every trapezoid `tau` (ruling
+   out `d >= 2` everywhere, even on planes with `Θ(n)` disconnected small tiles!). *(If all 4 SplitMix64 seeds exceed the depth cap,
+   conservatively fail E1 and fall back to the legacy path.)*
 
 **Then:** For **every** pair of distinct triangles `(T, V)` in `U`:
 - `same_corners(T, V)` is `false`, AND
@@ -595,16 +615,16 @@ Theorem E1), using `refTri(Pi)` and `axis(Pi)` for one consistent 2D projection 
   - On an x-node matching `x ==_lex v`: return `Location.Vertex(v)` directly (giving access to all incident triangles of `v` in `E(m, Pi)`).
   - On an x-node with `compare_along(dirU, x, v) == 0` and `v` strictly above/below `x`: `<_lex` routes `x` cleanly left or right!
   - On a y-node where `Orient(refTri(Pi), p, q, x) == 0`: return `Location.Edge(e)` directly (with BOTH incident triangles `(T_1, T_2)` if
-    `e` is a flat edge, or the single incident triangle `T_1` if `e in ∂E(m, Pi)`!).
+    `e` is a 2-triangle interior edge — flat OR interior `IsFlat == false` seam — or the single incident triangle `T_1` if `e in ∂E(m, Pi)`!).
   - At a trapezoid leaf: return `Location.Interior(T)` (or `Location.Outside` if the trapezoid lies outside `E(m, Pi)`).
 - **Deterministic insertion order with worst-case depth guard (S2):**
   Sort the edges of `E(m, Pi)` canonically using the `ComparePoints` comparator on `(p, q)` (independent of input order and thread schedule)
   and permute with pure-integer `ulong` SplitMix64 (`seed = 0`, Determinism Stage 1 `G3D0001-9` compliant). Seidel's O(n log n) build and
-  O(log n) query are **expected** over random order, with expected query depth `<= 3 * H_n ≈ 1.44 * log2(n)` (concentrated well below
-  `4 * log2(n)`). To guard against an adversarial fixed-seed permutation, track exact longest-path DAG depth during insertion: if
-  `maxDepth > max(24, 8 * ceil(log2(|E| + 2)))` (> 5× headroom over expected depth, with floor 24 for tiny regions), deterministically
-  rebuild with `seed = 1, 2, 3` (at most 4 attempts; if all 4 exceed the depth cap, mark `planeEmbedded[m, Pi] = false` and fall back to the
-  legacy path).
+  O(log n) query are **expected** over random order, with expected query depth `<= 3 * H_n ≈ 1.44 * log2(n)`. To guard against an
+  adversarial fixed-seed permutation (using an empirical > 5× ratio to expected depth rather than a proved worst-case tail bound, with
+  floor 24 for tiny regions), track exact longest-path DAG depth during insertion: if `maxDepth > max(24, 8 * ceil(log2(|E| + 2)))`,
+  deterministically rebuild with `seed = 1, 2, 3` (at most 4 attempts; if all 4 exceed the depth cap, mark `planeEmbedded[m, Pi] = false` and
+  fall back to the legacy path).
 
 #### Closed-set straight-line walk & vertex shortcut through `E(m, Pi)` (fixes B3, S1, N3, N-S1)
 
@@ -616,9 +636,12 @@ Given a real segment `s = [a, b]` (or single point `{a}`) on `Pi`:
     1. For every triangle `T` incident to `v` that `s` touches **only** at corner `v`: `v` is already a corner of `T` (stripped by
        `prepare_touched` line 2987), so `T` needs no segment or point emitted.
     2. For a **non-coplanar cut `s = W ∩ Pi`**: if `v` is not already a corner of `W`, emit `W.AddPoint(v)` **once**; and if `W` is from
-       the **same mesh** (`M(W) == m`) and `v` is not a corner of `W`, add `VertexDegree(v) - visitedAtV` (using O(1)
-       `CoplanarEmbeddingResult.VertexDegree(v)` from Commit 1, subtracting only the 0–2 triangles at `v` already entered/exited by `s` so
-       none are double-counted!) to **both** `SelfIntersectingPairs` and `arr.IntersectingPairs` (**fixes N-S1**!).
+       the **same mesh** (`M(W) == m`) and `v` is not a corner of `W`, add `VertexDegreeProxied(v) - visitedProxiedAtV` to **both**
+       `SelfIntersectingPairs` and `arr.IntersectingPairs` (**fixes N-S1**!), where `VertexDegreeProxied(v)` counts only proxied
+       (`IsProxied[T] == true`) triangles incident to `v` (zero double-counting of small certified components handled by leaf pairs!) and
+       `visitedProxiedAtV` is the exact count of distinct proxied triangles incident to `v` already visited by `s` at `v` (which can be
+       `0..4`: up to 2 on an incoming collinear interior edge plus up to 2 on an outgoing collinear interior edge, or 1 entering/exiting
+       through a triangle interior, deduplicated if incoming and outgoing share a triangle).
     3. Binary-search `v`'s sorted angular fan (`LocateRayAtVertex`, **O(log deg(v))**, S1) to jump directly into the unique outgoing
        triangle (or outgoing collinear edge pair) along direction `v -> b` (or stop at `b` / exit `E(m, Pi)`).
 - **Endpoint & single-point contact rule on edges (B3):**
@@ -629,19 +652,30 @@ Given a real segment `s = [a, b]` (or single point `{a}`) on `Pi`:
     - `Vertex(v)`: apply the vertex-shortcut rule above.
   - Apply the identical endpoint rule when the walk terminates at `b`: if `b` lands in the open interior of an interior edge `e` shared by
     `T_curr` and `T_other`, emit single-point contact `b` to `T_other` too!
-- **Stepping across interior flat edges and vertices:**
-  - Inside triangle `T`, test `b` against `T`'s edges (`Orient`); if outside, exit across the unique crossed edge `e` (if interior, step to
-    `adj[T][e]`; if boundary, exit `E(m, Pi)` and resume at next entry from `bdTree(m, Pi)`).
+- **Stepping across interior edges (flat AND interior `IsFlat == false` seams) and vertices:**
+  - Inside triangle `T`, test `b` against `T`'s edges (`Orient`); if outside, exit across the unique crossed edge `e`:
+    - If `e` is a **2-triangle interior edge** — whether `IsFlat == true` OR an interior `IsFlat == false` seam (`PreserveTriangleGroups`
+      seam or opposite-normal flipped-neighbour seam rejected by `flat_edge`, `ExactMeshArrangementRegions.cs:156-160`) — step directly in
+      O(1) across `e` to `adj[T][e]` (no `bdTree` re-entry needed; for an interior `IsFlat == false` seam, its two owner sides are already
+      in `B(Pi)` so it stays a real constraint, while the walk crosses seamlessly into `adj[T][e]` and records `s ∩ e` in `splitPoints[s]`).
+    - If `e` is a 1-triangle geometric boundary edge (`e in ∂E(m, Pi)`), exit `E(m, Pi)` and resume at the next entry from `bdTree(m, Pi)`.
   - If `s` passes exactly through a vertex `v` of `T`, record `v in splitPoints[s]` and apply the O(log deg(v)) vertex-shortcut rule above.
   - If `s` runs **collinearly along an interior edge `e`** shared by `T_1, T_2`: visit **BOTH `T_1` and `T_2`** (both receive `s ∩ e` as a
     segment and carrier), and step at the far vertex of `e` via the O(log deg(v)) vertex-shortcut rule.
 - **Line-vs-region intervals for non-coplanar `(R_A, R_B)` (N3, N-S1):**
-  When intersecting line `L = Pi_A ∩ Pi_B` with `E(ma, Pi_A)` and `E(mb, Pi_B)`: query `bdTree` with the 2D line `L` (`O(log b + h_box)`).
-  At each hit boundary edge or vertex, resolve entry/exit/single-point graze/collinear boundary edge using exact `Orient` against `L`, sort
-  events along `d_L` to form exact overlap intervals, and walk each interval through both regions. When a same-mesh overlap passes through
-  a vertex `v_A` of `E(ma, Pi_A)` and a vertex `v_B` of `E(mb, Pi_B)` (or a vertex `v` of one against a triangle/edge of the other) where
-  the shared-corner condition fails (`!touch_only`), account for the exact corner-only pair count in O(1) using `VertexDegree(v_A)` /
-  `VertexDegree(v_B)` (subtracting triangles already paired along entering/exiting edges, **fixing N-S1** for two-plane pairs too).
+  When intersecting line `L = Pi_A ∩ Pi_B` with the proxied components of `E(ma, Pi_A)` and `E(mb, Pi_B)`: query `bdTree` with the 2D line
+  `L` (`O(log b + h_box)`). At each hit boundary edge or vertex, resolve entry/exit/single-point graze/collinear boundary edge using exact
+  `Orient` against `L`, sort events along `d_L` to form exact overlap intervals, and walk each interval through both sides (pairing only
+  `IsProxied[T_A] && IsProxied[T_B]`). For **same-mesh** (`ma == mb`) overlaps at each event point `x` on `L` where one or both sides hit a
+  vertex:
+  - Let `N_A(x)` be the count of proxied triangles of `E(ma, Pi_A)` whose closed intersection with `L` contains `x` (`VertexDegreeProxied(v_A)`
+    if `x = v_A`, `1` or `2` on an open edge interior, `1` in a triangle interior), and `N_B(x)` symmetrically on `E(mb, Pi_B)`.
+  - Let `N_touch(x)` be the count of pairs among those `N_A(x) * N_B(x)` triangles satisfying `touch_only(T_A, T_B) == true` — in particular,
+    if `x` is a **shared same-mesh vertex `v_A == v_B`** (shared apex across the two planes), every corner-only pair `(T_A, T_B)` meeting
+    solely at `v_A == v_B` is `touch_only` and counts **0**!
+  - Add `(N_A(x) * N_B(x)) - N_touch(x) - alreadyCountedAt(x)` to both `SelfIntersectingPairs` and `arr.IntersectingPairs`, where
+    `alreadyCountedAt(x)` is the number of non-`touch_only` pairs among those triangles already paired along entering/exiting intervals at `x`
+    (**fixing N-S1** for two-plane pairs too).
 
 #### The three passes on an active coplanar plane `Pi` (fixes B2, B3, B4, S4, S5, N-S3, N-S7)
 
@@ -649,14 +683,15 @@ On an active coplanar plane `Pi`, let `E_all(Pi) = union_{m : planeEmbedded[m, P
 size `|R| >= 1`, B2), and `S_nonemb(Pi)` be all non-culled, non-degenerate triangles on `Pi` from meshes with `planeEmbedded[m, Pi] == false`
 (culled triangles excluded, S5). Let `B(Pi)` be the multiset of all **real segments** (and single-point non-coplanar touches) on `Pi`,
 **keyed per owner side (`Line = 4 * u + 1 + k`) rather than deduplicated by geometric edge (N-S7)** — so coincident non-flat sides (under
-`PreserveTriangleGroups` seams or welded cross-mesh sides) each keep their own `Line` key and `prepare_touched` deduplicates after sorting
-by `(xa, xb, Line)` while preserving `t.Aliases` (`ExactMeshArrangement.cs:2937-2958`) identically to today:
-- every non-flat side `f` (`IsFlat == false`: geometric boundary edge in `∂E(m, Pi)` OR `PreserveTriangleGroups` seam side) of every
-  triangle `T_owner in E(m, Pi)` (NEVER flat edges, whatever region size, B2!),
+`PreserveTriangleGroups` seams, flipped-neighbour seams, or welded cross-mesh sides) each keep their own `Line` key and `prepare_touched`
+deduplicates after sorting by `(xa, xb, Line)` while preserving `t.Aliases` (`ExactMeshArrangement.cs:2937-2958`) identically to today:
+- every side `f` with `IsFlat == false` of every triangle `T_owner in E(m, Pi)` (covers geometric boundary edges in `∂E(m, Pi)`,
+  `PreserveTriangleGroups` seams, and flipped-neighbour seams rejected by `flat_edge` at `ExactMeshArrangementRegions.cs:156-160`; NEVER
+  flat edges, whatever region size, B2!),
 - for every triangle `U in S_nonemb(Pi)` (whose `regionClipped[RegionOf[U]]` was finalized in Step 7): all 3 sides if
   `regionClipped[RegionOf[U]] == false`, or only its non-flat boundary sides if `regionClipped[RegionOf[U]] == true` (so flat edges of a
   `regionClipped == true` sub-region inside a non-embedded `(m, Pi)` stay flat, matching B1/B2),
-- every non-coplanar cut `s = W ∩ Pi` collected during proxy intersection (including same-mesh self-intersection cuts, B4!).
+- every non-coplanar cut `s = W ∩ Pi` collected during proxy or small-leaf intersection (including same-mesh self-intersection cuts, B4!).
 
 1. **Pass 2A — Walk every `s in B(Pi)` across ALL certified `E(m, Pi)` (owner registration + split-point collection + clipping):**
    - **Owner carrier registration (fixes N-S3!):** For every coplanar non-flat side `s = (p, q, Line = 4 * u + 1 + k)` in `B(Pi)` owned by
@@ -733,13 +768,16 @@ carries it (including `T_owner`, N-S3), so the triangulations of all coplanar la
 #### P2 — Strict bit-identity of `ExactMeshBoolean.Result` to current `RegionClipping = true`
 
 **Lemma B1 (Coarse regions inside certified `(m, Pi)` vs `build_regions(needed)` + exact `needed` flags for non-certified `W`, N-B5).**
-1. *Exact `needed` flags on every non-certified `(m, Pi)` (N-B5):* In Step 6, every proxy pair `(R_A, U)` (coplanar non-embedded `U`) **and**
-   every non-coplanar proxy pair `(R_A, W)` where `W`'s `(mesh, plane)` is NOT certified (`planeEmbedded[M(W), Pi(W)] == false`) runs the
-   early-exit `!separated` box query `Trees[ma].Any(boxes[W], kb => kb in R_A && !separated(T_A, W))` and sets `needed[W] = true` on a hit —
-   even when `W ∩ Pi(R_A)` misses every triangle of `R_A`! Combined with all unchanged triangle-vs-triangle pairs, every triangle belonging
-   to any non-certified `(m, Pi)` receives the **exact same** `needed` boolean as today's `candidates` + `self_pairs`
-   (`ExactMeshArrangement.cs:2264-2267, 2478-2485`). Consequently, Step 7's `build_regions(needed)` produces the **exact same** regions and
-   `regionClipped` flags on every non-certified `(m, Pi)` (fixing both B1 and the N-B5 bridge-triangle counterexample!).
+1. *Exact `needed` flags on every non-certified `(m, Pi)` (N-B5 + same-mesh `!touch_only`):* In Step 6, every cross-mesh coplanar proxy pair
+   `(R_A, U)` (non-embedded `U`) **and** every non-coplanar proxy pair `(R_A, W)` where `W`'s `(mesh, plane)` is NOT certified
+   (`planeEmbedded[M(W), Pi(W)] == false`) runs the early-exit box query on `Trees[ma]` using **`!touch_only(T_A, W)` when `M(W) == ma`**
+   (`ExactMeshArrangement.cs:2482-2484, 2539`) and **`!separated(T_A, W)` when `M(W) != ma`** (`ExactMeshArrangement.cs:2485`), setting
+   `needed[W] = true` on a hit — even when `W ∩ Pi(R_A)` misses every triangle of `R_A`! In particular, a same-mesh side-plane triangle `W'`
+   that merely shares a rim edge with a certified cap satisfies `touch_only == true` (so `needed[W']` stays `false`, preventing false
+   merging of side-plane regions). Combined with all unchanged triangle-vs-triangle pairs, every triangle belonging to any non-certified
+   `(m, Pi)` receives the **exact same** `needed` boolean as today's `candidates` + `self_pairs`. Consequently, Step 7's
+   `build_regions(needed)` produces the **exact same** regions and `regionClipped` flags on every non-certified `(m, Pi)` (fixing B1, N-B5,
+   and the same-mesh rim-edge strip counterexample!).
 2. *Flat edges between `T_in` (`needed == true`) and `T_out` (`needed == false`) inside a certified `(m, Pi)`:* Suppose `(m, Pi)` passes
    Theorem E1 (`planeEmbedded[m, Pi] == true`), and let `e` be a flat edge of `E(m, Pi)` between `T_in` and `T_out`. If any non-culled
    triangle `V` outside `E(m, Pi)` met any point `q in e`, then `q in V ∩ T_out`, so `Box(V)` and `Box(T_out)` overlap and `V` cannot be
@@ -759,8 +797,8 @@ hence `ExactMeshBoolean.Result` (and every downstream consumer in P6) is **bit-i
    legacy `build_regions(needed)` path (B1, N-B5); culled triangles are excluded everywhere (S5).
 2. **`T.Segments` (N-S2, N-S7):** Identical multiset of non-flat coplanar boundary clips (one `B(Pi)` entry per owner side `4*u+1+k`,
    explicitly applying `PreDecideCoplanar && meets_only_at_shared(T, T_owner)` in O(1) to match `ExactMeshArrangement.cs:2769` literally and
-   preserving `prepare_touched`'s sort/dedup order and `t.Aliases` for `PreserveTriangleGroups` seams and welded cross-mesh sides, N-S7),
-   identical non-embedded clips, and identical deduplicated non-coplanar cuts `W ∩ T` (N-S2).
+   preserving `prepare_touched`'s sort/dedup order and `t.Aliases` for `PreserveTriangleGroups` seams, flipped-neighbour seams, and welded
+   cross-mesh sides, N-S7), identical non-embedded clips, and identical deduplicated non-coplanar cuts `W ∩ T` (N-S2).
 3. **`T.Points` from real constraints and `ghost_points` rules (a)–(c) (B4, N-S3):** Identical by Pass 2A + Pass 2B, including `T_owner`
    registered in `carriers[s]` (N-S3) and same-mesh non-coplanar self-cuts `W ∩ Pi` (B4).
 4. **`T.Points` from single-point contacts (`clip_into` line 2871 and `intersect` line 2697, `lo == hi`, B3):**
@@ -775,10 +813,11 @@ hence `ExactMeshBoolean.Result` (and every downstream consumer in P6) is **bit-i
      so `R_C`'s flat edges at `p` span both open half-planes of `e_A`, meeting `e_A` at `p` on both sides of `e_A`), Pass 2C locates `p` in
      `TrapMap(m_A, Pi)` in expected O(log n) and emits `AddPoint(p)` to both triangles sharing `e_A` (matching `clip_into` line 2871 — also
      confirmed by Case R `Cylinder(16)` + `0.25`, `524` tris).
-5. **Result bit-identity (N4, N-B5):** `touched_points`, `prepare_touched`, `ExactTriangulation2`, `#1464` geometric ordering,
-   `ExactPlanarSimplify`, and `#1484` correctly rounded `ToDouble()` depend solely on canonical exact geometry `(T.Segments, T.Points)` and
-   stacks (P3), never on `PointKey` or `CanonicalPlane` (`planeRep`) provenance (Stage 5 supplies `planeRep` from exact normalized plane
-   keys per N-B5; Commit 3 pins provenance independence with an explicit unit test).
+5. **Result bit-identity (N4, N-B5):** Before deduplication, triangulation, `#1464` geometric ordering, `ExactPlanarSimplify`, and `#1484`
+   correctly rounded `ToDouble()`, `prepare_touched` merges all coincident points of different constructions via `Canonical(p)`
+   (`ExactMeshArrangement.cs:2907-2911, 2930-2933`). Consequently, all downstream stages depend solely on the canonical exact geometry
+   `(T.Segments, T.Points)` and stacks (P3), never on `PointKey` or `CanonicalPlane` (`planeRep`) provenance (Stage 5 supplies `planeRep`
+   from exact normalized plane keys per N-B5; Commit 3 also pins provenance independence with a regression test).
 
 ---
 
@@ -786,9 +825,14 @@ hence `ExactMeshBoolean.Result` (and every downstream consumer in P6) is **bit-i
 
 In `ExactMeshBoolean.coplanar_stack`, for **every** piece `ot` of source triangle `T` on an active Stage 5 coplanar plane `Pi` — whether
 `T in E(m, Pi)` **OR** `T in S_nonemb(Pi)` (fixes S4 & N-S6!):
-- **Bypass `Coplanar.Count == 0` early exits (N-S6):** On active Stage 5 planes, do NOT take the `src.Coplanar.Count == 0` / `T.Coplanar.Count == 0`
-  early exits at `ExactMeshBoolean.cs:2643, 2830, 2836`, because Stage 5 intentionally omits O(n^2) `T.Coplanar` population for certified
-  proxy pairs.
+- **Bypass ALL `Coplanar.Count` / `CoplanarBoxFilter` early exits (N-S6):** Because Stage 5 intentionally omits O(n^2) `T.Coplanar`
+  population for certified proxy pairs, on active Stage 5 planes do NOT take any legacy shortcut that assumes `src.Coplanar` is complete:
+  1. `src.Coplanar.Count == 0` early return (`ExactMeshBoolean.cs:2643`),
+  2. `CoplanarBoxFilter` early return when no listed `src.Coplanar` partner's box meets `piece_box(ot)` (`ExactMeshBoolean.cs:2650-2656`),
+  3. `boxes_meet` per-partner skip (`ExactMeshBoolean.cs:2662`) for partners coming from `TrapMap(m', Pi)` or `S_nonemb(Pi)`'s 2D box tree
+     — because `build_coplanar_boxes` (`ExactMeshBoolean.cs:2830, 2836`) writes `double.NaN` into `boxes` whenever a triangle's legacy
+     `Coplanar.Count == 0`, which would otherwise cause `boxes_meet` to drop those partners (`TrapMap` and `S_nonemb(Pi)`'s 2D box tree
+     already provide exact spatial filtering!).
 - **Query all other layers on `Pi` at `c = centroid(ot)`:**
   1. For each other mesh `m' != M(T)` with `planeEmbedded[m', Pi] == true` whose plane box contains `c`: query `TrapMap(m', Pi)` at `c`
      (expected O(log |E(m', Pi)|)) returning 0 triangles (`Outside`), 1 triangle (`Interior` or boundary edge), 2 triangles (flat edge), or
@@ -797,7 +841,7 @@ In `ExactMeshBoolean.coplanar_stack`, for **every** piece `ot` of source triangl
      hit triangle `U` with `M(U) != M(T)` passing `inside_coplanar(U, c)` (this explicitly handles `T in E(m, Pi)` paired with non-embedded
      `U in S_nonemb(Pi)` without populating `T.Coplanar`, N-S6!).
   3. Also include any legacy `T.Coplanar` partners passing `inside_coplanar` (covering non-embedded-vs-non-embedded and small-vs-small
-     legacy pairs).
+     legacy pairs; `boxes_meet` may still filter legacy `src.Coplanar` entries whose boxes are finite).
 - **Deduplicate and sort ascending (N-S6):** Deduplicate all collected partner triangle indices (excluding `ot.Source`), then emit `ot.Source`
   followed by the deduplicated partners in ascending triangle-index order (`ExactMeshBoolean.cs:7818`, mandatory because
   `region_listed_before` returns `false` at `x == ti`).
@@ -813,13 +857,17 @@ In `ExactMeshBoolean.coplanar_stack`, for **every** piece `ot` of source triangl
 Let `n` be total non-culled input triangles, `n_Pi` the triangles on plane `Pi`, `L_Pi <= Meshes.Count` the meshes active on `Pi` (one
 `TrapMap(m, Pi)` and `bdTree(m, Pi)` per certified `(m, Pi)`, eliminating the `Θ(n)` strip-region blowup of S1), `b = |B(Pi)|` the real
 segments on `Pi`, `k_FB` the flat-vs-real crossings, `k_BB` the real-vs-real crossings, `h_box` the boundary-edge AABB query hits against
-`bdTree`, and `P` the output pieces on `Pi`:
+`bdTree`, `h_need` the box-tree hits from Step 6's `needed` queries over non-certified triangles `W` overlapping a certified proxy box, and
+`P` the output pieces on `Pi`:
 
 - Step 2 fast-path `flat_edge` (`Orient3d`) scan + plane grouping: **O(n)** (honestly accounts for one linear scan over non-culled shared
   edges even on curved non-coplanar meshes, N-S5; guarded by the crossing-spheres zero-regression gate in 10.6).
 - Theorem E1 certificate: **expected O(n_Pi log n_Pi + b log b + k_self)** — Conditions (0)–(2) are O(n_Pi log n_Pi), Condition (3) is
   O(b log b + k_self), and Condition (4) is **expected O(b log b)** via `TrapMap(E_bd+)` + **O(b)** trapezoid dual-graph BFS (`N-S4`,
   eliminating Θ(n^2) on planes with Θ(n) disconnected small tiles!).
+- Step 6 `needed` queries on non-certified `W`: sum of box-tree hits per non-certified `W` overlapping a certified proxy box, up to
+  `Θ(n * h_need)` in the worst case (identical to today's `candidates` / `self_pairs` cost — **not** O(n log n) when many non-certified
+  triangles overlap large certified proxies, and `0` when all large planes pass E1 as on `#1630` and clean CAD inputs).
 - `TrapMap(m, Pi)` build (expected over SplitMix64 permutation, depth-guarded): expected O(n_Pi log n_Pi) time, O(n_Pi) space.
 - Pass 2A (chained boundary walks + O(log deg(v)) binary-searched angular fan at vertices, S1): expected O(L_Pi * b * log n_Pi + k_FB +
   h_box) — note explicitly that `h_box` is O(b) on convex rings (`#1630`) and grid boxes, and can reach `Θ(b^2)` on an adversarial long
@@ -827,8 +875,8 @@ segments on `Pi`, `k_FB` the flat-vs-real crossings, `k_BB` the real-vs-real cro
 - Pass 2B + 2C: expected O((b + k_FB + L_Pi * n_Pi) log n_Pi).
 - `coplanar_stack` (P3): expected O(P * L_Pi * log n_Pi).
 
-**On `#1630` (both Case S and Case R):** `L_Pi = 2`, `b = O(n)`, `h_box = O(n)`, `k_BB = O(1)`, `k_FB = O(n)`, `P = O(n)` => **arrangement
-and classification are expected O(n log n)** (doubling factor `<= x2.2`). End-to-end wall time on Case S additionally includes
+**On `#1630` (both Case S and Case R):** `L_Pi = 2`, `b = O(n)`, `h_box = O(n)`, `h_need = 0`, `k_BB = O(1)`, `k_FB = O(n)`, `P = O(n)` =>
+**arrangement and classification are expected O(n log n)** (doubling factor `<= x2.2`). End-to-end wall time on Case S additionally includes
 `MeshRoundingRepair` (S7, currently `x2.63` on 2 vCPUs), which is measured separately and end-to-end in 10.6 on 4 cores.
 
 ---
@@ -842,7 +890,7 @@ Every geometric predicate in Stage 5 calls an existing exact predicate of `Exact
 | `build_regions` / `flat_edge` | `ExactPredicates.Orient3d`, `Orient` (input points) | None (unchanged from `4B-0`) |
 | Exact normalized plane key | `BigInteger.GreatestCommonDivisor` (once per component) | None (exact integer arithmetic) |
 | Theorem E1 (conditions 0–4, `ExactMeshCoplanarPlane.cs`) | `ExactPredicates.Orient3d`, `Orient(refTri(Pi), ...)`, `compare_along(dirU/dirV, ...)`, `ComparePoints` + exact unshifted input vertex AABBs | None |
-| Non-coplanar proxy `(R_A, W)` / `(R_A, R_B)` | `ExactPredicates.Orient3d`, `plane_points`, `Orient`, existing `intersect` | None |
+| Non-coplanar proxy `(R_A, W)` / `(R_A, R_B)` | `ExactPredicates.Orient3d`, `plane_points`, `Orient`, `touch_only`, existing `intersect` | None |
 | `TrapMap(m, Pi)` build & query | `compare_along(dirU/dirV, ...)`, `Orient(refTri(Pi), ...)` (existing exact primitives, S2) | None |
 | Pass 2A walk & `clip_into` | `Orient(refTri(Pi), ...)`, `between`, `compare_along`, `meets_only_at_shared`, `SegmentsPointImplicit` / `PlanesPointImplicit` | None |
 | Pass 2B / 2C / `coplanar_stack` | `compare_along`, `TrapMap` query, `inside_coplanar` | None |
@@ -862,7 +910,8 @@ Every geometric predicate in Stage 5 calls an existing exact predicate of `Exact
   - `ExactMeshPartition` (merged with `#2017`; consumes `RegionKey`, stacks, and `RetainClassification`);
   - `StacksPerPiece` / `RecordStacks` (`ExactMeshBoolean.cs:2181`);
   - `BooleanVolumeGradient` contact regions (`ExactMeshBoolean.cs:2324`);
-  - `SelfIntersectingPairs` (exact under N-S1 vertex shortcuts; hence `ExactMeshBoolean.Embedded`, `:1724`);
+  - `SelfIntersectingPairs` (exact under N-S1 vertex shortcuts and small-component proxied-only walking; hence `ExactMeshBoolean.Embedded`,
+    `:1724`);
   - `BooleanCertificate` verdicts, `PreserveTriangleGroups`, `RegionClipping = false`, and `SelfIntersections = false` (Stage 5 falls back
     to the legacy path whenever `SelfIntersections == false`).
 - **Intentional diagnostic count changes (S3, N-S6):**
@@ -897,16 +946,18 @@ fresh PR off `master` only after this `#2052` revision is re-checked and merged,
      equal-x / on-edge / on-vertex queries & depth-guard rebuild/fallback, mixed exponents & extreme scales, `Similarity.All()`, input-order
      independence, and reuse.
 2. **Commit 2 — Region-Proxy 3D BVH + non-coplanar proxy intersections:**
-   - Wire `proxyTree[m]` (decoupled `K_min = 4`, whole-plane E1 fallback for B1, exact `needed[W]` for non-certified `W` per N-B5, culled
-     exclusion for S5), deduplicated non-coplanar walks per `(W, ma, Pi)` / `(ma, Pi_A, mb, Pi_B)` (N-S2), and N-S1 `SelfIntersectingPairs` +
-     `arr.IntersectingPairs` vertex-shortcut accounting.
+   - Wire `proxyTree[m]` (decoupled `K_min = 4`, whole-plane E1 fallback for B1, exact `needed[W]` for non-certified `W` using `!touch_only`
+     for same-mesh and `!separated` for cross-mesh, culled exclusion for S5), deduplicated non-coplanar walks per `(W, ma, Pi)` /
+     `(ma, Pi_A, mb, Pi_B)` restricted to proxied components `IsProxied[T]` (N-S2 & zero small-component double-walk), and N-S1
+     `SelfIntersectingPairs` + `arr.IntersectingPairs` vertex-shortcut / two-plane formula accounting.
    - Differential tests: exact same `SelfIntersectingPairs`, non-coplanar segments, `needed` flags, and output hashes vs
      `LinearCoplanarPairs = false`.
 3. **Commit 3 — Passes 2A, 2B, 2C + `coplanar_stack` 2D point location (all sources on `Pi`, S4, N-S3, N-S6, N-S7):**
-   - Wire Stage 2 coplanar plane arrangement (per-owner-side `B(Pi)` keys, O(1) `PreDecideCoplanar` check, owner registration in `carriers[s]`,
-     Pass 2B/2C) and `ExactMeshBoolean.coplanar_stack` (bypassing `Coplanar.Count == 0` early exits at `:2643, 2830, 2836`, querying
-     `TrapMap` + `S_nonemb(Pi)` 2D box tree + legacy `T.Coplanar`, deduplicating and sorting ascending).
-   - Mandatory fixed regression tests for every PR `#2052` review & re-review counterexample, asserting **bit-identical SHA-256 hashes**
+   - Wire Stage 2 coplanar plane arrangement (per-owner-side `B(Pi)` keys for all `IsFlat == false` sides, O(1) `PreDecideCoplanar` check,
+     owner registration in `carriers[s]`, Pass 2B/2C) and `ExactMeshBoolean.coplanar_stack` (bypassing ALL legacy early exits at
+     `:2643, 2650-2656, 2662, 2830, 2836`, querying `TrapMap` + `S_nonemb(Pi)` 2D box tree + legacy `T.Coplanar`, deduplicating and sorting
+     ascending).
+   - Mandatory fixed regression tests for every PR `#2052` review & re-check counterexample, asserting **bit-identical SHA-256 hashes**
      (`LinearCoplanarPairs = true` vs `false`):
      - **B1 test:** `Spiral()` + small box resting on the middle of its top face far from the self-overlap;
      - **B2 test:** fan-capped cylinder + box with a 2-triangle coplanar top face (`|R| < K_min`);
@@ -914,17 +965,31 @@ fresh PR off `master` only after this `#2052` revision is re-checked and merged,
        non-coplanar cut ending on a flat spoke;
      - **B4 test:** self-intersecting mesh `C` whose non-coplanar triangle `W` pierces `C`'s own embedded coplanar region under a coplanar
        triangle of mesh `A`;
-     - **N-B5 test:** disjoint `!separated` non-coplanar bridge triangle `W` connecting a self-overlapping component `C1` of `B` to a
-       component `C2` coplanar with a face of mesh `D` (asserting `needed[W] == true` and bit-identical triangulation of `D`);
-     - **N-S1 test:** same-mesh non-coplanar cut passing through an interior fan vertex `v` (and shared fan-apex across two planes),
-       asserting exact `SelfIntersectingPairs`, `W.AddPoint(v)`, and `ExactMeshBoolean.IntersectingPairs >= 0`;
+     - **N-B5 cross-mesh test:** disjoint `!separated` non-coplanar bridge triangle `W` connecting a self-overlapping component `C1` of `B`
+       to a component `C2` coplanar with a face of mesh `D` (asserting `needed[W] == true` and bit-identical triangulation of `D`);
+     - **Same-mesh `touch_only` `needed` test (re-check #1):** all in mesh `A`, a certified fan cap plus a non-certified side-plane strip
+       `W2-W-W'-W''` where `W''` overlaps same-mesh `Z`, `W'` shares only a rim edge with the cap (`touch_only == true`), and mesh `B`'s `X`
+       overlaps `W2` and `W` across their flat edge (asserting `needed[W'] == false`, `{W2, W}` stays embedded, and bit-identical `Result`);
+     - **Small certified component double-walk test (re-check #2):** non-coplanar triangle `W` (same-mesh and cross-mesh) meeting a small
+       certified component (`|R| < K_min`) on the same plane as a proxied cap (asserting zero double-counting of `SelfIntersectingPairs` and
+       `arr.IntersectingPairs`);
+     - **`CoplanarBoxFilter` with empty `T.Coplanar` test (re-check #3):** certified proxy source triangle with `CoplanarBoxFilter = true` and
+       empty legacy `T.Coplanar` (verifying `ExactMeshBoolean.cs:2650-2656` and `2662` NaN-box skips are bypassed for `TrapMap` and
+       `S_nonemb(Pi)` partners);
+     - **N-S1 test:** same-mesh non-coplanar cut passing through an interior fan vertex `v` (including incoming + outgoing flat edges visiting
+       4 triangles) and shared same-mesh fan-apex across two planes (`touch_only` = 0 vs non-shared crossing), asserting exact
+       `SelfIntersectingPairs`, `W.AddPoint(v)`, and `ExactMeshBoolean.IntersectingPairs >= 0`;
      - **N-S2 test:** non-coplanar triangle `W` meeting two distinct certified proxy components on the same plane `Pi` (no duplicate walks,
        `Partners`, `Coplanar`, or pair counts);
      - **N-S3 test:** owner non-flat side receiving split points from another mesh's flat edge (zero T-junctions on `T_owner`);
      - **S4 / N-S6 tests:** non-embedded / small source triangle overlapping a certified large region (verifying `coplanar_stack` with
-       `Coplanar.Count == 0` bypassed and deduplicated partners), `ExactMeshPartition`, `StacksPerPiece` (`RecordStacks = true`),
-       `BooleanVolumeGradient` contact regions, and `ExactMeshBoolean.IntersectingPairs >= 0`;
+       deduplicated partners), `ExactMeshPartition`, `StacksPerPiece` (`RecordStacks = true`), `BooleanVolumeGradient` contact regions, and
+       `ExactMeshBoolean.IntersectingPairs >= 0`;
      - **N-S7 test:** `PreserveTriangleGroups` seam and welded coincident cross-mesh sides (both `PreDecideCoplanar = true` and `false`);
+     - **Flipped-neighbour seam test (re-check nit):** two opposite-normal coplanar triangles sharing an edge in one mesh (rejected by
+       `flat_edge`, accepted by E1 Condition 0 as `IsFlat == false`, crossed in O(1) by the walk and preserved as real constraint in `B(Pi)`);
+     - **`SelfIntersections = false` fallback test (re-check nit):** direct `ExactMeshArrangement` with `SelfIntersections = false` falls back
+       cleanly to the legacy path with identical output;
      - **S5 test:** N-ary cull with a culled `B` triangle coplanar over a kept `C` triangle;
      - **P2 / Case R test:** `Cylinder(16)` + `0.25` shift (`cB` on flat spoke, `524` tris, bit-identical);
      - **N4 test:** `CanonicalPlane` / `PointKey` provenance independence;
