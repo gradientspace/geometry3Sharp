@@ -31,6 +31,9 @@ on:
       timeout_s:
         description: 'Timeout per mesh and configuration in seconds'
         default: '400'
+      repair_mode:
+        description: 'BENCH_REPAIR mode: wrappipe (the wrap pipeline, default) or robust (MeshRobustRepair as a whole; configs of ACDE only)'
+        default: 'wrappipe'
 
 permissions:
   contents: read
@@ -54,10 +57,16 @@ jobs:
           RANGE: ${{ inputs.mesh_range }}
           IDS: ${{ inputs.ids }}
           TIMEOUT_S: ${{ inputs.timeout_s }}
+          REPAIR_MODE: ${{ inputs.repair_mode }}
         run: |
           python3 - <<'PY'
           import json, os, re, sys
           e = os.environ
+          # (the fixed list of alpha_defaults.py REPAIR_MODES; test_alpha_defaults.py checks that the two agree)
+          if e["REPAIR_MODE"] not in ("wrappipe", "robust"):
+              sys.exit("repair_mode must be wrappipe or robust")
+          if e["REPAIR_MODE"] == "robust" and re.fullmatch(r"[ACDE]*", e["CONFIGS"]) is None:
+              sys.exit("repair_mode robust reads only the configs A, C, D and E (B, F and G set variables it does not read)")
           if not re.fullmatch(r"[1-9][0-9]?", e["SHARDS"]) or not 1 <= int(e["SHARDS"]) <= 64:
               sys.exit("shards must be 1 to 64")
           if not re.fullmatch(r"[ABCDEFG]{1,7}", e["CONFIGS"]) or len(set(e["CONFIGS"])) != len(e["CONFIGS"]) or "A" not in e["CONFIGS"]:
@@ -122,12 +131,13 @@ jobs:
           SHARD: ${{ matrix.shard }}
           CONFIGS: ${{ inputs.configs }}
           TIMEOUT_S: ${{ inputs.timeout_s }}
+          REPAIR_MODE: ${{ inputs.repair_mode }}
         run: |
           # no new mesh after 310 min minus the worst case of one mesh (one timeout per configuration): the shard ends before the
           # 345 min job limit
           [ -s "$RUNNER_TEMP/ids.txt" ] || { echo "empty shard"; exit 0; }
           python3 benchmarks/MeshRepairBenchmark/alpha_defaults.py run "$RUNNER_TEMP/ids.txt" "$GITHUB_WORKSPACE/out" \
-            --configs "$CONFIGS" --timeout "$TIMEOUT_S" --deadline-min "$((310 - ${#CONFIGS} * TIMEOUT_S / 60))"
+            --configs "$CONFIGS" --timeout "$TIMEOUT_S" --deadline-min "$((310 - ${#CONFIGS} * TIMEOUT_S / 60))" --repair-mode "$REPAIR_MODE"
       - name: Shard summary
         if: always()
         run: |
