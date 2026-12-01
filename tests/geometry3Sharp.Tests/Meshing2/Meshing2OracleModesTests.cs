@@ -24,10 +24,13 @@ namespace geometry3Sharp.Tests
             new[] { "F-24/b", "F-37", "F-12/b", "F-4/a", "F-5" },
         };
 
-        // The rows of these two tests that take more than 10 s (the exact reference path is the check: F-39 alone is 7.5 s per
-        // Oracle.Check on 1188 triangles) run in the scheduled tier, Category=Nightly (CLAUDE.md, Test time; .github/workflows/nightly.yml),
-        // and not in PR or master CI. The sets are the rows measured above 10 s; the other slow rows stay in the Slow classes.
-        static readonly string[] NightlyCatalogueRows = { "F-39", "F-42", "F-24/b", "F-37" };
+        // The rows of these two tests that could pass 10 s in CI (the exact reference path is the check) run in the scheduled tier,
+        // Category=Nightly (CLAUDE.md, Test time; .github/workflows/nightly.yml), and not in PR or master CI; the other slow rows stay in
+        // the Slow classes. Measured one test at a time on 4 cores (CI about 1.75 times that), 2026-12-01, with the reference path's
+        // cofactor in-circle test: catalogue F-37 5.2 s, the other catalogue rows at most 2.3 s; corrupted F-37 9.2 s, F-39 5.0 s,
+        // F-42 4.2 s, F-4/b 4.1 s, F-24/b and F-38/d 3.7 s. Nightly keeps every row of 3.7 s or more (6.5 s or more in CI, and more
+        // under load: the Slow classes run in parallel with each other).
+        static readonly string[] NightlyCatalogueRows = { "F-37" };
         static readonly string[] NightlyCorruptedRows = { "F-39", "F-42", "F-24/b", "F-37", "F-4/b", "F-38/d" };
 
         static string[] NightlyRows(bool corrupted) => corrupted ? NightlyCorruptedRows : NightlyCatalogueRows;
@@ -282,6 +285,65 @@ namespace geometry3Sharp.Tests
                 // a moved vertex can stay within what the case allows (a large tube, a free point); the others always break the mesh
                 if (name != "vertex moved") Assert.False(Oracle.Check(row.Case.Input, bad, row.Case.Expect).Ok, id + " " + name + " was accepted");
             }
+        }
+
+        /// <summary> the whole report: every violation in order, and the counts </summary>
+        static string Full(OracleReport r) =>
+            string.Join("\n", r.Violations.Select(x => x.Kind + " " + x.Detail)) + " | " + Verdict(r) + " | global " + r.GlobalDelaunayChecked;
+
+        /// <summary>
+        /// The reference path runs its independent exact tests (the global Delaunay pass, the conformity sweeps) in parallel and reports
+        /// in the serial order: on corrupted meshes (violations of every kind; global ones on the point set F-51/b with flipped edges) the reports
+        /// are the same as with the tests one after another (Oracle.SerialReferenceForTests), in three parallel runs
+        /// </summary>
+        /// <summary> a copy with up to <paramref name="count"/> interior edges of convex quadrilaterals flipped to the other diagonal,
+        /// no two in one triangle (a valid triangulation that is not Delaunay there: local and global violations) </summary>
+        static Mesh2Output Flipped(Mesh2Output o, int count)
+        {
+            var tris = o.Triangles.Select(t => (int[])t.Clone()).ToArray();
+            var at = new Dictionary<(int, int), int>();
+            for (int i = 0; i < tris.Length; ++i) for (int j = 0; j < 3; ++j) at[(tris[i][j], tris[i][(j + 1) % 3])] = i;
+            double Or(int a, int b, int c) => (o.VX[b] - o.VX[a]) * (o.VY[c] - o.VY[a]) - (o.VY[b] - o.VY[a]) * (o.VX[c] - o.VX[a]);
+            var touched = new HashSet<int>();
+            int flipped = 0;
+            for (int i = 0; i < tris.Length && flipped < count; ++i) {
+                if (touched.Contains(i)) continue;
+                for (int j = 0; j < 3; ++j) {
+                    int a = tris[i][j], b = tris[i][(j + 1) % 3], c = tris[i][(j + 2) % 3];
+                    if (!at.TryGetValue((b, a), out int k) || touched.Contains(k)) continue;
+                    int d = tris[k].First(x => x != a && x != b);
+                    // (the quadrilateral a d b c convex, clearly: both new triangles positive with a margin)
+                    if (!(Or(c, a, d) > 1e-9 && Or(d, b, c) > 1e-9)) continue;
+                    tris[i] = new[] { c, a, d }; tris[k] = new[] { d, b, c };
+                    touched.Add(i); touched.Add(k); ++flipped;
+                    break;
+                }
+            }
+            return new Mesh2Output {
+                Status = o.Status, FailureKind = o.FailureKind, VX = o.VX, VY = o.VY, InputToVertex = o.InputToVertex, Triangles = tris,
+                Neighbours = null, Subsegments = o.Subsegments, TriangleLabels = o.TriangleLabels, BadTriangles = o.BadTriangles,
+                SteinerLimitReached = o.SteinerLimitReached };
+        }
+
+        [Theory]
+        [InlineData("F-51/b")]
+        [InlineData("F-12/a")]
+        public void ReferencePath_ParallelTests_SameReportAsSerial(string id)
+        {
+            var row = Rows.First(r => r.Id == id);
+            var output = CandidateRegistry.For(row.Case.Milestone).Run(row.Case.Input);
+            var e = row.Case.Expect.WithReference();
+            int global = 0;
+            foreach (var (name, bad) in Corrupted(output).Prepend(("none", output)).Append(("edges flipped", Flipped(output, 12)))) {
+                string serial;
+                Oracle.SerialReferenceForTests = true;
+                try { serial = Full(Oracle.Check(row.Case.Input, bad, e)); }
+                finally { Oracle.SerialReferenceForTests = false; }
+                if (serial.Contains("NotDelaunayGlobal")) ++global;
+                for (int run = 0; run < 3; ++run)
+                    Assert.True(Full(Oracle.Check(row.Case.Input, bad, e)) == serial, id + " " + name + ": run " + run + " differs from the serial one");
+            }
+            if (id == "F-51/b") Assert.True(global > 0, id + ": no corrupted mesh with a global Delaunay violation");
         }
 
         [Fact]
