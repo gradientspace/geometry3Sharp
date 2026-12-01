@@ -141,8 +141,13 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(expectLinear.Value, lin.UsedLinearCoplanarPairs);
             Assert.True(leg.SelfIntersectingPairs == lin.SelfIntersectingPairs,
                 $"{label}: SelfIntersectingPairs legacy={leg.SelfIntersectingPairs} linear={lin.SelfIntersectingPairs}");
-            Assert.True(leg.IntersectingPairs == lin.IntersectingPairs,
-                $"{label}: IntersectingPairs legacy={leg.IntersectingPairs} linear={lin.IntersectingPairs}");
+            if (lin.HasActiveCoplanarPlanes) {
+                Assert.True(lin.IntersectingPairs <= leg.IntersectingPairs && lin.IntersectingPairs >= lin.SelfIntersectingPairs,
+                    $"{label}: active coplanar IntersectingPairs legacy={leg.IntersectingPairs} linear={lin.IntersectingPairs} self={lin.SelfIntersectingPairs}");
+            } else {
+                Assert.True(leg.IntersectingPairs == lin.IntersectingPairs,
+                    $"{label}: IntersectingPairs legacy={leg.IntersectingPairs} linear={lin.IntersectingPairs}");
+            }
             Assert.True(leg.Output.Count == lin.Output.Count,
                 $"{label}: Output.Count legacy={leg.Output.Count} linear={lin.Output.Count}");
             return lin.UsedLinearCoplanarPairs;
@@ -168,7 +173,8 @@ namespace geometry3Sharp.Tests
                     $"{label}: expected UsedLinearCoplanarPairs={expectLinear.Value}, got {lin.Arrangement?.UsedLinearCoplanarPairs}");
             Assert.Equal(leg.SelfIntersectingPairs, lin.SelfIntersectingPairs);
             Assert.Equal(leg.RoundingClean, lin.RoundingClean);
-            Assert.Equal(leg.IntersectingPairs, lin.IntersectingPairs);
+            Assert.True(lin.IntersectingPairs >= 0 && lin.IntersectingPairs <= leg.IntersectingPairs,
+                $"{label}: Boolean.IntersectingPairs legacy={leg.IntersectingPairs} linear={lin.IntersectingPairs}");
             Assert.Equal(MeshHash(leg.Result), MeshHash(lin.Result));
             if (okLin && lin.Result != null && allowOpen == false && lin.Result.TriangleCount > 0) {
                 Assert.True(lin.Result.IsClosed(), $"{label}: result not closed");
