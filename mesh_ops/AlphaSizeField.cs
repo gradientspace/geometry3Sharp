@@ -12,8 +12,8 @@ namespace gs
     /// geometries and PDE-based gradient limiting", Engineering with Computers 22 (2006); the alpha_j come from the distance of the
     /// previous wrap to the input (an a posteriori error indicator, as in adaptive refinement: refine where the measured error is above the
     /// tolerance), see MeshTetrahedralization.
-    /// Read only after construction (a uniform hash grid of the samples), so thread-safe; no floating-point reduction across threads;
-    /// scaling the input and the tolerance by 2^k scales every value by 2^k exactly.
+    /// Read only after construction (a balanced BVH over in-range samples plus a linear fallback for wide/non-finite samples),
+    /// so thread-safe; no floating-point reduction across threads; scaling the input and the tolerance by 2^k scales every value by 2^k exactly.
     /// </summary>
     internal sealed class AlphaSizeField
     {
@@ -28,8 +28,15 @@ namespace gs
         readonly int[] wideItems;
         readonly double wideMinAlpha;
         readonly Vector3d wideMin, wideMax;
-        sealed class Cell { public int[] Items; public double MinAlpha; public Vector3d Min, Max; }
-        readonly Dictionary<(long, long, long), Cell> cells = new Dictionary<(long, long, long), Cell>();
+        struct BvhNode
+        {
+            public Vector3d Min, Max;
+            public double MinAlpha;
+            public int Left; // >= 0: left child index (right = Left + 1); < 0: leaf index (~Left) into bvhLeaves
+        }
+        readonly BvhNode[] bvhNodes;
+        readonly int[][] bvhLeaves;
+        const int BvhLeafSize = 8;
 
         public int FineSamples => points.Length;
 
@@ -42,7 +49,7 @@ namespace gs
         /// The cost of a query is bounded: the kept samples are thinned to one per cube of alphaMin / 2 (the smallest alpha_j in it, the first by
         /// index on a tie; the field changes by at most slope * alphaMin * sqrt(3) / 2), so the samples within the reach of a point, which lie on a
         /// surface, number at most about (2 * reach / (alphaMin / 2))^2 whatever the input (20000 samples of a gear on a long axle in one corner included),
-        /// and a grid cell whose smallest alpha plus slope times its distance from the point is not below the best so far is skipped without a visit.
+        /// and a BVH subtree whose smallest alpha plus slope times its distance from the point is not below the best so far is skipped without a visit.
         /// </remarks>
         public AlphaSizeField(Vector3d[] pos, double[] alphaJ, double alpha0, double alphaMin, double slope)
         {
@@ -76,22 +83,29 @@ namespace gs
             if (wideBest != null) keep.AddRange(wideBest.Values);
             keep.Sort();
             points = new Vector3d[keep.Count]; alphas = new double[keep.Count];
-            var lists = new Dictionary<(long, long, long), List<int>>();
+            var gridList = new List<int>(keep.Count);
             List<int> wideList = null;
             bool validCell = cell > 0 && !double.IsInfinity(cell);
             for (int k = 0; k < keep.Count; ++k) {
                 points[k] = pos[keep[k]]; alphas[k] = alphaJ[keep[k]];
-                if (validCell && TryQueryKey(points[k], out var key)) {
-                    if (!lists.TryGetValue(key, out List<int> l)) lists[key] = l = new List<int>();
-                    l.Add(k);
+                if (validCell && TryQueryKey(points[k], out _)) {
+                    gridList.Add(k);
                 } else {
                     wideList ??= new List<int>();
                     wideList.Add(k);
                 }
             }
-            foreach (var kv in lists) {
-                BuildBounds(kv.Value, out double m, out Vector3d bmin, out Vector3d bmax);
-                cells[kv.Key] = new Cell { Items = kv.Value.ToArray(), MinAlpha = m, Min = bmin, Max = bmax };
+            if (gridList.Count > 0) {
+                int[] order = gridList.ToArray();
+                var nodes = new List<BvhNode>(Math.Max(1, order.Length / (BvhLeafSize / 2) + 2));
+                var leaves = new List<int[]>(Math.Max(1, order.Length / BvhLeafSize + 1));
+                nodes.Add(default(BvhNode));
+                BuildBvh(order, 0, order.Length, 0, nodes, leaves, new AxisComparer(points));
+                bvhNodes = nodes.ToArray();
+                bvhLeaves = leaves.ToArray();
+            } else {
+                bvhNodes = new BvhNode[0];
+                bvhLeaves = new int[0][];
             }
             if (wideList != null) {
                 BuildBounds(wideList, out wideMinAlpha, out wideMin, out wideMax);
@@ -135,6 +149,57 @@ namespace gs
             }
             key = default;
             return false;
+        }
+
+        sealed class AxisComparer : IComparer<int>
+        {
+            readonly Vector3d[] pts;
+            public int Axis;
+            public AxisComparer(Vector3d[] pts) { this.pts = pts; }
+            public int Compare(int a, int b)
+            {
+                double va = Axis == 0 ? pts[a].x : (Axis == 1 ? pts[a].y : pts[a].z);
+                double vb = Axis == 0 ? pts[b].x : (Axis == 1 ? pts[b].y : pts[b].z);
+                int c = va.CompareTo(vb);
+                return c != 0 ? c : a.CompareTo(b);
+            }
+        }
+
+        void BuildBvh(int[] order, int start, int count, int nodeIdx, List<BvhNode> nodes, List<int[]> leaves, AxisComparer cmp)
+        {
+            double minAlpha = double.MaxValue;
+            Vector3d bmin = new Vector3d(double.MaxValue, double.MaxValue, double.MaxValue);
+            Vector3d bmax = new Vector3d(-double.MaxValue, -double.MaxValue, -double.MaxValue);
+            int end = start + count;
+            for (int i = start; i < end; ++i) {
+                int k = order[i];
+                if (alphas[k] < minAlpha) minAlpha = alphas[k];
+                Vector3d p = points[k];
+                if (p.x < bmin.x) bmin.x = p.x; if (p.x > bmax.x) bmax.x = p.x;
+                if (p.y < bmin.y) bmin.y = p.y; if (p.y > bmax.y) bmax.y = p.y;
+                if (p.z < bmin.z) bmin.z = p.z; if (p.z > bmax.z) bmax.z = p.z;
+            }
+            if (count <= BvhLeafSize) {
+                var leaf = new int[count];
+                Array.Copy(order, start, leaf, 0, count);
+                int leafIdx = leaves.Count;
+                leaves.Add(leaf);
+                nodes[nodeIdx] = new BvhNode { Min = bmin, Max = bmax, MinAlpha = minAlpha, Left = ~leafIdx };
+                return;
+            }
+            // Half-spans avoid double overflow on wide coordinates and scale exactly by 2^k.
+            double dx = 0.5 * bmax.x - 0.5 * bmin.x;
+            double dy = 0.5 * bmax.y - 0.5 * bmin.y;
+            double dz = 0.5 * bmax.z - 0.5 * bmin.z;
+            cmp.Axis = dx >= dy && dx >= dz ? 0 : (dy >= dz ? 1 : 2);
+            Array.Sort(order, start, count, cmp);
+            int leftCount = count / 2;
+            int leftIdx = nodes.Count;
+            nodes.Add(default(BvhNode));
+            nodes.Add(default(BvhNode));
+            nodes[nodeIdx] = new BvhNode { Min = bmin, Max = bmax, MinAlpha = minAlpha, Left = leftIdx };
+            BuildBvh(order, start, leftCount, leftIdx, nodes, leaves, cmp);
+            BuildBvh(order, start + leftCount, count - leftCount, leftIdx + 1, nodes, leaves, cmp);
         }
 
         // |d| without overflow/underflow of the squares: the plain norm when d2 is normal, else the norm of d / max|d_i| times max|d_i|.
@@ -185,44 +250,46 @@ namespace gs
                 return alpha0;
             double best = alpha0, r2 = radius * radius;
             bool normalR2 = r2 >= MinNormal && !double.IsInfinity(r2);
-            if (cells.Count > 0 && cell > 0 && !double.IsInfinity(cell)) {
-                double fx0 = Math.Floor(ExactInterval.Down(ExactInterval.Down(x.x - radius) / cell));
-                double fx1 = Math.Floor(ExactInterval.Up(ExactInterval.Up(x.x + radius) / cell));
-                double fy0 = Math.Floor(ExactInterval.Down(ExactInterval.Down(x.y - radius) / cell));
-                double fy1 = Math.Floor(ExactInterval.Up(ExactInterval.Up(x.y + radius) / cell));
-                double fz0 = Math.Floor(ExactInterval.Down(ExactInterval.Down(x.z - radius) / cell));
-                double fz1 = Math.Floor(ExactInterval.Up(ExactInterval.Up(x.z + radius) / cell));
-                // Clamp the query window to the representable grid range; anything outside has no cells in the grid.
-                long lim = (long)QueryIndexLimit;
-                if (!(fx1 < -lim || fx0 > lim || fy1 < -lim || fy0 > lim || fz1 < -lim || fz0 > lim)
-                    && !double.IsNaN(fx0) && !double.IsNaN(fx1) && !double.IsNaN(fy0) && !double.IsNaN(fy1) && !double.IsNaN(fz0) && !double.IsNaN(fz1)) {
-                    long x0 = fx0 <= -lim ? -lim : (long)fx0, x1 = fx1 >= lim ? lim : (long)fx1;
-                    long y0 = fy0 <= -lim ? -lim : (long)fy0, y1 = fy1 >= lim ? lim : (long)fy1;
-                    long z0 = fz0 <= -lim ? -lim : (long)fz0, z1 = fz1 >= lim ? lim : (long)fz1;
-                    if (x1 - x0 <= 16 && y1 - y0 <= 16 && z1 - z0 <= 16) {
-                        for (long i = x0; i <= x1; ++i)
-                            for (long j = y0; j <= y1; ++j)
-                                for (long k = z0; k <= z1; ++k) {
-                                    if (!cells.TryGetValue((i, j, k), out Cell c)) continue;
-                                    VisitItems(x, c.Items, c.MinAlpha, c.Min, c.Max, normalR2, r2, ref best, ref visited);
-                                }
-                    } else {
-                        for (int m = 0; m < points.Length; ++m)
-                            VisitOne(x, m, normalR2, r2, ref best, ref visited);
-                        return best;
-                    }
-                }
-            }
+            if (bvhNodes.Length > 0 && !(NodeLowerBound(x, bvhNodes[0].MinAlpha, bvhNodes[0].Min, bvhNodes[0].Max) >= best))
+                VisitBvh(0, ref x, normalR2, r2, ref best, ref visited);
             if (wideItems.Length > 0)
                 VisitItems(x, wideItems, wideMinAlpha, wideMin, wideMax, normalR2, r2, ref best, ref visited);
             return best;
         }
 
-        void VisitItems(Vector3d x, int[] items, double minAlpha, Vector3d bmin, Vector3d bmax, bool normalR2, double r2, ref double best, ref int visited)
+        double NodeLowerBound(Vector3d x, double minAlpha, Vector3d bmin, Vector3d bmax)
         {
             double boxDist = BoxDistanceLower(x, bmin, bmax);
             double lower = ExactInterval.Down(minAlpha + ExactInterval.Down(slope * boxDist));
-            if (lower >= best) return;
+            return lower;
+        }
+
+        void VisitBvh(int idx, ref Vector3d x, bool normalR2, double r2, ref double best, ref int visited)
+        {
+            ref BvhNode n = ref bvhNodes[idx];
+            if (n.Left < 0) {
+                int[] items = bvhLeaves[~n.Left];
+                for (int i = 0; i < items.Length; ++i)
+                    VisitOne(x, items[i], normalR2, r2, ref best, ref visited);
+                return;
+            }
+            int l = n.Left, r = l + 1;
+            ref BvhNode nl = ref bvhNodes[l];
+            ref BvhNode nr = ref bvhNodes[r];
+            double ll = NodeLowerBound(x, nl.MinAlpha, nl.Min, nl.Max);
+            double lr = NodeLowerBound(x, nr.MinAlpha, nr.Min, nr.Max);
+            if (ll <= lr) {
+                if (!(ll >= best)) VisitBvh(l, ref x, normalR2, r2, ref best, ref visited);
+                if (!(lr >= best)) VisitBvh(r, ref x, normalR2, r2, ref best, ref visited);
+            } else {
+                if (!(lr >= best)) VisitBvh(r, ref x, normalR2, r2, ref best, ref visited);
+                if (!(ll >= best)) VisitBvh(l, ref x, normalR2, r2, ref best, ref visited);
+            }
+        }
+
+        void VisitItems(Vector3d x, int[] items, double minAlpha, Vector3d bmin, Vector3d bmax, bool normalR2, double r2, ref double best, ref int visited)
+        {
+            if (NodeLowerBound(x, minAlpha, bmin, bmax) >= best) return;
             foreach (int m in items)
                 VisitOne(x, m, normalR2, r2, ref best, ref visited);
         }
