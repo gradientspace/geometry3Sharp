@@ -1354,17 +1354,17 @@ namespace g3
                     continue;
                 activeCount++;
                 if (tr.LeftP >= 0 && tr.RightP >= 0 && PlaneRef.LexCompare(arr, tr.LeftP, tr.RightP) >= 0) {
-                    error = "Trapezoid " + t + " does not satisfy LeftP <_lex RightP.";
+                    error = "Trapezoid does not satisfy LeftP <_lex RightP.";
                     return false;
                 }
                 int triFromBottom = tr.BottomEdge >= 0 ? edges[tr.BottomEdge].AboveTri : -1;
                 int triFromTop = tr.TopEdge >= 0 ? edges[tr.TopEdge].BelowTri : -1;
                 if (triFromBottom != triFromTop || tr.TriangleId != triFromBottom) {
-                    error = "Trapezoid " + t + " has mismatched top/bottom triangle ownership (" + triFromBottom + " vs " + triFromTop + ").";
+                    error = "Trapezoid has mismatched top/bottom triangle ownership.";
                     return false;
                 }
                 if (tr.LeafNode < 0 || tr.LeafNode >= nodes.Length || nodes[tr.LeafNode].Kind != KindLeaf || nodes[tr.LeafNode].Ref != t) {
-                    error = "Trapezoid " + t + " leaf back-pointer is invalid.";
+                    error = "Trapezoid leaf back-pointer is invalid.";
                     return false;
                 }
                 if (check_right_neighbor(t, tr.UpperRight, out error) == false) return false;
@@ -1373,7 +1373,7 @@ namespace g3
                 if (check_left_neighbor(t, tr.LowerLeft, out error) == false) return false;
             }
             if (activeCount != TrapezoidCount) {
-                error = "Active trapezoid count mismatch (" + activeCount + " vs " + TrapezoidCount + ").";
+                error = "Active trapezoid count mismatch.";
                 return false;
             }
 
@@ -1382,7 +1382,7 @@ namespace g3
             for (int i = 0; i < depth.Length; ++i) depth[i] = -1;
             int recomputedMax = verify_dag_depth(0, 0, depth);
             if (recomputedMax != MaxDepth) {
-                error = "DAG MaxDepth mismatch (" + recomputedMax + " vs " + MaxDepth + ").";
+                error = "DAG MaxDepth mismatch.";
                 return false;
             }
             return true;
@@ -1393,11 +1393,11 @@ namespace g3
             error = null;
             if (nb < 0) return true;
             if (nb >= traps.Length || traps[nb].Active == false) {
-                error = "Trapezoid " + t + " references inactive right neighbor " + nb + ".";
+                error = "Trapezoid references inactive right neighbor.";
                 return false;
             }
             if (traps[nb].UpperLeft != t && traps[nb].LowerLeft != t) {
-                error = "Trapezoid " + t + " right neighbor " + nb + " does not point back.";
+                error = "Trapezoid right neighbor does not point back.";
                 return false;
             }
             return true;
@@ -1408,11 +1408,11 @@ namespace g3
             error = null;
             if (nb < 0) return true;
             if (nb >= traps.Length || traps[nb].Active == false) {
-                error = "Trapezoid " + t + " references inactive left neighbor " + nb + ".";
+                error = "Trapezoid references inactive left neighbor.";
                 return false;
             }
             if (traps[nb].UpperRight != t && traps[nb].LowerRight != t) {
-                error = "Trapezoid " + t + " left neighbor " + nb + " does not point back.";
+                error = "Trapezoid left neighbor does not point back.";
                 return false;
             }
             return true;
@@ -2066,29 +2066,8 @@ namespace g3
             public int Right;
         }
 
-        sealed class CentreComparer : IComparer<int>
-        {
-            readonly Vector3d[] min;
-            readonly Vector3d[] max;
-            readonly int[] edgeOf;
-            readonly int axis;
-
-            public CentreComparer(Vector3d[] min, Vector3d[] max, int[] edgeOf, int axis)
-            {
-                this.min = min;
-                this.max = max;
-                this.edgeOf = edgeOf;
-                this.axis = axis;
-            }
-
-            public int Compare(int x, int y)
-            {
-                double cx = min[x][axis] + max[x][axis], cy = min[y][axis] + max[y][axis];
-                if (cx < cy) return -1;
-                if (cx > cy) return 1;
-                return edgeOf[x].CompareTo(edgeOf[y]);
-            }
-        }
+        static double min_d(double a, double b) { return a < b ? a : b; }
+        static double max_d(double a, double b) { return a > b ? a : b; }
 
         readonly List<Node> nodes = new List<Node>();
         readonly int[] leafEdges;
@@ -2104,10 +2083,11 @@ namespace g3
         {
             int n = edgeIdx.Length;
             var order = new int[n];
+            var scratch = new int[n];
             for (int i = 0; i < n; ++i)
                 order[i] = i;
             if (n > 0)
-                build(order, 0, n, edgeIdx, min, max);
+                build(order, scratch, 0, n, edgeIdx, min, max);
             leafEdges = new int[n];
             leafMin = new Vector3d[n];
             leafMax = new Vector3d[n];
@@ -2144,19 +2124,46 @@ namespace g3
                 ExactMeshArrangement.InputTriangle t = arr.Triangles[ce.AboveTri >= 0 ? ce.AboveTri : ce.BelowTri];
                 Vector3d p = corner_position(t, ce.P), q = corner_position(t, ce.Q);
                 edgeIdx.Add(e);
-                mins.Add(new Vector3d(Math.Min(p.x, q.x), Math.Min(p.y, q.y), Math.Min(p.z, q.z)));
-                maxs.Add(new Vector3d(Math.Max(p.x, q.x), Math.Max(p.y, q.y), Math.Max(p.z, q.z)));
+                mins.Add(new Vector3d(min_d(p.x, q.x), min_d(p.y, q.y), min_d(p.z, q.z)));
+                maxs.Add(new Vector3d(max_d(p.x, q.x), max_d(p.y, q.y), max_d(p.z, q.z)));
             }
             return new CoplanarBoundaryTree(edgeIdx.ToArray(), mins.ToArray(), maxs.ToArray());
         }
 
-        int build(int[] order, int lo, int hi, int[] edgeIdx, Vector3d[] min, Vector3d[] max)
+        static int cmp_centre(int x, int y, Vector3d[] min, Vector3d[] max, int[] edgeOf, int axis)
+        {
+            double cx = min[x][axis] + max[x][axis], cy = min[y][axis] + max[y][axis];
+            if (cx < cy) return -1;
+            if (cx > cy) return 1;
+            return edgeOf[x].CompareTo(edgeOf[y]);
+        }
+
+        static void merge_sort_order(int[] a, int[] buf, int lo, int hi, Vector3d[] min, Vector3d[] max, int[] edgeOf, int axis)
+        {
+            if (hi - lo <= 1)
+                return;
+            int mid = lo + ((hi - lo) >> 1);
+            merge_sort_order(a, buf, lo, mid, min, max, edgeOf, axis);
+            merge_sort_order(a, buf, mid, hi, min, max, edgeOf, axis);
+            int i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (cmp_centre(a[i], a[j], min, max, edgeOf, axis) <= 0)
+                    buf[k++] = a[i++];
+                else
+                    buf[k++] = a[j++];
+            }
+            while (i < mid) buf[k++] = a[i++];
+            while (j < hi) buf[k++] = a[j++];
+            for (int p = lo; p < hi; ++p) a[p] = buf[p];
+        }
+
+        int build(int[] order, int[] scratch, int lo, int hi, int[] edgeIdx, Vector3d[] min, Vector3d[] max)
         {
             Vector3d bmin = min[order[lo]], bmax = max[order[lo]];
             for (int i = lo + 1; i < hi; ++i) {
                 Vector3d a = min[order[i]], b = max[order[i]];
-                bmin = new Vector3d(Math.Min(bmin.x, a.x), Math.Min(bmin.y, a.y), Math.Min(bmin.z, a.z));
-                bmax = new Vector3d(Math.Max(bmax.x, b.x), Math.Max(bmax.y, b.y), Math.Max(bmax.z, b.z));
+                bmin = new Vector3d(min_d(bmin.x, a.x), min_d(bmin.y, a.y), min_d(bmin.z, a.z));
+                bmax = new Vector3d(max_d(bmax.x, b.x), max_d(bmax.y, b.y), max_d(bmax.z, b.z));
             }
             int self = nodes.Count;
             nodes.Add(new Node { Min = bmin, Max = bmax, Lo = lo, Hi = hi, Left = -1, Right = -1 });
@@ -2164,10 +2171,10 @@ namespace g3
                 return self;
             double ex = bmax.x - bmin.x, ey = bmax.y - bmin.y, ez = bmax.z - bmin.z;
             int axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ez ? 1 : 2);
-            Array.Sort(order, lo, hi - lo, new CentreComparer(min, max, edgeIdx, axis));
+            merge_sort_order(order, scratch, lo, hi, min, max, edgeIdx, axis);
             int mid = lo + ((hi - lo) >> 1);
-            int left = build(order, lo, mid, edgeIdx, min, max);
-            int right = build(order, mid, hi, edgeIdx, min, max);
+            int left = build(order, scratch, lo, mid, edgeIdx, min, max);
+            int right = build(order, scratch, mid, hi, edgeIdx, min, max);
             Node nd = nodes[self];
             nd.Left = left;
             nd.Right = right;
@@ -2180,6 +2187,25 @@ namespace g3
             return amin.x <= b.Max.x && b.Min.x <= amax.x
                 && amin.y <= b.Max.y && b.Min.y <= amax.y
                 && amin.z <= b.Max.z && b.Min.z <= amax.z;
+        }
+
+        static void merge_sort_ints(List<int> list, int[] buf, int lo, int hi, int offset)
+        {
+            if (hi - lo <= 1)
+                return;
+            int mid = lo + ((hi - lo) >> 1);
+            merge_sort_ints(list, buf, lo, mid, offset);
+            merge_sort_ints(list, buf, mid, hi, offset);
+            int i = lo, j = mid, k = lo - offset;
+            while (i < mid && j < hi) {
+                if (list[i] <= list[j])
+                    buf[k++] = list[i++];
+                else
+                    buf[k++] = list[j++];
+            }
+            while (i < mid) buf[k++] = list[i++];
+            while (j < hi) buf[k++] = list[j++];
+            for (int p = lo; p < hi; ++p) list[p] = buf[p - offset];
         }
 
         /// <summary>
@@ -2208,7 +2234,9 @@ namespace g3
                     stack.Push(nd.Left);
                 }
             }
-            hits.Sort(first, hits.Count - first, null);
+            int added = hits.Count - first;
+            if (added > 1)
+                merge_sort_ints(hits, new int[added], first, hits.Count, first);
         }
     }
 
@@ -2271,7 +2299,7 @@ namespace g3
         readonly CoplanarTrapMap map;
         readonly CoplanarBoundaryTree bd;
         readonly Dictionary<long, int> edgeByKey;
-        readonly Func<int, bool> isProxied;
+        readonly bool[] isProxied;
         readonly Dictionary<int, int> proxiedDegree;
 
         public CoplanarEmbeddingResult Embedding { get { return emb; } }
@@ -2279,7 +2307,7 @@ namespace g3
         public CoplanarTrapMap TrapMap { get { return map; } }
 
         CoplanarRegionIndex(
-            ExactMeshArrangement arr, CoplanarEmbeddingResult emb, CoplanarTrapMap map, Func<int, bool> isProxied)
+            ExactMeshArrangement arr, CoplanarEmbeddingResult emb, CoplanarTrapMap map, bool[] isProxied)
         {
             this.arr = arr;
             this.emb = emb;
@@ -2306,20 +2334,20 @@ namespace g3
             int n = 0;
             IReadOnlyList<VertexWedge> fan = emb.VertexFan(v);
             for (int i = 0; i < fan.Count; ++i)
-                if (isProxied(fan[i].TriIndex))
+                if (isProxied[fan[i].TriIndex])
                     n++;
             proxiedDegree[v] = n;
         }
 
         /// <summary>
         /// Builds the index for a certified embedding. Returns null if the trapezoidal map exceeds its depth cap in every seed attempt
-        /// (the caller then treats (m, Pi) as not certified, 10.4). isProxied (may be null = all) selects the triangles that count in
-        /// DegreeProxied / VisitedProxied.
+        /// (the caller then treats (m, Pi) as not certified, 10.4). isProxied (may be null = all; else indexed by triangle index)
+        /// selects the triangles that count in DegreeProxied / VisitedProxied.
         /// </summary>
         public static CoplanarRegionIndex TryBuild(
             ExactMeshArrangement arr,
             CoplanarEmbeddingResult emb,
-            Func<int, bool> isProxied = null,
+            bool[] isProxied = null,
             int depthCap = -1,
             int maxAttempts = CoplanarTrapMap.DefaultMaxSeedAttempts)
         {
@@ -2476,20 +2504,41 @@ namespace g3
         CoplanarWalkResult walk(bool line, int a, int b, in AxisAlignedBox3d queryBox)
         {
             var visited = new HashSet<int>();
+            var visitedList = new List<int>();
             var triStack = new Stack<int>();
             var vertices = new HashSet<int>();
+            var vertexList = new List<int>();
             var vertexStack = new Stack<int>();
             var edgeDone = new HashSet<int>();
 
             void visit(int t)
             {
-                if (t >= 0 && visited.Add(t))
+                if (t >= 0 && visited.Add(t)) {
+                    visitedList.Add(t);
                     triStack.Push(t);
+                }
             }
             void vertex(int v)
             {
-                if (vertices.Add(v))
+                if (vertices.Add(v)) {
+                    vertexList.Add(v);
                     vertexStack.Push(v);
+                }
+            }
+            void seed(TrapLocation loc)
+            {
+                switch (loc.Kind) {
+                    case TrapLocationKind.Interior:
+                        visit(loc.Triangle);
+                        break;
+                    case TrapLocationKind.Edge:
+                        visit(loc.TriA);
+                        visit(loc.TriB);
+                        break;
+                    case TrapLocationKind.Vertex:
+                        vertex(loc.VertexId);
+                        break;
+                }
             }
 
             int cmpAB = pr.LexCompare(arr, a, b);
@@ -2499,10 +2548,9 @@ namespace g3
 
             // 1. seeds: the located endpoints and the boundary edges that meet S
             if (line == false) {
-                TrapLocation la = map.Locate(arr, a);
-                seed(la, visit, vertex);
+                seed(map.Locate(arr, a));
                 if (isPoint == false)
-                    seed(map.Locate(arr, b), visit, vertex);
+                    seed(map.Locate(arr, b));
             }
             var cands = new List<int>();
             bd.Query(in queryBox, cands);
@@ -2555,14 +2603,12 @@ namespace g3
                 }
             }
 
-            var visitedList = new List<int>(visited);
             visitedList.Sort();
-            var vertexList = new List<int>(vertices);
             vertexList.Sort();
             var seen = new Dictionary<int, int>(vertexList.Count);
             var seenProxied = new Dictionary<int, int>(vertexList.Count);
             foreach (int t in visitedList) {
-                bool px = isProxied == null || isProxied(t);
+                bool px = isProxied == null || isProxied[t];
                 Index3i c = arr.Triangles[t].Corners;
                 for (int k = 0; k < 3; ++k) {
                     if (vertices.Contains(c[k]) == false)
@@ -2586,22 +2632,6 @@ namespace g3
                 events.Add(new CoplanarWalkVertexEvent(v, deg, degP, vis, visP));
             }
             return new CoplanarWalkResult(visitedList, events);
-        }
-
-        static void seed(TrapLocation loc, Action<int> visit, Action<int> vertex)
-        {
-            switch (loc.Kind) {
-                case TrapLocationKind.Interior:
-                    visit(loc.Triangle);
-                    break;
-                case TrapLocationKind.Edge:
-                    visit(loc.TriA);
-                    visit(loc.TriB);
-                    break;
-                case TrapLocationKind.Vertex:
-                    vertex(loc.VertexId);
-                    break;
-            }
         }
     }
 }

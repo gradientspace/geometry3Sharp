@@ -191,7 +191,13 @@ namespace geometry3Sharp.Tests
             f.Pr = CoplanarPlaneRef.FromTriangle(arr, f.Tris[0]);
             f.Emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, f.Pr, f.Tris);
             Assert.True(f.Emb.IsEmbedded, "fixture must be certified: " + f.Emb.Failure);
-            f.Index = CoplanarRegionIndex.TryBuild(arr, f.Emb, proxied);
+            bool[] proxiedMask = null;
+            if (proxied != null) {
+                proxiedMask = new bool[arr.Triangles.Count];
+                for (int t = 0; t < arr.Triangles.Count; ++t)
+                    proxiedMask[t] = proxied(t);
+            }
+            f.Index = CoplanarRegionIndex.TryBuild(arr, f.Emb, proxiedMask);
             Assert.NotNull(f.Index);
             var verts = new List<int>();
             var seen = new HashSet<int>();
@@ -555,7 +561,9 @@ namespace geometry3Sharp.Tests
             Parallel.For(0, jobs.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => parallel[k] = Run(jobs[k]));
             Assert.Equal(serial, parallel);                               // serial == parallel
             // the index is a pure function of the embedding: a second index gives the same walks
-            CoplanarRegionIndex other = CoplanarRegionIndex.TryBuild(f.Arr, f.Emb, t => t % 2 == 0);
+            var mask2 = new bool[f.Arr.Triangles.Count];
+            for (int t = 0; t < mask2.Length; ++t) mask2[t] = t % 2 == 0;
+            CoplanarRegionIndex other = CoplanarRegionIndex.TryBuild(f.Arr, f.Emb, mask2);
             Assert.Equal(f.Index.BoundaryTree.NodeCount, other.BoundaryTree.NodeCount);
             Assert.Equal(serial[0], Describe(jobs[0].Item3 ? other.WalkLine(f.Pool[jobs[0].Item1], f.Pool[jobs[0].Item2], f.MeshBox)
                 : other.WalkSegment(f.Pool[jobs[0].Item1], f.Pool[jobs[0].Item2], BoxOf(f, jobs[0].Item1, jobs[0].Item2))));
