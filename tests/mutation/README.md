@@ -766,6 +766,30 @@ break of 58 and is open; the thresholds are unchanged and the first full run on 
 - the tolerance dedupes of `collect_violated_umbrella_planes`, the rim planes and `add_unique_dir` (3, above),
   `rim_cuts_umbrella` (2).
 
+Third round (1 December 2026; local, pre-merge, at d1646b08 before #2060, one shard at a time, additional-timeout 30 s):
+- **Timeout 30 s instead of 10 s** for `mitered-offset-1` .. `-6`. With 10 s the shards' test runs had grown (143 tests in the
+  filter after #1926 and #2022) so that a surviving mutant met the limit. Stryker used 71 s per run (1.5 x the 41 s initial run +
+  10 s), and a survivor's run took 60 to 70 s under concurrency 2. A probe of line 2362 alone: `n.Dot(n1) >= CoplanarDotThreshold`
+  ran 71.4 s and counted as a timeout, i.e. killed, while by hand it passes all 143 tests in 27 s like the original. So shard 5
+  showed 77.45 % (185 / 76 / 40 / 36) with 10 s and 56.08 % (185 / 4 / 112 / 36) with 30 s. The 4 timeouts left are real loops
+  (`B /= 2.0` in the box doubling, `--k`).
+- **Scores with 30 s:** `mitered-offset-1` 70.82 % (break 64), `-2` 73.04 % (break 63), `-5` 56.08 % (break 58) before the tests
+  below, `-6` 84.48 % (break 58). `-3` and `-4` were not run (stopped for the budget); the master run decides.
+- **New tests** (each from the documented construction; hand-checked kills):
+  - `ClampedKnifeCorners_WithoutANormalAxis_AreCappedAcrossTheNegatedEdgeSum`: the negated edge sum axis (2 kills);
+  - `ClampedKnifeEdgeEnd_CornerIsCutAcrossItsProtrudingVertex`: the final clamp of step 6 (6 kills);
+  - `BoxWithSplitEdges_MidEdgeVertices_GetNoCornerPiece`: the corner refusal for two face planes (1 kill, was not covered).
+  With them, shard 5 is about 198 / 337 = 58.75 % (estimated from the hand-checked kills).
+- **Screening:** all 148 survivors and uncovered mutants of shard 5 were applied one at a time against 120 procedural inputs.
+  48 change some result, most of them by less than 1e-6 d. The step 3b oblique caps and `is_true_outer_apex` change clamped
+  polytopes by 3 to 8e-3 d. No exact expectation for them follows from the construction: the reach along the apex direction
+  depends on the neighbouring pieces, up to 2.9 times the corner's own cut. They stay open.
+- **The tolerance dedupes** (clip planes, rim planes, `add_unique_dir`) stay survivors, with no disable comment. Over 336 runs
+  (short-edge polytopes, folds of 1e-9 to 3e-6 rad, clamped, Inward, DoubleSided sheets), the clip-plane dedupe is reached,
+  and its mutant leaves every result bit-identical: the union hides the extra near-coplanar clip. The other two are never reached.
+- **Found on the way:** #2051, an Outward refusal of a convex polytope with a 3e-6 rad fold, fixed by #2060. The NotClosed cases
+  of the probe came from its own 1e-9 weld of 1e-9 and 1e-7 rad folds, an artefact of the probe.
+
 Shards 1 and 3 were run again after the tests of this PR (`ValidationMessages_...`, `VerifyResultDistances_RimExemption_...`,
 `SplitClosedAndOpenComponents_...`); before them they scored 64.89 % and 58.32 %. The timeouts depend on the load of the machine
 (shard 1: 38 in the first run with the other shard beside it, 9 in the second), so a score with many timeouts (shard 2) can
