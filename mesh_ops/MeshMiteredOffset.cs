@@ -2231,19 +2231,28 @@ namespace gs
             double sumLen = sum.Length;
             if (sumLen > 1e-12) {
                 Vector3d u = sum / sumLen;
-                double cosAlpha = MathUtil.Clamp(u.Dot(n1), 1e-15, 1.0);
+                // (#2051) the miter and bevel points are computed from the two normals in a fixed order (the lexicographically smaller one first), whichever of them the caller
+                // lists first: the wedges of two collinear edges that meet at a vertex (a straight crease of two coplanar patches with a vertex in its middle) list the faces in
+                // either order, and u . n1 and u . n2 differ in the last bit; the cap they share at that vertex then differed by an ulp, and the exact union kept the
+                // hair-thin membrane between the two caps, a result vertex on the input surface
+                bool swapped = n2.x < n1.x || (n2.x == n1.x && (n2.y < n1.y || (n2.y == n1.y && n2.z < n1.z)));
+                Vector3d m1 = swapped ? n2 : n1;
+                double cosAlpha = MathUtil.Clamp(u.Dot(m1), 1e-15, 1.0);
                 double miterRatio = 1.0 / cosAlpha;
                 if (miterRatio <= miterLimit) {
                     profile.Add((d * miterRatio) * u);
                 } else {
                     double sinAlpha = Math.Sqrt(Math.Max(0.0, 1.0 - cosAlpha * cosAlpha));
-                    Vector3d w = n1 - cosAlpha * u;
+                    Vector3d w = m1 - cosAlpha * u;
                     double wLen = w.Length;
                     double s = sinAlpha > 1e-12 ? (1.0 - miterLimit * cosAlpha) / sinAlpha : 0.0;
                     if (sinAlpha > 1e-12 && wLen > 1e-12 && s > Math.Min(1e-7 * miterLimit, 1e-6)) {
                         w /= wLen;
-                        Vector3d b1 = d * (miterLimit * u + s * w);
-                        Vector3d b2 = d * (miterLimit * u - s * w);
+                        // (b1 is near the smaller normal, b2 near the other: the profile lists the one near n1 first)
+                        Vector3d bSmall = d * (miterLimit * u + s * w);
+                        Vector3d bLarge = d * (miterLimit * u - s * w);
+                        Vector3d b1 = swapped ? bLarge : bSmall;
+                        Vector3d b2 = swapped ? bSmall : bLarge;
                         // Guard against double-precision rounding collapse at either endpoint (pa or pb) when d is near
                         // MinRelativeDistance: check all three fan triangles at both pa and pb symmetrically, falling back
                         // to the single-vertex bevel apex (d * miterLimit) * u instead of dropping the edge wedge.
