@@ -40,6 +40,7 @@ namespace geometry3Sharp.Tests
         }
 
         // the cases of the issue at the default cell: the part is thin (0.03, 0.02, 0.01), exists, and a finer grid finds it exactly
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Theory]
         [InlineData(-0.22)]
         [InlineData(-0.235)]
@@ -67,6 +68,7 @@ namespace geometry3Sharp.Tests
         }
 
         // inputs that were not Empty before keep their mesh bit for bit (pinned on master), and pay nothing: the same cell
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Theory]
         [InlineData("box", 0.1, 0.25, 0.0, "16156 97284B07F8495B7D", 0.025)]
         [InlineData("box", -0.1, 0.25, 0.0, "5056 F683297DA1AB0359", 0.025)]

@@ -100,6 +100,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: contouring-and-offsets#marching-cubes
         [Theory]
         [InlineData(false, false)]
         [InlineData(false, true)]
@@ -194,6 +195,7 @@ namespace geometry3Sharp.Tests
             public double Value(ref Vector3d p) => p[axis] - 0.5;
         }
 
+        // Guide claim: contouring-and-offsets#marching-cubes
         [Theory]
         [InlineData(0, false)]
         [InlineData(1, false)]

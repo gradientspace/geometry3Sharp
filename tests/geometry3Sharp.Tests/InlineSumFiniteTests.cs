@@ -41,7 +41,11 @@ namespace geometry3Sharp.Tests
         {
             var off = new Vector3d(offsetXY, offsetXY, offsetZ);
             Assert.False(new ClothSimulationFilter(Terrain(scale, off)).Compute());
-            Assert.False(new TerrainDualContouring(Terrain(scale, off)).Compute());
+            // (the points pass the per-component check and the grid is sampled, FinestCells > 0, before the refusal; an overflowing sum
+            // check skipped every point, no grid at all. The grid at 32 cells, not 256: the same path, 1.6 s became 0.01 s, #1928)
+            var dc = new TerrainDualContouring(Terrain(scale, off)) { GridResolution = 32 };
+            Assert.False(dc.Compute());
+            Assert.True(dc.FinestCells > 0);
             Assert.False(new PrimitiveFit3(Sphere(scale, off).Vertices().ToList()).Compute());
             // (measured since #731, on copies scaled by a power of two)
             var h = new MeshHausdorffDistance(Sphere(scale, off), Sphere(scale * 1.01, off));

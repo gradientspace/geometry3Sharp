@@ -462,6 +462,7 @@ term in exact arithmetic: only kept faces contribute. `BooleanVolumeGradient` ex
   `CenterOfMassGradient`, `CentralSecondMomentGradient` and `InertiaTensorGradient`) stay alive after `Compute()` for
   as long as the `BooleanVolumeGradient` instance does; drop the instance to free them. The helpers are 2^k
   bit-identical down to about `2^-511`, where the volume accumulator turns subnormal (as the volume gradient does).
+- **Unrounded optimization loops (`ExactMeshBoolean.SkipMeshOutput = true`):** stops `Compute()` after exact classification, skipping planar simplification, mesh assembly, and `SafeRounding`. `Result` (and `Rounding` / provenance) stay `null` with `Status == Success`, while the retained arrangement feeds `BooleanVolumeGradient` directly. Requires `RetainClassification = true` (otherwise `Status == InvalidInput`).
 - Command line & MCP: `g3cli boolean ... --moments-gradient out.json [--se3-pivot "x,y,z"]`
   ([mesh commands](../../tools/g3cli/docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot)).
 
@@ -778,6 +779,31 @@ Both `ExactMeshBoolean` and `SolidBooleanPipeline` keep triangle groups and face
 - **`MeshAttributeTransfer`**: evaluates or transfers vertex UVs, normals (flipped when `Reversed` is true), and colors using local-frame barycentric coordinates shifted to each source triangle's first corner and scaled by exact powers of two (avoiding catastrophic cancellation at UTM coordinates and extreme scales). Set `AttributeTransferOptions.SplitAttributeSeams = true` to split shared vertices along UV, normal, color, or triangle-group seams at identical 3D positions so attributes do not bleed across sharp creases or material interfaces; because splitting duplicates vertices along seams, it opens seam edges (and can create bowtie vertices at multi-seam corners) and should be run as a rendering/export post-pass rather than before further solid booleans.
 
 - **Example:** [BooleanAttributeTransferExample.cs](../examples/BooleanAttributeTransferExample.cs): a difference with group offsets and provenance, then `MeshAttributeTransfer.Transfer` with seam splitting. The overloads with `out int refusedCorners` (`Transfer`, `ApplyCornerAttributes`) report the corners that `DMesh3.SetTriangle` refused to move to their split vertex (such a corner keeps the original vertex and so the attributes of the first cluster); it is 0 on a valid manifold mesh.
+
+---
+
+## Exact Multi-Material Partition (`ExactMeshPartition`)
+
+- **Namespace & class:** `g3.ExactMeshPartition` (with `g3.PartitionMaterialRule`, `g3.PartitionStatus`, `g3.MaterialVolumeInterval`, `g3.SharedThreeWitness`)
+- **Input / mutability:** Read-only `IReadOnlyList<DMesh3>` of closed solid meshes; outputs a conformal shared-vertex non-manifold complex (`Complex` as `NTMesh3`), per-triangle `InterfaceMaterials` (`(BackMaterial, FrontMaterial)` with `BackMaterial > FrontMaterial >= 0`), certified outward-rounded exact unrounded per-material volume intervals (`ExactMaterialVolumes`), and closed 2-manifold per-material `DMesh3` extractions via `ExtractMaterial(int materialId)`.
+- **Example:** [ExactMeshPartitionExample.cs](../examples/ExactMeshPartitionExample.cs)
+- **Design & proof note:** [EXACT_MESH_PARTITION.md](../design/EXACT_MESH_PARTITION.md)
+
+`ExactMeshPartition` evaluates all $N$ closed inputs in a **single** `ExactMeshArrangement` and classifies every 3D cell once using patch-level cell-graph DFS, avoiding the non-conformal gaps and intermediate rounding drift of chained pairwise booleans.
+
+- **Material rules (`Rule`):**
+  - `LowestIndexWins` *(default)*: smallest 1-based input index with `w[i] > 0` (`0` = void when all `w[i] <= 0`).
+  - `HighestIndexWins`: largest 1-based input index with `w[i] > 0`.
+  - `ExactOccupancyMask`: assigns deterministic lexicographic IDs `1..K` to every distinct non-empty boolean occupancy tuple `(w[0] > 0, ..., w[N-1] > 0)`, recorded in `OccupancyMaskOfMaterial`.
+  - `Custom`: evaluates caller-supplied `Func<int[], int> MaterialOf` (validated upfront to return `0` on the all-zero winding vector and `>= 0` on every cell).
+- **Sheet-Decomposed Coupled Rounding (Policy R2), exact orientation audit & thin-cell absorption:**
+  - Each distinct `(BackMaterial, FrontMaterial)` interface sheet is simplified independently (`ExactPlanarSimplify`, preserving all junction curves and optional `TrackFaceProvenance`), rounded per sheet with junction/seam vertices pinned (`MeshRoundingRepair` with `FixedHard = true`, `SharedPositionsTouch = true`, relative drift aligned to the whole complex's `maxCompDiag`), audited globally with `TriangleBoxTree` + `ExactTriangleIntersection` **plus an exact post-rounding orientation audit** (`ExactPredicates.VolumeSign` + `ExactRayTriangle` nesting parity per material shell so inverted or zero-volume rounded cells are never reported clean), and repaired at multi-sheet junctions via coupled 26-direction power-of-two seam-vertex moves and coupled short-edge collapses (enforcing the hard cap `max(RoundingMaxDisplacement * maxCompDiag, 256 * ulp(compMaxAbs))` via exact intervals).
+  - **Supported coordinate range (`SafeRounding = true`):** Stage 1 (`MeshRoundingRepair`) supports coordinates in `[2^-200, 2^200]`. Outside this range Stage 1 does not run, `RoundingClean` is set to `false`, and `StrictRounding = true` refuses with `PartitionStatus.RoundingNotClean`. When `SafeRounding = false`, Stage 1 and its range gate are skipped while the exact global and orientation audits still run on the raw rounded vertices.
+  - When rounding collapses a sub-resolution cell so two distinct sheets share the exact same 3 vertices (`shared = 3`) or inverts a thin rounded shell, `AbsorbThinCells = true` *(default)* absorbs that bounded positive-volume cell into a deterministic adjacent material **only** when its certified exact unrounded thickness (`2 * |V_exact| / A_exact`, with `V_exact` summed in exact `BigInteger` rationals) is `<= 4 * ulp(cellMaxAbs)`, records the cell ID in `AbsorbedCells`, recomputes `ExactMaterialVolumes`, and re-runs rounding. Real layers thicker than `4 * ulp(cellMaxAbs)` are never silently absorbed; unresolvable `shared = 3` faces are reported with 3D coordinates and sheet keys in `SharedThreeWitnesses`.
+- **Status contract & `StrictRounding` warning:**
+  - **Warning:** `StrictRounding` defaults to `false` (matching `ExactMeshBoolean`). In non-strict mode, `Compute()` can return `true` (`PartitionStatus.Success`) with `RoundingClean == false` when degeneracies, crossings, inverted shells, out-of-range coordinates, or unabsorbed `shared = 3` faces remain. Callers requiring certified clean output should either set `StrictRounding = true` or check `RoundingClean`.
+  - Status values: `NotComputed` (initial), `Success`, `InvalidInput` (null/empty `Inputs`, null mesh, non-finite vertex, invalid `Rule` / `MaxPieces` / `RoundingMaxDisplacement`, missing or invalid `MaterialOf` / `MaterialOf(zeros) != 0` / negative return), `OpenInput` (any input mesh is not closed), `InconsistentOrientation` (`OrientationModes.Refuse` flipped triangles or `ByNesting` negative-volume non-embedded component), `SelfIntersectingInconsistent` (`ByNesting` self-intersecting inconsistent shells), `BudgetExceeded` (`MaxPieces > 0` exceeded), `RoundingNotClean` (`StrictRounding = true` with remaining rounding defects, inverted shells, or out-of-range coordinates; `Complex = null`, `SharedThreeWitnesses` populated), `Cancelled` (`Cancellation` requested).
+- **Conformal extraction (`ExtractMaterial(int materialId)`):** Copies bit-identical coordinates from `Complex`, reversing triangles where `FrontMaterial == materialId`, and deterministically splits any same-material non-manifold self-contact edges (via exact `Orient3d` radial pairing and midpoint splitting when both ends reconnect) and pinch vertices so every extracted material is closed and 2-manifold.
 
 ---
 
