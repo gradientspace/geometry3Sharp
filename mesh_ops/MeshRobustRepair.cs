@@ -83,6 +83,14 @@ namespace gs
     /// with a disparity above that (the lost-part mode) it runs for up to 64 components, one included. The diagonals are those of axis-aligned
     /// boxes, which change under a rotation by up to a factor of sqrt(3): a decision near the ratio 13 can depend on the frame.
     ///
+    /// Parts the solidify or the wrap does not keep (#1882): the solidify grid is sized from the box of all triangles too, so where parts lie far apart a cell can be as
+    /// large as a small part, which the solidify replaces by a blob or a speck (within about a cell of it: the lost-part checks see nothing). With MinVolumeIoU &gt; 0
+    /// the solidify result is compared with the separable parts of its input (MeshRobustRepairSolidifyGuard; up to 4096 components): a part whose diagonal spans
+    /// fewer than 16 coarse cells is not kept if a component of the result has surface at it and at another part (by the nearest input triangle, not the boxes), or
+    /// if its volume in the result differs from its own by more than 25 % (plus, for an open part, how far the closure of its openings can move it). Then SolidifyReason
+    /// starts with SolidifyTooCoarse and the wrap runs; if it is not taken, Apply() is false with that reason and the solidify result in Mesh. The wrap is judged
+    /// the same way with alpha for the cell (WrapPartNotKept: the solidify result is judged instead), also above 64 components and below the ratio 13.
+    ///
     /// Clean parts (PassThroughCleanParts, on by default): a closed component that is clean on its own and whose box meets no other component's box is passed through
     /// untouched, and only the other components go through the stages (design note, option B, stage 0); see PassThroughCleanParts. An input that is clean as a
     /// whole (NotCleanReason empty; any number of parts, their boxes may meet, eg a cavity) is returned as it is (ResultPath PassThrough), unless ConfigureRepair
@@ -532,7 +540,7 @@ namespace gs
         /// false if cancelled, if the input is empty, if its diagonal is not finite (ResultReason ScaleNotFinite), or if
         /// both the solidify fallback (eg the grid would be too large) and the alpha wrap failed; Mesh is then not replaced. Also false with
         /// LostFarPart, LostSeparatePart (a closed part) or LostFarOpenPart (an open part), the result in Mesh, if a separable part of an input
-        /// of two or more parts is not in the result (MeshRobustRepairLostParts: judged against the part's own size), or if the alpha wrap is a thin shell around an input that has a solid (ThinShellWrap, in Mesh). true otherwise, also for an unclean solidify result (when the wrap is off or failed): check ResultReason.
+        /// of two or more parts is not in the result (MeshRobustRepairLostParts: judged against the part's own size), or if the alpha wrap is a thin shell around an input that has a solid (ThinShellWrap, in Mesh), or if the solidify result does not keep a part its grid does not resolve and the wrap is not taken (SolidifyTooCoarse, in Mesh). true otherwise, also for an unclean solidify result (when the wrap is off or failed): check ResultReason.
         /// </returns>
         public bool Apply()
         {
@@ -550,6 +558,7 @@ namespace gs
             PassedThroughTriangles = 0;
             PassThroughFellBack = false;
             LostPartCheckSkipped = "not reached";
+            PartGuardSkipped = "not reached";
             phase_timer.Restart();
             // unused vertices are no part of the solid, but far away they would make every threshold relative to the
             // diagonal (degenerate area, solidify cell size, wrap alpha) meaningless
@@ -669,6 +678,12 @@ namespace gs
         /// part judged" (every part below MinTriangles or without extent), "not reached" (Apply() was false before the check)
         /// </summary>
         internal string LostPartCheckSkipped { get; private set; } = "";
+        /// <summary>
+        /// (tests) why the per-part guard of the solidify and the wrap (SolidifyTooCoarse, WrapPartNotKept) could judge no part in the last stage it ran
+        /// for: "" if it had parts, else "no volume checks" (MinVolumeIoU 0), "one part", "too many components" (above 4096: a soup, not parts; the
+        /// guard is off there), "not reached" (no solidify ran)
+        /// </summary>
+        internal string PartGuardSkipped { get; private set; } = "not reached";
         // apply_checked, then the final lost-part check (MeshRobustRepairLostParts, F1 of docs/design/ROBUST_REPAIR_SCALE_FREE_STUDY.md): a
         // separable part of the input that the result does not reach, judged against the part's own size, makes Apply() false. Reasons: an open
         // part LostFarOpenPart; a closed part LostFarPart where the input's components lie far apart compared to their size (the far-part
@@ -1176,6 +1191,11 @@ namespace gs
                 SolidifyReason = "self-intersections";
             else
                 SolidifyReason = NotCleanReason(Solidify.Result, CheckSelfIntersections);
+            // (#1882) a part of the input that the grid does not resolve (the grid is sized from the box of all triangles), replaced by a blob or a speck
+            string guardSkipped = "no volume checks";
+            MeshRobustRepairSolidifyGuard.Input solidifyParts = MinVolumeIoU > 0 ? MeshRobustRepairSolidifyGuard.Parts(solidifyFrom, out guardSkipped) : null;
+            PartGuardSkipped = guardSkipped;
+            bool solidifyCoarse = solidified && solidify_too_coarse(solidifyParts);
             end_phase("solidify.check");
             if (SolidifyReason != "" && AlphaWrapFallback) {
                 double smallAlpha = 0, smallOffset = 0;
@@ -1211,6 +1231,10 @@ namespace gs
                     if (guardInput != null && (lostPartInput != null ? few_parts(guardInput) : far_apart_parts(guardInput))
                         && wrap_too_coarse(guardInput, AlphaWrap.UsedAlpha + AlphaWrap.UsedOffset))
                         WrapReason = WrapTooCoarse;
+                    // (#1882, #1930) the same per-part guard as for the solidify, with alpha for the cell: a part below about 16 alpha that the wrap
+                    // replaces by a blob (also for more than MaxFarParts components, where the guard above does not run)
+                    else if (solidifyParts != null && MeshRobustRepairSolidifyGuard.TooCoarse(solidifyParts, AlphaWrap.Result, AlphaWrap.UsedAlpha))
+                        WrapReason = WrapPartNotKept;
                     else {
                     AlphaWrapTriangles = AlphaWrap.Result.TriangleCount;
                     DMesh3 raw = AlphaWrap.Result;
@@ -1298,12 +1322,51 @@ namespace gs
                 if (CancelF() || Solidify.Result == null || Solidify.Result.TriangleCount == 0)
                     return false;
                 SolidifyReason = NotCleanReason(Solidify.Result, CheckSelfIntersections);
+                solidifyCoarse = solidify_too_coarse(solidifyParts);
             }
             Mesh = Solidify.Result;
             UsedSolidify = true;
             ResultReason = SolidifyReason;
+            // a part replaced by a blob or a speck is no repair of it (the owner's rule: no silent loss of a part): false, the result in Mesh
+            return solidifyCoarse == false;
+        }
+
+        // the cell the per-part guard judges a solidify result with: the coarse cell (with local refinement only the cells around thin walls and gaps
+        // have UsedCellSize, the rest RefineFactor times it; as the stage term of measure_lost_area)
+        internal static double guard_cell(MeshWindingNumberSolidify solidify)
+        {
+            return solidify.UsedCellSize * solidify.RefineFactor;
+        }
+
+        // the solidify result does not keep a part of its input that its grid does not resolve (MeshRobustRepairSolidifyGuard); SolidifyReason then
+        // starts with SolidifyTooCoarse, so the wrap runs (AlphaWrapFallback)
+        bool solidify_too_coarse(MeshRobustRepairSolidifyGuard.Input parts)
+        {
+            if (parts == null || MeshRobustRepairSolidifyGuard.TooCoarse(parts, Solidify.Result, guard_cell(Solidify)) == false)
+                return false;
+            if (SolidifyReason.StartsWith(SolidifyTooCoarse, StringComparison.Ordinal) == false)
+                SolidifyReason = SolidifyReason == "" ? SolidifyTooCoarse : SolidifyTooCoarse + "; " + SolidifyReason;
             return true;
         }
+
+        /// <summary>
+        /// WrapReason when the alpha wrap is not taken because it does not keep a part of the input that is small against alpha (#1882, #1930): the
+        /// guard of SolidifyTooCoarse with alpha for the cell size (a part whose diagonal spans fewer than 16 alpha: its volume in the wrap differs from
+        /// its own by more than 25 %, or the wrap merges it with another part). Then the solidify result is judged as when the wrap fails (Apply() can
+        /// be true). Only with MinVolumeIoU &gt; 0; for 2 parts or more and up to 4096 components (the WrapTooCoarse guard stops at 64, and runs only above
+        /// the ratio 13)
+        /// </summary>
+        public const string WrapPartNotKept = "wrap rejected: a part of the input that is small against alpha is merged with another part or its volume is not kept";
+        /// <summary>
+        /// SolidifyReason (and ResultReason, if neither the wrap is taken) when the solidify result does not keep a part of the input that its grid
+        /// does not resolve (#1882): the grid is sized from the box of all triangles, so where parts lie far apart a cell can be as large as a small
+        /// part, which the solidify replaces by a blob or a speck. Judged per separable part whose diagonal spans fewer than 16 coarse cells (UsedCellSize
+        /// times RefineFactor): its volume in the result differs from its own by more than 25 % (plus, for an open part, how far the closure of its
+        /// openings can move its volume), or a component of the result has surface at it and at another part (merged). Up to 4096 components. The alpha wrap runs then, as for an unclean solidify
+        /// result (its own guard, WrapTooCoarse, may refuse it); if it is not taken, Apply() is false with the solidify result in Mesh. Any unclean
+        /// reason of the solidify result follows after "; ". Only with MinVolumeIoU &gt; 0
+        /// </summary>
+        public const string SolidifyTooCoarse = "solidify rejected: a part of the input is not resolved by the grid (parts far apart compared to their size) and its volume is not kept";
 
         const string VolumeDiffers = "volume differs from the input", PartsLost = "parts of the input lost";
         /// <summary> WrapReason when the alpha wrap of an input with far parts is too coarse for its largest component and is not taken </summary>

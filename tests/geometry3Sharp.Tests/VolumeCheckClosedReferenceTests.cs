@@ -101,7 +101,7 @@ namespace geometry3Sharp.Tests
             return r;
         }
 
-        static DMesh3 Join(params DMesh3[] parts)
+        internal static DMesh3 Join(params DMesh3[] parts)
         {
             var m = new DMesh3();
             foreach (DMesh3 p in parts) MeshEditor.Append(m, p);
@@ -126,7 +126,7 @@ namespace geometry3Sharp.Tests
         }
 
         // a square sheet in the plane x = x0 (area 4) facing +x or -x
-        static DMesh3 Sheet(double x0, bool facePlusX)
+        internal static DMesh3 Sheet(double x0, bool facePlusX)
         {
             var sheet = new DMesh3();
             int a = sheet.AppendVertex(new Vector3d(x0, -1, -1)), b = sheet.AppendVertex(new Vector3d(x0, 1, -1));
@@ -671,7 +671,7 @@ namespace geometry3Sharp.Tests
 
         // ---- the exclusion of closed parts that an open body encloses (|winding number| above 0.5), a documented limit, a tiny part ----
 
-        static DMesh3 Sphere(double r, Vector3d c, bool inverted)
+        internal static DMesh3 Sphere(double r, Vector3d c, bool inverted)
         {
             DMesh3 m = new Sphere3Generator_NormalizedCube() { EdgeVertices = 6, Radius = r }.Generate().MakeDMesh();
             MeshTransforms.Translate(m, c);
