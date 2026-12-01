@@ -193,23 +193,27 @@ area-refined square: other mesh than without MaxAngle), and a bound no triangle 
 (`NonBindingMaxAngle_AreaRefinement_Unchanged`).
 
 **The algorithm.** When the queues of the first phase are empty: (1) relocation passes; (2) the exemptions of the first phase are
-cleared (the moves changed triangles it may have given up); (3) every triangle is queued again, now judged by MaxAngle too; the first
+cleared (the moves changed triangles it may have given up); (3) every triangle is queued again, now judged by MaxAngle too (a moved vertex's star triangles lose a
+first-phase exemption, the other exemptions stay: a bound no triangle reaches changes nothing, also on locked edges); the first
 phase's rules (off-centres, candidates, encroachment, locked edges) apply unchanged. A pass visits the vertices from the first Steiner
 vertex upwards in index order (deterministic; no hash iteration, no parallel loop). It moves only a free Steiner vertex: a Steiner point
 whose star lies in the domain with no subsegment at it (`FreeSteiner`); input points and points on segments never move (pinned by
 `OnlyFreeSteinerVerticesMove`). Of a star with a triangle above MaxAngle (the exact predicate), the candidates are the centroid of its
-link, the area-weighted mean of its triangles' circumcentres (the ODT point; L. Chen, J. Xu, J. Comput. Math. 22, 2004) and the apex of
+link, the area-weighted mean of its triangles' circumcentres (the ODT point; L. Chen, J. Xu, J. Comput. Math. 22, 2004; a triangle whose
+circumcentre lies more than 4 times its own scale (a power of two) away, a very flat one, is left out of the mean) and the apex of
 the equilateral triangle on each link edge, on the vertex's side; each at steps 1, 1/2 and 1/4 of the way. All are computed as
 offsets in a frame scaled by 2^-ex around the vertex (ex: the largest exponent of the link's offsets; `ScaleB`, exact), so a 2^k scaled
 input gives the 2^k scaled mesh bit for bit (tested down to 2^-1000 and up to 2^200, triangles compared). The candidate taken is the one
-that raises the cosine of the star's largest angle most (strictly; ties to the earlier), among those the existing exact move check
+that raises the cosine of the star's largest angle most (strictly, by rounded cosines: a guide, the exact checks below decide
+validity; ties to the earlier), among those the existing exact move check
 accepts (`CanMoveSteiner`, as in the smoothing: every star triangle positively oriented (exact), the Delaunay property kept, no new
 encroachment, the smallest angle not below min(old smallest, MinAngle), area and size bounds not newly exceeded). On the snap grid the
 pass is skipped (a moved point would have to be rounded to the grid, which the move check does not cover); refinement there runs the
-two phases without the moves.
+two phases without the moves, and the switch takes the place of the grid's re-sweep (after a sweep that inserted vertices the refusals
+are dropped and the counts start again, as at any re-sweep).
 
-**The pass cap.** A move strictly lowers the star's largest angle, but a later move of a neighbour can raise it again, so the passes
-need not stop by themselves. They stop when a pass moves nothing, at the latest after 16 (`MaxAngleRelocationPasses`, a work bound
+**The pass cap.** A move lowers the star's largest angle (by rounded cosines), but a later move of a neighbour can raise it again,
+so the passes need not stop by themselves. They stop when a pass moves nothing, at the latest after 16 (`MaxAngleRelocationPasses`, a work bound
 like the smoothing's; each pass is linear in the vertices). On the 96 runs (8 × 4 at 100, 95 and 90°) the most passes used were 13,
 the median 3; none reached the cap. The tests pin the result with the cap at 0 and at 1 apart from the default.
 

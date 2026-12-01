@@ -853,9 +853,15 @@ namespace g3
                         // the second phase: relocation, then every triangle again, now also judged by the maximum angle
                         if (hasMax && !maxPhase) {
                             maxPhase = true;
+                            // (the relocation judges again the triangles it changes that the first phase gave up: their exemptions
+                            // are dropped there; the others stay, so a bound no triangle reaches changes nothing)
                             RelocateForMaxAngle();
-                            // (the relocation changed triangles that the first phase may have given up: they are judged again)
-                            exempt.Clear();
+                            // on the grid the switch takes the place of the re-sweep below: after a sweep that inserted vertices the
+                            // refusals are dropped and the counts start again, as there
+                            if (grid != null && k.VertexCount != sweepStart) {
+                                unsplittable.Clear(); exempt.Clear();
+                                GridBlocked = 0; GridUnsplittable = 0;
+                            }
                             sweepStart = k.VertexCount;
                             QueueAll();
                             continue;
@@ -1192,14 +1198,6 @@ namespace g3
                 }
             }
 
-            /// <summary>
-            /// One optimal-Delaunay-triangulation smoothing pass (<see cref="QualityMesh2.CoarseningRounds"/>; L. Chen, J. Xu 2004): every
-            /// free Steiner vertex, in vertex-index order, moves towards the area-weighted mean of its triangles' circumcentres, by the
-            /// first of the steps 1, 1/2, 1/4 that <see cref="CanMoveSteiner"/> accepts with the star's smallest angle kept above the
-            /// minimum-angle bound (or not lowered where it is already below it). The offsets are taken in a frame scaled by a power of
-            /// two (the star's largest offset to unit size), so an input scaled by 2^k moves by 2^k times the same offset. Returns the
-            /// number of vertices moved.
-            /// </summary>
             /// <summary> at most this many passes of <see cref="RelocateForMaxAngle"/> (a work bound: each pass visits every free Steiner vertex
             /// once; the passes stop earlier when one moves nothing) </summary>
             internal const int MaxAngleRelocationPasses = 16;
@@ -1214,11 +1212,12 @@ namespace g3
             /// Between the two phases of the maximum angle (<see cref="maxPhase"/>): every free Steiner vertex (<see cref="FreeSteiner"/>:
             /// made by refinement, no constraint and no hull edge at it; input vertices and vertices on constraints never move) whose star
             /// has a triangle above the maximum angle moves, in vertex-index order, to the candidate that lowers the largest angle of its star most: the
-            /// centroid of its link, the area-weighted mean of its triangles' circumcentres (the ODT point, L. Chen, J. Xu 2004) and, for each
+            /// centroid of its link, the area-weighted mean of its triangles' circumcentres (the ODT point, L. Chen, J. Xu 2004; over the triangles whose circumcentre
+            /// lies within 4 times the triangle's own scale (a power of two), so the flattest ones may be left out) and, for each
             /// star triangle, the apex of the equilateral triangle over its link edge, each at the steps 1, 1/2, 1/4 towards it (ties to
-            /// the earlier). A move is made only if it lowers that largest angle and <see cref="CanMoveSteiner"/> accepts it (orientation,
+            /// the earlier). A move is made only if it lowers that largest angle (judged by rounded cosines: a guide, not a proof) and <see cref="CanMoveSteiner"/> accepts it (orientation,
             /// the minimum angle kept or not lowered, no triangle newly above the maximum angle, area, encroachment, Delaunay: the exact
-            /// checks of every move). Each move lowers the largest angle of the triangles it changes, so no sequence of moves repeats;
+            /// checks of every move). The moves need not settle by themselves (a neighbour's move can raise a star's angle again):
             /// the passes stop when one moves nothing, or after <see cref="MaxAngleRelocationPasses"/> (cut there, more obtuse triangles are
             /// left to the second phase: the result stays correct). The offsets are taken in a frame scaled by a power of two per star: an
             /// input scaled by 2^k moves by 2^k times the same offsets. Not on the snap grid (the moves would need rounding).
@@ -1323,11 +1322,21 @@ namespace g3
                     if (bestPos == p0) continue;
                     k.X[v] = bestPos.x; k.Y[v] = bestPos.y;
                     if (b.heights != null) b.SetHeightOnReference(v);
+                    // (the star's triangles changed shape, same vertex sets: a refusal of the first phase is no longer final)
+                    for (int i = 0; i < star.Count; ++i) exempt.Remove(TriangleKey(star[i] / 3));
                     ++moved; ++RelocatedForTests;
                 }
                 return moved;
             }
 
+            /// <summary>
+            /// One optimal-Delaunay-triangulation smoothing pass (<see cref="QualityMesh2.CoarseningRounds"/>; L. Chen, J. Xu 2004): every
+            /// free Steiner vertex, in vertex-index order, moves towards the area-weighted mean of its triangles' circumcentres, by the
+            /// first of the steps 1, 1/2, 1/4 that <see cref="CanMoveSteiner"/> accepts with the star's smallest angle kept above the
+            /// minimum-angle bound (or not lowered where it is already below it). The offsets are taken in a frame scaled by a power of
+            /// two (the star's largest offset to unit size), so an input scaled by 2^k moves by 2^k times the same offset. Returns the
+            /// number of vertices moved.
+            /// </summary>
             int OdtSmooth()
             {
                 var star = odtStar; star.Clear();
@@ -2350,16 +2359,17 @@ namespace g3
 
             bool AboveMaxReport(int t) => maxReport.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 
-            /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine) </summary>
             /// <summary>
-            /// The maximum angle is refined for in a second phase (Q3_MAX_ANGLE.md 4.1): the first phase refines for every other bound and
+            /// The maximum angle is refined for in a second phase (Q3_MAX_ANGLE.md 4.2): the first phase refines for every other bound and
             /// leaves the triangles above the maximum angle alone; when its queues drain, the free Steiner vertices are moved to lower the
             /// largest angles of their stars (<see cref="RelocateForMaxAngle"/>), every triangle is queued again, and those still above the
-            /// maximum angle are split. Neither part gains alone; together they need about a third fewer triangles at 95 and 100 degrees
-            /// (measured 2026-12-01)
+            /// maximum angle are split. Neither part gains alone; together they need about a third fewer triangles at 100 degrees and a quarter fewer at 95
+            /// (measured 2026-12-01, Q3_MAX_ANGLE.md 4.2)
             /// </summary>
             bool maxPhase;
 
+            /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine),
+            /// counted only in the second phase </summary>
             bool BadByMaxAngle(int t) => hasMax && maxPhase && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 
             /// <summary> t is bad by either angle bound (the angle part of Bad, and what a candidate point's score counts) </summary>

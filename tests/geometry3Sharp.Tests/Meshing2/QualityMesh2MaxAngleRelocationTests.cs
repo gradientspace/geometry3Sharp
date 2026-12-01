@@ -177,6 +177,96 @@ namespace geometry3Sharp.Tests
             foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
         }
 
+        static ConstrainedMesh2Input LockedPentagon(int seed)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 1.0), (19.0, 9.0), (13.0, 17.0), (2.0, 15.0) }) input.Points.Add(new Vector2d(x, y));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3, 4 }, false, 0, true));
+            var rng = new Random(seed);
+            for (int i = 0; i < 10; ++i) input.Points.Add(new Vector2d(5 + rng.NextDouble() * 8, 5 + rng.NextDouble() * 6));
+            return input;
+        }
+
+        static ConstrainedMesh2Input SquareWithSegments(int seed)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0) }) input.Points.Add(new Vector2d(x, y));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false));
+            var rng = new Random(seed);
+            for (int i = 0; i < 12; ++i) input.Points.Add(new Vector2d(1 + rng.NextDouble() * 14, 1 + rng.NextDouble() * 14));
+            for (int i = 0; i < 10; ++i) {
+                int a = 4 + rng.Next(12), b = 4 + rng.Next(12);
+                if (a != b) input.Segments.Add(new Mesh2Segment(a, b));
+            }
+            return input;
+        }
+
+        static void AssertSameResult(ConstrainedTriangulation2Result none, ConstrainedTriangulation2Result loose, string what)
+        {
+            Assert.True(SameMesh(none.Mesh, loose.Mesh), what + ": " + none.Mesh.Triangles.Count + " vs " + loose.Mesh.Triangles.Count + " triangles");
+            Assert.Equal(none.Mesh.BadTriangles, loose.Mesh.BadTriangles);
+            Assert.Equal(none.Diagnostics, loose.Diagnostics);
+        }
+
+        /// <summary>
+        /// A maximum angle no triangle reaches changes nothing, also where the first phase gave triangles up (locked edges: their
+        /// exemptions survive the phase switch unless a relocation changed the triangle; review of PR 2: with all of them dropped
+        /// seed 10 got 227 instead of 221 triangles at MaxAngle 179.9)
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void NonBindingMaxAngle_LockedRing_Unchanged(bool conforming)
+        {
+            int compared = 0;
+            for (int seed = 0; seed < 16; ++seed) {
+                var none = new QualityMesh2 { MinAngle = 20, MaxArea = 2, Conforming = conforming, SteinerLimit = 3000 }.Compute(LockedPentagon(seed));
+                if (LargestAngle(none.Mesh) >= 179.8) continue;
+                var loose = new QualityMesh2 { MinAngle = 20, MaxAngle = 179.9, MaxArea = 2, Conforming = conforming, SteinerLimit = 3000 }.Compute(LockedPentagon(seed));
+                AssertSameResult(none, loose, "seed " + seed);
+                ++compared;
+            }
+            Assert.True(compared >= 8, compared + " seeds compared");
+        }
+
+        /// <summary>
+        /// The same on the snap grid: the phase switch takes the place of the grid's re-sweep, refusals dropped and counts reset after
+        /// a sweep that inserted (review of PR 2: without that, subsegments refused in the first phase were never tried again, other
+        /// meshes and bad lists than without MaxAngle and a stale diagnostic)
+        /// </summary>
+        [Fact]
+        public void NonBindingMaxAngle_SnapGrid_Unchanged()
+        {
+            int compared = 0;
+            for (int seed = 0; seed < 64; ++seed) {
+                var none = new QualityMesh2 { MinAngle = 33, SnapTolerance = 1.0, Conforming = true, SteinerLimit = 20000 }.Compute(SquareWithSegments(seed));
+                if (none.Status != Triangulation2Status.Success || LargestAngle(none.Mesh) >= 179.8) continue;
+                var loose = new QualityMesh2 { MinAngle = 33, MaxAngle = 179.9, SnapTolerance = 1.0, Conforming = true, SteinerLimit = 20000 }.Compute(SquareWithSegments(seed));
+                AssertSameResult(none, loose, "seed " + seed);
+                ++compared;
+            }
+            Assert.True(compared >= 32, compared + " seeds compared");
+        }
+
+        /// <summary> a relocated vertex takes the height of the reference surface at its new place (a plane here, so exactly
+        /// up to rounding) </summary>
+        [Fact]
+        public void Relocation_Heights_FollowTheReferenceSurface()
+        {
+            double e = Math.Pow(2, -20);
+            var pts = new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(0, 1), new Vector2d(0.5, 0.5), new Vector2d(0.5 + e, 0.5), new Vector2d(0.5, 0.5 + e) };
+            double H(Vector2d p) => 1 + 2 * p.x + 3 * p.y;
+            var input = new ConstrainedMesh2Input { Points = pts.ToList(), Heights = pts.Select(H).ToList(), Rings = new List<Mesh2Ring> { new Mesh2Ring(new[] { 0, 1, 2, 3 }, false) } };
+            QualityMesh2.Refiner.RelocatedForTests = 0;
+            var res = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true }.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.True(QualityMesh2.Refiner.RelocatedForTests > 0, "no vertex was relocated");
+            var m = res.Mesh;
+            Assert.Equal(m.Vertices.Count, m.Heights.Count);
+            for (int i = 0; i < m.Vertices.Count; ++i)
+                Assert.True(Math.Abs(m.Heights[i] - H(m.Vertices[i])) <= 1e-9, "vertex " + i + ": height " + m.Heights[i] + ", plane " + H(m.Vertices[i]));
+        }
+
         /// <summary> on the snap grid the relocation does not run (the moves would need rounding); the result stays valid </summary>
         [Fact]
         public void SnapGrid_NoRelocation()
