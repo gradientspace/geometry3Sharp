@@ -1363,27 +1363,74 @@ namespace geometry3Sharp.Tests
             Assert.Equal(248, CoplanarTrapMap.DefaultDepthCap(int.MaxValue - 2));
         }
 
-        [Fact]
-        public void BoundaryCrossingSweep_MatchesBruteForceOracle_RandomAndDegenerateCases()
+        // Brute-force reference: two closed segments conflict unless they meet in exactly one shared endpoint id
+        // (and are not collinear-overlapping there).
+        static bool PairConflict(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge s, CoplanarEdge t)
         {
-            // Build an 8x8 integer lattice on z=0 so vertical, horizontal, slanted, T-junction,
-            // collinear-overlapping, pinch, and crossing segments all occur with high density.
-            int grid = 8;
-            var m = new DMesh3();
-            int[,] vid = new int[grid, grid];
-            for (int y = 0; y < grid; ++y)
-                for (int x = 0; x < grid; ++x)
-                    vid[x, y] = m.AppendVertex(new Vector3d(x, y, 0));
-            // One reference triangle on z=0 so ExactMeshArrangement initializes cleanly.
-            m.AppendTriangle(vid[0, 0], vid[1, 0], vid[0, 1]);
+            int a = s.P, b = s.Q, c = t.P, d = t.Q;
+            bool aEqC = a == c, aEqD = a == d, bEqC = b == c, bEqD = b == d;
+            int shared = (aEqC || aEqD ? 1 : 0) + (bEqC || bEqD ? 1 : 0);
+            if (shared >= 2) return true;
+            if (shared == 1) {
+                int v = (aEqC || aEqD) ? a : b;
+                int u1 = (v == a) ? b : a;
+                int u2 = (v == c) ? d : c;
+                return planeRef.CanonicalOrient(arr, v, u1, u2) == 0
+                    && (planeRef.LexCompare(arr, v, u1) < 0) == (planeRef.LexCompare(arr, v, u2) < 0);
+            }
+            int o1 = planeRef.CanonicalOrient(arr, a, b, c);
+            int o2 = planeRef.CanonicalOrient(arr, a, b, d);
+            int o3 = planeRef.CanonicalOrient(arr, c, d, a);
+            int o4 = planeRef.CanonicalOrient(arr, c, d, b);
+            if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)))
+                return true;
+            if (o1 == 0 && planeRef.LexCompare(arr, a, c) <= 0 && planeRef.LexCompare(arr, c, b) <= 0) return true;
+            if (o2 == 0 && planeRef.LexCompare(arr, a, d) <= 0 && planeRef.LexCompare(arr, d, b) <= 0) return true;
+            if (o3 == 0 && planeRef.LexCompare(arr, c, a) <= 0 && planeRef.LexCompare(arr, a, d) <= 0) return true;
+            if (o4 == 0 && planeRef.LexCompare(arr, c, b) <= 0 && planeRef.LexCompare(arr, b, d) <= 0) return true;
+            return false;
+        }
 
+        // Lattice (grid x grid) on one of five planes: 0 z=0, 1 z=0 flipped (Sign=-1), 2 x=3, 3 skew z=x+2y, 4 skew flipped.
+        static ExactMeshArrangement BuildLatticeArrangement(int plane, int grid, out CoplanarPlaneRef planeRef, out int[] pts)
+        {
+            var m = new DMesh3();
+            var vid = new int[grid, grid];
+            for (int y = 0; y < grid; ++y)
+                for (int x = 0; x < grid; ++x) {
+                    Vector3d p;
+                    switch (plane) {
+                        case 2: p = new Vector3d(3, x, y); break;
+                        case 3:
+                        case 4: p = new Vector3d(x, y, x + 2 * y); break;
+                        default: p = new Vector3d(x, y, 0); break;
+                    }
+                    vid[x, y] = m.AppendVertex(p);
+                }
+            if (plane == 1 || plane == 4)
+                m.AppendTriangle(vid[0, 0], vid[0, 1], vid[1, 0]);
+            else
+                m.AppendTriangle(vid[0, 0], vid[1, 0], vid[0, 1]);
             ExactMeshArrangement arr = BuildArrangement(m);
-            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
-            int[] pts = new int[grid * grid];
+            planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            pts = new int[grid * grid];
             for (int i = 0; i < pts.Length; ++i)
                 pts[i] = arr.VertexPoints[0][i];
+            return arr;
+        }
 
-            ulong state = 0x123456789ABCDEF0UL;
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(4)]
+        public void BoundaryCrossingSweep_MatchesBruteForceOracle_AllGeneratorsAndPlanes(int plane)
+        {
+            const int grid = 7;
+            ExactMeshArrangement arr = BuildLatticeArrangement(plane, grid, out CoplanarPlaneRef planeRef, out int[] pts);
+
+            ulong state = 0x123456789ABCDEF0UL + (ulong)plane;
             int NextInt(int bound)
             {
                 state += 0x9E3779B97F4A7C15UL;
@@ -1392,64 +1439,111 @@ namespace geometry3Sharp.Tests
                 z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
                 return (int)((z ^ (z >> 31)) % (ulong)bound);
             }
-
-            bool BruteForceConflict(CoplanarEdge[] segs)
+            CoplanarEdge MakeSeg(int p, int q)
             {
-                for (int i = 0; i < segs.Length; ++i) {
-                    for (int j = i + 1; j < segs.Length; ++j) {
-                        int a = segs[i].P, b = segs[i].Q, c = segs[j].P, d = segs[j].Q;
-                        bool aEqC = a == c, aEqD = a == d, bEqC = b == c, bEqD = b == d;
-                        int shared = (aEqC || aEqD ? 1 : 0) + (bEqC || bEqD ? 1 : 0);
-                        if (shared >= 2) return true;
-                        if (shared == 1) {
-                            int v = (aEqC || aEqD) ? a : b;
-                            int u1 = (v == a) ? b : a;
-                            int u2 = (v == c) ? d : c;
-                            if (planeRef.CanonicalOrient(arr, v, u1, u2) == 0
-                                && (planeRef.LexCompare(arr, v, u1) < 0) == (planeRef.LexCompare(arr, v, u2) < 0))
-                                return true;
-                            continue;
-                        }
-                        int o1 = planeRef.CanonicalOrient(arr, a, b, c);
-                        int o2 = planeRef.CanonicalOrient(arr, a, b, d);
-                        int o3 = planeRef.CanonicalOrient(arr, c, d, a);
-                        int o4 = planeRef.CanonicalOrient(arr, c, d, b);
-                        if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
-                            && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)))
-                            return true;
-                        if (o1 == 0 && planeRef.LexCompare(arr, a, c) <= 0 && planeRef.LexCompare(arr, c, b) <= 0) return true;
-                        if (o2 == 0 && planeRef.LexCompare(arr, a, d) <= 0 && planeRef.LexCompare(arr, d, b) <= 0) return true;
-                        if (o3 == 0 && planeRef.LexCompare(arr, c, a) <= 0 && planeRef.LexCompare(arr, a, d) <= 0) return true;
-                        if (o4 == 0 && planeRef.LexCompare(arr, c, b) <= 0 && planeRef.LexCompare(arr, b, d) <= 0) return true;
-                    }
-                }
+                if (planeRef.LexCompare(arr, p, q) > 0) { int tmp = p; p = q; q = tmp; }
+                return new CoplanarEdge(p, q, -1, -1, false);
+            }
+            int RandomOther(int p)
+            {
+                int q = pts[NextInt(pts.Length)];
+                while (q == p) q = pts[NextInt(pts.Length)];
+                return q;
+            }
+            bool Brute(List<CoplanarEdge> segs)
+            {
+                for (int i = 0; i < segs.Count; ++i)
+                    for (int j = i + 1; j < segs.Count; ++j)
+                        if (PairConflict(arr, in planeRef, segs[i], segs[j])) return true;
                 return false;
             }
 
-            int conflictsFound = 0, disjointFound = 0;
-            for (int trial = 0; trial < 200; ++trial) {
-                int count = 2 + NextInt(14);
-                var segs = new CoplanarEdge[count];
-                for (int i = 0; i < count; ++i) {
-                    int p = pts[NextInt(pts.Length)];
-                    int q = pts[NextInt(pts.Length)];
-                    while (q == p) q = pts[NextInt(pts.Length)];
-                    if (planeRef.LexCompare(arr, p, q) > 0) { int tmp = p; p = q; q = tmp; }
-                    segs[i] = new CoplanarEdge(p, q, -1, -1, false);
-                }
-                bool expected = BruteForceConflict(segs);
-                bool actual = ExactMeshCoplanarPlane.HasSegmentConflict(arr, in planeRef, segs);
+            int conflicts = 0, disjoint = 0;
+            void Check(List<CoplanarEdge> segs)
+            {
+                bool expected = Brute(segs);
+                // Event order must not matter: also feed the segments reversed.
+                var arrSegs = segs.ToArray();
+                bool actual = ExactMeshCoplanarPlane.HasSegmentConflict(arr, in planeRef, arrSegs);
+                Array.Reverse(arrSegs);
+                bool actualRev = ExactMeshCoplanarPlane.HasSegmentConflict(arr, in planeRef, arrSegs);
                 Assert.Equal(expected, actual);
-                if (expected) conflictsFound++; else disjointFound++;
+                Assert.Equal(expected, actualRev);
+                if (expected) conflicts++; else disjoint++;
             }
-            Assert.True(conflictsFound > 20 && disjointFound > 20);
+
+            for (int trial = 0; trial < 400; ++trial) {
+                int kind = trial & 3;
+                var segs = new List<CoplanarEdge>();
+                if (kind == 0) {
+                    // uniformly random segments
+                    int count = 2 + NextInt(14);
+                    for (int i = 0; i < count; ++i) { int p = pts[NextInt(pts.Length)]; segs.Add(MakeSeg(p, RandomOther(p))); }
+                } else if (kind == 1) {
+                    // greedy conflict-free set (so most conflicts are sparse), plus one injected random segment
+                    for (int attempt = 0; attempt < 60; ++attempt) {
+                        int p = pts[NextInt(pts.Length)];
+                        CoplanarEdge cand = MakeSeg(p, RandomOther(p));
+                        bool ok = true;
+                        foreach (CoplanarEdge e in segs)
+                            if (PairConflict(arr, in planeRef, e, cand)) { ok = false; break; }
+                        if (ok) segs.Add(cand);
+                    }
+                    if (trial % 8 != 1) {
+                        int p = pts[NextInt(pts.Length)];
+                        segs.Insert(NextInt(segs.Count + 1), MakeSeg(p, RandomOther(p)));
+                    }
+                } else if (kind == 2) {
+                    // stars: many segments through/ending at one centre, plus a few random ones
+                    int c = pts[NextInt(pts.Length)];
+                    int rays = 2 + NextInt(8);
+                    for (int i = 0; i < rays; ++i) segs.Add(MakeSeg(c, RandomOther(c)));
+                    int extra = NextInt(3);
+                    for (int i = 0; i < extra; ++i) { int p = pts[NextInt(pts.Length)]; segs.Add(MakeSeg(p, RandomOther(p))); }
+                } else {
+                    // axis-aligned segments on a few lines: collinear overlaps, touches and T-junctions
+                    int count = 2 + NextInt(8);
+                    for (int i = 0; i < count; ++i) {
+                        int line = NextInt(3), a = NextInt(grid), b = NextInt(grid);
+                        while (b == a) b = NextInt(grid);
+                        bool horizontal = NextInt(2) == 0;
+                        int p = horizontal ? pts[line * grid + a] : pts[a * grid + line];
+                        int q = horizontal ? pts[line * grid + b] : pts[b * grid + line];
+                        segs.Add(MakeSeg(p, q));
+                    }
+                }
+                // identical-id duplicates are legal inputs (shared >= 2 conflict); keep them
+                if (segs.Count >= 2) Check(segs);
+            }
+            Assert.True(conflicts > 60 && disjoint > 60, $"plane {plane}: conflicts={conflicts} disjoint={disjoint}");
+        }
+
+        [Fact]
+        public void BoundaryCrossingSweep_StatusTreeStaysBalanced_ForSortedInsertions()
+        {
+            // n parallel horizontal segments (0,i)-(1,i): starts arrive in sorted status order, which degenerates an
+            // unbalanced BST to height n. A working AVL stays within 1.4405*log2(n+2).
+            const int n = 512;
+            var m = new DMesh3();
+            var left = new int[n];
+            var right = new int[n];
+            for (int i = 0; i < n; ++i) { left[i] = m.AppendVertex(new Vector3d(0, i, 0)); right[i] = m.AppendVertex(new Vector3d(1, i, 0)); }
+            m.AppendTriangle(left[0], right[0], left[1]);
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            var segs = new CoplanarEdge[n];
+            for (int i = 0; i < n; ++i)
+                segs[i] = new CoplanarEdge(arr.VertexPoints[0][2 * i], arr.VertexPoints[0][2 * i + 1], -1, -1, false);
+            bool conflict = ExactMeshCoplanarPlane.HasSegmentConflict(arr, in planeRef, segs, out int maxHeight);
+            Assert.False(conflict);
+            Assert.InRange(maxHeight, 9, 13); // ceil(log2(513)) = 10 .. AVL bound 1.4405*log2(514) = 12.97
         }
 
         [Fact]
         public void CertifyEmbedding_ConsecutiveVertexIdRow_FastWithMixingComparer()
         {
             // Blocking #1 regression: row of 4,000 consecutive-ID triangles where default long.GetHashCode()
-            // collapses edge keys (a ^ b) into tiny buckets. With LongKeyComparer this completes in ~0.1 s.
+            // collapses edge keys (a ^ b) into tiny buckets. With EdgeKeyComparer this completes in ~0.1 s.
             int n = 4000;
             var m = new DMesh3();
             for (int i = 0; i < n; ++i) {

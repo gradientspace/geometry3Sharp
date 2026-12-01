@@ -117,7 +117,7 @@ namespace g3
         CoveringDegreeExceedsOne = 8,
         /// <summary>
         /// Not certified: the trapezoidal map exceeded its deterministic depth cap across all seed
-        /// attempts, triggering a conservative fallback to the legacy path (does not imply an overlap).
+        /// attempts, so the plane is conservatively reported as not certified (does not imply an overlap).
         /// </summary>
         DepthCapExceeded = 9
     }
@@ -328,20 +328,6 @@ namespace g3
             public int EdgeIndex;
         }
 
-        // Mixing comparer for 64-bit packed vertex-pair keys ((long)a << 32) | (uint)b:
-        // default long.GetHashCode() computes a ^ b, which collapses consecutive vertex IDs into few buckets.
-        sealed class LongKeyComparer : IEqualityComparer<long>
-        {
-            public static readonly LongKeyComparer Instance = new LongKeyComparer();
-
-            public bool Equals(long x, long y) { return x == y; }
-
-            public int GetHashCode(long x)
-            {
-                return (int)(((ulong)x * 0x9E3779B97F4A7C15UL) >> 32);
-            }
-        }
-
         // Exact deterministic O(b log b) Shamos-Hoey (1976) plane-sweep crossing & T-junction detector
         // under symbolic lexicographic shear <_lex (no floating-point boxes, worst-case O(log b) AVL status).
         struct SweepEvent
@@ -366,6 +352,7 @@ namespace g3
             readonly int[] segNode;
             int root;
             int nodeCount;
+            int maxHeight;
 
             BoundaryCrossingSweep(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge[] edges, int[] segEdgeIndex)
             {
@@ -390,11 +377,25 @@ namespace g3
                 CoplanarEdge[] edges,
                 int[] segEdgeIndex)
             {
+                return HasAnyConflict(arr, in planeRef, edges, segEdgeIndex, out _);
+            }
+
+            // maxStatusHeight: largest AVL status-tree height reached (exposed so tests can verify balance).
+            public static bool HasAnyConflict(
+                ExactMeshArrangement arr,
+                in CoplanarPlaneRef planeRef,
+                CoplanarEdge[] edges,
+                int[] segEdgeIndex,
+                out int maxStatusHeight)
+            {
+                maxStatusHeight = 0;
                 int b = segEdgeIndex.Length;
                 if (b <= 1)
                     return false;
                 var sweep = new BoundaryCrossingSweep(arr, in planeRef, edges, segEdgeIndex);
-                return sweep.run();
+                bool result = sweep.run();
+                maxStatusHeight = sweep.maxHeight;
+                return result;
             }
 
             bool run()
@@ -430,10 +431,6 @@ namespace g3
                         int nNode = next(u);
                         int pSeg = pNode >= 0 ? nodeSeg[pNode] : -1;
                         int nSeg = nNode >= 0 ? nodeSeg[nNode] : -1;
-                        if (pSeg >= 0 && conflict(pSeg, seg))
-                            return true;
-                        if (nSeg >= 0 && conflict(seg, nSeg))
-                            return true;
                         delete_node(u);
                         if (pSeg >= 0 && nSeg >= 0 && conflict(pSeg, nSeg))
                             return true;
@@ -468,6 +465,7 @@ namespace g3
                     while (cur >= 0) {
                         CoplanarEdge ce = edges[segEdgeIndex[nodeSeg[cur]]];
                         int o = planeRef.CanonicalOrient(arr, ce.P, ce.Q, v);
+                        // Stryker disable once Equality : defensive early exit; conflict(pred/succ, starts) at insertion reports the same T-junction (hand mutant o == 100 passes the oracle suite).
                         if (o == 0)
                             return true; // v lies strictly in the open interior of active segment ce => T-junction.
                         if (o > 0) {
@@ -489,6 +487,8 @@ namespace g3
                     int afterNode = predNode;
                     for (int j = 0; j < m; ++j)
                         afterNode = insert_after(afterNode, starts[j]);
+                    if (ht(root) > maxHeight)
+                        maxHeight = ht(root);
                 }
 
                 return false;
@@ -648,6 +648,8 @@ namespace g3
         /// <summary>
         /// Exact deterministic O(b log b) crossing / T-junction test over a set of left-to-right segments
         /// (P &lt;_lex Q). Exposed internally for direct oracle verification in tests.
+        /// Precondition: vertex ids are unique per position (two ids at one position are never compared as
+        /// shared endpoints); <see cref="CertifyEmbedding"/> welds by position and so satisfies this.
         /// </summary>
         internal static bool HasSegmentConflict(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge[] segments)
         {
@@ -656,6 +658,16 @@ namespace g3
             for (int i = 0; i < b; ++i)
                 allIdx[i] = i;
             return BoundaryCrossingSweep.HasAnyConflict(arr, in planeRef, segments, allIdx);
+        }
+
+        /// <summary>Same as <see cref="HasSegmentConflict"/>, also returning the maximum AVL status-tree height (test hook).</summary>
+        internal static bool HasSegmentConflict(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge[] segments, out int maxStatusHeight)
+        {
+            int b = segments.Length;
+            var allIdx = new int[b];
+            for (int i = 0; i < b; ++i)
+                allIdx[i] = i;
+            return BoundaryCrossingSweep.HasAnyConflict(arr, in planeRef, segments, allIdx, out maxStatusHeight);
         }
 
         /// <summary>
@@ -722,7 +734,7 @@ namespace g3
                 return new CoplanarEmbeddingResult(true, CoplanarEmbeddingFailure.None, planeRef, null, null, 0, null);
 
             int triCount = triangles.Count;
-            var edgeIndexByKey = new Dictionary<long, int>(triCount * 2, LongKeyComparer.Instance);
+            var edgeIndexByKey = new Dictionary<long, int>(triCount * 2, EdgeKeyComparer.Instance);
             var edgeRecords = new List<EdgeBuildRecord>(triCount * 2);
 
             // Track per-vertex wedges in deterministic insertion order (never iterate Dictionary keys).
@@ -889,7 +901,7 @@ namespace g3
 
             // Condition (4) (N-S4, expected O(|E_bd+| log |E_bd+|)):
             // 4a. Count elementary right-face boundary loops in O(|E_bd+| log deg) using bit-mixed directed keys.
-            var edgeByDirectedKey = new Dictionary<long, int>(bdCount, LongKeyComparer.Instance);
+            var edgeByDirectedKey = new Dictionary<long, int>(bdCount, EdgeKeyComparer.Instance);
             for (int b = 0; b < bdCount; ++b)
                 edgeByDirectedKey[directed_key(boundaryDirected[b].From, boundaryDirected[b].To)] = b;
 
