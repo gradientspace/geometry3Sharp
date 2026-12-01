@@ -3379,7 +3379,11 @@ namespace g3
                 int bestAt = -1;
                 Vector2d picked = default(Vector2d);
                 if (bestCandidate && tryOffCentre && (!hasMax || BadByAngle(t)) && BestCandidate(t, c, off, oc, out picked, out bestAt, out verified)) { off = true; oc = picked; chosen = true; }
-                if (chosen) c = picked;
+                // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
+                // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
+                bool voronoi = false;
+                if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && !BadBySize(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
+                else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
                 // walk from t towards c; a constrained edge on the way is split instead (it is encroached, or c is outside)
@@ -3442,12 +3446,107 @@ namespace g3
                 long walked = k.WalkSteps;
                 k.InsertPoint(c.x, c.y);
                 WalkStepsForTests += k.WalkSteps - walked; ++LocationsForTests;
+                // Stryker disable once Statement: a fit MaxAngleCandidate point is no existing vertex (its fan would have a degenerate
+                // triangle, which the fit test refuses), so the kernel does not refuse it; the retry with the circumcentre is a guard only
+                if (k.VertexCount == before && voronoi) { k.Dirty.Clear(); return SplitTriangle(t, false); }
                 if (k.VertexCount == before) { k.Dirty.Clear(); if (off) return SplitTriangle(t, false); exempt.Add(TriangleKey(t)); if (grid != null) ++GridBlocked; else Note(12); return null; }
                 ++inserted;
                 if (CountsForBenchmarks != null) { int slot = chosen ? 7 : off ? 4 : 3; if (slot < CountsForBenchmarks.Length) ++CountsForBenchmarks[slot]; }
                 if (b.heights != null) b.SetHeightOnReference(k.VertexCount - 1);
                 Collect();
                 return null;
+            }
+
+            /// <summary> at most this many triangles near t are searched for the Voronoi edges of <see cref="MaxAngleCandidate"/> </summary>
+            const int MaxAngleSearch = 64;
+            /// <summary> points on each Voronoi edge of <see cref="MaxAngleCandidate"/> besides its ends </summary>
+            const int MaxAngleEdgeSamples = 7;
+            int[] maxAngleMark = new int[0];
+            int maxAngleGen;
+            readonly List<int> maxAngleTriangles = new List<int>();
+            readonly List<Vector2d> maxAngleCentres = new List<Vector2d>(), maxAngleCandidates = new List<Vector2d>();
+
+            /// <summary>
+            /// The split point of a triangle t bad by its largest angle only (<see cref="QualityMesh2.MaxAngle"/>; not by its smallest angle,
+            /// not by its size: those keep their points, whose insertion radius the termination argument covers), after H. Erten, A.
+            /// Ungor, <i>Computing triangulations without small and large angles</i>, ISVD 2009: a point on the Voronoi edges near t whose
+            /// whole cavity is fit, instead of the circumcentre, whose cavity often makes new obtuse triangles that need splitting in turn.
+            /// The candidates, in a fixed order: the circumcentres of the triangles reached from t across unconstrained edges (breadth first,
+            /// at most <see cref="MaxAngleSearch"/>, through triangles whose circumcentres lie within twice t's circumradius of t's
+            /// circumcentre) that lie inside t's circumcircle, then <see cref="MaxAngleEdgeSamples"/> evenly spaced points of each Voronoi
+            /// edge between two of them (in the order the triangles were reached, each edge once) that lie inside it. A candidate is fit when
+            /// it can be reached from t without crossing a constraint, t lies in its cavity, every new triangle of its cavity is positively
+            /// oriented (exact), at least <see cref="QualityMesh2.MinAngle"/> (refinement's test, but stricter than refinement: without the
+            /// exemptions for small angles the input forces) and at most <see cref="QualityMesh2.MaxAngle"/> (the exact predicate),
+            /// and it encroaches no subsegment (<see cref="Insertable"/>). Of the fit candidates the one farthest from the vertices of its
+            /// fan wins (Score's insertion radius, in t's frame scaled by a power of two), ties to the earlier. False if none is fit: the
+            /// circumcentre then. Lists and mark arrays only (no hash iteration): deterministic; the distance tests in t's frame scaled by a
+            /// power of two, so an input scaled by 2^k gives the same candidates scaled by 2^k. Not on the snap grid. Termination stays measured (Q3: the corollary bound only).
+            /// </summary>
+            bool MaxAngleCandidate(int t, Vector2d cc, out Vector2d best)
+            {
+                best = default(Vector2d);
+                // the distance tests in t's frame of Local (scaled by 2^-ex around cc): squared world lengths would underflow on a
+                // small input and change the result with the scale (review of #1999)
+                Local(t, out _, out _, out int ex);
+                double r2 = ScaleB(k.Point(k.V[3 * t]) - cc, -ex).LengthSquared;
+                if (!(r2 > 0) || double.IsInfinity(r2)) return false;
+                bool Within(Vector2d p, double bound) => ScaleB(p - cc, -ex).LengthSquared < bound;
+                if (maxAngleMark.Length < k.TriangleSlots) Array.Resize(ref maxAngleMark, Math.Max(k.TriangleSlots, 2 * maxAngleMark.Length));
+                // (the mark holds the generation; a triangle's index among the reached ones is found by a scan of at most 64)
+                int gen = NextGeneration(ref maxAngleGen, maxAngleMark);
+                var tris = maxAngleTriangles; var centres = maxAngleCentres; var cands = maxAngleCandidates;
+                tris.Clear(); centres.Clear(); cands.Clear();
+                tris.Add(t); centres.Add(cc); maxAngleMark[t] = gen;
+                for (int qi = 0; qi < tris.Count && tris.Count < MaxAngleSearch; ++qi) {
+                    int u = tris[qi];
+                    for (int e = 3 * u; e < 3 * u + 3 && tris.Count < MaxAngleSearch; ++e) {
+                        int w = k.H[e] / 3;
+                        if (k.Seg[e] >= 0 || maxAngleMark[w] == gen || k.IsGhost(w) || !InDomain(w)) continue;
+                        maxAngleMark[w] = gen;
+                        if (!Circumcentre(w, out var cw) || !Within(cw, 4 * r2)) continue;
+                        tris.Add(w); centres.Add(cw);
+                    }
+                }
+                for (int i = 0; i < tris.Count; ++i) if (Within(centres[i], r2)) cands.Add(centres[i]);
+                for (int i = 0; i < tris.Count; ++i) {
+                    int u = tris[i];
+                    for (int e = 3 * u; e < 3 * u + 3; ++e) {
+                        if (k.Seg[e] >= 0) continue;
+                        int w = k.H[e] / 3, j = tris.IndexOf(w);
+                        if (j <= i) continue;   // (each Voronoi edge once, from the earlier reached of its two triangles)
+                        var cu = centres[i]; var cw = centres[j];
+                        for (int s = 1; s <= MaxAngleEdgeSamples; ++s) {
+                            var x = cu + (cw - cu) * (s / (MaxAngleEdgeSamples + 1.0));
+                            if (Within(x, r2)) cands.Add(x);
+                        }
+                    }
+                }
+                EnsureMarks();
+                NextGeneration(ref badGen, badMark);
+                double bestRadius = -1;
+                for (int i = 0; i < cands.Count; ++i) {
+                    var x = cands[i];
+                    if (!Usable(x)) continue;
+                    if (!Score(t, x, ex, int.MinValue, out int at, out _, out double radius) || !(radius > bestRadius)) continue;
+                    bool fit = true;
+                    for (int bi = 0; bi < boundaryBuffer.Count && fit; ++bi) {
+                        int e = boundaryBuffer[bi];
+                        var pu = k.Point(k.V[e]); var pw = k.Point(k.V[Next(e)]);
+                        // (the orientation holds for every candidate Score reached: the cavity of a point is star-shaped from it; a guard,
+                        // measured never to decide alone on 360 random inputs and the benchmark, 2026-12-01.) The suppression covers
+                        // mutants of two kinds: Statement (the test removed) and Equality "<" for "<=": both equivalent, because x on a
+                        // boundary edge (0) makes a triangle with a 180 degree corner, which the MaxAngle test refuses. Stryker cannot
+                        // exclude one replacement only: Equality ">" is not equivalent, and the tests of QualityMesh2MaxAngleCandidateTests
+                        // kill it (7 fail by hand, gate review of #1999), not this run
+                        // Stryker disable once Equality,Statement: see above
+                        if (ExactPredicates.Orient2d(pu, pw, x) <= 0) { fit = false; break; }
+                        fit = !(options.MinAngle > 0 && TriMinSin2(pu, pw, x) < sin2Min) && !maxRefine.AnyCornerAbove(pu, pw, x);
+                    }
+                    if (!fit || !Insertable(at, x)) continue;
+                    bestRadius = radius; best = x;
+                }
+                return bestRadius >= 0;
             }
 
             /// <summary> visibility walk from t to the triangle containing c; blocked is the first constrained edge crossed, or -1 </summary>

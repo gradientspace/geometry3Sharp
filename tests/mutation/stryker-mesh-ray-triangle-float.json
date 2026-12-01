@@ -1,0 +1,31 @@
+{
+  "stryker-config": {
+    "project": "geometry3Sharp_netstandard.csproj",
+    "test-projects": [
+      "../geometry3Sharp.Tests/geometry3Sharp.Tests.csproj"
+    ],
+    "target-framework": "net10.0",
+    "mutate": [
+      "**/intersection/IntrRay3Triangle3.cs"
+    ],
+    "test-case-filter": "FullyQualifiedName~RayTriangleRouteTests|FullyQualifiedName~RayTriangleTiltedShallowTests|FullyQualifiedName~RayTriangleShallowParameterRegressionTests|FullyQualifiedName~ExactRayTriangleDirectionTests|FullyQualifiedName~ExactRayTriangleTests|FullyQualifiedName~RayTriangleExactDirectionRegressionTests|FullyQualifiedName~RayQueryScaleTests|FullyQualifiedName~RayQueryWatertightTests|FullyQualifiedName~SpatialQueryIssueCasesTests",
+    "ignore-methods": [
+      "*PredicateStats.*"
+    ],
+    "coverage-analysis": "perTest",
+    "configuration": "Release",
+    "additional-timeout": 30000,
+    "reporters": [
+      "progress",
+      "html",
+      "json",
+      "markdown"
+    ],
+    "thresholds": {
+      "high": 100,
+      "low": 98,
+      "break": 96
+    },
+    "concurrency": 2
+  }
+}

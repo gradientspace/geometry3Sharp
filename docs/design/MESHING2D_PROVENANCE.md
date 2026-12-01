@@ -21,6 +21,7 @@ Literature (full references in [SOURCES.md](../SOURCES.md), section 2D meshing):
 - [S93] S. W. Sloan, *A fast algorithm for generating constrained Delaunay triangulations*, Computers & Structures 47(3), 1993 (segment recovery by flips).
 - [R95] J. Ruppert, *A Delaunay refinement algorithm for quality 2-dimensional mesh generation*, J. Algorithms 18(3), 1995.
 - [U04] A. Üngör, *Off-centers: a new type of Steiner points for computing size-optimal quality-guaranteed Delaunay triangulations*, LATIN 2004; journal version Computational Geometry 42(2), 2009, 109-118.
+- [EU09i] H. Erten, A. Üngör, *Computing triangulations without small and large angles*, ISVD 2009, 192-201: the idea of searching the Voronoi edges near a bad triangle for a point whose cavity meets both angle bounds (`QualityMesh2.MaxAngleCandidate`); paper only, no figures from it used. Its software (an extension of Triangle) was not opened.
 - [S02] J. R. Shewchuk, *Delaunay refinement algorithms for triangular mesh generation*, CGTA 22, 2002: §3 (Ruppert, encroachment), §4.1 (concentric shells), §4 (small input angles). Diametral lenses: section 6.4 ("Terminator Chew", pp. 36-38) of the draft of May 21, 2001, read for the lens definition and its bound (owner allowed the host, 2026-11-02).
 - [S02-6] [S02] §6.2-6.5, §7 and Appendix A (small input angles: concentric shells, the conservative cure of §6.2 for subsegments encroached by
   segment vertices, the Terminator, Theorems 11 and 12, Terminator Chew, the pseudocode, the convex-hull caveat of Fig. 40): read by the
