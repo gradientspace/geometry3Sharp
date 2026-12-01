@@ -35,15 +35,18 @@ namespace geometry3Sharp.Tests
             return int.TryParse(env, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 0;
         }
 
-        /// <summary> runs the property on the cases; property returns "" or the reason it fails; a failure is shrunk and reported </summary>
+        /// <summary>
+        /// runs the property on the cases; property returns "" or the reason it fails; a failure is shrunk and reported. first (0 or more):
+        /// the index of the first case, so that a campaign can run in rows of the same cases (#1928); -1 = G3_PROPERTY_FIRST or 0
+        /// </summary>
         public static void Run<T>(ITestOutputHelper log, string testClass, string name, Gen<T> gen, Func<T, string> property,
-            int samples, uint campaign, int shrinkIterations = 200)
+            int samples, uint campaign, int shrinkIterations = 200, int first = -1)
         {
             void Check(T t) { string r = property(t); if (r != "") throw new Exception(r); }
             var watch = Stopwatch.StartNew();
             string replay = Environment.GetEnvironmentVariable("G3_PROPERTY_CAMPAIGN") == name ? Environment.GetEnvironmentVariable("G3_PROPERTY_REPLAY") : null;
             string[] seeds = string.IsNullOrEmpty(replay)
-                ? Enumerable.Range(First(), Samples(samples)).Select(i => new PCG(campaign, (ulong)i).ToString()).ToArray()
+                ? Enumerable.Range(first >= 0 ? first : First(), Samples(samples)).Select(i => new PCG(campaign, (ulong)i).ToString()).ToArray()
                 : new[] { replay };
             log.WriteLine($"{name}: CsCheck campaign {campaign}, {seeds.Length} samples");
             bool all = Environment.GetEnvironmentVariable("G3_PROPERTY_ALL") == "1";
