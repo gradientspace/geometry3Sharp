@@ -268,6 +268,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, arr.Orient(t, a, b, d));
         }
 
+        // Slow: each row two Booleans of the 20-segment near copy (three in the 2^k frames), 2.4-3.3 s alone; the counts the filter has to reach need that size (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void LocalFilter_SameResult_UnderSimilarity(string name)
