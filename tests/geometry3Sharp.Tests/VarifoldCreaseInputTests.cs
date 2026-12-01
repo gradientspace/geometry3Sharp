@@ -98,8 +98,9 @@ namespace geometry3Sharp.Tests
             AlphaWrapFeaturePassTests.AssertGuarantees(vf.Mesh, input, w.UsedOffset, "varifold creases on a welded input");
         }
 
-        // the switch off is the dihedral pass, bit for bit: the serial path (RoundWindow = 0) keeps the pre-rounds hash
-        // 1B19D0198E51ED98 from 4756880, and the default independent-set rounds give the same mesh with VarifoldCreases = false
+        // RoundWindow = 0 preserves the pre-rounds serial dihedral hash 1B19D0198E51ED98 (commit 4756880).
+        // Default RoundWindow = 256 commits vertices in independent-set round order (valid serial order, different hash
+        // 667B09C2C3ECAA9D), and setting VarifoldCreases = false explicitly matches the default bit for bit without varifold queries.
         [Fact]
         public void VarifoldCreases_Off_IsTheDihedralPass()
         {

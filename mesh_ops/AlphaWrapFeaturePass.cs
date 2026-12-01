@@ -98,16 +98,18 @@ namespace gs
         internal int RoundWindow = AlphaWrapVertexRounds.DefaultRoundWindow;
         /// <summary> threads of the vertex-move rounds (0 = all cores, or 1 on a thread-pool thread; 1 = one thread) </summary>
         internal int MaxThreads = 0;
+        /// <summary> (tests) optional lists recording the exact vertex order admitted by plane_pass_rounds and crease_snap_pass_rounds </summary>
+        internal List<int> RecordPlaneOrder, RecordCreaseOrder;
 
         // outputs
         /// <summary>
         /// (InputCreases: with the dihedral source the miter segments of the input's sharp edges, two per edge; with
-        /// VarifoldCreases the crease points the varifold test accepted, counted per query, so a point asked in both the snap
-        /// and the split pass counts twice)
+        /// VarifoldCreases the crease points the varifold test accepted, counted per query — including dirty-neighbor
+        /// refreshes under RoundWindow > 0 and split-pass queries)
         /// </summary>
         internal int PlaneMoves, CreaseSnaps, Splits, Flips, Rejected, CrossingEdges, InputCreases;
         internal int PlaneSubRounds, CreaseSubRounds;
-        /// <summary> (benchmarks) VarifoldCreases: the queries asked, and the Stopwatch ticks of building the measure and of the queries </summary>
+        /// <summary> (benchmarks) VarifoldCreases: the queries asked (including dirty-neighbor refreshes under RoundWindow > 0), and Stopwatch ticks </summary>
         internal int VarifoldQueries;
         internal long VarifoldBuildTicks, VarifoldQueryTicks, VarifoldPlaneTicks;
         internal int VarifoldPlaneQueries, VarifoldPlanesFitted;
@@ -140,14 +142,14 @@ namespace gs
         /// <summary> runs the pass on Mesh; false if cancelled (Mesh is then partly changed, every change checked) </summary>
         internal bool Compute()
         {
-            if (!Prepare())
-                return true;
-            if (RoundWindow <= 0)
-                return plane_pass() && crease_snap_pass() && split_pass() && (!EnableFlips || flip_pass());
-
-            int threads = AlphaWrapVertexRounds.ResolveThreads(MaxThreads);
-            WorkerTeam team = threads > 1 ? new WorkerTeam(threads) : null;
+            WorkerTeam team = null;
             try {
+                if (!prepare_core(ref team))
+                    return true;
+                if (RoundWindow <= 0)
+                    return plane_pass() && crease_snap_pass() && split_pass() && (!EnableFlips || flip_pass());
+
+                ensure_team(ref team);
                 int window = Math.Max(1, RoundWindow);
                 int workers = team != null ? team.Threads : 1;
                 var scratches = new FeatureScratch[workers];
@@ -164,11 +166,86 @@ namespace gs
         }
 
         /// <summary>
+        /// (tests) Replays a recorded independent-set vertex schedule sequentially (evaluate and commit one vertex at a time
+        /// in the given planeOrder and creaseOrder, then split_pass and flip_pass). Must produce the exact same mesh bits as
+        /// Compute() if and only if every batched sub-round was truly independent and no stale dirty vertex was admitted.
+        /// </summary>
+        internal bool ComputeReplayOrder(IList<int> planeOrder, IList<int> creaseOrder)
+        {
+            if (!Prepare())
+                return true;
+            // Label all vertices before moving any (matches prefetch_all_labels at start of plane_pass_rounds)
+            int maxV = Mesh.MaxVertexID;
+            for (int vid = 0; vid < maxV; ++vid)
+                if (Mesh.IsVertex(vid)) label(vid);
+
+            for (int i = 0; i < planeOrder.Count; ++i) {
+                int vid = planeOrder[i];
+                Label l = label(vid);
+                if (l.Kind != 1) continue;
+                Vector3d v = Mesh.GetVertex(vid);
+                double off = l.D - l.N.Dot(v);
+                if (Math.Abs(off) < 0.02 * offset) continue;
+                if (try_move(vid, v + off * l.N)) PlaneMoves++; else Rejected++;
+            }
+
+            var nbrs = new List<int>();
+            for (int i = 0; i < creaseOrder.Count; ++i) {
+                int vid = creaseOrder[i];
+                Label la = label(vid);
+                if (la.Kind != 1) continue;
+                Vector3d a = Mesh.GetVertex(vid);
+                double bestD = double.PositiveInfinity;
+                bool hasBest = false;
+                Vector3d bestX = a;
+                Label bestOther = default(Label);
+                nbrs.Clear();
+                Mesh.GetVtxNeighborsFast(vid, nbrs);
+                nbrs.Sort();
+                foreach (int nb in nbrs) {
+                    Label lb = label(nb);
+                    if (!crossing(la, lb)) continue;
+                    Vector3d b = Mesh.GetVertex(nb), m, x;
+                    if (!crease_point(la, lb, 0.5 * a + 0.5 * b, out m)) continue;
+                    double t = edge_param(a, b, m);
+                    if (double.IsNaN(t) || t > SnapFraction || !input_crease(la, lb, m)) continue;
+                    if (!crease_point(la, lb, a, out x)) continue;
+                    double d = safe_dist(x, a);
+                    if (!hasBest || d < bestD) { bestD = d; bestX = x; bestOther = lb; hasBest = true; }
+                }
+                if (!hasBest) continue;
+                if (try_move(vid, bestX)) {
+                    CreaseSnaps++;
+                    set_label(vid, new Label { Kind = 2, N = la.N, D = la.D, N2 = bestOther.N, D2 = bestOther.D });
+                } else Rejected++;
+            }
+            return split_pass() && (!EnableFlips || flip_pass());
+        }
+
+        void ensure_team(ref WorkerTeam team)
+        {
+            if (team != null) return;
+            int threads = AlphaWrapVertexRounds.ResolveThreads(MaxThreads);
+            if (threads > 1)
+                team = new WorkerTeam(threads);
+        }
+
+        /// <summary>
         /// resets the counters and builds the queries (Compute does it; for tests of TryMove); false if there is nothing to do
         /// (an empty mesh or input, or, with the dihedral source, no sharp edge in the input; the varifold source has no list
         /// of creases to look at first, so with it the pass always runs)
         /// </summary>
         internal bool Prepare()
+        {
+            WorkerTeam team = null;
+            try {
+                return prepare_core(ref team);
+            } finally {
+                team?.Dispose();
+            }
+        }
+
+        bool prepare_core(ref WorkerTeam team)
         {
             PlaneMoves = CreaseSnaps = Splits = Flips = Rejected = CrossingEdges = InputCreases = VarifoldQueries = 0;
             PlaneSubRounds = CreaseSubRounds = 0;
@@ -198,7 +275,10 @@ namespace gs
                     VarifoldMedianTilt = varifold.MedianTilt(input, VarifoldPlaneRadius * alpha);
                     VarifoldMedianNoise = varifold.MedianNoise(input, VarifoldPlaneRadius * alpha);
                     VarifoldPlanesUsed = VarifoldMedianNoise > VarifoldPlaneMinNoise;
-                    if (VarifoldPlanesUsed && VarifoldPrefetch) prefetch_labels();
+                    if (VarifoldPlanesUsed && VarifoldPrefetch) {
+                        ensure_team(ref team);
+                        prefetch_all_labels(team);
+                    }
                     VarifoldPlaneTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
                 }
                 return true;
@@ -328,20 +408,6 @@ namespace gs
                 if (fit > 0) { VarifoldPlaneQueries++; if (fit == 2) VarifoldPlanesFitted++; }
             }
             return labels[vid];
-        }
-
-        // the labels of all vertices at their current positions, in parallel chunks (each vertex writes its own slot; no
-        // reduction across threads, CancelF asked only on the caller thread). The passes ask a vertex's label before they move
-        // it, and nothing moves before them, so these are the labels the lazy path would make: the same bits
-        void prefetch_labels()
-        {
-            int threads = AlphaWrapVertexRounds.ResolveThreads(MaxThreads);
-            WorkerTeam team = threads > 1 ? new WorkerTeam(threads) : null;
-            try {
-                prefetch_all_labels(team);
-            } finally {
-                team?.Dispose();
-            }
         }
 
         void set_label(int vid, Label l)
@@ -552,13 +618,11 @@ namespace gs
         {
             commitRing.Clear();
             Mesh.GetVtxTrianglesFast(vid, commitRing);
-            for (int r = 0; r < commitRing.Count; ++r)
-                grid.Remove(commitRing[r]);
             Mesh.SetVertex(vid, target);
             for (int r = 0; r < commitRing.Count; ++r) {
                 int t = commitRing[r];
                 Index3i tv = Mesh.GetTriangle(t);
-                grid.Insert(t, AlphaWrapVertexRounds.TriBox(Mesh.GetVertex(tv.a), Mesh.GetVertex(tv.b), Mesh.GetVertex(tv.c)));
+                grid.Update(t, AlphaWrapVertexRounds.TriBox(Mesh.GetVertex(tv.a), Mesh.GetVertex(tv.b), Mesh.GetVertex(tv.c)));
             }
         }
 
@@ -609,6 +673,9 @@ namespace gs
                         }
                     }
                     if (batchCount == 0) continue;
+                    if (RecordPlaneOrder != null) {
+                        for (int idx = 0; idx < batchCount; ++idx) RecordPlaneOrder.Add(moveResults[idx].Vid);
+                    }
                     PlaneSubRounds++;
                     AlphaWrapVertexRounds.Run(team, batchCount, evalBody);
                     for (int idx = 0; idx < batchCount; ++idx) {
@@ -723,6 +790,9 @@ namespace gs
                         }
                     }
                     if (batchCount == 0) continue;
+                    if (RecordCreaseOrder != null) {
+                        for (int idx = 0; idx < batchCount; ++idx) RecordCreaseOrder.Add(moveResults[idx].Vid);
+                    }
                     CreaseSubRounds++;
                     AlphaWrapVertexRounds.Run(team, batchCount, evalMoveBody);
                     for (int idx = 0; idx < batchCount; ++idx) {

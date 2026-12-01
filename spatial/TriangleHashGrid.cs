@@ -53,20 +53,21 @@ namespace g3
 
         double level_size(int level)
         {
-            return cellSize * Math.Pow(LevelFactor, level);
+            return level == 0 ? cellSize : cellSize * Math.Pow(LevelFactor, level);
         }
 
         // cell range of the box on the level; false if out of the key range (or not finite)
-        bool cell_range(AxisAlignedBox3d box, int level, out Vector3i lo, out Vector3i hi)
+        bool cell_range(ref AxisAlignedBox3d box, int level, out Vector3i lo, out Vector3i hi)
         {
             double s = level_size(level);
-            lo = hi = Vector3i.Zero;
-            for (int d = 0; d < 3; ++d) {
-                double a = Math.Floor((box.Min[d] - origin[d]) / s), b = Math.Floor((box.Max[d] - origin[d]) / s);
-                if (!(a >= -Bias + 1 && b < Bias - 1 && a <= b))
-                    return false;
-                lo[d] = (int)a; hi[d] = (int)b;
-            }
+            double ax = Math.Floor((box.Min.x - origin.x) / s), bx = Math.Floor((box.Max.x - origin.x) / s);
+            if (!(ax >= -Bias + 1 && bx < Bias - 1 && ax <= bx)) { lo = hi = Vector3i.Zero; return false; }
+            double ay = Math.Floor((box.Min.y - origin.y) / s), by = Math.Floor((box.Max.y - origin.y) / s);
+            if (!(ay >= -Bias + 1 && by < Bias - 1 && ay <= by)) { lo = hi = Vector3i.Zero; return false; }
+            double az = Math.Floor((box.Min.z - origin.z) / s), bz = Math.Floor((box.Max.z - origin.z) / s);
+            if (!(az >= -Bias + 1 && bz < Bias - 1 && az <= bz)) { lo = hi = Vector3i.Zero; return false; }
+            lo = new Vector3i((int)ax, (int)ay, (int)az);
+            hi = new Vector3i((int)bx, (int)by, (int)bz);
             return true;
         }
 
@@ -97,7 +98,7 @@ namespace g3
             for (int level = 0; level < MaxLevels; ++level) {
                 Vector3i lo, hi;
                 // out of the key range far from the origin: coarser levels have a larger range
-                if (cell_range(box, level, out lo, out hi) == false)
+                if (cell_range(ref box, level, out lo, out hi) == false)
                     continue;
                 if (count(lo, hi) > MaxCellsPerTriangle)
                     continue;
@@ -126,6 +127,35 @@ namespace g3
                 unplaced.Add(tid);
             entries[tid] = e;
             count_present++;
+        }
+
+        /// <summary>
+        /// (internal) updates the box of an existing triangle tid in place. When tid remains on level 0 with the exact
+        /// same cell set (the common case for small vertex moves), only entries[tid].Box is updated with zero dictionary
+        /// mutations or array allocations; otherwise falls back to Insert(tid, box).
+        /// </summary>
+        internal void Update(int tid, AxisAlignedBox3d box)
+        {
+            if (tid >= 0 && tid < entries.Length) {
+                ref Entry e = ref entries[tid];
+                if (e.Present && e.Level == 0 && e.Keys != null
+                    && cell_range(ref box, 0, out Vector3i lo, out Vector3i hi)
+                    && count(lo, hi) == e.Keys.Length) {
+                    long[] keys = e.Keys;
+                    int idx = 0;
+                    bool same = true;
+                    for (int k = lo.z; k <= hi.z && same; ++k)
+                        for (int j = lo.y; j <= hi.y && same; ++j)
+                            for (int i = lo.x; i <= hi.x; ++i) {
+                                if (keys[idx++] != key(i, j, k)) { same = false; break; }
+                            }
+                    if (same) {
+                        e.Box = box;
+                        return;
+                    }
+                }
+            }
+            Insert(tid, box);
         }
 
         public void Remove(int tid)
@@ -180,7 +210,7 @@ namespace g3
                 if (cells.Count == 0)
                     continue;
                 Vector3i lo, hi;
-                bool inRange = cell_range(box, level, out lo, out hi);
+                bool inRange = cell_range(ref box, level, out lo, out hi);
                 if (inRange == false || count(lo, hi) > cells.Count) {
                     // the box overlaps more cells than are occupied (or leaves the key range): go through
                     // the occupied ones
@@ -288,7 +318,7 @@ namespace g3
                 if (cells.Count == 0)
                     continue;
                 Vector3i lo, hi;
-                bool inRange = cell_range(box, level, out lo, out hi);
+                bool inRange = cell_range(ref box, level, out lo, out hi);
                 if (inRange == false || count(lo, hi) > cells.Count) {
                     foreach (var kv in cells) {
                         Vector3i c = unkey(kv.Key);

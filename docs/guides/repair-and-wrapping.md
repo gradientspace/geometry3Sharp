@@ -220,9 +220,9 @@ The wrap keeps the `Offset` from the input everywhere, so even a clean closed in
 - **The replacement guarantee (`SnapReport.HausdorffLower` / `HausdorffUpper`):** a certified two-sided Hausdorff interval between the snapped result and the input triangles (`MeshHausdorffDistance`, `CertifiedUpper`: rounding included), to a tolerance of 0.1 `UsedOffset` (`HausdorffTolerance`).
   - The subdivisions are capped at min(64 T, 2^19) for T triangles of both meshes (64 per triangle below 8192 triangles, then a fixed ceiling), which bounds the report's time: about 7 to 13 s for the subdivisions at most, plus a pass of about 1.3 us per triangle before them (0.25 s for 191k triangles). On large wraps the interval is therefore not narrowed to the tolerance (`HausdorffConverged` false): the upper bound stays certified and loosens as the wrap grows. `HausdorffUpper` can be `double.MaxValue` where a bound could not be resolved before the budget ran out. The snap pass follows `MaxThreads`; the Hausdorff report's parallel loops do not follow `MaxThreads`; neither result depends on the threads.
   - Where the cap stops it, `HausdorffConverged` is false and `HausdorffUpper` is still a certified upper bound, only looser: 17 of 66 configurations, all thin plates, cylinders or offsets of 1e-4 of the diagonal, with an upper bound up to about 20 times the lower one.
-- **Cost (66 procedural configurations, `benchmarks/WrapAccuracyProbe` mode `snaplib`):**
-  - The snap itself: a median of 0.8 times the wrap's time.
-  - The Hausdorff report: a median of 0.5 s, at most 8.7 s (a 191k-triangle wrap of a thin plate, whose wrap and snap take 4.4 s and 3.6 s).
+- **Cost (`benchmarks/WrapAccuracyProbe` mode `snaplib`, 66 procedural configurations; `benchmarks/SharpFeatureProbe` mode `postpasses`):**
+  - The snap itself runs in parallel across `MaxThreads` (1.59x–1.72x faster on 2 cores vs the previous serial pass in `benchmarks/SharpFeatureProbe -- postpasses`, with 59–63 % fewer process-wide allocations).
+  - The Hausdorff report: a median of 0.5 s, at most 8.7 s (a 191k-triangle wrap of a thin plate).
 - **Inputs:** input points without triangles are not snap targets; a points-only input is not moved and has no Hausdorff report (NaN). `ExtractTetMesh()` gives the tetrahedra of the wrap before the snap. The snap runs only on a successful wrap (`Success`); a cancel during it (`CancelF`) gives `Cancelled` and no result.
 
 Example: [AlphaWrapExample.cs](../examples/AlphaWrapExample.cs) (`WrapAndSnap`).

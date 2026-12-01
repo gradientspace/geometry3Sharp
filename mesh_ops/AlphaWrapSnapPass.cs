@@ -49,6 +49,9 @@ namespace gs
         /// <summary> (tests) switch off a check, to show that a test needs it </summary>
         internal bool CheckFlip = true, CheckDegenerate = true, CheckIntersections = true;
 
+        /// <summary> (tests) optional list that records every evaluated vertex id in exact sub-round order </summary>
+        internal List<int> RecordMoveOrder;
+
         // outputs
         internal int Vertices, MovedFully, MovedPartly, NotMoved, RoundsRun, SubRoundsRun;
         /// <summary> refused trial moves by the first check that refused them </summary>
@@ -108,11 +111,6 @@ namespace gs
             var start = new Vector3d[nv];
             var target = new Vector3d[nv];
             var done = new bool[nv];
-
-            if (Rounds <= 0) {
-                NotMoved = Vertices;
-                return true;
-            }
 
             if (RoundWindow <= 0) {
                 return compute_serial(start, target, done);
@@ -186,6 +184,10 @@ namespace gs
                     target[vid] = nearest(p);
                 });
             }
+            if (Rounds <= 0) {
+                finish_counts(start, target);
+                return true;
+            }
             for (int i = 0; i < allVerts.Count; ++i) {
                 int vid = allVerts[i];
                 Vector3d g = target[vid];
@@ -238,6 +240,7 @@ namespace gs
                             }
                         }
                         if (batch.Count == 0) continue;
+                        if (RecordMoveOrder != null) RecordMoveOrder.AddRange(batch);
                         SubRoundsRun++;
                         AlphaWrapVertexRounds.Run(team, batch.Count, evalBody);
                         for (int idx = 0; idx < batch.Count; ++idx) {
@@ -248,13 +251,11 @@ namespace gs
                             if (!res.Accepted) continue;
                             commitRing.Clear();
                             Mesh.GetVtxTrianglesFast(res.Vid, commitRing);
-                            for (int r = 0; r < commitRing.Count; ++r)
-                                grid.Remove(commitRing[r]);
                             Mesh.SetVertex(res.Vid, res.BestX);
                             for (int r = 0; r < commitRing.Count; ++r) {
                                 int t = commitRing[r];
                                 Index3i tv = Mesh.GetTriangle(t);
-                                grid.Insert(t, AlphaWrapVertexRounds.TriBox(Mesh.GetVertex(tv.a), Mesh.GetVertex(tv.b), Mesh.GetVertex(tv.c)));
+                                grid.Update(t, AlphaWrapVertexRounds.TriBox(Mesh.GetVertex(tv.a), Mesh.GetVertex(tv.b), Mesh.GetVertex(tv.c)));
                             }
                             moved++;
                             if (res.IsFull) done[res.Vid] = true;
@@ -334,11 +335,15 @@ namespace gs
                     Index3i tv = sc.Ids[r];
                     Triangle3d o = sc.OldTris[r];
                     Triangle3d nt = new Triangle3d(tv.a == vid ? x : o.V0, tv.b == vid ? x : o.V1, tv.c == vid ? x : o.V2);
-                    Vector3d nn;
-                    if (CheckDegenerate && (!(MathUtil.Area(nt.V0, nt.V1, nt.V2) >= minArea) || !AlphaWrapFeaturePass.NotDegenerate(nt, out nn))) {
-                        res.RefDeg++; ok = false; break;
+                    Vector3d nn = default(Vector3d);
+                    bool hasNN = false;
+                    if (CheckDegenerate) {
+                        if (!(MathUtil.Area(nt.V0, nt.V1, nt.V2) >= minArea) || !AlphaWrapFeaturePass.NotDegenerate(nt, out nn)) {
+                            res.RefDeg++; ok = false; break;
+                        }
+                        hasNN = true;
                     }
-                    if (CheckFlip && (!sc.HasOldNormal[r] || !AlphaWrapFeaturePass.UnitNormal(nt, out nn) || !(nn.Dot(sc.OldNormals[r]) > 0))) {
+                    if (CheckFlip && (!sc.HasOldNormal[r] || (!hasNN && !AlphaWrapFeaturePass.UnitNormal(nt, out nn)) || !(nn.Dot(sc.OldNormals[r]) > 0))) {
                         res.RefFlip++; ok = false; break;
                     }
                     sc.NewTris.Add(nt);
@@ -395,11 +400,15 @@ namespace gs
                 Index3i tv = Mesh.GetTriangle(t);
                 Triangle3d o = new Triangle3d(Mesh.GetVertex(tv.a), Mesh.GetVertex(tv.b), Mesh.GetVertex(tv.c));
                 Triangle3d nt = new Triangle3d(tv.a == vid ? x : o.V0, tv.b == vid ? x : o.V1, tv.c == vid ? x : o.V2);
-                Vector3d no, nn;
-                if (CheckDegenerate && (!(MathUtil.Area(nt.V0, nt.V1, nt.V2) >= minArea) || !AlphaWrapFeaturePass.NotDegenerate(nt, out nn))) {
-                    RefusedDegenerate++; return false;
+                Vector3d no, nn = default(Vector3d);
+                bool hasNN = false;
+                if (CheckDegenerate) {
+                    if (!(MathUtil.Area(nt.V0, nt.V1, nt.V2) >= minArea) || !AlphaWrapFeaturePass.NotDegenerate(nt, out nn)) {
+                        RefusedDegenerate++; return false;
+                    }
+                    hasNN = true;
                 }
-                if (CheckFlip && (!AlphaWrapFeaturePass.UnitNormal(o, out no) || !AlphaWrapFeaturePass.UnitNormal(nt, out nn) || !(nn.Dot(no) > 0))) {
+                if (CheckFlip && (!AlphaWrapFeaturePass.UnitNormal(o, out no) || (!hasNN && !AlphaWrapFeaturePass.UnitNormal(nt, out nn)) || !(nn.Dot(no) > 0))) {
                     RefusedFlip++; return false;
                 }
                 ids.Add(tv); tris.Add(nt);
@@ -407,10 +416,9 @@ namespace gs
             if (CheckIntersections && !AlphaWrapVertexRounds.ClearReadOnly(Mesh, grid, serialBuf, ids, tris, triBoxes, ring)) {
                 RefusedIntersection++; return false;
             }
-            foreach (int t in ring) grid.Remove(t);
             Mesh.SetVertex(vid, x);
             for (int i = 0; i < ring.Count; ++i)
-                grid.Insert(ring[i], CheckIntersections ? triBoxes[i] : AlphaWrapVertexRounds.TriBox(tris[i].V0, tris[i].V1, tris[i].V2));
+                grid.Update(ring[i], CheckIntersections ? triBoxes[i] : AlphaWrapVertexRounds.TriBox(tris[i].V0, tris[i].V1, tris[i].V2));
             return true;
         }
     }

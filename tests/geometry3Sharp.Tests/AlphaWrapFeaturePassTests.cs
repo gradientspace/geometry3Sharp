@@ -775,7 +775,7 @@ namespace geometry3Sharp.Tests
             AssertGuarantees(t1.Mesh, input, w.UsedOffset, $"varifold={varifold} threads=1");
             string refHash = AlphaWrapManifoldStepTests.Hash(t1.Mesh);
 
-            foreach (int mt in new[] { 2, 4, 8, 0 }) {
+            foreach (int mt in new[] { 1, 2, 2, 4, 4, 8, 0 }) {
                 var tk = run(mt);
                 Assert.Equal(refHash, AlphaWrapManifoldStepTests.Hash(tk.Mesh));
                 Assert.Equal(t1.PlaneMoves, tk.PlaneMoves);
@@ -789,6 +789,45 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(t1.PlaneSubRounds, tk.PlaneSubRounds);
                 Assert.Equal(t1.CreaseSubRounds, tk.CreaseSubRounds);
             }
+        }
+
+        // Proves independent-set serialization soundness without relying on a pinned hash:
+        // Replaying the exact recorded vertex order one vertex at a time (evaluating and committing each vertex before the next)
+        // must produce the bit-identical mesh and counters. A broken conflict check, missing 1-ring in MoveBox, or skipped dirty
+        // deferral in crease_snap_pass_rounds (exercised at RoundWindow = 2 where a neighbor snaps earlier in the same sweep)
+        // diverges immediately from sequential replay.
+        [Theory]
+        [InlineData(256, false)]
+        [InlineData(256, true)]
+        [InlineData(2, false)]
+        public void FeaturePass_Rounds_MatchSequentialReplay(int window, bool varifold)
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+            var planeOrder = new List<int>();
+            var creaseOrder = new List<int>();
+            var batched = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = window,
+                VarifoldCreases = varifold,
+                MaxThreads = 2,
+                RecordPlaneOrder = planeOrder,
+                RecordCreaseOrder = creaseOrder
+            };
+            Assert.True(batched.Compute());
+            Assert.NotEmpty(planeOrder);
+            Assert.NotEmpty(creaseOrder);
+
+            var replayed = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                VarifoldCreases = varifold
+            };
+            Assert.True(replayed.ComputeReplayOrder(planeOrder, creaseOrder));
+
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(replayed.Mesh), AlphaWrapManifoldStepTests.Hash(batched.Mesh));
+            Assert.Equal(replayed.PlaneMoves, batched.PlaneMoves);
+            Assert.Equal(replayed.CreaseSnaps, batched.CreaseSnaps);
+            Assert.Equal(replayed.Splits, batched.Splits);
+            Assert.Equal(replayed.Flips, batched.Flips);
+            Assert.Equal(replayed.Rejected, batched.Rejected);
         }
 
         [Fact]

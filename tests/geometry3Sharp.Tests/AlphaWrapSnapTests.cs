@@ -513,12 +513,22 @@ namespace geometry3Sharp.Tests
             var rnd = new Random(42);
             for (int t = 0; t < 400; ++t) {
                 Vector3d c = new Vector3d(rnd.NextDouble() * 10 - 5, rnd.NextDouble() * 10 - 5, rnd.NextDouble() * 10 - 5);
-                double ext = (t % 25 == 0) ? 3.5 : (t % 50 == 1) ? 50.0 : 0.4; // normal, multi-level, and wide/unplaced
+                double ext = (t % 25 == 0) ? 3.5 : (t % 50 == 1) ? 50.0 : 0.4; // normal and multi-level
                 var b = new AxisAlignedBox3d(c - new Vector3d(ext, ext, ext), c + new Vector3d(ext, ext, ext));
                 grid.Insert(t, b);
             }
+            // Truly unplaced triangles (Level < 0): huge box exceeding all 20 levels, out-of-key-range far box, and non-finite box
+            grid.Insert(400, new AxisAlignedBox3d(new Vector3d(-1e18, -1e18, -1e18), new Vector3d(1e18, 1e18, 1e18)));
+            grid.Insert(401, new AxisAlignedBox3d(new Vector3d(1e25, 0, 0), new Vector3d(1e25 + 1, 1, 1)));
+            grid.Insert(402, new AxisAlignedBox3d(new Vector3d(double.PositiveInfinity, 0, 0), new Vector3d(double.PositiveInfinity, 1, 1)));
             for (int t = 0; t < 400; t += 11)
                 grid.Remove(t);
+
+            // Exercise TriangleHashGrid.Update: same-cell level-0 update, cross-cell move, and multi-level shrink
+            grid.Update(2, new AxisAlignedBox3d(new Vector3d(0.1, 0.1, 0.1), new Vector3d(0.2, 0.2, 0.2)));
+            grid.Update(2, new AxisAlignedBox3d(new Vector3d(0.11, 0.11, 0.11), new Vector3d(0.21, 0.21, 0.21))); // same level-0 cell
+            grid.Update(3, new AxisAlignedBox3d(new Vector3d(3.1, 3.1, 3.1), new Vector3d(3.2, 3.2, 3.2)));       // different cell
+            grid.Update(25, new AxisAlignedBox3d(new Vector3d(-0.1, -0.1, -0.1), new Vector3d(0.1, 0.1, 0.1)));  // level > 0 -> level 0
 
             var queries = new List<AxisAlignedBox3d>();
             for (int q = 0; q < 120; ++q) {
@@ -526,15 +536,17 @@ namespace geometry3Sharp.Tests
                 double r = (q % 15 == 0) ? 4.0 : 0.7;
                 queries.Add(new AxisAlignedBox3d(c - new Vector3d(r, r, r), c + new Vector3d(r, r, r)));
             }
-            // Boundary-touching and non-finite boxes
+            // Boundary-touching, far-unplaced, and non-finite boxes
             queries.Add(new AxisAlignedBox3d(new Vector3d(0, 0, 0), new Vector3d(0, 0, 0)));
             queries.Add(new AxisAlignedBox3d(new Vector3d(-5, -5, -5), new Vector3d(5, 5, 5)));
+            queries.Add(new AxisAlignedBox3d(new Vector3d(1e25, 0, 0), new Vector3d(1e25 + 1, 1, 1)));
             queries.Add(new AxisAlignedBox3d(new Vector3d(double.NaN, 0, 0), new Vector3d(1, 1, 1)));
             queries.Add(new AxisAlignedBox3d(new Vector3d(double.NegativeInfinity, 0, 0), new Vector3d(double.PositiveInfinity, 1, 1)));
 
             // Reference serial Query sets
             var expected = new int[queries.Count][];
             var buf = new TriangleHashGrid.QueryBuffer();
+            bool sawUnplacedHuge = false, sawUnplacedFar = false, sawUnplacedInf = false;
             for (int q = 0; q < queries.Count; ++q) {
                 var set = new List<int>();
                 grid.Query(queries[q], tid => set.Add(tid));
@@ -547,7 +559,11 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(got.Count, new HashSet<int>(got).Count);
                 got.Sort();
                 Assert.Equal(expected[q], got.ToArray());
+                if (got.Contains(400)) sawUnplacedHuge = true;
+                if (got.Contains(401)) sawUnplacedFar = true;
+                if (got.Contains(402)) sawUnplacedInf = true;
             }
+            Assert.True(sawUnplacedHuge && sawUnplacedFar && sawUnplacedInf, "unplaced triangles must be returned by QueryReadOnly");
 
             // Concurrent read stress test across 4 threads reusing per-thread QueryBuffers
             var errors = new System.Collections.Concurrent.ConcurrentBag<string>();
@@ -632,7 +648,8 @@ namespace geometry3Sharp.Tests
             var t1 = run(1, AlphaWrapVertexRounds.DefaultRoundWindow);
             Assert.True(t1.SubRoundsRun > 0, "expected sub-rounds to run");
             Assert.True(t1.RefusedIntersection > 0, "expected intersection refusals on thin plate");
-            foreach (int mt in new[] { 2, 4, 8, 0 }) {
+            // Different thread counts AND repeated runs at the same thread count must all be bit-identical
+            foreach (int mt in new[] { 1, 2, 2, 4, 4, 8, 0 }) {
                 var tk = run(mt, AlphaWrapVertexRounds.DefaultRoundWindow);
                 Assert.Equal("", Invariance.GeometricDifference(t1.Mesh, tk.Mesh));
                 Assert.Equal(t1.MovedFully, tk.MovedFully);
@@ -656,6 +673,19 @@ namespace geometry3Sharp.Tests
             Assert.Equal(serial.RefusedDegenerate, w1.RefusedDegenerate);
             Assert.Equal(serial.RefusedFlip, w1.RefusedFlip);
             Assert.Equal(serial.RefusedIntersection, w1.RefusedIntersection);
+        }
+
+        [Fact]
+        public void SnapPass_RoundsZero_CountsVerticesAlreadyOnInputAsMovedFully()
+        {
+            DMesh3 input = Octahedron();
+            foreach (int window in new[] { 0, AlphaWrapVertexRounds.DefaultRoundWindow }) {
+                var pass = new AlphaWrapSnapPass(new DMesh3(input, true), input) { Rounds = 0, RoundWindow = window };
+                Assert.True(pass.Compute());
+                Assert.Equal(input.VertexCount, pass.MovedFully);
+                Assert.Equal(0, pass.MovedPartly);
+                Assert.Equal(0, pass.NotMoved);
+            }
         }
 
         [Fact]
