@@ -152,12 +152,14 @@ namespace geometry3Sharp.Tests
         }
 
         // two boxes with a gap narrower than a cell, rotated off the grid axes
-        static DMesh3 BoxesWithGap(double gap)
+        // Two boxes of size x size/2 x size with the gap between them (y). Whether grid edges hide the gap depends on how the
+        // rotated boxes sit in the grid, so each case has its own size.
+        static DMesh3 BoxesWithGap(double gap, double size)
         {
-            DMesh3 mesh = Box(5);
-            MeshTransforms.Scale(mesh, new Vector3d(1, 0.5, 1), Vector3d.Zero);   // 5 x 2.5 x 5, y in [-1.25, 1.25]
+            DMesh3 mesh = Box(size);
+            MeshTransforms.Scale(mesh, new Vector3d(1, 0.5, 1), Vector3d.Zero);
             DMesh3 second = new DMesh3(mesh);
-            MeshTransforms.Translate(second, new Vector3d(0, 2.5 + gap, 0));
+            MeshTransforms.Translate(second, new Vector3d(0, size / 2 + gap, 0));
             MeshEditor.Append(mesh, second);
             MeshTransforms.Rotate(mesh, Vector3d.Zero, Quaterniond.AxisAngleD(new Vector3d(1, 2, 3).Normalized, 27));
             return mesh;
@@ -166,14 +168,14 @@ namespace geometry3Sharp.Tests
         // Grid edges with both ends inside the solid can still cross a gap. The cells there merge both sides
         // and their vertices end up between the surfaces, which then cut through each other. Such hidden
         // gaps are detected and reported, and with MaxRefineLevels the cell size is halved until they are gone.
-        [Trait("Category", "Slow")]
         [Theory]
-        [InlineData(0.45)]
-        [InlineData(0.9)]
-        public void Solidify_NarrowGap_RefinesUntilNoSelfIntersections(double gapCells)
+        // (sizes: the refined grid of the 0.45 case, 8 times fewer cells with the half size, took 15 s with 5; the 0.9 case needs 5 to hide its gap)
+        [InlineData(0.45, 2.5)]
+        [InlineData(0.9, 5)]
+        public void Solidify_NarrowGap_RefinesUntilNoSelfIntersections(double gapCells, double size)
         {
             double cell = 0.25;
-            DMesh3 mesh = BoxesWithGap(gapCells * cell);
+            DMesh3 mesh = BoxesWithGap(gapCells * cell, size);
 
             var plain = new MeshWindingNumberSolidify(mesh) { CellSize = cell, Adaptive = true, ReduceTolerance = 0, MaxRefineLevels = 0 };
             Assert.True(plain.Compute());

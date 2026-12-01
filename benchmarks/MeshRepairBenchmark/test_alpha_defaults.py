@@ -170,5 +170,48 @@ class RunAndMerge(unittest.TestCase):
             self.assertEqual(ad.done_files(p), {"1.stl"})
 
 
+class RepairMode(unittest.TestCase):
+    """The repair_mode input (default wrappipe, a fixed list; robust only with the configs it reads)."""
+
+    def test_modes_and_configs_are_checked(self):
+        self.assertEqual(ad.REPAIR_MODES, ("wrappipe", "robust"))
+        for mode, cfgs in (("wrappipe", "ABCDEFG"), ("robust", "A"), ("robust", "ACDE")):
+            ad.check_mode(mode, cfgs)
+        for mode, cfgs in (("default", "A"), ("", "A"), ("Robust", "A"), ("robust;rm", "A"), ("robust", "AB"), ("robust", "F"), ("robust", "G")):
+            with self.assertRaises(ValueError, msg=(mode, cfgs)):
+                ad.check_mode(mode, cfgs)
+
+    def test_run_one_passes_the_mode_default_wrappipe(self):
+        with tempfile.TemporaryDirectory() as t:
+            fake = os.path.join(t, "bench")
+            os.makedirs(fake)
+            open(os.path.join(fake, "run.sh"), "w").write(
+                '#!/bin/bash\nf=$(basename "$1")\necho "{\\"file\\":\\"$f\\",\\"mode\\":\\"$BENCH_REPAIR\\"}"\n')
+            os.chmod(os.path.join(fake, "run.sh"), 0o755)
+            row, _ = ad.run_one("/x/1.stl", "A", 5, fake)
+            self.assertEqual(json.loads(row)["mode"], "wrappipe")
+            row, _ = ad.run_one("/x/1.stl", "C", 5, fake, repair_mode="robust")
+            self.assertEqual(json.loads(row)["mode"], "robust")
+            with self.assertRaises(ValueError):
+                ad.run_one("/x/1.stl", "A", 5, fake, repair_mode="exact")
+
+    def test_cmd_run_refuses_an_unknown_mode_before_running(self):
+        with tempfile.TemporaryDirectory() as t:
+            ids = os.path.join(t, "ids.txt")
+            open(ids, "w").write("1\n")
+            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "alpha_defaults.py"), "run", ids, os.path.join(t, "out"),
+                                "--configs", "A", "--repair-mode", "hybrid"], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("not one of wrappipe, robust", r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(t, "out", "raw", "A.jsonl")))
+
+    def test_the_workflow_has_the_input_and_the_same_list(self):
+        wf = open(os.path.join(HERE, "..", "..", ".github", "workflows", "alpha-defaults.yml")).read()
+        self.assertRegex(wf, r"repair_mode:\n\s+description: '[^']*'\n\s+default: 'wrappipe'")
+        self.assertIn('if e["REPAIR_MODE"] not in (' + ", ".join(f'"{m}"' for m in ad.REPAIR_MODES) + "):", wf)
+        self.assertIn('re.fullmatch(r"[' + ad.ROBUST_CONFIGS + ']*", e["CONFIGS"])', wf)
+        self.assertIn('--repair-mode "$REPAIR_MODE"', wf)
+
+
 if __name__ == "__main__":
     unittest.main()

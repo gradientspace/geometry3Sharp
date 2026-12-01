@@ -1418,6 +1418,90 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // the cone of #1806: radius 1, height 3, tip radius 0.01; an Inward inset by 0.05 makes all lateral face prisms overlap
+        // around the tip, so the pieces of the boolean grow as slices^3 (8 slices: about 25 thousand, 32: about 1.5 million)
+        static DMesh3 NeedleCone(int slices) =>
+            new CappedCylinderGenerator { BaseRadius = 1.0f, TopRadius = 0.01f, Height = 3.0f, Slices = slices }.Generate().MakeDMesh();
+
+        [Fact]
+        public void MaxPieces_RefusesTheNeedleConeInset_BeforeTheTriangulation()
+        {
+            var op = new MeshMiteredOffset { Mesh = NeedleCone(32), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 300000 };
+            Assert.False(op.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
+            Assert.Null(op.Result);
+            Assert.Contains("MaxPieces = 300000", op.Error);
+            // the predicted count is named, and it is far above the budget
+            var m = System.Text.RegularExpressions.Regex.Match(op.Error, @"would have (\d+) pieces");
+            Assert.True(m.Success, op.Error);
+            Assert.True(long.Parse(m.Groups[1].Value) > 1000000, op.Error);
+
+            op.MaxPieces = -1;
+            Assert.False(op.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidParameters, op.Status);
+            Assert.Contains("MaxPieces", op.Error);
+
+            // the budget applies to the boolean of every mode
+            var outward = new MeshMiteredOffset { Mesh = Box(Vector3d.Zero, Vector3d.One), Distance = 0.1, MaxPieces = 10 };
+            Assert.False(outward.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, outward.Status);
+            Assert.Null(outward.Result);
+            outward.MaxPieces = 100000;
+            Assert.True(outward.Compute(), outward.Error);
+            var sheet = new MeshMiteredOffset { Mesh = OpenLBracket(), Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = 0.1, MaxPieces = 10 };
+            Assert.False(sheet.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, sheet.Status);
+            Assert.Null(sheet.Result);
+        }
+
+        [Fact]
+        public void MaxPieces_AboveTheCount_OrZero_LeavesTheResultUnchanged_AndReuse()
+        {
+            DMesh3 cone = NeedleCone(8);
+            var plain = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05 };
+            Assert.True(plain.Compute(), plain.Error);
+            AssertClean(plain.Result, "plain");
+            Assert.True(plain.RoundingClean);
+
+            // one instance: refused, then with a budget above the count (the result of no budget, bit for bit), then refused again
+            var op = new MeshMiteredOffset { Mesh = cone, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.05, MaxPieces = 12000 };
+            Assert.False(op.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
+            Assert.Null(op.Result);
+            string refusal = op.Error;
+            op.MaxPieces = 1000000;
+            Assert.True(op.Compute(), op.Error);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, op.Status);
+            Assert.Equal("", Invariance.Difference(plain.Result, op.Result));
+            Assert.Equal("", op.Error);
+            Assert.Equal(plain.PolyhedraCount, op.PolyhedraCount);
+            op.MaxPieces = 12000;
+            Assert.False(op.Compute());
+            Assert.Null(op.Result);
+            Assert.Equal(refusal, op.Error);
+        }
+
+        [Fact]
+        public void MaxPieces_RefusalIsTheSameAcrossSimilarities()
+        {
+            // the boolean runs in the power-of-two normalized frame: the 2^k scales predict the same count, and every
+            // similarity refuses a budget far below it
+            DMesh3 cone = NeedleCone(8);
+            string reference = null;
+            foreach (Similarity sim in Similarity.All()) {
+                var op = new MeshMiteredOffset {
+                    Mesh = Invariance.Transformed(cone, sim), Mode = MeshMiteredOffset.OffsetModes.Inward,
+                    Distance = sim.ApplyLength(0.05), MaxPieces = 12000
+                };
+                Assert.False(op.Compute(), sim.Name);
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.BudgetExceeded, op.Status);
+                Assert.Null(op.Result);
+                if (sim == Similarity.Identity) reference = op.Error;
+                if (sim == Similarity.Pow2Small || sim == Similarity.Pow2Large)
+                    Assert.Equal(reference, op.Error);
+            }
+        }
+
         [Fact]
         public void ValidationMessages_DegenerateAndOutOfRangeInputs_And_RoundingCleanFlag()
         {
@@ -1514,9 +1598,8 @@ namespace geometry3Sharp.Tests
             throw new InvalidOperationException("no polytope with edges >= " + minEdge);
         }
 
-        static void AssertMatchesOracle(DMesh3 result, List<(Vector3d n, double b)> oraclePlanes, string label)
+        static void AssertMatchesOracle(DMesh3 result, List<(Vector3d n, double b)> oraclePlanes, string label, double tol = 1e-4)
         {
-            const double tol = 1e-4;
             AssertClean(result, label);
             var oracle = ConvexPolytopeOracle.Faces(oraclePlanes);
             double vo = ConvexPolytopeOracle.Volume(oracle), area = Invariance.Area(result);
@@ -1543,6 +1626,36 @@ namespace geometry3Sharp.Tests
                 Assert.True(inward.Compute(), inward.Error);
                 AssertMatchesOracle(inward.Result, ConvexPolytopeOracle.Shifted(planes, -d), $"seed {seed} inward {d}");
             }
+        }
+
+        [Theory]
+        [InlineData(0)] [InlineData(4)] [InlineData(5)] [InlineData(9)] [InlineData(14)] [InlineData(15)] [InlineData(22)] [InlineData(26)] [InlineData(30)]
+        public void ConvexPolytopesWithShortEdges_UnclampedOutward_StillMatchTheShiftedHalfSpaces(int attempt)
+        {
+            // Edges from 0.26 d to 4 d: the miter of a wedge reaches past its endpoints' other faces, which the wedge is clipped
+            // against (the violated endpoint planes, mutation shard mitered-offset-5). The combinatorics of the offset stay the
+            // same (every face keeps a face), and the result is the shifted half-spaces to 1e-6. (Some inputs of the same
+            // generator do not match: their corner polyhedra reach up to 0.12 d past a nearby face's shifted plane, within the
+            // verified distance bound, #1951; they are not among these.)
+            var rnd = new Random(99);
+            List<(Vector3d n, double b)> planes = null;
+            DMesh3 mesh = null;
+            for (int a = 0; a <= attempt; ++a) {
+                var hs = ConvexPolytopeOracle.Random(rnd, 8 + a % 4);
+                if (a < attempt) continue;
+                var faces = ConvexPolytopeOracle.Faces(hs);
+                Assert.True(ConvexPolytopeOracle.Vertices(faces).All(v => v.Length < 50));
+                double shortest = faces.Min(f => Enumerable.Range(0, f.Count).Min(i => (f[i] - f[(i + 1) % f.Count]).Length));
+                Assert.InRange(shortest, 0.02, 0.45);
+                planes = ConvexPolytopeOracle.Active(hs, faces);
+                mesh = ConvexPolytopeOracle.Mesh(faces);
+            }
+            double d = 0.09;
+            var shifted = ConvexPolytopeOracle.Shifted(planes, d);
+            Assert.Equal(shifted.Count, ConvexPolytopeOracle.Active(shifted, ConvexPolytopeOracle.Faces(shifted)).Count);
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = 1e4 };
+            Assert.True(op.Compute(), op.Error);
+            AssertMatchesOracle(op.Result, shifted, "short edges, attempt " + attempt, 1e-6);
         }
 
         [Theory]
@@ -1740,6 +1853,292 @@ namespace geometry3Sharp.Tests
                 foreach (var p in ConvexPolytopeOracle.Vertices(oracle))
                     Assert.True(rv.Any(q => (q - p).Length <= 1e-9), $"MiterLimit {miterLimit}: oracle corner {p} missing");
             }
+        }
+
+        // The clamped offset of a convex polytope as one convex polytope, where no corner needs an oblique cap: the shifted
+        // faces, a bevel on the bisector of the two face normals at MiterLimit * d for every edge whose miter
+        // sqrt(2 / (1 + n1 . n2)) exceeds the limit, and a cap on the corner's mean normal (the normalized sum of its face
+        // normals) at MiterLimit * d where the apex a (n_i . a = 1 for its three faces, in units of d) has nAvg . a above
+        // the limit (with the code's 1e-5 slack). A corner whose apex exceeds the limit only off the mean normal is capped
+        // along its own direction inside its corner polyhedron, which is no global plane: such cases are excluded.
+        static List<(Vector3d n, double b)> ClampedPolytopeOracle(List<(Vector3d n, double b)> planes, double d, double miterLimit,
+            out int edgeCaps, out int axisCaps, out int obliqueCorners)
+        {
+            var verts = ConvexPolytopeOracle.Vertices(ConvexPolytopeOracle.Faces(planes));
+            var hs = ConvexPolytopeOracle.Shifted(planes, d);
+            edgeCaps = axisCaps = obliqueCorners = 0;
+            for (int i = 0; i < planes.Count; ++i)
+                for (int j = i + 1; j < planes.Count; ++j) {
+                    var on = verts.Where(v => Math.Abs(planes[i].n.Dot(v) - planes[i].b) < 1e-9 && Math.Abs(planes[j].n.Dot(v) - planes[j].b) < 1e-9).ToList();
+                    if (on.Count != 2)
+                        continue;                                   // (not an edge)
+                    if (Math.Sqrt(2 / (1 + planes[i].n.Dot(planes[j].n))) > miterLimit) {
+                        Vector3d m = (planes[i].n + planes[j].n).Normalized;
+                        hs.Add((m, m.Dot(on[0]) + miterLimit * d));
+                        edgeCaps++;
+                    }
+                }
+            foreach (var v in verts) {
+                var at = planes.Where(h => Math.Abs(h.n.Dot(v) - h.b) < 1e-9).ToList();
+                Assert.Equal(3, at.Count);
+                Vector3d a = new Matrix3d(at[0].n, at[1].n, at[2].n, true).Inverse() * Vector3d.One;
+                Vector3d nAvg = (at[0].n + at[1].n + at[2].n).Normalized;
+                if (nAvg.Dot(a) > miterLimit * (1 + 1e-5)) {
+                    hs.Add((nAvg, nAvg.Dot(v) + miterLimit * d));
+                    axisCaps++;
+                } else if (a.Length > miterLimit * (1 + 1e-5))
+                    obliqueCorners++;
+            }
+            return hs;
+        }
+
+        [Theory]
+        [InlineData(5, 9, 1.1)] [InlineData(5, 9, 2.0)] [InlineData(6, 10, 1.1)] [InlineData(6, 10, 2.0)] [InlineData(7, 8, 1.1)] [InlineData(11, 9, 1.1)]
+        public void ClampedConvexPolytopes_WithoutObliqueCorners_MatchTheBevelOracle(int seed, int k, double miterLimit)
+        {
+            // (mutation shards mitered-offset-4 and -5: the mean-normal corner cap and the edge bevels on general corners)
+            var (mesh, planes) = RandomPolytope(seed, k, 0.5);
+            double d = 0.09;
+            var hs = ClampedPolytopeOracle(planes, d, miterLimit, out int edgeCaps, out int axisCaps, out int oblique);
+            Assert.Equal(0, oblique);
+            Assert.True(axisCaps > 0, "no corner is capped");
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = miterLimit };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "clamped polytope");
+            double vo = ConvexPolytopeOracle.Volume(ConvexPolytopeOracle.Faces(hs)), vr = Volume(op.Result);
+            Assert.True(Math.Abs(vr - vo) <= 1e-6 * vo, $"seed {seed}, limit {miterLimit} ({edgeCaps} edge bevels, {axisCaps} corner caps): volume {vr:R}, oracle {vo:R}");
+        }
+
+        [Fact]
+        public void InsideOutInputs_NameWhichCheckRefusedThem()
+        {
+            // (mutation shard mitered-offset-2: the two inside-out paths after the boolean)
+            DMesh3 combine(params DMesh3[] ms) { var r = new DMesh3(); var e = new MeshEditor(r); foreach (var m in ms) e.AppendMesh(m); return r; }
+            DMesh3 reversed(DMesh3 m) { var c = new DMesh3(m); c.ReverseOrientation(); return c; }
+            DMesh3 big = Box(Vector3d.Zero, new Vector3d(2, 2, 2));
+            void refused(DMesh3 m, string phrase)
+            {
+                foreach (var mode in new[] { MeshMiteredOffset.OffsetModes.Outward, MeshMiteredOffset.OffsetModes.Inward }) {
+                    var op = new MeshMiteredOffset { Mesh = m, Mode = mode, Distance = 0.1 };
+                    Assert.False(op.Compute());
+                    Assert.Equal(MeshMiteredOffset.OffsetStatus.InsideOut, op.Status);
+                    Assert.Contains(phrase, op.Error);
+                    Assert.Null(op.Result);
+                }
+            }
+            // a reversed shell apart from the solid (the total signed volume is still positive): the boolean counts its cells
+            refused(combine(big, reversed(Box(new Vector3d(3, 0, 0), new Vector3d(3.5, 0.5, 0.5)))), "contains an inside-out shell");
+            // a reversed shell overlapping the solid's boundary: cells of winding -1 outside it
+            refused(combine(big, reversed(Box(new Vector3d(1.5, 0.5, 0.5), new Vector3d(2.5, 1.5, 1.5)))), "negative-winding (inside-out) region");
+            // a same-orientation shell inside the solid (winding 2) is resolved by the self-union: the inset of the outer box
+            var nested = new MeshMiteredOffset { Mesh = combine(big, Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5, 1.5, 1.5))), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = 0.1 };
+            Assert.True(nested.Compute(), nested.Error);
+            Assert.Equal(1.8 * 1.8 * 1.8, Volume(nested.Result), 9);
+        }
+
+        [Theory]
+        [InlineData(0.1)] [InlineData(0.25)]
+        public void DoubleSided_OpenFanAroundOneVertex_IsTheUnionOfSlabsAndCreaseMiters(double d)
+        {
+            // An open fan around the origin: the floor z = 0 (unit square), a wall x = 0 (unit square) and a triangle in y = 0
+            // over the floor's edge, (0,0,0) (1,0,0) (1,0,1); the wall and the triangle meet only at the origin, so it is a
+            // boundary vertex with three face normals and two creases convex on the same side (below): its corner polyhedron
+            // (the cube [-d,0]^3) is cut away by the rim plane of the wall's free edge (mutation shards mitered-offset-2 and -5,
+            // the boundary edges and rim planes). Thickened by +/-d it is the union of the three slabs and the two 90 degree
+            // crease miters (d x d squares below the creases); the corner octant stays empty. The oracle volume by
+            // inclusion-exclusion over these convex pieces.
+            var m = new DMesh3();
+            void quad(Vector3d a, Vector3d b, Vector3d c, Vector3d e)
+            {
+                int ia = m.AppendVertex(a), ib = m.AppendVertex(b), ic = m.AppendVertex(c), id = m.AppendVertex(e);
+                m.AppendTriangle(ia, ib, ic);
+                m.AppendTriangle(ia, ic, id);
+            }
+            quad(Vector3d.Zero, new Vector3d(1, 0, 0), new Vector3d(1, 1, 0), new Vector3d(0, 1, 0));
+            quad(Vector3d.Zero, new Vector3d(0, 1, 0), new Vector3d(0, 1, 1), new Vector3d(0, 0, 1));
+            m.AppendTriangle(m.AppendVertex(Vector3d.Zero), m.AppendVertex(new Vector3d(1, 0, 1)), m.AppendVertex(new Vector3d(1, 0, 0)));
+            var op = new MeshMiteredOffset { Mesh = m, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = d };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "fan");
+            Assert.Equal(10 + 2 + 1, op.PolyhedraCount);    // two prisms per triangle, the two crease wedges and the corner (cut by the rims)
+            List<(Vector3d n, double b)> box(Vector3d lo, Vector3d hi) => new List<(Vector3d n, double b)> {
+                (Vector3d.AxisX, hi.x), (-Vector3d.AxisX, -lo.x), (Vector3d.AxisY, hi.y), (-Vector3d.AxisY, -lo.y), (Vector3d.AxisZ, hi.z), (-Vector3d.AxisZ, -lo.z) };
+            var pieces = new List<List<(Vector3d n, double b)>> {
+                box(new Vector3d(0, 0, -d), new Vector3d(1, 1, d)), box(new Vector3d(-d, 0, 0), new Vector3d(d, 1, 1)),
+                new List<(Vector3d n, double b)> { (Vector3d.AxisY, d), (-Vector3d.AxisY, d), (-Vector3d.AxisZ, 0), (Vector3d.AxisX, 1), (new Vector3d(-1, 0, 1).Normalized, 0) },
+                box(new Vector3d(-d, 0, -d), new Vector3d(0, 1, 0)), box(new Vector3d(0, -d, -d), new Vector3d(1, 0, 0)) };
+            double vo = 0;
+            for (int mask = 1; mask < (1 << pieces.Count); ++mask) {
+                var sets = Enumerable.Range(0, pieces.Count).Where(i => (mask & (1 << i)) != 0).ToList();
+                vo += (sets.Count % 2 == 1 ? 1 : -1) * ConvexPolytopeOracle.Volume(ConvexPolytopeOracle.Faces(sets.SelectMany(i => pieces[i])));
+            }
+            Assert.Equal(vo, Volume(op.Result), 9);
+            var tree = new DMeshAABBTree3(op.Result, true);
+            Assert.True(tree.WindingNumber(new Vector3d(-0.5 * d, -0.5 * d, -0.5 * d)) < 0.5, "the corner octant outside the fan is filled");
+        }
+
+        [Theory]
+        [InlineData(600)] [InlineData(400)] [InlineData(120)] [InlineData(-120)] [InlineData(-400)] [InlineData(-600)]
+        public void FarFromOrigin_PowerOfTwoScales_GiveTheScaledResultBitForBit(int exponent)
+        {
+            // A box at (1,1,1) of edge 1/32 and its copy scaled by 2^exponent (translation included, so the whole input is
+            // scaled exactly): the result is the scaled result, bit for bit (the class contract). Beyond 2^+-100 the
+            // world-coordinate cleanliness check runs on an exponent-shifted copy (extreme_world_shift: squares of 2^+-400
+            // coordinates would overflow or underflow; mutation shard mitered-offset-2).
+            DMesh3 unit = Box(Vector3d.One, Vector3d.One + new Vector3d(1.0 / 32, 1.0 / 32, 1.0 / 32));
+            double s = Math.Pow(2, exponent);
+            DMesh3 scaled = new DMesh3(unit);
+            foreach (int vid in scaled.VertexIndices())
+                scaled.SetVertex(vid, s * scaled.GetVertex(vid));
+            foreach (var mode in new[] { MeshMiteredOffset.OffsetModes.Outward, MeshMiteredOffset.OffsetModes.Inward }) {
+                var a = new MeshMiteredOffset { Mesh = unit, Mode = mode, Distance = 1.0 / 320 };
+                var b = new MeshMiteredOffset { Mesh = scaled, Mode = mode, Distance = s / 320 };
+                Assert.True(a.Compute(), a.Error);
+                Assert.True(b.Compute(), mode + " at 2^" + exponent + ": " + b.Error);
+                Assert.True(b.RoundingClean);
+                DMesh3 back = new DMesh3(b.Result);
+                foreach (int vid in back.VertexIndices())
+                    back.SetVertex(vid, back.GetVertex(vid) / s);
+                Assert.Equal("", Invariance.Difference(a.Result, back));
+            }
+        }
+
+        [Fact]
+        public void SliverRefusals_NameTheirReason_InEveryMode()
+        {
+            // (mutation shard mitered-offset-2: the sliver checks of Outward / Inward and of DoubleSided)
+            // A closed degenerate sliver tetrahedron on a cube edge breaks the surface adjacency: refused in both solid modes
+            DMesh3 edgeSliver = Box(Vector3d.Zero, Vector3d.One);
+            int sa = edgeSliver.AppendVertex(new Vector3d(1, 0, 0)), sb = edgeSliver.AppendVertex(new Vector3d(1, 1, 0));
+            int sc = edgeSliver.AppendVertex(new Vector3d(1 + 1e-13, 0.5, 0)), sd = edgeSliver.AppendVertex(new Vector3d(1 + 1e-13, 0.5, 1e-13));
+            edgeSliver.AppendTriangle(sa, sb, sc);
+            edgeSliver.AppendTriangle(sa, sd, sb);
+            edgeSliver.AppendTriangle(sb, sd, sc);
+            edgeSliver.AppendTriangle(sa, sc, sd);
+            // An exactly cancelling invalid pair is accepted in both: the offset and the inset of the cube
+            DMesh3 cancelled = Box(Vector3d.Zero, Vector3d.One);
+            int p0 = cancelled.AppendVertex(new Vector3d(0, 0, 0)), p1 = cancelled.AppendVertex(new Vector3d(0.5, 0, 0)), p2 = cancelled.AppendVertex(new Vector3d(1, 0, 0));
+            cancelled.AppendTriangle(p0, p1, p2);
+            cancelled.AppendTriangle(p0, p2, p1);
+            foreach (var (mode, volume) in new[] { (MeshMiteredOffset.OffsetModes.Outward, 1.2 * 1.2 * 1.2), (MeshMiteredOffset.OffsetModes.Inward, 0.8 * 0.8 * 0.8) }) {
+                var rejected = new MeshMiteredOffset { Mesh = edgeSliver, Mode = mode, Distance = 0.1 };
+                Assert.False(rejected.Compute());
+                Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, rejected.Status);
+                Assert.Contains("degenerate or sliver triangles that break surface adjacency", rejected.Error);
+                var accepted = new MeshMiteredOffset { Mesh = cancelled, Mode = mode, Distance = 0.1 };
+                Assert.True(accepted.Compute(), mode + ": " + accepted.Error);
+                AssertClean(accepted.Result, mode + " cancelled pair");
+                Assert.Equal(volume, Volume(accepted.Result), 9);
+            }
+            // An open sheet with a sliver sharing edges with valid faces: refused in DoubleSided with its own reason
+            var sheet = new DMesh3();
+            int a = sheet.AppendVertex(new Vector3d(0, 0, 0)), b = sheet.AppendVertex(new Vector3d(1, 0, 0)), c = sheet.AppendVertex(new Vector3d(1, 1, 0));
+            int dd = sheet.AppendVertex(new Vector3d(0, 1, 0)), p = sheet.AppendVertex(new Vector3d(0.5, 0.5 - 1e-13, 0));
+            sheet.AppendTriangle(a, b, p);
+            sheet.AppendTriangle(b, c, p);
+            sheet.AppendTriangle(a, p, c);
+            sheet.AppendTriangle(a, c, dd);
+            var ds = new MeshMiteredOffset { Mesh = sheet, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = 0.05 };
+            Assert.False(ds.Compute());
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.InvalidInput, ds.Status);
+            Assert.Contains("open sheet contains uncancelled degenerate or sliver triangles", ds.Error);
+        }
+
+        [Theory]
+        [InlineData(1.0, 0.1)] [InlineData(2.0, 0.05)] [InlineData(3.5, 0.1)]
+        public void RazorFold_DoubleSided_IsTheSlabExtendedByTheClampedMiter(double miterLimit, double d)
+        {
+            // A sheet folded back by exactly 180 degrees along x = 0 (the unit square and the strip [0, 0.8] x [0, 1] on top of
+            // it, coplanar): thickened it is the slab x in [0, 1], z in [-d, d], extended past the fold by the miter, which is
+            // infinite at 180 degrees and clamped at MiterLimit * d: the box x in [-MiterLimit d, 1]. (mutation shard
+            // mitered-offset-2: the razor-fold wedge)
+            var fold = new DMesh3();
+            int e0 = fold.AppendVertex(new Vector3d(0, 0, 0)), e1 = fold.AppendVertex(new Vector3d(0, 1, 0)), e2 = fold.AppendVertex(new Vector3d(1, 0, 0));
+            int e3 = fold.AppendVertex(new Vector3d(1, 1, 0)), e4 = fold.AppendVertex(new Vector3d(0.8, 0, 0)), e5 = fold.AppendVertex(new Vector3d(0.8, 1, 0));
+            fold.AppendTriangle(e0, e1, e3);
+            fold.AppendTriangle(e0, e3, e2);
+            fold.AppendTriangle(e1, e0, e4);
+            fold.AppendTriangle(e1, e4, e5);
+            var op = new MeshMiteredOffset { Mesh = fold, Mode = MeshMiteredOffset.OffsetModes.DoubleSided, Distance = d, MiterLimit = miterLimit };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "razor fold");
+            Assert.Equal(8 + 1, op.PolyhedraCount);      // two prisms per triangle and the razor-fold wedge
+            Assert.Equal((1 + miterLimit * d) * 2 * d, Volume(op.Result), 12);
+            AxisAlignedBox3d bb = op.Result.CachedBounds;
+            Assert.Equal(-miterLimit * d, bb.Min.x, 12);
+            Assert.Equal(1.0, bb.Max.x, 12);
+            Assert.Equal(-d, bb.Min.z, 12);
+            Assert.Equal(d, bb.Max.z, 12);
+        }
+
+        [Theory]
+        [InlineData(4.0, 70.0)] [InlineData(10.0, 0.0)] [InlineData(10.0, 30.0)] [InlineData(20.0, 50.0)] [InlineData(30.0, 75.0)]
+        public void KnifeWedges_UnclampedOutward_MatchTheShiftedHalfSpaces(double dihedral, double tilt)
+        {
+            // A wedge with a knife edge of a 4 to 30 degree dihedral along x and an end cap tilted by up to 75 degrees: miters of
+            // up to 1 / sin 2 deg (29 d) at the edge and longer at its corners. With MiterLimit 1e4 nothing is clamped, and the
+            // result is the shifted half-spaces. (mutation shard mitered-offset-5: acute corners)
+            double h = 0.5 * dihedral * Math.PI / 180, t = tilt * Math.PI / 180;
+            var hs = new List<(Vector3d n, double b)> {
+                (new Vector3d(0, Math.Cos(h), Math.Sin(h)), 0), (new Vector3d(0, -Math.Cos(h), Math.Sin(h)), 0),
+                (-Vector3d.AxisZ, 1), (new Vector3d(Math.Cos(t), 0, Math.Sin(t)), 1), (-Vector3d.AxisX, 1) };
+            var faces = ConvexPolytopeOracle.Faces(hs);
+            var planes = ConvexPolytopeOracle.Active(hs, faces);
+            double d = 0.02;
+            var op = new MeshMiteredOffset { Mesh = ConvexPolytopeOracle.Mesh(faces), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = 1e4 };
+            Assert.True(op.Compute(), op.Error);
+            AssertMatchesOracle(op.Result, ConvexPolytopeOracle.Shifted(planes, d), $"knife {dihedral} / {tilt}", 1e-6);
+        }
+
+        [Fact]
+        public void ReflexSolidAndWedgeAroundOneEdge_Inward_IsTheSumOfTheInsets()
+        {
+            // Two prisms of height 1 meet only along the z axis edge: L, the square [-1,1]^2 cut to the sector 0 to 240 degrees
+            // (reflex at the edge), and W, the sector 270 to 330 degrees of it (convex). L's sector over 180 degrees gets an
+            // inward wedge at the non-manifold edge (mutation shard mitered-offset-2). The insets are disjoint, so the result is
+            // their sum: W's is its half-spaces shifted by -d; L is the union of two convex pieces, the square cut to the
+            // half-plane y >= 0 and to the half-plane on the interior side of the 240 degree ray, so its mitered inset is the
+            // union of those pieces' insets (inclusion-exclusion).
+            DMesh3 prism(Vector2d[] poly, int[][] capTris)
+            {
+                var m = new DMesh3();
+                int[] lo = poly.Select(q => m.AppendVertex(new Vector3d(q.x, q.y, 0))).ToArray();
+                int[] hi = poly.Select(q => m.AppendVertex(new Vector3d(q.x, q.y, 1))).ToArray();
+                foreach (var tri in capTris) {
+                    m.AppendTriangle(lo[tri[0]], lo[tri[2]], lo[tri[1]]);
+                    m.AppendTriangle(hi[tri[0]], hi[tri[1]], hi[tri[2]]);
+                }
+                for (int i = 0; i < poly.Length; ++i) {
+                    int j = (i + 1) % poly.Length;
+                    m.AppendTriangle(lo[i], lo[j], hi[j]);
+                    m.AppendTriangle(lo[i], hi[j], hi[i]);
+                }
+                return m;
+            }
+            Vector3d ray(double deg) => new Vector3d(Math.Cos(deg * Math.PI / 180), Math.Sin(deg * Math.PI / 180), 0);
+            // the outward normal of the face through the edge along the ray at deg, for a solid on the side of the angle inside
+            Vector3d sideNormal(double deg, double inside) { Vector3d r = ray(deg), n = new Vector3d(-r.y, r.x, 0); return n.Dot(ray(inside)) > 0 ? -n : n; }
+            Vector3d r240 = ray(240), r330 = ray(330);
+            DMesh3 L = prism(new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(-1, 1), new Vector2d(-1, -1), new Vector2d(-r240.x / r240.y, -1) },
+                new[] { new[] { 3, 4, 5 }, new[] { 3, 5, 0 }, new[] { 3, 0, 1 }, new[] { 3, 1, 2 } });
+            DMesh3 W = prism(new[] { new Vector2d(0, 0), new Vector2d(0, -1), new Vector2d(1, -1), new Vector2d(1, r330.y / r330.x) }, new[] { new[] { 0, 1, 2 }, new[] { 0, 2, 3 } });
+            var both = new DMesh3();
+            var editor = new MeshEditor(both);
+            editor.AppendMesh(L);
+            editor.AppendMesh(W);
+            double d = 0.1;
+            var op = new MeshMiteredOffset { Mesh = both, Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "reflex + wedge inward");
+            double vol(IEnumerable<(Vector3d n, double b)> h) { var f = ConvexPolytopeOracle.Faces(h); return f.Count > 0 ? ConvexPolytopeOracle.Volume(f) : 0; }
+            var square = new List<(Vector3d n, double b)> { (Vector3d.AxisX, 1 - d), (-Vector3d.AxisX, 1 - d), (Vector3d.AxisY, 1 - d), (-Vector3d.AxisY, 1 - d), (Vector3d.AxisZ, 1 - d), (-Vector3d.AxisZ, -d) };
+            var ha = new[] { (-Vector3d.AxisY, -d) };
+            var hb = new[] { (sideNormal(240, 150), -d) };
+            double vL = vol(square.Concat(ha)) + vol(square.Concat(hb)) - vol(square.Concat(ha).Concat(hb));
+            var wPlanes = new List<(Vector3d n, double b)> { (Vector3d.AxisX, 1), (-Vector3d.AxisY, 1), (-Vector3d.AxisX, 0), (sideNormal(330, 300), 0), (Vector3d.AxisZ, 1), (-Vector3d.AxisZ, 0) };
+            Assert.Equal(Volume(W), vol(wPlanes), 12);
+            double vW = vol(ConvexPolytopeOracle.Shifted(wPlanes, -d));
+            Assert.Equal(vL + vW, Volume(op.Result), 9);
         }
 
         [Fact]
@@ -2580,6 +2979,13 @@ namespace geometry3Sharp.Tests
                 tooFar, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg));
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
             Assert.Contains("exceeds", msg);
+            // the message gives the distance in units of d: (maxBound + 0.01) / 0.1
+            Assert.Contains(((maxBound + 0.01) / d).ToString("G4", System.Globalization.CultureInfo.InvariantCulture) + "*d", msg);
+            // just inside the upper bound is accepted
+            DMesh3 nearFar = new DMesh3(goodOut);
+            nearFar.SetVertex(0, new Vector3d(-0.99 * maxBound, 0.5, 0.5));
+            Assert.True(MeshMiteredOffset.verify_result_distances_core(
+                nearFar, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg), msg);
 
             // 3. Vertex just BELOW lower bound (0.85 * d < 0.90 * d) is rejected as Failed.
             DMesh3 tooClose = new DMesh3(goodOut);
@@ -2588,6 +2994,7 @@ namespace geometry3Sharp.Tests
                 tooClose, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg));
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
             Assert.Contains("below", msg);
+            Assert.Contains("(0.85*d)", msg);
 
             // 4. Non-finite vertex is rejected as Failed.
             DMesh3 nanRes = new DMesh3(goodOut);
@@ -2595,6 +3002,7 @@ namespace geometry3Sharp.Tests
             Assert.False(MeshMiteredOffset.verify_result_distances_core(
                 nanRes, cube, null, d, MeshMiteredOffset.OffsetModes.Outward, ml, CancellationToken.None, out st, out msg));
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, st);
+            Assert.Contains("non-finite", msg);
 
             // 5. DoubleSided rim exemption with 20 boundary edges (exercises SegmentBvh splitting past leaf threshold 8):
             //    - Rim vertex at (0, 0.5, 0) (dist 0 to plate, dist 0 to boundary edge) is ACCEPTED.

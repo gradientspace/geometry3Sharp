@@ -214,19 +214,19 @@ namespace geometry3Sharp.Tests
         // the projection along axis k that TriangleTriangleFilter uses: the other two coordinates in cyclic order
         static Vector2d DropCyclic(Vector3d v, int k) => k == 0 ? new Vector2d(v.y, v.z) : k == 1 ? new Vector2d(v.z, v.x) : new Vector2d(v.x, v.y);
 
-        [Trait("Category", "Slow")]
+        public static IEnumerable<object[]> AxisPlaneCases() { for (int k = 0; k < 3; ++k) for (int si = 0; si < 5; ++si) yield return new object[] { k, si }; }
+
+        // (one scale per test: the five scales of one axis took 7 s together)
         [Theory]
-        [InlineData(0)]
-        [InlineData(1)]
-        [InlineData(2)]
-        public void AxisPlaneFactorization_SameSignAsOrient3d(int k)
+        [MemberData(nameof(AxisPlaneCases))]
+        public void AxisPlaneFactorization_SameSignAsOrient3d(int k, int scaleIndex)
         {
             // the identity the axis-plane case rests on: for p0, p1, p2 with p0[k] = p1[k] = p2[k] = h,
             // Orient3d(p0, p1, p2, x) = sign(x[k] - h) * Orient2d of the projections along k in cyclic order (the cross
             // product of two edge vectors with a 0 in coordinate k has only its component k, the 2D cross product). Checked against the exact Orient3d on random and adversarial inputs:
             // x on the plane and one ulp off it, degenerate projections (collinear, coincident corners), large and
             // tiny magnitudes, far from the origin, every order of the corners
-            var rand = new Random(61 + k);
+            var rand = new Random(61 + k + 10 * scaleIndex);
             double[] levels = { 0, 2.5, -3, 1e-300, -4.9e-324, 1e300, 632117.25, 5712043.5, 0.1 };
             double[] scales = { 1, 1e-200, 1e200, 1e-3, 1e5 };
             int n = 0, zero = 0, degenerate = 0;
@@ -235,7 +235,7 @@ namespace geometry3Sharp.Tests
                 return k == 0 ? new Vector3d(hk, u, v) : k == 1 ? new Vector3d(v, hk, u) : new Vector3d(u, v, hk);
             };
             foreach (double h in levels)
-                foreach (double sc in scales)
+                foreach (double sc in new[] { scales[scaleIndex] })
                     for (int t = 0; t < 400; ++t) {
                         Func<Vector3d, Vector3d> scale = (q) => {
                             var r = q * sc; r[k] = q[k]; return r;
