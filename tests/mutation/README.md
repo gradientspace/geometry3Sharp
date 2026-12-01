@@ -748,10 +748,12 @@ less 2, low = break + 2, high 80):
 Second round (30 November 2026, #1986: oracle tests of the corner polyhedra, the rim and the endpoint planes, and
 `// Stryker disable once` comments on the equivalent mutants of the span; one shard at a time, same machine):
 `mitered-offset-2` 63.22 % (349 killed / 0 timeouts / 126 survived / 77 not covered, 57 min; at its break of 63, where the
-first run had 73 timeouts beside another shard); `mitered-offset-5` 56.80 % (188 / 4 / 112 / 34, 46 min; 55.14 % before the
-disable comments, 13 mutants now ignored with their reason). Shard 5 stays below its break of 58 and is open; the
-thresholds are unchanged and the first full run on master decides. Its survivors are tasks of the area's next PR:
-- `emit_vertex_corner_clipped` (95, 29 of them not covered): the box-boundary guards of steps 3b, 3c and 6 (`boundLimit`),
+first run had 73 timeouts beside another shard); `mitered-offset-5` 56.08 % (185 / 4 / 112 / 36, 45 min; 55.14 % before the
+disable comments, 7 mutants now ignored with their reason: flags already set before a `break`, capacity arguments, `w == v`).
+The duplicate checks of planes, rim planes and directions are tolerance tests (dot above 1 - 1e-10), not equality, so a second
+clip by a nearly coplanar plane can cut a sliver: they are not equivalent and stay open survivors. Shard 5 stays below its
+break of 58 and is open; the thresholds are unchanged and the first full run on master decides. Its survivors are tasks of the area's next PR:
+- `emit_vertex_corner_clipped` (97, 30 of them not covered): the box-boundary guards of steps 3b, 3c and 6 (`boundLimit`),
   the 3c edge-plane relaxation, the normals dedupe (it changes the nAvg weighting), `clipEps`; the dual-cone fallback for the
   strict axis and the zeroed edge planes without a back stop (about 15 not covered): not reachable with 4-degree knife wedges
   or saddle corners, open;
@@ -759,7 +761,8 @@ thresholds are unchanged and the first full run on master decides. Its survivors
   but not provably on all of them, so they are not marked equivalent;
 - `collect_violated_umbrella_planes` (20) and `collect_violated_endpoint_planes` (11, 5 not covered: its early returns): the
   endpoint tolerance (`d (1 + 1e-3)`, `1e-9 d`), the coplanar skips, the second umbrella (`uiB`);
-- `rim_cuts_umbrella` (3) and `add_unique_dir` (2).
+- the tolerance dedupes of `collect_violated_umbrella_planes`, the rim planes and `add_unique_dir` (3, above),
+  `rim_cuts_umbrella` (2).
 
 Shards 1 and 3 were run again after the tests of this PR (`ValidationMessages_...`, `VerifyResultDistances_RimExemption_...`,
 `SplitClosedAndOpenComponents_...`); before them they scored 64.89 % and 58.32 %. The timeouts depend on the load of the machine
