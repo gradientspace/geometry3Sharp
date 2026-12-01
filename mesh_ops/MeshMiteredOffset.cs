@@ -78,7 +78,7 @@ namespace gs
             InvalidParameters = 4,
             /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
-            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
+            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). An Outward offset of a thin blade (two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 2e-6 of its length) is refused with the message of <c>ThinBladeRefusal</c> (#2062): the rim corners of such a tip cannot be built. </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
             Cancelled = 7,
@@ -185,7 +185,7 @@ namespace gs
         const double MinRelativeDistance = 1e-12;
         const double MaxRelativeMiterDistance = 1e6;
         const double MaxMiterLimit = 1e4;
-        const double CoplanarDotThreshold = 1.0 - 1e-10;
+        internal const double CoplanarDotThreshold = 1.0 - 1e-10;
 
         bool is_cancelled()
         {
@@ -737,11 +737,19 @@ namespace gs
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, +1.0,
                             posExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
+                        else if (thin_rim_corner_lost(vertPosConvexEdges[v], umbSet, faceNormal, patchId)) {
+                            fail(OffsetStatus.Failed, ThinBladeRefusal);
+                            return false;
+                        }
                     }
                     if (doNeg && collect_umbrella_convex_edges(vertNegConvexEdges[v], umbSet, out var negExtraPlanes) >= 2) {
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, -1.0,
                             negExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
+                        else if (thin_rim_corner_lost(vertNegConvexEdges[v], umbSet, faceNormal, patchId)) {
+                            fail(OffsetStatus.Failed, ThinBladeRefusal);
+                            return false;
+                        }
                     }
                 }
             }
@@ -1944,6 +1952,49 @@ namespace gs
             perVert[v].Add(info);
         }
 
+        /// <summary> (#2062) the tip of a thin blade is refused: see <see cref="thin_rim_corner_lost"/> </summary>
+        internal const string ThinBladeRefusal = "the offset of a thin blade is not supported: two faces that meet at an edge are antiparallel within 1e-4 (a tip dihedral below 1e-4 rad) and one of them is a patch of nearly coplanar faces (within CoplanarDotThreshold, 1.4e-5 rad), so the rim corner of the blade has no polyhedron and the offset would have a notch at its vertex; give the tip faces whose normals differ by more than 1.4e-5 rad (a tip thicker than about 2e-6 of its length), or merge the nearly coplanar faces of the tip into one beforehand";
+
+        /// <summary> (#2062) |n1 + n2| up to which two face normals count as antiparallel (a blade tip): 2 / this exceeds every allowed MiterLimit (1e4 at most), so the wedge between them is a bevel </summary>
+        const double NearRazorSumLength = 1e-4;
+
+        /// <summary>
+        /// (#2062) True where the corner polyhedron of a vertex could not be built (emit_vertex_corner_clipped returned false) and the vertex is a rim vertex of a thin blade:
+        /// among its convex edges at least two join faces whose normals are antiparallel within <see cref="NearRazorSumLength"/>, and one of the two faces belongs to a patch of
+        /// several coplanar faces. Derivation: the normal of such a patch is the mean of its faces' normals, up to acos(CoplanarDotThreshold) = 1.4e-5 rad off the crease planes of the
+        /// faces; for a pair of normals with |n1 + n2| of the same order, the bevel direction u = (n1 + n2) / |n1 + n2| of the wedge is set by that tilt, not by the rim, the corners of the
+        /// rim vertices have fewer than three distinct normals (or no strict cone axis) and are dropped, and the offset has a notch at each of them, a result vertex on the input surface.
+        /// A vertex on a straight crease of two patches (the normals not antiparallel) is not a rim vertex: its missing corner is correct (#2051).
+        /// </summary>
+        static bool thin_rim_corner_lost(List<ConvexEdgeInfo> edgesAtV, HashSet<int> umbSet, Vector3d[] faceNormal, int[] patchId)
+        {
+            if (edgesAtV == null)
+                return false;
+            int near = 0;
+            bool merged = false;
+            for (int i = 0; i < edgesAtV.Count; ++i) {
+                var e = edgesAtV[i];
+                if (!umbSet.Contains(e.triA) && !umbSet.Contains(e.triB))
+                    continue;
+                if ((faceNormal[e.triA] + faceNormal[e.triB]).Length > NearRazorSumLength)
+                    continue;
+                ++near;
+                // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more)
+                merged |= patch_has_several_faces(patchId, e.triA) || patch_has_several_faces(patchId, e.triB);
+            }
+            return near >= 2 && merged;
+        }
+
+        static bool patch_has_several_faces(int[] patchId, int tri)
+        {
+            int pid = patchId[tri];
+            int count = 0;
+            for (int t = 0; t < patchId.Length; ++t)
+                if (patchId[t] == pid && ++count > 1)
+                    return true;
+            return false;
+        }
+
         static int collect_umbrella_convex_edges(List<ConvexEdgeInfo> edgesAtV, HashSet<int> umbSet,
             out List<(Vector3d n, double rhs)> extraPlanes)
         {
@@ -2279,7 +2330,8 @@ namespace gs
                 // Exact or near-180-degree razor fold (n1 ~ -n2): emit orthogonal bevel cap at MiterLimit * d.
                 if (!safe_normalize(pb - pa, out Vector3d edgeUnit, out _))
                     return false;
-                Vector3d outDir = n1.Cross(edgeUnit);
+                // (the same normal whichever of the two the caller lists first, #2051: two collinear wedges share their cap at the vertex between them)
+                Vector3d outDir = (n2.x < n1.x || (n2.x == n1.x && (n2.y < n1.y || (n2.y == n1.y && n2.z < n1.z))) ? n2 : n1).Cross(edgeUnit);
                 double oLen = outDir.Length;
                 if (!(oLen > 1e-12))
                     return false;
