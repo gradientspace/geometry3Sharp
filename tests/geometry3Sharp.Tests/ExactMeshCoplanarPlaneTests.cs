@@ -1091,10 +1091,54 @@ namespace geometry3Sharp.Tests
             CoplanarTrapMap map = CoplanarTrapMap.Build(arr, emb);
             Assert.True(map.BuildSucceeded);
             Assert.True(map.VerifyIntegrity(arr, out string err), err);
+            Assert.Equal(petals, emb.VertexDegree(arr.VertexPoints[0][0]));
+            Assert.Equal(0, emb.VertexDegree(-1));
             for (int ti = 0; ti < tris.Count; ti += 4) {
                 Index3i c = arr.Triangles[ti].Corners;
                 AssertLocateMatchesOracle(arr, planeRef, map, tris, arr.AddPoint(ExactCentroid(arr, c.a, c.b, c.c)));
             }
+        }
+
+        [Fact]
+        public void CertifyEmbedding_ManyDisconnectedTiles_ExpectedNLogNCondition4()
+        {
+            // N-S4: 20x20 = 400 disconnected small square tiles (800 triangles, 1600 boundary edges, 400 loops)
+            // on one plane (PCB-like top face). Under O(loops * edges) this would be O(n^2); under the
+            // trapezoidal dual-graph BFS it runs in expected O(b log b).
+            int grid = 20;
+            DMesh3 m = new DMesh3();
+            for (int gy = 0; gy < grid; ++gy) {
+                for (int gx = 0; gx < grid; ++gx) {
+                    double x0 = gx * 2.0, y0 = gy * 2.0;
+                    int v0 = m.AppendVertex(new Vector3d(x0, y0, 0));
+                    int v1 = m.AppendVertex(new Vector3d(x0 + 1.0, y0, 0));
+                    int v2 = m.AppendVertex(new Vector3d(x0 + 1.0, y0 + 1.0, 0));
+                    int v3 = m.AppendVertex(new Vector3d(x0, y0 + 1.0, 0));
+                    m.AppendTriangle(v0, v1, v2);
+                    m.AppendTriangle(v0, v2, v3);
+                }
+            }
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            List<int> tris = AllTrianglesOfMesh(arr, 0);
+
+            CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, planeRef, tris);
+            Assert.True(emb.IsEmbedded, "400 disconnected tiles failed E1: " + emb.Failure);
+            Assert.Equal(grid * grid, emb.BoundaryLoopCount);
+
+            // Adding one small nested opposite-normal tile strictly inside tile (10, 10) must be caught!
+            int n0 = m.AppendVertex(new Vector3d(20.25, 20.25, 0));
+            int n1 = m.AppendVertex(new Vector3d(20.75, 20.25, 0));
+            int n2 = m.AppendVertex(new Vector3d(20.75, 20.75, 0));
+            int n3 = m.AppendVertex(new Vector3d(20.25, 20.75, 0));
+            m.AppendTriangle(n0, n2, n1); // opposite normal (-Z)
+            m.AppendTriangle(n0, n3, n2);
+            ExactMeshArrangement arrOverlap = BuildArrangement(m);
+            CoplanarPlaneRef refOverlap = CoplanarPlaneRef.FromTriangle(arrOverlap, 0);
+            CoplanarEmbeddingResult embOverlap = ExactMeshCoplanarPlane.CertifyEmbedding(
+                arrOverlap, refOverlap, AllTrianglesOfMesh(arrOverlap, 0));
+            Assert.False(embOverlap.IsEmbedded);
+            Assert.Equal(CoplanarEmbeddingFailure.CoveringDegreeExceedsOne, embOverlap.Failure);
         }
     }
 }

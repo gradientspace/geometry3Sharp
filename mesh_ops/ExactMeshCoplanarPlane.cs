@@ -14,8 +14,8 @@ namespace g3
     //      symbolic lexicographic shear (<_lex via ExactMeshArrangement.compare_along) and a
     //      deterministic SplitMix64 depth guard with seed rebuilds.
     //
-    // Every geometric decision calls an existing exact predicate (ExactPredicates.Orient3d / Orient2d,
-    // ExactMeshArrangement.Orient / compare_along / ComparePoints, ExactLimbSigns.Orient2).
+    // Every geometric decision calls an existing exact predicate (ExactPredicates.Orient3d,
+    // ExactMeshArrangement.Orient / compare_along / ComparePoints).
     // Zero new error bounds, zero float, zero FMA, zero parallel loops, zero public API.
 
     /// <summary>
@@ -114,7 +114,8 @@ namespace g3
         CollinearOverlapAtVertex = 6,
         InteriorVertexNotClosedCycle = 7,
         BoundaryEdgeIntersection = 8,
-        CoveringDegreeExceedsOne = 9
+        CoveringDegreeExceedsOne = 9,
+        DepthCapExceeded = 10
     }
 
     /// <summary>
@@ -232,6 +233,18 @@ namespace g3
             if (vertexFans != null && vertexFans.TryGetValue(vertexId, out fan))
                 return fan;
             return EmptyWedges;
+        }
+
+        /// <summary>
+        /// Number of incident triangles of this certified planar subdivision at vertexId (0 if absent).
+        /// Exposed for O(1) self-intersection pair accounting when a non-coplanar cut passes through a vertex (N-S1).
+        /// </summary>
+        public int VertexDegree(int vertexId)
+        {
+            VertexWedge[] fan;
+            if (vertexFans != null && vertexFans.TryGetValue(vertexId, out fan))
+                return fan.Length;
+            return 0;
         }
 
         /// <summary>
@@ -708,8 +721,8 @@ namespace g3
                 }
             }
 
-            // Condition (4): decompose E_bd+ into elementary right-face boundary loops using the sorted
-            // vertex fans, and verify exact d_right(e) == 0 for one representative edge per loop.
+            // Condition (4) (N-S4, expected O(|E_bd+| log |E_bd+|)):
+            // 4a. Trace elementary right-face boundary loops in O(|E_bd+| log deg) to verify every loop closes cleanly.
             var edgeByDirectedKey = new Dictionary<long, int>(bdCount);
             for (int b = 0; b < bdCount; ++b)
                 edgeByDirectedKey[directed_key(boundaryDirected[b].From, boundaryDirected[b].To)] = b;
@@ -721,18 +734,10 @@ namespace g3
                     continue;
                 loopCount++;
 
-                // Trace the elementary right-face loop; choose the edge with smallest vertical span as witness.
-                int bestEdge = start;
-                double bestSpan = 0.5 * bdBoxes[start].MaxV - 0.5 * bdBoxes[start].MinV;
                 int cur = start;
                 int steps = 0;
                 while (visited[cur] == false) {
                     visited[cur] = true;
-                    double sp = 0.5 * bdBoxes[cur].MaxV - 0.5 * bdBoxes[cur].MinV;
-                    if (sp < bestSpan) {
-                        bestSpan = sp;
-                        bestEdge = cur;
-                    }
                     if (++steps > bdCount)
                         return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.CoveringDegreeExceedsOne);
 
@@ -743,11 +748,22 @@ namespace g3
                         return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.CoveringDegreeExceedsOne);
                     cur = nextEdge;
                 }
-
-                int dRight = compute_right_side_winding(arr, in planeRef, vertexIndexById, vertexCoords, boundaryDirected, bdTree, bdBoxes, bestEdge, hits);
-                if (dRight != 0)
-                    return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.CoveringDegreeExceedsOne);
             }
+
+            // 4b. Build a trapezoidal decomposition of the interior-disjoint boundary edges E_bd+ in expected
+            // O(|E_bd+| log |E_bd+|) and propagate unsigned covering degree d(tau) across the trapezoid dual graph
+            // in O(|E_bd+|), checking d(tau) in {0, 1} for every trapezoid (handles Theta(n) small tiles without O(n^2)).
+            var bdTrapEdges = new CoplanarEdge[bdCount];
+            for (int b = 0; b < bdCount; ++b) {
+                DirectedBoundaryEdge de = boundaryDirected[b];
+                CoplanarEdge ce = edges[de.EdgeIndex];
+                // Encode upward delta (+1 when From == ce.P so U lies above P->Q, -1 when From == ce.Q so U lies below).
+                int dirAbove = (de.From == ce.P) ? 1 : 0;
+                bdTrapEdges[b] = new CoplanarEdge(ce.P, ce.Q, dirAbove, 1 - dirAbove, false);
+            }
+            CoplanarEmbeddingFailure cond4Failure;
+            if (CoplanarTrapMap.VerifyBoundaryCoveringDegree(arr, in planeRef, bdTrapEdges, out cond4Failure) == false)
+                return CoplanarEmbeddingResult.Failed(planeRef, cond4Failure);
 
             return new CoplanarEmbeddingResult(
                 true,
@@ -851,144 +867,6 @@ namespace g3
             int lo = planeRef.LexCompare(arr, p, q) < 0 ? p : q;
             int hi = (lo == p) ? q : p;
             return planeRef.LexCompare(arr, lo, r) <= 0 && planeRef.LexCompare(arr, r, hi) <= 0;
-        }
-
-        // Exact sign of (va + vb - 2*vc) using ExactPredicates.Orient2d((0, va), (1, vc), (2, vb)):
-        // det([1, vc - va; 2, vb - va]) = (vb - va) - 2*(vc - va) = va + vb - 2*vc.
-        // Returns +1 if vc < (va + vb)/2, -1 if vc > (va + vb)/2, 0 if equal.
-        static int compare_coord_to_midpoint(double va, double vb, double vc)
-        {
-            return ExactPredicates.Orient2d(new Vector2d(0.0, va), new Vector2d(1.0, vc), new Vector2d(2.0, vb));
-        }
-
-        // Exact sign of CanonicalOrient(c, d, (a + b) / 2) for input vertices a, b, c, d.
-        // Uses fast convexity check on (a, b) first; falls back to ExactLimbSigns.Orient2 only when a and b
-        // lie strictly on opposite sides of the line through c and d.
-        static int orient_against_midpoint(
-            ExactMeshArrangement arr, in CoplanarPlaneRef planeRef,
-            int c, int d, int a, int b, ref bool hasMid, ref ExactPoint3 midExact)
-        {
-            int oa = planeRef.CanonicalOrient(arr, c, d, a);
-            int ob = planeRef.CanonicalOrient(arr, c, d, b);
-            if (oa == ob)
-                return oa;
-            if (oa == 0)
-                return ob;
-            if (ob == 0)
-                return oa;
-            if (hasMid == false) {
-                ExactPoint3 ea = arr.Exact(a);
-                ExactPoint3 eb = arr.Exact(b);
-                // Input points have W == 1; handle general W defensively.
-                if (ea.W == eb.W)
-                    midExact = ExactPoint3.CreateUnreduced(ea.X + eb.X, ea.Y + eb.Y, ea.Z + eb.Z, ea.W + eb.W);
-                else
-                    midExact = ExactPoint3.CreateUnreduced(
-                        ea.X * eb.W + eb.X * ea.W,
-                        ea.Y * eb.W + eb.Y * ea.W,
-                        ea.Z * eb.W + eb.Z * ea.W,
-                        BigInteger.Multiply(ea.W, eb.W) << 1);
-                hasMid = true;
-            }
-            return ExactLimbSigns.Orient2(arr.Exact(c), arr.Exact(d), midExact, planeRef.CoordI, planeRef.CoordJ);
-        }
-
-        // Exact right-side limit winding number d_right(e) = lim_{eps -> 0+} W(E_bd+, midpoint(e) + eps * n_right(e)).
-        // Uses a horizontal +u ray when v(a) != v(b), or a vertical +v ray when e is horizontal (v(a) == v(b)).
-        static int compute_right_side_winding(
-            ExactMeshArrangement arr,
-            in CoplanarPlaneRef planeRef,
-            Dictionary<int, int> vertexIndexById,
-            List<Vector3d> vertexCoords,
-            List<DirectedBoundaryEdge> boundaryDirected,
-            BoxTree2 bdTree,
-            Box2[] bdBoxes,
-            int witnessIdx,
-            List<int> hits)
-        {
-            DirectedBoundaryEdge e = boundaryDirected[witnessIdx];
-            int a = e.From, b = e.To;
-            int ci = planeRef.CoordI, cj = planeRef.CoordJ;
-            Vector3d pa = vertexCoords[vertexIndexById[a]];
-            Vector3d pb = vertexCoords[vertexIndexById[b]];
-            double ua = pa[ci], va = pa[cj];
-            double ub = pb[ci], vb = pb[cj];
-
-            bool hasMid = false;
-            ExactPoint3 midExact = default(ExactPoint3);
-
-            int dv = arr.compare_along(in planeRef.DirV, b, a);
-            if (dv != 0) {
-                // Shoot horizontal +u ray from x = m + (+eps, 0) if dv > 0, or m + (-eps, 0) if dv < 0.
-                // When dv < 0 (downward edge), the +u ray crosses e itself (-1).
-                int winding = dv < 0 ? -1 : 0;
-                Box2 rayBox = new Box2 {
-                    MinU = bdBoxes[witnessIdx].MinU,
-                    MaxU = double.PositiveInfinity,
-                    MinV = bdBoxes[witnessIdx].MinV,
-                    MaxV = bdBoxes[witnessIdx].MaxV,
-                    Item = -1
-                };
-                bdTree.Query(in rayBox, hits);
-                for (int h = 0; h < hits.Count; ++h) {
-                    int fi = hits[h];
-                    if (fi == witnessIdx)
-                        continue;
-                    DirectedBoundaryEdge f = boundaryDirected[fi];
-                    Vector3d pc = vertexCoords[vertexIndexById[f.From]];
-                    Vector3d pd = vertexCoords[vertexIndexById[f.To]];
-                    double vc = pc[cj], vd = pd[cj];
-                    // Half-open rule: v_lo <= v_m < v_hi.
-                    // compare_coord_to_midpoint(va, vb, v) >= 0 means v <= v_m; < 0 means v > v_m.
-                    int sc = compare_coord_to_midpoint(va, vb, vc);
-                    int sd = compare_coord_to_midpoint(va, vb, vd);
-                    if (sc >= 0 && sd < 0) {
-                        // Upward edge crossing v = v_m: contributes +1 if to the +u of m (m strictly left of c -> d).
-                        if (orient_against_midpoint(arr, in planeRef, f.From, f.To, a, b, ref hasMid, ref midExact) > 0)
-                            winding++;
-                    } else if (sd >= 0 && sc < 0) {
-                        // Downward edge crossing v = v_m: contributes -1 if to the +u of m (m strictly right of c -> d).
-                        if (orient_against_midpoint(arr, in planeRef, f.From, f.To, a, b, ref hasMid, ref midExact) < 0)
-                            winding--;
-                    }
-                }
-                return winding;
-            } else {
-                // Horizontal edge (v(a) == v(b)): shoot vertical +v ray from x = m + (0, +eps) if du < 0,
-                // or m + (0, -eps) if du > 0 (when du > 0, the +v ray crosses e itself, contributing -1).
-                int du = arr.compare_along(in planeRef.DirU, b, a);
-                int winding = du > 0 ? -1 : 0;
-                Box2 rayBox = new Box2 {
-                    MinU = bdBoxes[witnessIdx].MinU,
-                    MaxU = bdBoxes[witnessIdx].MaxU,
-                    MinV = bdBoxes[witnessIdx].MinV,
-                    MaxV = double.PositiveInfinity,
-                    Item = -1
-                };
-                bdTree.Query(in rayBox, hits);
-                for (int h = 0; h < hits.Count; ++h) {
-                    int fi = hits[h];
-                    if (fi == witnessIdx)
-                        continue;
-                    DirectedBoundaryEdge f = boundaryDirected[fi];
-                    Vector3d pc = vertexCoords[vertexIndexById[f.From]];
-                    Vector3d pd = vertexCoords[vertexIndexById[f.To]];
-                    double uc = pc[ci], ud = pd[ci];
-                    // Half-open rule: u_lo <= u_m < u_hi.
-                    // Leftward edge (ud <= u_m < uc) above m (m strictly left of c -> d) contributes +1.
-                    // Rightward edge (uc <= u_m < ud) above m (m strictly right of c -> d) contributes -1.
-                    int sc = compare_coord_to_midpoint(ua, ub, uc);
-                    int sd = compare_coord_to_midpoint(ua, ub, ud);
-                    if (sd >= 0 && sc < 0) {
-                        if (orient_against_midpoint(arr, in planeRef, f.From, f.To, a, b, ref hasMid, ref midExact) > 0)
-                            winding++;
-                    } else if (sc >= 0 && sd < 0) {
-                        if (orient_against_midpoint(arr, in planeRef, f.From, f.To, a, b, ref hasMid, ref midExact) < 0)
-                            winding--;
-                    }
-                }
-                return winding;
-            }
         }
     }
 
@@ -1201,6 +1079,58 @@ namespace g3
         }
 
         /// <summary>
+        /// Theorem E1 Condition (4) in expected O(b log b) time (N-S4): builds a trapezoidal decomposition
+        /// over the interior-disjoint positively-oriented boundary edges E_bd+ (where AboveTri == 1 encodes
+        /// upward covering-degree delta +1 and AboveTri == 0 encodes -1) and propagates the unsigned covering
+        /// degree d(tau) across the trapezoid dual graph in O(b), returning true iff every trapezoid has
+        /// d(tau) in {0, 1} and every boundary edge jumps by +1 from right to left.
+        /// </summary>
+        internal static bool VerifyBoundaryCoveringDegree(
+            ExactMeshArrangement arr,
+            in CoplanarPlaneRef planeRef,
+            CoplanarEdge[] boundaryEdges,
+            out CoplanarEmbeddingFailure failure,
+            int depthCap = -1,
+            int maxAttempts = DefaultMaxSeedAttempts)
+        {
+            failure = CoplanarEmbeddingFailure.None;
+            int b = boundaryEdges.Length;
+            if (b == 0)
+                return true;
+
+            Array.Sort(boundaryEdges, (e1, e2) => {
+                int c = arr.ComparePoints(e1.P, e2.P);
+                if (c != 0) return c;
+                return arr.ComparePoints(e1.Q, e2.Q);
+            });
+
+            int cap = depthCap > 0 ? depthCap : DefaultDepthCap(b);
+            var order = new int[b];
+            for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+                for (int i = 0; i < b; ++i)
+                    order[i] = i;
+                ulong rng = (ulong)attempt;
+                for (int i = b - 1; i > 0; --i) {
+                    int j = next_bounded(ref rng, i + 1);
+                    int tmp = order[i];
+                    order[i] = order[j];
+                    order[j] = tmp;
+                }
+
+                var builder = new Builder(arr, planeRef, boundaryEdges, cap);
+                if (builder.TryBuild(order)) {
+                    if (builder.VerifyCoveringDegree())
+                        return true;
+                    failure = CoplanarEmbeddingFailure.CoveringDegreeExceedsOne;
+                    return false;
+                }
+            }
+
+            failure = CoplanarEmbeddingFailure.DepthCapExceeded;
+            return false;
+        }
+
+        /// <summary>
         /// Exact point location for any point ID in arr (input vertex or exact implicit/rational point).
         /// Handles query points on vertices, on edges (including vertical edges), on vertical walls,
         /// strictly inside triangles, and outside the subdivision.
@@ -1387,6 +1317,111 @@ namespace g3
                     if (traps[t].Active)
                         active++;
                 return new CoplanarTrapMap(planeRef, edges, nodes.ToArray(), traps.ToArray(), active, true, MaxDepth, seedUsed, attempts);
+            }
+
+            // O(|traps| + |edges|) dual-graph BFS over Pi \ E_bd+ verifying unsigned covering degree d(tau) in {0, 1}.
+            public bool VerifyCoveringDegree()
+            {
+                int nT = traps.Count;
+                int b = edges.Length;
+                var headAbove = new int[b];
+                var headBelow = new int[b];
+                for (int e = 0; e < b; ++e) {
+                    headAbove[e] = -1;
+                    headBelow[e] = -1;
+                }
+                var nextSameBottom = new int[nT];
+                var nextSameTop = new int[nT];
+                var deg = new int[nT];
+                var queue = new int[nT];
+                int qh = 0, qt = 0;
+
+                for (int t = 0; t < nT; ++t) {
+                    deg[t] = int.MinValue;
+                    Trapezoid tr = traps[t];
+                    if (tr.Active == false)
+                        continue;
+                    if (tr.BottomEdge >= 0) {
+                        nextSameBottom[t] = headAbove[tr.BottomEdge];
+                        headAbove[tr.BottomEdge] = t;
+                    }
+                    if (tr.TopEdge >= 0) {
+                        nextSameTop[t] = headBelow[tr.TopEdge];
+                        headBelow[tr.TopEdge] = t;
+                    }
+                    if (tr.BottomEdge < 0 || tr.TopEdge < 0) {
+                        deg[t] = 0;
+                        queue[qt++] = t;
+                    }
+                }
+
+                for (int e = 0; e < b; ++e) {
+                    if (headAbove[e] < 0 || headBelow[e] < 0)
+                        return false;
+                }
+
+                var aboveDone = new bool[b];
+                var belowDone = new bool[b];
+
+                while (qh < qt) {
+                    int t = queue[qh++];
+                    int d = deg[t];
+                    Trapezoid tr = traps[t];
+
+                    if (try_visit(tr.UpperLeft, d, deg, queue, ref qt) == false) return false;
+                    if (try_visit(tr.LowerLeft, d, deg, queue, ref qt) == false) return false;
+                    if (try_visit(tr.UpperRight, d, deg, queue, ref qt) == false) return false;
+                    if (try_visit(tr.LowerRight, d, deg, queue, ref qt) == false) return false;
+
+                    if (tr.BottomEdge >= 0) {
+                        int e = tr.BottomEdge;
+                        if (aboveDone[e] == false) {
+                            aboveDone[e] = true;
+                            for (int u = headAbove[e]; u >= 0; u = nextSameBottom[u])
+                                if (try_visit(u, d, deg, queue, ref qt) == false) return false;
+                            int deltaUp = edges[e].AboveTri == 1 ? 1 : -1;
+                            if (try_visit(headBelow[e], d - deltaUp, deg, queue, ref qt) == false) return false;
+                        }
+                    }
+
+                    if (tr.TopEdge >= 0) {
+                        int e = tr.TopEdge;
+                        if (belowDone[e] == false) {
+                            belowDone[e] = true;
+                            for (int u = headBelow[e]; u >= 0; u = nextSameTop[u])
+                                if (try_visit(u, d, deg, queue, ref qt) == false) return false;
+                            int deltaUp = edges[e].AboveTri == 1 ? 1 : -1;
+                            if (try_visit(headAbove[e], d + deltaUp, deg, queue, ref qt) == false) return false;
+                        }
+                    }
+                }
+
+                for (int t = 0; t < nT; ++t) {
+                    if (traps[t].Active == false)
+                        continue;
+                    if (deg[t] != 0 && deg[t] != 1)
+                        return false;
+                }
+                for (int e = 0; e < b; ++e) {
+                    int deltaUp = edges[e].AboveTri == 1 ? 1 : -1;
+                    if (deg[headAbove[e]] - deg[headBelow[e]] != deltaUp)
+                        return false;
+                }
+                return true;
+            }
+
+            static bool try_visit(int nb, int expected, int[] deg, int[] queue, ref int qt)
+            {
+                if (nb < 0)
+                    return true;
+                if (expected < 0 || expected > 1)
+                    return false;
+                if (deg[nb] == int.MinValue) {
+                    deg[nb] = expected;
+                    queue[qt++] = nb;
+                    return true;
+                }
+                return deg[nb] == expected;
             }
 
             int add_trapezoid(int topEdge, int bottomEdge, int leftP, int rightP)
