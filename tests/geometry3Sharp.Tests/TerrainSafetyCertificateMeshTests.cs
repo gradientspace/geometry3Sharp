@@ -264,12 +264,9 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, x.UncertifiedSegments);
         }
 
-        // a grid of 1 m cells at slope k (n x n m)
-        static DMesh3 Grid(int n, double k) => Ramp(n, k);
-
         // the certificate mesh can certify less than the refined terrain at a tight ExcessTolerance (larger triangles near the sources: a coarser
         // graph at the same points per edge). Where it ends uncertified and the budget did not stop it, the certificate runs again on the refined
-        // terrain, and that result is reported: certified in these three cases (M alone is not: SkipRefinedTerrainFallbackForTests). A hill of
+        // terrain, and that result is reported: certified in these three cases (M alone is not: SkipRefinedTerrainFallbackForTests). A ramp of
         // slope 0.1 (20 x 20 m, SafetyDistance 2) at ExcessTolerance 0.03 (R certifies at 12 points per edge) and at 0.05 with MaxSteinerPoints 6;
         // a flat 40 x 40 m grid, a diagonal crest, SafetyDistance 5, ExcessTolerance 0.05. Kills the removal of the second run
         [Theory]
@@ -282,11 +279,11 @@ namespace geometry3Sharp.Tests
                 TerrainSafetyLines x;
                 if (c < 2) {
                     var crest = new List<Vector3d> { new Vector3d(4, 10, 0.4), new Vector3d(16, 10, 1.6) };
-                    x = new TerrainSafetyLines(Grid(20, 0.1), new[] { crest }, 2) { Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = c == 0 ? 0.03 : 0.05 };
+                    x = new TerrainSafetyLines(Ramp(20, 0.1), new[] { crest }, 2) { Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = c == 0 ? 0.03 : 0.05 };
                     if (c == 1) x.MaxSteinerPoints = 6;
                 } else {
                     var crest = new List<Vector3d> { new Vector3d(10, 10, 0), new Vector3d(30, 25, 0) };
-                    x = new TerrainSafetyLines(Grid(40, 0), new[] { crest }, 5) { Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.05 };
+                    x = new TerrainSafetyLines(Ramp(40, 0), new[] { crest }, 5) { Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.05 };
                 }
                 x.SkipRefinedTerrainFallbackForTests = skip;
                 return x;
@@ -322,13 +319,15 @@ namespace geometry3Sharp.Tests
 
         // the second run is under the same budget (the relaxations of both meshes count): where the refined terrain's first pass would exceed it,
         // the result of the certificate mesh stays (uncertified, its bounds kept, CertifyBudgetExhausted), not a result with nothing bounded.
-        // The hill at ExcessTolerance 0.05, MaxSteinerPoints 6: a budget that allows M's passes at 3 and 6 points but not R's first pass
+        // The ramp of slope 0.1 at ExcessTolerance 0.05, MaxSteinerPoints 6: a budget that allows M's passes at 3 and 6 points but not R's first
+        // pass. And at ExcessTolerance 0.03 (MaxSteinerPoints 12): a budget that allows R's first pass but not its doubling, whose result (3
+        // points, about 210 segments uncertified) is worse than M's at 12 points (3 uncertified): M's result stays
         [Fact]
         public void SecondRun_OverTheBudget_KeepsTheCertificateMeshResult()
         {
             Func<bool, int, double, TerrainSafetyLines> make = (skip, maxS, budget) => {
                 var crest = new List<Vector3d> { new Vector3d(4, 10, 0.4), new Vector3d(16, 10, 1.6) };
-                return new TerrainSafetyLines(Grid(20, 0.1), new[] { crest }, 2) {
+                return new TerrainSafetyLines(Ramp(20, 0.1), new[] { crest }, 2) {
                     Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.05, MaxSteinerPoints = maxS, MaxCertifyRelaxations = budget,
                     SkipRefinedTerrainFallbackForTests = skip
                 };
@@ -356,6 +355,33 @@ namespace geometry3Sharp.Tests
             Assert.False(double.IsInfinity(x.MaxExcess) || double.IsNaN(x.MaxExcess));
             Assert.Equal(m6.UncertifiedSegments, x.UncertifiedSegments);
             Assert.True(x.MinLineDistance >= x.SafetyDistance);
+
+            Func<bool, double, TerrainSafetyLines> tight = (skip, b) => {
+                var crest = new List<Vector3d> { new Vector3d(4, 10, 0.4), new Vector3d(16, 10, 1.6) };
+                return new TerrainSafetyLines(Ramp(20, 0.1), new[] { crest }, 2) {
+                    Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.03, MaxCertifyRelaxations = b, SkipRefinedTerrainFallbackForTests = skip
+                };
+            };
+            var m12 = tight(true, double.PositiveInfinity);
+            Assert.True(m12.Compute());
+            Assert.False(m12.Certified);
+            Assert.Equal(12, m12.UsedSteinerPoints);
+            var r12 = tight(false, double.PositiveInfinity);
+            Assert.True(r12.Compute());
+            Assert.Same(r12.RefinedTerrain, r12.CertificateMesh);
+            var y = tight(false, m12.CertifyRelaxations + r12.relaxation_bound(3) + 1);
+            Assert.True(y.Compute(), y.Error);
+            Assert.True(y.CertifyBudgetExhausted);
+            Assert.True(y.CertifyRelaxations > m12.CertifyRelaxations);      // (R's first pass was made)
+            Assert.False(y.Certified);
+            Assert.NotSame(y.RefinedTerrain, y.CertificateMesh);
+            Assert.Equal(12, y.UsedSteinerPoints);
+            Assert.Equal(m12.UncertifiedSegments, y.UncertifiedSegments);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(m12.MaxExcess), BitConverter.DoubleToInt64Bits(y.MaxExcess));
+            for (int i = 0; i < m12.Excess.Count; ++i) Assert.Equal(m12.Excess[i].Select(BitConverter.DoubleToInt64Bits), y.Excess[i].Select(BitConverter.DoubleToInt64Bits));
+            y.RequireCertified = true;
+            Assert.False(y.Compute());
+            Assert.Contains("stopped its second run", y.Error);
         }
 
         // a fan of needles (flat, 0.4 m wide at the base, apex at (apex, apex)): each lattice row is clipped to the needle's width at its height,

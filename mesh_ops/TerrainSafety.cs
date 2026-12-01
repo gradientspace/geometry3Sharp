@@ -436,12 +436,15 @@ namespace gs
         /// machine). A pass, the first one (with SteinerPoints) included, is not made when the relaxations so far plus the most it can make
         /// (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then stays uncertified
         /// (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified): at the points reached, or, without a first pass, with every
-        /// line point uncertified and MaxExcess +infinity (UsedSteinerPoints 0). Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
+        /// line point uncertified and MaxExcess +infinity (UsedSteinerPoints 0). Where the certificate mesh ends uncertified and the budget did not
+        /// stop it, the certificate runs again on RefinedTerrain under the same budget (the work of both counts); its result is reported if it
+        /// is certified or better, else the first one stays. Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
         /// 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in 12.9 s (benchmarks/TerrainSafetySlope).
         /// NaN or negative is InvalidInput.
         /// </summary>
         public double MaxCertifyRelaxations { get; set; } = double.PositiveInfinity;
-        /// <summary> Guaranteed, after Compute: MaxCertifyRelaxations stopped the certificate, before its first pass or a doubling of the points (the result is then not certified) </summary>
+        /// <summary> Guaranteed, after Compute: MaxCertifyRelaxations stopped the certificate, before its first pass or a doubling of the points, or
+        /// before a pass of its second run on the refined terrain (the result is then not certified) </summary>
         public bool CertifyBudgetExhausted { get; private set; }
 
         // Limits for finite values that would need more steps or memory than any sensible use: above them Compute
@@ -602,6 +605,7 @@ namespace gs
             Lines.Clear(); Excess.Clear(); OutlierVertices.Clear();
             segments = null;
             MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; DistanceGuaranteed = false; UsedSteinerPoints = 0;
+            CertificateLatticeCandidates = 0;
             CertifyRelaxations = 0; CertifyBudgetExhausted = false; MarginRuleSplits = 0; ReachableTriangles = 0;
             RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null; CertificateMesh = null; CertificateMeshMilliseconds = 0;
             MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
@@ -987,7 +991,7 @@ namespace gs
                 Vector3d a = T0.GetVertex(tv.a), b = T0.GetVertex(tv.b), c = T0.GetVertex(tv.c);
                 double lab = a.Distance(b), lbc = b.Distance(c), lca = c.Distance(a), area = T0.GetTriArea(t);
                 double r = 2 * area / (lab + lbc + lca), f = r > 0 ? Math.Max(0, 1 - h / (2 * r)) : 0;      // (a degenerate triangle: no inner points)
-                estimate += 2 * area * f * f / (0.8660254037844386 * h * h) + Math.Ceiling(lab / h) + Math.Ceiling(lbc / h) + Math.Ceiling(lca / h);
+                estimate += 2 * f * f * (area / h) / h / 0.8660254037844386 + Math.Ceiling(lab / h) + Math.Ceiling(lbc / h) + Math.Ceiling(lca / h);
             }
             if (!(estimate <= RefinedTerrain.TriangleCount)) return null;
             foreach (int t in near) {
@@ -1017,9 +1021,10 @@ namespace gs
                 input.Rings.Add(new Mesh2Ring(Enumerable.Range(0, ring.Count).ToArray(), false, 1));
                 Vector2d A2 = to2(a), B2 = to2(b), C2 = to2(c);
                 Func<Vector2d, Vector2d, Vector2d, double> dline = (P, U, W) => { Vector2d d = W - U; return Math.Abs(d.x * (P.y - U.y) - d.y * (P.x - U.x)) / d.Length; };
-                // the rows of the lattice, each clipped to the triangle's x-interval at its height (A2 = 0 and B2 on the x axis, C2.y > 0): a scan of
-                // the bounding box visited about (bounding box / area) more candidates on a needle. One index of slack on each side for the rounding
-                // of the interval: the inside test below decides, so the points are those of the scan of the bounding box. Long indices (no wrap)
+                // the rows of the lattice, each clipped to the triangle's x-interval at its height (A2 = 0, B2 on the x axis up to rounding, C2.y > 0):
+                // a scan of the bounding box visited about (bounding box / area) more candidates on a needle. The inside test and the margin below
+                // decide, so the points are those of the scan of the bounding box; the index of slack on each side is defensive (an accepted point
+                // lies at least h/2 from every edge, far more than the rounding of the interval). Long indices (no wrap)
                 double ymax = C2.y, dy = h * 0.8660254037844386;
                 int interior0 = ids.Count;
                 for (long j = 1; j * dy < ymax; ++j) {
@@ -1165,14 +1170,28 @@ namespace gs
             // the certificate mesh can certify less than the refined terrain at a tight ExcessTolerance (its triangles are larger where the
             // refined terrain is split near the sources: a coarser graph at the same points per edge): if M did not certify and the budget did
             // not stop it, the certificate runs again on the refined terrain, and that result is reported (#2068)
+            // R's result replaces M's only if it is certified or better (fewer uncertified segments, or as many and a lower MaxExcess): a budget
+            // can stop R's doubling below the points M reached, and its coarser result must not replace a better one
+            bool secondRunStopped = false;
             if (!Certified && !CertifyBudgetExhausted && !ReferenceEquals(certMesh, RefinedTerrain) && !SkipRefinedTerrainFallbackForTests
                 && (double)RefinedTerrain.MaxVertexID + (double)RefinedTerrain.MaxEdgeID * S0 <= MaxCertifySteps) {
+                var mExcess = Excess.Select(e => e.ToList()).ToList();
+                double mMax = MaxExcess;
+                int mUncertified = UncertifiedSegments, mUsed = UsedSteinerPoints, mReach = ReachableTriangles;
                 run(RefinedTerrain, true);
+                secondRunStopped = CertifyBudgetExhausted;
+                if (!Certified && ReferenceEquals(CertificateMesh, RefinedTerrain)
+                    && !(UncertifiedSegments < mUncertified || (UncertifiedSegments == mUncertified && MaxExcess < mMax))) {
+                    Excess.Clear(); Excess.AddRange(mExcess);
+                    MaxExcess = mMax; UncertifiedSegments = mUncertified; UsedSteinerPoints = mUsed; ReachableTriangles = mReach;
+                    CertificateMesh = certMesh;
+                }
             }
             // (MinLineDistance >= SafetyDistance here: the guard above)
             if (Certified == false && RequireCertified)
                 fail(Statuses.NotCertified, "a line point is not certified (RequireCertified): MaxExcess " + MaxExcess + " above ExcessTolerance"
-                    + (CertifyBudgetExhausted ? (UsedSteinerPoints == 0 ? " (the certificate's work budget would be exceeded by its first pass)"
+                    + (secondRunStopped ? " (the certificate's work budget stopped its second run, on the refined terrain)"
+                    : CertifyBudgetExhausted ? (UsedSteinerPoints == 0 ? " (the certificate's work budget would be exceeded by its first pass)"
                         : " (the certificate's work budget ran out at SteinerPoints " + UsedSteinerPoints + ")") : ""));
             return Certified || RequireCertified == false;
         }
