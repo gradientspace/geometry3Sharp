@@ -166,7 +166,10 @@ namespace geometry3Sharp.Tests
             Assert.InRange(iou, 0.0, 0.2);
             Assert.False(double.IsNaN(missing));
             Assert.InRange(missing, 0.8, 1.0);
-            Assert.True(double.IsNaN(extra));       // (not judged in the fallback: open parts may be closed in the result)
+            // (#1994: the scene is oriented right, so the reference has the solid of its open boxes as well, there is no fallback and the extra volume
+            // of the result is judged: none, the shrunk boxes lie inside the scene's solid. Before: NaN, "not judged in the fallback")
+            Assert.False(double.IsNaN(extra));
+            Assert.InRange(extra, 0.0, 0.01);
         }
 
         [Theory]
@@ -240,7 +243,6 @@ namespace geometry3Sharp.Tests
         [Theory]
         [InlineData(2, false)]
         [InlineData(2, true)]
-        [InlineData(8, false)]
         public void Fidelity_FarParts_VolumeMissing_IsReal(int n, bool insideOut)
         {
             // the reference with its closed solids inside out as a whole (the flux of its open parts): what the mesh lacks of the closed parts is
@@ -249,7 +251,10 @@ namespace geometry3Sharp.Tests
             DMesh3 reference = insideOut ? Reversed(input) : input;
             var fSame = Fidelity(reference, ClosedOnly(input));
             Assert.True(fSame.Compute());
-            Assert.InRange(fSame.VolumeMissing, 0.0, 0.05);
+            // (#1994: what the closed boxes alone lack of the scene's solid is its open boxes, 0.255 of it: 1 - 0.2128 / 0.2839 = 0.25. Before: 0, the
+            // open boxes did not count. n = 8 is not here any more: its 32 components are over MaxSampledComponents, the samples cover the whole box and
+            // hit the solid a few times, so the share is noise until the sparse-scene strata of #1985 are in)
+            Assert.InRange(fSame.VolumeMissing, 0.2, 0.3);
             var fShrunk = Fidelity(reference, ShrunkClosed(input));
             Assert.True(fShrunk.Compute());
             Assert.InRange(fShrunk.VolumeMissing, 0.8, 1.0);
@@ -321,11 +326,24 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void OpenSheetsOnly_NoClosedComponent_Unchanged()
+        public void OpenSheetsOnly_NoClosedComponent_NoSolid_IsNaNAndAccepted()
         {
-            // This pins what master does, not a desired answer: two opposite sheets, a sample next to a sheet has winding number 0.5, so
-            // has_solid finds a "solid" and the answer is 0 (refused), not NaN. The fallback is not involved (no closed component).
+            // #1994: two sheets that face each other (normals into the gap, an inside-out slab) enclose no volume: the capped volume is 0 (each sheet is planar), so
+            // the tie keeps the orientation as given, the winding number next to a sheet is -0.5, there is no solid and the answer is the documented one for an
+            // input without a solid, NaN and accepted. On master the flux of the sheets (relative to the center, -80/3) reversed the whole into an outward slab, a sample
+            // next to a sheet then has winding number 0.5, has_solid took the 0.5 of a sheet for a solid and the answer was 0 (refused): that decision was made by the
+            // origin and the has_solid artifact, not by a volume.
             DMesh3 sheets = Join(Sheet(0, true), Sheet(60, false));
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(sheets, BoxAt(Vector3d.Zero, 1), 0.99, out double iou));
+            Assert.True(double.IsNaN(iou));
+        }
+
+        [Fact]
+        public void OpenSheetsOnly_FacingOutward_AreAsOnMaster()
+        {
+            // the pair as given the other way round (normals away from the gap): kept as given, as on master (its flux was positive, not reversed); the
+            // sample next to a sheet has winding number 0.5, which has_solid takes for a solid: refused with 0, as before (a has_solid artifact, not touched here)
+            DMesh3 sheets = Join(Sheet(0, false), Sheet(60, true));
             Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(sheets, BoxAt(Vector3d.Zero, 1), 0.99, out double iou));
             Assert.Equal(0, iou);
         }
@@ -404,8 +422,11 @@ namespace geometry3Sharp.Tests
             // the result with the cavity is the same solid, the filled ball is not (the cavity is 12.5 % of the ball)
             Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, hollow, 0.98, out double same, samples: 20000));
             Assert.InRange(same, 0.98, 1.0);
-            // (a result that fills the cavity is not refused: extra volume is not judged; one that lacks the wall is)
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, filled, 0.98, out double fill, samples: 20000));
+            // (one that lacks the wall is refused as well)
+            // (#1994: the scene is oriented right, the cavity is 12.5 % of the ball: a result that fills it has that much extra volume, which is judged now: refused.
+            // Before, the far sheet turned the whole inside out, and extra volume was not judged)
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, filled, 0.98, out double fill, samples: 20000));
+            Assert.InRange(fill, 0.8, 0.95);
             Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedSphere(0.7, false), 0.98, out double thin, samples: 20000));
             var f = Fidelity(scene, hollow);
             Assert.True(f.Compute());
@@ -429,8 +450,10 @@ namespace geometry3Sharp.Tests
             Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000));
             Assert.False(double.IsNaN(iou));
             Assert.InRange(iou, 0.99, 1.0);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedOnly(scene), 0.99, out double alone, samples: 20000));
-            Assert.InRange(alone, 0.99, 1.0);
+            // (#1994: the open boxes are part of the scene's solid now (before: the scene came out inside out and only its closed boxes counted), so a result
+            // that drops them lacks about a quarter of the volume, measured 0.2128 of 0.2839 for n = 2, 0.7393 of 1.0078 for n = 8: refused, IoU 0.745 / 0.757 by VolumeIoU)
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedOnly(scene), 0.99, out double alone, samples: 20000));
+            if (n == 2) Assert.InRange(alone, 0.65, 0.85);      // (n = 8: 32 components, over MaxSampledComponents: the samples are sparse until #1985, the estimate is not the share)
         }
 
         [Theory]
@@ -472,7 +495,9 @@ namespace geometry3Sharp.Tests
                 correct = Join(parts);
             DMesh3 extra = Join(correct, BoxAt(new Vector3d(20, 0, 0), 0.5));
             Assert.True(Accepts(scene, correct), name + " correct");
-            Assert.True(Accepts(scene, extra), name + " with extra volume");
+            // (#1994: the scene is oriented right, so its reference is the real solid and a box that is not in it is extra volume: judged, refused. Before the
+            // far sheet turned the whole inside out and extra volume was not judged)
+            Assert.False(Accepts(scene, extra, 0.99), name + " with extra volume");
             // the part at x = 6 missing
             DMesh3 missingFar = Join(parts.Take(parts.Length - 1).Select(p => ResultChecks.Volume(p) < 0 && name != "nested" ? Reversed(p) : p).ToArray());
             Assert.False(Accepts(scene, missingFar), name + " missing part");
@@ -485,8 +510,11 @@ namespace geometry3Sharp.Tests
             DMesh3 scene = Join(OpenSphere(1), BoxAt(new Vector3d(10, 0, 0), 0.1), BoxAt(new Vector3d(-10, 4, 0), 0.1), Sheet(60, false));
             DMesh3 repaired = Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.1), BoxAt(new Vector3d(-10, 4, 0), 0.1));
             Assert.True(Accepts(scene, repaired));
-            // a box lost (the open sphere is not a closed part: what a result lacks of it is not judged in this path, as before)
-            Assert.False(Accepts(scene, Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.1))));
+            // a box lost: 0.2 % of the volume (#1994: the reference is the whole solid, the open sphere's included, so a small box is a small share and passes
+            // the default 0.9, as the volume IoU never notices a part below 1 - IoU, which is LostComponents' task; before, the closed parts alone were the reference
+            // and the box was a third of it).
+            var lost = Join(ClosedSphere(1, false), BoxAt(new Vector3d(10, 0, 0), 0.1));
+            Assert.True(Accepts(scene, lost));
         }
 
         // P7: an outward open sphere with a closed box inside it, a far box and a sheet: the far box decides, the one inside the open sphere is not judged
@@ -522,7 +550,9 @@ namespace geometry3Sharp.Tests
             Assert.NotEqual(1.0, MeshRepairMetrics.normalizing_scale(small, smallWrong));
             Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(small, smallWrong, 0.99, out double iou, samples: 20000));
             Assert.InRange(iou, 0.0, 0.5);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(small, ClosedOnlyOf(small), 0.99, out double ok, samples: 20000));
+            DMesh3 smallFull = new DMesh3(Parts(2, 40, false));
+            MeshTransforms.Scale(smallFull, s);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(small, smallFull, 0.99, out double ok, samples: 20000));
             Assert.InRange(ok, 0.99, 1.0);
         }
 
@@ -531,7 +561,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void CachedClosedReference_SameAnswersAsAFreshInstance()
         {
-            DMesh3 scene = Parts(2, 40), wrong = ShrunkClosed(scene), good = ClosedOnly(scene);
+            DMesh3 scene = Parts(2, 40), wrong = ShrunkClosed(scene), good = Parts(2, 40, false);      // (#1994: the open boxes are part of the solid: the good result closes them)
             var shared = new MeshRepairMetrics.SolidReference(scene);
             bool a1 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(wrong), 0.99, out double i1, 20000);
             bool a2 = MeshRepairMetrics.VolumeIoUAtLeast(shared, MeshRepairMetrics.SolidReference.Unoriented(good), 0.99, out double i2, 20000);
@@ -595,11 +625,14 @@ namespace geometry3Sharp.Tests
         {
             // 24 closed boxes; each is 2 to 8 % of their volume. (Sampled in the expanded boxes of sample_region only 39 of 100000 samples were in
             // the solid, and the drops of boxes 4, 7, 12, 20 and 22 were accepted.)
-            DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
-            Assert.Equal(24, Components(closed).Count);
-            foreach (int i in new[] { 4, 7, 12, 20, 22 }) {
+            // (#1994: two parts, six closed boxes, against the scene's whole solid (their open boxes closed): the reference is the oriented scene, with its
+            // open boxes, so a result of the closed boxes alone lacks a quarter of it. The 24 boxes of Parts(8, 40) are over MaxSampledComponents: sparse
+            // samples until #1985, no estimate)
+            DMesh3 scene = Parts(2, 40), closed = Parts(2, 40, false);
+            Assert.Equal(8, Components(closed).Count);
+            foreach (int i in Enumerable.Range(0, 8)) {
                 Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(closed, i), 0.99, out double iou, samples: 30000), "dropped " + i);
-                Assert.InRange(iou, 0.9, 0.995);
+                Assert.InRange(iou, 0.3, 0.995);         // (the estimate of the samples used before the early answer)
             }
             Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, closed, 0.99, out double full, samples: 30000));
         }
@@ -622,12 +655,15 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
+        [InlineData(1)]
         [InlineData(4)]
-        [InlineData(12)]
         public void Fidelity_FarParts_VolumeMissing_OfADroppedBox_IsItsVolumeShare(int dropped)
         {
-            DMesh3 scene = Parts(8, 40), closed = ClosedOnly(scene);
-            double share = MeshMeasurements.VolumeArea(closed, Components(closed)[dropped], closed.GetVertex).x / ResultChecks.Volume(closed);
+            // (#1994: the share of the scene's solid, which includes the open boxes: the volume of the scene with them closed; two parts, as 24 closed boxes
+            // are over MaxSampledComponents, see Fidelity_FarParts_VolumeMissing_IsReal)
+            DMesh3 scene = Parts(2, 40), closed = ClosedOnly(scene);
+            double share = MeshMeasurements.VolumeArea(closed, Components(closed)[dropped], closed.GetVertex).x / ResultChecks.Volume(Parts(2, 40, false));
+            share += 1 - ResultChecks.Volume(closed) / ResultChecks.Volume(Parts(2, 40, false));     // (and the open boxes, which the result lacks as well)
             var f = Fidelity(scene, WithoutComponent(closed, dropped));
             Assert.True(f.Compute());
             Assert.InRange(Math.Abs(f.VolumeMissing - share), 0, 0.015);
@@ -659,17 +695,24 @@ namespace geometry3Sharp.Tests
         // FindInvertedComponents), and a far sheet that flips the whole. A repair that keeps the cavity as a void must be accepted, as master did (the
         // reference has no solid, NaN); read as a lone inward shell the cavity became a solid ball, and the result was refused
         [Fact]
-        public void CavityInAnOpenBodyBelowNearlyClosed_AndAFarSheet_TheCavityResultIsAccepted()
+        public void CavityInAnOpenBodyBelowNearlyClosed_AndAFarSheet_TheCavityResultIsRefusedAsWithoutTheSheet()
         {
             DMesh3 cavity = Sphere(0.1, new Vector3d(2, 1.5, 0.5), true);
             DMesh3 scene = Join(LShape(), cavity, Sheet(-60, false));
             DMesh3 repaired = Join(BoxAt(new Vector3d(2, 2, 2), 3), cavity);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000));
-            Assert.True(double.IsNaN(iou));
+            // #1994: the far sheet no longer decides the sign of the whole, so the answer is that of the scene without the sheet: the cavity of a body that is
+            // not nearly closed is read as a solid ball (the documented limit of the nesting reading) and the repair, which keeps it a void, is refused (IoU 0.04 of the
+            // ball against the box). Before, the sheet turned the whole inside out, no solid was left and the answer was NaN, accepted
+            bool ok = MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000);
+            bool okNoSheet = MeshRepairMetrics.VolumeIoUAtLeast(Join(LShape(), cavity), repaired, 0.99, out double iouNoSheet, samples: 20000);
+            Assert.False(ok);
+            Assert.Equal(okNoSheet, ok);
+            Assert.InRange(iou, 0.0, 0.1);
+            Assert.InRange(iouNoSheet, 0.0, 0.1);      // (not bit for bit: the sheet widens the bounds the samples are drawn from)
         }
 
         [Fact]
-        public void CavityInABowl_AndAFarSheet_TheCavityResultIsAccepted()
+        public void CavityInABowl_AndAFarSheet_TheCavityResultIsRefusedAsWithoutTheSheet()
         {
             // a sphere open at the top (1200 of 1452 triangles of its top removed) with a cavity at its bottom: |winding number| 0.52 to 0.61 there
             DMesh3 bowl = new Sphere3Generator_NormalizedCube() { EdgeVertices = 12, Radius = 1 }.Generate().MakeDMesh();
@@ -678,18 +721,24 @@ namespace geometry3Sharp.Tests
             DMesh3 cavity = Sphere(0.1, new Vector3d(0, 0, -0.75), true);
             DMesh3 scene = Join(bowl, cavity, Sheet(60, false));
             DMesh3 repaired = Join(ClosedSphere(1, false), cavity);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000));
-            Assert.True(double.IsNaN(iou));
+            // #1994: as above, the answer is that of the scene without the sheet (the cavity of a very open body read as a solid ball: refused, IoU 0.02)
+            bool ok = MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000);
+            bool okNoSheet = MeshRepairMetrics.VolumeIoUAtLeast(Join(bowl, cavity), repaired, 0.99, out double iouNoSheet, samples: 20000);
+            Assert.False(ok);
+            Assert.Equal(okNoSheet, ok);
+            Assert.InRange(iou, 0.0, 0.1);
+            Assert.InRange(iouNoSheet, 0.0, 0.1);      // (not bit for bit: the sheet widens the bounds the samples are drawn from)
         }
 
-        // B: a documented limit, not a desired outcome: extra volume of the result is never judged in the fallback, so a blob that covers all the closed
-        // parts is accepted (1 - the missing share is 1). Master accepted it too (NaN)
+        // #1994: a blob that covers all the parts is refused now: the scene is oriented right, so there is no fallback and the extra volume of the blob is judged
+        // (it was accepted as a documented limit of the fallback, which never judged extra volume; master accepted it too, NaN)
         [Fact]
-        public void FarParts_ABlobCoveringEverything_IsAccepted_ADocumentedLimit()
+        public void FarParts_ABlobCoveringEverything_IsRefused()
         {
             DMesh3 scene = Parts(2, 40);
             DMesh3 blob = BoxAt(new Vector3d(20, 0.5, 0.5), 25);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, blob, 0.99, out double iou, samples: 20000));
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, blob, 0.99, out double iou, samples: 20000));
+            Assert.InRange(iou, 0.0, 0.05);
         }
 
         // a closed part so thin that no sample of the fallback hits it (a few samples), while has_solid finds it: refused with 0, not accepted

@@ -146,6 +146,8 @@ namespace gs
             return copy;
         }
 
+        static double Magnitude(Vector3d p) { return Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))); }
+
         /// <summary>
         /// Is the whole mesh inside out (to be reversed by OrientedCopy, #1994)? By the sign of its signed volume with every boundary loop capped by a
         /// fan from the loop's centroid (the cone over a planar hole has no volume, so a nearly closed part counts as the solid it nearly encloses).
@@ -158,13 +160,20 @@ namespace gs
         /// leaves from the end) ends as a chain of its own, capped from its centroid like a loop: every boundary edge is capped exactly once, none is left
         /// out. The volume is measured from the center of the bounds of the triangles, for conditioning.
         ///
-        /// Ties: a volume that is zero within the rounding error of its own sum (a flat sheet, an open sheet with no volume) does not reverse
-        /// the mesh: the orientation as given stays, in every frame. The bound is the usual one for a sum of n terms, n u sum|t_i| (u = 2^-53), plus the
-        /// rounding of each term, 8 u |a| |b| |c| / 6 for the determinant of the three vectors, plus the effect of 4 ulps of each corner coordinate on the
-        /// term (4 u |p| |the cross product of the other two| / 6 each): a sheet that a frame has turned is flat only up to that.
+        /// Ties: a volume that is zero within the rounding error of its own sum does not reverse the mesh (a flat sheet has none; the orientation as
+        /// given stays, in every frame). The bound, with u = 2^-53 and t_i the n terms (the mesh triangles and the cap triangles, each
+        /// det(x, y, z) / 6 of its corners relative to the center):
+        ///  - the sum: floating-point summation of n terms is off by at most (n - 1) u sum|t_i| (Higham, Accuracy and Stability, 4.2), (n + 1) u sum|t_i| is taken
+        ///    (the two more cover the division by 6 and the last rounding);
+        ///  - each term: the determinant x . (y x z) is computed from 3 differences (relative error u each, in the corners relative to the center, taken into
+        ///    the next item), a cross product (each component a difference of 2 products: 3 u |y||z| at most) and a dot product of 3 products: its error is at
+        ///    most 8 u |x||y||z| in all, so a term is off by 8 u |x||y||z| / 6;
+        ///  - the corners: a double coordinate that came out of a rotation (a sum of three products) is known to about 3 ulps, 4 u |p| is taken, with |p| the
+        ///    largest absolute coordinate of the corner as it is given (not relative to the center: a UTM corner is only known to its own ulp). Moving a corner
+        ///    x by d changes the term by at most |d| |y x z| / 6, so 4 u |p_x| |y x z| / 6 for each of the three corners: a sheet that a frame has turned is
+        ///    flat only up to that.
+        /// The sum of the three is the bound: a volume within it is a tie, one below its negative reverses the mesh.
         /// </summary>
-        static double Magnitude(Vector3d p) { return Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))); }
-
         internal static bool InsideOutAsAWhole(DMesh3 mesh)
         {
             const double u = 1.0 / 9007199254740992.0;        // 2^-53
