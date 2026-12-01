@@ -736,6 +736,12 @@ namespace gs
         // part could be lost with true. The parts are taken before the repair, which changes the mesh in place
         bool apply_reported()
         {
+            // (#2011) the qualifying curved open sheets capped first; the lost-area report compares with the input as given
+            DMesh3 lostAreaInput = MeasureLostArea ? new DMesh3(Mesh) : null;
+            // (not with RepairF: the caller's repair stage owns the hole filling)
+            int refusedCaps = 0;
+            CurvedSheetsCapped = RepairF == null ? CapCurvedSheets(Mesh, out refusedCaps) : 0;
+            CurvedSheetCapsRefused = refusedCaps;
             string skipped;
             List<MeshRobustRepairLostParts.Part> parts = null;
             if (NoLostPartCheck)
@@ -793,7 +799,7 @@ namespace gs
                 }
             }
             // (a cancel during the report is a cancel: false, as in every stage; the result stays in Mesh)
-            if (MeasureLostArea && givenInput != null && (ok || ResultPath != ResultPaths.None) && measure_lost_area(givenInput, Mesh) == false)
+            if (MeasureLostArea && lostAreaInput != null && (ok || ResultPath != ResultPaths.None) && measure_lost_area(lostAreaInput, Mesh) == false)
                 ok = false;
             return ok;
         }
@@ -2639,7 +2645,8 @@ namespace gs
             internal readonly List<bool> Used = new List<bool>();
             internal readonly List<CanonicalTriangle> Triangles = new List<CanonicalTriangle>();
             internal readonly List<int> Corners = new List<int>();
-            internal readonly List<int> Loop = new List<int>();
+            internal readonly List<int> LoopVertices = new List<int>();   // the loops of BoundaryLoops, one after the other
+            internal readonly List<int> LoopStarts = new List<int>();     // where each starts in LoopVertices, then LoopVertices.Count
         }
 
         // a triangle rotated to start at its smallest vertex id (a, b, c in its own orientation); ordered by its sorted vertex-id triple,
@@ -2662,6 +2669,261 @@ namespace gs
             };
         }
 
+        /// <summary> (tests) the curved open sheets the last Apply() capped before the repair stage (CapCurvedSheets), and those whose cap was refused </summary>
+        internal int CurvedSheetsCapped { get; private set; }
+        internal int CurvedSheetCapsRefused { get; private set; }
+
+        /// <summary>
+        /// #2011: caps the qualifying curved open sheets of mesh before the repair stage, in place; returns how many. The repair stage's hole fill
+        /// (MinimalHoleFill, MeshAutoRepair) chooses its triangulation by floating-point comparisons against absolute tolerances, so on a
+        /// non-planar loop with near ties (a half-cylinder sheet) it chose a different fill in each frame, a thin lens hugging the sheet, and
+        /// the resolve kept frame-dependent pieces of it. Here a component is capped if it is open, qualifies (its capped volume is not
+        /// numerically zero, CappedZeroVolume: a flat sheet is left to DropThinComponents), its boundary closes into consistently oriented
+        /// loops (BoundaryLoops, canonical), and it crosses the solid of the closed components (a vertex with their winding number above
+        /// 0.75 and one below 0.25: the resolve unions its cap with them). An open part on its own (an open sphere, a bowl, a cube without a
+        /// face) keeps the repair stage's fill, as before, and so does a component whose loops all have 3 vertices (the repair stage fills
+        /// such a loop with its triangle: nothing to choose), and every component with RepairF (the caller's repair stage). The cap of a loop of 3 is its triangle, of a longer loop the fan from its centroid (a
+        /// new vertex, the mean of the loop's vertices in loop order), (c, v[i+1], v[i]): against the boundary's direction, oriented as the
+        /// component. The choice depends on the vertex ids only, so it is the same in every frame (the 2^k scales bit for bit). A cap is
+        /// taken only if it is valid, exactly: no cap triangle degenerate (ExactTriangleIntersection.IsDegenerate) and no intersection
+        /// beyond shared vertices and edges among the component's triangles and its caps (the exact test of
+        /// MeshRepairMetrics.HasSelfIntersections); otherwise (eg a C-shaped loop, whose fan folds over itself) the component stays open,
+        /// as before, and is counted in refused. Components that do not qualify, closed ones and those without such loops are not touched
+        /// </summary>
+        internal static int CapCurvedSheets(DMesh3 mesh, out int refused)
+        {
+            refused = 0;
+            bool open = false;
+            foreach (int eid in mesh.BoundaryEdgeIndices()) {
+                open = true;
+                break;
+            }
+            if (open == false)
+                return 0;
+            var comps = new MeshConnectedComponents(mesh);
+            comps.FindConnectedT();
+            var b = new CapBuffers();
+            var plans = new List<CapPlan>();
+            DMeshAABBTree3 solidTree = null;
+            for (int c = 0; c < comps.Count; ++c) {
+                int[] tris = comps.Components[c].Indices;
+                if (CappedZeroVolume(mesh, tris, b) || BoundaryLoops(mesh, tris, b) == false || only_triangle_loops(b))
+                    continue;
+                // (only a sheet that crosses the solid of the closed components: the resolve unions its cap with them)
+                if (solidTree == null) {
+                    var solid = new DMesh3();
+                    var map = new Dictionary<int, int>();
+                    Func<int, int> id = v => {
+                        if (map.TryGetValue(v, out int w) == false)
+                            map[v] = w = solid.AppendVertex(mesh.GetVertex(v));
+                        return w;
+                    };
+                    for (int k = 0; k < comps.Count; ++k)
+                        if (closed_component(mesh, comps.Components[k].Indices))
+                            foreach (int t in comps.Components[k].Indices) {
+                                Index3i tv = mesh.GetTriangle(t);
+                                solid.AppendTriangle(id(tv.a), id(tv.b), id(tv.c));
+                            }
+                    if (solid.TriangleCount == 0)
+                        return 0;
+                    solidTree = new DMeshAABBTree3(solid, true);
+                }
+                if (crosses_solid(mesh, tris, solidTree) == false)
+                    continue;
+                // (CappedZeroVolume false and loops: open, consistently oriented, a capped volume that is not numerically zero)
+                CapPlan plan = cap_plan(mesh, b);
+                if (cap_valid(mesh, tris, plan))
+                    plans.Add(plan);
+                else
+                    ++refused;
+            }
+            int capped = 0;
+            foreach (CapPlan plan in plans) {
+                var added = new List<int>();
+                var ids = new int[plan.Centroids.Count];
+                for (int k = 0; k < ids.Length; ++k)
+                    ids[k] = mesh.AppendVertex(plan.Centroids[k]);
+                bool ok = true;
+                foreach (Index3i t in plan.Triangles) {
+                    int tid = mesh.AppendTriangle(plan.Id(t.a, ids), plan.Id(t.b, ids), plan.Id(t.c, ids));
+                    if (tid < 0) {
+                        ok = false;
+                        break;
+                    }
+                    added.Add(tid);
+                }
+                if (ok) {
+                    ++capped;
+                } else {
+                    // (an edge the mesh refuses, eg one that another component shares: the component stays open)
+                    foreach (int tid in added)
+                        mesh.RemoveTriangle(tid, false);
+                    foreach (int v in ids)
+                        if (mesh.IsVertex(v) && mesh.GetVtxEdgeCount(v) == 0)
+                            mesh.RemoveVertex(v, false);
+                    ++refused;
+                }
+            }
+            return capped;
+        }
+
+        // every loop of b has 3 vertices: the repair stage fills each with that triangle, nothing to choose
+        static bool only_triangle_loops(CapBuffers b)
+        {
+            for (int l = 0; l + 1 < b.LoopStarts.Count; ++l)
+                if (b.LoopStarts[l + 1] - b.LoopStarts[l] != 3)
+                    return false;
+            return true;
+        }
+
+        static bool closed_component(DMesh3 mesh, int[] tris)
+        {
+            foreach (int t in tris) {
+                Index3i te = mesh.GetTriEdges(t);
+                if (mesh.IsBoundaryEdge(te.a) || mesh.IsBoundaryEdge(te.b) || mesh.IsBoundaryEdge(te.c))
+                    return false;
+            }
+            return true;
+        }
+
+        // whether the component tris has a vertex inside the solid of solidTree (winding number above 0.75) and one outside (below 0.25)
+        static bool crosses_solid(DMesh3 input, int[] tris, DMeshAABBTree3 solidTree)
+        {
+            bool inside = false, outside = false;
+            var seen = new HashSet<int>();
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t);
+                for (int k = 0; k < 3; ++k) {
+                    if (seen.Add(tv[k]) == false)
+                        continue;
+                    double w = solidTree.WindingNumber(input.GetVertex(tv[k]));
+                    inside |= w > 0.75;
+                    outside |= w < 0.25;
+                    if (inside && outside)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        // the cap triangles of one component: vertex ids of the mesh, and -1 - k for its k-th centroid
+        sealed class CapPlan
+        {
+            internal readonly List<Vector3d> Centroids = new List<Vector3d>();
+            internal readonly List<Index3i> Triangles = new List<Index3i>();
+            internal int Id(int v, int[] centroidIds) => v >= 0 ? v : centroidIds[-1 - v];
+            internal Vector3d Position(DMesh3 mesh, int v) => v >= 0 ? mesh.GetVertex(v) : Centroids[-1 - v];
+        }
+
+        // the caps of the loops in b (BoundaryLoops): a loop of 3 its triangle, a longer one the fan from its centroid
+        static CapPlan cap_plan(DMesh3 mesh, CapBuffers b)
+        {
+            var plan = new CapPlan();
+            List<int> loops = b.LoopVertices;
+            for (int l = 0; l + 1 < b.LoopStarts.Count; ++l) {
+                int first = b.LoopStarts[l], end = b.LoopStarts[l + 1], n = end - first;
+                if (n == 3) {
+                    plan.Triangles.Add(new Index3i(loops[first], loops[first + 2], loops[first + 1]));
+                    continue;
+                }
+                var sum = Vector3d.Zero;
+                for (int i = first; i < end; ++i)
+                    sum += mesh.GetVertex(loops[i]);
+                plan.Centroids.Add(sum / n);
+                int c = -plan.Centroids.Count;
+                for (int i = 0; i < n; ++i)
+                    plan.Triangles.Add(new Index3i(c, loops[first + (i + 1) % n], loops[first + i]));
+            }
+            return plan;
+        }
+
+        // the caps valid (exact): no cap triangle degenerate, and no intersection beyond shared vertices and edges among the component's
+        // triangles and the caps (also none within the component: a self-intersecting sheet is not capped)
+        static bool cap_valid(DMesh3 mesh, int[] tris, CapPlan plan)
+        {
+            var test = new DMesh3();
+            var map = new Dictionary<int, int>();
+            Func<int, int> id = v => {
+                if (map.TryGetValue(v, out int w) == false)
+                    map[v] = w = test.AppendVertex(plan.Position(mesh, v));
+                return w;
+            };
+            foreach (Index3i t in plan.Triangles) {
+                var T = new Triangle3d(plan.Position(mesh, t.a), plan.Position(mesh, t.b), plan.Position(mesh, t.c));
+                if (ExactTriangleIntersection.IsDegenerate(ref T))
+                    return false;
+            }
+            foreach (int t in tris) {
+                Index3i tv = mesh.GetTriangle(t);
+                if (test.AppendTriangle(id(tv.a), id(tv.b), id(tv.c)) < 0)
+                    return false;
+            }
+            foreach (Index3i t in plan.Triangles)
+                if (test.AppendTriangle(id(t.a), id(t.b), id(t.c)) < 0)
+                    return false;
+            return MeshRepairMetrics.HasSelfIntersections(test) == false;
+        }
+
+        /// <summary>
+        /// The boundary loops of the open component tris of input, canonical (CappedZeroVolume): its edges with one triangle, directed as
+        /// that triangle has them, sorted by (start, end) vertex id; a loop starts at the smallest unused start and follows the edge from the
+        /// current vertex with the smallest end vertex id. Into b.LoopVertices, loop l from b.LoopStarts[l] to b.LoopStarts[l + 1] (exclusive,
+        /// its first vertex not repeated). false (no loops) for a closed component, for an interior edge that its two triangles use in the
+        /// same direction (inconsistently oriented), and for a boundary that does not close into loops (an open span)
+        /// </summary>
+        internal static bool BoundaryLoops(DMesh3 input, int[] tris, CapBuffers b)
+        {
+            List<long> edges = b.Edges;
+            edges.Clear();
+            b.LoopVertices.Clear();
+            b.LoopStarts.Clear();
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t), te = input.GetTriEdges(t);
+                for (int k = 0; k < 3; ++k) {
+                    int from = tv[k], to = tv[(k + 1) % 3];
+                    if (input.IsBoundaryEdge(te[k])) {
+                        edges.Add(((long)from << 32) | (uint)to);
+                    } else {
+                        // an interior edge: its other triangle must use it from to to from
+                        Index2i et = input.GetEdgeT(te[k]);
+                        Index3i ov = input.GetTriangle(et.a == t ? et.b : et.a);
+                        if ((ov.a == from && ov.b == to) || (ov.b == from && ov.c == to) || (ov.c == from && ov.a == to))
+                            return false;   // (inconsistently oriented)
+                    }
+                }
+            }
+            if (edges.Count == 0)
+                return false;
+            edges.Sort();
+            List<bool> used = b.Used;
+            used.Clear();
+            for (int i = 0; i < edges.Count; ++i)
+                used.Add(false);
+            List<int> loops = b.LoopVertices;
+            int next = 0;
+            while (true) {
+                while (next < edges.Count && used[next])
+                    ++next;
+                if (next == edges.Count)
+                    break;
+                // a loop: from the smallest unused start, each step the unused edge of the current vertex with the smallest end
+                b.LoopStarts.Add(loops.Count);
+                int start = (int)(edges[next] >> 32), cur = (int)(uint)edges[next];
+                used[next] = true;
+                loops.Add(start);
+                while (cur != start) {
+                    int e = first_unused_from(edges, used, cur);
+                    if (e < 0)
+                        return false;       // (an open span: the boundary does not close)
+                    used[e] = true;
+                    loops.Add(cur);
+                    cur = (int)(uint)edges[e];
+                }
+            }
+            b.LoopStarts.Add(loops.Count);
+            return true;
+        }
+
         /// <summary>
         /// Whether the open component tris of input has a numerically zero volume (MeshRoundingRepair.numerically_zero_volume, the rule of
         /// #1067) once its boundary loops are capped; false for a closed component (it is not capped and qualifies whatever its volume), for
@@ -2679,30 +2941,8 @@ namespace gs
         internal static bool CappedZeroVolume(DMesh3 input, int[] tris, CapBuffers buffers = null)
         {
             var b = buffers ?? new CapBuffers();
-            List<long> edges = b.Edges;
-            edges.Clear();
-            foreach (int t in tris) {
-                Index3i tv = input.GetTriangle(t), te = input.GetTriEdges(t);
-                for (int k = 0; k < 3; ++k) {
-                    int from = tv[k], to = tv[(k + 1) % 3];
-                    if (input.IsBoundaryEdge(te[k])) {
-                        edges.Add(((long)from << 32) | (uint)to);
-                    } else {
-                        // an interior edge: its other triangle must use it from to to from
-                        Index2i et = input.GetEdgeT(te[k]);
-                        Index3i ov = input.GetTriangle(et.a == t ? et.b : et.a);
-                        if ((ov.a == from && ov.b == to) || (ov.b == from && ov.c == to) || (ov.c == from && ov.a == to))
-                            return false;   // (inconsistently oriented: the component qualifies)
-                    }
-                }
-            }
-            if (edges.Count == 0)
-                return false;
-            edges.Sort();
-            List<bool> used = b.Used;
-            used.Clear();
-            for (int i = 0; i < edges.Count; ++i)
-                used.Add(false);
+            if (BoundaryLoops(input, tris, b) == false)
+                return false;       // (closed, inconsistently oriented, or an open span: the component qualifies)
             List<CanonicalTriangle> sorted = b.Triangles;
             sorted.Clear();
             foreach (int t in tris)
@@ -2713,28 +2953,11 @@ namespace gs
             foreach (CanonicalTriangle ct in sorted) {
                 corners.Add(ct.A); corners.Add(ct.B); corners.Add(ct.C);
             }
-            List<int> loop = b.Loop;
-            int next = 0;
-            while (true) {
-                while (next < edges.Count && used[next])
-                    ++next;
-                if (next == edges.Count)
-                    break;
-                // a loop: from the smallest unused start, each step the unused edge of the current vertex with the smallest end
-                loop.Clear();
-                int start = (int)(edges[next] >> 32), cur = (int)(uint)edges[next];
-                used[next] = true;
-                loop.Add(start);
-                while (cur != start) {
-                    int e = first_unused_from(edges, used, cur);
-                    if (e < 0)
-                        return false;       // (an open span: the boundary does not close, the component qualifies)
-                    used[e] = true;
-                    loop.Add(cur);
-                    cur = (int)(uint)edges[e];
-                }
-                for (int i = 1; i + 1 < loop.Count; ++i) {
-                    corners.Add(loop[0]); corners.Add(loop[i + 1]); corners.Add(loop[i]);
+            List<int> loops = b.LoopVertices;
+            for (int l = 0; l + 1 < b.LoopStarts.Count; ++l) {
+                int first = b.LoopStarts[l], end = b.LoopStarts[l + 1];
+                for (int i = first + 1; i + 1 < end; ++i) {
+                    corners.Add(loops[first]); corners.Add(loops[i + 1]); corners.Add(loops[i]);
                 }
             }
             int count = corners.Count / 3;
