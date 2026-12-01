@@ -1025,7 +1025,7 @@ namespace g3cli
                 if (args.Integer("max_charts") < 1)
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_charts' must be >= 1");
                 if (!(padding >= 0 && padding < UVPacker.MaxPadding))
-                    throw new CommandException(ResultCodes.InvalidArguments, "'padding' must be in [0, 0.25)");
+                    throw new CommandException(ResultCodes.InvalidArguments, "'padding' must be in [0, " + UVPacker.MaxPadding.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
                 if (!(angle > 0 && angle <= 180))
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_normal_angle' must be in (0, 180]");
                 if (!(args.Number("feature_weight") >= 0))

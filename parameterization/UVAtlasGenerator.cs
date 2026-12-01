@@ -15,7 +15,7 @@ namespace g3
         DistortionLimitExceeded = 2,
         /// <summary> no overlap-free layout was found, or the packer failed (should not happen; the UVs are still returned) </summary>
         Failed = 3,
-        /// <summary> an invalid parameter (Padding outside [0, UVPacker.MaxPadding)); nothing computed, see Error </summary>
+        /// <summary> an invalid parameter (with Pack, Padding outside [0, UVPacker.MaxPadding)); nothing computed, see Error </summary>
         InvalidInput = 4
     }
 
@@ -64,7 +64,7 @@ namespace g3
         /// <summary> cones: see ConeFlattening.MaxScaleFactor and MaxCones </summary>
         public double MaxConeScaleFactor = 0.2;
         public int MaxCones = 64;
-        /// <summary> gap between charts in the unit square (UVPacker.Padding), in [0, UVPacker.MaxPadding); else InvalidInput </summary>
+        /// <summary> gap between charts in the unit square (UVPacker.Padding), in [0, UVPacker.MaxPadding) when Pack is set (else InvalidInput); unused without Pack </summary>
         public double Padding = 0.005;
         /// <summary> false: no packing, each chart keeps its own UVs (charts overlap each other; Overlap only tests within charts) </summary>
         public bool Pack = true;
@@ -156,8 +156,9 @@ namespace g3
             Status = UVAtlasStatus.Success; Error = null; AtlasMesh = null; UV = null;
             ChartCount = ChartsOverLimit = ConeCount = ConeComponents = ComponentCount = CollapsedTriangleCount = FloatRoundingDefects = 0; SeamLength = 0; Coverage = 0;
             Charts = new List<ChartInfo>();
-            Overlap = null; Distortion = null;
-            if (!(Padding >= 0 && Padding < UVPacker.MaxPadding))
+            Overlap = null; Distortion = null; StoredOverlap = null;
+            AtlasToInputVertex = AtlasToInputTriangle = TriangleChart = null;
+            if (Pack && !(Padding >= 0 && Padding < UVPacker.MaxPadding))
                 return fail(UVAtlasStatus.InvalidInput, "Padding must be in [0, " + UVPacker.MaxPadding.ToString(System.Globalization.CultureInfo.InvariantCulture) + "), is " + Padding.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             if (Mesh.TriangleCount == 0)
                 return fail(UVAtlasStatus.InvalidMesh, "mesh has no triangles");

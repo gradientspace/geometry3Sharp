@@ -32,6 +32,11 @@ namespace geometry3Sharp.Tests
             Assert.Null(g.AtlasMesh);
             Assert.Null(g.UV);
             Assert.Equal(0, g.ChartCount);
+            Assert.Null(g.AtlasToInputVertex);
+            Assert.Null(g.AtlasToInputTriangle);
+            Assert.Null(g.TriangleChart);
+            Assert.Null(g.Overlap);
+            Assert.Null(g.StoredOverlap);
         }
 
         // Success, every UV finite and in the unit square, the stored float UVs those, no overlapping or inverted UV triangles,
@@ -104,6 +109,18 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(identity.UV, g.UV);
                 Assert.Equal(identity.ChartCount, g.ChartCount);
             }
+        }
+
+        // without Pack the Padding is not used, and not checked: the charts are laid out unpacked, as before
+        [Fact]
+        public void Padding_WithoutPack_IsNotChecked()
+        {
+            var g = new UVAtlasGenerator(UVAtlasTests.Sphere(8)) { Pack = false, Padding = 0.3 };
+            Assert.True(g.Compute(), g.Status + " " + g.Error);
+            Assert.Equal(UVAtlasStatus.Success, g.Status);
+            Assert.NotNull(g.AtlasMesh);
+            Assert.Equal(0, g.Overlap.OverlappingPairs);
+            Assert.Equal(0, g.Overlap.InvertedTriangles);
         }
 
         // a second Compute on one instance: an invalid Padding clears the earlier result, a valid one after it gives the same bits
