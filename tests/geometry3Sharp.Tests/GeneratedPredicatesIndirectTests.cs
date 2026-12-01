@@ -136,17 +136,41 @@ namespace geometry3Sharp.Tests
         static bool Fits(ExactPoint3[] P) => P.All(p => BigInteger.Abs(p.X) <= M64 && BigInteger.Abs(p.Y) <= M64 && BigInteger.Abs(p.Z) <= M64);
 
         // the path a call took: the FixedArith path allocates nothing, the BigInteger path does (.NET: the allocation
-        // counter of the thread; the call is made twice, so that the first one's JIT work is not counted)
+        // counter of the thread). The first call's JIT work is not counted, and the measured call is repeated up to
+        // MeasuredCalls times and the least taken: the runtime can still allocate on the thread during one call (a tier-up,
+        // OSR or the delegate's call-counting stub; under the load of the full suite, #2002), but the BigInteger path
+        // allocates on every call (an input that does not fit has a component beyond 64 bits, a BigInteger with an array), so the
+        // least stays above 0 for it and reaches 0 for FixedArith
+        const int MeasuredCalls = 3;
+
         static void CheckPath(ExactPoint3[] P, Func<int> call)
         {
 #if NET
             call();
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            call();
-            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.True(Fits(P) ? bytes == 0 : bytes > 0, $"fits {Fits(P)}, {bytes} bytes allocated");
+            long least = long.MaxValue;
+            for (int k = 0; k < MeasuredCalls && least > 0; ++k) {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                call();
+                least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+            Assert.True(Fits(P) ? least == 0 : least > 0, $"fits {Fits(P)}, at least {least} bytes allocated in each of the measured calls");
 #endif
         }
+
+#if NET
+        // #2002: one allocation of the runtime in a measured call (eg a tier-up) is not taken for the BigInteger path; a call that
+        // allocates every time still is
+        [Fact]
+        public void CheckPath_ToleratesOneAllocationOfTheRuntime_NotOneOnEveryCall()
+        {
+            ExactPoint3[] small = { ExactPoint3.FromInteger(1, 2, 3) };
+            int calls = 0;
+            object sink = null;
+            CheckPath(small, () => { if (++calls == 2) sink = new byte[64]; return 0; });
+            Assert.NotNull(sink);
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => CheckPath(small, () => { sink = new byte[64]; return 0; }));
+        }
+#endif
 
         static int LPI(ExactPoint3[] P)
         {
