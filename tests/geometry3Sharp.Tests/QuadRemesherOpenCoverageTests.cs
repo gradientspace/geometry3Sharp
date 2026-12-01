@@ -106,17 +106,23 @@ namespace geometry3Sharp.Tests
             AssertCovers(q, m, 0.9, part);
         }
 
-        // fail closed: a strip alone, 1 x 0.1 in cells of 0.01, at a target of 0.1 (one lattice cell across): 2 faces, 19 % of it (Success on
-        // master), and the refined copy adds nothing (its edges are below half the target already): NoFaces, the faces in Result
+        // fail closed: a strip alone, 1 x 0.1 in cells of 0.01, at a target of 0.1 (one lattice cell across), and the refined copy adds nothing
+        // (its edges are below half the target already): not a Success. On linux net10 the extraction finds 2 faces (19 % of it, Success on
+        // master), which NoFaces keeps in Result with the coverage in Error; on windows net48 it finds none (NoFaces without a Result). The
+        // extraction of this borderline strip is not the same across runtimes (QuadRemesher is not in the cross-target scope of
+        // DeterministicApis.txt), and NoFaces covers both: the faces, if any, cover less than half. The fail-closed path with faces in Result is
+        // also tested by GivenField_CoarseOpenGrid_IsNoFaces_WithTheFacesForDiagnosis (the same on both runtimes)
         [Fact]
         public void NarrowStripAlone_IsNoFaces()
         {
             DMesh3 m = Rect(100, 10, 0, 0, 1, 0.1);
             var q = new QuadRemesher(m) { TargetEdgeLength = 0.1 };
-            Assert.Equal(QuadRemeshStatus.NoFaces, q.Compute());
-            Assert.NotNull(q.Result);
-            Assert.True(Coverage(q, m) < 0.5, "covers " + Coverage(q, m));
-            Assert.Contains("cover", q.Error);
+            QuadRemeshStatus s = q.Compute();
+            string diag = s + ", " + (q.Result == null ? "no Result" : q.Result.FaceCount + " faces") + ", field " + q.FieldStatus + ": " + q.Error;
+            Assert.True(s == QuadRemeshStatus.NoFaces, diag);
+            Assert.True(Coverage(q, m) < 0.5, "covers " + Coverage(q, m) + " (" + diag + ")");
+            if (q.Result != null && q.Result.FaceCount > 0)
+                Assert.True(q.Error != null && q.Error.Contains("cover"), diag);
         }
 
         // the control: the same surface on a 16 x 16 grid (edges 0.0625, below the targets) was covered before and is covered now
