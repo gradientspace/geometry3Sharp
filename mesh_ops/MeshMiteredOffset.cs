@@ -118,12 +118,23 @@ namespace gs
         /// <summary> Optional cancellation token propagated through polyhedron generation and <see cref="ExactMeshBoolean"/>, and checked around world-space rounding repair. </summary>
         public CancellationToken Cancellation = CancellationToken.None;
 
+        // (#1806) the convex fast path's two relative lengths, in units of Distance, both far below the 5 % of d that the rounding repair may move vertices and the
+        // 10 % of d of the result's distance window:
+        // a vertex may lie on the outer side of a face by this much for the solid still to count as convex: 1e-3 d. Derived from the input noise it must cover: Compute accepts
+        // Distance down to 1024 ulp of the world coordinates, so the rounding of the input's own coordinates can be d / 1024 (1e-3 d) and no input may be refused for that; the cone of the
+        // issue (float radii) has 1e-12 d, a cone in the rotated, scale 1e-3, UTM frame 1.4e-4 d (measured: 7e-9 at coordinates of 5.6e6 against d = 5e-5), where 1e-4 d and the 1e-6 d first proposed send it to the general path
+        internal const double ConvexInsetToleranceFactor = 1e-3;
+        // vertices of the clipped polytope this close (1e-3 d) are one vertex: the points where n nearly concurrent planes meet scatter by the input's noise, up to 4e-8 of an extent
+        internal const double ConvexInsetWeldFactor = 1e-3;
+        // an inset is called empty only if it is empty with the planes moved by this much less (1e-3 d, as large as the polytope's vertex noise at an apex, 1e-8 of an extent, and
+        // far above it for d of any size the class accepts); between empty and not, the general path decides
+        internal const double ConvexInsetEmptyMarginFactor = 1e-3;
         /// <summary> (tests) false: the convex fast path of <see cref="OffsetModes.Inward"/> (#1806) is not taken, the general path computes every input. </summary>
         internal bool ConvexInsetEnabled = true;
         /// <summary> (tests) the most face-by-vertex tests (faces times vertices) the convexity test of the fast path makes; a larger input takes the general path. </summary>
         internal long ConvexInsetCheckBudget = 1L << 22;
-        /// <summary> (tests) how far, in units of Distance, a vertex may lie on the outer side of a face for the solid still to count as convex (0: exactly convex only). </summary>
-        internal double ConvexInsetTolerance = 1e-3;
+        /// <summary> (tests) how far, in units of Distance, a vertex may lie on the outer side of a face for the solid still to count as convex (default <see cref="ConvexInsetToleranceFactor"/>; 0: exactly convex only). </summary>
+        internal double ConvexInsetTolerance = ConvexInsetToleranceFactor;
         /// <summary> (tests) set after <see cref="Compute"/>: the result came from the convex fast path. </summary>
         internal bool UsedConvexInset;
         /// <summary> (tests) set after <see cref="Compute"/>: the fast path was tried and its result failed the verification (the general path then ran). </summary>
@@ -869,7 +880,7 @@ namespace gs
         // are all that the general path puts into its arrangement; the miter limit does not act. The fast path therefore computes the same solid.
         //
         // Convexity is decided by exact Orient3d with a tolerance: the mesh is a closed connected manifold with V - E + F = 2 (a sphere) all of whose faces have
-        // every vertex on their inner side or on their plane, or on the outer side by at most ConvexInsetTolerance * Distance (1e-3 d; 0 is the exact test). With the
+        // every vertex on their inner side or on their plane, or on the outer side by at most ConvexInsetTolerance * Distance (ConvexInsetToleranceFactor, 1e-3 d; 0 is the exact test). With the
         // tolerance 0 every face lies in the boundary of P, the intersection of the face half-spaces, and a closed connected surface inside the sphere that is the
         // boundary of P is all of it, so S = P is convex. The tolerance is there because a convex input from a generator is not exactly convex: the cone of #1806
         // (float radii) has quads that are planar only up to 1e-14, a rotated or UTM-shifted box up to the ulp of its coordinates, and an exact test would send
@@ -878,10 +889,15 @@ namespace gs
         // of the distance check that every fast result passes. The test costs faces times vertices exact predicates (a distance only for the outer-side hits),
         // bounded by ConvexInsetCheckBudget (about 4 million, 0.2 s); a larger solid takes the general path. Coplanar neighbouring faces are allowed.
         //
+        // Soundness of the tolerance, in one place: the general path's shell for such an input is the fast path's plus wedges at the reflex edges (depth <= tau = 1e-3 d), so
+        // the exact insets differ by O(tau); the welds move a vertex by at most 1e-3 d; both are far below the 5 % of d that the rounding repair of the general path may
+        // move vertices and the 10 % of d of the distance window that the fast result must pass as well. A nearly convex input can therefore get another triangulation
+        // than the general path would give (one fan per plane against the arrangement's), the same solid within those bounds.
+        //
         // The result is the polytope clipped from a box by the shifted planes (one per patch of coplanar faces), emitted as fans. It goes through the checks of the
         // general path's result (closed, manifold, no self-intersection, the vertex distances to the input); if one fails, or the polytope is degenerate, the general
-        // path runs as if the fast path did not exist (ConvexInsetFellBack). An empty inset is decided with a margin: empty also with the planes moved by 1e-3 d less;
-        // an empty inset only within that margin takes the general path. The polytope's vertices within 1e-3 d of each other are welded after every plane (where n shifted planes
+        // path runs as if the fast path did not exist (ConvexInsetFellBack). An empty inset is decided with a margin: empty also with the planes moved by ConvexInsetEmptyMarginFactor d less;
+        // an empty inset only within that margin takes the general path. The polytope's vertices within 1e-3 d of each other are welded (ConvexInsetWeldFactor d) after every plane (where n shifted planes
         // meet in an apex, as at a needle tip, the input's own noise scatters their rounded intersection points; as separate vertices they make slivers and failing cap loops).
         bool try_convex_inset(Vector3d[] workVerts, List<Index3i> tris, Vector3d[] faceNormal, int[] patchId, List<long> edgeKeys,
             Dictionary<long, List<HalfEdgeInc>> edgeInc, List<int>[] vertTris, DMesh3 workMesh, double dWork, out DMesh3 res, out bool empty)
@@ -919,7 +935,7 @@ namespace gs
             if (clipEmpty) {
                 // empty: also with a shift 1e-3 d less (the vertices of the clipped polytope are only as exact as the input's planes are concurrent, 1e-8 or more
                 // near an apex), else the boundary case is the general path's
-                DMesh3 lessShifted = clip_inset(patchOrder, patchNormal, patchBase, dWork * (1 - 1e-3), maxCoord, eps, out bool lessEmpty);
+                DMesh3 lessShifted = clip_inset(patchOrder, patchNormal, patchBase, dWork * (1 - ConvexInsetEmptyMarginFactor), maxCoord, eps, out bool lessEmpty);
                 if (is_cancelled())
                     return false;
                 if (lessEmpty) {
@@ -964,7 +980,7 @@ namespace gs
                 }
                 // (welded after every plane: near an apex the rounded points of many planes differ by the noise of the input, and clipping them as distinct
                 // vertices makes the cap loops inconsistent)
-                weld_close_vertices(poly, 1e-3 * d);
+                weld_close_vertices(poly, ConvexInsetWeldFactor * d);
             }
             var dst = new DMesh3();
             if (!poly.EmitScaled(dst, Vector3d.Zero, 1.0, 0.0))
@@ -1057,9 +1073,12 @@ namespace gs
                     if (ExactPredicates.Orient3d(a, b, c, workVerts[v]) > 0) {
                         if (!(tolerance > 0))
                             return false;
+                        // the distance of the vertex outside the face plane, from the unit normal; its rounding is at most 8 u |v - a| (the cross product, the length and the
+                        // quotient, each a few ulps of the sizes involved, u = 2^-53), added to it so that a true distance above the tolerance is never accepted
                         Vector3d nn = (b - a).Cross(c - a);
                         double len = nn.Length;
-                        if (!(len > 0) || nn.Dot(workVerts[v] - a) / len > tolerance)
+                        Vector3d va = workVerts[v] - a;
+                        if (!(len > 0) || nn.Dot(va) / len + 8 * 1.1102230246251565e-16 * va.Length > tolerance)
                             return false;
                     }
                 }
