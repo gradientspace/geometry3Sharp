@@ -1043,13 +1043,14 @@ namespace gs
 
         // the triangles of m within 3D distance cutoff of the source segments and points, counted once each: a box query per source in the tree,
         // then the exact distance in a frame centred on the source (no cancellation at large coordinates), with a margin of 1e-6 of the cutoff
-        // and the segment's length (it only counts more)
+        // and the segment's length: it only absorbs rounding (of the distance and of the pieces below) and only counts more; the count bounds
+        // the work budget, not the certificate. A segment is queried in pieces of at most cutoff: the box of a long diagonal segment covers
+        // about its length squared of terrain
         int reachable_triangles(DMesh3 m, DMeshAABBTree3 tree, double cutoff)
         {
             var seen = new bool[m.MaxTriangleID];
             int count = 0;
-            Action<Vector3d, Vector3d> visit = (p0, p1) => {
-                double r = cutoff + 1e-6 * (cutoff + p0.Distance(p1));
+            Action<Vector3d, Vector3d, double> visit = (p0, p1, r) => {
                 var box = new AxisAlignedBox3d(p0); box.Contain(p1); box.Expand(r);
                 var traversal = new DMeshAABBTree3.TreeTraversal() {
                     NextBoxDF = (b, depth) => b.Intersects(box),
@@ -1069,12 +1070,19 @@ namespace gs
                 };
                 tree.DoTraversal(traversal);
             };
+            Action<Vector3d, Vector3d> segment = (a, b) => {
+                double len = a.Distance(b), r = cutoff + 1e-6 * (cutoff + len);
+                int n = (int)Math.Max(1, Math.Min(1 << 20, Math.Ceiling(len / cutoff)));
+                for (int i = 0; i < n; ++i)
+                    visit(i == 0 ? a : Vector3d.Lerp(a, b, (double)i / n), i + 1 == n ? b : Vector3d.Lerp(a, b, (double)(i + 1) / n), r);
+            };
+            double rp = cutoff + 1e-6 * cutoff;
             if (polyLines != null)
                 foreach (var line in polyLines) {
-                    for (int i = 0; i + 1 < line.Count; ++i) visit(line[i], line[i + 1]);
-                    if (line.Count == 1) visit(line[0], line[0]);
+                    for (int i = 0; i + 1 < line.Count; ++i) segment(line[i], line[i + 1]);
+                    if (line.Count == 1) visit(line[0], line[0], rp);
                 }
-            foreach (Vector3d p in SourcePoints) visit(p, p);
+            foreach (Vector3d p in SourcePoints) visit(p, p, rp);
             return count;
         }
 

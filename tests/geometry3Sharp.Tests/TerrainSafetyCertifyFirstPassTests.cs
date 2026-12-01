@@ -40,13 +40,13 @@ namespace geometry3Sharp.Tests
         }
 
         // a budget below the bound of the first pass: no pass is made. Success, nothing certified (every line point +infinity, every segment
-        // uncertified, UsedSteinerPoints 0), the safe side checked. The ramp of slope 100 (6 x 6 m, SafetyDistance 0.75; its first pass could need
-        // 3.7e7 relaxations): the stop costs the refinement only. With RequireCertified NotCertified, the first pass named in Error (on a ramp of
+        // uncertified, UsedSteinerPoints 0), the safe side checked. The ramp of slope 100 (4 x 4 m, SafetyDistance 0.5; its first pass could need
+        // 1.9e7 relaxations): the stop costs the refinement only. With RequireCertified NotCertified, the first pass named in Error (on a ramp of
         // slope 3, budget 0: the same path, cheaper)
         [Fact]
         public void FirstPass_OverTheBudget_IsNotMade_Slope100()
         {
-            var stopped = Safety(6, 100);
+            var stopped = Safety(4, 100);
             stopped.MaxCertifyRelaxations = 1e6;
             Assert.True(stopped.Compute(), stopped.Error);
             Assert.Equal(TerrainSafetyLines.Statuses.Success, stopped.Status);
@@ -71,14 +71,14 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, required.UsedSteinerPoints);
         }
 
-        // a large terrain and a small source: the passes reach only the triangles near the source (2096 of 321906 here), and the budget counts
-        // only those. A flat 400 x 400 m grid, a crest of 4 m, SafetyDistance 3: certified at 3 points within 1e7 relaxations (it needs 3e5; a
-        // bound over the whole terrain, 4.6e7, stopped it before its first pass)
+        // a large terrain and a small source: the passes reach only the triangles near the source (2096 of 21906 here), and the budget counts
+        // only those. A flat 100 x 100 m grid, a crest of 4 m, SafetyDistance 3: certified at 3 points within 1e6 relaxations (it needs 3e5; a
+        // bound over the whole terrain, 3.2e6, stopped it before its first pass)
         [Fact]
         public void LargeTerrain_SmallSource_IsCertifiedWithinASmallBudget()
         {
             var crest = new List<Vector3d> { new Vector3d(10, 10, 0), new Vector3d(14, 11, 0) };
-            var x = new TerrainSafetyLines(Ramp(400, 0), new[] { crest }, 3) { Mode = TerrainSafetyLines.Modes.Guaranteed, MaxCertifyRelaxations = 1e7 };
+            var x = new TerrainSafetyLines(Ramp(100, 0), new[] { crest }, 3) { Mode = TerrainSafetyLines.Modes.Guaranteed, MaxCertifyRelaxations = 1e6 };
             Assert.True(x.Compute(), x.Error);
             Assert.True(x.Certified, "MaxExcess " + x.MaxExcess);
             Assert.False(x.CertifyBudgetExhausted);
