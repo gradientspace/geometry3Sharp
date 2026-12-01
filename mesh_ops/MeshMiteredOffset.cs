@@ -1965,14 +1965,6 @@ namespace gs
         /// <summary> (#2062) |n1 + n2| up to which two face normals count as antiparallel (a blade tip): 2 / this exceeds every allowed MiterLimit (1e4 at most), so the wedge between them is a bevel </summary>
         const double NearRazorSumLength = 1e-4;
 
-        /// <summary>
-        /// (#2062) True where the corner polyhedron of a vertex could not be built (emit_vertex_corner_clipped returned false) and the vertex is a rim vertex of a thin blade:
-        /// among its convex edges at least two join faces whose normals are antiparallel within <see cref="NearRazorSumLength"/>, and one of the two faces belongs to a patch of
-        /// several coplanar faces. Derivation: the normal of such a patch is the mean of its faces' normals, up to acos(CoplanarDotThreshold) = 1.4e-5 rad off the crease planes of the
-        /// faces; for a pair of normals with |n1 + n2| of the same order, the bevel direction u = (n1 + n2) / |n1 + n2| of the wedge is set by that tilt, not by the rim, the corners of the
-        /// rim vertices have fewer than three distinct normals (or no strict cone axis) and are dropped, and the offset has a notch at each of them, a result vertex on the input surface.
-        /// A vertex in the middle of a straight tip (the two near-antiparallel edges are collinear, a subdivided knife edge) is not a rim vertex: its missing corner is correct, the two collinear wedges share their cap (#2051).
-        /// </summary>
         /// <summary> (#2062) per face, the number of faces of its patch (the faces with the same patch id; -1, the patch id of an invalid face, counts its own group) </summary>
         internal static int[] patch_face_counts(int[] patchId)
         {
@@ -1983,6 +1975,14 @@ namespace gs
             return result;
         }
 
+        /// <summary>
+        /// (#2062) True where the corner polyhedron of a vertex could not be built (emit_vertex_corner_clipped returned false) and the vertex is a rim vertex of a thin blade:
+        /// among its convex edges at least two join faces whose normals are antiparallel within <see cref="NearRazorSumLength"/>, and one of the two faces belongs to a patch of
+        /// several coplanar faces. Derivation: the normal of such a patch is the mean of its faces' normals, up to acos(CoplanarDotThreshold) = 1.4e-5 rad off the crease planes of the
+        /// faces; for a pair of normals with |n1 + n2| of the same order, the bevel direction u = (n1 + n2) / |n1 + n2| of the wedge is set by that tilt, not by the rim, the corners of the
+        /// rim vertices have fewer than three distinct normals (or no strict cone axis) and are dropped, and the offset has a notch at each of them, a result vertex on the input surface.
+        /// A vertex in the middle of a straight tip (the two near-antiparallel edges are collinear, a subdivided knife edge) is not a rim vertex: its missing corner is correct, the two collinear wedges share their cap (#2051).
+        /// </summary>
         internal static bool thin_rim_corner_lost(List<ConvexEdgeInfo> edgesAtV, int v, HashSet<int> umbSet, Vector3d[] workVerts, Vector3d[] faceNormal, int[] patchFaces)
         {
             if (edgesAtV == null)
