@@ -241,3 +241,41 @@ the median 3; none reached the cap. The tests pin the result with the cap at 0 a
   4.4 s each); the slowest single run f-11/a at 30° and 90°, 4.4 s (at the limit; #1999 4.4 s).
 - **Catalogue:** F-31/b 139 → 121 triangles (master → this change; #1999 131), 23 bad triangles, all exempt on the locked edges.
 
+### 4.3 The wide relocation rule when the bound binds: measured, not adopted (2026-12-01)
+
+The rule of 4.2 moves only stars with a triangle above MaxAngle. The wider rule of the spike (every star with an obtuse triangle)
+gave fewer triangles but changed meshes whose bound no triangle reaches. Measured: the wide rule only when the bound binds (some
+triangle above it when the relocation starts; otherwise nothing moves, so a bound no triangle reaches still changes nothing), globally
+and only for stars within k rings of a triangle above the bound (k = 0, 1, 2; marks per pass). The degree cap and the skips on the snap
+grid and after the Steiner limit stayed. Master 10af4203, net10.0, one run per row.
+
+8 × 4 runs (MinAngle 0 / 20 / 30 / 33°), triangles against no maximum angle:
+
+| rule | 100° | 95° (at the limit) | 90° (at the limit) |
+|---|---|---|---|
+| master (4.2) | 1.36× | 5.85× (0) | 252× (14) |
+| wide, global | 1.29× | 4.88× (0) | 252× (14) |
+| wide, k = 1 | 1.25× | 5.53× (0) | 252× (14) |
+| wide, k = 2 | 1.31× | 3.48× (0) | 252× (14) |
+| wide, k = 0 (control: close to the rule of 4.2) | 1.43× | 6.55× (0) | 252× (14) |
+
+The 56 default rows of `Meshing2Benchmark angles` (its default cases and MinAngle values), against master:
+
+| rule | 95° total | 95° rows better / worse / within 5 % | worst 95° rows | 100° total | worst 100° row | mesher time, 95° rows |
+|---|---|---|---|---|---|---|
+| master | 251 385 | | | 43 631 | | 3.5 s |
+| wide, global | −25.5 % | 8 / 12 / 36 | p/cluster-10 at 30° +88 %, p/random-64 at 33° +82 % | −4.3 % | p/pair-24 at 33° +22 % | 3.0 s |
+| wide, k = 1 | −21.9 % | 14 / 9 / 33 | p/random-64 at 33° +183 %, p/cluster-10 at 30° +76 %, f-11/a at 33° +58 % | −8.5 % | p/cluster-30 at 20° +16 % | 2.9 s |
+| wide, k = 2 | −43.6 % | 11 / 12 / 33 | p/random-64 at 33° +205 %, p/cluster-10 at 30° +77 % | −3.8 % | p/slit-16 at 33° +34 % | 2.8 s |
+| wide, k = 0 | +1.3 % | 8 / 8 / 40 | p/random-64 at 33° +168 %, f-11/a at 33° +149 % | +1.0 % | f-11/b at 33° +29 % | 3.9 s |
+
+- **Sensitive rows.** The k = 0 control moves nearly the same stars as the rule of 4.2 (only the marks are taken at the start of
+  each pass), yet p/random-64 at 33° and 95° swings by +168 %: near the pair [33°, 95°] the count depends strongly on the mesh
+  the second phase starts from, so a single row's change says little about a rule.
+- **Open, unexplained:** p/cluster-10 at 30° and 95° gets worse under every wide variant (+76 to +88 %), not only by sensitivity;
+  its cause was not found in a time-boxed look.
+- **Smallest angles** (at MinAngle 20°): f-23 21.3° in every rule; f-34 at 100° 24.8° (master) → 20.5° (global), 21.6° (k = 1, 2),
+  still at least the bound.
+- **Decision (coordinator 2026-12-01):** no variant keeps its worst row within +25 % of master while gaining at 95° and not losing
+  at 100°; not adopted, no opt-in option until a caller asks for one.
+
