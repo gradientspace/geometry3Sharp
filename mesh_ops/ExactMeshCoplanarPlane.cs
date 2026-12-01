@@ -2287,7 +2287,7 @@ namespace g3
             this.isProxied = isProxied;
             pr = emb.PlaneRef;
             bd = CoplanarBoundaryTree.Build(arr, emb);
-            edgeByKey = new Dictionary<long, int>(emb.Edges.Count * 2);
+            edgeByKey = new Dictionary<long, int>(emb.Edges.Count * 2, EdgeKeyComparer.Instance);
             for (int e = 0; e < emb.Edges.Count; ++e)
                 edgeByKey[ExactMeshArrangement.EdgeKey(emb.Edges[e].P, emb.Edges[e].Q)] = e;
             if (isProxied != null) {
@@ -2316,7 +2316,12 @@ namespace g3
         /// (the caller then treats (m, Pi) as not certified, 10.4). isProxied (may be null = all) selects the triangles that count in
         /// DegreeProxied / VisitedProxied.
         /// </summary>
-        public static CoplanarRegionIndex TryBuild(ExactMeshArrangement arr, CoplanarEmbeddingResult emb, Func<int, bool> isProxied = null)
+        public static CoplanarRegionIndex TryBuild(
+            ExactMeshArrangement arr,
+            CoplanarEmbeddingResult emb,
+            Func<int, bool> isProxied = null,
+            int depthCap = -1,
+            int maxAttempts = CoplanarTrapMap.DefaultMaxSeedAttempts)
         {
             if (arr == null)
                 throw new ArgumentNullException(nameof(arr));
@@ -2324,7 +2329,7 @@ namespace g3
                 throw new ArgumentNullException(nameof(emb));
             if (emb.IsEmbedded == false)
                 throw new ArgumentException("CoplanarRegionIndex requires a certified embedded CoplanarEmbeddingResult.", nameof(emb));
-            CoplanarTrapMap map = CoplanarTrapMap.Build(arr, emb);
+            CoplanarTrapMap map = CoplanarTrapMap.Build(arr, emb, depthCap, maxAttempts);
             if (map.BuildSucceeded == false)
                 return null;
             return new CoplanarRegionIndex(arr, emb, map, isProxied);
@@ -2349,16 +2354,12 @@ namespace g3
             return pr.CanonicalOrient(arr, p, q, r);
         }
 
-        bool on_closed(int lo, int hi, int p)
-        {
-            return co(lo, hi, p) == 0 && pr.LexCompare(arr, lo, p) <= 0 && pr.LexCompare(arr, p, hi) <= 0;
-        }
-
-        EdgeHit classify(bool line, int a, int b, int p, int q)
+        // Precondition: p <_lex q (CoplanarEdge invariant); when !line && !isPoint, sLo <_lex sHi.
+        EdgeHit classify(bool line, bool isPoint, int sLo, int sHi, int p, int q)
         {
             var h = new EdgeHit();
             if (line) {
-                int l1 = co(a, b, p), l2 = co(a, b, q);
+                int l1 = co(sLo, sHi, p), l2 = co(sLo, sHi, q);
                 if (l1 == 0 && l2 == 0) {
                     h.Overlap = true;
                     h.POn = true;
@@ -2371,33 +2372,31 @@ namespace g3
                     h.Open = true;
                 return h;
             }
-            if (pr.LexCompare(arr, a, b) == 0) {
-                if (pr.LexCompare(arr, a, p) == 0)
+            if (isPoint) {
+                if (pr.LexCompare(arr, sLo, p) == 0)
                     h.POn = true;
-                else if (pr.LexCompare(arr, a, q) == 0)
+                else if (pr.LexCompare(arr, sLo, q) == 0)
                     h.QOn = true;
-                else if (on_closed(pr.LexCompare(arr, p, q) < 0 ? p : q, pr.LexCompare(arr, p, q) < 0 ? q : p, a))
+                else if (co(p, q, sLo) == 0 && pr.LexCompare(arr, p, sLo) < 0 && pr.LexCompare(arr, sLo, q) < 0)
                     h.Open = true;
                 return h;
             }
-            int o1 = co(a, b, p), o2 = co(a, b, q);
+            int o1 = co(sLo, sHi, p), o2 = co(sLo, sHi, q);
             if (o1 == 0 && o2 == 0) {
-                int sLo = pr.LexCompare(arr, a, b) < 0 ? a : b, sHi = sLo == a ? b : a;
-                int eLo = pr.LexCompare(arr, p, q) < 0 ? p : q, eHi = eLo == p ? q : p;
-                int lo = pr.LexCompare(arr, sLo, eLo) >= 0 ? sLo : eLo;
-                int hi = pr.LexCompare(arr, sHi, eHi) <= 0 ? sHi : eHi;
+                int lo = pr.LexCompare(arr, sLo, p) >= 0 ? sLo : p;
+                int hi = pr.LexCompare(arr, sHi, q) <= 0 ? sHi : q;
                 int c = pr.LexCompare(arr, lo, hi);
                 if (c > 0)
                     return h;
-                h.POn = on_closed(sLo, sHi, p);
-                h.QOn = on_closed(sLo, sHi, q);
+                h.POn = pr.LexCompare(arr, sLo, p) <= 0 && pr.LexCompare(arr, p, sHi) <= 0;
+                h.QOn = pr.LexCompare(arr, sLo, q) <= 0 && pr.LexCompare(arr, q, sHi) <= 0;
                 if (c < 0)
                     h.Overlap = true;
                 return h;
             }
             if ((o1 > 0 && o2 > 0) || (o1 < 0 && o2 < 0))
                 return h;
-            int o3 = co(p, q, a), o4 = co(p, q, b);
+            int o3 = co(p, q, sLo), o4 = co(p, q, sHi);
             if ((o3 > 0 && o4 > 0) || (o3 < 0 && o4 < 0))
                 return h;
             if (o1 == 0)
@@ -2493,7 +2492,10 @@ namespace g3
                     vertexStack.Push(v);
             }
 
-            bool isPoint = line == false && pr.LexCompare(arr, a, b) == 0;
+            int cmpAB = pr.LexCompare(arr, a, b);
+            bool isPoint = line == false && cmpAB == 0;
+            int sLo = cmpAB <= 0 ? a : b;
+            int sHi = cmpAB <= 0 ? b : a;
 
             // 1. seeds: the located endpoints and the boundary edges that meet S
             if (line == false) {
@@ -2506,7 +2508,7 @@ namespace g3
             bd.Query(in queryBox, cands);
             foreach (int e in cands) {
                 CoplanarEdge ce = emb.Edges[e];
-                EdgeHit h = classify(line, a, b, ce.P, ce.Q);
+                EdgeHit h = classify(line, isPoint, sLo, sHi, ce.P, ce.Q);
                 if (h.POn) vertex(ce.P);
                 if (h.QOn) vertex(ce.Q);
                 if (h.Open || h.Overlap)
@@ -2522,13 +2524,13 @@ namespace g3
                         if (edgeDone.Add(e) == false)
                             continue;
                         CoplanarEdge ce = emb.Edges[e];
-                        EdgeHit h = classify(line, a, b, ce.P, ce.Q);
+                        EdgeHit h = classify(line, isPoint, sLo, sHi, ce.P, ce.Q);
                         if (h.POn) vertex(ce.P);
                         if (h.QOn) vertex(ce.Q);
-                        if ((h.Open || h.Overlap) && ce.IsBoundary == false)
+                        if ((h.Open || h.Overlap) && ce.IsBoundary == false) {
                             visit(ce.AboveTri);
-                        if ((h.Open || h.Overlap) && ce.IsBoundary == false)
                             visit(ce.BelowTri);
+                        }
                     }
                 } else {
                     int v = vertexStack.Pop();
@@ -2536,17 +2538,19 @@ namespace g3
                         continue;
                     VertexRayHit r1, r2;
                     if (line) {
-                        r1 = locate_ray(v, 1, a, b);
-                        r2 = locate_ray(v, 2, a, b);
+                        r1 = locate_ray(v, 1, sLo, sHi);
+                        r2 = locate_ray(v, 2, sLo, sHi);
                     } else {
-                        r1 = pr.LexCompare(arr, v, a) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, a, -1);
-                        r2 = pr.LexCompare(arr, v, b) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, b, -1);
+                        r1 = pr.LexCompare(arr, v, sLo) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, sLo, -1);
+                        r2 = pr.LexCompare(arr, v, sHi) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, sHi, -1);
                     }
-                    foreach (VertexRayHit r in new[] { r1, r2 }) {
-                        if (r.Kind == RayHitKind.Outside)
-                            continue;
-                        visit(r.TriA);
-                        visit(r.TriB);
+                    if (r1.Kind != RayHitKind.Outside) {
+                        visit(r1.TriA);
+                        visit(r1.TriB);
+                    }
+                    if (r2.Kind != RayHitKind.Outside) {
+                        visit(r2.TriA);
+                        visit(r2.TriB);
                     }
                 }
             }

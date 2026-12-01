@@ -468,6 +468,7 @@ namespace geometry3Sharp.Tests
             int p = f.Arr.VertexPoints[0][0];
             Assert.Throws<ArgumentException>(() => f.Index.WalkLine(p, p, f.MeshBox));
             Assert.Throws<ArgumentNullException>(() => f.Index.BoundaryTree.Query(f.MeshBox, null));
+            Assert.Null(CoplanarRegionIndex.TryBuild(f.Arr, f.Emb, null, depthCap: 1, maxAttempts: 1));
         }
 
         // ---- invariance, determinism, reuse, concurrency ----
