@@ -70,6 +70,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", MeshRobustRepair.NotCleanReason(dc.Mesh));
         }
 
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Theory]
         [InlineData(2)]
         [InlineData(4)]

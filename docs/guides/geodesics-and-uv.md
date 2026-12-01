@@ -8,14 +8,14 @@ This guide covers intrinsic Delaunay triangulations (`IntrinsicTriangulation`), 
 
 | Goal | Classes | Method & accuracy | Example |
 |---|---|---|---|
-| Fast geodesic distance from source vertices | `gs.MeshGeodesicDistance` | Heat method on intrinsic Delaunay mesh (default on; opt-in `IntrinsicRefine`) | [DistancesExample.cs](../examples/DistancesExample.cs) |
-| Exact polyhedral shortest distance & globally shortest surface path | `gs.PolyhedralGeodesicDistance`, `gs.PolyhedralGeodesicPath` | Window propagation in `double` (`~5e-15` relative); `TracePath` to vertex or triangle point | — |
+| Fast geodesic distance from source vertices | `gs.MeshGeodesicDistance` | Heat method on intrinsic Delaunay mesh (default on, with obtuse boundary edges split: `SplitObtuseBoundaryEdges`; opt-in `IntrinsicRefine`) | [DistancesExample.cs](../examples/DistancesExample.cs) |
+| Exact polyhedral shortest distance & globally shortest surface path | `g3.PolyhedralGeodesicDistance`, `g3.PolyhedralGeodesicPath` | Window propagation in `double` (measured, not certified: within `5e-15` relative plus `5e-16` of the extent on the tested families, `1e-8` on slivers); `TracePath` to vertex or triangle point | — |
 | Parallel transport, scalar extension, geodesic log map | `gs.VectorHeatMethod` | Vector heat method on intrinsic triangulation (opt-in `IntrinsicRefine`) | — |
 | Intrinsic Delaunay flips, refinement & common subdivision | `gs.IntrinsicTriangulation`, `gs.IntrinsicCommonSubdivision` | Signpost intrinsic mesh; non-negative cotan Laplacian | [IntrinsicTriangulationExample.cs](../examples/IntrinsicTriangulationExample.cs) |
 | Straighten edge path / closed loop into an intrinsic geodesic | `gs.MeshGeodesicPath` | FlipOut edge flips (Sharp & Crane 2020); locally shortest in homotopy class | [IntrinsicTriangulationExample.cs](../examples/IntrinsicTriangulationExample.cs) |
 | Geodesic Bezier curves on a surface | `gs.MeshGeodesicBezier` | De Casteljau via geodesic subdivisions on a shared `IntrinsicTriangulation` | — |
 
-All intrinsic and geodesic math uses correctly rounded `CoreMath` elementary functions, making results bit-identical across operating systems, CPUs, and .NET runtimes.
+All intrinsic and geodesic math uses correctly rounded `CoreMath` elementary functions, so results are meant to be bit-identical across operating systems, CPUs, and .NET runtimes; the cross-platform determinism harness (`tools/DeterminismHarness`) checks the geodesic cases, no test method pins it.
 
 ---
 
@@ -51,9 +51,9 @@ IntrinsicCommonSubdivision exact = Ti.ExtractCommonSubdivision();
 
 - **`IntrinsicRefinementResult.Status`:**
   - `Success` — Delaunay, all cotan weights non-negative, angle bound met (input corners with angle sum `< 60°` cannot be improved and are reported in `SkippedTriangles`; concentric shells at powers of two of mean edge length ensure termination).
-  - `InsertionLimitReached` — valid and Delaunay, though some triangles remain below `minAngle`.
-  - `Incomplete` — a circumcenter landed on an existing vertex.
-  - `NonManifoldInput` — bowtie vertices prevented refinement (flips only).
+  - `InsertionLimitReached` — valid and Delaunay, though some triangles remain below `minAngle` (and, where the boundary splits were capped too, negative weights can remain).
+  - `Incomplete` — bad triangles or negative weights remain without the limit being reached: an insertion failed (eg a circumcenter on an existing vertex).
+  - `NonManifoldInput` — set only by `MeshGeodesicDistance` (with `IntrinsicDelaunay`, the default, and `IntrinsicRefine` or `SplitObtuseBoundaryEdges`) when its intrinsic triangulation cannot be built (it then uses the mesh triangles). It splits bowtie vertices first, so a bowtie mesh is refined; `IntrinsicTriangulation` and `VectorHeatMethod` throw `ArgumentException` on bowties.
 - **Common subdivision (`ExtractCommonSubdivision`):** Traces every intrinsic edge across input triangles and validates that output polygons tile both meshes (area checked to `1e-6`). Reports `Status = Inconsistent` with `Error` rather than emitting corrupt faces if floating-point tracing disagrees. That includes a false crossing, which the areas do not show: a trace that crosses an input edge of its own tail or head vertex just outside the snap tolerance (it would add a subdivision vertex with three edges; #1313), and faces lost where crossings coincide up to rounding (edges of the result with a face on one side only; #1326: the boundary of every input triangle must be a cycle of the arrangement of the traces on its own). An intrinsic triangle left without a face is reported too (#1335: the zero-area sliver between a vertex inserted within the snap tolerance, a barycentric 1e-9, of an input boundary edge and that edge passes the area check with none). `Faces` is empty unless `Status` is `Success`. A `Success` is checked by the areas and by these rules, not proven: the connectivity comes from floating-point traces (see the [integer coordinates study](../research/INTRINSIC_INTEGER_COORDINATES_2026-11.md)).
 - **Integer coordinates (`EnableIntegerCoordinates`, opt-in):** see [Integer coordinates](#integer-coordinates) below.
 
@@ -61,7 +61,7 @@ IntrinsicCommonSubdivision exact = Ti.ExtractCommonSubdivision();
 
 `IntrinsicTriangulation.EnableIntegerCoordinates()` switches on the normal coordinates and roundabouts of Gillespie, Sharp and Crane 2021: two integers per halfedge that count how the input edges cross the intrinsic edges. `ExtractCommonSubdivision` then takes the connectivity of the subdivision from these integers and does not trace.
 
-- **When to call:** before the first flip or insertion. Later it returns `false` and changes nothing.
+- **When to call:** before the first flip or insertion. Later it returns `false` and changes nothing; once on, it returns `true`.
 - **What keeps them:** `FlipEdge`, `FlipToDelaunay`, a `SplitEdge` of a boundary edge, and `DelaunayRefine(0)` (flips plus the splits of boundary edges opposite obtuse angles).
 - **Known limit:** `InsertVertex`, a `SplitEdge` of an interior edge and the circumcenter insertions of `DelaunayRefine(minAngle > 0)` are not covered. They switch the integers off for good (`HasIntegerCoordinates` is `false`), and the extraction traces as without them. A flip whose new edge would be crossed more than `int.MaxValue` times does the same.
 - **What is exact:** the connectivity (which input edge crosses which intrinsic edge, in which order) for the triangulation at hand. The Delaunay test, the edge lengths and the positions of the crossings stay floating point.
@@ -104,7 +104,7 @@ curve.Compute(new[] { a, b, c, d }, 32);   // curve.Points, curve.Path, curve.Le
 
 - **Namespace & classes:** `g3.UVAtlasGenerator`, `g3.MeshDiscCut`, `g3.MeshChartSegmentation`, `g3.ConeFlattening`, `g3.UVOverlap`, `g3.UVPacker`
 - **Input / mutability:** Read-only `DMesh3` (closed or open, any genus, multiple components); outputs a new seam-split `DMesh3` in `AtlasMesh` with vertex UVs packed into `[0, 1]^2` (with `Pack`, the default; a `Padding` outside `[0, UVPacker.MaxPadding)`, 0.25, is `InvalidInput` before any work; with many charts the gap is lowered to fit; a packer refusal, eg `Padding` 0 with every chart of zero size, is `Failed` with the packer's error, #2075) and mappings `AtlasToInputVertex`, `AtlasToInputTriangle`, `TriangleChart`.
-- **Guarantees & limits:** Validates final double UVs with exact predicates (`UVOverlap`) and also checks the stored `float` UVs (`FloatRoundingDefects` reports defects caused purely by float rounding on tiny/sliver triangles). Returns `DistortionLimitExceeded` if `MaxCharts` was exhausted (the layout remains overlap-free).
+- **Guarantees & limits:** Validates final double UVs with exact predicates (`UVOverlap`) and also checks the stored `float` UVs (`FloatRoundingDefects` reports defects caused purely by float rounding on tiny/sliver triangles). Returns `DistortionLimitExceeded` (and `Compute()` returns `false`) when charts exceed the distortion limits, because `MaxCharts` was reached or a chart cannot be split (eg every `SingleChart` sphere); `AtlasMesh` is still set and overlap-free.
 - **Example:** [UVAtlasExample.cs](../examples/UVAtlasExample.cs); UVs carried onto a remeshed, decimated copy (provenance from the nearest source triangle): [RemeshedUVTransferExample.cs](../examples/RemeshedUVTransferExample.cs)
 
 ```csharp
@@ -134,15 +134,15 @@ if (cut.Compute())
 
 ## Single-Chart Parameterization & Fixed-Boundary Untangling
 
-For meshes that are already topological discs (or cut with `MeshDiscCut`), all parameterizers return a `ParameterizationResult` containing `Status`, `UV`, and `ParameterizationDistortion`:
+For meshes that are already topological discs (or cut with `MeshDiscCut`), all parameterizers return a `ParameterizationResult` containing `Status`, `UV`, and `Distortion` (a `ParameterizationDistortion`):
 
 | Class | Formulation & best use |
 |---|---|
-| `g3.BoundaryFirstFlattening` | Conformal flattening with prescribed boundary lengths or angles (minimal area distortion, disk, rectangle) |
+| `g3.BoundaryFirstFlattening` | Conformal flattening with prescribed boundary lengths or angles (`BoundaryModes`: minimal area distortion, disk, target scale factors, target angles, eg a rectangle) |
 | `g3.LSCMParameterization` | Least-squares conformal map (fast, free boundary) |
 | `g3.SpectralConformalParameterization` | Opt-in pin-free conformal map (discs only; refuses non-discs or nearly double smallest eigenvalues—fall back to LSCM) |
 | `g3.ARAPParameterization` | As-rigid-as-possible local/global solver balancing angle and area preservation |
-| `g3.SLIMParameterization` | Symmetric Dirichlet energy minimization, guaranteed free of flipped triangles |
+| `g3.SLIMParameterization` | Symmetric Dirichlet energy minimization, guaranteed free of flipped triangles on a disc |
 | `g3.TutteEmbedding` | Convex-combination fixed-boundary embedding |
 | `g3.FoldoverFreeParameterization` | Untangles inverted/degenerate triangles in supplied UVs while keeping every boundary vertex fixed bit-for-bit |
 
@@ -155,4 +155,4 @@ For meshes that are already topological discs (or cut with `MeshDiscCut`), all p
 
 ## Range and edge-length disparity
 
-The intrinsic and geodesic classes (`IntrinsicTriangulation`, `MeshGeodesicDistance`, `MeshGeodesicPath`, `VectorHeatMethod`, `PolyhedralGeodesicDistance`, `QuadRemesher`) process the lengths in a unit scale (a power of two from the longest edge), so a mesh scaled by any power of two gives the same result, scaled, bit for bit. Edge lengths more than 2^200 apart (the shortest non-zero edge below 2^-200 of the longest) are outside the range: `MeshGeodesicDistance.Compute` returns false, `PolyhedralGeodesicDistance` returns `DegenerateTriangles`, `QuadRemesher` returns `InvalidInput`. `IntrinsicTriangulation`, `FlipToDelaunay` and `VectorHeatMethod` have no failure status; they run and the result is not reliable. Check `IntrinsicTriangulation.HasLengthDisparity` (`VectorHeatMethod.Triangulation.HasLengthDisparity`) first.
+The intrinsic and geodesic classes (`IntrinsicTriangulation`, `MeshGeodesicDistance`, `MeshGeodesicPath`, `VectorHeatMethod`, `PolyhedralGeodesicDistance`, `QuadRemesher`) process the lengths in a unit scale (a power of two from the longest edge), so a mesh scaled by any power of two gives the same result, scaled, bit for bit. Edge lengths more than 2^200 apart (the shortest non-zero edge below 2^-200 of the longest) are outside the range: `MeshGeodesicDistance.Compute` returns false, `PolyhedralGeodesicDistance` returns `DegenerateTriangles`, `QuadRemesher` returns `InvalidInput`. `IntrinsicTriangulation`, `FlipToDelaunay` and `VectorHeatMethod` have no failure status; they run and the result is not reliable (nor do `MeshGeodesicPath` and `MeshGeodesicBezier` check it). Check `IntrinsicTriangulation.HasLengthDisparity` (`VectorHeatMethod.Triangulation.HasLengthDisparity`) first.

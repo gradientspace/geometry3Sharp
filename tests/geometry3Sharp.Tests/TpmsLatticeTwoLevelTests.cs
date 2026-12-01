@@ -73,6 +73,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(a.Mesh, b.Mesh));
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Fact]
         public void InvalidCombinations_AreRejected()
         {
