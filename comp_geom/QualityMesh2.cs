@@ -3446,7 +3446,10 @@ namespace g3
                 long walked = k.WalkSteps;
                 k.InsertPoint(c.x, c.y);
                 WalkStepsForTests += k.WalkSteps - walked; ++LocationsForTests;
-                if (k.VertexCount == before) { k.Dirty.Clear(); if (off || voronoi) return SplitTriangle(t, false); exempt.Add(TriangleKey(t)); if (grid != null) ++GridBlocked; else Note(12); return null; }
+                // Stryker disable once Statement: a fit MaxAngleCandidate point is no existing vertex (its fan would have a degenerate
+                // triangle, which the fit test refuses), so the kernel does not refuse it; the retry with the circumcentre is a guard only
+                if (k.VertexCount == before && voronoi) { k.Dirty.Clear(); return SplitTriangle(t, false); }
+                if (k.VertexCount == before) { k.Dirty.Clear(); if (off) return SplitTriangle(t, false); exempt.Add(TriangleKey(t)); if (grid != null) ++GridBlocked; else Note(12); return null; }
                 ++inserted;
                 if (CountsForBenchmarks != null) { int slot = chosen ? 7 : off ? 4 : 3; if (slot < CountsForBenchmarks.Length) ++CountsForBenchmarks[slot]; }
                 if (b.heights != null) b.SetHeightOnReference(k.VertexCount - 1);
@@ -3528,7 +3531,12 @@ namespace g3
                     for (int bi = 0; bi < boundaryBuffer.Count && fit; ++bi) {
                         int e = boundaryBuffer[bi];
                         var pu = k.Point(k.V[e]); var pw = k.Point(k.V[Next(e)]);
-                        fit = ExactPredicates.Orient2d(pu, pw, x) > 0 && !(options.MinAngle > 0 && TriMinSin2(pu, pw, x) < sin2Min) && !maxRefine.AnyCornerAbove(pu, pw, x);
+                        // (the orientation holds for every candidate Score reached: the cavity of a point is star-shaped from it; x on a
+                        // boundary edge (0) gives a degenerate triangle, which the angle tests refuse as well: a guard, measured never
+                        // to decide alone on 360 random inputs and the benchmark, 2026-12-01)
+                        // Stryker disable once Equality,Statement: see above
+                        if (ExactPredicates.Orient2d(pu, pw, x) <= 0) { fit = false; break; }
+                        fit = !(options.MinAngle > 0 && TriMinSin2(pu, pw, x) < sin2Min) && !maxRefine.AnyCornerAbove(pu, pw, x);
                     }
                     if (!fit || !Insertable(at, x)) continue;
                     bestRadius = radius; best = x;
