@@ -295,6 +295,8 @@ namespace g3cli
         public CancellationToken Cancellation { get; set; }
         /// <summary> true when invoked through McpServer (e.g. defaults solid_boolean policy to strict_agent) </summary>
         public bool IsMcp { get; set; }
+        /// <summary> the clock of the timeouts (timeout_ms, the MCP server's limit); a seam for tests </summary>
+        internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
         public bool Has(string name) { return values.ContainsKey(name); }
         public string String(string name) { return Has(name) ? (string)values[name] : null; }

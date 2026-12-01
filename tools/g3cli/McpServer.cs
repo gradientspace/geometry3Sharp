@@ -22,6 +22,8 @@ namespace g3cli
         readonly TextReader input;
         readonly TextWriter output;
         readonly int defaultTimeoutMs;
+        /// <summary> the clock of the server's limit and of the per-call timeout_ms; a seam for tests </summary>
+        internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
         public McpServer(TextReader input, TextWriter output, int defaultTimeoutMs = 0)
         {
@@ -150,7 +152,8 @@ namespace g3cli
                 args.IsMcp = true;
                 // The operator's --timeout-ms caps every call: a per-call timeout_ms (validated >= 0 by Commands.Run) is linked
                 // to it, so the shorter one wins, and timeout_ms = 0 adds no extra limit (it cannot switch the server limit off).
-                using var cts = defaultTimeoutMs > 0 ? new CancellationTokenSource(defaultTimeoutMs) : null;
+                args.Clock = Clock;
+                using var cts = defaultTimeoutMs > 0 ? new CancellationTokenSource(TimeSpan.FromMilliseconds(defaultTimeoutMs), Clock) : null;
                 if (cts != null)
                     args.Cancellation = cts.Token;
                 result = Commands.Run(cmd, args);

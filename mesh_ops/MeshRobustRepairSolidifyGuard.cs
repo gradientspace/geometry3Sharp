@@ -184,7 +184,7 @@ namespace gs
 
         // the components grouped into parts: union-find over the components whose boxes, padded by a fraction of their own diagonals, meet (the
         // grouping of MeshRobustRepairLostParts); the parts numbered in the order of their first component
-        static int[] group(List<AxisAlignedBox3d> boxes, double padding, out int count)
+        internal static int[] group(List<AxisAlignedBox3d> boxes, double padding, out int count)
         {
             int n = boxes.Count;
             var padded = new AxisAlignedBox3d[n];

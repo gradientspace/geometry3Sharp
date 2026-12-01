@@ -91,6 +91,19 @@ namespace gs
     /// starts with SolidifyTooCoarse and the wrap runs; if it is not taken, Apply() is false with that reason and the solidify result in Mesh. The wrap is judged
     /// the same way with alpha for the cell (WrapPartNotKept: the solidify result is judged instead), also above 64 components and below the ratio 13.
     ///
+    /// Per-cluster repair (#1930): where the input as a whole is not repaired (Apply() would be false: eg the solidify of parts far apart fails and
+    /// its wrap is refused as WrapTooCoarse or WrapPartNotKept), and it splits into 2 to 64 clusters of separable parts (components whose
+    /// axis-aligned boxes, padded by 1e-3 of their own diagonals, meet: a rotation can merge or split clusters near that padding), each cluster is
+    /// repaired on its own by the same stages, settings and checks (the solidify grid and the wrap's alpha then relative to the cluster), in the
+    /// working frame of the whole input (a power of two from the frame Apply() picks for the cluster alone, which by the frame's design gives the
+    /// same result up to that scale), and the results are joined. The outcome of the whole stays (ClusterStop says why) if a cluster is not
+    /// repaired, if a cluster's result reaches the box of another cluster's input or result (the union would overlap), if it has triangles
+    /// degenerate by the diagonal of the whole input (the union would not be clean), if the union is not clean by NotCleanReason, or if the
+    /// predicted work (SolidifyResolution^2 times area / diagonal^2 per cluster) is above a cap (MaxClusterWork: not tried), or if the work counted
+    /// after a cluster (its solidify's octree nodes and its result's triangles, deterministic) is above MaxClusterCountedWork, a bound on counted
+    /// work, not on time; the attempt stops at the first such cluster. See
+    /// ClusterCount, Clusters and ClusterStop; an input repaired as a whole is not changed.
+    ///
     /// Clean parts (PassThroughCleanParts, on by default): a closed component that is clean on its own and whose box meets no other component's box is passed through
     /// untouched, and only the other components go through the stages (design note, option B, stage 0); see PassThroughCleanParts. An input that is clean as a
     /// whole (NotCleanReason empty; any number of parts, their boxes may meet, eg a cavity) is returned as it is (ResultPath PassThrough), unless ConfigureRepair
@@ -394,6 +407,25 @@ namespace gs
         /// <summary> MeasureLostArea: LostArea divided by the area of the input (NaN if not measured or the input has no area); 0 for a result that covers the whole input </summary>
         public double LostAreaShare = double.NaN;
         /// <summary>
+        /// The number of closed components the exact resolve removed before the union as of numerically zero volume (#1983): closed
+        /// components of its input whose mean thickness (2 |V| / A) is below one unit in the last place of their largest coordinate (the rule
+        /// of #1067, which the rounding repair applies to the components of its result, here applied to the resolve's input, where it was
+        /// bypassed: such a component is united with the rest before the rounding repair sees it), unless they come from a qualifying
+        /// component of the input: a vertex of theirs is a vertex of a closed component of the welded input (whatever its volume) or of an
+        /// open one whose volume, its boundary loops capped, is not numerically zero, and of no other component of the input. The typical case
+        /// is an open sheet that the repair stage capped with a flat fill, exactly flat in one frame, a sub-ulp sliver in a rotated one, whose
+        /// fate then depended on the frame; it goes also where it touches a closed component (the positions it shares are not exclusive). A
+        /// real solid of the input stays, also one that the repair stage thinned below one ulp. An open input component whose capped mean
+        /// thickness is below one ulp of its coordinates counts as a sheet by the same rule (eg a cube 2.6 ulps wide with one triangle
+        /// missing). As in the rounding repair (#985), nothing is removed if every triangle of the resolve's input would go.
+        /// Set where the result comes from the exact resolve (also the ScaleDisparity result it returns with Apply() false), 0 otherwise,
+        /// eg where the repair stage's result is clean and no resolve runs. Apply(), ResultReason and NotCleanReason are unchanged by it;
+        /// the area they covered, in the caller's units squared, is ThinComponentsArea (both sides counted)
+        /// </summary>
+        public int ThinComponentsRemoved;
+        /// <summary> the area of the components ThinComponentsRemoved counts, in the caller's units squared (0 if none) </summary>
+        public double ThinComponentsArea;
+        /// <summary>
         /// MeasureLostArea: the part of LostArea that lies outside the result's solid (#1479): at the lost samples where the generalized winding number
         /// of the result is at most 1/2. Lost surface inside the solid (an interior wall, the contact face of touching parts, a part inside a part) is
         /// dropped by the definition of the solid's boundary; lost surface outside it is gone (the part of an open sheet through a solid that sticks out,
@@ -544,21 +576,9 @@ namespace gs
         /// </returns>
         public bool Apply()
         {
-            lostPartInput = null;
-            wrapGuardInput = null;
-            farParts = false;
-            lostFarRejected = false;
+            reset_apply_state();
             frameScale = 1;
             LastFrameScale = 1;
-            reset_outputs();
-            ComponentsFlippedByNesting = 0;
-            ResultVolumeIoU = double.NaN;
-            reset_lost_area();
-            ResultPath = ResultPaths.None;
-            PassedThroughTriangles = 0;
-            PassThroughFellBack = false;
-            LostPartCheckSkipped = "not reached";
-            PartGuardSkipped = "not reached";
             phase_timer.Restart();
             // unused vertices are no part of the solid, but far away they would make every threshold relative to the
             // diagonal (degenerate area, solidify cell size, wrap alpha) meaningless
@@ -596,6 +616,30 @@ namespace gs
                 frameScale = 1;
             }
             return ok;
+        }
+
+        // the state and outputs an Apply() starts from (also an instance that repairs a cluster)
+        void reset_apply_state()
+        {
+            lostPartInput = null;
+            wrapGuardInput = null;
+            farParts = false;
+            lostFarRejected = false;
+            reset_outputs();
+            ComponentsFlippedByNesting = 0;
+            ResultVolumeIoU = double.NaN;
+            reset_lost_area();
+            ResultPath = ResultPaths.None;
+            PassedThroughTriangles = 0;
+            PassThroughFellBack = false;
+            LostPartCheckSkipped = "not reached";
+            PartGuardSkipped = "not reached";
+            ClusterCount = 0;
+            Clusters = NoClusters;
+            ClusterStop = ClusterStops.None;
+            ClusterWork = 0;
+            ClusterCountedWork = 0;
+            clusterStageTerm = 0;
         }
 
         /// <summary> (tests, benchmarks: an A/B in one build) Apply() works on the mesh as it is, without the working frame </summary>
@@ -773,11 +817,7 @@ namespace gs
                 // (NaN, infinity, negative: an invalid setting, or a diagnostic that is not set) counts as 0 and the others stand: the repair itself
                 // passes such a setting on (MeshRoundingRepair rejects every edit for a bound that is not finite), and a NaN here would make every
                 // comparison "not farther" and read 0 lost where walls were removed
-                double stage = 0;
-                if (ResultPath == ResultPaths.Solidify && Solidify != null)
-                    stage = LostAreaTerm(2 * Solidify.UsedCellSize * Solidify.RefineFactor);
-                else if (ResultPath == ResultPaths.AlphaWrap && AlphaWrap != null)
-                    stage = LostAreaTerm(Math.Max(2, 1 + (AlphaWrapTarget > 0 ? (WrapTargetMaxDistance >= 0.5 ? WrapTargetMaxDistance : 0.5) : 0.5)) * AlphaWrap.UsedOffset);
+                double stage = stage_term();
                 // the rounding bound (MeshRoundingRepair: the largest of the three terms), and the query's own error
                 AxisAlignedBox3d box = MeshRepairMetrics.TriangleBounds(input);
                 double ulp = MeshRobustRepairLostArea.Ulp(Math.Max(box.Min.MaxAbs, box.Max.MaxAbs));
@@ -799,6 +839,20 @@ namespace gs
             LostTriangleIds = rep.LostTriangles;
             LostAreaMaxDistance = rep.MaxDistance;
             return true;
+        }
+
+        // what the stage that made the result may move the surface by (measure_lost_area): the solidify's coarse cells, or the wrap's offset
+        double stage_term()
+        {
+            // (with clusters, the largest term over them, N2 of #2007: the stage objects of this instance are those of the attempt as a whole)
+            if (ClusterCount > 0)
+                return clusterStageTerm;
+            double stage = 0;
+            if (ResultPath == ResultPaths.Solidify && Solidify != null)
+                stage = LostAreaTerm(2 * Solidify.UsedCellSize * Solidify.RefineFactor);
+            else if (ResultPath == ResultPaths.AlphaWrap && AlphaWrap != null)
+                stage = LostAreaTerm(Math.Max(2, 1 + (AlphaWrapTarget > 0 ? (WrapTargetMaxDistance >= 0.5 ? WrapTargetMaxDistance : 0.5) : 0.5)) * AlphaWrap.UsedOffset);
+            return stage;
         }
 
         /// <summary> the query's own error in the derived tolerance of MeasureLostArea, in units in the last place of the input's largest coordinate (see LostAreaTolerance) </summary>
@@ -915,6 +969,232 @@ namespace gs
 
         bool apply_checked_whole()
         {
+            // (a repair as a whole after a per-cluster one, eg the fallback of the pass-through: its reports are not those of this attempt)
+            ClusterCount = 0;
+            Clusters = NoClusters;
+            ClusterStop = ClusterStops.None;
+            ClusterWork = 0;
+            clusterStageTerm = 0;
+            // (ClusterCountedWork is kept: it bounds the clusters of the whole Apply(), also across the pass-through's fallback; reset per Apply())
+            coreInput = null;
+            bool ok = apply_checked_whole_once();
+            DMesh3 input = coreInput;
+            coreInput = null;
+            if (ok || NoClusterRepair || input == null || CancelF())
+                return ok;
+            // (#1930) refused or failed as a whole: the clusters one by one
+            List<DMesh3> clusters = MeshRobustRepairClusters.Split(input);
+            return clusters == null ? ok : apply_clusters(clusters, input);
+        }
+
+        /// <summary>
+        /// What a cluster of the per-cluster repair gave (#1930; see Clusters): its stage, reasons and size. Read only
+        /// </summary>
+        public sealed class ClusterReport
+        {
+            /// <summary> the repair of the cluster returned true (as Apply() of the cluster alone, in the working frame of the whole input) </summary>
+            public bool Repaired { get; internal set; }
+            /// <summary> the stage that made the cluster's result (MeshRobustRepair.ResultPath of its repair) </summary>
+            public ResultPaths ResultPath { get; internal set; }
+            /// <summary> MeshRobustRepair.ResultReason of the cluster's repair ("" if repaired clean) </summary>
+            public string ResultReason { get; internal set; } = "";
+            /// <summary> MeshRobustRepair.SolidifyReason of the cluster's repair ("" if no solidify ran or its result was clean) </summary>
+            public string SolidifyReason { get; internal set; } = "";
+            /// <summary> MeshRobustRepair.WrapReason of the cluster's repair ("" if no wrap was refused or failed) </summary>
+            public string WrapReason { get; internal set; } = "";
+            /// <summary> triangles of the cluster in the input </summary>
+            public int InputTriangles { get; internal set; }
+            /// <summary> triangles of the cluster's result </summary>
+            public int ResultTriangles { get; internal set; }
+        }
+
+        static readonly IReadOnlyList<ClusterReport> NoClusters = new ClusterReport[0];
+        /// <summary>
+        /// Per-cluster repair (#1930, see the class comment): ClusterCount is the number of clusters whose union is the result (0: the input was
+        /// repaired as a whole, every member means what it always meant, or the per-cluster attempt stopped: ClusterStop). Clusters reports each
+        /// cluster tried (also those of an attempt that stopped). With clusters, ResultPath is the most demanding stage over them and
+        /// UsedExactResolve / UsedSolidify / UsedAlphaWrap / UsedInput are set if a cluster used it, while Solidify, AlphaWrap, SolidifyReason,
+        /// WrapReason, FallbackReason and the other diagnostics stay those of the attempt as a whole (why it was split): Solidify.Result is then not
+        /// the result (Mesh is). MeasureLostArea takes the largest stage term over the clusters. Cost: the attempt as a whole plus the clusters'
+        /// repairs, each as Apply() of the cluster alone; a cluster can be split again (where its pass-through takes the parts that linked it, so
+        /// with fewer components at each level), and each level can run the stages as a whole up to 3 times (the attempt, the pass-through's
+        /// fallback, the clusters'), so the cap bounds the work of the clusters of one level
+        /// </summary>
+        public int ClusterCount { get; private set; }
+        /// <summary> the clusters of the last per-cluster repair (see ClusterCount); empty if none was tried </summary>
+        public IReadOnlyList<ClusterReport> Clusters { get; private set; } = NoClusters;
+
+        /// <summary> why the last per-cluster repair did not give the result (see ClusterStop) </summary>
+        public enum ClusterStops
+        {
+            /// <summary> none tried, or the clusters' union is the result </summary>
+            None,
+            /// <summary> a cluster was not repaired (the last of Clusters) </summary>
+            ClusterNotRepaired,
+            /// <summary> a cluster's result reaches the box of another cluster's input or result (the union would overlap) </summary>
+            Overlap,
+            /// <summary> a cluster's result has triangles below the degenerate area of NotCleanReason relative to the whole input (clean by its own) </summary>
+            DegenerateInScene,
+            /// <summary> the union is not clean by NotCleanReason </summary>
+            UnionNotClean,
+            /// <summary>
+            /// the work of the clusters is above its bound: the predicted work above MaxClusterWork (not tried), or the work counted after a cluster
+            /// above MaxClusterCountedWork (stopped there)
+            /// </summary>
+            WorkCap,
+            /// <summary> cancelled (CancelF) during the clusters </summary>
+            Cancelled
+        }
+        /// <summary>
+        /// Why the last per-cluster repair (#1930) did not give the result: None if none was tried or it did. On every other value the outcome of
+        /// the repair as a whole stays (Mesh, ResultReason, the stage flags), ClusterCount is 0, and Clusters lists the clusters repaired so far
+        /// </summary>
+        public ClusterStops ClusterStop { get; private set; }
+        /// <summary>
+        /// (tests) the predicted work of the last per-cluster repair: the clusters' surface cells at SolidifyResolution, sum over the clusters of
+        /// SolidifyResolution^2 times area / diagonal^2 (deterministic; 0 if none was tried)
+        /// </summary>
+        internal double ClusterWork { get; private set; }
+        /// <summary>
+        /// the pre-check of the per-cluster repair (#1930, decided by the coordinator from the numbers of PR #2007): clusters whose predicted work
+        /// (ClusterWork) is above this are not tried (the bound during the clusters is MaxClusterCountedWork). About 30 to 55 microseconds per cell for solid parts (open boxes and spheres at resolution 32
+        /// to 128), so about 8 to 14 s; thin parts cost far more per predicted cell (plates 20 to 35 times), which the counted work bounds
+        /// </summary>
+        internal const double MaxClusterWork = 262144;
+        /// <summary>
+        /// The bound of the per-cluster repair on counted work, not on time (#1930): after each cluster, its solidify's winding number octree nodes
+        /// (each evaluated or copied: independent of the thread schedule, unlike WindingEvaluations, which they otherwise track) plus 10 per
+        /// triangle of its result (100 if the result is the exact resolve's or the repair stage's) and the counted work of its own clusters are
+        /// added, deterministic integer counts in cluster order, summed over the Apply() (also across the fallback of the pass-through);
+        /// above this the attempt stops after that cluster (WorkCap; the overshoot is at most that one cluster's repair, the cost of repairing the
+        /// part alone). Measured 2.1 to 10.1 microseconds per unit across open boxes, spheres, thin plates and mixes (PR #2007), so about 1.3 to 6 s
+        /// plus that one cluster
+        /// </summary>
+        internal const long MaxClusterCountedWork = 600000;
+        /// <summary> (tests) MaxClusterCountedWork, lowered by a test to reach it with few clusters </summary>
+        internal long MaxClusterCountedWorkForTests = MaxClusterCountedWork;
+        /// <summary> (tests) the work counted by the last per-cluster repair (see MaxClusterCountedWork; 0 if none was tried) </summary>
+        internal long ClusterCountedWork { get; private set; }
+
+        // the work this instance counted in its last Apply() (see MaxClusterCountedWork): its solidify's winding octree nodes, per triangle of its
+        // result 10 (100 where the result is the exact resolve's or the repair stage's: measured 87 to 150 ms for 110 to 220 result triangles of a
+        // #1930 plate part, 40 to 124 microseconds per unit at 10, 4 to 12 at 100, in the range of the solidify's), and the work of its own clusters
+        internal long counted_work()
+        {
+            long perTriangle = ResultPath == ResultPaths.ExactResolve || ResultPath == ResultPaths.Repair ? 100 : 10;
+            return (Solidify != null ? Solidify.WindingNodes : 0) + perTriangle * Mesh.TriangleCount + ClusterCountedWork;
+        }
+        /// <summary> (tests) the pass-through is off for the current attempt (the fallback as a whole of apply_passing_through) </summary>
+        internal bool PassThroughOffForTests { get { return passThroughOff; } set { passThroughOff = value; } }
+        /// <summary> (tests) the stages as a whole (with the per-cluster repair), as the pass-through's fallback runs them </summary>
+        internal bool ApplyCheckedWholeForTests() { return apply_checked_whole(); }
+        /// <summary> (tests) called with each cluster's instance after its repair </summary>
+        internal Action<MeshRobustRepair> ClusterInstanceTestHook;
+        // the largest stage term (see measure_lost_area) over the clusters of a per-cluster result
+        double clusterStageTerm;
+        /// <summary> (tests: the stages and guards of the repair as a whole) Apply() without the per-cluster repair </summary>
+        internal bool NoClusterRepair;
+        // the input of the last apply_core (its copy before the repair stage changed Mesh)
+        DMesh3 coreInput;
+
+        // a copy of this instance for a cluster: the same settings and working frame, fresh outputs (no list or timer shared with this one). Its own
+        // per-cluster repair stays on, as for the cluster alone: a cluster is one cluster, it splits again only where the pass-through of its clean
+        // parts takes the parts that linked it, so each level has fewer components and the recursion ends
+        internal MeshRobustRepair cluster_instance(DMesh3 cluster)
+        {
+            var c = (MeshRobustRepair)MemberwiseClone();
+            c.Mesh = cluster;
+            c.passThroughOff = false;
+            c.MeasureResultVolumeIoU = false;       // (measured on the union by this instance)
+            c.MeasureLostArea = false;
+            c.LostTriangleIds = new List<int>();
+            c.ExactResolveSelfIntersections = new List<int>();
+            c.ExactRoundingEdits = new List<Index2i>();
+            c.PhaseMilliseconds = new Dictionary<string, long>();
+            c.VolumeCheckStats = new List<MeshRepairMetrics.VolumeCheckStats>();
+            c.phase_timer = new Stopwatch();
+            c.inputSolid = null;
+            c.inputSolidOf = null;
+            c.reset_apply_state();
+            return c;
+        }
+
+        // each cluster repaired as Apply() would repair it alone (apply_reported, in this working frame); true with the union in Mesh if every one is
+        bool apply_clusters(List<DMesh3> clusters, DMesh3 input)
+        {
+            ClusterStop = ClusterStops.None;
+            // the predicted work, deterministic: the clusters' surface cells at SolidifyResolution (see MaxClusterWork)
+            ClusterWork = MeshRobustRepairClusters.PredictedWork(clusters, SolidifyResolution);
+            if (!(ClusterWork <= MaxClusterWork)) {
+                ClusterStop = ClusterStops.WorkCap;
+                return false;
+            }
+            AxisAlignedBox3d scene = MeshRepairMetrics.TriangleBounds(input);
+            var inputBoxes = new List<AxisAlignedBox3d>(clusters.Count);
+            foreach (DMesh3 cluster in clusters)
+                inputBoxes.Add(MeshRepairMetrics.TriangleBounds(cluster));
+            var reports = new List<ClusterReport>(clusters.Count);
+            var results = new List<MeshRobustRepair>(clusters.Count);
+            var resultBoxes = new List<AxisAlignedBox3d>();
+            double stageTerm = 0;
+            for (int i = 0; i < clusters.Count; ++i) {
+                int tris = clusters[i].TriangleCount;
+                MeshRobustRepair c = cluster_instance(clusters[i]);
+                bool ok = c.apply_reported();
+                ClusterInstanceTestHook?.Invoke(c);
+                reports.Add(new ClusterReport() { Repaired = ok, ResultPath = c.ResultPath, ResultReason = c.ResultReason, SolidifyReason = c.SolidifyReason,
+                    WrapReason = c.WrapReason, InputTriangles = tris, ResultTriangles = c.Mesh.TriangleCount });
+                Clusters = reports;
+                // a cluster that is not repaired, a result that reaches another cluster (its input or result: the union would overlap, which no
+                // check of the union sees with CheckSelfIntersections off), or one with triangles degenerate by the scene's diagonal (the union
+                // would not be clean by NotCleanReason): the outcome of the whole stays, at the cost of the clusters so far
+                ClusterStops stop = CancelF() ? ClusterStops.Cancelled : ok == false ? ClusterStops.ClusterNotRepaired : ClusterStops.None;
+                // the counted work (deterministic integer counts, in cluster order): above the cap, the attempt stops after this cluster
+                ClusterCountedWork += c.counted_work();
+                if (stop == ClusterStops.None && ClusterCountedWork > MaxClusterCountedWorkForTests)
+                    stop = ClusterStops.WorkCap;
+                if (stop == ClusterStops.None) {
+                    var others = new List<AxisAlignedBox3d>(resultBoxes);
+                    for (int j = 0; j < inputBoxes.Count; ++j)
+                        if (j != i) others.Add(inputBoxes[j]);
+                    if (MeshRobustRepairPassThrough.MeetsAny(c.Mesh, others))
+                        stop = ClusterStops.Overlap;
+                    else if (has_degenerate_triangles(c.Mesh, scene))
+                        stop = ClusterStops.DegenerateInScene;
+                }
+                if (stop != ClusterStops.None) {
+                    ClusterStop = stop;
+                    return false;       // (the outcome of the whole stays: Mesh, reasons, flags)
+                }
+                int[] componentOf;
+                resultBoxes.AddRange(MeshRepairMetrics.ComponentBoxes(c.Mesh, out componentOf));
+                stageTerm = Math.Max(stageTerm, c.stage_term());
+                results.Add(c);
+            }
+            var union = new DMesh3();
+            foreach (MeshRobustRepair c in results)
+                MeshEditor.Append(union, c.Mesh);
+            // the union is judged as a whole (eg the degenerate area of NotCleanReason, relative to all triangles); not clean: the outcome of the whole
+            if (NotCleanReason(union, CheckSelfIntersections) != "") {
+                ClusterStop = ClusterStops.UnionNotClean;
+                return false;
+            }
+            Mesh = union;
+            ClusterCount = clusters.Count;
+            clusterStageTerm = stageTerm;
+            UsedExactResolve = UsedSolidify = UsedAlphaWrap = UsedInput = false;
+            foreach (MeshRobustRepair c in results) {
+                UsedExactResolve |= c.UsedExactResolve;
+                UsedSolidify |= c.UsedSolidify;
+                UsedAlphaWrap |= c.UsedAlphaWrap;
+                UsedInput |= c.UsedInput;
+            }
+            ResultReason = "";
+            return true;
+        }
+
+        bool apply_checked_whole_once()
+        {
             bool ok;
             try {
                 ok = apply_core();
@@ -959,6 +1239,10 @@ namespace gs
             TopologyChanged = false;
             GenusBefore = GenusAfter = double.NaN;
             ExactResolveRoundsUsed = 0;
+            ThinComponentsRemoved = 0;
+            ThinComponentsArea = 0;
+            provenance = null;
+            provenanceOf = null;
             ExactResolveSelfIntersections.Clear();
             ExactRoundingEdits.Clear();
             ExactResolveRounding = SeparatedRounding = null;
@@ -1019,6 +1303,7 @@ namespace gs
         bool apply_core()
         {
             DMesh3 input = new DMesh3(Mesh);
+            coreInput = input;
             // the input's solid for the volume checks and the fallbacks: an oriented, welded copy if the input is unwelded or its triangles
             // disagree in orientation (#1548), else the input itself
             // (the welded copy of apply_reported, if Mesh is still the mesh it took it from; a pass-through of parts repairs another mesh)
@@ -1164,6 +1449,8 @@ namespace gs
                     Mesh = scaleOnly;
                     UsedExactResolve = true;
                     UsedInput = scaleOnlyFromInput;
+                    ThinComponentsRemoved = scaleOnlyThin;
+                    ThinComponentsArea = scaleOnlyThinArea;
                     ResultReason = ScaleDisparity;
                     TopologyChanged = false;
                     GenusBefore = GenusAfter = double.NaN;
@@ -1451,6 +1738,25 @@ namespace gs
         // the exact resolve that is clean but for that (null: none), and whether it came from the input
         DMesh3 scaleOnly;
         bool scaleOnlyFromInput;
+        // tests: if set, every resolve appends the thickness of each closed component of its input in ulps (DropThinComponents)
+        internal List<double> ZeroVolumeUlpsLog;
+        // tests: false drops every numerically zero closed component of the resolve's input, also one that comes from a closed component of
+        // the input (to reach the counts of the ScaleDisparity result, whose input must be closed)
+        internal bool ZeroVolumeProvenance = true;
+        // ProvenancePositions of the input the resolves of this Apply() take (the same welded reference in each), computed once on first use
+        HashSet<Vector3d> provenance;
+        DMesh3 provenanceOf;
+        HashSet<Vector3d> provenance_positions(DMesh3 input)
+        {
+            if (provenance == null || provenanceOf != input) {
+                provenance = ProvenancePositions(input);
+                provenanceOf = input;
+            }
+            return provenance;
+        }
+        // the counts of DropThinComponents for the scaleOnly result (ThinComponentsRemoved, ThinComponentsArea)
+        int scaleOnlyThin;
+        double scaleOnlyThinArea;
 
         /// <summary>
         /// the input's solid, for an input that is unwelded or whose triangles disagree in orientation (#1548), else null (the input itself is the
@@ -2039,6 +2345,9 @@ namespace gs
             add_phase("exact.orient", timer.ElapsedMilliseconds); timer.Restart();
             if (orientByInput && flipped == 0)
                 return null;        // the same orientation as before: the same result (ExactResolveReason kept)
+            // closed components of numerically zero volume (#1983, the rule of #1067), eg an open sheet that the repair stage capped with a
+            // flat fill: exactly flat in one frame, a sub-ulp sliver in a rotated one, so its fate depended on the frame
+            m = DropThinComponents(m, out int thin, out double thinArea, ZeroVolumeUlpsLog, ZeroVolumeProvenance ? () => provenance_positions(input) : (Func<HashSet<Vector3d>>)null);
             bool closed = ExactMeshBoolean.IsWindingClosed(m);
             add_phase("exact.closed", timer.ElapsedMilliseconds); timer.Restart();
             if (closed == false) {
@@ -2183,14 +2492,291 @@ namespace gs
                     if (scaleOnly == null) {
                         scaleOnly = res;
                         scaleOnlyFromInput = from == input;
+                        scaleOnlyThin = thin;
+                        scaleOnlyThinArea = thinArea * frameAreaBack();
                     }
                     ExactResolveReason = ScaleDisparity;
                     return null;
                 }
                 ExactResolveReason = "";
+                ThinComponentsRemoved = thin;
+                ThinComponentsArea = thinArea * frameAreaBack();
                 return res;
             }
             return null;
+        }
+
+        // the area of the working frame in the caller's units (the frame scales lengths by frameScale)
+        double frameAreaBack() { return 1 / (frameScale * frameScale); }
+
+        /// <summary>
+        /// m without its closed connected components of numerically zero volume (#1983) that come from no closed component of the input:
+        /// MeshRoundingRepair.numerically_zero_volume, the rule of #1067 with its threshold of one unit in the last place (2 |V| / area below
+        /// ulp of the component's largest coordinate, decided exactly; not decided, so kept, where that threshold is zero or subnormal, eg
+        /// coordinates near 1e-110 whose volume underflows). The rounding repair removes such components of its result untouched by any edit;
+        /// here the rule is applied to the resolve's input, where a component is united with the rest before the rounding repair sees it.
+        /// Provenance (reviews of #2000): the repair stage can thin a real small solid of the input below one ulp (a bar of 2.6 ulps became
+        /// 0.64 far from the origin), so such a component is kept if any of its vertices lies in P (provenancePositions, ProvenancePositions:
+        /// the vertex positions of the qualifying components of the welded input, closed ones whatever their volume and open ones whose capped
+        /// volume is not numerically zero, minus every position shared with a component that does not qualify). The repair stage moves some
+        /// vertices (a collapse moves one end onto the other), so not every vertex of a thinned solid is at an input position, but the ones it
+        /// did not move are, and those belong to that solid alone. A flat open sheet caps to zero volume and does not qualify: the positions it
+        /// shares with a box (a vertex on the box's face or corner, a small cube at its corner) leave P, and its pseudo-solid (the sheet capped
+        /// with a flat fill by the repair stage, the case of #1983) has no vertex in P and goes. The input, its repair result and m share the
+        /// working frame, so positions compare exactly.
+        /// Open components are never removed (they may close the rest by position). As the rounding repair with KeepWhenEmptied (#985, which
+        /// ExactMeshBoolean sets where an input is itself thin): if every triangle of m would go, nothing is removed, and m is resolved as
+        /// before. m itself if nothing goes. provenancePositions is called only if a component of m is numerically zero (null: no
+        /// provenance, every such component goes).
+        /// zeroVolumeUlps (tests): the thickness 2 |V| / area of each closed component, in units in the last place of its largest coordinate.
+        /// </summary>
+        internal DMesh3 DropThinComponents(DMesh3 m, out int removed, out double removedArea, List<double> zeroVolumeUlps = null,
+            Func<HashSet<Vector3d>> provenancePositions = null)
+        {
+            removed = 0;
+            removedArea = 0;
+            if (m.TriangleCount == 0)
+                return m;
+            var comps = new MeshConnectedComponents(m);
+            comps.FindConnectedT();
+            var drop = new List<int>();
+            HashSet<Vector3d> real = null;
+            foreach (var comp in comps.Components) {
+                var list = new List<int>(comp.Indices);
+                if (zero_volume_closed(m, list, out double area, out double ulps) == false) {
+                    if (ulps >= 0)
+                        zeroVolumeUlps?.Add(ulps);
+                    continue;
+                }
+                zeroVolumeUlps?.Add(ulps);
+                if (provenancePositions != null) {
+                    real = real ?? provenancePositions();
+                    bool fromReal = false;
+                    foreach (int t in list) {
+                        Index3i tv = m.GetTriangle(t);
+                        fromReal |= real.Contains(m.GetVertex(tv.a)) || real.Contains(m.GetVertex(tv.b)) || real.Contains(m.GetVertex(tv.c));
+                        if (fromReal)
+                            break;
+                    }
+                    if (fromReal)
+                        continue;
+                }
+                drop.AddRange(list);
+                removed++;
+                removedArea += area;
+            }
+            if (removed > 0 && drop.Count == m.TriangleCount) {
+                // (every triangle would go: kept, as the rounding repair's KeepWhenEmptied)
+                removed = 0;
+                removedArea = 0;
+                return m;
+            }
+            if (removed == 0)
+                return m;
+            var copy = new DMesh3(m);
+            foreach (int t in drop)
+                copy.RemoveTriangle(t, true, false);
+            return new DMesh3(copy, true);
+        }
+
+        // whether the triangles list of m form a closed component of numerically zero volume (MeshRoundingRepair.numerically_zero_volume
+        // with the sums of its measure_components_before, relative to the component's first vertex); area its computed area, ulps its
+        // thickness 2 |V| / area in units in the last place of its largest coordinate (-1 for an open component)
+        static bool zero_volume_closed(DMesh3 m, List<int> list, out double area, out double ulps)
+        {
+            area = 0;
+            ulps = -1;
+            foreach (int t in list) {
+                Index3i te = m.GetTriEdges(t);
+                if (m.IsBoundaryEdge(te.a) || m.IsBoundaryEdge(te.b) || m.IsBoundaryEdge(te.c))
+                    return false;
+            }
+            Vector3d o = m.GetVertex(m.GetTriangle(list[0]).a), a = Vector3d.Zero, b = Vector3d.Zero, d = Vector3d.Zero;
+            double volume = 0, tripleNorms = 0, largest = 0;
+            foreach (int t in list) {
+                m.GetTriVertices(t, ref a, ref b, ref d);
+                area += 0.5 * (b - a).Cross(d - a).Length;
+                volume += (a - o).Dot((b - o).Cross(d - o)) / 6;
+                tripleNorms += (a - o).Length * (b - o).Length * (d - o).Length;
+                largest = Math.Max(largest, Math.Max(a.MaxAbs, Math.Max(b.MaxAbs, d.MaxAbs)));
+            }
+            ulps = 2 * Math.Abs(volume) / area / MeshRobustRepairLostArea.Ulp(largest);
+            return MeshRoundingRepair.numerically_zero_volume(m, list, volume, area, largest, tripleNorms);
+        }
+
+        // the positions P of DropThinComponents' provenance (reviews of #2000): the vertex positions of the qualifying connected components of
+        // input (the welded input), minus every position that is also a vertex of a component that does not qualify. A component qualifies
+        // if it is closed, whatever its volume, or open with a capped volume that is not numerically zero (CappedZeroVolume). A flat open
+        // sheet caps to zero volume and does not qualify, so the positions it shares with a box (a vertex of its interior or boundary on the
+        // box's face or corner, a cube at its corner) are not in P, and its pseudo-solid has no vertex in P. One pass over input: the
+        // components, and per open component its own boundary (O(n log n) in all, the buffers reused across components)
+        internal static HashSet<Vector3d> ProvenancePositions(DMesh3 input)
+        {
+            var qualifying = new HashSet<Vector3d>();
+            var other = new HashSet<Vector3d>();
+            var comps = new MeshConnectedComponents(input);
+            comps.FindConnectedT();
+            var cap = new CapBuffers();
+            for (int c = 0; c < comps.Count; ++c) {
+                int[] tris = comps.Components[c].Indices;
+                bool qualifies = CappedZeroVolume(input, tris, cap) == false;
+                HashSet<Vector3d> into = qualifies ? qualifying : other;
+                foreach (int t in tris) {
+                    Index3i tv = input.GetTriangle(t);
+                    into.Add(input.GetVertex(tv.a));
+                    into.Add(input.GetVertex(tv.b));
+                    into.Add(input.GetVertex(tv.c));
+                }
+            }
+            qualifying.ExceptWith(other);
+            return qualifying;
+        }
+
+        // the buffers of CappedZeroVolume, reused across the components of one ProvenancePositions
+        internal sealed class CapBuffers
+        {
+            internal readonly List<long> Edges = new List<long>();       // directed boundary edges (from << 32 | to), sorted
+            internal readonly List<bool> Used = new List<bool>();
+            internal readonly List<CanonicalTriangle> Triangles = new List<CanonicalTriangle>();
+            internal readonly List<int> Corners = new List<int>();
+            internal readonly List<int> Loop = new List<int>();
+        }
+
+        // a triangle rotated to start at its smallest vertex id (a, b, c in its own orientation); ordered by its sorted vertex-id triple,
+        // then by b (the two orientations of one vertex set), so the order of a component's triangles depends on their vertex ids only
+        internal struct CanonicalTriangle
+        {
+            internal int A, B, C;
+            internal CanonicalTriangle(Index3i tv)
+            {
+                int k = tv.a <= tv.b && tv.a <= tv.c ? 0 : (tv.b <= tv.c ? 1 : 2);
+                A = tv[k]; B = tv[(k + 1) % 3]; C = tv[(k + 2) % 3];
+            }
+            internal static readonly Comparison<CanonicalTriangle> Order = (x, y) => {
+                int c = x.A.CompareTo(y.A);
+                if (c != 0) return c;
+                c = Math.Min(x.B, x.C).CompareTo(Math.Min(y.B, y.C));
+                if (c != 0) return c;
+                c = Math.Max(x.B, x.C).CompareTo(Math.Max(y.B, y.C));
+                return c != 0 ? c : x.B.CompareTo(y.B);
+            };
+        }
+
+        /// <summary>
+        /// Whether the open component tris of input has a numerically zero volume (MeshRoundingRepair.numerically_zero_volume, the rule of
+        /// #1067) once its boundary loops are capped; false for a closed component (it is not capped and qualifies whatever its volume), for
+        /// one whose boundary does not close into loops, and for one with an interior edge whose two triangles use it in the same direction
+        /// (inconsistently oriented: the capped surface would not be closed, its volume would depend on the reference point): those qualify,
+        /// kept, the conservative side. Canonical (reviews of #2000): the decision, and the floating-point sums it starts from, depend on the
+        /// triangles and their vertex ids only, not on the order of the triangles. The boundary is the component's own (a bowtie vertex
+        /// shared with another component does not lead into it): its edges with one triangle, directed as that triangle has them, sorted by
+        /// (start, end) vertex id. A loop starts at the smallest unused start and follows the edge from the current vertex with the smallest
+        /// end vertex id; it starts at its smallest vertex. Its cap is the fan from its first vertex v0, (v0, v[i+1], v[i]), against the
+        /// boundary's direction, so the capped surface is oriented as the component. The cap is only a volume sum: a fan triangle along an
+        /// existing edge of the component is not refused. The sums run over the component's triangles in their canonical order
+        /// (CanonicalTriangle), then the caps in loop order, relative to the component's smallest vertex id.
+        /// </summary>
+        internal static bool CappedZeroVolume(DMesh3 input, int[] tris, CapBuffers buffers = null)
+        {
+            var b = buffers ?? new CapBuffers();
+            List<long> edges = b.Edges;
+            edges.Clear();
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t), te = input.GetTriEdges(t);
+                for (int k = 0; k < 3; ++k) {
+                    int from = tv[k], to = tv[(k + 1) % 3];
+                    if (input.IsBoundaryEdge(te[k])) {
+                        edges.Add(((long)from << 32) | (uint)to);
+                    } else {
+                        // an interior edge: its other triangle must use it from to to from
+                        Index2i et = input.GetEdgeT(te[k]);
+                        Index3i ov = input.GetTriangle(et.a == t ? et.b : et.a);
+                        if ((ov.a == from && ov.b == to) || (ov.b == from && ov.c == to) || (ov.c == from && ov.a == to))
+                            return false;   // (inconsistently oriented: the component qualifies)
+                    }
+                }
+            }
+            if (edges.Count == 0)
+                return false;
+            edges.Sort();
+            List<bool> used = b.Used;
+            used.Clear();
+            for (int i = 0; i < edges.Count; ++i)
+                used.Add(false);
+            List<CanonicalTriangle> sorted = b.Triangles;
+            sorted.Clear();
+            foreach (int t in tris)
+                sorted.Add(new CanonicalTriangle(input.GetTriangle(t)));
+            sorted.Sort(CanonicalTriangle.Order);
+            List<int> corners = b.Corners;
+            corners.Clear();
+            foreach (CanonicalTriangle ct in sorted) {
+                corners.Add(ct.A); corners.Add(ct.B); corners.Add(ct.C);
+            }
+            List<int> loop = b.Loop;
+            int next = 0;
+            while (true) {
+                while (next < edges.Count && used[next])
+                    ++next;
+                if (next == edges.Count)
+                    break;
+                // a loop: from the smallest unused start, each step the unused edge of the current vertex with the smallest end
+                loop.Clear();
+                int start = (int)(edges[next] >> 32), cur = (int)(uint)edges[next];
+                used[next] = true;
+                loop.Add(start);
+                while (cur != start) {
+                    int e = first_unused_from(edges, used, cur);
+                    if (e < 0)
+                        return false;       // (an open span: the boundary does not close, the component qualifies)
+                    used[e] = true;
+                    loop.Add(cur);
+                    cur = (int)(uint)edges[e];
+                }
+                for (int i = 1; i + 1 < loop.Count; ++i) {
+                    corners.Add(loop[0]); corners.Add(loop[i + 1]); corners.Add(loop[i]);
+                }
+            }
+            int count = corners.Count / 3;
+            // (corners[0]: the first canonical triangle starts at the component's smallest vertex id)
+            Vector3d o = input.GetVertex(corners[0]);
+            double area = 0, volume = 0, tripleNorms = 0, largest = 0;
+            for (int k = 0; k < count; ++k) {
+                Vector3d pa = input.GetVertex(corners[3 * k]), pb = input.GetVertex(corners[3 * k + 1]), pc = input.GetVertex(corners[3 * k + 2]);
+                area += 0.5 * (pb - pa).Cross(pc - pa).Length;
+                volume += (pa - o).Dot((pb - o).Cross(pc - o)) / 6;
+                tripleNorms += (pa - o).Length * (pb - o).Length * (pc - o).Length;
+                largest = Math.Max(largest, Math.Max(pa.MaxAbs, Math.Max(pb.MaxAbs, pc.MaxAbs)));
+            }
+            return MeshRoundingRepair.numerically_zero_volume(count, () => {
+                var index = new Dictionary<int, int>();
+                var xyz = new List<double>();
+                var ids = new int[corners.Count];
+                for (int k = 0; k < corners.Count; ++k) {
+                    if (index.TryGetValue(corners[k], out int id) == false) {
+                        index[corners[k]] = id = xyz.Count / 3;
+                        Vector3d p = input.GetVertex(corners[k]);
+                        xyz.Add(p.x); xyz.Add(p.y); xyz.Add(p.z);
+                    }
+                    ids[k] = id;
+                }
+                return (xyz.ToArray(), ids);
+            }, volume, area, largest, tripleNorms);
+        }
+
+        // the first unused edge in edges (sorted by start, then end) that starts at v: the one with the smallest end; -1 if none
+        static int first_unused_from(List<long> edges, List<bool> used, int v)
+        {
+            long key = (long)v << 32;
+            int lo = 0, hi = edges.Count;
+            while (lo < hi) {
+                int mid = (lo + hi) >> 1;
+                if (edges[mid] < key) lo = mid + 1; else hi = mid;
+            }
+            for (int i = lo; i < edges.Count && (edges[i] >> 32) == v; ++i)
+                if (used[i] == false)
+                    return i;
+            return -1;
         }
 
         // sets TopologyChanged, GenusBefore and GenusAfter for the exact resolve of from into res (judged only if from
@@ -2636,7 +3222,12 @@ namespace gs
         // scales give the same answer
         static bool has_degenerate_triangles(DMesh3 mesh)
         {
-            AxisAlignedBox3d box = MeshRepairMetrics.TriangleBounds(mesh);
+            return has_degenerate_triangles(mesh, MeshRepairMetrics.TriangleBounds(mesh));
+        }
+
+        // a triangle below the degenerate area of NotCleanReason relative to the diagonal of box (the mesh's own bounds, or those of a whole scene)
+        static bool has_degenerate_triangles(DMesh3 mesh, AxisAlignedBox3d box)
+        {
             double s = MeshRepairMetrics.unit_scale(box, -100, 100);
             if (s == 1) {
                 double diag = box.DiagonalLength;

@@ -34,7 +34,8 @@ namespace geometry3Sharp.Tests
             return scene;
         }
 
-        static MeshRobustRepair Rr(DMesh3 m) => new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16 };
+        // (the guard of the repair as a whole: without the per-cluster repair of #1930, which repairs these scenes part by part)
+        static MeshRobustRepair Rr(DMesh3 m) => new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16, NoClusterRepair = true };
 
         const double PartsVolume = 0.425 + 1.0;
 
@@ -190,7 +191,7 @@ namespace geometry3Sharp.Tests
         }
 
         static MeshRobustRepair CoarseRr(DMesh3 m) => new MeshRobustRepair(m) {
-            RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16, WrapRelativeAlpha = 10, WrapRelativeOffset = 100 };
+            RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16, WrapRelativeAlpha = 10, WrapRelativeOffset = 100, NoClusterRepair = true };
 
         static double Ratio(DMesh3 m) => MeshRepairMetrics.TriangleBounds(m).DiagonalLength / MeshRepairMetrics.LargestComponentDiagonal(m);
 
@@ -257,7 +258,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void MainReproducer_OnlyExactResolveOff_DefaultsOtherwise()
         {
-            var rr = new MeshRobustRepair(Scene(Math.Pow(2, 10))) { ExactResolve = false };
+            // (the guard of the repair as a whole: without the per-cluster repair of #1930, which gives the same outcome here at about 1.4 times the cost)
+            var rr = new MeshRobustRepair(Scene(Math.Pow(2, 10))) { ExactResolve = false, NoClusterRepair = true };
             bool ok = rr.Apply();
             // the issue's reproducer with one setting changed: the working frame and the pass-through are on. The guard refuses the wrap, the
             // exact resolve of the parts is the result (volume of the parts 1.43), not the blob of master (42 triangles, volume 6.86)
@@ -276,7 +278,7 @@ namespace geometry3Sharp.Tests
             scene.RemoveTriangle(3, true, false);
             new MeshEditor(scene).AppendMesh(Box(new Vector3d(40, 0, 0), 0.5));
             Assert.True(scene.TriangleCount < 64);
-            var rr = new MeshRobustRepair(scene) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 4 };
+            var rr = new MeshRobustRepair(scene) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 4, NoClusterRepair = true };
             bool ok = rr.Apply();
             // master: ok, a wrap of 326 triangles and volume 2.278 (not a blob); the ratio of about 24 is above 13, where the default alpha is refused too
             Assert.False(ok);

@@ -49,7 +49,7 @@ namespace geometry3Sharp.Tests
             DMesh3 s = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
             MeshTransforms.Translate(s, new Vector3d(5, 0, 0));
             MeshEditor.Append(m, s);
-            var rr = new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16, WrapRelativeAlpha = 10, WrapRelativeOffset = 100 };
+            var rr = new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = 16, WrapRelativeAlpha = 10, WrapRelativeOffset = 100, NoClusterRepair = true };
             bool ok = MeshRobustRepairTests.WithUnrepairedContour(() => rr.Apply());
             Assert.True(rr.PhaseMilliseconds.ContainsKey("solidify.finish"));
             Assert.Equal(MeshRobustRepair.WrapPartNotKept, rr.WrapReason);

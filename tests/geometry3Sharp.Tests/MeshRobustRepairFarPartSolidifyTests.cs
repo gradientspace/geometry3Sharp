@@ -52,8 +52,10 @@ namespace geometry3Sharp.Tests
             return rod;
         }
 
+        // (the guards of the repair as a whole: without the per-cluster repair of #1930, which repairs these scenes part by part,
+        // MeshRobustRepairClusterRepairTests)
         internal static MeshRobustRepair Rr(DMesh3 m, int resolution) =>
-            new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = resolution };
+            new MeshRobustRepair(m) { RepairF = x => new DMesh3(x), ExactResolve = false, SolidifyResolution = resolution, NoClusterRepair = true };
 
         // the volume of the sphere's solid (the open sphere closed over its missing triangle) and of the cube
         static double SphereVolume() { DMesh3 s = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh(); return ResultChecks.Volume(s); }
@@ -301,7 +303,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static MeshRobustRepair PlateRr(DMesh3 m) => new MeshRobustRepair(m) { ExactResolve = false, SolidifyResolution = 16 };
+        static MeshRobustRepair PlateRr(DMesh3 m) => new MeshRobustRepair(m) { ExactResolve = false, SolidifyResolution = 16, NoClusterRepair = true };
 
         // the summed volume of the plates (each box on its own; the open one taken closed)
         static double PlatesVolume(int parts)

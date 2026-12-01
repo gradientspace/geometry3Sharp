@@ -235,6 +235,7 @@ namespace geometry3Sharp.Tests
         {
             DMesh3 reference = Stack(), result = Stack(3);
             var region = MeshRepairMetrics.sample_region(reference, result);
+            region.StrataSource = null;     // (the cache is that of the region path; where the strata hit the solid more often per sample (#2005) they take over and no point is shared)
             var tree = new DMeshAABBTree3(result, true);
             tree.FastWindingNumber(Vector3d.Zero);
             int calls = 0;

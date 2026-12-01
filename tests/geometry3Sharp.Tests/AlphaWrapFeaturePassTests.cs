@@ -131,8 +131,10 @@ namespace geometry3Sharp.Tests
         {
             Assert.False(new MeshRobustRepair(new DMesh3()).AlphaWrapSharpFeatures);
             Func<bool, MeshRobustRepair> run = (on) => {
+                // (SolidifyResolution 16, not 32: the solidify only has to fail for the wrap to run, and the results are the same meshes bit
+                // for bit, off and on; the solidify at 32 took 1.8-3.9 s of each run, #1928)
                 var r = new MeshRobustRepair(MeshRobustRepairTests.ThinPlates(6)) {
-                    RepairF = (m) => new DMesh3(m), ExactResolve = false, SolidifyResolution = 32, WrapRelativeAlpha = 40, WrapRelativeOffset = 400,
+                    RepairF = (m) => new DMesh3(m), ExactResolve = false, SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400,
                     AlphaWrapSharpFeatures = on
                 };
                 // (a not-clean solidify, so the wrap is used: MeshRobustRepairTests.WithUnrepairedContour)
