@@ -660,7 +660,7 @@ namespace g3
             return BoundaryCrossingSweep.HasAnyConflict(arr, in planeRef, segments, allIdx);
         }
 
-        /// <summary>Same as <see cref="HasSegmentConflict"/>, also returning the maximum AVL status-tree height (test hook).</summary>
+        /// <summary>Same as <see cref="HasSegmentConflict(ExactMeshArrangement, in CoplanarPlaneRef, CoplanarEdge[])"/>, also returning the maximum AVL status-tree height (test hook).</summary>
         internal static bool HasSegmentConflict(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge[] segments, out int maxStatusHeight)
         {
             int b = segments.Length;

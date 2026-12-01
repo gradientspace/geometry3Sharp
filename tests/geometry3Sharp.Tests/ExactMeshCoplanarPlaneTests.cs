@@ -1536,15 +1536,34 @@ namespace geometry3Sharp.Tests
                 segs[i] = new CoplanarEdge(arr.VertexPoints[0][2 * i], arr.VertexPoints[0][2 * i + 1], -1, -1, false);
             bool conflict = ExactMeshCoplanarPlane.HasSegmentConflict(arr, in planeRef, segs, out int maxHeight);
             Assert.False(conflict);
-            Assert.InRange(maxHeight, 9, 13); // ceil(log2(513)) = 10 .. AVL bound 1.4405*log2(514) = 12.97
+            Assert.InRange(maxHeight, 10, 12); // ceil(log2(513)) = 10 .. floor(AVL bound 1.4405*log2(514)) = 12
+        }
+
+        [Fact]
+        public void EdgeKeyComparer_SpreadsConsecutiveEdgeKeysOverBuckets()
+        {
+            // Guards the comparer used by CertifyEmbedding: default long.GetHashCode() is a ^ b, which maps the keys of an
+            // ordinary mesh (consecutive vertex ids) onto a handful of values. 30,000 such keys must occupy at least
+            // 20,000 of 65,536 buckets (random hashing expects about 24,000; the default hash gives under 10).
+            var seen = new HashSet<int>();
+            int count = 0;
+            for (int a = 0; a < 10000; ++a)
+                for (int d = 1; d <= 3; ++d) {
+                    long key = ((long)a << 32) | (uint)(a + d);
+                    seen.Add(EdgeKeyComparer.Instance.GetHashCode(key) & 0xFFFF);
+                    ++count;
+                }
+            Assert.Equal(30000, count);
+            Assert.True(seen.Count >= 20000, $"only {seen.Count} distinct buckets for {count} consecutive edge keys");
         }
 
         [Fact]
         public void CertifyEmbedding_ConsecutiveVertexIdRow_FastWithMixingComparer()
         {
             // Blocking #1 regression: row of 4,000 consecutive-ID triangles where default long.GetHashCode()
-            // collapses edge keys (a ^ b) into tiny buckets. With EdgeKeyComparer this completes in ~0.1 s.
-            int n = 4000;
+            // collapses edge keys (a ^ b) into tiny buckets (32,000 triangles: ~28 s with the default comparer, ~1 s with
+            // EdgeKeyComparer). The limit below is the 5 s rule.
+            int n = 32000;
             var m = new DMesh3();
             for (int i = 0; i < n; ++i) {
                 double x = i * 2.0;
@@ -1563,7 +1582,7 @@ namespace geometry3Sharp.Tests
 
             Assert.True(emb.IsEmbedded, "Consecutive row failed: " + emb.Failure);
             Assert.Equal(n, emb.BoundaryLoopCount);
-            Assert.True(sw.Elapsed.TotalSeconds < 3.0, $"Row of {n} triangles took {sw.Elapsed.TotalSeconds:F2} s");
+            Assert.True(sw.Elapsed.TotalSeconds < 5.0, $"Row of {n} triangles took {sw.Elapsed.TotalSeconds:F2} s");
         }
 
         [Fact]
