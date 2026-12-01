@@ -76,6 +76,11 @@ namespace geometry3Sharp.Tests
                     return true;
                 }
                 t = Math.Abs(diff.Dot(normal)) * inv;
+                if (double.IsNaN(t) || double.IsInfinity(t)) {
+                    // (the guard: a far origin against a small triangle overflows the scaled diff, SQ is infinite and passes the t gate)
+                    t = te; b1 = b1e; b2 = b2e;
+                    return true;
+                }
                 if (de != 0 || se != 0) { t = ScaleB(t, de - se); if (double.IsInfinity(t)) t = double.MaxValue; }
             }
             Vector3d cr = diff.Cross(edge2);
@@ -180,10 +185,43 @@ namespace geometry3Sharp.Tests
         static IEnumerable<Vector3d[]> RangeInputs(int seed)
         {
             var r = new Random(seed);
+            // (review of #1997) a far origin against a small triangle: the scaled diff overflows, only the guard of a non-finite t routes it
+            // to the exact t = 2^1000
+            yield return new[] { new Vector3d(Math.Pow(2, -102), Math.Pow(2, -102), Math.Pow(2, 1000)), new Vector3d(0, 0, -1),
+                Vector3d.Zero, new Vector3d(Math.Pow(2, -100), 0, 0), new Vector3d(0, Math.Pow(2, -100), 0) };
             Func<Vector3d> p = () => new Vector3d(r.NextDouble() * 4 - 2, r.NextDouble() * 4 - 2, r.NextDouble() * 4 - 2);
             Func<int, Vector3d, Vector3d> perm = (k, v) => k == 0 ? v : k == 1 ? new Vector3d(v.z, v.x, v.y) : new Vector3d(v.y, v.z, v.x);
-            for (int it = 0; it < 600; ++it) {
-                int kind = it % 6;
+            for (int it = 0; it < 800; ++it) {
+                int kind = it % 8;
+                if (kind == 6) {
+                    // (an origin within 2^-1018 of V0, a shallow ray into the triangle: |Q| is so small that the gates' underflow term
+                    // 2^-1070 is of the size of 9 u SQ and moves the t gate's threshold by about a factor 2)
+                    Vector3d a6 = Vector3d.Zero, b6 = p(), c6 = p();
+                    Vector3d n6 = b6.Cross(c6);
+                    if (!(n6.Length > 0.1)) continue;
+                    n6 = n6.Normalized;
+                    Func<double> sg = () => r.Next(2) == 0 ? 1 : -1;
+                    Vector3d o6 = Math.Pow(2, -1018) * new Vector3d((1 + r.NextDouble()) * sg(), (1 + r.NextDouble()) * sg(), (1 + r.NextDouble()) * sg());
+                    double h6 = o6.Dot(n6);
+                    Vector3d in6 = (b6.Normalized + c6.Normalized).Normalized;
+                    Vector3d d6 = in6 - Math.Sign(h6) * ExactPoint3.ScaleB(r.NextDouble() + 0.5, -r.Next(22, 29)) * n6;
+                    yield return new[] { o6, d6, a6, b6, c6 };
+                    continue;
+                }
+                if (kind == 7) {
+                    // (a huge triangle, largest component about 2^970 .. 2^1000, one edge component 2^-1030 .. 2^-1060 of it: subnormal after
+                    // the scaling by the largest one (the exact route), normal after a scaling by 2^-960 only)
+                    double big = ExactPoint3.ScaleB(1, r.Next(970, 1001));
+                    Vector3d a7 = p() * big;
+                    a7.y = 0;      // (so that the tiny component of the edge is exact: added to a coordinate of size big it would round away)
+                    Vector3d b7 = a7 + new Vector3d((1 + r.NextDouble()) * big, ExactPoint3.ScaleB(r.NextDouble() + 0.5, -r.Next(1030, 1060)) * big, r.NextDouble() * big);
+                    Vector3d c7 = a7 + p() * big;
+                    Vector3d n7 = ((b7 - a7) / big).Cross((c7 - a7) / big);      // (in units of big: the products themselves would overflow)
+                    if (!(n7.Length > 0)) continue;
+                    Vector3d x7 = a7 + 0.3 * (b7 - a7) + 0.3 * (c7 - a7), d7 = (p() + 0.5 * n7.Normalized).Normalized;
+                    yield return new[] { x7 - d7 * big, d7, a7, b7, c7 };
+                    continue;
+                }
                 Vector3d a, b, c, x, d;
                 double scale = 1;
                 if (kind == 0) scale = ScaleB(1, r.Next(960, 1000));

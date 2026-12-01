@@ -165,8 +165,6 @@ namespace g3
             double S = Math.Abs(dir.x) * (Math.Abs(edge1.y * edge2.z) + Math.Abs(edge1.z * edge2.y))
                 + Math.Abs(dir.y) * (Math.Abs(edge1.z * edge2.x) + Math.Abs(edge1.x * edge2.z))
                 + Math.Abs(dir.z) * (Math.Abs(edge1.x * edge2.y) + Math.Abs(edge1.y * edge2.x));
-            // Stryker disable once Equality: >= and > differ only where DdN equals 2^-900 or 2^-26 S exactly; there the double route's bound
-            // holds with equality (the relative error 2^-24 of D . N) and the exact route is exact, both within the documented bounds
             if (!(DdN >= ReliableDdN) || !(DdN >= ShallowRatio * S) || has_subnormal(ref dir) || has_subnormal(ref edge1)
                 || has_subnormal(ref edge2) || has_subnormal(ref diff)) {
                 exact_parameters(ref ray, ref V0, ref V1, ref V2, h == ExactRayTriangle.AtOrigin, bary, out rayT, out b1, out b2);
@@ -192,13 +190,12 @@ namespace g3
                     return true;
                 }
                 rayT = Math.Abs(diff.Dot(ref normal)) * inv;
-                // Stryker disable all: a guard. Past the gates t' |D| is within 2^-23 of |Q . N| / |N| <= |Q| + 2 |E| (the hit lies on the
-                // triangle) with |D| >= 1 and Q . N, SQ finite, so a non-finite t' needs |Q| within an ulp of double.MaxValue after the scaling
+                // (a far origin against a small triangle: the scaled diff overflows, SQ is infinite and passes the t gate as inf <= inf, and
+                // t' is not finite: the exact quotients)
                 if (double.IsNaN(rayT) || double.IsInfinity(rayT)) {
                     exact_parameters(ref ray, ref V0, ref V1, ref V2, false, bary, out rayT, out b1, out b2);
                     return true;
                 }
-                // Stryker restore all
                 if (scaleExp != 0 || dirExp != 0) {
                     rayT = ExactPoint3.ScaleB(rayT, dirExp - scaleExp);      // (one rounding, also for a subnormal t)
                     if (double.IsInfinity(rayT))
@@ -243,7 +240,8 @@ namespace g3
                     || double.IsNaN(b1) || double.IsInfinity(b1) || double.IsNaN(b2) || double.IsInfinity(b2)) {
                     double t;
                     // Stryker disable once Boolean: false computes t as well and discards it, the barycentrics are the same
-                    exact_parameters(ref ray, ref V0, ref V1, ref V2, true, true, out t, out b1, out b2);      // (true: the barycentrics only)
+                    bool skipT = true;
+                    exact_parameters(ref ray, ref V0, ref V1, ref V2, skipT, true, out t, out b1, out b2);      // (skipT: the barycentrics only)
                 }
             }
             return true;
@@ -272,9 +270,6 @@ namespace g3
         // the underflow of its products) against its share of the denominator
         static bool within(double terms, double underflow, double m, double rhs)
         {
-            // Stryker disable once Arithmetic,Equality: the underflow term (2^-1070 or twice that) is below the last bit of a nonzero terms
-            // (the scaled values are normal: a subnormal one takes the exact route first), and where terms is 0 the numerator is exact
-            // and both signs decide alike; <= and < differ only where the bound equals its limit exactly, which the bound allows
             return (terms + underflow) * m <= rhs;
         }
 
@@ -300,8 +295,9 @@ namespace g3
             var DN = dot(D, N);
             rayT = 0;
             b1 = b2 = 0;
-            // Stryker disable once all: not reached (a hit has D . N != 0: a line parallel to the plane or in it meets no closed triangle)
-            if (DN.IsZero) {
+            if (DN.IsZero)
+            // Stryker disable once all: the block is not reached (a hit has D . N != 0: a line parallel to the plane or in it meets no closed triangle)
+            {
                 // (not a hit; not reached)
                 b1 = b2 = 1.0 / 3.0;
                 return;
@@ -343,10 +339,8 @@ namespace g3
             int emin = int.MaxValue;
             for (int i = 0; i < n; ++i) {
                 long bits = BitConverter.DoubleToInt64Bits(pts[i / 3][i % 3]);
-                // Stryker disable once Bitwise: the sign bits an arithmetic shift brings in are masked off by 0x7FF
                 int e = (int)((bits >> 52) & 0x7FF);
                 long frac = bits & 0xFFFFFFFFFFFFFL;
-                // Stryker disable once Assignment: bit 52 of frac is clear, so | and ^ set it alike
                 if (e == 0) exp[i] = -1074; else { frac |= 1L << 52; exp[i] = e - 1075; }
                 // Stryker disable once Equality: bits == 0 is +0, whose sign is not read; and the sign flipped for every coordinate reflects the
                 // ray and the triangle through the origin, which leaves t = -(Q . N) / (D . N) and the barycentric quotients unchanged
@@ -358,8 +352,7 @@ namespace g3
                 r[i] = new System.Numerics.BigInteger[3];
                 for (int j = 0; j < 3; ++j) {
                     int k = 3 * i + j;
-                    // Stryker disable once Conditional: 0 shifted is 0
-                    r[i][j] = mant[k] == 0 ? System.Numerics.BigInteger.Zero : new System.Numerics.BigInteger(mant[k]) << (exp[k] - emin);
+                    r[i][j] = new System.Numerics.BigInteger(mant[k]) << (exp[k] - emin);      // (a zero shifted is zero)
                 }
             }
             return r;
@@ -374,18 +367,13 @@ namespace g3
         static int ScaleExponent(ref Vector3d a, ref Vector3d b, ref Vector3d c)
         {
             double m = Math.Max(MaxAbs(ref a), Math.Max(MaxAbs(ref b), MaxAbs(ref c)));
-            // Stryker disable once Equality,Logical: only m = 0 (a degenerate triangle or a zero direction: no hit reaches the scaling) and
-            // m = double.MaxValue exactly differ
-            if (!(m > 0) || !(m <= double.MaxValue))
+            // Stryker disable once Logical: m = 0 and a non-finite m exclude each other, and no hit reaches either (a degenerate triangle, a
+            // zero direction and a non-finite coordinate are misses), so every form of the || here returns alike
+            if (m == 0 || double.IsNaN(m) || double.IsInfinity(m))
                 return 0;
-            // Stryker disable all: the exponent's bit arithmetic. Any power of two that keeps the scaled values normal and their products in range
-            // gives the same doubles (the scaling is exact, and t and the barycentrics are ratios in which it cancels); the mutants change it by
-            // at most 2^64 or 2^128 (a shift that reads no exponent field takes the subnormal path, which gives the same e below 2^960, and
-            // 2^-960 above it), far from both ends of the range that the gates leave to the double route
             int e = (int)((BitConverter.DoubleToInt64Bits(m) >> 52) & 0x7FF);
             if (e == 0)
                 e = (int)((BitConverter.DoubleToInt64Bits(m * 18446744073709551616.0) >> 52) & 0x7FF) - 64;      // subnormal
-            // Stryker restore all
             return -(e - 1023);
         }
 
