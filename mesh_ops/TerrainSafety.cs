@@ -821,27 +821,25 @@ namespace gs
                 if (len <= maxLength) continue;
                 // lower bound of the edge's distance: midpoint distance minus half the length
                 bool in3d = reach3d && ReachHorizontalInGuaranteed == false;
-                bool split3 = false;
-                if (in3d) {
-                    double r3 = reach + 0.5 * len;
-                    split3 = distance_3d(0.5 * (a + b), r3) <= r3;
-                } else {
-                    double r = reach + 0.5 * a.xy.Distance(b.xy);
-                    split3 = horizontal_distance(0.5 * (a.xy + b.xy), r) <= r;
+                // the length in the metric of the mode (xy: Horizontal, AlongSurface; 3D: Guaranteed) and the midpoint distance, queried
+                // to reach + that length (the margin rule below needs that much; beyond it neither test can split)
+                double l = in3d ? len : a.xy.Distance(b.xy), far = reach + l;
+                double dm = in3d ? distance_3d(0.5 * (a + b), far) : horizontal_distance(0.5 * (a.xy + b.xy), far);
+                bool split = dm <= reach + 0.5 * l;
+                // the margins of the ends: a distance to several sources (a polyline, several crests) is not convex, and the midpoint
+                // test alone does not bound them (#2037); the distance is 1-Lipschitz, which the chord bound needs. Only for an edge
+                // longer than maxLength in the metric (a shorter one is within the bound as it is), and only where it can fire:
+                // margins of at most l put the midpoint within reach + l (d(M) <= (d(A) + d(B)) / 2 + l / 2)
+                if (!split && marginRule && SkipMarginRule == false && l > maxLength && dm <= far) {
+                    double da = Math.Min(in3d ? distance_3d(a, far) : horizontal_distance(a.xy, far), far);
+                    double db = Math.Min(in3d ? distance_3d(b, far) : horizontal_distance(b.xy, far), far);
+                    if ((da - reach) + (db - reach) <= l) { split = true; MarginRuleSplits++; }
                 }
-                if (!split3 && marginRule && SkipMarginRule == false) {
-                    // the margins of the ends: a distance to several sources (a polyline, several crests) is not convex, and the
-                    // midpoint test alone does not bound them (#2037); the distance is 1-Lipschitz, which the chord bound needs
-                    double l = in3d ? len : a.xy.Distance(b.xy), cap = reach + l;
-                    double da = Math.Min(in3d ? distance_3d(a, cap) : horizontal_distance(a.xy, cap), cap);
-                    double db = Math.Min(in3d ? distance_3d(b, cap) : horizontal_distance(b.xy, cap), cap);
-                    if ((da - reach) + (db - reach) <= l) { split3 = true; MarginRuleSplits++; }
-                }
-                if (!split3) continue;
-                DMesh3.EdgeSplitInfo split;
-                if (mesh.SplitEdge(eid, out split) != MeshResult.Ok) continue;
-                queue.Enqueue(eid); queue.Enqueue(split.eNewBN); queue.Enqueue(split.eNewCN);
-                if (split.eNewDN >= 0) queue.Enqueue(split.eNewDN);
+                if (!split) continue;
+                DMesh3.EdgeSplitInfo info;
+                if (mesh.SplitEdge(eid, out info) != MeshResult.Ok) continue;
+                queue.Enqueue(eid); queue.Enqueue(info.eNewBN); queue.Enqueue(info.eNewCN);
+                if (info.eNewDN >= 0) queue.Enqueue(info.eNewDN);
             }
             return mesh;
         }
@@ -858,7 +856,8 @@ namespace gs
             // len^2 / (8 SafetyDistance), which let a chord of that length go Tolerance^2 / (2 SafetyDistance) further, and
             // 0.134 SafetyDistance where the cap below applied for a Tolerance above SafetyDistance / 8); a chord inside a
             // triangle crossed by the line, V inside and A, B outside, is at most that length (#2037): VA and VB have a point at
-            // distance SafetyDistance, so they are split down to it; if AB is too (or is no longer), |PQ| <= max(|VA|, |VB|, |AB|);
+            // distance SafetyDistance, so they are split down to it; if AB is too (or is no longer), |PQ| <= max(|VA|, |VB|, |AB|)
+            // (in Horizontal mode the lengths in xy: the split length is the 3D one, at least the xy one);
             // if AB is longer and not split, the margins of A and B beyond the distance add up to more than |AB| (the refinement
             // splits it otherwise, refine_near_sources), and the distance to any set of sources is 1-Lipschitz, so |PA| >= the margin
             // of A, |QB| >= that of B: |PQ| <= |VA| + |VB| - |PA| - |QB| < 2 maxLength - |AB| < maxLength. The sagitta bound holds
