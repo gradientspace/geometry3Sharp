@@ -1409,17 +1409,23 @@ namespace geometry3Sharp.Tests
         public void Safety_UpperBound_PinnedBits()
         {
             // the samples along a segment, without storing them: the same bound as with the array they were in before. Those bits are of
-            // the refinement in queue order (RefineInQueueOrder); the longest-first refinement of #2044 gives another terrain and its own bits
-            foreach (bool queueOrder in new[] { true, false }) {
+            // the refinement in queue order (RefineInQueueOrder) with the certificate on the refined terrain (CertifyOnRefinedTerrainForTests);
+            // the longest-first refinement of #2044 gives its own bits. The certificate mesh of #2068 (M) leaves 164 segments uncertified at a fixed
+            // S of 3 here (its bits pinned with SkipRefinedTerrainFallbackForTests); by default an uncertified M is followed by the certificate on the
+            // refined terrain, whose result is reported: the bits of the refined terrain path, 38 segments uncertified
+            foreach (var (queueOrder, onRefined, skipFallback) in new[] { (true, true, false), (false, true, false), (false, false, false), (false, false, true) }) {
                 var sl = Safety(Guaranteed);
                 sl.ExcessTolerance = 0.05;
                 sl.SteinerPoints = 3;
                 sl.MaxSteinerPoints = 3;
                 sl.RefineInQueueOrder = queueOrder;
+                sl.CertifyOnRefinedTerrainForTests = onRefined;
+                sl.SkipRefinedTerrainFallbackForTests = skipFallback;
                 Assert.True(Compute(sl));
-                Assert.Equal(queueOrder ? 4593529488071912896 : 4588032233255884672, BitConverter.DoubleToInt64Bits(sl.MaxExcess));
+                Assert.Equal(queueOrder ? 4593529488071912896 : skipFallback ? 4591798253074661312 : 4588032233255884672, BitConverter.DoubleToInt64Bits(sl.MaxExcess));
                 Assert.Equal(4579305932377577984, BitConverter.DoubleToInt64Bits(sl.Excess[0][sl.Excess[0].Count - 1]));
-                Assert.Equal(queueOrder ? 70 : 38, sl.UncertifiedSegments);
+                Assert.Equal(queueOrder ? 70 : skipFallback ? 164 : 38, sl.UncertifiedSegments);
+                Assert.Equal(skipFallback, !ReferenceEquals(sl.CertificateMesh, sl.RefinedTerrain));
             }
         }
 

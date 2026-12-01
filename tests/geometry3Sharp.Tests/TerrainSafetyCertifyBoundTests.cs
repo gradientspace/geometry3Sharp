@@ -107,7 +107,7 @@ namespace geometry3Sharp.Tests
             safety.SourcePoints.Add(new Vector3d(3.5, 0.5, 0));
             Assert.True(safety.Compute(), safety.Error);
             Assert.Equal(3, safety.UsedSteinerPoints);
-            Assert.Equal(safety.RefinedTerrain.TriangleCount, safety.ReachableTriangles);
+            Assert.Equal(safety.CertificateMesh.TriangleCount, safety.ReachableTriangles);
             Assert.Equal(safety.relaxation_bound(3), (double)safety.CertifyRelaxations);
         }
 

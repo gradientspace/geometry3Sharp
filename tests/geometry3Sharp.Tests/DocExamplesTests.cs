@@ -1100,6 +1100,23 @@ namespace geometry3Sharp.Tests
             for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
         }
 
+        // scenario S4 (#1786): union of two spheres -> CrossField -> QuadRemesher with the field given (edges well below the target)
+        [Fact]
+        public void QuadRemeshExample_CrossFieldThenQuads_IsAClosedQuadMesh()
+        {
+            QuadRemesher qr = QuadRemeshExample.CrossFieldThenQuads(out CrossField field);
+            Assert.NotNull(qr);
+            Assert.Equal(CrossFieldStatus.Success, field.Status);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(qr.Mesh));
+            Assert.Equal(QuadRemeshStatus.Success, qr.Status);
+            PolyMeshMetrics metrics = PolyMeshMetrics.Compute(qr.Result);
+            Assert.True(metrics.IsManifold);
+            Assert.Equal(0, metrics.BoundaryVertices);
+            Assert.Equal(2, metrics.EulerCharacteristic);
+            Assert.True(metrics.QuadFraction > 0.75);
+            for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
+        }
+
         [Fact]
         public void ProfileToSolidExample_MeshesExtrudesCutsAndImproves()
         {
