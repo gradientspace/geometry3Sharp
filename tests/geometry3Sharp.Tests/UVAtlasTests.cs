@@ -121,7 +121,7 @@ namespace geometry3Sharp.Tests
             return cube;
         }
 
-        static DMesh3 Append(params DMesh3[] meshes)
+        internal static DMesh3 Append(params DMesh3[] meshes)
         {
             var all = new DMesh3();
             double x = 0;
