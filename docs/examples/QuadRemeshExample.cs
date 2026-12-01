@@ -58,5 +58,39 @@ namespace g3.Examples
             qr.Compute();
             return qr;
         }
+
+        /// <summary>
+        /// The chain of scenario S4 (#1786): a Boolean result with small angles (two unit boxes, the second turned by 3 degrees, united: 3 degree creases and slivers) is remeshed to
+        /// edges at half the quad target with the safe preset (no slivers or self-intersections), its cross field is computed on its own, and the quad remesher gets that field. The field belongs to
+        /// the mesh it was computed on, so the remesher cannot run a second time on a refined copy (it does that for its own field): give it a mesh whose edges are well below the
+        /// target, as here, or leave Field null and let it refine a coarse closed input itself. Success on a closed input means a closed result; NoFaces says why not.
+        /// </summary>
+        public static QuadRemesher CrossFieldThenQuads(out CrossField field)
+        {
+            DMesh3 box = new GridBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(new Vector3d(-0.5, -0.5, -0.5), new Vector3d(0.5, 0.5, 0.5))), EdgeVertices = 5 }.Generate().MakeDMesh();
+            DMesh3 turned = new DMesh3(box);
+            MeshTransforms.Rotate(turned, Vector3d.Zero, new Quaternionf(Vector3f.AxisZ, 3.0f));
+            var union = new ExactMeshBoolean(box, turned, ExactMeshBoolean.Operations.Union);
+            field = null;
+            if (!union.Compute())
+                return null;
+
+            DMesh3 mesh = new DMesh3(union.Result);
+            var remesher = new Remesher(mesh);
+            remesher.ApplySafePreset();
+            remesher.SetProjectionTarget(MeshProjectionTarget.Auto(union.Result));
+            remesher.SetTargetEdgeLength(0.05);
+            MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, 30);
+            for (int pass = 0; pass < 8; ++pass)
+                remesher.BasicRemeshPass();
+
+            field = new CrossField(mesh) { AlignCreases = true, CreaseAngleDegrees = 30 };
+            field.Compute();
+            if (!field.Success)
+                return null;
+            var qr = new QuadRemesher(mesh) { TargetEdgeLength = 0.1, PreserveCreases = true, Field = field };
+            qr.Compute();
+            return qr;
+        }
     }
 }
