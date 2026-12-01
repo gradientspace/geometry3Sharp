@@ -394,6 +394,21 @@ namespace gs
         /// <summary> MeasureLostArea: LostArea divided by the area of the input (NaN if not measured or the input has no area); 0 for a result that covers the whole input </summary>
         public double LostAreaShare = double.NaN;
         /// <summary>
+        /// The number of closed components the exact resolve removed before the union as of numerically zero volume (#1983): closed
+        /// components whose mean thickness (2 |V| / A) is below one unit in the last place of their largest coordinate (the rule of #1067,
+        /// which the rounding repair applies to the components of its result, here applied to the resolve's input, where it was bypassed:
+        /// such a component is united with the rest before the rounding repair sees it) are removed and counted here. Real solids, however
+        /// thin, are kept unless their coordinates cannot resolve their thickness. The typical case is an open sheet that the repair stage
+        /// capped with a flat fill: exactly flat in one frame, a sub-ulp sliver in a rotated one, whose fate then depended on the frame.
+        /// As in the rounding repair (#985), nothing is removed if every triangle of the resolve's input would go.
+        /// Set where the result comes from the exact resolve (also the ScaleDisparity result it returns with Apply() false), 0 otherwise,
+        /// eg where the repair stage's result is clean and no resolve runs. Apply(), ResultReason and NotCleanReason are unchanged by it;
+        /// the area they covered, in the caller's units squared, is ThinComponentsArea (both sides counted)
+        /// </summary>
+        public int ThinComponentsRemoved;
+        /// <summary> the area of the components ThinComponentsRemoved counts, in the caller's units squared (0 if none) </summary>
+        public double ThinComponentsArea;
+        /// <summary>
         /// MeasureLostArea: the part of LostArea that lies outside the result's solid (#1479): at the lost samples where the generalized winding number
         /// of the result is at most 1/2. Lost surface inside the solid (an interior wall, the contact face of touching parts, a part inside a part) is
         /// dropped by the definition of the solid's boundary; lost surface outside it is gone (the part of an open sheet through a solid that sticks out,
@@ -959,6 +974,8 @@ namespace gs
             TopologyChanged = false;
             GenusBefore = GenusAfter = double.NaN;
             ExactResolveRoundsUsed = 0;
+            ThinComponentsRemoved = 0;
+            ThinComponentsArea = 0;
             ExactResolveSelfIntersections.Clear();
             ExactRoundingEdits.Clear();
             ExactResolveRounding = SeparatedRounding = null;
@@ -1164,6 +1181,8 @@ namespace gs
                     Mesh = scaleOnly;
                     UsedExactResolve = true;
                     UsedInput = scaleOnlyFromInput;
+                    ThinComponentsRemoved = scaleOnlyThin;
+                    ThinComponentsArea = scaleOnlyThinArea;
                     ResultReason = ScaleDisparity;
                     TopologyChanged = false;
                     GenusBefore = GenusAfter = double.NaN;
@@ -1451,6 +1470,11 @@ namespace gs
         // the exact resolve that is clean but for that (null: none), and whether it came from the input
         DMesh3 scaleOnly;
         bool scaleOnlyFromInput;
+        // tests: if set, every resolve appends the thickness of each closed component of its input in ulps (DropThinComponents)
+        internal List<double> ZeroVolumeUlpsLog;
+        // the counts of DropThinComponents for the scaleOnly result (ThinComponentsRemoved, ThinComponentsArea)
+        int scaleOnlyThin;
+        double scaleOnlyThinArea;
 
         /// <summary>
         /// the input's solid, for an input that is unwelded or whose triangles disagree in orientation (#1548), else null (the input itself is the
@@ -2039,6 +2063,9 @@ namespace gs
             add_phase("exact.orient", timer.ElapsedMilliseconds); timer.Restart();
             if (orientByInput && flipped == 0)
                 return null;        // the same orientation as before: the same result (ExactResolveReason kept)
+            // closed components of numerically zero volume (#1983, the rule of #1067), eg an open sheet that the repair stage capped with a
+            // flat fill: exactly flat in one frame, a sub-ulp sliver in a rotated one, so its fate depended on the frame
+            m = DropThinComponents(m, out int thin, out double thinArea, ZeroVolumeUlpsLog);
             bool closed = ExactMeshBoolean.IsWindingClosed(m);
             add_phase("exact.closed", timer.ElapsedMilliseconds); timer.Restart();
             if (closed == false) {
@@ -2183,14 +2210,81 @@ namespace gs
                     if (scaleOnly == null) {
                         scaleOnly = res;
                         scaleOnlyFromInput = from == input;
+                        scaleOnlyThin = thin;
+                        scaleOnlyThinArea = thinArea * frameAreaBack();
                     }
                     ExactResolveReason = ScaleDisparity;
                     return null;
                 }
                 ExactResolveReason = "";
+                ThinComponentsRemoved = thin;
+                ThinComponentsArea = thinArea * frameAreaBack();
                 return res;
             }
             return null;
+        }
+
+        // the area of the working frame in the caller's units (the frame scales lengths by frameScale)
+        double frameAreaBack() { return 1 / (frameScale * frameScale); }
+
+        /// <summary>
+        /// m without its closed connected components of numerically zero volume (#1983): MeshRoundingRepair.numerically_zero_volume, the rule
+        /// of #1067 with its threshold of one unit in the last place (2 |V| / area below ulp of the component's largest coordinate, decided
+        /// exactly; not decided, so kept, where that threshold is zero or subnormal, eg coordinates near 1e-110 whose volume underflows). The
+        /// rounding repair removes such components of its result untouched by any edit; here the rule is applied to the resolve's input, where
+        /// a component is united with the rest before the rounding repair sees it. Open components are never removed (they may close the rest
+        /// by position). As the rounding repair with KeepWhenEmptied (#985, which ExactMeshBoolean sets where an input is itself thin): if every
+        /// triangle of m would go, nothing is removed, and m is resolved as before. m itself if nothing goes.
+        /// zeroVolumeUlps (tests): the thickness 2 |V| / area of each closed component, in units in the last place of its largest coordinate.
+        /// </summary>
+        internal DMesh3 DropThinComponents(DMesh3 m, out int removed, out double removedArea, List<double> zeroVolumeUlps = null)
+        {
+            removed = 0;
+            removedArea = 0;
+            if (m.TriangleCount == 0)
+                return m;
+            var comps = new MeshConnectedComponents(m);
+            comps.FindConnectedT();
+            var drop = new List<int>();
+            foreach (var comp in comps.Components) {
+                bool open = false;
+                foreach (int t in comp.Indices) {
+                    Index3i te = m.GetTriEdges(t);
+                    open |= m.IsBoundaryEdge(te.a) || m.IsBoundaryEdge(te.b) || m.IsBoundaryEdge(te.c);
+                }
+                if (open)
+                    continue;
+                // the sums of MeshRoundingRepair.measure_components_before (relative to the component's first vertex), which
+                // numerically_zero_volume takes: the computed area, the volume, the sum of the products of the distances and the largest coordinate
+                var list = new List<int>(comp.Indices);
+                Vector3d o = m.GetVertex(m.GetTriangle(list[0]).a), a = Vector3d.Zero, b = Vector3d.Zero, d = Vector3d.Zero;
+                double area = 0, volume = 0, tripleNorms = 0, largest = 0;
+                foreach (int t in list) {
+                    m.GetTriVertices(t, ref a, ref b, ref d);
+                    area += 0.5 * (b - a).Cross(d - a).Length;
+                    volume += (a - o).Dot((b - o).Cross(d - o)) / 6;
+                    tripleNorms += (a - o).Length * (b - o).Length * (d - o).Length;
+                    largest = Math.Max(largest, Math.Max(a.MaxAbs, Math.Max(b.MaxAbs, d.MaxAbs)));
+                }
+                zeroVolumeUlps?.Add(2 * Math.Abs(volume) / area / MeshRobustRepairLostArea.Ulp(largest));
+                if (MeshRoundingRepair.numerically_zero_volume(m, list, volume, area, largest, tripleNorms)) {
+                    drop.AddRange(list);
+                    removed++;
+                    removedArea += area;
+                }
+            }
+            if (removed > 0 && drop.Count == m.TriangleCount) {
+                // (every triangle would go: kept, as the rounding repair's KeepWhenEmptied)
+                removed = 0;
+                removedArea = 0;
+                return m;
+            }
+            if (removed == 0)
+                return m;
+            var copy = new DMesh3(m);
+            foreach (int t in drop)
+                copy.RemoveTriangle(t, true, false);
+            return new DMesh3(copy, true);
         }
 
         // sets TopologyChanged, GenusBefore and GenusAfter for the exact resolve of from into res (judged only if from
