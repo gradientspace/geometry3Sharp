@@ -236,12 +236,19 @@ namespace g3
         /// Returns zero arrays if exact Volume == [0, 0], or zero values with PositiveInfinity bounds on active vertices
         /// when the volume interval straddles 0 (or throws InvalidOperationException if first moment was not computed).
         /// </summary>
+        // the message of a moment getter without the moment: after a failed Compute() its Error, not the advice to set the flag (#1786)
+        string not_computed(string moment, string flag)
+        {
+            if (Error != null) return moment + " moment is not available: the last Compute() failed (" + Error + ").";
+            return moment + " moment was not computed; set " + flag + " = true and call Compute() first.";
+        }
+
         public Vector3d[][] CenterOfMassGradient(int axis, out Vector3d[][] bound)
         {
             if (axis < 0 || axis > 2)
                 throw new ArgumentOutOfRangeException(nameof(axis));
             if (cachedM1AccNorm == null || cachedVAccNorm == null || Gradient == null)
-                throw new InvalidOperationException("First moment was not computed; set ComputeFirstMoment = true and call Compute() first.");
+                throw new InvalidOperationException(not_computed("First", "ComputeFirstMoment"));
 
             int nm = cachedVAccNorm.Length;
             var res = new Vector3d[nm][];
@@ -287,7 +294,7 @@ namespace g3
             if (component < 0 || component > 5)
                 throw new ArgumentOutOfRangeException(nameof(component));
             if (cachedM2AccNorm == null || cachedM1AccNorm == null || cachedVAccNorm == null || Gradient == null)
-                throw new InvalidOperationException("Second moment was not computed; set ComputeSecondMoment = true and call Compute() first.");
+                throw new InvalidOperationException(not_computed("Second", "ComputeSecondMoment"));
 
             int a = CompA[component], b = CompB[component];
             int nm = cachedVAccNorm.Length;
@@ -337,7 +344,7 @@ namespace g3
             if (component < 0 || component > 5)
                 throw new ArgumentOutOfRangeException(nameof(component));
             if (cachedM2AccNorm == null || cachedM1AccNorm == null || cachedVAccNorm == null || Gradient == null)
-                throw new InvalidOperationException("Second moment was not computed; set ComputeSecondMoment = true and call Compute() first.");
+                throw new InvalidOperationException(not_computed("Second", "ComputeSecondMoment"));
             if (component >= 3) {
                 // Off-diagonal inertia I_ab = -M2_cm_ab
                 Vector3d[][] mGrad = CentralSecondMomentGradient(component, out bound);

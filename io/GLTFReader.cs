@@ -87,11 +87,14 @@ namespace g3
 
         /// <summary>
         /// Read a .gltf or .glb file from stream (read to the end) and append one mesh per mesh instance to builder.
-        /// Of options only AllowNonFiniteCoordinates is used. Does not throw.
+        /// Of options only AllowNonFiniteCoordinates is used. Does not throw. On an error nothing is appended: every instance is read and
+        /// checked (mesh index, accessors, unsigned integer index types, finite positions) before the first mesh.
         /// </summary>
         public IOReadResult Read(Stream stream, ReadOptions options, IMeshBuilder builder)
         {
             readOptions = options;
+            if (stream == null) return new IOReadResult(IOCode.FileAccessError, "error reading glTF: the stream is null");
+            if (builder == null) return new IOReadResult(IOCode.GenericReaderError, "error reading glTF: the builder is null");
             try {
                 return read(stream, builder);
             } catch (Exception e) {
@@ -171,6 +174,8 @@ namespace g3
                     instances.Add(new KeyValuePair<int, Affine3d>(i, Affine3d.Identity));
             }
 
+            // every instance is read and checked before the first mesh is appended: a failure leaves nothing in the builder (it kept
+            // the meshes before the failing instance, and a half-built one for a non-finite position, #1786)
             Dictionary<int, List<Primitive>> cache = new Dictionary<int, List<Primitive>>();
             foreach (var instance in instances) {
                 int mi = instance.Key;
@@ -185,9 +190,17 @@ namespace g3
                     }
                     cache[mi] = prims;
                 }
-                append_mesh(prims, ApplyNodeTransforms ? instance.Value : Affine3d.Identity,
-                    get_string(meshes[mi] as Dictionary<string, object>, "name", null), builder);
+                Affine3d xform = ApplyNodeTransforms ? instance.Value : Affine3d.Identity;
+                foreach (Primitive p in prims)
+                    foreach (Vector3d q in p.Positions) {
+                        Vector3d pos = xform.TransformPoint(q);
+                        if (ReadOptions.RejectsPosition(readOptions, pos.x, pos.y, pos.z))
+                            return new IOReadResult(IOCode.FileParsingError, "error reading glTF: " + ReadOptions.NonFinitePosition(pos.x, pos.y, pos.z).message);
+                    }
             }
+            foreach (var instance in instances)
+                append_mesh(cache[instance.Key], ApplyNodeTransforms ? instance.Value : Affine3d.Identity,
+                    get_string(meshes[instance.Key] as Dictionary<string, object>, "name", null), builder);
             return IOReadResult.Ok;
         }
 
@@ -366,7 +379,12 @@ namespace g3
 
                 int[] indices;
                 if (p.ContainsKey("indices")) {
-                    double[] idx = read_accessor(to_int(p["indices"]), 1);
+                    // the indices must be unsigned integers (glTF 2.0 3.7.2.1): a float index was truncated (2.7 -> 2), NaN read as 0 (#1786)
+                    List<object> accs = get_list(root, "accessors");
+                    int ia = to_int(p["indices"]);
+                    if (ia >= 0 && ia < accs.Count && !is_index_type(get_int(accs[ia] as Dictionary<string, object>, "componentType", 5126)))
+                        throw new FormatException("index accessor " + ia + " has componentType " + get_int(accs[ia] as Dictionary<string, object>, "componentType", 5126) + ", not an unsigned integer type");
+                    double[] idx = read_accessor(ia, 1);
                     indices = new int[idx.Length];
                     for (int i = 0; i < idx.Length; ++i)
                         indices[i] = MathUtil.ToIntSaturating(idx[i]);
@@ -449,6 +467,8 @@ namespace g3
                 if (sparseCount < 0 || sparseCount > count)
                     throw new FormatException("sparse accessor count " + sparseCount + " is outside 0 .. " + count);
                 idxType = get_int(sIdx, "componentType", 5125);
+                if (!is_index_type(idxType))      // (a float index was truncated, NaN read as 0, #1786)
+                    throw new FormatException("sparse accessor indices have componentType " + idxType + ", not an unsigned integer type");
                 locate_view(get_int(sIdx, "bufferView", -1), get_int(sIdx, "byteOffset", 0), sparseCount, 1, component_size(idxType), -1, out dummyBuffer, out dummyStart, out dummyStride);
                 locate_view(get_int(sVal, "bufferView", -1), get_int(sVal, "byteOffset", 0), sparseCount, nComponents, compSize, -1, out dummyBuffer, out dummyStart, out dummyStride);
             }
@@ -569,6 +589,8 @@ namespace g3
 
 
         ReadOptions readOptions;
+
+        static bool is_index_type(int componentType) { return componentType == 5121 || componentType == 5123 || componentType == 5125; }
 
         void append_mesh(List<Primitive> prims, Affine3d xform, string name, IMeshBuilder builder)
         {

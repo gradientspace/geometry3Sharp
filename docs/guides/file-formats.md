@@ -33,7 +33,7 @@ if (mesh != null) {
 | `.xyz` | yes | yes | ASCII point cloud (`x y z` or `x y z nx ny nz`), vertex-only `DMesh3` |
 | `.ply` | yes | yes | ASCII & binary (LE/BE read, LE write); normals, colors, UVs, point sets |
 | `.3mf` | yes | yes | Core spec; build items, components, transforms; converts to mm by default |
-| `.glb` / `.gltf` | yes | yes | glTF 2.0; node transforms applied, primitives as face groups, normals/colors/UVs |
+| `.glb` / `.gltf` | yes | yes | glTF 2.0; node transforms applied, primitives as face groups, normals/colors/UVs; on an error nothing is appended to the builder (#1786); indices must be unsigned integer accessors |
 
 ### Precision, Units & Large Coordinates (UTM)
 
