@@ -26,6 +26,37 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // a closed slab x0 .. x0 + lx, y y0 .. y0 + ly, z z0 .. z0 + t, its faces split into k strips along x (the review of #2001: each fan of
+        // a strip covers about 1/k of the component's area)
+        internal static DMesh3 StripSlab(double x0, double lx, double y0, double ly, double z0, double t, int k)
+        {
+            var m = new DMesh3();
+            var ring = new int[k + 1, 4];
+            for (int i = 0; i <= k; ++i) {
+                double x = x0 + lx * i / k;
+                ring[i, 0] = m.AppendVertex(new Vector3d(x, y0, z0)); ring[i, 1] = m.AppendVertex(new Vector3d(x, y0 + ly, z0));
+                ring[i, 2] = m.AppendVertex(new Vector3d(x, y0 + ly, z0 + t)); ring[i, 3] = m.AppendVertex(new Vector3d(x, y0, z0 + t));
+            }
+            for (int i = 0; i < k; ++i)
+                for (int j = 0; j < 4; ++j) {
+                    int a = ring[i, j], b = ring[i + 1, j], c = ring[i + 1, (j + 1) % 4], d = ring[i, (j + 1) % 4];
+                    m.AppendTriangle(a, b, c); m.AppendTriangle(a, c, d);
+                }
+            m.AppendTriangle(ring[0, 0], ring[0, 1], ring[0, 2]); m.AppendTriangle(ring[0, 0], ring[0, 2], ring[0, 3]);
+            m.AppendTriangle(ring[k, 0], ring[k, 2], ring[k, 1]); m.AppendTriangle(ring[k, 0], ring[k, 3], ring[k, 2]);
+            if (Invariance.Volume(m) < 0) m.ReverseOrientation(false);
+            return m;
+        }
+        internal static DMesh3 StripSlabY(double x0, double lx, double y0, double t, double z0, double lz, int k)
+        {
+            DMesh3 m = StripSlab(x0, lx, z0, lz, y0, t, k);
+            // (swap y and z: the slab built thin in z, turned to be thin in y)
+            foreach (int v in m.VertexIndices()) { var p = m.GetVertex(v); m.SetVertex(v, new Vector3d(p.x, p.z, p.y)); }
+            m.ReverseOrientation(false);
+            if (Invariance.Volume(m) < 0) m.ReverseOrientation(false);
+            return m;
+        }
+
         // the union: the box and the plate's part above it, 960 + 12 x 0.002 x 5
         const double BoxThinPlateUnion = 960.12;
 
@@ -72,6 +103,43 @@ namespace geometry3Sharp.Tests
             Assert.True(m.IsClosed());
             // (on master 1.0000333 for the slab: two thirds of its 1e-4 lost)
             Assert.Equal(1 + slabVolume, Invariance.Volume(m), 12);
+        }
+
+        [Theory]
+        // a 1 x 1 x 3e-5 slab next to the unit box, split into 10 and 20 strips (each collapse within a per-collapse bound): the cleanup's
+        // budget for the component (its mean thickness changes by at most L = sqrt(DegenerateAreaFactor) diag in all, about 3.3e-6 here) keeps
+        // all but 11 % of its volume (on master about half was lost). (With 20 strips the partial collapses leave a self-intersection, as
+        // the collapses on master did; the cleanup does not handle those, the exact resolve of MeshRobustRepair does)
+        [InlineData(10)]
+        [InlineData(20)]
+        public void StripSlab_TheCleanupAlone_KeepsAllButTheBudget(int k)
+        {
+            DMesh3 m = Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5));
+            DMesh3 slab = StripSlab(2, 1, 0, 1, 0.5 - 1.5e-5, 3e-5, k);
+            double slabVolume = Invariance.Volume(slab);
+            MeshEditor.Append(m, slab);
+            new MeshPostRepairCleanup(m).Apply();
+            Assert.True(m.IsClosed());
+            double lost = (1 + slabVolume - Invariance.Volume(m)) / slabVolume;
+            Assert.InRange(lost, -1e-9, 0.12);
+            if (k == 10)
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+        }
+
+        [Fact]
+        public void StripPlate_TheRepairKeepsAllButTheBudget()
+        {
+            // the #2001 scale: a 12 x 0.0005 x 6 plate through the top of the 16 x 10 x 6 box, split into 10 strips (on master 59 % of its part
+            // above the box lost): the budget L A / 2 (L = 1e-6 of the diagonal, A the plate's area 144) bounds the loss by 1.4e-3, 4.7 % of
+            // that part's 0.03; clean
+            DMesh3 m = Box(new Vector3d(8, 5, 3), new Vector3d(8, 5, 3));
+            MeshEditor.Append(m, StripSlabY(2, 12, 4.99, 0.0005, 5, 6, 10));
+            var r = new MeshRobustRepair(m);
+            Assert.True(r.Apply(), r.ResultReason);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Mesh));
+            double above = 12 * 0.0005 * 5;
+            double lost = (960 + above - Invariance.Volume(r.Mesh)) / above;
+            Assert.InRange(lost, -1e-6, 0.047);
         }
     }
 }

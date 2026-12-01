@@ -31,25 +31,50 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        // the ratio of a slab's side-face collapse is linear in its thickness: 0.5025 at 1e-5, so 1 at 1.99e-5. Just below (1.9e-5: 0.955) the
-        // collapses run (and change the slab's volume by two thirds, as before the guard); just above (2.1e-5: 1.055) all are refused and the
-        // volume is kept
-        [InlineData(1.9e-5, 0.955, false)]
-        [InlineData(2.1e-5, 1.055, true)]
-        public void TheGuard_DecidesAtRatioOne(double t, double ratio, bool refused)
+        // the budget is per component over the whole Apply: the slab's four side-face collapses add up. Each reads 0.5025 at a thickness of
+        // 1e-5 (linear in it), so the four reach 1 at 4.97e-6. Just below (4.7e-6: the running ratios 0.236, 0.472, 0.709, 0.945) all four
+        // run and the slab loses two thirds of its volume, as before the guard; just above (5.2e-6: 0.261, 0.523, 0.784, then 1.046) the
+        // fourth is refused and the slab keeps half
+        [InlineData(4.7e-6, 0.945, 0)]
+        [InlineData(5.2e-6, 1.046, 2)]
+        public void TheGuard_DecidesAtRatioOne_OverTheComponentsCollapses(double t, double last, int refused)
         {
             DMesh3 m = BoxAndSlab(t);
             double before = Invariance.Volume(m);
             var c = Clean(m);
-            Assert.NotEmpty(c.VolumeGuardRatios);
-            // (the end that keeps the volume best; a refusal ends the attempt, the other end, which reads twice that, is not tried)
-            Assert.All(c.VolumeGuardRatios, x => Assert.InRange(x, 0.99 * ratio, 1.01 * ratio));
-            Assert.Equal(refused, c.RefusedVolumeCollapses > 0);
-            if (refused)
-                Assert.Equal(before, Invariance.Volume(m), 14);
-            else
-                Assert.Equal(before - 2.0 / 3 * t, Invariance.Volume(m), 9);
+            Assert.Equal(4, c.VolumeGuardRatios.Count);
+            Assert.InRange(c.VolumeGuardRatios[3], 0.99 * last, 1.01 * last);
+            Assert.Equal(refused, c.RefusedVolumeCollapses);
+            Assert.Equal(before - (refused == 0 ? 2.0 / 3 : 0.5) * t, Invariance.Volume(m), 12);
             Assert.True(m.IsClosed());
+        }
+
+        [Fact]
+        public void TheBudget_IsKeptOverThePasses()
+        {
+            // a 1 x 1 x 5e-6 slab in 3 strips: the budget spent in the first pass is not refilled in the later ones (the components and their
+            // spent volume are taken once per Apply): 4 needles refused, 9 fixed. With the budget reset per pass, the needles first met in a
+            // later pass got a fresh budget: 2 refused, 18 fixed
+            var m = new DMesh3();
+            MeshEditor.Append(m, Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5)));
+            MeshEditor.Append(m, NeedleVolumeGuardTests.StripSlab(2, 1, 0, 1, 0.5 - 2.5e-6, 5e-6, 3));
+            var c = Clean(m);
+            Assert.Equal(4, c.RefusedVolumeCollapses);
+            Assert.Equal(9, c.FixedDegenerate);
+            Assert.True(m.IsClosed());
+        }
+
+        [Fact]
+        public void ARefusedNeedle_IsCountedOnce_NotFlippedBackAndForth()
+        {
+            // the 2.1e-5 slab: each of its first collapses already reads 1.06, so all are refused. Its 8 needles (the triangles of the
+            // refused edges) are counted once each, and neither tried again nor flipped in the later passes (FixedDegenerate 0; it was 80)
+            DMesh3 m = BoxAndSlab(2.1e-5);
+            double before = Invariance.Volume(m);
+            var c = Clean(m);
+            Assert.Equal(8, c.RefusedVolumeCollapses);
+            Assert.Equal(0, c.FixedDegenerate);
+            Assert.Equal(before, Invariance.Volume(m), 14);
         }
 
         [Fact]
@@ -94,10 +119,10 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Reuse_AnotherMesh_TheComponentAreasAreItsOwn()
         {
-            // one instance, first on the 1.9e-5 slab (24 triangles: the guard computes its component areas, the collapses run), then on a mesh
+            // one instance, first on the 4.7e-6 slab (24 triangles: the guard computes its component areas, the collapses run), then on a mesh
             // of 36 triangles whose plate has the triangle ids 24 to 35: the guard reads that mesh's areas (refused, the volume kept), as a new
             // instance does
-            var c = new MeshPostRepairCleanup(BoxAndSlab(1.9e-5));
+            var c = new MeshPostRepairCleanup(BoxAndSlab(4.7e-6));
             c.Apply();
             Assert.Equal(0, c.RefusedVolumeCollapses);
             DMesh3 second = Box(new Vector3d(8, 5, 3), new Vector3d(8, 5, 3));
