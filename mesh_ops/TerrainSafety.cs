@@ -602,7 +602,7 @@ namespace gs
             Lines.Clear(); Excess.Clear(); OutlierVertices.Clear();
             segments = null;
             MaxExcess = 0; UncertifiedSegments = 0; MinLineDistance = 0; Certified = false; DistanceGuaranteed = false; UsedSteinerPoints = 0;
-            CertifyRelaxations = 0; CertifyBudgetExhausted = false; MarginRuleSplits = 0;
+            CertifyRelaxations = 0; CertifyBudgetExhausted = false; MarginRuleSplits = 0; ReachableTriangles = 0;
             RefinedTerrain = null; RemeshedTerrain = null; Geodesic = null;
             MinLineGeodesic = double.NaN; LinePointsBelowSafetyDistance = 0; AlongSurfaceMeasured = false;
         }
@@ -923,6 +923,8 @@ namespace gs
         double seedBound;
         /// <summary> (tests) build the certificate's AABB tree in every pass, as before #2068: the tree is the same in every pass and is built once </summary>
         internal bool RebuildCertifyTreePerPassForTests;
+        /// <summary> (tests) the triangles within reach of the certificate's passes, the T of relaxation_bound, of the last Compute </summary>
+        internal int ReachableTriangles;
 
         /// <summary>
         /// the longest chord of a circle of radius d whose sagitta (the distance of its middle inside the circle) is at most tol,
@@ -978,11 +980,7 @@ namespace gs
             // whatever RequireCertified says (the refinement makes it unreachable, #2037; this guards the invariant). The lines
             // stay, for inspection
             if (!(MinLineDistance >= SafetyDistance)) {
-                // (nothing is bounded: every point uncertified, the excess unknown)
-                Excess.Clear();
-                foreach (var line in Lines) Excess.Add(Enumerable.Repeat(double.PositiveInfinity, line.Count).ToList());
-                MaxExcess = double.PositiveInfinity;
-                UncertifiedSegments = Lines.Sum(l => Math.Max(0, l.Count - 1));
+                set_nothing_bounded();
                 return fail(Statuses.NotCertified, "a line lies inside SafetyDistance (MinLineDistance " + MinLineDistance.ToString("R", CultureInfo.InvariantCulture)
                     + " < " + SafetyDistance.ToString("R", CultureInfo.InvariantCulture) + "): the safe side of Guaranteed mode does not hold (an internal error)");
             }
@@ -1001,20 +999,19 @@ namespace gs
             // most it can make (relaxation_bound) would exceed MaxCertifyRelaxations; the result then stays uncertified (Success, or NotCertified
             // with RequireCertified). Without a first pass nothing is bounded: every line point uncertified, the excess +infinity
             CertifyRelaxations = 0; CertifyBudgetExhausted = false;
+            // (an empty polyline counts one seed it does not make: an over-count, safe for a bound)
             seedBound = source_steps(0.25 * maxLength) + (polyLines != null ? polyLines.Count : 0) + SourcePoints.Count;
-            if (!(relaxation_bound(RefinedTerrain.TriangleCount, S0) <= MaxCertifyRelaxations)) {
+            // (one tree for every pass and for the count of the triangles a pass can reach: it depends on the refined terrain only)
+            var tree = new DMeshAABBTree3(RefinedTerrain, true);
+            ReachableTriangles = reachable_triangles(RefinedTerrain, tree, SafetyDistance + 2 * excessTol + maxLength);
+            if (!(relaxation_bound(S0) <= MaxCertifyRelaxations)) {
                 CertifyBudgetExhausted = true;
-                Excess.Clear();
-                foreach (var line in Lines) Excess.Add(Enumerable.Repeat(double.PositiveInfinity, line.Count).ToList());
-                MaxExcess = double.PositiveInfinity;
-                UncertifiedSegments = Lines.Sum(l => Math.Max(0, l.Count - 1));
+                set_nothing_bounded();
             } else {
-                // (one tree for every pass: it depends on the refined terrain only)
-                DMeshAABBTree3 spatial = RebuildCertifyTreePerPassForTests ? null : new DMeshAABBTree3(RefinedTerrain, true);
                 for (int S = S0; ; S *= 2) {
-                    certify(RefinedTerrain, maxLength, S, spatial ?? new DMeshAABBTree3(RefinedTerrain, true));
+                    certify(RefinedTerrain, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(RefinedTerrain, true) : tree);
                     if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
-                    if (!(CertifyRelaxations + relaxation_bound(RefinedTerrain.TriangleCount, 2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
+                    if (!(CertifyRelaxations + relaxation_bound(2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
                 }
             }
             // (MinLineDistance >= SafetyDistance here: the guard above)
@@ -1025,12 +1022,60 @@ namespace gs
             return Certified || RequireCertified == false;
         }
 
-        // the most relaxations a pass of certify with S points per edge makes: a node is settled once and relaxes the 3 + 3 S nodes of each
-        // triangle it lies on; the vertices lie on 3 T triangles in all, the S points of an edge on its (at most 2) triangles, 3 T S in all:
-        // 9 T (1 + S)^2, and the seeds, 3 (1 + S) each (at most seedBound: the same points for every S)
-        internal double relaxation_bound(int triangles, int S)
+        // (nothing is bounded: every line point uncertified, the excess unknown)
+        void set_nothing_bounded()
         {
-            return 9.0 * triangles * (1.0 + S) * (1.0 + S) + 3.0 * (1.0 + S) * seedBound;
+            Excess.Clear();
+            foreach (var line in Lines) Excess.Add(Enumerable.Repeat(double.PositiveInfinity, line.Count).ToList());
+            MaxExcess = double.PositiveInfinity;
+            UncertifiedSegments = Lines.Sum(l => Math.Max(0, l.Count - 1));
+        }
+
+        // the most relaxations a pass of certify with S points per edge makes: a node is settled once and relaxes the 3 + 3 S nodes of each
+        // triangle it lies on. A settled node has U <= cutoff, and U is at least its 3D distance to a source sample (a straight path from it),
+        // so it lies on a triangle within 3D distance cutoff of the sources (ReachableTriangles, T). Their vertices lie on at most 3 T of them, the S
+        // points of an edge on its (at most 2) triangles, at most 3 T S in all: 9 T (1 + S)^2, and the seeds, 3 (1 + S) each (at most
+        // seedBound: the same points for every S)
+        internal double relaxation_bound(int S)
+        {
+            return 9.0 * ReachableTriangles * (1.0 + S) * (1.0 + S) + 3.0 * (1.0 + S) * seedBound;
+        }
+
+        // the triangles of m within 3D distance cutoff of the source segments and points, counted once each: a box query per source in the tree,
+        // then the exact distance in a frame centred on the source (no cancellation at large coordinates), with a margin of 1e-6 of the cutoff
+        // and the segment's length (it only counts more)
+        int reachable_triangles(DMesh3 m, DMeshAABBTree3 tree, double cutoff)
+        {
+            var seen = new bool[m.MaxTriangleID];
+            int count = 0;
+            Action<Vector3d, Vector3d> visit = (p0, p1) => {
+                double r = cutoff + 1e-6 * (cutoff + p0.Distance(p1));
+                var box = new AxisAlignedBox3d(p0); box.Contain(p1); box.Expand(r);
+                var traversal = new DMeshAABBTree3.TreeTraversal() {
+                    NextBoxDF = (b, depth) => b.Intersects(box),
+                    NextTriangleF = (t) => {
+                        if (seen[t]) return;
+                        Index3i tv = m.GetTriangle(t);
+                        var tri = new Triangle3d(m.GetVertex(tv.a) - p0, m.GetVertex(tv.b) - p0, m.GetVertex(tv.c) - p0);
+                        double d;
+                        if (p0 == p1) {
+                            var dq = new DistPoint3Triangle3(Vector3d.Zero, tri);
+                            dq.GetSquared();
+                            d = dq.TriangleClosest.Length;
+                        } else
+                            d = new DistSegment3Triangle3(new Segment3d(Vector3d.Zero, p1 - p0), tri).Get();
+                        if (d <= r) { seen[t] = true; count++; }
+                    }
+                };
+                tree.DoTraversal(traversal);
+            };
+            if (polyLines != null)
+                foreach (var line in polyLines) {
+                    for (int i = 0; i + 1 < line.Count; ++i) visit(line[i], line[i + 1]);
+                    if (line.Count == 1) visit(line[0], line[0]);
+                }
+            foreach (Vector3d p in SourcePoints) visit(p, p);
+            return count;
         }
 
         // samples of one pass of certify along the lines

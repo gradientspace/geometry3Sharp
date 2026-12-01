@@ -146,8 +146,8 @@ namespace geometry3Sharp.Tests
             Assert.True(first.Compute());
             Assert.False(first.Certified);
             long r3 = first.CertifyRelaxations;
-            Assert.InRange(r3, 1, (long)first.relaxation_bound(T, 3));
-            double bound6 = first.relaxation_bound(T, 6);
+            Assert.InRange(r3, 1, (long)first.relaxation_bound(3));
+            double bound6 = first.relaxation_bound(6);
             Assert.InRange(free.CertifyRelaxations - r3, 1, (long)bound6);
             Assert.Equal(double.PositiveInfinity, new TerrainSafetyLines(Ramp(2, 0), new int[0], 1).MaxCertifyRelaxations);      // (no budget by default)
 
@@ -195,7 +195,7 @@ namespace geometry3Sharp.Tests
             Assert.False(r.Certified);
             Assert.True(r.CertifyBudgetExhausted);
             Assert.Equal(9, r.UsedSteinerPoints);
-            Assert.True(r.CertifyRelaxations + r.relaxation_bound(r.RefinedTerrain.TriangleCount, 18) > 1e8);
+            Assert.True(r.CertifyRelaxations + r.relaxation_bound(18) > 1e8);
             Assert.True(r.MinLineDistance >= r.SafetyDistance);
             foreach (double bad in new[] { double.NaN, -1.0 }) {
                 var v = make();
@@ -219,7 +219,7 @@ namespace geometry3Sharp.Tests
             Assert.True(safety.Compute(), safety.Error);
             Assert.True(safety.Certified);
             Assert.Equal(3, safety.UsedSteinerPoints);
-            Assert.Equal(safety.relaxation_bound(safety.RefinedTerrain.TriangleCount, 3), (double)safety.CertifyRelaxations);
+            Assert.Equal(safety.relaxation_bound(3), (double)safety.CertifyRelaxations);
         }
 
         // reuse: Compute twice on one instance gives the same bits; a run stopped by the budget leaves nothing behind for the next run
