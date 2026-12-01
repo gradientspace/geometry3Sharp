@@ -1100,7 +1100,7 @@ namespace geometry3Sharp.Tests
             for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
         }
 
-        // scenario S4 (#1786): Boolean result with small angles -> safe remesh -> CrossField -> QuadRemesher with the field given
+        // scenario S4 (#1786): union of two spheres -> CrossField -> QuadRemesher with the field given (edges well below the target)
         [Fact]
         public void QuadRemeshExample_CrossFieldThenQuads_IsAClosedQuadMesh()
         {

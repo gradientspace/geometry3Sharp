@@ -60,30 +60,22 @@ namespace g3.Examples
         }
 
         /// <summary>
-        /// The chain of scenario S4 (#1786): a Boolean result with small angles (two unit boxes, the second turned by 3 degrees, united: 3 degree creases and slivers) is remeshed to
-        /// edges at half the quad target with the safe preset (no slivers or self-intersections), its cross field is computed on its own, and the quad remesher gets that field. The field belongs to
+        /// The chain of scenario S4 (#1786): a Boolean result with a crease curve (two overlapping spheres, united) whose edges are already well below the quad target has its cross field computed on its own, and the quad remesher gets that field. The field belongs to
         /// the mesh it was computed on, so the remesher cannot run a second time on a refined copy (it does that for its own field): give it a mesh whose edges are well below the
-        /// target, as here, or leave Field null and let it refine a coarse closed input itself. Success on a closed input means a closed result; NoFaces says why not.
+        /// target, as here (this holds for this input; a coarse Boolean result can still end in NoFaces with a given Field, #2094), or leave Field null and let it refine a coarse closed input itself. Success on a closed input means a closed result; NoFaces says why not.
         /// </summary>
         public static QuadRemesher CrossFieldThenQuads(out CrossField field)
         {
-            DMesh3 box = new GridBox3Generator() { Box = new Box3d(new AxisAlignedBox3d(new Vector3d(-0.5, -0.5, -0.5), new Vector3d(0.5, 0.5, 0.5))), EdgeVertices = 5 }.Generate().MakeDMesh();
-            DMesh3 turned = new DMesh3(box);
-            MeshTransforms.Rotate(turned, Vector3d.Zero, new Quaternionf(Vector3f.AxisZ, 3.0f));
-            var union = new ExactMeshBoolean(box, turned, ExactMeshBoolean.Operations.Union);
+            // two overlapping spheres with edges (about 0.06) well below the quad target 0.1: the union has a crease curve along the intersection
+            DMesh3 a = new Sphere3Generator_NormalizedCube() { Radius = 0.6, EdgeVertices = 16 }.Generate().MakeDMesh();
+            DMesh3 b = new Sphere3Generator_NormalizedCube() { Radius = 0.5, EdgeVertices = 16 }.Generate().MakeDMesh();
+            MeshTransforms.Translate(b, new Vector3d(0.7, 0.2, 0.1));
+            var union = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union);
             field = null;
             if (!union.Compute())
                 return null;
 
-            DMesh3 mesh = new DMesh3(union.Result);
-            var remesher = new Remesher(mesh);
-            remesher.ApplySafePreset();
-            remesher.SetProjectionTarget(MeshProjectionTarget.Auto(union.Result));
-            remesher.SetTargetEdgeLength(0.05);
-            MeshConstraintUtil.PreserveBoundaryAndFeatures(remesher, 30);
-            for (int pass = 0; pass < 8; ++pass)
-                remesher.BasicRemeshPass();
-
+            DMesh3 mesh = union.Result;
             field = new CrossField(mesh) { AlignCreases = true, CreaseAngleDegrees = 30 };
             field.Compute();
             if (!field.Success)

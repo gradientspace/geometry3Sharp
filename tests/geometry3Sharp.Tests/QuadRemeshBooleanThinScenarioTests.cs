@@ -58,14 +58,17 @@ namespace geometry3Sharp.Tests
                 CrossField cf = Field(m, creases);
                 Assert.Equal(CrossFieldStatus.Success, cf.Status);
                 Assert.True(cf.Converged, name + "/" + frame);
+                int withField = 0;
                 foreach (int v in m.VertexIndices()) {
                     if (!cf.HasField(v)) continue;
+                    ++withField;
                     for (int k = 0; k < 4; ++k) Assert.True(cf.VertexDirection(v, k).IsFinite, name + "/" + frame);
                 }
+                Assert.Equal(m.VertexCount, withField);
                 // repeated: the same bits; 2^k scalings: the same angles
                 CrossField again = Field(m, creases);
                 for (int v = 0; v < m.MaxVertexID; ++v)
-                    if (m.IsVertex(v) && cf.HasField(v)) Assert.Equal(BitConverter.DoubleToInt64Bits(cf.VertexAngle(v)), BitConverter.DoubleToInt64Bits(again.VertexAngle(v)));
+                    if (m.IsVertex(v)) { Assert.Equal(cf.HasField(v), again.HasField(v)); if (cf.HasField(v)) Assert.Equal(BitConverter.DoubleToInt64Bits(cf.VertexAngle(v)), BitConverter.DoubleToInt64Bits(again.VertexAngle(v))); }
                 if (sim.IsExact && sim != Similarity.Identity) {
                     CrossField identity = Field(input, creases);
                     for (int v = 0; v < input.MaxVertexID; ++v)
@@ -95,9 +98,18 @@ namespace geometry3Sharp.Tests
             bool ok = AssertClosedOrRefused(supplied, euler, what);
             // the supplied field equals the remesher's own bit for bit where the own run did not need the second run on a refined copy (RefinementSplits 0: the field belongs to the mesh,
             // so a supplied field cannot take that second run; then the supplied run may report NoFaces where the own one succeeds, see the doc of QuadRemesher: a hole is never silent)
+            // (in the identity frame the remeshed meshes need no second run: the comparison is made there, not skipped)
+            if (frame == Similarity.Identity.Name) Assert.Equal(0, own.RefinementSplits);
             if (own.RefinementSplits == 0) {
                 Assert.Equal(own.Status, supplied.Status);
                 if (ok) Assert.Equal(QuadBooleanScenarioShapes.Hash(own.Result), QuadBooleanScenarioShapes.Hash(supplied.Result));
+            }
+            if (sim.IsExact && sim != Similarity.Identity) {
+                // the status is invariant under the 2^k scalings as well (the quads of the identity frame are the quads of this one, or both refuse)
+                DMesh3 idMesh = QuadRemeshBooleanScenarioTests.SafeRemesh(QuadBooleanScenarioShapes.Shape(name), 0.5 * t);
+                var idSupplied = new QuadRemesher(idMesh) { TargetEdgeLength = t, PreserveCreases = true, Field = Field(idMesh, true) };
+                idSupplied.Compute();
+                Assert.Equal(idSupplied.Status, supplied.Status);
             }
             if (ok) {
                 if (sim.IsExact && sim != Similarity.Identity) {
@@ -126,11 +138,24 @@ namespace geometry3Sharp.Tests
                 var supplied = new QuadRemesher(m) { TargetEdgeLength = sim.Scale * t, PreserveCreases = creases, Field = Field(m, creases) };
                 supplied.Compute();
                 bool suppliedOk = AssertClosedOrRefused(supplied, euler, what + (creases ? "/creases/field" : "/field"));
-                if (suppliedOk && ownOk && sim.IsExact && sim != Similarity.Identity) {
+                if (sim.IsExact) {
+                    // pinned (the claims of the guide and of #2094, measured): twin-box and wedge, the field given on the coarse Boolean result: NoFaces at once (no second run on a refined
+                    // copy); the remesher's own field: twin-box succeeds, wedge succeeds without PreserveCreases and reports NoFaces with it (the open mesh)
+                    if (name == "twin-box" || name == "wedge") {
+                        Assert.Equal(QuadRemeshStatus.NoFaces, supplied.Status);
+                        Assert.Equal(name == "twin-box" || !creases ? QuadRemeshStatus.Success : QuadRemeshStatus.NoFaces, own.Status);
+                    }
+                    // the 2^k frames: the status of both runs and the bits of the own run are those of the identity frame
                     var identity = new QuadRemesher(QuadBooleanScenarioShapes.Shape(name)) { TargetEdgeLength = t, PreserveCreases = creases };
                     identity.Compute();
+                    Assert.Equal(identity.Status, own.Status);
+                    var idSupplied = new QuadRemesher(QuadBooleanScenarioShapes.Shape(name)) { TargetEdgeLength = t, PreserveCreases = creases, Field = Field(QuadBooleanScenarioShapes.Shape(name), creases) };
+                    idSupplied.Compute();
+                    Assert.Equal(idSupplied.Status, supplied.Status);
                     if (identity.Status == QuadRemeshStatus.Success)
                         Assert.Equal(QuadBooleanScenarioShapes.Hash(identity.Result), QuadBooleanScenarioShapes.Hash(own.Result, sim.Scale));
+                    if (idSupplied.Status == QuadRemeshStatus.Success)
+                        Assert.Equal(QuadBooleanScenarioShapes.Hash(idSupplied.Result), QuadBooleanScenarioShapes.Hash(supplied.Result, sim.Scale));
                 }
             }
         }
@@ -149,10 +174,11 @@ namespace geometry3Sharp.Tests
             var ser = new QuadRemesher(r2) { TargetEdgeLength = t, PreserveCreases = true, Field = Field(r2, true), Parallel = false };
             par.Compute(); ser.Compute();
             Assert.Equal(par.Status, ser.Status);
+            Assert.True(par.Status == QuadRemeshStatus.Success || par.Status == QuadRemeshStatus.NoFaces, par.Status + " " + par.Error);
             if (par.Result == null) { Assert.Null(ser.Result); return; }
             ulong h = QuadBooleanScenarioShapes.Hash(par.Result);
             Assert.Equal(h, QuadBooleanScenarioShapes.Hash(ser.Result));
-            par.Compute();
+            Assert.Equal(par.Status, par.Compute());
             Assert.Equal(h, QuadBooleanScenarioShapes.Hash(par.Result));
         }
     }
