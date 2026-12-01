@@ -214,12 +214,19 @@ namespace geometry3Sharp.Tests
         // the projection along axis k that TriangleTriangleFilter uses: the other two coordinates in cyclic order
         static Vector2d DropCyclic(Vector3d v, int k) => k == 0 ? new Vector2d(v.y, v.z) : k == 1 ? new Vector2d(v.z, v.x) : new Vector2d(v.x, v.y);
 
-        public static IEnumerable<object[]> AxisPlaneCases() { for (int k = 0; k < 3; ++k) for (int si = 0; si < 5; ++si) yield return new object[] { k, si }; }
+        // (the scale 1e200, index 2, in two parts: the even and the odd levels, 4.3-4.6 s alone in one, #1928; part -1 = every level)
+        public static IEnumerable<object[]> AxisPlaneCases()
+        {
+            for (int k = 0; k < 3; ++k)
+                for (int si = 0; si < 5; ++si)
+                    foreach (int part in si == 2 ? new[] { 0, 1 } : new[] { -1 })
+                        yield return new object[] { k, si, part };
+        }
 
         // (one scale per test: the five scales of one axis took 7 s together)
         [Theory]
         [MemberData(nameof(AxisPlaneCases))]
-        public void AxisPlaneFactorization_SameSignAsOrient3d(int k, int scaleIndex)
+        public void AxisPlaneFactorization_SameSignAsOrient3d(int k, int scaleIndex, int part)
         {
             // the identity the axis-plane case rests on: for p0, p1, p2 with p0[k] = p1[k] = p2[k] = h,
             // Orient3d(p0, p1, p2, x) = sign(x[k] - h) * Orient2d of the projections along k in cyclic order (the cross
@@ -234,9 +241,10 @@ namespace geometry3Sharp.Tests
                 double u = rand.Next(-4, 5) + (rand.Next(3) == 0 ? rand.NextDouble() : 0), v = rand.Next(-4, 5) + (rand.Next(3) == 0 ? rand.NextDouble() : 0);
                 return k == 0 ? new Vector3d(hk, u, v) : k == 1 ? new Vector3d(v, hk, u) : new Vector3d(u, v, hk);
             };
-            foreach (double h in levels)
+            for (int li = 0; li < levels.Length; ++li)
                 foreach (double sc in new[] { scales[scaleIndex] })
                     for (int t = 0; t < 400; ++t) {
+                        double h = levels[li];
                         Func<Vector3d, Vector3d> scale = (q) => {
                             var r = q * sc; r[k] = q[k]; return r;
                         };
@@ -247,6 +255,9 @@ namespace geometry3Sharp.Tests
                             0 => h, 1 => BitIncrement(h), 2 => BitDecrement(h), _ => h + sc * rand.Next(-3, 4)
                         };
                         Vector3d x = scale(at(xk)); x[k] = xk;
+                        // (a part makes every case, so that the random sequence is the whole one's, and checks those of its levels)
+                        if (part >= 0 && li % 2 != part)
+                            continue;
                         int o2 = ExactPredicates.Orient2d(DropCyclic(p0, k), DropCyclic(p1, k), DropCyclic(p2, k));
                         int expected = Math.Sign(xk.CompareTo(h)) * o2;
                         Vector3d[] P = { p0, p1, p2 };
