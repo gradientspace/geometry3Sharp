@@ -62,10 +62,10 @@ Most operations report failures via status enums and error strings rather than t
 
 | Mutability | Typical classes | How to preserve the input |
 |---|---|---|
-| **In-place** (mutates input) | `MeshAutoRepair` (`repair.Mesh` is compacted), `Remesher`, `Reducer`, smoothers, hole fillers, `MeshPlaneCut` | Pass `new DMesh3(mesh)` |
-| **New mesh in `Result`** | `ExactMeshBoolean`, `ExactMesh`, `SolidBooleanPipeline`, `ExactMeshImprint`, `MeshRobustRepair` (`robust.Mesh`), `MeshWindingNumberSolidify`, `MeshAlphaWrap`, `MeshOffset`, `QuadRemesher`, `UVAtlasGenerator` (`AtlasMesh`) | Input is left unchanged (read-only) |
+| **In-place** (mutates input) | `MeshAutoRepair` (`repair.Mesh` is compacted), `MeshRobustRepair` (the input is its working mesh; the result is a new mesh in `robust.Mesh`), `Remesher`, `Reducer`, smoothers, hole fillers, `MeshPlaneCut` | Pass `new DMesh3(mesh)` |
+| **New mesh in `Result`** | `ExactMeshBoolean`, `ExactMesh` (`Round()`), `SolidBooleanPipeline`, `ExactMeshImprint`, `MeshWindingNumberSolidify`, `MeshAlphaWrap`, `MeshOffset`, `QuadRemesher` (a `DPolyMesh`), `UVAtlasGenerator` (`AtlasMesh`) | Input is left unchanged (read-only) |
 
-Always read `repair.Mesh` / `robust.Mesh` after repair operations rather than assuming the original variable was compacted in place.
+Always read `repair.Mesh` / `robust.Mesh` after repair operations rather than assuming the original variable was compacted in place; both change the mesh you pass in.
 
 ---
 

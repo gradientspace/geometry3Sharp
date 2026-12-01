@@ -33,10 +33,10 @@ namespace geometry3Sharp.Tests
             foreach (double s in new[] { 1.0, Math.Pow(2, -600), Math.Pow(2, 200) }) {
                 var thin = new List<Vector2d> { new Vector2d(s, s), new Vector2d(Up(s), s), new Vector2d(s, Up(s)) };
                 Assert.False(ConstrainedDelaunayMesh2.TryGetInteriorPoint(thin, out _));
-                // two ulps wide it has one: (s + ulp, s + ulp) is strictly inside
+                // three ulps wide it has one: (s + ulp, s + ulp), the only double strictly inside
                 var wider = new List<Vector2d> { new Vector2d(s, s), new Vector2d(Up(Up(Up(s))), s), new Vector2d(s, Up(Up(Up(s)))) };
                 Assert.True(ConstrainedDelaunayMesh2.TryGetInteriorPoint(wider, out Vector2d p));
-                Assert.True(p.x > s && p.y > s);
+                Assert.Equal(new Vector2d(Up(s), Up(s)), p);
             }
         }
 

@@ -42,6 +42,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("snupkg", Prop("SymbolPackageFormat"));
             var refs = p.Descendants("PackageReference").ToList();
             Assert.All(refs, r => Assert.Equal("all", (string)r.Attribute("PrivateAssets")));
+            Assert.Empty(p.Descendants("ProjectReference").Where(r => (string)r.Attribute("PrivateAssets") != "all" && (string)r.Attribute("ReferenceOutputAssembly") != "false"));
             string legacy = File.ReadAllText(RepoFile("geometry3Sharp.csproj"));
             Assert.DoesNotContain("MeshAutoRepair", legacy);
             Assert.Contains("<TargetFrameworkVersion>v4.6</TargetFrameworkVersion>", legacy);
@@ -92,13 +93,37 @@ namespace geometry3Sharp.Tests
             Assert.Equal(typeof(Vector2f), typeof(DMesh3).GetMethod(nameof(DMesh3.GetVertexUV), one).ReturnType);
         }
 
-        // Guide claim: getting-started#in-place-vs-new (in place: MeshAutoRepair, whose Mesh is then a compacted copy, Remesher, Reducer,
-        // MeshPlaneCut; a new mesh and the input unchanged: ExactMeshBoolean, MeshWindingNumberSolidify, MeshAlphaWrap, QuadRemesher,
-        // UVAtlasGenerator)
+        // the whole input as it was: ids, positions, triangles, and the attributes and their values
+        static void AssertSameMesh(DMesh3 expected, DMesh3 actual, string name)
+        {
+            Assert.True(Invariance.Difference(expected, actual) == "", name + ": " + Invariance.Difference(expected, actual));
+            Assert.True(expected.HasVertexNormals == actual.HasVertexNormals && expected.HasVertexColors == actual.HasVertexColors
+                && expected.HasVertexUVs == actual.HasVertexUVs && expected.HasTriangleGroups == actual.HasTriangleGroups, name + ": attributes");
+            foreach (int v in expected.VertexIndices()) {
+                if (expected.HasVertexNormals) Assert.True(expected.GetVertexNormal(v) == actual.GetVertexNormal(v), name + ": normal");
+                if (expected.HasVertexUVs) Assert.True(expected.GetVertexUV(v) == actual.GetVertexUV(v), name + ": uv");
+            }
+            if (expected.HasTriangleGroups)
+                foreach (int t in expected.TriangleIndices()) Assert.True(expected.GetTriangleGroup(t) == actual.GetTriangleGroup(t), name + ": group");
+        }
+
+        // a sphere with a zero-length edge: the repairs collapse it
+        static DMesh3 WithZeroEdge(DMesh3 reference)
+        {
+            DMesh3 m = new DMesh3(reference);
+            Index3i tz = m.GetTriangle(m.TriangleIndices().First());
+            m.SetVertex(tz.a, m.GetVertex(tz.b));
+            return m;
+        }
+
+        // Guide claim: getting-started#in-place-vs-new (in place: MeshAutoRepair, whose Mesh is then a compacted copy, MeshRobustRepair, whose
+        // result is a new mesh in Mesh, Remesher, Reducer, MeshPlaneCut; a new mesh and the input unchanged: ExactMeshBoolean,
+        // MeshWindingNumberSolidify, MeshAlphaWrap, QuadRemesher (a DPolyMesh), UVAtlasGenerator (AtlasMesh))
         [Fact]
         public void Guide_Mutability_InPlaceAndNewMesh()
         {
             DMesh3 reference = Sphere(8);
+            reference.EnableTriangleGroups(1);
             // in place
             {
                 DMesh3 m = new DMesh3(reference);
@@ -110,56 +135,61 @@ namespace geometry3Sharp.Tests
                 m = new DMesh3(reference);
                 Assert.True(new MeshPlaneCut(m, Vector3d.Zero, Vector3d.AxisZ).Cut());
                 Assert.True(m.TriangleCount < reference.TriangleCount);
-                // MeshAutoRepair: Mesh is a compacted copy after Apply
-                // (a zero-length edge: the repair collapses it, which leaves gaps in the ids that the final compaction removes)
-                m = new DMesh3(reference);
-                Index3i tz = m.GetTriangle(m.TriangleIndices().First());
-                m.SetVertex(tz.a, m.GetVertex(tz.b));
+                // MeshAutoRepair: changes its input, then Mesh is a compacted copy
+                DMesh3 defect = WithZeroEdge(reference);
+                m = new DMesh3(defect);
                 var auto = new MeshAutoRepair(m);
                 Assert.True(auto.Apply());
+                Assert.NotEqual("", Invariance.Difference(defect, m));
                 Assert.NotSame(m, auto.Mesh);
                 Assert.Equal(auto.Mesh.VertexCount, auto.Mesh.MaxVertexID);
                 Assert.Equal(auto.Mesh.TriangleCount, auto.Mesh.MaxTriangleID);
+                // MeshRobustRepair: its input is the working mesh, the result a new mesh in Mesh
+                m = new DMesh3(defect);
+                var robust = new MeshRobustRepair(m);
+                Assert.True(robust.Apply());
+                Assert.NotEqual("", Invariance.Difference(defect, m));
+                Assert.NotSame(m, robust.Mesh);
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(robust.Mesh));
             }
             // a new mesh, the input unchanged
-            void Unchanged(DMesh3 input, object result, string name)
-            {
-                Assert.NotNull(result);
-                Assert.NotSame(input, result);
-                Assert.Equal("", Invariance.Difference(reference, input));
-            }
             {
                 DMesh3 a = new DMesh3(reference), b = new DMesh3(reference);
                 MeshTransforms.Translate(b, new Vector3d(0.5, 0, 0));
                 DMesh3 bRef = new DMesh3(b);
                 var eb = new ExactMeshBoolean(a, b, ExactMeshBoolean.Operations.Union);
                 Assert.True(eb.Compute());
-                Unchanged(a, eb.Result, "ExactMeshBoolean");
-                Assert.Equal("", Invariance.Difference(bRef, b));
+                Assert.True(eb.Result.IsClosed());
+                AssertSameMesh(reference, a, "ExactMeshBoolean A");
+                AssertSameMesh(bRef, b, "ExactMeshBoolean B");
             }
             {
                 DMesh3 a = new DMesh3(reference);
                 var s = new MeshWindingNumberSolidify(a) { GridResolution = 24 };
-                s.Compute();
-                Unchanged(a, s.Result, "MeshWindingNumberSolidify");
+                Assert.True(s.Compute());
+                Assert.True(s.Result.IsClosed() && !ReferenceEquals(a, s.Result));
+                AssertSameMesh(reference, a, "MeshWindingNumberSolidify");
             }
             {
                 DMesh3 a = new DMesh3(reference);
                 var w = new MeshAlphaWrap(a) { RelativeAlpha = 10 };
                 Assert.True(w.Compute());
-                Unchanged(a, w.Result, "MeshAlphaWrap");
+                Assert.True(w.Result.IsClosed() && !ReferenceEquals(a, w.Result));
+                AssertSameMesh(reference, a, "MeshAlphaWrap");
             }
             {
                 DMesh3 a = new DMesh3(reference);
                 var q = new QuadRemesher(a) { TargetEdgeLength = 0.4 };
-                q.Compute();
-                Unchanged(a, q.Result, "QuadRemesher");
+                Assert.Equal(QuadRemeshStatus.Success, q.Compute());
+                Assert.True(q.Result.FaceCount > 0);
+                AssertSameMesh(reference, a, "QuadRemesher");
             }
             {
                 DMesh3 a = new DMesh3(reference);
                 var u = new UVAtlasGenerator(a);
-                u.Compute();
-                Unchanged(a, u.AtlasMesh, "UVAtlasGenerator");
+                Assert.True(u.Compute());
+                Assert.True(u.AtlasMesh != null && !ReferenceEquals(a, u.AtlasMesh) && u.AtlasMesh.HasVertexUVs);
+                AssertSameMesh(reference, a, "UVAtlasGenerator");
             }
         }
 
@@ -171,6 +201,9 @@ namespace geometry3Sharp.Tests
             string guide = File.ReadAllText(RepoFile("docs", "guides", "getting-started.md"));
             foreach (string line in new[] {
                 "var tet = new DMesh3();",
+                "int v0 = tet.AppendVertex(new Vector3d(0, 0, 0));",
+                "int v1 = tet.AppendVertex(new Vector3d(1, 0, 0));",
+                "int v2 = tet.AppendVertex(new Vector3d(0, 1, 0));",
                 "int v3 = tet.AppendVertex(new Vector3d(0, 0, 1));",
                 "tet.AppendTriangle(v0, v2, v1);   // outward counterclockwise winding",
                 "tet.AppendTriangle(v0, v1, v3);",
@@ -198,7 +231,7 @@ namespace geometry3Sharp.Tests
                 new TrivialBox3Generator().Generate().MakeDMesh(), new CappedCylinderGenerator().Generate().MakeDMesh(),
                 new ConeGenerator().Generate().MakeDMesh(), Sphere() })
                 Assert.True(g.TriangleCount > 0);
-            Assert.NotNull(typeof(TubeGenerator));
+            Assert.True(new TubeGenerator { Vertices = new List<Vector3d> { Vector3d.Zero, Vector3d.AxisZ }, Polygon = Polygon2d.MakeCircle(0.1, 8) }.Generate().MakeDMesh().TriangleCount > 0);
         }
     }
 }
