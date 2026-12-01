@@ -58,13 +58,13 @@ namespace geometry3Sharp.Tests
             AssertCovers(q, m, 0.95, "flat 8 x 8 at 0.12");
         }
 
-        // two components: the coarse grid of #2063 next to a fine grid four times its area. Summed over the mesh, the faces of the fine one
-        // cover 0.8 of it on master, and the coarse one is all but lost; each component is judged on its own
+        // two components: the coarse grid of #2063 next to a fine grid 12 times its area. Summed over the mesh, the faces of the fine one
+        // cover 0.92 of it on master, and the coarse one is all but lost (0.007): the retry is triggered per component
         [Fact]
         public void TwoComponents_TheCoarseOneIsNotHiddenByTheCoveredOne()
         {
             DMesh3 m = Grid(8);
-            DMesh3 fine = ScenarioInputs.HeightGridMesh(32, 2, (x, y) => 0);
+            DMesh3 fine = ScenarioInputs.HeightGridMesh(56, 3.5, (x, y) => 0);
             MeshTransforms.Translate(fine, new Vector3d(2, 0, 0));
             new MeshEditor(m).AppendMesh(fine);
             var q = new QuadRemesher(m) { TargetEdgeLength = 0.085 };
@@ -73,6 +73,50 @@ namespace geometry3Sharp.Tests
             DMesh3 t = q.Result.ToDMesh3(out int[] _);
             double coarse = t.TriangleIndices().Where(i => t.GetTriCentroid(i).x < 1.5).Sum(i => t.GetTriArea(i));
             Assert.True(coarse >= 0.95 * Invariance.Area(Grid(8)), "the coarse component is covered " + coarse / Invariance.Area(Grid(8)));
+        }
+
+        // an nx x ny grid of flat cells over [x0, x0 + w] x [y0, y0 + h], z = 0
+        internal static DMesh3 Rect(int nx, int ny, double x0, double y0, double w, double h)
+        {
+            var m = new DMesh3();
+            int[,] id = new int[nx + 1, ny + 1];
+            for (int j = 0; j <= ny; ++j)
+                for (int i = 0; i <= nx; ++i) id[i, j] = m.AppendVertex(new Vector3d(x0 + w * i / nx, y0 + h * j / ny, 0));
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    m.AppendTriangle(id[i, j], id[i + 1, j], id[i + 1, j + 1]);
+                    m.AppendTriangle(id[i, j], id[i + 1, j + 1], id[i, j + 1]);
+                }
+            return m;
+        }
+
+        internal static DMesh3 WithPart(DMesh3 m, DMesh3 part) { var r = new DMesh3(m); new MeshEditor(r).AppendMesh(part); return r; }
+
+        // a small separate component below the lattice size (a scan's debris island: a 0.04 x 0.04 patch of 4 x 4 cells) or a narrow one (a
+        // 1 x 0.03 strip) next to a fine grid: the small part may stay uncovered, the remesh is a Success that covers the rest (the status
+        // judges the total, area-weighted)
+        [Theory]
+        [InlineData("debris")]
+        [InlineData("strip")]
+        public void SmallOrNarrowComponent_DoesNotFailTheRemesh(string part)
+        {
+            DMesh3 m = WithPart(Rect(40, 40, 0, 0, 1, 1), part == "debris" ? Rect(4, 4, 1.5, 0.5, 0.04, 0.04) : Rect(40, 2, 0, 1.2, 1, 0.03));
+            var q = new QuadRemesher(m) { TargetEdgeLength = 0.05 };
+            q.Compute();
+            AssertCovers(q, m, 0.9, part);
+        }
+
+        // fail closed: a strip alone, 1 x 0.1 in cells of 0.01, at a target of 0.1 (one lattice cell across): 2 faces, 19 % of it (Success on
+        // master), and the refined copy adds nothing (its edges are below half the target already): NoFaces, the faces in Result
+        [Fact]
+        public void NarrowStripAlone_IsNoFaces()
+        {
+            DMesh3 m = Rect(100, 10, 0, 0, 1, 0.1);
+            var q = new QuadRemesher(m) { TargetEdgeLength = 0.1 };
+            Assert.Equal(QuadRemeshStatus.NoFaces, q.Compute());
+            Assert.NotNull(q.Result);
+            Assert.True(Coverage(q, m) < 0.5, "covers " + Coverage(q, m));
+            Assert.Contains("cover", q.Error);
         }
 
         // the control: the same surface on a 16 x 16 grid (edges 0.0625, below the targets) was covered before and is covered now

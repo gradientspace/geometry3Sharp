@@ -117,7 +117,8 @@ namespace geometry3Sharp.Tests
     /// <summary>
     /// QuadRemesher (its own CrossField) at a target edge of 0.06 to 0.14 of the extent, the quads triangulated (DPolyMesh.ToDMesh3). Success on a
     /// closed input is closed (NoFaces is the documented status where the faces do not close up), and covers the input: at least half of its
-    /// area (the quads cut the curved parts: 0.93 to 0.99 of it on the fuzzer's inputs). NoFaces is a no-op, and so are the field's failures
+    /// area (the quads cut the curved parts: 0.93 to 0.99 of it on the fuzzer's inputs). NoFaces is a no-op, except on an open input whose
+    /// faces (kept in Result) cover 0.9 of it or more (#2063: NoFaces there means a low coverage), and so are the field's failures
     /// (FieldFailed, PositionFieldFailed) on an input that is not a clean closed solid (a degenerate or non-manifold mesh, an open sheet the
     /// earlier steps left); on a clean closed solid they are findings. Inputs above 6000 triangles are skipped (the step's time)
     /// </summary>
@@ -150,6 +151,12 @@ namespace geometry3Sharp.Tests
                         return FuzzStepResult.Fail("status " + s + " (field " + q.FieldStatus + ") on a clean closed solid: " + q.Error);
                     return FuzzStepResult.Skip();
                 case QuadRemeshStatus.NoFaces:
+                    // (on an open input, NoFaces with faces is the fail-closed status of a low coverage, #2063: faces over most of the input
+                    // contradict it)
+                    if (JudgeOpenCoverage && !IsClosedMesh(m) && q.Result != null && q.Result.FaceCount > 0) {
+                        double faces = AreaOf(q.Result.ToDMesh3(out int[] _)) / AreaOf(m);
+                        if (faces >= 0.9) return FuzzStepResult.Fail("NoFaces on an open input whose faces cover " + faces.ToString("F3") + " of it: " + q.Error);
+                    }
                     return FuzzStepResult.Skip();
                 default:
                     return FuzzStepResult.Fail("status " + s + " " + q.Error);
