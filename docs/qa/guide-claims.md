@@ -4,7 +4,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 
 ## 1. Method and limits
 
-- A row groups the claim sentences of one guide section that one test group checks (about 280 sentences became 138 rows; 148 after the contract audit of terrain-and-pointclouds on 2026-12-01, which split rows that held several defaults or statuses). The section column is a short label of the guide section, not a heading anchor.
+- A row groups the claim sentences of one guide section that one test group checks (about 280 sentences became 138 rows; 147 after the contract audit of terrain-and-pointclouds on 2026-12-01, which split rows that held several defaults or statuses). The section column is a short label of the guide section, not a heading anchor.
 - Evidence was assigned by hand and every cited test method exists (checked by script); the tests were matched to the claim by their name and class, not re-read assertion by assertion. A row marked tested says a test of that behaviour exists, not that it pins every detail of the sentence; details known to be unpinned are in the cell.
 - The first cited test of a tested row carries a `// Guide claim: <guide>#<section>` comment in its source.
 - Status: **tested** (a named test), **gap** (no test found or the sentence is only partly pinned: candidate for a new test or a softer guide text), **benchmark** (cost claim: measurement, not a test), **not testable** (advice or a documented limit).
@@ -18,10 +18,10 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | bound / certified | 23 | 0 | 0 | 0 |
 | frame invariance | 32 | 0 | 0 | 0 |
 | determinism / reuse | 12 | 0 | 0 | 0 |
-| contract / status | 36 | 0 | 0 | 0 |
+| contract / status | 35 | 0 | 0 | 0 |
 | cost | 0 | 0 | 3 | 2 |
 | prose / advice | 0 | 0 | 0 | 3 |
-| **Total** | 140 | 0 | 3 | 5 |
+| **Total** | 139 | 0 | 3 | 5 |
 
 ## 3. Claims
 
@@ -46,7 +46,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | Without BandBoundaries nothing changes (the 2D outputs are bit for bit the same) | `3d-blocks` | determinism / reuse | tested | `TerrainCellVolumesTests.TheBandsDoNotChangeThe2DOutputs_Bitwise`, `TerrainCellVolumesTests.The2DCellValues_ArePinnedToTheBitsBeforeTheBlocksRefactor` |
 | Compute() returns false for fewer than two boundaries, NaN, non-increasing boundaries, more than MaxCells blocks | `3d-blocks` | contract / status | tested | `TerrainCellVolumesTests.InvalidBands_ReturnFalse` |
 | Limits: a thickness below 1e-10 times the largest extent counts as zero; volumes only; cost grows with the bands a polygon touches | `3d-blocks` | contract / status | tested | `GuideClaimGapTests.CellVolumes_AThicknessBelowTheZeroTolerance_CountsAsZero_TheToleranceIs1e10TimesTheLargerOfOneAndTheExtent` (new); the tolerance is 1e-10 times the larger of 1 and the extent: guide text corrected |
-| Horizontal: the line's vertices lie on SafetyDistance, the line is at most Tolerance inside it (not bounded outside: chords across the inner side of a corner) | `safety-lines` | bound / certified | tested | `GuideTerrainClaimsTests.Guide_SafetyLinesHorizontal_NeverMoreThanToleranceInside_VerticesOnTheDistance` (every frame of the plane), `TerrainSafetyTests.SafetyLine_Horizontal_NeverInsideTheDistanceByMoreThanTheTolerance`; guide text corrected (it said within Tolerance; outside the chords lie up to 8.75 Tolerances farther, 2026-12-01) |
+| Horizontal: the line's vertices lie on SafetyDistance, the line is at most Tolerance inside it (not bounded outside: chords across the inner side of a corner) | `safety-lines` | bound / certified | tested | `GuideTerrainClaimsTests.Guide_SafetyLinesHorizontal_NeverMoreThanToleranceInside_VerticesOnTheDistance` (every frame of the plane), `TerrainSafetyTests.SafetyLine_Horizontal_NeverInsideTheDistanceByMoreThanTheTolerance`; guide text corrected (it said within Tolerance; outside the chords lie farther, eg 8.75 Tolerances on the test's corner, 2026-12-01) |
 | Guaranteed: the lines lie on the safe side (MinLineDistance >= SafetyDistance, exact), at most ExcessTolerance beyond it if Certified | `safety-lines` | bound / certified | tested | `TerrainSafetyTests.SafetyLine_Guaranteed_OutsideTheDistanceAndCertified`, `StabilisationScenarioS7Tests.Pit_GuaranteedSafetyLine_IsOnTheSafeSide` |
 | RequireCertified false (default): an uncertified result is still Success with MaxExcess possibly infinite; true gives NotCertified | `safety-lines` | contract / status | tested | `GuideTerrainClaimsTests.Guide_SafetyLinesGuaranteed_UncertifiedIsSuccessByDefault_MaxExcessInfinite_RequireCertifiedRefuses`, `TerrainSafetyTests.SafetyLine_Guaranteed_GapNotCertified` |
 | DistanceGuaranteed with no lines: true in Horizontal and (as Certified) Guaranteed, false in AlongSurface | `safety-lines` | contract / status | tested | `GuideTerrainClaimsTests.Guide_SafetyLines_NoLines_DistanceGuaranteedExceptAlongSurface` |
@@ -63,7 +63,7 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 | PointCloudNormals method (16-NN PCA, probes at 1.5 (Alpha + Offset), Alpha widened up to 3x) | `point-clouds` | prose / advice | not testable | an implementation note, not a guarantee (guide marked so, 2026-12-01); the contract is the diagnostics and statuses (row above) and the widening's failure (`PointCloudNormalsTests.PointLimitReached_UncleanWrap_TriesACoarserAlpha_ThenFails`) |
 | ClothSimulationFilter defaults: ClothResolution 1, ClassThreshold 0.5, SlopeStep 1.5, SlopeStepDown 20 (absolute) | `refusals` | contract / status | tested | `GuideTerrainClaimsTests.Guide_ClothSimulationFilter_Defaults` |
 | TerrainSlopeDesign: CompositeKinds.Full by default, Tolerance without a default, MaxFanDirections 512 | `slope-design` | contract / status | tested | `GuideTerrainClaimsTests.Guide_TerrainSlopeDesign_Defaults`, `TerrainSlopeFanBoundTests` (the refusal naming a valid Tolerance) |
-| TerrainSlopeDesign status table: Failed is Internal with no result; CompositeFailed keeps SlopeSurface and CatchLines | `status-reference` | contract / status | tested | `GuideTerrainClaimsTests.Guide_TerrainSlopeDesign_InternalFailure_IsFailed_Internal_WithNoResult`, `TerrainSlopeBandRepairTests.WavyToeOnHighWaves_Similarities` (the CompositeFailed frame), `TerrainSlopeDesignTests.StatusKinds_OfEveryStatus` |
+| TerrainSlopeDesign status table: Failed is Internal with no result; CompositeFailed keeps SlopeSurface and CatchLines | `status-reference` | contract / status | tested | `GuideTerrainClaimsTests.Guide_TerrainSlopeDesign_InternalFailure_IsFailed_Internal_WithNoResult`, `TerrainSlopeBandRepairTests.WavyToeOnHighWaves_Similarities` (CompositeFailed: asserted only while the rotated, scale 1e-3, utm frame fails there; there is no hook to inject it), `TerrainSlopeDesignTests.StatusKinds_OfEveryStatus` |
 | UsedMinFeatureSize scales with the coordinates: about 1.5 cm at UTM with the default SlopeMargin | `key-options` | contract / status | tested | `TerrainSlopeLocalFrameTests.AtUtm_IsTheDefaultRunOnTheTranslatedInput` (1.49 cm) |
 
 ### file-formats

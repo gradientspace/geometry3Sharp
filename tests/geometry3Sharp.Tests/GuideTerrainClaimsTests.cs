@@ -31,9 +31,10 @@ namespace geometry3Sharp.Tests
         }
 
         // Guide claim: terrain-and-pointclouds#safety-lines (Horizontal): the line is never more than Tolerance inside SafetyDistance
-        // (chords of arcs) and its vertices lie on it. It is not held to Tolerance outside: across the inner side of a crest corner the
-        // chords lie farther out (8.75 Tolerances at Tolerance 0.01 on this corner), on the safe side. In every frame of the plane
-        // (the rotations about z keep the terrain a height field), with the lengths scaled.
+        // (chords of arcs: they do go inside, by a fair share of it) and its vertices lie on it. It is not held to Tolerance outside:
+        // across the inner side of a crest corner the chords lie farther out, on the safe side (eg 8.75 Tolerances at Tolerance 0.01 on
+        // this corner; it depends on where the corner falls in the refined triangles). In every frame of the plane (the rotations about z
+        // keep the terrain a height field), with the lengths scaled.
         [Theory]
         [MemberData(nameof(Similarity.Names2D), MemberType = typeof(Similarity))]
         public void Guide_SafetyLinesHorizontal_NeverMoreThanToleranceInside_VerticesOnTheDistance(string name)
@@ -49,18 +50,23 @@ namespace geometry3Sharp.Tests
                 var safety = new TerrainSafetyLines(Invariance.Transformed(Square(100), s), new[] { crest }, D) { Tolerance = tol };
                 Assert.True(safety.Compute(), safety.Error);
                 Assert.True(safety.DistanceGuaranteed);
-                double eps = 1e3 * s.Resolution(100) * s.Scale;     // (the rounding of the distances at the frame's coordinates)
-                int n = 0;
+                // (the rounding of the distances at the frame's coordinates and of the bisection of the line points: 64 rounding units)
+                double eps = 64 * s.Resolution(100) * s.Scale;
+                int n = 0; double deepest = 0;
                 foreach (var line in safety.Lines)
-                    for (int i = 0; i + 1 < line.Count; ++i) {
+                    for (int i = 0; i < line.Count; ++i) {
                         Assert.True(Math.Abs(DistanceToPolyline(crest, line[i].xy) - D) <= eps, $"{name}: vertex {line[i]} at {DistanceToPolyline(crest, line[i].xy)}");
+                        if (i + 1 == line.Count) continue;
                         for (int k = 0; k <= 8; ++k) {
                             double d = DistanceToPolyline(crest, Vector2d.Lerp(line[i].xy, line[i + 1].xy, k / 8.0));
                             Assert.True(d >= D - tol - eps, $"{name}: {d} more than {tol} inside {D}");
+                            deepest = Math.Max(deepest, D - d);
                             n++;
                         }
                     }
                 Assert.True(n > 100, name);
+                // the chords use the Tolerance (0.36 to 0.59 of it measured): a refinement that ignored it would be far below
+                Assert.True(deepest >= 0.2 * tol, $"{name}: deepest {deepest} of {tol}");
             }
         }
 
@@ -129,8 +135,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1e7, TerrainSafetyLines.MaxSourcePoints);
             Assert.Equal(1e9, TerrainSafetyLines.MaxCertifySteps);
             var longSource = new List<Vector3d>() { new Vector3d(10, 50, 0), new Vector3d(90, 50, 0) };
-            // 80 m at half of an edge length of 1e-5 m: 1.6e7 points; a SafetyDistance of one edge length keeps the refinement near the
-            // sources (about its width over the edge length times the points) below MaxRefinedTriangles, so this limit is the one reached
+            // 80 m at half of an edge length of 1e-5 m: 1.6e7 points (the check comes before the one of the refinement, MaxRefinedTriangles)
             var along = new TerrainSafetyLines(Square(100), new[] { longSource }, 1e-5) { Mode = TerrainSafetyLines.Modes.AlongSurface, EdgeLength = 1e-5 };
             Assert.False(along.Compute());
             Assert.Equal(TerrainSafetyLines.Statuses.TooLarge, along.Status);
@@ -149,7 +154,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Guide_TerrainSafetyLines_Defaults()
         {
-            var safety = new TerrainSafetyLines(Square(100), new[] { new List<Vector3d>() { new Vector3d(50, 50, 0) } }, 5);
+            // (SafetyDistance 8: at 5 the relative tolerances, 5 / 500 and 5 / 25, are the same numbers)
+            var safety = new TerrainSafetyLines(Square(100), new[] { new List<Vector3d>() { new Vector3d(50, 50, 0) } }, 8);
             Assert.Equal(0.01, safety.Tolerance);
             Assert.Equal(0.2, safety.ExcessTolerance);
             Assert.Equal(TerrainSafetyLines.Modes.Horizontal, safety.Mode);
