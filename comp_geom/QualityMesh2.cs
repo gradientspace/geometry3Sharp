@@ -3529,6 +3529,9 @@ namespace g3
                 // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
                 // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
                 bool voronoi = false;
+                // (!BadBySize: defensive. With the two phases the size refinement is finished before the maximum angle counts, and the
+                // relocation grows no triangle over the size bound (CanMoveSteiner); only a fan triangle of a second-phase insertion
+                // could be both, which no test or probe reached (3435 tests, 384 probe runs, 2026-12-01): the mutant that drops it survives)
                 if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && !BadBySize(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
                 else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;

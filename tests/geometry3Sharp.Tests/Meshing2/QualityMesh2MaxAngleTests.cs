@@ -387,8 +387,9 @@ namespace geometry3Sharp.Tests
         {
             // pins the triangle counts: a max-only triangle takes the Voronoi-edge candidate (MaxAngleCandidate, else the circumcentre;
             // no best candidate), and the score of a candidate counts the triangles above the maximum angle as bad ones too. Counts
-            // recorded with `dotnet test` on this implementation (2026-12-01; before MaxAngleCandidate 63, 38, 95, ...)
-            int[] expected = { 55, 37, 67, 61, 45, 28, 54, 43, 61, 46, 67, 50, 72, 47, 74, 63, 61, 49, 73, 57, 82, 61, 105, 73 };
+            // recorded with `dotnet test` on this implementation (2026-12-01, with the two phases and the relocation; before MaxAngleCandidate
+            // 63, 38, 95, ...)
+            int[] expected = { 49, 35, 65, 64, 47, 28, 50, 43, 56, 44, 67, 50, 69, 47, 64, 55, 59, 49, 71, 57, 75, 61, 105, 73 };
             var got = new List<int>();
             for (int seed = 1; seed <= 12; ++seed)
                 foreach (double max in new[] { 100.0, 120.0 })
@@ -402,7 +403,7 @@ namespace geometry3Sharp.Tests
             // (min, max, seed, triangles): inputs on which a candidate's score that counts only the triangles below MinAngle picks
             // another point (kills: the score using BadByAngle instead of BadByAnyAngle). Recorded on this implementation
             var rows = new (double min, double max, int seed, int tris)[] {
-                (10, 100, 5, 41), (20, 100, 14, 45), (20, 100, 17, 66), (28, 100, 1, 55), (28, 100, 7, 93), (28, 100, 11, 88), (28, 100, 16, 153), (28, 100, 21, 105) };
+                (10, 100, 5, 41), (20, 100, 14, 42), (20, 100, 17, 75), (28, 100, 1, 55), (28, 100, 7, 82), (28, 100, 11, 68), (28, 100, 16, 113), (28, 100, 21, 110) };
             foreach (var (min, max, seed, tris) in rows) {
                 var p = Probe(new QualityMesh2 { MinAngle = min, MaxAngle = max, SteinerLimit = 3000 }, RandomSquare(seed, 4 + seed % 9));
                 Assert.True(tris == p.tris, "min " + min + " max " + max + " seed " + seed + ": " + p.tris + " triangles, recorded " + tris);
@@ -447,7 +448,7 @@ namespace geometry3Sharp.Tests
             // a locked pentagon with random interior points, MaxArea 2: triangles on a locked edge whose area is below the joint floor of
             // both angle bounds are exempt from the area bound (docs/design/Q3_MAX_ANGLE.md, section 3); with only the floor of MinAngle
             // they would be split further. Triangle counts recorded on this implementation (kills: no joint floor)
-            var recorded = new (int seed, int tris)[] { (6, 255), (7, 255), (9, 275), (10, 231), (11, 285) };
+            var recorded = new (int seed, int tris)[] { (6, 257), (7, 221), (9, 243), (10, 231), (11, 251) };
             foreach (var (seed, tris) in recorded) {
                 var r = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, MaxArea = 2, SteinerLimit = 3000 }.Compute(LockedPentagon(seed));
                 Assert.Equal(Triangulation2Status.Success, r.Status);

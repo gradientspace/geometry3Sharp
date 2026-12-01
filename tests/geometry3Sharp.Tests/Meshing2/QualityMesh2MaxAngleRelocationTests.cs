@@ -80,7 +80,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
         }
 
-        const int PinA = 216, PinB = 411, PinC = 1674;
+        const int PinA = 558, PinB = 385, PinC = 15192;
 
         /// <summary> the pass cap: one pass and no pass give other meshes than the default (16, cut earlier when a pass moves nothing) </summary>
         [Fact]

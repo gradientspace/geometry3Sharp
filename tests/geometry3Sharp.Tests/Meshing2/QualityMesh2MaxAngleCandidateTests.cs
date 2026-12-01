@@ -63,8 +63,8 @@ namespace geometry3Sharp.Tests
         /// like golden rows (a deliberate change of the candidates changes them)
         /// </summary>
         [Theory]
-        [InlineData("f-40", 33.0, 95.0, 244)]
-        [InlineData("f-23", 30.0, 95.0, 358)]
+        [InlineData("f-40", 33.0, 95.0, 165)]
+        [InlineData("f-23", 30.0, 95.0, 316)]
         public void MaxAngle95_PreviouslyAtTheLimit_Finishes(string name, double degrees, double maxAngle, int triangles)
         {
             var input = name == "f-40" ? F40(degrees) : F23(degrees);
@@ -175,8 +175,9 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// A triangle too big and too obtuse keeps the circumcentre (gate review of #1999: no insertion-radius argument covers the
-        /// candidate for it; with MaxArea 0.05 at 20 / 100 degrees 92 of 351 candidate insertions were of that kind). The count is
-        /// pinned (measured 2026-12-01 on the unit square at area 0.01: 142; 138 when they take the candidate); valid, within both bounds
+        /// candidate for it). Since the two phases the size refinement ends before the maximum angle counts, so the guard is not
+        /// reached here any more (its mutant survives, see QualityMesh2 at MaxAngleCandidate); the count stays pinned as a golden row
+        /// of area and maximum angle together (measured 2026-12-01 on the unit square at area 0.01: 136); valid, within both bounds
         /// </summary>
         [Fact]
         public void SizeBadObtuseTriangles_KeepTheCircumcentre()
@@ -190,7 +191,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(PinnedSizeBad, res.Mesh.Triangles.Count);
         }
 
-        const int PinnedSizeBad = 142;
+        const int PinnedSizeBad = 136;
 
         /// <summary>
         /// Without MaxAngle nothing changes: the candidates are only tried for triangles bad by the largest angle (the golden rows of
