@@ -1309,7 +1309,7 @@ namespace gs
 
         sealed class CornerSet
         {
-            const int CellLimit = 1 << 28;
+            const int CornerCellLimit = 1 << 28;
             readonly Dictionary<Vector3i, List<int>> cells = new Dictionary<Vector3i, List<int>>();
             readonly List<Vector3d> pts = new List<Vector3d>();
             readonly List<int> wide = new List<int>();
@@ -1331,7 +1331,7 @@ namespace gs
                 double fx = Math.Floor((p.x - origin.x) / cellSize);
                 double fy = Math.Floor((p.y - origin.y) / cellSize);
                 double fz = Math.Floor((p.z - origin.z) / cellSize);
-                if (Math.Abs(fx) <= CellLimit && Math.Abs(fy) <= CellLimit && Math.Abs(fz) <= CellLimit) {
+                if (Math.Abs(fx) <= CornerCellLimit && Math.Abs(fy) <= CornerCellLimit && Math.Abs(fz) <= CornerCellLimit) {
                     key = new Vector3i((int)fx, (int)fy, (int)fz);
                     return true;
                 }
