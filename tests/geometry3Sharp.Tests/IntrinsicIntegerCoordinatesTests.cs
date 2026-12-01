@@ -720,6 +720,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.0, IntrinsicTriangulation.clamp_to_order(double.NegativeInfinity, 0));
         }
 
+        // Guide claim: geodesics-and-uv#integer-coords
         [Fact]
         public void Enable_OnlyBeforeTheFirstChange()
         {
