@@ -3981,13 +3981,33 @@ namespace Meshing2Acceptance
                         }
                         GlobalDelaunayIndexed(ids, conforming, outside);
                     }
-                    else
-                        foreach (var t in o.Triangles) {
+                    else {
+                        // (every pair exactly, with the determinant expanded along the vertex's row: the triangle's cofactors once,
+                        // each vertex's lifted row once; the same exact sign as Exact.InCircle, Meshing2OracleExactTests)
+                        // (the signs per triangle in parallel, independent of each other; the excusals and reports then in the
+                        // order of the serial pass: the same report)
+                        var usedIds = used.ToArray();
+                        var rows = new System.Numerics.BigInteger[usedIds.Length][];
+                        for (int i = 0; i < usedIds.Length; ++i) rows[i] = Exact.Row(v[usedIds[i]]);
+                        var inside = new List<int>[o.Triangles.Length];
+                        System.Threading.Tasks.Parallel.For(0, o.Triangles.Length, ti => {
+                            var tt = o.Triangles[ti];
+                            var cof = Exact.InCircleCofactors(v[tt[0]], v[tt[1]], v[tt[2]]);
+                            List<int> list = null;
+                            for (int i = 0; i < usedIds.Length; ++i) {
+                                int id = usedIds[i];
+                                if (id == tt[0] || id == tt[1] || id == tt[2]) continue;
+                                if (Exact.InCircleWith(cof, rows[i]) > 0) (list ??= new List<int>()).Add(id);
+                            }
+                            inside[ti] = list;
+                        });
+                        for (int ti = 0; ti < o.Triangles.Length; ++ti) {
+                            var t = o.Triangles[ti];
                             o11Pending = 0;
                             bool flagged = false;
-                            foreach (int id in used) {
-                                if (id == t[0] || id == t[1] || id == t[2]) continue;
-                                if (InCircle(t[0], t[1], t[2], id) > 0 && !(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
+                            if (inside[ti] == null) continue;
+                            foreach (int id in inside[ti]) {
+                                if (!(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
                                     r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
                                     flagged = true;
                                     break;
@@ -3995,6 +4015,7 @@ namespace Meshing2Acceptance
                             }
                             if (!flagged) r.O11GlobalExcused += o11Pending;
                         }
+                    }
                 }
             }
 
