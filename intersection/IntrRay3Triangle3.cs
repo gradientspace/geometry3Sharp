@@ -341,6 +341,7 @@ namespace g3
                 long bits = BitConverter.DoubleToInt64Bits(pts[i / 3][i % 3]);
                 int e = (int)((bits >> 52) & 0x7FF);
                 long frac = bits & 0xFFFFFFFFFFFFFL;
+                // Stryker disable once Assignment: bit 52 of frac is clear, so | and ^ set it alike (^= is the only Assignment mutant here)
                 if (e == 0) exp[i] = -1074; else { frac |= 1L << 52; exp[i] = e - 1075; }
                 // Stryker disable once Equality: bits == 0 is +0, whose sign is not read; and the sign flipped for every coordinate reflects the
                 // ray and the triangle through the origin, which leaves t = -(Q . N) / (D . N) and the barycentric quotients unchanged
@@ -372,8 +373,17 @@ namespace g3
             if (m == 0 || double.IsNaN(m) || double.IsInfinity(m))
                 return 0;
             int e = (int)((BitConverter.DoubleToInt64Bits(m) >> 52) & 0x7FF);
-            if (e == 0)
-                e = (int)((BitConverter.DoubleToInt64Bits(m * 18446744073709551616.0) >> 52) & 0x7FF) - 64;      // subnormal
+            if (e == 0) {
+                // (a subnormal m: its exponent from m 2^64)
+                // Stryker disable once Arithmetic,Bitwise: m / 2^64 is 0 and << leaves no exponent field (both give e = -64 below), >>> is >>
+                // for a positive m; e = -64 scales a subnormal triangle by 2^1087 instead of about 2^1058, which keeps its scaled values
+                // normal and their products in range (every coordinate of a subnormal input is within 2^-52 of the largest one, so none
+                // becomes subnormal either way), and the scaling is exact and cancels in t and the barycentrics: the same doubles
+                long f = BitConverter.DoubleToInt64Bits(m * 18446744073709551616.0) >> 52;
+                // Stryker disable once Arithmetic: + 64 scales by 2^-128 less, the same doubles for the same reason (the gates are
+                // homogeneous, and DdN stays far above 2^-900 since the D . N filter keeps it above 2^-26 S)
+                e = (int)(f & 0x7FF) - 64;
+            }
             return -(e - 1023);
         }
 
