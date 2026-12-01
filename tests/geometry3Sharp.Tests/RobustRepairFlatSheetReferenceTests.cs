@@ -37,11 +37,12 @@ namespace geometry3Sharp.Tests
             MeshEditor.Append(m, flat);
             MeshEditor.Append(m, curved);
             MeshEditor.Append(m, cracked);
+            int before = m.TriangleCount;
             DMesh3 r = MeshRobustRepair.WithoutFlatSheets(m);
             Assert.NotSame(m, r);
             Assert.Equal(m.TriangleCount - flat.TriangleCount, r.TriangleCount);
             Assert.Equal(3, Components(r));
-            Assert.Equal(m.TriangleCount, m.TriangleCount);     // (the input is not changed)
+            Assert.Equal(before, m.TriangleCount);     // (the input is not changed)
             Assert.Equal(4, Components(m));
             // the triangles kept are the input's, with their ids
             foreach (int t in r.TriangleIndices())
@@ -60,6 +61,60 @@ namespace geometry3Sharp.Tests
             DMesh3 sheets = Sheet((u, v) => new Vector3d(u, v, 0), 3);
             MeshEditor.Append(sheets, Sheet((u, v) => new Vector3d(u, 0.5, v), 3));
             Assert.Same(sheets, MeshRobustRepair.WithoutFlatSheets(sheets));
+        }
+
+        // a coin of radius 10 and height 1 (review of #2010): an open band of 24 quads and two flat end caps that meet it at T-junctions (each
+        // cap fans from its centre to the band's 24 vertices and the 24 midpoints of its edges), so they share no edge with the band and each
+        // is a component of its own. Its centre at c
+        internal static DMesh3 Coin(Vector3d c)
+        {
+            const int n = 24;
+            var m = new DMesh3();
+            Func<int, double, Vector3d> ring = (k, z) => c + new Vector3d(10 * Math.Cos(2 * Math.PI * k / n), 10 * Math.Sin(2 * Math.PI * k / n), z);
+            var lo = new int[n];
+            var hi = new int[n];
+            for (int k = 0; k < n; ++k) {
+                lo[k] = m.AppendVertex(ring(k, 0));
+                hi[k] = m.AppendVertex(ring(k, 1));
+            }
+            for (int k = 0; k < n; ++k) {
+                int j = (k + 1) % n;
+                m.AppendTriangle(lo[k], lo[j], hi[j]);
+                m.AppendTriangle(lo[k], hi[j], hi[k]);
+            }
+            foreach (double z in new[] { 0.0, 1.0 }) {
+                var rim = new List<int>();
+                for (int k = 0; k < n; ++k) {
+                    rim.Add(m.AppendVertex(ring(k, z)));
+                    rim.Add(m.AppendVertex(0.5 * (ring(k, z) + ring((k + 1) % n, z))));
+                }
+                int centre = m.AppendVertex(c + new Vector3d(0, 0, z));
+                for (int k = 0; k < rim.Count; ++k) {
+                    int a = rim[k], b = rim[(k + 1) % rim.Count];
+                    if (z == 0) m.AppendTriangle(centre, b, a); else m.AppendTriangle(centre, a, b);
+                }
+            }
+            return m;
+        }
+
+        [Fact]
+        public void TheFlatFacesOfASolid_AreKept()
+        {
+            // the coin's caps are flat open components, but their boundaries lie on the band (all their boundary vertices): faces of the solid,
+            // kept, so the reference keeps the coin (left out, the winding number inside the band alone is far below 0.5: no solid, and any
+            // result would pass the volume check). As given and as Apply() reads it (the welded, oriented copy)
+            DMesh3 coin = Coin(Vector3d.Zero);
+            Assert.Equal(3, Components(coin));
+            Assert.Same(coin, MeshRobustRepair.WithoutFlatSheets(coin));
+            DMesh3 welded = MeshRobustRepair.OrientedReference(coin) ?? coin;
+            Assert.Equal(3, Components(welded));
+            Assert.Same(welded, MeshRobustRepair.WithoutFlatSheets(welded));
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(welded, coin, 0.99, out double iou), $"{iou}");
+            // next to the box with the two crossing sheets: the sheets go, the coin's caps stay
+            DMesh3 both = RobustRepairCrossingSheetsFrameTests.BoxWithTwoCrossingSheets();
+            int sheets = both.TriangleCount - 12;
+            MeshEditor.Append(both, Coin(new Vector3d(30, 0, 0)));
+            Assert.Equal(both.TriangleCount - sheets, MeshRobustRepair.WithoutFlatSheets(both).TriangleCount);
         }
 
         [Theory]

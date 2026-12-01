@@ -2380,7 +2380,12 @@ namespace gs
         /// wedge between them (the unit box with two crossing sheets through its top: IoU 0.94 of the box against that reading, in every
         /// frame, so the exact resolve's box was refused and the solidify grid, which depends on the frame, was taken). A flat sheet has no
         /// solid (its capped pseudo-solid is dropped before the resolve's union, DropThinComponents), so it adds none to the reference
-        /// either. input itself if it has no boundary edge, no such component, or only such components (then there is no solid either way)
+        /// either. A flat face of a solid is kept (review of #2010): a component whose boundary lies on the rest of the surface, eg the end
+        /// caps of a cylinder band that meet it at T-junctions (they share no edge with it, so each is a component of its own), bounds the
+        /// solid. A flat component is left out only if fewer than half of its boundary vertices lie on another component (within a
+        /// hundredth of the shortest edge at the vertex, the weld scale of OrientedReference): two crossing sheets share only the ends of
+        /// their crossing line. input itself if it has no boundary edge, no component to leave out, or only such components (then there
+        /// is no solid either way)
         /// </summary>
         internal static DMesh3 WithoutFlatSheets(DMesh3 input)
         {
@@ -2395,10 +2400,22 @@ namespace gs
             comps.FindConnectedT();
             var cap = new CapBuffers();
             List<int> flat = null;
+            int[] componentOf = null;
+            DMeshAABBTree3 tree = null;
             for (int c = 0; c < comps.Count; ++c) {
                 int[] tris = comps.Components[c].Indices;
-                if (CappedZeroVolume(input, tris, cap))
-                    (flat = flat ?? new List<int>()).AddRange(tris);
+                if (CappedZeroVolume(input, tris, cap) == false)
+                    continue;
+                if (componentOf == null) {
+                    componentOf = new int[input.MaxTriangleID];
+                    for (int k = 0; k < comps.Count; ++k)
+                        foreach (int t in comps.Components[k].Indices)
+                            componentOf[t] = k;
+                    tree = new DMeshAABBTree3(input, true);
+                }
+                if (bounds_other_components(input, tris, c, componentOf, tree))
+                    continue;
+                (flat = flat ?? new List<int>()).AddRange(tris);
             }
             if (flat == null || flat.Count == input.TriangleCount)
                 return input;
@@ -2406,6 +2423,37 @@ namespace gs
             foreach (int t in flat)
                 m.RemoveTriangle(t, false);
             return m;
+        }
+
+        // whether at least half of the boundary vertices of the component tris (number c in componentOf) lie on a triangle of another
+        // component: closer than a hundredth of the shortest edge at the vertex (WithoutFlatSheets: a face of a solid, not a free sheet)
+        static bool bounds_other_components(DMesh3 input, int[] tris, int c, int[] componentOf, DMeshAABBTree3 tree)
+        {
+            var boundary = new HashSet<int>();
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t), te = input.GetTriEdges(t);
+                for (int k = 0; k < 3; ++k)
+                    if (input.IsBoundaryEdge(te[k])) {
+                        boundary.Add(tv[k]);
+                        boundary.Add(tv[(k + 1) % 3]);
+                    }
+            }
+            int on = 0;
+            tree.TriangleFilterF = t => componentOf[t] != c;
+            try {
+                foreach (int v in boundary) {
+                    Vector3d p = input.GetVertex(v);
+                    double shortest = double.PositiveInfinity;
+                    foreach (int w in input.VtxVerticesItr(v))
+                        shortest = Math.Min(shortest, p.Distance(input.GetVertex(w)));
+                    double tol = 0.01 * shortest;
+                    if (tol > 0 && tol < double.PositiveInfinity && tree.FindNearestTriangle(p, tol) != DMesh3.InvalidID)
+                        ++on;
+                }
+            } finally {
+                tree.TriangleFilterF = null;
+            }
+            return 2 * on >= boundary.Count;
         }
 
         // the buffers of CappedZeroVolume, reused across the components of one ProvenancePositions
