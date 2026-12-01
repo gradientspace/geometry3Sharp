@@ -329,6 +329,81 @@ namespace geometry3Sharp.Tests
             Assert.True(r.Mesh.CachedBounds.Max.z > 1 + w / 8, $"top {r.Mesh.CachedBounds.Max.z}");
         }
 
+        // a corner cube of side w on the unit box's top corner, with one triangle removed (cracked: an open component of the input), translated
+        // by 3e10 (ulp 3.8e-6)
+        static DMesh3 CrackedCornerCubeFar(double w)
+        {
+            DMesh3 m = UnitBox();
+            DMesh3 cube = Box(new Vector3d(1, 1, 1), new Vector3d(w / 2, w / 2, w / 2));
+            cube.RemoveTriangle(cube.TriangleIndices().First());
+            MeshEditor.Append(m, cube);
+            MeshTransforms.Translate(m, new Vector3d(3e10, 0, 0));
+            return m;
+        }
+
+        [Fact]
+        public void CrackedCube2e5_FarFromTheOrigin_QualifiesByItsCappedVolume_IsKept()
+        {
+            // an open input component qualifies if its capped volume is not numerically zero: the 2e-5 cube (5.2 ulps wide, capped mean
+            // thickness 1.7 ulps) is kept, as on master (26 triangles, top 1 + w/2)
+            var r = new MeshRobustRepair(CrackedCornerCubeFar(2e-5));
+            r.Apply();
+            Assert.Equal(0, r.ThinComponentsRemoved);
+            Assert.True(r.Mesh.CachedBounds.Max.z > 1 + 2e-5 / 4, $"top {r.Mesh.CachedBounds.Max.z}");
+        }
+
+        [Fact]
+        public void CrackedCube1e5_FarFromTheOrigin_CapsBelowOneUlp_CountsAsASheet()
+        {
+            // the 1e-5 cube is 2.6 ulps wide: capped, its mean thickness (side / 3) is 0.87 ulp of its coordinates, below one ulp, so by the
+            // rule of #1067 it is a sheet, not a qualifying component (coordinator decision A, review of #2000): its remnant at the resolve's
+            // input is dropped. (The same cube closed is a closed input component and stays, SmallSolidsFarFromTheOrigin)
+            var r = new MeshRobustRepair(CrackedCornerCubeFar(1e-5));
+            r.Apply();
+            Assert.Equal(1, r.ThinComponentsRemoved);
+            Assert.True(r.Mesh.CachedBounds.Max.z < 1 + 1e-6, $"top {r.Mesh.CachedBounds.Max.z}");
+        }
+
+        // a half-cylinder sheet (open, curved) of radius 0.3 on the unit box's top face: axis along y from 0.2 to 0.8 at (0.5, 0.9)
+        static DMesh3 BoxWithHalfCylinderSheet()
+        {
+            DMesh3 m = UnitBox();
+            MeshEditor.Append(m, Sheet((u, v) => new Vector3d(0.5 + 0.3 * Math.Cos(Math.PI * u), 0.2 + 0.6 * v, 0.9 + 0.3 * Math.Sin(Math.PI * u)), 12));
+            return m;
+        }
+
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void ACurvedOpenSheet_QualifiesByItsCappedVolume_IsNeverDropped(string name)
+        {
+            // a curved open sheet caps to a real volume, so it qualifies: whatever the repair stage fills from it is not dropped, in any frame,
+            // and Apply() is true. (The result itself depends on the frame, as on master: the repair stage's fill, #2011)
+            Similarity s = Similarity.ByName(name);
+            var r = new MeshRobustRepair(Invariance.Transformed(BoxWithHalfCylinderSheet(), s));
+            Assert.True(r.Apply(), r.ResultReason);
+            Assert.Equal(0, r.ThinComponentsRemoved);
+        }
+
+        [Fact]
+        public void TheCap_IsOrientedAgainstTheLoop()
+        {
+            // an open slab 1 x 1 x t at x 2 .. 3 without its top face (its first vertex on the bottom), t = 2 ulps of 3: capped right, its mean
+            // thickness is about 2 ulps, not zero; a cap of the wrong orientation would subtract twice the cap's cone from the first vertex
+            // (t / 3 each) and read t / 3, two thirds of an ulp, zero
+            double t = 2 * (BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(3.0) + 1) - 3);
+            var m = new DMesh3();
+            int b0 = m.AppendVertex(new Vector3d(2, 0, 0)), b1 = m.AppendVertex(new Vector3d(3, 0, 0)), b2 = m.AppendVertex(new Vector3d(3, 1, 0)), b3 = m.AppendVertex(new Vector3d(2, 1, 0));
+            int t0 = m.AppendVertex(new Vector3d(2, 0, t)), t1 = m.AppendVertex(new Vector3d(3, 0, t)), t2 = m.AppendVertex(new Vector3d(3, 1, t)), t3 = m.AppendVertex(new Vector3d(2, 1, t));
+            m.AppendTriangle(b0, b2, b1); m.AppendTriangle(b0, b3, b2);                          // bottom (outward: -z)
+            int[] bottom = { b0, b1, b2, b3 }, top = { t0, t1, t2, t3 };
+            for (int i = 0; i < 4; ++i) {
+                int j = (i + 1) % 4;
+                m.AppendTriangle(bottom[i], bottom[j], top[j]); m.AppendTriangle(bottom[i], top[j], top[i]);
+            }
+            Assert.False(m.IsClosed());
+            Assert.False(MeshRobustRepair.capped_zero_volume(m, m.TriangleIndices().ToArray()));
+        }
+
         [Fact]
         public void TheLargestCoordinate_IsTakenOverAllThreeCorners()
         {
@@ -348,24 +423,53 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void AZeroVolumeComponent_ThatComesFromAClosedInputComponent_IsKept()
+        public void Provenance_IsTheExclusivePositionsOfQualifyingInputComponents()
         {
-            // provenance: the same flat tetrahedron next to the box goes without, stays with a vertex of a closed input component at one of its
-            // corners (the positions of ClosedComponentVertices), and goes again if the input component there is open
+            // the flat tetrahedron next to the box, judged against different inputs (ProvenancePositions). The input box x 1 .. 2, y 1 .. 2:
+            // its corner (2, 1, 0) is the tetrahedron's vertex d, which is the first corner of none of its triangles, so every corner of every
+            // triangle is looked at
             DMesh3 m = UnitBox();
             MeshEditor.Append(m, FlatTetrahedron(2));
             var r = new MeshRobustRepair(new DMesh3());
             r.DropThinComponents(m, out int none, out _, null, () => new HashSet<Vector3d>());
             Assert.Equal(1, none);
-            // (the box x 1 .. 2, y 1 .. 2: its corner (2, 1, 0) is the tetrahedron's vertex d, which is the first corner of none of its triangles,
-            // so every corner of every triangle is looked at)
             DMesh3 closedInput = Box(new Vector3d(1.5, 1.5, 0.5), new Vector3d(0.5, 0.5, 0.5));
-            r.DropThinComponents(m, out int kept, out _, null, () => MeshRobustRepair.ClosedComponentVertices(closedInput));
-            Assert.Equal(0, kept);
-            DMesh3 openInput = new DMesh3(closedInput);
-            openInput.RemoveTriangle(openInput.TriangleIndices().First());
-            r.DropThinComponents(m, out int gone, out _, null, () => MeshRobustRepair.ClosedComponentVertices(openInput));
-            Assert.Equal(1, gone);
+            // (a) a closed input component there: kept
+            r.DropThinComponents(m, out int closedKept, out _, null, () => MeshRobustRepair.ProvenancePositions(closedInput));
+            Assert.Equal(0, closedKept);
+            // (b) an open one whose capped volume is real (the box without one triangle): kept
+            DMesh3 cracked = new DMesh3(closedInput);
+            cracked.RemoveTriangle(cracked.TriangleIndices().First());
+            r.DropThinComponents(m, out int crackedKept, out _, null, () => MeshRobustRepair.ProvenancePositions(cracked));
+            Assert.Equal(0, crackedKept);
+            // a flat open sheet there (it caps to zero volume): dropped
+            DMesh3 flatSheet = Sheet((u, v) => new Vector3d(1 + u, 1 + v, 0), 2);
+            r.DropThinComponents(m, out int sheetGone, out _, null, () => MeshRobustRepair.ProvenancePositions(flatSheet));
+            Assert.Equal(1, sheetGone);
+            // the closed box and the flat sheet both at (2, 1, 0): the position is shared with a component that does not qualify, it is not in
+            // P (exclusive), dropped
+            DMesh3 both = new DMesh3(closedInput);
+            MeshEditor.Append(both, flatSheet);
+            Assert.DoesNotContain(new Vector3d(2, 1, 0), MeshRobustRepair.ProvenancePositions(both));
+            Assert.Contains(new Vector3d(1, 1, 1), MeshRobustRepair.ProvenancePositions(both));
+            r.DropThinComponents(m, out int sharedGone, out _, null, () => MeshRobustRepair.ProvenancePositions(both));
+            Assert.Equal(1, sharedGone);
+        }
+
+        // an open sheet of n x n quads over the unit square of (u, v)
+        static DMesh3 Sheet(Func<double, double, Vector3d> at, int n)
+        {
+            var m = new DMesh3();
+            var id = new int[n + 1, n + 1];
+            for (int i = 0; i <= n; ++i)
+                for (int j = 0; j <= n; ++j)
+                    id[i, j] = m.AppendVertex(at((double)i / n, (double)j / n));
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    m.AppendTriangle(id[i, j], id[i + 1, j], id[i + 1, j + 1]);
+                    m.AppendTriangle(id[i, j], id[i + 1, j + 1], id[i, j + 1]);
+                }
+            return m;
         }
 
         // a closed prism over a bowtie outline (two triangles that meet at a point, opposite orientation: signed volume 0, two real lobes of
@@ -398,7 +502,7 @@ namespace geometry3Sharp.Tests
             DMesh3 m = UnitBox();
             MeshEditor.Append(m, prism);
             var r = new MeshRobustRepair(new DMesh3());
-            r.DropThinComponents(m, out int removed, out _, null, () => MeshRobustRepair.ClosedComponentVertices(m));
+            r.DropThinComponents(m, out int removed, out _, null, () => MeshRobustRepair.ProvenancePositions(m));
             Assert.Equal(0, removed);
             // (without provenance the rule alone would remove it)
             r.DropThinComponents(m, out int alone, out _);

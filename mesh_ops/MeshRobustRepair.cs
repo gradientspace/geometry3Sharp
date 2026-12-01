@@ -397,11 +397,14 @@ namespace gs
         /// The number of closed components the exact resolve removed before the union as of numerically zero volume (#1983): closed
         /// components of its input whose mean thickness (2 |V| / A) is below one unit in the last place of their largest coordinate (the rule
         /// of #1067, which the rounding repair applies to the components of its result, here applied to the resolve's input, where it was
-        /// bypassed: such a component is united with the rest before the rounding repair sees it), unless they come from a closed component
-        /// of the input (a vertex at one of its vertices). So only closed components that the repair stage made from open parts go: the
-        /// typical case is an open sheet that the repair stage capped with a flat fill, exactly flat in one frame, a sub-ulp sliver in a
-        /// rotated one, whose fate then depended on the frame. A real solid of the input stays, also one that the repair stage thinned below
-        /// one ulp. As in the rounding repair (#985), nothing is removed if every triangle of the resolve's input would go.
+        /// bypassed: such a component is united with the rest before the rounding repair sees it), unless they come from a qualifying
+        /// component of the input: a vertex of theirs is a vertex of a closed component of the welded input (whatever its volume) or of an
+        /// open one whose volume, its boundary loops capped, is not numerically zero, and of no other component of the input. The typical case
+        /// is an open sheet that the repair stage capped with a flat fill, exactly flat in one frame, a sub-ulp sliver in a rotated one, whose
+        /// fate then depended on the frame; it goes also where it touches a closed component (the positions it shares are not exclusive). A
+        /// real solid of the input stays, also one that the repair stage thinned below one ulp. An open input component whose capped mean
+        /// thickness is below one ulp of its coordinates counts as a sheet by the same rule (eg a cube 2.6 ulps wide with one triangle
+        /// missing). As in the rounding repair (#985), nothing is removed if every triangle of the resolve's input would go.
         /// Set where the result comes from the exact resolve (also the ScaleDisparity result it returns with Apply() false), 0 otherwise,
         /// eg where the repair stage's result is clean and no resolve runs. Apply(), ResultReason and NotCleanReason are unchanged by it;
         /// the area they covered, in the caller's units squared, is ThinComponentsArea (both sides counted)
@@ -977,6 +980,8 @@ namespace gs
             ExactResolveRoundsUsed = 0;
             ThinComponentsRemoved = 0;
             ThinComponentsArea = 0;
+            provenance = null;
+            provenanceOf = null;
             ExactResolveSelfIntersections.Clear();
             ExactRoundingEdits.Clear();
             ExactResolveRounding = SeparatedRounding = null;
@@ -1476,6 +1481,17 @@ namespace gs
         // tests: false drops every numerically zero closed component of the resolve's input, also one that comes from a closed component of
         // the input (to reach the counts of the ScaleDisparity result, whose input must be closed)
         internal bool ZeroVolumeProvenance = true;
+        // ProvenancePositions of the input the resolves of this Apply() take (the same welded reference in each), computed once on first use
+        HashSet<Vector3d> provenance;
+        DMesh3 provenanceOf;
+        HashSet<Vector3d> provenance_positions(DMesh3 input)
+        {
+            if (provenance == null || provenanceOf != input) {
+                provenance = ProvenancePositions(input);
+                provenanceOf = input;
+            }
+            return provenance;
+        }
         // the counts of DropThinComponents for the scaleOnly result (ThinComponentsRemoved, ThinComponentsArea)
         int scaleOnlyThin;
         double scaleOnlyThinArea;
@@ -2069,7 +2085,7 @@ namespace gs
                 return null;        // the same orientation as before: the same result (ExactResolveReason kept)
             // closed components of numerically zero volume (#1983, the rule of #1067), eg an open sheet that the repair stage capped with a
             // flat fill: exactly flat in one frame, a sub-ulp sliver in a rotated one, so its fate depended on the frame
-            m = DropThinComponents(m, out int thin, out double thinArea, ZeroVolumeUlpsLog, ZeroVolumeProvenance ? () => ClosedComponentVertices(input) : (Func<HashSet<Vector3d>>)null);
+            m = DropThinComponents(m, out int thin, out double thinArea, ZeroVolumeUlpsLog, ZeroVolumeProvenance ? () => provenance_positions(input) : (Func<HashSet<Vector3d>>)null);
             bool closed = ExactMeshBoolean.IsWindingClosed(m);
             add_phase("exact.closed", timer.ElapsedMilliseconds); timer.Restart();
             if (closed == false) {
@@ -2237,23 +2253,23 @@ namespace gs
         /// ulp of the component's largest coordinate, decided exactly; not decided, so kept, where that threshold is zero or subnormal, eg
         /// coordinates near 1e-110 whose volume underflows). The rounding repair removes such components of its result untouched by any edit;
         /// here the rule is applied to the resolve's input, where a component is united with the rest before the rounding repair sees it.
-        /// Provenance (review of #2000): the repair stage can thin a real small solid of the input below one ulp (a bar of 2.6 ulps became
-        /// 0.64 far from the origin), so such a component is kept if any of its vertices lies at a vertex of a closed component of the input
-        /// (closedInputVertices: the positions of the closed components of the welded input). The repair stage keeps positions (a collapse
-        /// keeps one end), and the input, its result and m share the working frame. Every closed component of the input counts, whatever its
-        /// volume: one of zero signed volume can be a real solid (a prism over a bowtie outline: two lobes of opposite sign), and an exact
-        /// self-intersection test cannot tell it from a flat one, which overlaps itself in one frame and not in a rotated one; closedness is
-        /// the same in every frame. So only a closed component that the repair stage made from open parts of the input can go: the
-        /// pseudo-solid of #1983, an open sheet capped with a flat fill, whose vertices are those of the open sheet. (A flat closed component
-        /// of the input itself is resolved as before; where it stays a separate component, the rounding repair's rule of #1067 removes it.)
+        /// Provenance (reviews of #2000): the repair stage can thin a real small solid of the input below one ulp (a bar of 2.6 ulps became
+        /// 0.64 far from the origin), so such a component is kept if any of its vertices lies in P (provenancePositions, ProvenancePositions:
+        /// the vertex positions of the qualifying components of the welded input, closed ones whatever their volume and open ones whose capped
+        /// volume is not numerically zero, minus every position shared with a component that does not qualify). The repair stage moves some
+        /// vertices (a collapse moves one end onto the other), so not every vertex of a thinned solid is at an input position, but the ones it
+        /// did not move are, and those belong to that solid alone. A flat open sheet caps to zero volume and does not qualify: the positions it
+        /// shares with a box (a vertex on the box's face or corner, a small cube at its corner) leave P, and its pseudo-solid (the sheet capped
+        /// with a flat fill by the repair stage, the case of #1983) has no vertex in P and goes. The input, its repair result and m share the
+        /// working frame, so positions compare exactly.
         /// Open components are never removed (they may close the rest by position). As the rounding repair with KeepWhenEmptied (#985, which
         /// ExactMeshBoolean sets where an input is itself thin): if every triangle of m would go, nothing is removed, and m is resolved as
-        /// before. m itself if nothing goes. closedInputVertices is called only if a component of m is numerically zero (null: no provenance,
-        /// every such component goes).
+        /// before. m itself if nothing goes. provenancePositions is called only if a component of m is numerically zero (null: no
+        /// provenance, every such component goes).
         /// zeroVolumeUlps (tests): the thickness 2 |V| / area of each closed component, in units in the last place of its largest coordinate.
         /// </summary>
         internal DMesh3 DropThinComponents(DMesh3 m, out int removed, out double removedArea, List<double> zeroVolumeUlps = null,
-            Func<HashSet<Vector3d>> closedInputVertices = null)
+            Func<HashSet<Vector3d>> provenancePositions = null)
         {
             removed = 0;
             removedArea = 0;
@@ -2271,8 +2287,8 @@ namespace gs
                     continue;
                 }
                 zeroVolumeUlps?.Add(ulps);
-                if (closedInputVertices != null) {
-                    real = real ?? closedInputVertices();
+                if (provenancePositions != null) {
+                    real = real ?? provenancePositions();
                     bool fromReal = false;
                     foreach (int t in list) {
                         Index3i tv = m.GetTriangle(t);
@@ -2326,10 +2342,15 @@ namespace gs
             return MeshRoundingRepair.numerically_zero_volume(m, list, volume, area, largest, tripleNorms);
         }
 
-        // the vertex positions of the closed components of input (DropThinComponents), whatever their volume
-        internal static HashSet<Vector3d> ClosedComponentVertices(DMesh3 input)
+        // the positions P of DropThinComponents' provenance (review of #2000): the vertex positions of the qualifying connected components of
+        // input (the welded input), minus every position that is also a vertex of a component that does not qualify. A component qualifies
+        // if it is closed, whatever its volume, or open with a capped volume that is not numerically zero (capped_zero_volume). A flat open
+        // sheet caps to zero volume and does not qualify, so the positions it shares with a box (a vertex of its interior or boundary on the
+        // box's face or corner, a cube at its corner) are not in P, and its pseudo-solid has no vertex in P
+        internal static HashSet<Vector3d> ProvenancePositions(DMesh3 input)
         {
-            var closed = new HashSet<Vector3d>();
+            var qualifying = new HashSet<Vector3d>();
+            var other = new HashSet<Vector3d>();
             var comps = new MeshConnectedComponents(input);
             comps.FindConnectedT();
             foreach (var comp in comps.Components) {
@@ -2338,16 +2359,49 @@ namespace gs
                     Index3i te = input.GetTriEdges(t);
                     open |= input.IsBoundaryEdge(te.a) || input.IsBoundaryEdge(te.b) || input.IsBoundaryEdge(te.c);
                 }
-                if (open)
-                    continue;
+                HashSet<Vector3d> into = open == false || capped_zero_volume(input, comp.Indices) == false ? qualifying : other;
                 foreach (int t in comp.Indices) {
                     Index3i tv = input.GetTriangle(t);
-                    closed.Add(input.GetVertex(tv.a));
-                    closed.Add(input.GetVertex(tv.b));
-                    closed.Add(input.GetVertex(tv.c));
+                    into.Add(input.GetVertex(tv.a));
+                    into.Add(input.GetVertex(tv.b));
+                    into.Add(input.GetVertex(tv.c));
                 }
             }
-            return closed;
+            qualifying.ExceptWith(other);
+            return qualifying;
+        }
+
+        // whether the open component (triangles comp of input) has a numerically zero volume once each of its boundary loops is capped with
+        // a fan from the loop's first vertex, oriented against the loop's edges (zero_volume_closed on the capped copy). A cap that cannot be
+        // built (a loop the walk cannot close, a fan triangle that would make an edge non-manifold) counts as not zero: the component qualifies
+        // (kept, as before)
+        internal static bool capped_zero_volume(DMesh3 input, int[] comp)
+        {
+            DMesh3 sub = new DSubmesh3(input, comp).SubMesh;
+            var loops = new MeshBoundaryLoops(sub, false);
+            try {
+                if (loops.Compute() == false)
+                    return false;
+            } catch (MeshBoundaryLoopsException) {
+                return false;
+            }
+            var capped = new DMesh3(sub);       // (not compacted: the loops are in sub's vertex ids)
+            foreach (EdgeLoop loop in loops.Loops) {
+                int[] v = loop.Vertices;
+                if (v.Length < 3)
+                    return false;
+                // (the cap runs against the loop's first edge as the component's triangle there has it)
+                Index2i et = sub.GetEdgeT(sub.FindEdge(v[0], v[1]));
+                Index3i tri = sub.GetTriangle(et.a);
+                bool forward = (tri.a == v[0] && tri.b == v[1]) || (tri.b == v[0] && tri.c == v[1]) || (tri.c == v[0] && tri.a == v[1]);
+                for (int i = 1; i + 1 < v.Length; ++i) {
+                    int r = forward ? capped.AppendTriangle(v[0], v[i + 1], v[i]) : capped.AppendTriangle(v[0], v[i], v[i + 1]);
+                    if (r < 0)
+                        return false;
+                }
+            }
+            var all = new List<int>(capped.TriangleIndices());
+            return zero_volume_closed(capped, all, out _, out _);
         }
 
         // sets TopologyChanged, GenusBefore and GenusAfter for the exact resolve of from into res (judged only if from
