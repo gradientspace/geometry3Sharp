@@ -296,13 +296,18 @@ namespace geometry3Sharp.Tests
             Assert.Equal(r.Mesh.TriangleCount, r.AlphaWrapTargetReached);
         }
 
-        // reuse: Apply() twice on one instance gives the result of a fresh instance each time, and the target fields follow the options of
-        // each call (the fresh results are the shared ones: a target at the input's count, then none)
+        // reuse: Apply() three times on one instance gives the result of a fresh instance each time, and the target fields follow the options
+        // of each call (the fresh results are the shared ones: a target at the input's count twice, then none)
         [Fact]
         public void Reuse_SameResult_FieldsFollowTheOptions()
         {
             MeshRobustRepair fresh = AtInputCount();
             var r = new MeshRobustRepair(Flat()) { SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400, WrapTargetFactor = 1, MinVolumeIoU = 0 };
+            Assert.True(r.Apply());
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(fresh.Mesh), AlphaWrapManifoldStepTests.Hash(r.Mesh));
+            Assert.Equal(fresh.AlphaWrapTargetReached, r.AlphaWrapTargetReached);
+            // again with the same options on the same instance
+            r.Mesh = Flat();
             Assert.True(r.Apply());
             Assert.Equal(AlphaWrapManifoldStepTests.Hash(fresh.Mesh), AlphaWrapManifoldStepTests.Hash(r.Mesh));
             Assert.Equal(fresh.AlphaWrapTargetReached, r.AlphaWrapTargetReached);
