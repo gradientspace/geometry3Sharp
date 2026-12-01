@@ -30,10 +30,11 @@ namespace g3.Examples
 
             var partition = new ExactMeshPartition(a, b, c) {
                 Rule = PartitionMaterialRule.LowestIndexWins,   // default
+                StrictRounding = true,
                 TrackFaceProvenance = true
             };
             materials = new Dictionary<int, DMesh3>();
-            if (!partition.Compute())
+            if (!partition.Compute() || !partition.RoundingClean)
                 return partition;
 
             foreach (int matId in partition.MaterialIds)

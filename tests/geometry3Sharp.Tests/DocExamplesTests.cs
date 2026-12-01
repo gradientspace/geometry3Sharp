@@ -1422,14 +1422,18 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(part.ResultProvenance);
             Assert.Equal(new[] { 1, 2, 3 }, part.MaterialIds);
             Assert.Equal(3, mats.Count);
+            double[] expectedVols = { 8.0, 5.75, 2.9375 };
             double volSum = 0;
-            foreach (int m in part.MaterialIds) {
+            for (int i = 0; i < part.MaterialIds.Length; ++i) {
+                int m = part.MaterialIds[i];
                 Assert.Equal("", MeshRobustRepair.NotCleanReason(mats[m]));
                 var iv = part.ExactMaterialVolumes[m];
-                Assert.True(iv.Lo > 0 && iv.Lo <= iv.Hi);
+                Assert.True(iv.Lo <= expectedVols[i] && expectedVols[i] <= iv.Hi,
+                    $"mat {m}: expected {expectedVols[i]} inside [{iv.Lo:R}, {iv.Hi:R}]");
+                Assert.True(iv.Hi - iv.Lo < 1e-12);
                 volSum += 0.5 * (iv.Lo + iv.Hi);
             }
-            Assert.InRange(volSum, 15.0, 24.0);
+            Assert.Equal(16.6875, volSum, 12);
 
             ExactMeshPartition occ = ExactMeshPartitionExample.PartitionByOccupancyMask();
             Assert.Equal(PartitionStatus.Success, occ.Status);

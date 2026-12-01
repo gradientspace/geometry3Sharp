@@ -125,13 +125,22 @@ namespace g3
         /// <summary>Internal toggle matching <see cref="ExactMeshBoolean.RegionClipping"/>.</summary>
         internal bool RegionClipping { get; set; } = true;
 
-        /// <summary>When true (default), applies Sheet-Decomposed Coupled Rounding (Policy R2) to eliminate rounding degeneracies and crossings.</summary>
+        /// <summary>
+        /// When true (default), applies Sheet-Decomposed Coupled Rounding (Policy R2) to eliminate rounding degeneracies and crossings.
+        /// Stage 1 (<see cref="MeshRoundingRepair"/>) supports coordinates in <c>[2^-200, 2^200]</c>; outside this range Stage 1
+        /// does not run and <see cref="RoundingClean"/> is set to false.
+        /// </summary>
         public bool SafeRounding { get; set; } = true;
 
-        /// <summary>When true, fails with <see cref="PartitionStatus.RoundingNotClean"/> and <see cref="Complex"/> = null if global exact audit finds any remaining defect.</summary>
+        /// <summary>
+        /// When true, fails with <see cref="PartitionStatus.RoundingNotClean"/> and <see cref="Complex"/> = null if global exact audit
+        /// finds any remaining degeneracy, crossing, inverted/zero-volume shell, out-of-range coordinate, or unabsorbed <c>shared = 3</c> double face.
+        /// Default is false (matches <see cref="ExactMeshBoolean.StrictRounding"/>); callers requiring certified clean geometry should
+        /// set <c>StrictRounding = true</c> or check <see cref="RoundingClean"/>.
+        /// </summary>
         public bool StrictRounding { get; set; } = false;
 
-        /// <summary>When true (default), absorbs sub-resolution <c>shared = 3</c> collapsed cells with certified exact thickness <c>&lt;= 4 * ulp(cellMaxAbs)</c>.</summary>
+        /// <summary>When true (default), absorbs sub-resolution <c>shared = 3</c> collapsed or inverted cells with certified exact thickness <c>&lt;= 4 * ulp(cellMaxAbs)</c>.</summary>
         public bool AbsorbThinCells { get; set; } = true;
 
         /// <summary>Maximum allowed rounding displacement as a fraction of the largest connected component's diagonal (default <c>1e-5</c>).</summary>
@@ -146,16 +155,16 @@ namespace g3
         /// <summary>Status of the last <see cref="Compute"/> call (initially <see cref="PartitionStatus.NotComputed"/>).</summary>
         public PartitionStatus Status { get; private set; } = PartitionStatus.NotComputed;
 
-        /// <summary>Human-readable error message when <see cref="Status"/> is not <see cref="PartitionStatus.Success"/>.</summary>
+        /// <summary>Human-readable error message when <see cref="Status"/> is not <see cref="PartitionStatus.Success"/> (or when rounding failed in non-strict mode).</summary>
         public string Error { get; private set; }
 
-        /// <summary>True when global exact audit found zero degeneracies, zero crossings, and zero unabsorbed <c>shared = 3</c> double faces.</summary>
+        /// <summary>True when global exact audit found zero degeneracies, zero crossings, zero inverted/zero-volume shells, in-range Stage 1 repair, and zero unabsorbed <c>shared = 3</c> double faces.</summary>
         public bool RoundingClean { get; private set; }
 
         /// <summary>Sorted distinct non-zero material IDs present in the partition.</summary>
         public int[] MaterialIds { get; private set; } = new int[0];
 
-        /// <summary>Cell IDs absorbed because a <c>shared = 3</c> face collapsed and exact thickness was <c>&lt;= 4 * ulp(cellMaxAbs)</c>.</summary>
+        /// <summary>Cell IDs absorbed because a <c>shared = 3</c> face collapsed or a rounded shell inverted and exact thickness was <c>&lt;= 4 * ulp(cellMaxAbs)</c>.</summary>
         public IReadOnlyList<int> AbsorbedCells { get; private set; } = new int[0];
 
         /// <summary>3D rounded-coordinate witnesses for unresolvable <c>shared = 3</c> double faces when <see cref="RoundingClean"/> is false.</summary>
@@ -190,6 +199,11 @@ namespace g3
         internal double MaxRoundingBound { get; private set; }
         internal bool DisableFilters { get; set; } = false;
         internal bool ArrangementSingleShard { get; set; } = false;
+
+        // Per-iteration rounding audit diagnostics (cleared in reset_state and at the start of run_rounding_pipeline).
+        string lastStage1FailureReason;
+        List<int> lastInvertedMaterials;
+        List<AxisAlignedBox3d> lastInvertedShellBoxes;
 
         /// <summary>Creates a partition over a list of closed solid meshes.</summary>
         public ExactMeshPartition(IReadOnlyList<DMesh3> inputs)
@@ -339,7 +353,7 @@ namespace g3
 
         static int clamp_exp(long e) { return e < -4096 ? -4096 : (e > 4096 ? 4096 : (int)e); }
 
-        static ExactInterval scale_iv(ExactInterval x, int k)
+        internal static ExactInterval scale_iv(ExactInterval x, int k)
         {
             if (k == 0 || (x.Lo == 0 && x.Hi == 0))
                 return x;
@@ -357,7 +371,7 @@ namespace g3
             return new ExactInterval(ExactInterval.Down(slo), ExactInterval.Up(shi));
         }
 
-        static ExactInterval enclose_rational(BigInteger num, BigInteger den, int e)
+        internal static ExactInterval enclose_rational(BigInteger num, BigInteger den, int e)
         {
             if (num.IsZero)
                 return ExactInterval.Of(0);
@@ -384,10 +398,15 @@ namespace g3
             return false;
         }
 
-        bool fail(PartitionStatus status, string message)
+        bool fail(PartitionStatus status, string message, bool preserveRoundingDiagnostics = false)
         {
             Status = status;
             Error = message;
+            RoundingClean = false;
+            if (!preserveRoundingDiagnostics) {
+                AbsorbedCells = new int[0];
+                SharedThreeWitnesses = new SharedThreeWitness[0];
+            }
             Complex = null;
             InterfaceMaterials = null;
             ResultProvenance = null;
@@ -433,6 +452,9 @@ namespace g3
             UnroundedPieceFrontMat = null;
             UnroundedPieceFlipped = null;
             MaxRoundingBound = 0;
+            lastStage1FailureReason = null;
+            lastInvertedMaterials = null;
+            lastInvertedShellBoxes = null;
         }
 
         /// <summary>
@@ -682,11 +704,11 @@ namespace g3
                 MaxRoundingBound = maxBound;
 
                 if (clean) {
-                    RoundingClean = true;
                     AbsorbedCells = absorbedList.ToArray();
                     SharedThreeWitnesses = new SharedThreeWitness[0];
                     if (!build_complex_output(sheetKeys, finalPos, finalTris, finalSheets, finalProv))
                         return false;
+                    RoundingClean = true;
                     Counts["partition_sheets"] = sheetKeys.Count;
                     Counts["partition_triangles"] = Complex.TriangleCount;
                     Counts["partition_vertices"] = Complex.VertexCount;
@@ -695,9 +717,11 @@ namespace g3
                     return true;
                 }
 
-                // Not clean: if shared=3 collapsed faces exist and AbsorbThinCells is true, check certified 4-ulp thin-cell absorption.
+                // Not clean: if Stage 1 ran in-range and shared=3 or inverted-shell defects exist with AbsorbThinCells on,
+                // check certified 4-ulp thin-cell absorption (never absorb when Stage 1 could not run due to out-of-range coords).
+                bool hasInverted = lastInvertedMaterials != null && lastInvertedMaterials.Count > 0;
                 bool absorbedAny = false;
-                if (AbsorbThinCells && sharedThreeHits.Count > 0 && absorbIter < maxAbsorbIter) {
+                if (AbsorbThinCells && (lastStage1FailureReason is null) && (sharedThreeHits.Count > 0 || hasInverted) && absorbIter < maxAbsorbIter) {
                     if (unroundedCells == null) {
                         // Build persistent cell topology once from the initial unrounded partition so AbsorbedCells IDs stay unique and stable.
                         var cellTris = new List<Index3i>(keptPieces.Count);
@@ -715,8 +739,9 @@ namespace g3
                         }
                     }
 
-                    absorbedAny = try_absorb_thin_shared3_cells(
-                        arr, keptPieces, unroundedCells, unroundedCellMat, finalPos, maxBound, sharedThreeHits,
+                    absorbedAny = try_absorb_thin_defect_cells(
+                        arr, keptPieces, unroundedCells, unroundedCellMat, finalPos, maxBound,
+                        sharedThreeHits, lastInvertedMaterials, lastInvertedShellBoxes,
                         absorbedList, out List<KeptPiece> nextKept);
 
                     if (absorbedAny) {
@@ -745,15 +770,27 @@ namespace g3
                 SharedThreeWitnesses = build_shared_three_witnesses(finalPos, sharedThreeHits);
                 Counts["partition_shared3_witnesses"] = SharedThreeWitnesses.Count;
                 Counts["partition_absorbed_cells"] = absorbedList.Count;
+                if (hasInverted)
+                    Counts["partition_inverted_shells"] = lastInvertedShellBoxes.Count;
 
                 if (StrictRounding) {
-                    string reason = SharedThreeWitnesses.Count > 0
-                        ? string.Format(CultureInfo.InvariantCulture,
-                            "StrictRounding refused: {0} unresolvable shared=3 collapsed double face(s) remain", new object[] { SharedThreeWitnesses.Count })
-                        : "StrictRounding refused: rounding audit found remaining degeneracies or crossings";
-                    return fail(PartitionStatus.RoundingNotClean, reason);
+                    string reason;
+                    if (!(lastStage1FailureReason is null)) {
+                        reason = string.Format(CultureInfo.InvariantCulture, "StrictRounding refused: {0}", new object[] { lastStage1FailureReason });
+                    } else if (SharedThreeWitnesses.Count > 0) {
+                        reason = string.Format(CultureInfo.InvariantCulture,
+                            "StrictRounding refused: {0} unresolvable shared=3 collapsed double face(s) remain", new object[] { SharedThreeWitnesses.Count });
+                    } else if (hasInverted) {
+                        reason = string.Format(CultureInfo.InvariantCulture,
+                            "StrictRounding refused: {0} inverted or zero-volume rounded material shell(s) remain", new object[] { lastInvertedShellBoxes.Count });
+                    } else {
+                        reason = "StrictRounding refused: rounding audit found remaining degeneracies or crossings";
+                    }
+                    return fail(PartitionStatus.RoundingNotClean, reason, preserveRoundingDiagnostics: true);
                 }
 
+                if (!(lastStage1FailureReason is null))
+                    Error = lastStage1FailureReason;
                 if (!build_complex_output(sheetKeys, finalPos, finalTris, finalSheets, finalProv))
                     return false;
                 Counts["partition_sheets"] = sheetKeys.Count;
@@ -1144,9 +1181,12 @@ namespace g3
             isClean = false;
             sharedThreeHits = new List<SharedThreeHit>();
             maxBound = 0;
+            lastStage1FailureReason = null;
+            lastInvertedMaterials = new List<int>();
+            lastInvertedShellBoxes = new List<AxisAlignedBox3d>();
 
             // Group kept pieces by sorted (BackMat, FrontMat) sheet keys.
-            var sheetKeyMap = new Dictionary<long, int>();
+            var sheetKeyMap = new Dictionary<long, int>(EdgeKeyComparer.Instance);
             for (int i = 0; i < keptPieces.Count; ++i) {
                 long key = ((long)keptPieces[i].BackMat << 32) | (uint)keptPieces[i].FrontMat;
                 if (!sheetKeyMap.ContainsKey(key)) {
@@ -1392,9 +1432,18 @@ namespace g3
                         repair.MaxDisplacement = 0;
                         repair.AbsoluteTolerance = is_finite(maxCompDiag) ? RoundingMaxDisplacement * maxCompDiag : 0;
                     }
-                    repair.Apply();
+                    bool repairOk = repair.Apply();
                     if (Cancellation.IsCancellationRequested)
                         return cancelled();
+                    if (repair.OutsideRange) {
+                        lastStage1FailureReason = "Stage 1 MeshRoundingRepair did not run: coordinates outside supported range [2^-200, 2^200]";
+                        Counts["partition_outside_range"] = 1;
+                    } else if (repair.ScaleNotFinite) {
+                        lastStage1FailureReason = "Stage 1 MeshRoundingRepair did not run: non-finite component scale";
+                        Counts["partition_scale_not_finite"] = 1;
+                    } else if (!repairOk && !repair.IsClean && (lastStage1FailureReason is null)) {
+                        Counts["partition_stage1_unclean_sheets"] = Counts.TryGetValue("partition_stage1_unclean_sheets", out long curUnclean) ? curUnclean + 1 : 1;
+                    }
 
                     TriangleProvenance[] sheetProv = null;
                     if (TrackFaceProvenance)
@@ -1453,12 +1502,23 @@ namespace g3
             int[] sheetsArr = allSheets.ToArray();
             TriangleProvenance[] provArr = TrackFaceProvenance ? allProv.ToArray() : null;
 
-            // Global Exact Audit (§3.3 req 3).
+            // Global Exact Audit (§3.3 req 3) + exact rounded orientation audit (B1).
             List<int> degenTris;
             List<Index2i> crossingPairs;
             audit_global(workPos, trisArr, sheetsArr, sheetKeys, maxCompDiag, out degenTris, out crossingPairs, out sharedThreeHits);
+            audit_rounded_orientations(workPos, trisArr, sheetsArr, sheetKeys, out lastInvertedMaterials, out lastInvertedShellBoxes);
 
-            if (degenTris.Count == 0 && crossingPairs.Count == 0 && sharedThreeHits.Count == 0) {
+            // If Stage 1 could not run (OutsideRange / ScaleNotFinite), never report clean or run Policy R2 on out-of-range coordinates.
+            if (!(lastStage1FailureReason is null)) {
+                outPos = workPos;
+                outTris = trisArr;
+                outSheets = sheetsArr;
+                outProv = provArr;
+                isClean = false;
+                return true;
+            }
+
+            if (degenTris.Count == 0 && crossingPairs.Count == 0 && sharedThreeHits.Count == 0 && lastInvertedMaterials.Count == 0) {
                 outPos = workPos;
                 outTris = trisArr;
                 outSheets = sheetsArr;
@@ -1474,13 +1534,14 @@ namespace g3
                     ref degenTris, ref crossingPairs, ref sharedThreeHits);
                 if (Cancellation.IsCancellationRequested)
                     return cancelled();
+                audit_rounded_orientations(workPos, trisArr, sheetsArr, sheetKeys, out lastInvertedMaterials, out lastInvertedShellBoxes);
             }
 
             outPos = workPos;
             outTris = trisArr;
             outSheets = sheetsArr;
             outProv = provArr;
-            isClean = degenTris.Count == 0 && crossingPairs.Count == 0 && sharedThreeHits.Count == 0;
+            isClean = degenTris.Count == 0 && crossingPairs.Count == 0 && sharedThreeHits.Count == 0 && lastInvertedMaterials.Count == 0;
             return true;
         }
 
@@ -1723,6 +1784,13 @@ namespace g3
                 && a.Min.z <= b.Max.z && a.Max.z >= b.Min.z;
         }
 
+        static bool box_contains(AxisAlignedBox3d b, Vector3d p)
+        {
+            return p.x >= b.Min.x && p.x <= b.Max.x
+                && p.y >= b.Min.y && p.y <= b.Max.y
+                && p.z >= b.Min.z && p.z <= b.Max.z;
+        }
+
         double vert_d2_bound(int v, int[] vComp, double[] compMaxAbs, double maxCompDiag)
         {
             double rel = (RoundingMaxDisplacement > 0 && maxCompDiag > 0 && is_finite(maxCompDiag))
@@ -1731,15 +1799,53 @@ namespace g3
             return MathUtil.MaxExact(rel, 256.0 * ulp_exact(compMaxAbs[vComp[v]]));
         }
 
+        // Certified hard cap ||cand - orig||_exact <= cap via outward-rounded ExactInterval (power-of-two rescaled on extreme scales).
+        static bool within_hard_cap(Vector3d cand, Vector3d orig, double cap)
+        {
+            if (!(cap >= 0) || !is_finite(cap))
+                return false;
+            if (cand.x == orig.x && cand.y == orig.y && cand.z == orig.z)
+                return true;
+            if (cap == 0)
+                return false;
+            ExactInterval dx = ExactInterval.Of(cand.x) - ExactInterval.Of(orig.x);
+            ExactInterval dy = ExactInterval.Of(cand.y) - ExactInterval.Of(orig.y);
+            ExactInterval dz = ExactInterval.Of(cand.z) - ExactInterval.Of(orig.z);
+            ExactInterval dist2 = dx * dx + dy * dy + dz * dz;
+            ExactInterval cap2 = ExactInterval.Of(cap) * ExactInterval.Of(cap);
+            if (!double.IsInfinity(dist2.Hi) && !double.IsInfinity(cap2.Lo) && dist2.Hi > 0 && cap2.Lo > 0)
+                return dist2.Hi <= cap2.Lo;
+            double m = MathUtil.MaxExact(Math.Abs(cand.x - orig.x), MathUtil.MaxExact(Math.Abs(cand.y - orig.y), Math.Abs(cand.z - orig.z)));
+            if (!is_finite(m)) {
+                ExactInterval mx = ExactInterval.Of(MathUtil.MaxExact(Math.Abs(dx.Lo), Math.Abs(dx.Hi)));
+                ExactInterval my = ExactInterval.Of(MathUtil.MaxExact(Math.Abs(dy.Lo), Math.Abs(dy.Hi)));
+                ExactInterval mz = ExactInterval.Of(MathUtil.MaxExact(Math.Abs(dz.Lo), Math.Abs(dz.Hi)));
+                if (mx.Hi > cap || my.Hi > cap || mz.Hi > cap) return false;
+            } else if (m > cap) {
+                return false;
+            }
+            double scaleRef = is_finite(m) ? MathUtil.MaxExact(m, cap) : cap;
+            if (!(scaleRef > 0) || !is_finite(scaleRef))
+                return false;
+            int shift = -ExactMeshBoolean.ilogb_pos(scaleRef);
+            ExactInterval sdx = ExactInterval.Of(ExactMeshBoolean.ldexp_exact(cand.x, shift)) - ExactInterval.Of(ExactMeshBoolean.ldexp_exact(orig.x, shift));
+            ExactInterval sdy = ExactInterval.Of(ExactMeshBoolean.ldexp_exact(cand.y, shift)) - ExactInterval.Of(ExactMeshBoolean.ldexp_exact(orig.y, shift));
+            ExactInterval sdz = ExactInterval.Of(ExactMeshBoolean.ldexp_exact(cand.z, shift)) - ExactInterval.Of(ExactMeshBoolean.ldexp_exact(orig.z, shift));
+            ExactInterval sdist2 = sdx * sdx + sdy * sdy + sdz * sdz;
+            double scap = ExactMeshBoolean.ldexp_exact(cap, shift);
+            ExactInterval scap2 = ExactInterval.Of(scap) * ExactInterval.Of(scap);
+            return sdist2.Hi <= scap2.Lo;
+        }
+
         bool within_orig_bounds(int v, Vector3d cand, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double maxCompDiag, List<int>[] mergedVerts)
         {
-            if (dist_safe(cand, origPos[v]) > vert_d2_bound(v, vComp, compMaxAbs, maxCompDiag))
+            if (!within_hard_cap(cand, origPos[v], vert_d2_bound(v, vComp, compMaxAbs, maxCompDiag)))
                 return false;
             List<int> extras = mergedVerts[v];
             if (extras != null) {
                 for (int i = 0; i < extras.Count; ++i) {
                     int u = extras[i];
-                    if (dist_safe(cand, origPos[u]) > vert_d2_bound(u, vComp, compMaxAbs, maxCompDiag))
+                    if (!within_hard_cap(cand, origPos[u], vert_d2_bound(u, vComp, compMaxAbs, maxCompDiag)))
                         return false;
                 }
             }
@@ -1839,6 +1945,294 @@ namespace g3
                     var triB = new Triangle3d(pos[tj.a], pos[tj.b], pos[tj.c]);
                     if (ExactTriangleIntersection.IntersectsBeyondShared(ti, ref triA, tj, ref triB))
                         crossingPairs.Add(new Index2i(i, j));
+                }
+            }
+        }
+
+        // Exact post-rounding orientation audit (B1): for every positive material m, splits its rounded boundary into
+        // edge-connected 2-manifold shells and checks exact signed volume via ExactPredicates.VolumeSign against exact
+        // nesting depth (ExactRayTriangle.RayHitPerturbedDirection). Any zero-volume shell, inverted outer shell,
+        // inverted cavity shell, or non-positive total material volume is reported so an inside-out result is never clean.
+        static void audit_rounded_orientations(
+            Vector3d[] pos, Index3i[] tris, int[] sheets, List<Index2i> sheetKeys,
+            out List<int> invertedMaterials, out List<AxisAlignedBox3d> invertedShellBoxes)
+        {
+            invertedMaterials = new List<int>();
+            invertedShellBoxes = new List<AxisAlignedBox3d>();
+            if (tris.Length == 0 || sheetKeys.Count == 0)
+                return;
+
+            var matList = new List<int>();
+            for (int s = 0; s < sheetKeys.Count; ++s) {
+                if (sheetKeys[s].a > 0) add_sorted_unique(matList, sheetKeys[s].a);
+                if (sheetKeys[s].b > 0) add_sorted_unique(matList, sheetKeys[s].b);
+            }
+
+            var matToIdx = new Dictionary<int, int>(matList.Count);
+            var matTrisAll = new List<Index3i>[matList.Count];
+            for (int mi = 0; mi < matList.Count; ++mi) {
+                matToIdx[matList[mi]] = mi;
+                matTrisAll[mi] = new List<Index3i>();
+            }
+            for (int i = 0; i < tris.Length; ++i) {
+                Index2i sk = sheetKeys[sheets[i]];
+                Index3i t = tris[i];
+                if (sk.a > 0)
+                    matTrisAll[matToIdx[sk.a]].Add(t);
+                if (sk.b > 0)
+                    matTrisAll[matToIdx[sk.b]].Add(new Index3i(t.a, t.c, t.b));
+            }
+
+            for (int mi = 0; mi < matList.Count; ++mi) {
+                int m = matList[mi];
+                List<Index3i> matTris = matTrisAll[mi];
+                int nT = matTris.Count;
+                if (nT == 0) continue;
+
+                // Split material m's triangles into closed 2-manifold shells by pairing opposite half-edges (exact radial pairing at valence > 2).
+                var triParent = new int[nT];
+                for (int i = 0; i < nT; ++i) triParent[i] = i;
+
+                long[] edgeKeys;
+                int[] edgeTri;
+                ExactMeshEdgeGroups.GroupEdges(nT, (t) => matTris[t], out edgeKeys, out edgeTri);
+
+                var groupList = new List<int>();
+                for (int g0 = 0, g1; g0 < edgeKeys.Length; g0 = g1) {
+                    long key = edgeKeys[g0];
+                    g1 = g0 + 1;
+                    while (g1 < edgeKeys.Length && edgeKeys[g1] == key) g1++;
+                    int u = (int)(key >> 32), v = (int)(key & 0xFFFFFFFFL);
+                    groupList.Clear();
+                    for (int g = g0; g < g1; ++g)
+                        if (groupList.Count == 0 || groupList[groupList.Count - 1] != edgeTri[g])
+                            groupList.Add(edgeTri[g]);
+
+                    if (groupList.Count == 2) {
+                        int ta = groupList[0], tb = groupList[1];
+                        if (tri_runs(matTris[ta], u, v) != tri_runs(matTris[tb], u, v))
+                            uf_union(triParent, ta, tb);
+                    } else if (groupList.Count > 2) {
+                        pair_nonmanifold_shell_edge(pos, matTris, groupList, u, v, triParent);
+                    }
+                }
+
+                var shellList = new List<List<Index3i>>();
+                var rootToShell = new Dictionary<int, int>();
+                for (int i = 0; i < nT; ++i) {
+                    int r = uf_find(triParent, i);
+                    int sid;
+                    if (!rootToShell.TryGetValue(r, out sid)) {
+                        sid = shellList.Count;
+                        rootToShell[r] = sid;
+                        shellList.Add(new List<Index3i>());
+                    }
+                    shellList[sid].Add(matTris[i]);
+                }
+
+                int nShells = shellList.Count;
+                var shellSigns = new int[nShells];
+                var shellBoxes = new AxisAlignedBox3d[nShells];
+                for (int s = 0; s < nShells; ++s) {
+                    shellSigns[s] = exact_volume_sign_of_tris(pos, shellList[s], out shellBoxes[s]);
+                }
+
+                bool matHasDefect = false;
+                if (nShells == 1) {
+                    if (shellSigns[0] <= 0) {
+                        matHasDefect = true;
+                        invertedShellBoxes.Add(shellBoxes[0]);
+                    }
+                } else {
+                    for (int s = 0; s < nShells; ++s) {
+                        if (shellSigns[s] == 0) {
+                            matHasDefect = true;
+                            invertedShellBoxes.Add(shellBoxes[s]);
+                            continue;
+                        }
+                        int depth = 0;
+                        for (int o = 0; o < nShells; ++o) {
+                            if (o == s) continue;
+                            if (!boxes_intersect(shellBoxes[o], shellBoxes[s])) continue;
+                            if (shell_is_inside_other_exact(pos, shellList[s], shellList[o], shellBoxes[o]))
+                                depth++;
+                        }
+                        bool expectedPositive = (depth & 1) == 0;
+                        if (expectedPositive ? (shellSigns[s] < 0) : (shellSigns[s] > 0)) {
+                            matHasDefect = true;
+                            invertedShellBoxes.Add(shellBoxes[s]);
+                        }
+                    }
+                    // Total exact signed volume of material m must also be strictly positive.
+                    AxisAlignedBox3d matBox;
+                    if (!matHasDefect && exact_volume_sign_of_tris(pos, matTris, out matBox) <= 0) {
+                        matHasDefect = true;
+                        invertedShellBoxes.Add(matBox);
+                    }
+                }
+
+                if (matHasDefect)
+                    add_sorted_unique(invertedMaterials, m);
+            }
+        }
+
+        static int exact_volume_sign_of_tris(Vector3d[] pos, List<Index3i> tris, out AxisAlignedBox3d box)
+        {
+            box = AxisAlignedBox3d.Empty;
+            int nT = tris.Count;
+            if (nT == 0) return 0;
+
+            var localMap = new Dictionary<int, int>(nT);
+            var localVerts = new List<Vector3d>(nT);
+            var corners = new int[3 * nT];
+            for (int i = 0; i < nT; ++i) {
+                Index3i t = tris[i];
+                for (int k = 0; k < 3; ++k) {
+                    int gv = k == 0 ? t.a : (k == 1 ? t.b : t.c);
+                    int lv;
+                    if (!localMap.TryGetValue(gv, out lv)) {
+                        lv = localVerts.Count;
+                        localMap[gv] = lv;
+                        Vector3d p = pos[gv];
+                        localVerts.Add(p);
+                        box.Contain(p);
+                    }
+                    corners[3 * i + k] = lv;
+                }
+            }
+            var xyz = new double[3 * localVerts.Count];
+            for (int i = 0; i < localVerts.Count; ++i) {
+                Vector3d p = localVerts[i];
+                xyz[3 * i] = p.x;
+                xyz[3 * i + 1] = p.y;
+                xyz[3 * i + 2] = p.z;
+            }
+            return ExactPredicates.VolumeSign(xyz, corners);
+        }
+
+        // Exact nesting test: tests whether closed shell inner lies strictly inside closed shell outer using
+        // ExactRayTriangle.RayHitPerturbedDirection from a sample point of inner disjoint from outer's surface.
+        static bool shell_is_inside_other_exact(Vector3d[] pos, List<Index3i> inner, List<Index3i> outer, AxisAlignedBox3d outerBox)
+        {
+            var outerVerts = new HashSet<int>();
+            for (int i = 0; i < outer.Count; ++i) {
+                Index3i t = outer[i];
+                outerVerts.Add(t.a); outerVerts.Add(t.b); outerVerts.Add(t.c);
+            }
+
+            // First try a vertex of inner not in outer; fallback to triangle centroids if all vertices of inner touch outer.
+            var seen = new HashSet<int>();
+            for (int i = 0; i < inner.Count; ++i) {
+                Index3i t = inner[i];
+                for (int k = 0; k < 3; ++k) {
+                    int gv = k == 0 ? t.a : (k == 1 ? t.b : t.c);
+                    if (!seen.Add(gv) || outerVerts.Contains(gv)) continue;
+                    Vector3d p = pos[gv];
+                    if (!box_contains(outerBox, p))
+                        return false;
+                    int parity;
+                    if (try_exact_ray_parity(pos, p, outer, out parity))
+                        return (parity & 1) == 1;
+                }
+            }
+            for (int i = 0; i < inner.Count; ++i) {
+                Index3i t = inner[i];
+                Vector3d c = (pos[t.a] + pos[t.b] + pos[t.c]) * (1.0 / 3.0);
+                if (!is_finite_vec(c)) continue;
+                if (!box_contains(outerBox, c))
+                    return false;
+                int parity;
+                if (try_exact_ray_parity(pos, c, outer, out parity))
+                    return (parity & 1) == 1;
+            }
+            return false;
+        }
+
+        static bool try_exact_ray_parity(Vector3d[] pos, Vector3d origin, List<Index3i> shell, out int hits)
+        {
+            Vector3d dir = new Vector3d(1, 0, 0);
+            hits = 0;
+            for (int i = 0; i < shell.Count; ++i) {
+                Index3i t = shell[i];
+                int r = ExactRayTriangle.RayHitPerturbedDirection(origin, dir, pos[t.a], pos[t.b], pos[t.c]);
+                if (r == ExactRayTriangle.AtOrigin)
+                    return false;
+                if (r == ExactRayTriangle.Ahead)
+                    hits++;
+            }
+            return true;
+        }
+
+        // Exact radial edge pairing on rounded coordinates for audit_rounded_orientations (insertion sort avoids extra Array.Sort sites).
+        static void pair_nonmanifold_shell_edge(Vector3d[] pos, List<Index3i> tris, List<int> list, int u, int v, int[] triParent)
+        {
+            Vector3d pu = pos[u], pv = pos[v];
+            if (compare_vec(pu, pv) > 0) {
+                int tmp = u; u = v; v = tmp;
+                Vector3d tv = pu; pu = pv; pv = tv;
+            }
+
+            int n = list.Count;
+            var opp = new Vector3d[n];
+            var dir = new int[n];
+            for (int i = 0; i < n; ++i) {
+                Index3i t = tris[list[i]];
+                int ov = t.a ^ t.b ^ t.c ^ u ^ v;
+                opp[i] = pos[ov];
+                dir[i] = tri_runs(t, u, v) ? 1 : -1;
+            }
+
+            int refIdx = 0, projAxis = 2, refSign2d = 0;
+            for (int ri = 0; ri < n && refSign2d == 0; ++ri) {
+                for (int ax = 0; ax < 3; ++ax) {
+                    int s = ExactPredicates.Orient2d(proj_drop_axis(pu, ax), proj_drop_axis(pv, ax), proj_drop_axis(opp[ri], ax));
+                    if (s != 0) { refIdx = ri; projAxis = ax; refSign2d = s; break; }
+                }
+            }
+            Vector2d pu2 = proj_drop_axis(pu, projAxis);
+            Vector2d pv2 = proj_drop_axis(pv, projAxis);
+
+            var half = new int[n];
+            for (int i = 0; i < n; ++i) {
+                if (i == refIdx) { half[i] = 0; continue; }
+                int o = ExactPredicates.Orient3d(pu, pv, opp[refIdx], opp[i]);
+                if (o > 0) half[i] = 1;
+                else if (o < 0) half[i] = 3;
+                else {
+                    int s = ExactPredicates.Orient2d(pu2, pv2, proj_drop_axis(opp[i], projAxis));
+                    half[i] = (s * refSign2d >= 0) ? 0 : 2;
+                }
+            }
+
+            var ord = new int[n];
+            for (int i = 0; i < n; ++i) ord[i] = i;
+            for (int i = 1; i < n; ++i) {
+                int keyIdx = ord[i];
+                int j = i - 1;
+                while (j >= 0) {
+                    int a = ord[j], b = keyIdx;
+                    int cmp = half[a].CompareTo(half[b]);
+                    if (cmp == 0 && (half[a] & 1) == 1) {
+                        int o = ExactPredicates.Orient3d(pu, pv, opp[a], opp[b]);
+                        if (o != 0) cmp = -o;
+                    }
+                    if (cmp == 0) cmp = list[a].CompareTo(list[b]);
+                    if (cmp <= 0) break;
+                    ord[j + 1] = ord[j];
+                    j--;
+                }
+                ord[j + 1] = keyIdx;
+            }
+
+            var used = new bool[n];
+            for (int k = 0; k < n; ++k) {
+                int idx = ord[k];
+                if (dir[idx] <= 0 || used[k]) continue;
+                int prev = (k - 1 + n) % n;
+                int pIdx = ord[prev];
+                if (dir[pIdx] < 0 && !used[prev]) {
+                    uf_union(triParent, list[idx], list[pIdx]);
+                    used[k] = true; used[prev] = true;
                 }
             }
         }
@@ -2188,7 +2582,7 @@ namespace g3
                             }
                             newTris.Add(new Index3i(a, b, c));
                         }
-                        if (removedCount == 0) continue;
+                        // dtIdx is in combined and shares edge (keepV, dropV), so removedCount >= 1 always holds.
 
                         // Reject any collapse that creates a shared=3 double face (same-sheet or cross-sheet)
                         // or any exact-degenerate triangle, and require strict decrease in degenerate count.
@@ -2279,9 +2673,23 @@ namespace g3
             return false;
         }
 
-        // Certified 4-ulp thin-cell absorption for shared=3 collapsed cells (§3.3 req 5).
+        // Certified 4-ulp thin-cell absorption predicate (§3.3 req 5): requires strictly positive exact signed volume
+        // (volSign > 0, excluding unbounded exterior void and inward cavity shells), strictly positive area lower bound,
+        // and certified upper bound Hi(2 * |V| / A) <= 4 * ulp(cellMaxAbs).
+        internal static bool IsCellThicknessAbsorbable(int volSign, ExactInterval volIv, ExactInterval areaIv, double cellMaxAbs)
+        {
+            if (volSign <= 0 || !(areaIv.Lo > 0))
+                return false;
+            double absVHi = MathUtil.MaxExact(Math.Abs(volIv.Lo), Math.Abs(volIv.Hi));
+            ExactInterval absVIv = new ExactInterval(0.0, absVHi);
+            ExactInterval thickIv = (ExactInterval.Of(2.0) * absVIv) / areaIv;
+            double thresh = 4.0 * ulp_exact(cellMaxAbs);
+            return !(double.IsNaN(thickIv.Hi) || double.IsInfinity(thickIv.Hi) || thickIv.Hi > thresh);
+        }
+
+        // Certified 4-ulp thin-cell absorption for shared=3 collapsed cells and inverted rounded shells (§3.3 req 5, B1).
         // Operates on the persistent initial ExactMeshCells and mutates cellMat in place so AbsorbedCells IDs stay unique.
-        bool try_absorb_thin_shared3_cells(
+        bool try_absorb_thin_defect_cells(
             ExactMeshArrangement arr,
             List<KeptPiece> initialPieces,
             ExactMeshCells cells,
@@ -2289,6 +2697,8 @@ namespace g3
             Vector3d[] roundedPos,
             double maxBound,
             List<SharedThreeHit> hits,
+            List<int> invertedMaterials,
+            List<AxisAlignedBox3d> invertedShellBoxes,
             List<int> absorbedList,
             out List<KeptPiece> nextKept)
         {
@@ -2307,7 +2717,8 @@ namespace g3
                     uf_union(cellGroup, cf, cb);
             }
 
-            // Collect currently active boundary pieces per merged group root (pieces where front and back materials differ).
+            // Collect currently active boundary pieces per merged group root, plus indexed lookup by sheet key and material
+            // so candidate discovery runs in O(cells + hits * local_degree) rather than O(hits * cells).
             var cellPieceIds = new List<int>[numCells];
             var cellPieceOutward = new List<bool>[numCells];
             var cellPieceSheet = new List<Index2i>[numCells];
@@ -2316,6 +2727,8 @@ namespace g3
                 cellPieceOutward[c] = new List<bool>();
                 cellPieceSheet[c] = new List<Index2i>();
             }
+            var sheetToGroups = new Dictionary<long, List<int>>(EdgeKeyComparer.Instance);
+            var matToGroups = new Dictionary<int, List<int>>();
             for (int k = 0; k < initialPieces.Count; ++k) {
                 int cf = cells.Cell[2 * k];
                 int cb = cells.Cell[2 * k + 1];
@@ -2325,6 +2738,7 @@ namespace g3
                 int gf = uf_find(cellGroup, cf);
                 int gb = uf_find(cellGroup, cb);
                 Index2i sheetKey = mb > mf ? new Index2i(mb, mf) : new Index2i(mf, mb);
+                long skLong = ((long)sheetKey.a << 32) | (uint)sheetKey.b;
                 // Initial piece normal points from cb into cf: outward from gb, inward to gf.
                 cellPieceIds[gb].Add(k);
                 cellPieceOutward[gb].Add(true);
@@ -2332,10 +2746,25 @@ namespace g3
                 cellPieceIds[gf].Add(k);
                 cellPieceOutward[gf].Add(false);
                 cellPieceSheet[gf].Add(sheetKey);
+
+                List<int> sg;
+                if (!sheetToGroups.TryGetValue(skLong, out sg))
+                    sheetToGroups[skLong] = sg = new List<int>(4);
+                add_sorted_unique(sg, gb);
+                add_sorted_unique(sg, gf);
+
+                List<int> mgB;
+                if (!matToGroups.TryGetValue(mb, out mgB))
+                    matToGroups[mb] = mgB = new List<int>(4);
+                add_sorted_unique(mgB, gb);
+                List<int> mgF;
+                if (!matToGroups.TryGetValue(mf, out mgF))
+                    matToGroups[mf] = mgF = new List<int>(4);
+                add_sorted_unique(mgF, gf);
             }
 
             // Precompute rounded bounding boxes of merged cell groups on demand (padded by maxBound) so only groups
-            // spatially incident to an actual colliding shared=3 face are considered for absorption.
+            // spatially incident to an actual colliding shared=3 face or inverted shell are evaluated.
             var cellHasBox = new bool[numCells];
             var cellBoxes = new AxisAlignedBox3d[numCells];
             var cellMaxAbsCache = new double[numCells];
@@ -2369,13 +2798,17 @@ namespace g3
                 cellMaxAbsCache[g] = maxA;
             }
 
-            // Identify candidate merged group roots whose material is shared by a colliding (SheetA, SheetB) pair,
-            // whose closed boundary touches both SheetA and SheetB, and whose padded rounded box intersects hitBox.
+            // 1. Identify candidate merged group roots incident to colliding shared=3 (SheetA, SheetB) pairs.
             var candGroups = new List<int>();
             var candSheetPairs = new Dictionary<int, List<Index2i>>();
             for (int h = 0; h < hits.Count; ++h) {
                 SharedThreeHit hit = hits[h];
                 Index2i sA = hit.SheetA, sB = hit.SheetB;
+                long skA = ((long)sA.a << 32) | (uint)sA.b;
+                long skB = ((long)sB.a << 32) | (uint)sB.b;
+                List<int> groupsA, groupsB;
+                if (!sheetToGroups.TryGetValue(skA, out groupsA) || !sheetToGroups.TryGetValue(skB, out groupsB))
+                    continue;
                 var hitBox = new AxisAlignedBox3d(roundedPos[hit.A]);
                 hitBox.Contain(roundedPos[hit.B]);
                 hitBox.Contain(roundedPos[hit.C]);
@@ -2383,29 +2816,60 @@ namespace g3
                 var common = new List<int>(2);
                 if (sA.a == sB.a || sA.a == sB.b) add_sorted_unique(common, sA.a);
                 if (sA.b == sB.a || sA.b == sB.b) add_sorted_unique(common, sA.b);
-                for (int ci = 0; ci < common.Count; ++ci) {
-                    int m = common[ci];
-                    for (int g = 0; g < numCells; ++g) {
-                        if (cellPieceIds[g].Count == 0 || cellMat[g] != m)
-                            continue;
-                        bool hasA = false, hasB = false;
-                        var cSheets = cellPieceSheet[g];
-                        for (int k = 0; k < cSheets.Count; ++k) {
-                            Index2i sk = cSheets[k];
-                            if (sk.a == sA.a && sk.b == sA.b) hasA = true;
-                            if (sk.a == sB.a && sk.b == sB.b) hasB = true;
-                        }
-                        if (!hasA || !hasB)
-                            continue;
+
+                // Intersect sorted lists groupsA and groupsB in O(|groupsA| + |groupsB|).
+                int ia = 0, ib = 0;
+                while (ia < groupsA.Count && ib < groupsB.Count) {
+                    int ga = groupsA[ia], gb = groupsB[ib];
+                    if (ga < gb) { ia++; continue; }
+                    if (gb < ga) { ib++; continue; }
+                    ia++; ib++;
+                    int g = ga;
+                    int gm = cellMat[g];
+                    bool matMatch = false;
+                    for (int ci = 0; ci < common.Count; ++ci)
+                        if (common[ci] == gm) { matMatch = true; break; }
+                    if (!matMatch || cellPieceIds[g].Count == 0)
+                        continue;
+                    EnsureCellBox(g);
+                    if (!boxes_intersect(cellBoxes[g], hitBox))
+                        continue;
+                    add_sorted_unique(candGroups, g);
+                    List<Index2i> sp;
+                    if (!candSheetPairs.TryGetValue(g, out sp))
+                        candSheetPairs[g] = sp = new List<Index2i>();
+                    sp.Add(sA);
+                    sp.Add(sB);
+                }
+            }
+
+            // 2. Also add candidate merged group roots for inverted / zero-volume rounded material shells (B1):
+            // only cells whose exact thickness is <= 4 * ulp(cellMaxAbs) are ever absorbed.
+            if (invertedMaterials != null && invertedShellBoxes != null && invertedMaterials.Count > 0) {
+                for (int imi = 0; imi < invertedMaterials.Count; ++imi) {
+                    int m = invertedMaterials[imi];
+                    List<int> mGroups;
+                    if (!matToGroups.TryGetValue(m, out mGroups))
+                        continue;
+                    for (int gi = 0; gi < mGroups.Count; ++gi) {
+                        int g = mGroups[gi];
+                        if (cellPieceIds[g].Count == 0) continue;
                         EnsureCellBox(g);
-                        if (!boxes_intersect(cellBoxes[g], hitBox))
-                            continue;
+                        bool hitsInvBox = false;
+                        for (int bi = 0; bi < invertedShellBoxes.Count; ++bi) {
+                            if (boxes_intersect(cellBoxes[g], invertedShellBoxes[bi])) {
+                                hitsInvBox = true;
+                                break;
+                            }
+                        }
+                        if (!hitsInvBox) continue;
                         add_sorted_unique(candGroups, g);
                         List<Index2i> sp;
                         if (!candSheetPairs.TryGetValue(g, out sp))
                             candSheetPairs[g] = sp = new List<Index2i>();
-                        sp.Add(sA);
-                        sp.Add(sB);
+                        var cSheets = cellPieceSheet[g];
+                        for (int k = 0; k < cSheets.Count; ++k)
+                            sp.Add(cSheets[k]);
                     }
                 }
             }
@@ -2422,26 +2886,15 @@ namespace g3
                 if (curMat < 0) continue;
 
                 // Compute certified exact signed volume & surface area enclosures for closed region group g.
-                // Require strictly positive signed volume (volSign > 0): every bounded single-shell region has volSign > 0,
-                // whereas the unbounded exterior void cell and inward-facing cavity shells of hollow regions have volSign < 0
-                // and must never be absorbed.
                 ExactInterval volIv, areaIv;
                 int volSign;
                 compute_cell_exact_volume_and_area(arr, initialPieces, cellPieceIds[g], cellPieceOutward[g], out volIv, out areaIv, out volSign);
-                if (volSign <= 0 || !(areaIv.Lo > 0))
-                    continue;
-
                 EnsureCellBox(g);
                 double cellMaxAbs = cellMaxAbsCache[g];
+                if (!IsCellThicknessAbsorbable(volSign, volIv, areaIv, cellMaxAbs))
+                    continue; // exterior/zero-volume, undecided, or exceeds 4-ulp threshold -> never absorb!
 
-                double absVHi = MathUtil.MaxExact(Math.Abs(volIv.Lo), Math.Abs(volIv.Hi));
-                ExactInterval absVIv = new ExactInterval(0.0, absVHi);
-                ExactInterval thickIv = (ExactInterval.Of(2.0) * absVIv) / areaIv;
-                double thresh = 4.0 * ulp_exact(cellMaxAbs);
-                if (double.IsNaN(thickIv.Hi) || double.IsInfinity(thickIv.Hi) || thickIv.Hi > thresh)
-                    continue; // exceeds 4-ulp threshold or undecided -> never absorb!
-
-                // Collect N(g): distinct neighbor materials across the colliding shared=3 sheet pair (excluding curMat).
+                // Collect N(g): distinct neighbor materials across candidate incident sheets (excluding curMat).
                 var nbrMats = new List<int>();
                 var sp = candSheetPairs[g];
                 for (int k = 0; k < sp.Count; ++k) {
@@ -2592,7 +3045,7 @@ namespace g3
                 Index3i t = tris[i];
                 int tid = complex.AppendTriangle(gToC[t.a], gToC[t.b], gToC[t.c], sheets[i]);
                 if (tid < 0)
-                    return fail(PartitionStatus.InvalidInput, "NTMesh3 failed to append complex triangle (degenerate face or vertex valence limit exceeded)");
+                    return fail(PartitionStatus.RoundingNotClean, "NTMesh3 failed to append complex triangle (degenerate face or vertex valence limit exceeded)");
                 while (ifaceList.Count <= tid) ifaceList.Add(new Index2i(0, 0));
                 Index2i sk = sheetKeys[sheets[i]];
                 ifaceList[tid] = sk;
@@ -2688,15 +3141,15 @@ namespace g3
                 }
             }
 
-            // Assign deterministic vertex IDs to each corner slot class.
+            // Assign deterministic vertex IDs to each corner slot class. Because slotParent starts per-corner (3 * nT)
+            // and only unions corners across paired edges (with colliding pairs split at distinct midpoints below),
+            // every vertex class of a closed extracted material forms a single connected umbrella (never a bowtie).
             int[] vids, rootSlot;
             int vertexCount = ExactMeshEdgeGroups.NumberClasses(slotParent, out vids, out rootSlot);
-            var vertexPoint = new List<int>(vertexCount);
             for (int vid = 0; vid < vertexCount; ++vid) {
                 int s0 = rootSlot[vid];
                 int cVid = matTris[s0 / 3][s0 % 3];
                 result.AppendVertex(Complex.GetVertex(cVid));
-                vertexPoint.Add(cVid);
             }
 
             // Where a single material touches itself along an edge and its surface reconnects around both endpoints,
@@ -2706,7 +3159,7 @@ namespace g3
             for (int ni = 0; ni < nmEdgeUV.Count; ++ni) {
                 int nmU = nmEdgeUV[ni].a, nmV = nmEdgeUV[ni].b;
                 List<Index2i> nmPairs = nmEdgePairs[ni];
-                var byVertEdge = new Dictionary<long, List<Index2i>>();
+                var byVertEdge = new Dictionary<long, List<Index2i>>(EdgeKeyComparer.Instance);
                 var groups = new List<List<Index2i>>();
                 for (int pi = 0; pi < nmPairs.Count; ++pi) {
                     Index2i pair = nmPairs[pi];
@@ -2727,7 +3180,6 @@ namespace g3
                     for (int pi = 0; pi < grp.Count; ++pi) {
                         Index2i pair = grp[pi];
                         int mVid = result.AppendVertex(mid);
-                        vertexPoint.Add(-2);
                         for (int side = 0; side < 2; ++side) {
                             int t = side == 0 ? pair.a : pair.b;
                             int ku = slot_of(matTris[t], t, nmU) - 3 * t;
@@ -2755,9 +3207,9 @@ namespace g3
                     int tid = result.AppendTriangle(poly[0], poly[1], poly[2]);
                     if (tid < 0) {
                         Index3i mt = matTris[t];
-                        int la = result.AppendVertex(Complex.GetVertex(mt.a)); vertexPoint.Add(mt.a);
-                        int lb = result.AppendVertex(Complex.GetVertex(mt.b)); vertexPoint.Add(mt.b);
-                        int lc = result.AppendVertex(Complex.GetVertex(mt.c)); vertexPoint.Add(mt.c);
+                        int la = result.AppendVertex(Complex.GetVertex(mt.a));
+                        int lb = result.AppendVertex(Complex.GetVertex(mt.b));
+                        int lc = result.AppendVertex(Complex.GetVertex(mt.c));
                         result.AppendTriangle(la, lb, lc);
                     }
                 } else {
@@ -2767,7 +3219,6 @@ namespace g3
                 }
             }
 
-            ExactMeshBoolean.split_bowties(result, vertexPoint);
             return result;
         }
 
