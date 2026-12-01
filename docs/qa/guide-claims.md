@@ -1,10 +1,10 @@
 # Guide claims audit (#1786 part 3)
 
-Audit of 2026-11-30 of what the user guides promise, against the tests that check it. Scope: `docs/guides/` for terrain and point clouds, geodesics and parameterisation, file formats, remeshing / quad / deformation, offsets and contouring, analysis and queries, and (since 2026-12-01) 2D meshing and tetrahedralization. Out of scope (other owners): the Boolean guides, `MeshAlphaWrap`, `MeshRobustRepair`, `MeshRoundingRepair`.
+Audit of 2026-11-30 of what the user guides promise, against the tests that check it. Scope: `docs/guides/` for terrain and point clouds, geodesics and parameterisation, file formats, remeshing / quad / deformation, offsets and contouring, analysis and queries, and (since 2026-12-01) 2D meshing and tetrahedralization and getting started. Out of scope (other owners): the Boolean guides, `MeshAlphaWrap`, `MeshRobustRepair`, `MeshRoundingRepair`.
 
 ## 1. Method and limits
 
-- A row groups the claim sentences of one guide section that one test group checks (about 280 sentences became 138 rows; 147 after the contract audit of terrain-and-pointclouds on 2026-12-01, which split rows that held several defaults or statuses, 154 after the one of file-formats, 178 after the one of remeshing-and-deformation, and 214 after the one of meshing-2d-and-tet, which the first audit had left out). The section column is a short label of the guide section, not a heading anchor.
+- A row groups the claim sentences of one guide section that one test group checks (about 280 sentences became 138 rows; 147 after the contract audit of terrain-and-pointclouds on 2026-12-01, which split rows that held several defaults or statuses, 154 after the one of file-formats, 178 after the one of remeshing-and-deformation, 214 after the one of meshing-2d-and-tet, which the first audit had left out, and 222 after the one of getting-started). The section column is a short label of the guide section, not a heading anchor.
 - Evidence was assigned by hand and every cited test method exists (checked by script); the tests were matched to the claim by their name and class, not re-read assertion by assertion. A row marked tested says a test of that behaviour exists, not that it pins every detail of the sentence; details known to be unpinned are in the cell.
 - The first cited test of a tested row carries a `// Guide claim: <guide>#<section>` comment in its source.
 - Status: **tested** (a named test), **gap** (no test found or the sentence is only partly pinned: candidate for a new test or a softer guide text), **benchmark** (cost claim: measurement, not a test), **not testable** (advice or a documented limit).
@@ -14,16 +14,29 @@ Audit of 2026-11-30 of what the user guides promise, against the tests that chec
 
 | Class | Tested | Gap | Benchmark | Not testable |
 |---|---|---|---|---|
-| closed / manifold / clean | 40 | 0 | 0 | 0 |
+| closed / manifold / clean | 41 | 0 | 0 | 0 |
 | bound / certified | 29 | 0 | 0 | 0 |
 | frame invariance | 36 | 0 | 0 | 0 |
 | determinism / reuse | 14 | 0 | 0 | 0 |
-| contract / status | 84 | 0 | 0 | 0 |
+| contract / status | 89 | 0 | 0 | 1 |
 | cost | 0 | 0 | 6 | 2 |
-| prose / advice | 0 | 0 | 0 | 3 |
-| **Total** | 203 | 0 | 6 | 5 |
+| prose / advice | 0 | 0 | 0 | 4 |
+| **Total** | 209 | 0 | 6 | 7 |
 
 ## 3. Claims
+
+### getting-started
+
+| Claim | Section | Class | Status | Test or issue |
+|---|---|---|---|---|
+| Targets net10.0 and netstandard2.0; no third-party runtime dependency; API validated against 1.0.324 by dotnet pack; XML docs and .snupkg; the legacy geometry3Sharp.csproj lacks the gs classes | `project-file` | contract / status | tested | `GuideGettingStartedClaimsTests.Guide_ProjectFile_TargetsDependenciesValidationAndSymbols` (2026-12-01; the validation itself runs in CI's dotnet pack) |
+| Core types in g3; repair, wrap, solidify, hole filling, wall thickness, deviation, Hausdorff and geodesic distances, intrinsic triangulations, offset, terrain in gs | `namespaces` | contract / status | tested | `GuideGettingStartedClaimsTests.Guide_Namespaces` (2026-12-01) |
+| DMesh3: a non-manifold AppendTriangle returns NonManifoldID (negative) and changes nothing | `dmesh3-basics` | closed / manifold / clean | tested | `GuideGettingStartedClaimsTests.Guide_DMesh3_Basics` (2026-12-01) |
+| DMesh3: sparse ids; new DMesh3(other) keeps them, bCompact: true removes the gaps; double positions, float attributes | `dmesh3-basics` | contract / status | tested | `GuideGettingStartedClaimsTests.Guide_DMesh3_Basics` (2026-12-01) |
+| Operation objects: construct, set options, Compute / Apply / Cut, check the return value and Status; failures as statuses rather than exceptions | `lifecycle` | prose / advice | not testable | not testable: a pattern most operations follow, not a contract of one class |
+| In place: MeshAutoRepair (Mesh then a compacted copy), Remesher, Reducer, MeshPlaneCut; a new mesh with the input unchanged: ExactMeshBoolean, MeshWindingNumberSolidify, MeshAlphaWrap, QuadRemesher, UVAtlasGenerator (AtlasMesh) | `in-place-vs-new` | contract / status | tested | `GuideGettingStartedClaimsTests.Guide_Mutability_InPlaceAndNewMesh` (2026-12-01; not run there: ExactMesh, SolidBooleanPipeline, ExactMeshImprint, MeshRobustRepair, MeshOffset); guide text corrected (UVAtlasGenerator's mesh is AtlasMesh, not Result, 2026-12-01) |
+| The construction snippet compiles and runs (the tetrahedron closed and outward); the named generators exist | `building-meshes` | contract / status | tested | `GuideGettingStartedClaimsTests.Guide_Snippet_BuildingMeshes` (2026-12-01: a copy whose lines must be in the guide) |
+| G3_USING_UNITY enables the conversions to and from the Unity types | `unity` | contract / status | not testable | not testable here: compiled only with Unity's assemblies and the define |
 
 ### terrain-and-pointclouds
 
