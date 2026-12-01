@@ -85,17 +85,19 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void FarApartPlates_TheRepairsResultVolumeIoU_ShowsTheBlob()
+        public void FarApartPlates_TheRepairDoesNotAcceptTheBlob()
         {
-            // #1985's scene: MeshRobustRepair with the exact resolve off returns a wrap blob of volume about 83 (the plates about 4.3); ResultVolumeIoU
-            // read 1. (Whether Apply() accepts the wrap is not this check's matter: the wrap is not judged by volume, #1987 judges it by parts)
+            // #1985's scene: MeshRobustRepair with the exact resolve off returned a wrap blob of volume about 83 (the plates about 4.3) with
+            // Apply() true, and ResultVolumeIoU read 1. Since #1987 the wrap is judged by parts and refused (WrapPartNotKept): Apply() is false,
+            // no wrap is returned, and no blob is accepted. (The volume IoU of such a blob against the plates, which ResultVolumeIoU would read,
+            // is FarApartPlates_ABlobOfTenTimesTheVolume_IsNotOneAnyMore: below 0.2.)
             var rr = new MeshRobustRepair(PlateScene(32)) { ExactResolve = false, SolidifyResolution = 16, MeasureResultVolumeIoU = true };
-            Assert.True(rr.Apply(), rr.ResultReason);
-            Assert.True(rr.UsedAlphaWrap);
-            Assert.Equal("", MeshRobustRepair.NotCleanReason(rr.Mesh));
-            Assert.True(Invariance.Volume(rr.Mesh) > 40, "volume " + Invariance.Volume(rr.Mesh));
-            // (NaN fails here too: the comparison is true only for a number)
-            Assert.True(rr.ResultVolumeIoU < 0.2, "ResultVolumeIoU " + rr.ResultVolumeIoU);
+            Assert.False(rr.Apply());
+            Assert.Equal(MeshRobustRepair.WrapPartNotKept, rr.WrapReason);
+            Assert.False(rr.UsedAlphaWrap);
+            Assert.True(Invariance.Volume(rr.Mesh) < 40, "volume " + Invariance.Volume(rr.Mesh));
+            // (no result taken: not measured; a blob taken would read below 0.2, never 1)
+            Assert.True(double.IsNaN(rr.ResultVolumeIoU), "ResultVolumeIoU " + rr.ResultVolumeIoU);
         }
 
         [Fact]
