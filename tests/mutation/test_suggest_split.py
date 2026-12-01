@@ -75,6 +75,9 @@ def at(source, needle, status):
     raise KeyError(needle)
 
 
+NARROW_SPAN_FILES = {"comp_geom/QualityMesh2.cs"}   # (files mutated in narrow spans: MutationConfigTests.NarrowSpans)
+
+
 class Detection(unittest.TestCase):
     def test_weights_by_status(self):
         w = sp.weights(b=10, ratio=1.5, extra=10)
@@ -101,7 +104,8 @@ class Detection(unittest.TestCase):
             with open(cfg, encoding="utf-8") as f:
                 for entry in json.load(f)["stryker-config"]["mutate"]:
                     m = re.match(r"^\*\*/(.+?)\{(\d+)\.\.(\d+)\}$", entry)
-                    if not m or int(m.group(2)) == 0:
+                    # (narrow spans, not splits: their first and last lines are pinned by MutationConfigTests.NarrowSpans)
+                    if not m or int(m.group(2)) == 0 or m.group(1) in NARROW_SPAN_FILES:
                         continue
                     text = resplit.read_source(os.path.join(ROOT, m.group(1)))   # (LF text, as the configs were computed on Linux)
                     self.assertIn(int(m.group(2)), [x for _, _, ok in sp.method_starts(text) for x in ok], cfg)

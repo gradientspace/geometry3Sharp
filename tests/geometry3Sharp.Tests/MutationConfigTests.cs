@@ -28,6 +28,52 @@ namespace geometry3Sharp.Tests
             ["math/Generated/BisectorPredicates.cs"] = new[] { "internal static int DetSitesNormal(ref FixedPoint3 o," },
         };
 
+        // files mutated in narrow spans (not split from start to end): per file, each span's first line and the line after its last
+        // (trimmed starts), in order; a source edit that moves them fails here, then recompute the spans of the configs
+        static readonly Dictionary<string, (string first, string after)[]> NarrowSpans = new Dictionary<string, (string, string)[]>() {
+            ["comp_geom/QualityMesh2.cs"] = new[] {
+                ("if (hasMax && !maxPhase) {", "// On the grid a refusal is not final"),
+                ("if (options.CoarseningRounds > 0 && options.SizeFunction == null", "if (options.SmoothingPasses > 0) SmoothSteiner();"),
+                ("internal static bool IdleRound(", "bool LockedSeg("),
+                ("void RelocateForMaxAngle()", "/// One optimal-Delaunay-triangulation smoothing pass"),
+                ("int OdtSmooth()", "bool FreeSteiner(int v)"),
+                ("bool BadByMaxAngle(int t)", "/// <summary> t is bad by either angle bound"),
+                ("if (!chosen && tryOffCentre && hasMax", "else if (chosen) c = picked;"),
+                ("bool MaxAngleCandidate(", "/// <summary> visibility walk from t"),
+            },
+        };
+
+        [Fact]
+        public void NarrowSpans_StartAndEndAtTheirLines()
+        {
+            string root = RepoRoot();
+            Assert.NotNull(root);
+            var spans = new Dictionary<string, List<(int a, int b)>>();
+            foreach (string cfg in Directory.GetFiles(Path.Combine(root, "tests", "mutation"), "stryker-mesh-*.json"))
+                foreach (Match m in Regex.Matches(File.ReadAllText(cfg), @"""\*\*/([^""{}]+)\{(\d+)\.\.(\d+)\}"""))
+                    if (NarrowSpans.ContainsKey(m.Groups[1].Value))
+                        (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(int, int)>()))
+                            .Add((int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)));
+            Assert.Equal(NarrowSpans.Keys.OrderBy(k => k), spans.Keys.OrderBy(k => k));
+            foreach (var kv in spans) {
+                string text = File.ReadAllText(Path.Combine(root, kv.Key)).Replace("\r\n", "\n");
+                var s = kv.Value.OrderBy(x => x.a).ToList();
+                var want = NarrowSpans[kv.Key];
+                Assert.Equal(want.Length, s.Count);
+                string LineAt(int off)
+                {
+                    Assert.True(off > 0 && off < text.Length && text[off - 1] == '\n', kv.Key + ": " + off + " is not at a line start");
+                    int end = text.IndexOf('\n', off);
+                    return text.Substring(off, end - off).Trim();
+                }
+                for (int i = 0; i < s.Count; ++i) {
+                    Assert.True(i == 0 || s[i - 1].b <= s[i].a, kv.Key + ": spans overlap");
+                    Assert.True(LineAt(s[i].a).StartsWith(want[i].first), kv.Key + ": span " + i + " starts at \"" + LineAt(s[i].a) + "\", not at " + want[i].first);
+                    Assert.True(LineAt(s[i].b).StartsWith(want[i].after), kv.Key + ": span " + i + " ends before \"" + LineAt(s[i].b) + "\", not before " + want[i].after);
+                }
+            }
+        }
+
         static string RepoRoot()
         {
             for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
@@ -44,6 +90,7 @@ namespace geometry3Sharp.Tests
             var spans = new Dictionary<string, List<(long a, long b)>>();
             foreach (string cfg in Directory.GetFiles(Path.Combine(root, "tests", "mutation"), "stryker-mesh-*.json"))
                 foreach (Match m in Regex.Matches(File.ReadAllText(cfg), @"""\*\*/([^""{}]+)\{(\d+)\.\.(\d+)\}"""))
+                    if (!NarrowSpans.ContainsKey(m.Groups[1].Value))
                     (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(long, long)>()))
                         .Add((long.Parse(m.Groups[2].Value), long.Parse(m.Groups[3].Value)));
             Assert.Equal(SplitMethod.Keys.OrderBy(k => k), spans.Keys.OrderBy(k => k));
