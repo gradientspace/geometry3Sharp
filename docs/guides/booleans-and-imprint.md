@@ -462,6 +462,7 @@ term in exact arithmetic: only kept faces contribute. `BooleanVolumeGradient` ex
   `CenterOfMassGradient`, `CentralSecondMomentGradient` and `InertiaTensorGradient`) stay alive after `Compute()` for
   as long as the `BooleanVolumeGradient` instance does; drop the instance to free them. The helpers are 2^k
   bit-identical down to about `2^-511`, where the volume accumulator turns subnormal (as the volume gradient does).
+- **Unrounded optimization loops (`ExactMeshBoolean.SkipMeshOutput = true`):** stops `Compute()` after exact classification, skipping planar simplification, mesh assembly, and `SafeRounding`. `Result` (and `Rounding` / provenance) stay `null` with `Status == Success`, while the retained arrangement feeds `BooleanVolumeGradient` directly. Requires `RetainClassification = true` (otherwise `Status == InvalidInput`).
 - Command line & MCP: `g3cli boolean ... --moments-gradient out.json [--se3-pivot "x,y,z"]`
   ([mesh commands](../../tools/g3cli/docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot)).
 
