@@ -1,6 +1,6 @@
 # Design Specification: Patch Cell-Graph DFS (`4A-1`) & Multi-Material Cellular Complexes (`2B` — `ExactMeshPartition`)
 
-> **Status:** Owner signed off (2026-11-30, Berlin: `Rule = LowestIndexWins`, `AbsorbThinCells = true`, two separate PRs); Stage 3A (`4A-1`) implemented, Stage 3B (`2B` `ExactMeshPartition`) next.
+> **Status:** Owner signed off (2026-11-30, Berlin: `Rule = LowestIndexWins`, `AbsorbThinCells = true`, two separate PRs); Stage 3A (`4A-1`, #1964) merged and Stage 3B (`2B` `ExactMeshPartition`) implemented.
 > **Tier:** L (touches `mesh_ops/ExactMeshBoolean.cs`, adds `mesh_ops/ExactMeshPartition.cs`; requires bounds/combinatorial review, independent oracle acceptance, and mutation gate).
 > **Owner decisions recorded (2026-11-29):**
 > - The 2026-11-16 boolean speed stop was lifted completely, so `4A-1` inside `ExactMeshBoolean` is no longer blocked by it.
