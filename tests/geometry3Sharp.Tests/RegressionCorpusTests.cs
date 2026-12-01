@@ -112,8 +112,9 @@ namespace geometry3Sharp.Tests
             Pipelines.Keys.SelectMany(k => Enumerable.Range(0, PartsOf(k)).Select(part => new object[] { k, part }));
 
         // the cases a part runs (the one selection, used by the theory and by the coverage test); the split is by corpus index, so a
-        // new case is appended at the end of Defects.All(): inserting one before the heavy cases (indices 2, 17, 49 of the robust repair
-        // pipeline) could put two of them into one part (the longest part must stay below 10 s)
+        // new case is appended at the end of Defects.All(): inserting one before the heavy cases ("flat" and "flat @ UTM", indices 17 and 49
+        // of the robust repair pipeline, parts 4 and 10: 7.0 and up to 8.4 s alone on CI, #2035) could put two of them into one part (the longest
+        // part must stay below 10 s)
         static IEnumerable<(string name, Similarity placement, Func<DMesh3> make)> CasesOfPart(string pipeline, int part) =>
             Corpus().Where((c, i) => i % PartsOf(pipeline) == part);
 
