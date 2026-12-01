@@ -143,6 +143,7 @@ namespace geometry3Sharp.Tests
             int T = free.RefinedTerrain.TriangleCount;
             var first = Safety(Similarity.Identity, 3, TerrainSafetyLines.Modes.Guaranteed, 0.1);
             first.MaxSteinerPoints = 3;
+            first.SkipRefinedTerrainFallbackForTests = true;      // (the relaxations of the pass on the certificate mesh alone)
             Assert.True(first.Compute());
             Assert.False(first.Certified);
             long r3 = first.CertifyRelaxations;

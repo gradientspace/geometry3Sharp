@@ -10,7 +10,7 @@ using gs;
 // Guaranteed mode: the refinement in queue order (before) against longest-first (after), and the certificate's relaxation budget.
 // Orders: queue (before #2044: queue refinement, certificate on it), longestR (#2044: longest first, certificate on the refined terrain),
 // longest (#2068: longest first, certificate on the well-shaped certificate mesh).
-// Usage: dotnet run -c Release -- [slopes, eg 1,3,10,30,100] [orders: queue,longestR,longest] [budgets: inf,1e8]
+// Usage: dotnet run -c Release -- [slopes, eg 1,3,10,30,100] [orders: queue,longestR,longest] [budgets: inf,1e8] [ExcessTolerance, default 0.2]
 static class Program
 {
     static DMesh3 Ramp(int n, double k)
@@ -34,6 +34,7 @@ static class Program
         double[] slopes = args.Length > 0 ? Parse(args[0]) : new[] { 1.0, 3, 10, 30 };
         string[] orders = args.Length > 1 ? args[1].Split(',') : new[] { "queue", "longestR", "longest" };
         double[] budgets = args.Length > 2 ? Parse(args[2]) : new[] { double.PositiveInfinity, 1e8 };
+        double excessTolerance = args.Length > 3 ? double.Parse(args[3], CultureInfo.InvariantCulture) : 0.2;
         Console.WriteLine("| slope | mode | order | budget | ms | refined triangles | certificate triangles | certificate mesh ms | min angle: min / p1 / p50 (deg) | S | relaxations | certified | MaxExcess | line points |");
         Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (double k in slopes) {
@@ -44,7 +45,8 @@ static class Program
                     foreach (double budget in budgets) {
                         if (mode == TerrainSafetyLines.Modes.Horizontal && budget != budgets[0]) continue;      // (no certificate)
                         var s = new TerrainSafetyLines(terrain, new[] { crest }, 5) {
-                            Mode = mode, RefineInQueueOrder = order == "queue", CertifyOnRefinedTerrainForTests = order != "longest", MaxCertifyRelaxations = budget
+                            Mode = mode, RefineInQueueOrder = order == "queue", CertifyOnRefinedTerrainForTests = order != "longest", MaxCertifyRelaxations = budget,
+                            ExcessTolerance = excessTolerance
                         };
                         var sw = Stopwatch.StartNew();
                         bool ok = s.Compute();

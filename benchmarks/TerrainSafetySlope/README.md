@@ -107,3 +107,36 @@ Command: `dotnet run -c Release -- 10,30,100 longestR,longest inf`.
 Slope 100 (default path, no budget): 142.7 s -> 11.7 s; M (224k triangles, against 3.0M of the refined terrain) is built in 0.6 s, the rest
 is the refinement (about 7 s) and two passes on M. MaxExcess changes where M certifies at fewer points (slope 10: 0.134 at 6 points ->
 0.200 at 3, still within ExcessTolerance 0.2: the certificate is the check); the lines are the same bits (Horizontal: the same rows).
+
+## The review of #2088: the second run on the refined terrain, the clipped lattice rows (2026-12-01, one run)
+
+Default `ExcessTolerance` 0.2, `longest` (the default path), no budget. Command: `dotnet run -c Release -- 10,30,100 longest inf`.
+
+| slope | mode | order | budget | ms | refined triangles | certificate triangles | certificate mesh ms | min angle: min / p1 / p50 (deg) | S | relaxations | certified | MaxExcess | line points |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10 | Guaranteed | longest | Infinity | 824 | 69094 | 21216 | 266 | 5.6 / 5.7 / 20.8 | 3 | 2.48E+06 | True | 0.2 | 2501 |
+| 30 | Guaranteed | longest | Infinity | 1390 | 350887 | 66768 | 234 | 1.9 / 1.9 / 7.6 | 3 | 7.6E+06 | True | 0.188 | 6137 |
+| 100 | Guaranteed | longest | Infinity | 11533 | 3024685 | 224016 | 548 | 0.6 / 0.6 / 4.6 | 6 | 1.02E+08 | True | 0.101 | 22923 |
+
+The certificate mesh and the result are those of the table above (the same triangle counts, S and MaxExcess): the clipped rows test the same
+lattice points.
+
+`ExcessTolerance` 0.05. Command: `dotnet run -c Release -- 0,1,10,30 longestR,longest inf 0.05`. "certificate triangles" equal to the refined
+triangles in a `longest` row: M did not certify, and the reported result is the second run on the refined terrain.
+
+| slope | mode | order | budget | ms | refined triangles | certificate triangles | certificate mesh ms | min angle: min / p1 / p50 (deg) | S | relaxations | certified | MaxExcess | line points |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | Guaranteed | longestR | Infinity | 1006 | 8394 | 8394 | 0 | 18.4 / 26.6 / 45.0 | 12 | 1.25E+07 | True | 0.0335 | 501 |
+| 0 | Guaranteed | longest | Infinity | 1199 | 8394 | 8394 | 130 | 18.4 / 26.6 / 45.0 | 12 | 2.07E+07 | True | 0.0335 | 501 |
+| 1 | Guaranteed | longestR | Infinity | 653 | 10122 | 10122 | 0 | 8.0 / 25.2 / 35.3 | 12 | 1.58E+07 | True | 0.0321 | 577 |
+| 1 | Guaranteed | longest | Infinity | 413 | 10122 | 4956 | 52 | 8.0 / 25.2 / 35.3 | 12 | 8.4E+06 | True | 0.0375 | 577 |
+| 10 | Guaranteed | longestR | Infinity | 5833 | 69094 | 69094 | 0 | 5.6 / 5.7 / 20.8 | 12 | 1.34E+08 | False | 0.0694 | 2501 |
+| 10 | Guaranteed | longest | Infinity | 7413 | 69094 | 69094 | 142 | 5.6 / 5.7 / 20.8 | 12 | 1.69E+08 | False | 0.0694 | 2501 |
+| 30 | Guaranteed | longestR | Infinity | 35919 | 350887 | 350887 | 0 | 1.9 / 1.9 / 7.6 | 12 | 6.95E+08 | False | 0.102 | 6137 |
+| 30 | Guaranteed | longest | Infinity | 44478 | 350887 | 350887 | 147 | 1.9 / 1.9 / 7.6 | 12 | 8E+08 | False | 0.102 | 6137 |
+
+- **Flat (slope 0):** M does not certify at 12 points (the default `MaxSteinerPoints`); the second run on R does, with R's bits (0.0335).
+- **Slope 1:** M certifies (0.0375 at 12 points, half of R's relaxations).
+- **Slopes 10 and 30:** neither mesh certifies at 12 points; the result is R's (the same MaxExcess as `longestR`), at the cost of the passes on
+  M first: 5.8 -> 7.4 s and 35.9 -> 44.5 s. The path on R alone took as long before #2068 (slope 30 at 0.05 is above the 20 s rule
+  on either path; a budget, `MaxCertifyRelaxations`, bounds it).

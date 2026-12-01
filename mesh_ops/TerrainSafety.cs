@@ -927,6 +927,8 @@ namespace gs
         internal bool CertifyOnRefinedTerrainForTests;
         /// <summary> (tests) a smaller radius of the certificate mesh, so that it does not cover the lines: their points get no bound (+infinity) </summary>
         internal double CertificateMeshRadiusForTests;
+        /// <summary> (tests) no second run on the refined terrain where the certificate mesh did not certify </summary>
+        internal bool SkipRefinedTerrainFallbackForTests;
         internal DMesh3 CertificateMesh;
         internal double CertificateMeshMilliseconds;
 
@@ -973,11 +975,20 @@ namespace gs
             };
             // the terrain triangles within radius: a box query per source piece (near_triangles), not every triangle against every source
             List<int> near = near_triangles(T0, new DMeshAABBTree3(T0, true), radius);
-            // whole terrain triangles are meshed at spacing h: a terrain of large triangles (a few big flat ones) would give far more triangles
-            // than the refined terrain, which is split near the sources only; then the certificate runs on the refined terrain (about 2.3 triangles
-            // per h^2 of area for the lattice)
+            // whole terrain triangles are meshed at spacing h: a terrain of large triangles (a few big flat ones) or of long thin ones would give far
+            // more triangles than the refined terrain, which is split near the sources only; then the certificate runs on the refined terrain.
+            // The estimate per triangle: a triangulation of nb boundary and ni inner points has 2 ni + nb - 2 triangles; nb = the sum of ceil(len / h)
+            // over the edges, ni = the lattice points (one per 0.866 h^2) in the triangle inset by h/2, which is the triangle scaled by
+            // (1 - h / (2 r)), r its inradius. A thin triangle (a needle) has no inner points but many boundary points: they count
+            CertificateLatticeCandidates = 0;
             double estimate = 0;
-            foreach (int t in near) estimate += T0.GetTriArea(t) / (0.4330127018922193 * h * h);
+            foreach (int t in near) {
+                Index3i tv = T0.GetTriangle(t);
+                Vector3d a = T0.GetVertex(tv.a), b = T0.GetVertex(tv.b), c = T0.GetVertex(tv.c);
+                double lab = a.Distance(b), lbc = b.Distance(c), lca = c.Distance(a), area = T0.GetTriArea(t);
+                double r = 2 * area / (lab + lbc + lca), f = r > 0 ? Math.Max(0, 1 - h / (2 * r)) : 0;      // (a degenerate triangle: no inner points)
+                estimate += 2 * area * f * f / (0.8660254037844386 * h * h) + Math.Ceiling(lab / h) + Math.Ceiling(lbc / h) + Math.Ceiling(lca / h);
+            }
             if (!(estimate <= RefinedTerrain.TriangleCount)) return null;
             foreach (int t in near) {
                 Index3i tv = T0.GetTriangle(t);
@@ -1006,12 +1017,17 @@ namespace gs
                 input.Rings.Add(new Mesh2Ring(Enumerable.Range(0, ring.Count).ToArray(), false, 1));
                 Vector2d A2 = to2(a), B2 = to2(b), C2 = to2(c);
                 Func<Vector2d, Vector2d, Vector2d, double> dline = (P, U, W) => { Vector2d d = W - U; return Math.Abs(d.x * (P.y - U.y) - d.y * (P.x - U.x)) / d.Length; };
+                // the rows of the lattice, each clipped to the triangle's x-interval at its height (A2 = 0 and B2 on the x axis, C2.y > 0): a scan of
+                // the bounding box visited about (bounding box / area) more candidates on a needle. One index of slack on each side for the rounding
+                // of the interval: the inside test below decides, so the points are those of the scan of the bounding box. Long indices (no wrap)
                 double ymax = C2.y, dy = h * 0.8660254037844386;
-                double xmin = Math.Min(0, C2.x), xmax = Math.Max(B2.x, C2.x);
                 int interior0 = ids.Count;
-                for (int j = 1; j * dy < ymax; ++j) {
+                for (long j = 1; j * dy < ymax; ++j) {
                     double y = j * dy, off = (j % 2 == 1) ? 0.5 * h : 0;
-                    for (int i = MathUtil.ToIntSaturating(Math.Floor((xmin - off) / h)); i * h + off <= xmax; ++i) {
+                    double xl = C2.x * (y / C2.y), xr = B2.x + (C2.x - B2.x) * (y / C2.y);
+                    long i0 = (long)Math.Floor((Math.Min(xl, xr) - off) / h) - 1, i1 = (long)Math.Ceiling((Math.Max(xl, xr) - off) / h) + 1;
+                    for (long i = i0; i <= i1; ++i) {
+                        ++CertificateLatticeCandidates;
                         var P = new Vector2d(i * h + off, y);
                         double s1 = (B2 - A2).Perp.Dot(P - A2), s2 = (C2 - B2).Perp.Dot(P - B2), s3 = (A2 - C2).Perp.Dot(P - C2);
                         bool inside = (s1 <= 0 && s2 <= 0 && s3 <= 0) || (s1 >= 0 && s2 >= 0 && s3 >= 0);
@@ -1035,6 +1051,8 @@ namespace gs
             if (M.TriangleCount == 0) throw new CertificateMeshException("certificate mesh: no terrain triangle within reach");
             return M;
         }
+        /// <summary> (tests) the lattice points the last certificate mesh build tested (its work on the insides of the triangles) </summary>
+        internal long CertificateLatticeCandidates;
         /// <summary> (tests) the triangles within reach of the certificate's passes, the T of relaxation_bound, of the last Compute </summary>
         internal int ReachableTriangles;
 
@@ -1121,18 +1139,35 @@ namespace gs
             CertifyRelaxations = 0; CertifyBudgetExhausted = false;
             // (an empty polyline counts one seed it does not make: an over-count, safe for a bound)
             seedBound = source_steps(0.25 * maxLength) + (polyLines != null ? polyLines.Count : 0) + SourcePoints.Count;
-            // (one tree for every pass and for the count of the triangles a pass can reach: it depends on the refined terrain only)
-            var tree = new DMeshAABBTree3(certMesh, true);
-            ReachableTriangles = reachable_triangles(certMesh, tree, SafetyDistance + 2 * excessTol + maxLength);
-            if (!(relaxation_bound(S0) <= MaxCertifyRelaxations)) {
-                CertifyBudgetExhausted = true;
-                set_nothing_bounded();
-            } else {
+            // the passes on one mesh (the budget counts the relaxations of every mesh the certificate ran on)
+            // (a second mesh whose first pass the budget does not allow keeps the result of the first mesh)
+            Action<DMesh3, bool> run = (mesh, second) => {
+                Func<int, bool> fitsMesh = (S) => (double)mesh.MaxVertexID + (double)mesh.MaxEdgeID * S <= MaxCertifySteps;
+                // (one tree for every pass and for the count of the triangles a pass can reach: it depends on the mesh only)
+                var tree = new DMeshAABBTree3(mesh, true);
+                int reach = reachable_triangles(mesh, tree, SafetyDistance + 2 * excessTol + maxLength);
+                int reachBefore = ReachableTriangles;
+                ReachableTriangles = reach;
+                if (!(CertifyRelaxations + relaxation_bound(S0) <= MaxCertifyRelaxations)) {
+                    CertifyBudgetExhausted = true;
+                    if (second) ReachableTriangles = reachBefore;
+                    else set_nothing_bounded();
+                    return;
+                }
+                CertificateMesh = mesh;
                 for (int S = S0; ; S *= 2) {
-                    certify(certMesh, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(certMesh, true) : tree);
-                    if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
+                    certify(mesh, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(mesh, true) : tree);
+                    if (Certified || 2L * S > MaxSteinerPoints || !fitsMesh(2 * S)) break;
                     if (!(CertifyRelaxations + relaxation_bound(2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
                 }
+            };
+            run(certMesh, false);
+            // the certificate mesh can certify less than the refined terrain at a tight ExcessTolerance (its triangles are larger where the
+            // refined terrain is split near the sources: a coarser graph at the same points per edge): if M did not certify and the budget did
+            // not stop it, the certificate runs again on the refined terrain, and that result is reported (#2068)
+            if (!Certified && !CertifyBudgetExhausted && !ReferenceEquals(certMesh, RefinedTerrain) && !SkipRefinedTerrainFallbackForTests
+                && (double)RefinedTerrain.MaxVertexID + (double)RefinedTerrain.MaxEdgeID * S0 <= MaxCertifySteps) {
+                run(RefinedTerrain, true);
             }
             // (MinLineDistance >= SafetyDistance here: the guard above)
             if (Certified == false && RequireCertified)

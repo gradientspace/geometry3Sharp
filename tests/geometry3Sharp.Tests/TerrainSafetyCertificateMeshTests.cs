@@ -101,7 +101,8 @@ namespace geometry3Sharp.Tests
 
         // a line point that the certificate mesh does not cover gets no bound (+infinity, uncertified), not the straight distance from the nearest
         // triangle's nodes, which is no path on the surface: the strip above with the mesh cut to SafetyDistance (a test seam; the real radius
-        // covers every line point) leaves the second column out (kills the check that a line point lies on its triangle)
+        // covers every line point) leaves the second column out, and no second run on the refined terrain (kills the check that a line point lies on
+        // its triangle)
         [Fact]
         public void UncoveredLinePoints_GetNoBound()
         {
@@ -110,7 +111,7 @@ namespace geometry3Sharp.Tests
             var id = new int[3, 2];
             for (int i = 0; i < 3; ++i) for (int j = 0; j < 2; ++j) id[i, j] = m.AppendVertex(new Vector3d(xs[i], ys[j], 0));
             for (int i = 0; i < 2; ++i) { m.AppendTriangle(id[i, 0], id[i + 1, 0], id[i + 1, 1]); m.AppendTriangle(id[i, 0], id[i + 1, 1], id[i, 1]); }
-            var x = new TerrainSafetyLines(m, new int[0], 5) { Mode = TerrainSafetyLines.Modes.Guaranteed, CertificateMeshRadiusForTests = 5 };
+            var x = new TerrainSafetyLines(m, new int[0], 5) { Mode = TerrainSafetyLines.Modes.Guaranteed, CertificateMeshRadiusForTests = 5, SkipRefinedTerrainFallbackForTests = true };
             x.SourcePoints.Add(new Vector3d(0, 0, 0));
             Assert.True(x.Compute(), x.Error);
             Assert.False(x.Certified);
@@ -235,22 +236,160 @@ namespace geometry3Sharp.Tests
             Assert.True(x.MinLineDistance >= x.SafetyDistance);
         }
 
-        // thin terrain triangles (strips 0.2 x 60 m, 0.2 degrees) at small coordinates: the closest point of a line point in its triangle is computed
-        // with an error of about eps size / sin^2, above 64 ulps of the coordinates; the tolerance of the location follows it, so genuine line
-        // points are bounded (kills a tolerance of the coordinates alone: 117 segments uncertified, MaxExcess +infinity)
-        [Fact]
-        public void ThinTerrainTriangles_LinePointsAreLocated()
+        // thin terrain triangles (strips 0.05 x 6 m, 0.5 degrees): the closest point of a line point in its triangle is computed with an error of
+        // about eps size / sin^2, above 64 ulps of the coordinates at small coordinates; the tolerance of the location follows it, so genuine line
+        // points are bounded (kills a tolerance of the coordinates alone, MaxExcess +infinity; ExcessTolerance 0.5: the zigzag of the graph in the
+        // strips is not the subject).
+        // On the certificate mesh (the default path; its triangles inside a strip narrower than h are thin too) and on the refined terrain (as in
+        // the fallback: its triangles keep the thin terrain triangles' angles), at small coordinates and at a UTM offset (450 km E, 5700 km N)
+        [Theory]
+        [InlineData(false, 0.0, 0.0)]
+        [InlineData(true, 0.0, 0.0)]
+        [InlineData(false, 4.5e5, 5.7e6)]
+        [InlineData(true, 4.5e5, 5.7e6)]
+        public void ThinTerrainTriangles_LinePointsAreLocated(bool onRefined, double east, double north)
         {
             var m = new DMesh3();
-            var id = new int[51, 2];
-            for (int i = 0; i <= 50; ++i) for (int j = 0; j < 2; ++j) id[i, j] = m.AppendVertex(new Vector3d(0.2 * i, j == 0 ? -30 : 30, 0));
-            for (int i = 0; i < 50; ++i) { m.AppendTriangle(id[i, 0], id[i + 1, 0], id[i + 1, 1]); m.AppendTriangle(id[i, 0], id[i + 1, 1], id[i, 1]); }
-            // (on the refined terrain, as in the fallback: its triangles keep the thin terrain triangles' angles; M's interior ones do not)
-            var x = new TerrainSafetyLines(m, new int[0], 2) { Mode = TerrainSafetyLines.Modes.Guaranteed, CertifyOnRefinedTerrainForTests = true };
-            x.SourcePoints.Add(new Vector3d(5, 0, 0));
+            var id = new int[201, 2];
+            for (int i = 0; i <= 200; ++i) for (int j = 0; j < 2; ++j) id[i, j] = m.AppendVertex(new Vector3d(east + 0.05 * i, north + (j == 0 ? -3 : 3), 0));
+            for (int i = 0; i < 200; ++i) { m.AppendTriangle(id[i, 0], id[i + 1, 0], id[i + 1, 1]); m.AppendTriangle(id[i, 0], id[i + 1, 1], id[i, 1]); }
+            var x = new TerrainSafetyLines(m, new int[0], 2) {
+                Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.5, CertifyOnRefinedTerrainForTests = onRefined, SkipRefinedTerrainFallbackForTests = true
+            };
+            x.SourcePoints.Add(new Vector3d(east + 5, north, 0));
             Assert.True(x.Compute(), x.Error);
+            Assert.Equal(onRefined, ReferenceEquals(x.CertificateMesh, x.RefinedTerrain));
             Assert.True(x.Certified, "MaxExcess " + x.MaxExcess);
             Assert.True(x.MaxExcess <= x.ExcessTolerance);
+            Assert.Equal(0, x.UncertifiedSegments);
+        }
+
+        // a grid of 1 m cells at slope k (n x n m)
+        static DMesh3 Grid(int n, double k) => Ramp(n, k);
+
+        // the certificate mesh can certify less than the refined terrain at a tight ExcessTolerance (larger triangles near the sources: a coarser
+        // graph at the same points per edge). Where it ends uncertified and the budget did not stop it, the certificate runs again on the refined
+        // terrain, and that result is reported: certified in these three cases (M alone is not: SkipRefinedTerrainFallbackForTests). A hill of
+        // slope 0.1 (20 x 20 m, SafetyDistance 2) at ExcessTolerance 0.03 (R certifies at 12 points per edge) and at 0.05 with MaxSteinerPoints 6;
+        // a flat 40 x 40 m grid, a diagonal crest, SafetyDistance 5, ExcessTolerance 0.05. Kills the removal of the second run
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void UncertifiedOnTheCertificateMesh_TheRefinedTerrainCertifies(int c)
+        {
+            Func<bool, TerrainSafetyLines> make = (skip) => {
+                TerrainSafetyLines x;
+                if (c < 2) {
+                    var crest = new List<Vector3d> { new Vector3d(4, 10, 0.4), new Vector3d(16, 10, 1.6) };
+                    x = new TerrainSafetyLines(Grid(20, 0.1), new[] { crest }, 2) { Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = c == 0 ? 0.03 : 0.05 };
+                    if (c == 1) x.MaxSteinerPoints = 6;
+                } else {
+                    var crest = new List<Vector3d> { new Vector3d(10, 10, 0), new Vector3d(30, 25, 0) };
+                    x = new TerrainSafetyLines(Grid(40, 0), new[] { crest }, 5) { Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.05 };
+                }
+                x.SkipRefinedTerrainFallbackForTests = skip;
+                return x;
+            };
+            var mOnly = make(true);
+            Assert.True(mOnly.Compute(), mOnly.Error);
+            Assert.NotSame(mOnly.RefinedTerrain, mOnly.CertificateMesh);
+            Assert.False(mOnly.Certified);
+            Assert.False(mOnly.CertifyBudgetExhausted);
+
+            var x1 = make(false);
+            Assert.True(x1.Compute(), x1.Error);
+            Assert.Same(x1.RefinedTerrain, x1.CertificateMesh);
+            Assert.True(x1.Certified, "MaxExcess " + x1.MaxExcess);
+            Assert.True(x1.MaxExcess <= x1.ExcessTolerance);
+            Assert.All(x1.Excess.SelectMany(e => e), e => Assert.True(e <= x1.ExcessTolerance));
+            Assert.Equal(0, x1.UncertifiedSegments);
+            Assert.True(x1.MinLineDistance >= x1.SafetyDistance);
+            // (the relaxations of both meshes count)
+            Assert.True(x1.CertifyRelaxations > mOnly.CertifyRelaxations);
+            // deterministic, and the same on reuse (on the two hill cases: the flat grid is the most expensive)
+            if (c == 2) return;
+            var ex = x1.Excess.Select(e => e.Select(BitConverter.DoubleToInt64Bits).ToList()).ToList();
+            Assert.True(x1.Compute());
+            var x2 = make(false);
+            Assert.True(x2.Compute());
+            foreach (var y in new[] { x1, x2 }) {
+                Assert.Same(y.RefinedTerrain, y.CertificateMesh);
+                Assert.Equal(ex.Count, y.Excess.Count);
+                for (int i = 0; i < ex.Count; ++i) Assert.Equal(ex[i], y.Excess[i].Select(BitConverter.DoubleToInt64Bits));
+            }
+        }
+
+        // the second run is under the same budget (the relaxations of both meshes count): where the refined terrain's first pass would exceed it,
+        // the result of the certificate mesh stays (uncertified, its bounds kept, CertifyBudgetExhausted), not a result with nothing bounded.
+        // The hill at ExcessTolerance 0.05, MaxSteinerPoints 6: a budget that allows M's passes at 3 and 6 points but not R's first pass
+        [Fact]
+        public void SecondRun_OverTheBudget_KeepsTheCertificateMeshResult()
+        {
+            Func<bool, int, double, TerrainSafetyLines> make = (skip, maxS, budget) => {
+                var crest = new List<Vector3d> { new Vector3d(4, 10, 0.4), new Vector3d(16, 10, 1.6) };
+                return new TerrainSafetyLines(Grid(20, 0.1), new[] { crest }, 2) {
+                    Mode = TerrainSafetyLines.Modes.Guaranteed, ExcessTolerance = 0.05, MaxSteinerPoints = maxS, MaxCertifyRelaxations = budget,
+                    SkipRefinedTerrainFallbackForTests = skip
+                };
+            };
+            var m3 = make(true, 3, double.PositiveInfinity);
+            Assert.True(m3.Compute());
+            var m6 = make(true, 6, double.PositiveInfinity);
+            Assert.True(m6.Compute());
+            Assert.False(m6.Certified);
+            var r = make(false, 6, double.PositiveInfinity);
+            Assert.True(r.Compute());
+            Assert.Same(r.RefinedTerrain, r.CertificateMesh);
+            double budget = m6.CertifyRelaxations + r.relaxation_bound(3) - 1;      // (R's first pass is not allowed)
+            Assert.True(m3.CertifyRelaxations + m6.relaxation_bound(6) <= budget);    // (M's passes are)
+
+            var x = make(false, 6, budget);
+            Assert.True(x.Compute(), x.Error);
+            Assert.True(x.CertifyBudgetExhausted);
+            Assert.False(x.Certified);
+            Assert.NotSame(x.RefinedTerrain, x.CertificateMesh);
+            Assert.Equal(m6.UsedSteinerPoints, x.UsedSteinerPoints);
+            Assert.Equal(m6.CertifyRelaxations, x.CertifyRelaxations);
+            Assert.Equal(m6.ReachableTriangles, x.ReachableTriangles);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(m6.MaxExcess), BitConverter.DoubleToInt64Bits(x.MaxExcess));
+            Assert.False(double.IsInfinity(x.MaxExcess) || double.IsNaN(x.MaxExcess));
+            Assert.Equal(m6.UncertifiedSegments, x.UncertifiedSegments);
+            Assert.True(x.MinLineDistance >= x.SafetyDistance);
+        }
+
+        // a fan of needles (flat, 0.4 m wide at the base, apex at (apex, apex)): each lattice row is clipped to the needle's width at its height,
+        // so the build tests about as many lattice points as the mesh has vertices (21716 for 4945 here); the scan of the bounding box tested
+        // 270501. A longer fan has more boundary points than the refined terrain has triangles: the size estimate counts them (ceil(len / h) per
+        // edge), and the certificate runs on the refined terrain without building M
+        static TerrainSafetyLines NeedleFan(double apex)
+        {
+            var m = new DMesh3();
+            var q = new int[101];
+            for (int k = 0; k <= 100; ++k) q[k] = m.AppendVertex(new Vector3d(0.4 * k, 0, 0));
+            int c = m.AppendVertex(new Vector3d(apex, apex, 0));
+            for (int k = 0; k < 100; ++k) m.AppendTriangle(q[k], q[k + 1], c);
+            var crest = new List<Vector3d> { new Vector3d(16, 3, 0), new Vector3d(24, 3, 0) };
+            return new TerrainSafetyLines(m, new[] { crest }, 2) { Mode = TerrainSafetyLines.Modes.Guaranteed };
+        }
+
+        [Fact]
+        public void Needles_TheLatticeRowsAreClipped_AndTheBoundaryPointsCounted()
+        {
+            var x = NeedleFan(40);
+            Assert.True(x.Compute(), x.Error);
+            Assert.NotSame(x.RefinedTerrain, x.CertificateMesh);
+            Assert.True(x.Certified, "MaxExcess " + x.MaxExcess);
+            Assert.True(x.MinLineDistance >= x.SafetyDistance);
+            Assert.True(x.CertificateLatticeCandidates <= 6L * x.CertificateMesh.VertexCount,
+                x.CertificateLatticeCandidates + " lattice candidates for " + x.CertificateMesh.VertexCount + " vertices");
+
+            var longer = NeedleFan(80);
+            longer.MaxSteinerPoints = 3;      // (only where the certificate runs matters here: one pass)
+            Assert.True(longer.Compute(), longer.Error);
+            Assert.Same(longer.RefinedTerrain, longer.CertificateMesh);
+            Assert.Equal(0, longer.CertificateLatticeCandidates);
+            Assert.True(longer.MinLineDistance >= longer.SafetyDistance);
         }
     }
 }
