@@ -1049,6 +1049,8 @@ namespace g3cli
                     throw new CommandException(ResultCodes.OperationFailed, "uv atlas failed: " + atlas.Error);
                 if (atlas.Status == UVAtlasStatus.DistortionLimitExceeded)
                     warnings.Add(atlas.Error);
+                if (atlas.PaddingLowered)
+                    warnings.Add("the charts did not fit with padding " + MeshReport.Num(padding) + ": the gap was lowered to " + MeshReport.Num(atlas.AchievedPadding));
                 MeshFiles.Write(args.String("output"), atlas.AtlasMesh, args.Bool("binary"), uvs: true, warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output"), ["method"] = args.String("method") };
@@ -1061,6 +1063,8 @@ namespace g3cli
                 o["cone_components"] = atlas.ConeComponents;
                 o["seam_length"] = MeshReport.Num(atlas.SeamLength);
                 o["coverage"] = MeshReport.Num(atlas.Coverage);
+                o["achieved_padding"] = MeshReport.Num(atlas.AchievedPadding);
+                o["padding_lowered"] = atlas.PaddingLowered;
                 o["overlapping_pairs"] = atlas.Overlap.OverlappingPairs;
                 o["inverted_triangles"] = atlas.Overlap.InvertedTriangles;
                 o["float_rounding_defects"] = atlas.FloatRoundingDefects;

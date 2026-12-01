@@ -227,7 +227,7 @@ g3cli convert part.3mf part.glb
 g3cli convert part.obj part.stl --binary=false
 ```
 
-`uv` reports `atlas_status` (`distortion_limit_exceeded` if `--max-charts` was exhausted; layout remains overlap-free).
+`uv` reports `atlas_status` (`distortion_limit_exceeded` if `--max-charts` was exhausted; layout remains overlap-free), and `achieved_padding`, the gap kept between the charts and to the border: when the charts do not fit with `--padding`, the gap is lowered to fit, `padding_lowered` is true and a warning says so.
 
 ---
 
