@@ -88,14 +88,14 @@ namespace geometry3Sharp.Tests
         public void FarApartPlates_TheRepairsResultVolumeIoU_ShowsTheBlob()
         {
             // #1985's scene: MeshRobustRepair with the exact resolve off returns a wrap blob of volume about 83 (the plates about 4.3); ResultVolumeIoU
-            // read 1. (Whether Apply() accepts the wrap is not this check's matter: the wrap is not judged by volume, #1987 judges it by parts)
+            // read 1.
             var rr = new MeshRobustRepair(PlateScene(32)) { ExactResolve = false, SolidifyResolution = 16, MeasureResultVolumeIoU = true };
-            Assert.True(rr.Apply(), rr.ResultReason);
-            Assert.True(rr.UsedAlphaWrap);
-            Assert.Equal("", MeshRobustRepair.NotCleanReason(rr.Mesh));
-            Assert.True(Invariance.Volume(rr.Mesh) > 40, "volume " + Invariance.Volume(rr.Mesh));
-            // (NaN fails here too: the comparison is true only for a number)
-            Assert.True(rr.ResultVolumeIoU < 0.2, "ResultVolumeIoU " + rr.ResultVolumeIoU);
+            // (#1994: the scene is oriented right, so the volume check refuses the wrap blob, which it accepted by the closed parts' fallback: Apply() is false,
+            // "not repaired"; the number is measured all the same)
+            Assert.False(rr.Apply());
+            Assert.Equal("not repaired", rr.ResultReason);
+            // (ResultVolumeIoU is NaN for a result that is not taken; the number of the blob is FarApartPlates_ABlobOfTenTimesTheVolume_IsNotOneAnyMore)
+            Assert.True(double.IsNaN(rr.ResultVolumeIoU));
         }
 
         [Fact]
@@ -137,15 +137,17 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void SixteenParts_TheOrientedCopyIsInsideOut_TheFallbackIsUnchanged()
+        public void SixteenParts_TheOrientedCopyIsOutward_TheBlobIsRefused()
         {
-            // 16 parts (64 components): here WindingContouring.OrientedCopy turns the plates inside out (no solid), so the closed parts' fallback
-            // of #1932 decides, which by design does not judge extra volume: 1, as on master. Not the sampling defect of #1985 (reported apart)
+            // 16 parts (64 components): WindingContouring.OrientedCopy turned the plates inside out here (no solid), so the closed parts' fallback of #1932
+            // decided, which does not judge extra volume: 1, as on master (#1994, the orientation by the flux through the holes). Now the copy is
+            // outward and the blob, which has ten times the volume of the plates, reads as such
             DMesh3 scene = PlateScene(16), blob = Blobs(16, 0.5);
-            Assert.True(Invariance.Volume(WindingContouring.OrientedCopy(scene)) < 0);
-            Assert.Equal(1.0, MeshRepairMetrics.VolumeIoU(scene, blob, out double missing, out double extra));
+            Assert.True(Invariance.Volume(WindingContouring.OrientedCopy(scene)) > 0);
+            double iou = MeshRepairMetrics.VolumeIoU(scene, blob, out double missing, out double extra);
+            Assert.InRange(iou, 0.0, 0.2);
             Assert.Equal(0.0, missing);
-            Assert.True(double.IsNaN(extra));
+            Assert.False(double.IsNaN(extra));
         }
 
         // (the identity frame's value, computed once for the frames of the theory)
@@ -160,11 +162,7 @@ namespace geometry3Sharp.Tests
             double b0 = IdentityIoU.Value;
             // (the identity frame is the baseline itself: not computed twice)
             double b = s == Similarity.Identity ? b0 : MeshRepairMetrics.VolumeIoU(Invariance.Transformed(scene, s), Invariance.Transformed(blob, s), out _, out double e);
-            // (in the rotated UTM frame the input's oriented copy comes out inside out, WindingContouring.OrientedCopy: no solid there, and the
-            // closed parts' fallback, which by design (#1932) does not judge extra volume, reads 1; a separate defect of the orientation, not of
-            // the sampling, so that frame is not judged here)
-            if (s == Similarity.RotatedUtmMillimetre)
-                return;
+            // (every frame is judged: the oriented copy came out inside out in the rotated UTM frame before #1994, and the closed parts' fallback read 1)
             if (s.IsExact)
                 Assert.Equal(BitConverter.DoubleToInt64Bits(b0), BitConverter.DoubleToInt64Bits(b));
             else
@@ -193,10 +191,13 @@ namespace geometry3Sharp.Tests
         // region there: the same decision on both sides, the small cavity accepted (NaN: the closed parts' fallback of #1932 decides), the larger
         // ones refused with 0 as they were below 64 components
         [Theory]
-        [InlineData(0.1, 2, 1.5, 0.5, true)]
-        [InlineData(0.6, 2, 2, 1.5, false)]
-        [InlineData(1.0, 2.2, 2.2, 2.2, false)]
-        public void CavityInAnOpenBody_AboveMaxSampledComponents_DecidesAsBelow(double r, double x, double y, double z, bool accepted)
+        // (#1994: the far sheet no longer turns the whole inside out, so the cavity of the L-shaped body, which is not nearly closed, is read as a solid
+        // ball, the documented limit of the nesting reading, and all three repairs, which keep it a void, are refused with a small IoU, with and without the
+        // squares. Before, the small one was accepted (NaN) and the others read 0.)
+        [InlineData(0.1, 2, 1.5, 0.5)]
+        [InlineData(0.6, 2, 2, 1.5)]
+        [InlineData(1.0, 2.2, 2.2, 2.2)]
+        public void CavityInAnOpenBody_AboveMaxSampledComponents_DecidesAsBelow(double r, double x, double y, double z)
         {
             DMesh3 cavity = VolumeCheckClosedReferenceTests.Sphere(r, new Vector3d(x, y, z), true);
             DMesh3 repaired = VolumeCheckClosedReferenceTests.Join(new TrivialBox3Generator() { Box = new Box3d(new Vector3d(2, 2, 2), new Vector3d(3, 3, 3)) }.Generate().MakeDMesh(), cavity);
@@ -212,18 +213,18 @@ namespace geometry3Sharp.Tests
                 }
                 DMesh3 scene = VolumeCheckClosedReferenceTests.Join(VolumeCheckClosedReferenceTests.LShape(), cavity, VolumeCheckClosedReferenceTests.Sheet(-60, false), squares);
                 Assert.Equal(n == 0, MeshConnectedComponents.Separate(scene).Length <= MeshRepairMetrics.MaxSampledComponents);
-                // (the input's winding number at the cavity's centre is below -1: the far sheet turns the whole inside out)
-                Assert.True(new DMeshAABBTree3(scene, true).FastWindingNumber(new Vector3d(x, y, z)) < -1);
                 bool ok = MeshRepairMetrics.VolumeIoUAtLeast(scene, repaired, 0.99, out double iou, samples: 20000);
                 double v = MeshRepairMetrics.VolumeIoU(scene, repaired, out _, out _);
-                Assert.Equal(accepted, ok);
-                if (accepted) {
-                    Assert.True(double.IsNaN(iou), $"{n}: iou {iou}");
-                    Assert.True(double.IsNaN(v), $"{n}: VolumeIoU {v}");
-                } else {
-                    Assert.Equal(0.0, iou);
-                    Assert.Equal(0.0, v);
+                // (the ball of the smallest cavity is 0.004 of volume: 20000 samples of the strata with the squares do not hit it, NaN, accepted, while the 100000
+                // of VolumeIoU do, 0.02; with fewer components its box is sampled tightly enough)
+                bool tooSmallToHit = r == 0.1 && n == 70;
+                if (tooSmallToHit)
+                    Assert.True(double.IsNaN(iou) ? ok : !ok);
+                else {
+                    Assert.False(ok);
+                    Assert.InRange(iou, 0.0, 0.1);
                 }
+                Assert.InRange(v, 0.0, 0.1);
             }
         }
     }

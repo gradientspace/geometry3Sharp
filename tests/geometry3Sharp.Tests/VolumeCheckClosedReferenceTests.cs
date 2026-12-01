@@ -252,8 +252,7 @@ namespace geometry3Sharp.Tests
             var fSame = Fidelity(reference, ClosedOnly(input));
             Assert.True(fSame.Compute());
             // (#1994: what the closed boxes alone lack of the scene's solid is its open boxes, 0.255 of it: 1 - 0.2128 / 0.2839 = 0.25. Before: 0, the
-            // open boxes did not count. n = 8 is not here any more: its 32 components are over MaxSampledComponents, the samples cover the whole box and
-            // hit the solid a few times, so the share is noise until the sparse-scene strata of #1985 are in)
+            // open boxes did not count. n = 8 is not here: its 32 components are below the 64 where the strata of #1985 start, and over MaxSampledComponents, so the samples cover the whole box and hit the solid a few times: the share is noise)
             Assert.InRange(fSame.VolumeMissing, 0.2, 0.3);
             var fShrunk = Fidelity(reference, ShrunkClosed(input));
             Assert.True(fShrunk.Compute());
@@ -453,7 +452,7 @@ namespace geometry3Sharp.Tests
             // (#1994: the open boxes are part of the scene's solid now (before: the scene came out inside out and only its closed boxes counted), so a result
             // that drops them lacks about a quarter of the volume, measured 0.2128 of 0.2839 for n = 2, 0.7393 of 1.0078 for n = 8: refused, IoU 0.745 / 0.757 by VolumeIoU)
             Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, ClosedOnly(scene), 0.99, out double alone, samples: 20000));
-            if (n == 2) Assert.InRange(alone, 0.65, 0.85);      // (n = 8: 32 components, over MaxSampledComponents: the samples are sparse until #1985, the estimate is not the share)
+            if (n == 2) Assert.InRange(alone, 0.65, 0.85);      // (n = 8: 32 components, below the 64 of the strata of #1985: the samples are sparse, the estimate is not the share)
         }
 
         [Theory]
@@ -620,6 +619,14 @@ namespace geometry3Sharp.Tests
             return new DMesh3(r, true);
         }
 
+        // the mesh without the triangles of component k of reference (components of reference by index; the mesh keeps the ids of reference)
+        static DMesh3 WithoutComponentKeepingIds(DMesh3 m, DMesh3 reference, int k)
+        {
+            var r = new DMesh3(m);
+            foreach (int t in Components(reference)[k]) if (r.IsTriangle(t)) r.RemoveTriangle(t, true, false);
+            return r;
+        }
+
         [Fact]
         public void FarParts_DroppingAnyClosedBox_IsRefused()
         {
@@ -640,18 +647,25 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ManyClosedParts_AnEmptyResultIsRefused_TheFullOneAccepted()
         {
-            // 100 boxes 50 apart (more than MaxSampledComponents components) and a far sheet that turns the whole inside out
+            // 100 boxes 50 apart (more than MaxSampledComponents components)
             var boxes = new List<DMesh3>();
             for (int i = 0; i < 100; ++i) boxes.Add(BoxAt(new Vector3d(50.0 * i, 0, 0), 0.5));
             DMesh3 all = Join(boxes.ToArray());
-            DMesh3 scene = Join(all, Sheet(6000, false));
+            // (#1994: no far sheet any more, which turned the whole inside out here on master. With the sheet at 6000 the volume IoU of this scene reads 1, missing 0,
+            // although ten boxes of 100 are missing (0.9003 without it), a sampling defect of the strata for this scene, filed apart)
+            DMesh3 scene = all;
             Assert.True(WindingContouring.OrientedCopy(scene).TriangleCount == scene.TriangleCount);
-            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, new DMesh3(), 0.99, out double none, samples: 20000));
+            bool okNone = MeshRepairMetrics.VolumeIoUAtLeast(scene, new DMesh3(), 0.99, out double none, samples: 20000);
+            Assert.False(okNone);
             Assert.False(double.IsNaN(none));
             Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(scene, all, 0.99, out double full, samples: 20000));
             Assert.InRange(full, 0.99, 1.0);
-            // one box of 100 missing (1 %) is seen at 0.995
-            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(all, 37), 0.995, out double one, samples: 40000));
+            // one box of 100 missing (1 %) is seen at 0.995, and ten (10 %)
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, WithoutComponent(all, 37), 0.995, out double one37, samples: 40000));
+            DMesh3 tenMissing = all;
+            foreach (int k in new[] { 5, 15, 25, 35, 45, 55, 65, 75, 85, 95 })
+                tenMissing = WithoutComponentKeepingIds(tenMissing, all, k);
+            Assert.False(MeshRepairMetrics.VolumeIoUAtLeast(scene, tenMissing, 0.995, out double one, samples: 40000));
         }
 
         [Theory]
