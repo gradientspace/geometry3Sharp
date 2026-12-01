@@ -95,6 +95,7 @@ namespace Meshing2Acceptance
             return this;
         }
         public B Min(double degrees) { input.MinAngleDeg = degrees; text.Add("min_angle(" + Num(degrees) + ")"); return this; }
+        public B Max(double degrees) { input.MaxAngleDeg = degrees; text.Add("max_angle(" + Num(degrees) + ")"); return this; }
         public B Area(double v) { input.MaxArea = v; text.Add("max_area(" + Num(v) + ")"); return this; }
         public B TriangleArea(int a, int b, int c, double maxArea)
         {

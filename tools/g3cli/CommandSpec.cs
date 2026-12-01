@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 
 namespace g3cli
 {
@@ -17,6 +18,10 @@ namespace g3cli
         public const string Ok = "ok";
         /// <summary> the operation ran but could not produce a result (eg boolean of meshes with non-finite coordinates) </summary>
         public const string OperationFailed = "operation_failed";
+        /// <summary> the operation succeeded in the library but was refused by the active policy (eg strict_agent) </summary>
+        public const string PolicyRefused = "policy_refused";
+        /// <summary> the operation was cancelled (timeout_ms or CancellationToken) </summary>
+        public const string Cancelled = "cancelled";
         /// <summary> the input mesh has no triangles </summary>
         public const string EmptyMesh = "empty_mesh";
         /// <summary> missing, unknown or malformed arguments </summary>
@@ -34,16 +39,17 @@ namespace g3cli
         {
             switch (code) {
                 case Ok: return 0;
-                case OperationFailed: case EmptyMesh: return 1;
+                case OperationFailed: case PolicyRefused: case EmptyMesh: return 1;
                 case InvalidArguments: case UnknownCommand: return 2;
                 case ReadError: case UnknownFormat: return 3;
                 case WriteError: return 4;
+                case Cancelled: return 5;
                 default: return 70;
             }
         }
 
         public static readonly string[] All = {
-            Ok, OperationFailed, EmptyMesh, InvalidArguments, UnknownCommand, ReadError, UnknownFormat, WriteError, InternalError
+            Ok, OperationFailed, PolicyRefused, Cancelled, EmptyMesh, InvalidArguments, UnknownCommand, ReadError, UnknownFormat, WriteError, InternalError
         };
     }
 
@@ -104,8 +110,21 @@ namespace g3cli
     {
         public string Name;
         public string Description;
+        /// <summary> true if the command never writes or modifies files (MCP 2025-06-18 readOnlyHint) </summary>
+        public bool ReadOnly;
         public List<Param> Params = new List<Param>();
         public Func<Args, JsonObject> Run;
+
+        /// <summary> MCP 2025-06-18 tool annotations object </summary>
+        public JsonObject Annotations()
+        {
+            return new JsonObject() {
+                ["readOnlyHint"] = ReadOnly,
+                ["destructiveHint"] = !ReadOnly,
+                ["idempotentHint"] = true,
+                ["openWorldHint"] = false,
+            };
+        }
 
         public Param Find(string name)
         {
@@ -271,6 +290,11 @@ namespace g3cli
     {
         readonly Dictionary<string, object> values;
         public Args(Dictionary<string, object> values) { this.values = values; }
+
+        /// <summary> cooperative cancellation token (set by timeout_ms or MCP server default timeout) </summary>
+        public CancellationToken Cancellation { get; set; }
+        /// <summary> true when invoked through McpServer (e.g. defaults solid_boolean policy to strict_agent) </summary>
+        public bool IsMcp { get; set; }
 
         public bool Has(string name) { return values.ContainsKey(name); }
         public string String(string name) { return Has(name) ? (string)values[name] : null; }

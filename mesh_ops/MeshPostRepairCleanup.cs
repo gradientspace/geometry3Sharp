@@ -472,6 +472,58 @@ namespace gs
         }
 
         /// <summary>
+        /// The closed components of mesh with a nonzero exact volume that no odd number of nearly closed open components encloses (a cavity of an open
+        /// shell, a solid inside one: OpenBodies.Encloses, |winding number| above 0.75), as a compacted mesh, each reversed where FindInvertedComponents
+        /// flags it (outward unless a cavity of closed components by parity), with no global reversal; null if none is left. Their reading uses
+        /// their own volumes and the closed components around them, not the orientation of the whole. Does not modify mesh. The reference of
+        /// the volume checks where the oriented copy encloses nothing (#1932).
+        /// </summary>
+        internal static DMesh3 ClosedReference(DMesh3 mesh)
+        {
+            var comps = new MeshConnectedComponents(mesh);
+            comps.FindConnectedT();
+            var closed = new List<int[]>();
+            var open = new List<int[]>();
+            foreach (var c in comps.Components) {
+                bool isClosed = c.Indices.All(t => {
+                    Index3i te = mesh.GetTriEdges(t);
+                    return !mesh.IsBoundaryEdge(te.a) && !mesh.IsBoundaryEdge(te.b) && !mesh.IsBoundaryEdge(te.c);
+                });
+                (isClosed ? closed : open).Add(c.Indices);
+            }
+            if (closed.Count == 0)
+                return null;
+            var bodies = new OpenBodies(mesh, open);
+            Vector3d center = mesh.GetBounds().Center;
+            var keep = new HashSet<int>();
+            foreach (int[] c in closed) {
+                if (volume_sign(mesh, c) == 0)
+                    continue;
+                var va = MeshMeasurements.VolumeArea(mesh, c, (vid) => mesh.GetVertex(vid) - center);
+                // |winding number| above 0.5 at most of its samples, not the 0.75 of FindInvertedComponents (OpenBodies.Encloses): leaving a part out only
+                // makes the fallback check more lenient, back toward the old NaN-accept of master, so it can never refuse what master accepted, whereas a part
+                // that an open body encloses but that is kept (a cavity of a bowl that is not nearly closed, read as a lone inverted shell and so as a solid
+                // ball) can. A part enclosed below 0.5 is still read as a solid
+                if (bodies.Encloses(c, va.x, va.y, volume_sign(mesh, c) < 0, 0.5))
+                    continue;
+                foreach (int t in c)
+                    keep.Add(t);
+            }
+            if (keep.Count == 0)
+                return null;
+            // (ids kept, so the components that FindInvertedComponents(mesh) returns apply to the copy)
+            var copy = new DMesh3(mesh, false, MeshComponents.None);
+            foreach (int[] comp in FindInvertedComponents(mesh))
+                foreach (int tid in comp)
+                    if (keep.Contains(tid))
+                        copy.ReverseTriOrientation(tid);
+            foreach (int tid in mesh.TriangleIndices())
+                if (keep.Contains(tid) == false)
+                    copy.RemoveTriangle(tid, true);
+            return new DMesh3(copy, true);
+        }
+
+        /// <summary>
         /// The nesting of the closed components of mesh (RemeshCertificate): per closed component (triangles connected across edges, no
         /// boundary edge), the number of other closed components that enclose it, read as FindInvertedComponents reads it (a vote of
         /// sample points slightly inside the component, |winding number| above 0.5; floating point, so checked, not exact), and the
@@ -695,7 +747,7 @@ namespace gs
             // true if an odd number of them enclose the closed inside-out component comp: nearly closed ones (eg a
             // few boundary edges left), |winding number| above 0.75 at most of its interior samples; an open sheet
             // or bowl around it (about 0.5 and below) does not. Only those whose box contains comp's are tested.
-            public bool Encloses(int[] comp, double vol, double area)
+            public bool Encloses(int[] comp, double vol, double area, bool inverted = true, double minWinding = 0.75)
             {
                 if (open.Count == 0)
                     return false;
@@ -715,10 +767,10 @@ namespace gs
                     if (boxes[j].Contains(box) == false)
                         continue;
                     if (samples == null)
-                        samples = interior_samples(mesh, comp, true, Math.Min(1e-4 * box.DiagonalLength, 0.25 * Math.Abs(vol) / area));
+                        samples = interior_samples(mesh, comp, inverted, Math.Min(1e-4 * box.DiagonalLength, 0.25 * Math.Abs(vol) / area));
                     if (trees[j] == null)
                         trees[j] = new DMeshAABBTree3(new DSubmesh3(mesh, open[j]).SubMesh, true);
-                    int votes = samples.Count(p => Math.Abs(trees[j].FastWindingNumber(p)) > 0.75);
+                    int votes = samples.Count(p => Math.Abs(trees[j].FastWindingNumber(p)) > minWinding);
                     if (2 * votes > samples.Count) n++;
                 }
                 return (n % 2) == 1;

@@ -24,8 +24,8 @@ namespace gs
     /// normals has K1 = K2 = 1 / r (the sign of MeshCurvature.Mean). At a vertex with equal principal curvatures (an
     /// umbilic, eg anywhere on a sphere) the direction is arbitrary (but finite and deterministic): the weight
     /// K1 - K2 says how well defined it is. Boundary vertices use their incident triangles only. Per vertex id
-    /// (MaxVertexID entries); a vertex that has no valid triangle (degenerate, or normals that differ by more than
-    /// 120 degrees, a fold) gets zeros and Valid = false.
+    /// (MaxVertexID entries); a vertex that has no valid triangle (degenerate, normals that differ by more than
+    /// 120 degrees, a fold, or a corner whose angle weighted normals cancel, eg two triangles back to back) gets zeros and Valid = false.
     ///
     /// Scale: K1, K2 scale with 1 / s; scaling by a power of two gives the scaled values bit for bit, a rotation or
     /// translation the same values up to rounding. Parallel and deterministic (same bits as serial), O(n).
@@ -43,10 +43,13 @@ namespace gs
         /// the principal curvatures and directions of all vertices of mesh (not modified). smoothingRounds &gt; 0 averages the
         /// curvature tensors (3 x 3, in space) over the one-ring, weighted with the Voronoi areas, that many times before the
         /// eigen decomposition: an own choice against noise (a vertex noise of a tenth of the edge length makes the raw
-        /// directions nearly random), which also blurs real curvature over that many rings.
+        /// directions nearly random), which also blurs real curvature over that many rings. A null mesh throws ArgumentNullException.
         /// </summary>
         public static MeshPrincipalCurvature Compute(DMesh3 mesh, int smoothingRounds = 0)
         {
+            // (a NullReferenceException before, #1786)
+            if (mesh == null)
+                throw new ArgumentNullException(nameof(mesh));
             var c = new MeshPrincipalCurvature();
             int nv = mesh.MaxVertexID;
             c.K1 = new double[nv]; c.K2 = new double[nv];
@@ -95,6 +98,9 @@ namespace gs
                 Index3i t = mesh.GetTriangle(tids[ti]);
                 Vector3d[] p = { mesh.GetVertex(t.a), mesh.GetVertex(t.b), mesh.GetVertex(t.c) };
                 Vector3d[] n = { c.Normal[t.a], c.Normal[t.b], c.Normal[t.c] };
+                // a corner without a normal (its incident normals cancel) has no tangent basis, and the normal differences of the
+                // triangle are meaningless: the triangle is not used (it gave a valid vertex with zero curvatures and directions, #1786)
+                if (n[0].LengthSquared == 0 || n[1].LengthSquared == 0 || n[2].LengthSquared == 0) return;
                 Vector3d fn = (p[1] - p[0]).Cross(p[2] - p[0]);
                 double area2 = fn.Length;
                 double longest = Math.Max((p[1] - p[0]).LengthSquared, Math.Max((p[2] - p[1]).LengthSquared, (p[0] - p[2]).LengthSquared));

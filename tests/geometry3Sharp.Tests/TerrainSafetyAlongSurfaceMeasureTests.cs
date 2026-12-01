@@ -49,6 +49,7 @@ namespace geometry3Sharp.Tests
         static (Vector3d[] pts, int[] counts) Bits(TerrainSafetyLines sl) =>
             (sl.Lines.SelectMany(l => l).ToArray(), sl.Lines.Select(l => l.Count).ToArray());
 
+        // Guide claim: terrain-and-pointclouds#safety-lines
         [Fact]
         public void Issue1833_TheMeasurementReportsTheShortfall()
         {

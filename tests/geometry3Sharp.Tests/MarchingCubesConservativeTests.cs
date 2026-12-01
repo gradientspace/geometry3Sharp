@@ -17,6 +17,7 @@ namespace geometry3Sharp.Tests
             return (Vector3d)args[4];
         }
 
+        // Guide claim: contouring-and-offsets#marching-cubes
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

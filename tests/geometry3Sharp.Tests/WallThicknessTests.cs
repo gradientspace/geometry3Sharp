@@ -34,6 +34,7 @@ namespace geometry3Sharp.Tests
             return gen.Generate().MakeDMesh();
         }
 
+        // Guide claim: analysis-and-queries#metrics
         [Fact]
         public void SphereShell_RayAndInscribedSphere_GiveShellThickness()
         {

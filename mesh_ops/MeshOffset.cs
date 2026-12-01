@@ -79,7 +79,7 @@ namespace gs
             NotClosed,
             /// <summary> the closed mesh has a negative volume (its triangles face inward) </summary>
             InsideOut,
-            /// <summary> Distance zero or not finite, RelativeCellSize / CellSize out of range, BandTolerance not finite </summary>
+            /// <summary> Distance zero, not finite or above 2^900 in magnitude, RelativeCellSize / CellSize out of range (CellSize NaN or -infinity included), BandTolerance not finite, MaxBandSplitDepth negative </summary>
             InvalidParameters,
             /// <summary> the grid would have more than MaxGridNodes nodes </summary>
             GridTooLarge,
@@ -97,13 +97,13 @@ namespace gs
         public DMesh3 Mesh;
         /// <summary> the offset distance, positive outward, negative inward </summary>
         public double Distance;
-        /// <summary> grid cell in mesh units; if not positive, RelativeCellSize * |Distance|. Must be at most |Distance| / 2 </summary>
+        /// <summary> grid cell in mesh units; if 0 or negative, RelativeCellSize * |Distance| (NaN and -infinity are InvalidParameters). Must be at most |Distance| / 2 </summary>
         public double CellSize = 0;
         /// <summary> grid cell as a fraction of |Distance| when CellSize is not set, in (0, 0.5] (default 1/4) </summary>
         public double RelativeCellSize = 0.25;
         /// <summary> the band the certificate tries to reach, in mesh units; if not positive, half the cell size </summary>
         public double BandTolerance = 0;
-        /// <summary> how often a result triangle is split (into 4) for the band certificate before its bound is taken as it is </summary>
+        /// <summary> how often a result triangle is split (into 4) for the band certificate before its bound is taken as it is; negative is InvalidParameters </summary>
         public int MaxBandSplitDepth = 6;
         /// <summary>
         /// refuse a grid with more nodes than this (GridTooLarge). About 17 bytes per node are alive together (distance, field,
@@ -180,7 +180,11 @@ namespace gs
             if (Mesh == null || Mesh.TriangleCount == 0)
                 return fail(Status.InvalidInput);
             double d = Distance;
-            if (!(d != 0) || double.IsInfinity(d) || double.IsNaN(d))
+            if (!(d != 0) || double.IsInfinity(d) || double.IsNaN(d) || !(Math.Abs(d) <= Math.Pow(2, 900)))
+                return fail(Status.InvalidParameters);      // (a Distance above 2^900 was InvalidInput through the extent check, #1786)
+            // (#1786: a negative depth never reached the end of the band splitting, which CertifyBand refuses; a NaN or -infinity cell
+            // size fell back to RelativeCellSize silently)
+            if (MaxBandSplitDepth < 0 || double.IsNaN(CellSize) || double.IsNegativeInfinity(CellSize))
                 return fail(Status.InvalidParameters);
             if (!(BandTolerance >= 0 || BandTolerance < 0) || double.IsInfinity(BandTolerance))
                 return fail(Status.InvalidParameters);

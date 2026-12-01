@@ -150,6 +150,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void Outward_UnitCube_PreservesSharp90DegreeCornersAndExactVolume()
         {
@@ -214,6 +215,7 @@ namespace geometry3Sharp.Tests
             Assert.True(AxisAlignedAreaShare(inOp.Result) > 1.0 - 1e-9);
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void DoubleSided_OpenCADSheets_FlatPlate_LBracket_And_OpenTopBox()
         {
@@ -283,6 +285,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void AcuteWedge_And_Tetrahedron_MiterLimit_BevelClampsSpike()
         {
@@ -1200,6 +1203,7 @@ namespace geometry3Sharp.Tests
             return maxD;
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void Invariance_AllSimilarities_And_Reuse_And_Determinism()
         {
@@ -1337,6 +1341,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(det1.Result, det2.Result));
         }
 
+        // Guide claim: contouring-and-offsets#mitered
         [Fact]
         public void ErrorAndValidationPaths()
         {

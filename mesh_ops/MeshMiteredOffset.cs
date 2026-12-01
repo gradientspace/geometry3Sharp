@@ -69,7 +69,7 @@ namespace gs
             InsideOut = 3,
             /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, or MiterLimit outside [1, 1e4]. </summary>
             InvalidParameters = 4,
-            /// <summary> Inward inset consumed the entire solid cleanly (empty result). </summary>
+            /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
             /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
             Failed = 6,
@@ -126,7 +126,10 @@ namespace gs
             return status;
         }
 
-        /// <summary> Computes the mitered offset or thickened shell. Returns true on Success (or Empty for Inward). </summary>
+        /// <summary>
+        /// Computes the mitered offset or thickened shell. Returns true on Success, and also on Empty (Inward only: the inset consumed the
+        /// whole solid, Result is an empty mesh), so Compute() is not Status == Success here. MeshOffset differs: its Empty returns false.
+        /// </summary>
         public bool Compute()
         {
             Result = null;
@@ -321,7 +324,7 @@ namespace gs
                         if (Mode == OffsetModes.Inward && worldRepairOk) {
                             Result = new DMesh3();
                             Status = OffsetStatus.Empty;
-                            RoundingClean = true;
+                            RoundingClean = booleanRoundingClean;       // (as the other Empty path; it was true whatever the boolean's rounding, #1786)
                             return true;
                         }
                         fail(OffsetStatus.Failed, "rounding repair left an empty mesh");

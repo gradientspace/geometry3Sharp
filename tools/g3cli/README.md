@@ -8,7 +8,7 @@
 
 Detailed flags, input schemas, additive JSON fields, and worked examples are organized by domain:
 
-- **[Mesh Commands](docs/mesh-commands.md)** — `repair`, `boolean`, `resolve`, `remesh`, `simplify`, `offset`, `wrap`, `quad`, `tetmesh`, `uv`, `convert`
+- **[Mesh Commands](docs/mesh-commands.md)** — `repair`, `boolean`, `solid_boolean`, `solid_boolean_diagnose`, `sheet_extend`, `sheet_extend_diagnose`, `resolve`, `remesh`, `simplify`, `offset`, `wrap`, `quad`, `tetmesh`, `uv`, `convert`
 - **[Analysis & Query Commands](docs/analysis-commands.md)** — `measure`, `fidelity`, `quality`, `curvature`, `deviation`, `thickness`, `fit`, `geodesic`, `query3d`
 - **[2D, Terrain & Lattice Commands](docs/2d-and-terrain.md)** — `mesh2d`, `query2d`, `polygon2d`, `polygon_solids`, `hull2d`, `dgm`, `dgm_tin`, `slope`, `cell_volumes`, `tpms`
 - **[MCP Server Reference](docs/mcp-reference.md)** — `g3cli mcp` stdio setup, Claude Code & JSON config, tool schemas, raw JSON-RPC examples
@@ -20,6 +20,8 @@ Detailed flags, input schemas, additive JSON fields, and worked examples are org
 | `boolean` | Exact binary/n-ary union, intersection, difference, `at_least`, `xor` + SafeRounding | `ExactMeshBoolean`, `MeshRoundingRepair` | [Mesh](docs/mesh-commands.md#boolean--resolve) |
 | `boolean --volume-gradient` | Gradient of the exact result's volume per input vertex, with bounds and flush contacts (.csv / .json) | `BooleanVolumeGradient` | [Mesh](docs/mesh-commands.md#volume-gradient---volume-gradient) |
 | `boolean --moments-gradient` | Volumetric moments (`V`, `M1`/CoM, `M2`/inertia), per-mesh $SE(3)$ rigid-body gradients about `--se3-pivot`, and per-vertex gradients (.json) | `BooleanVolumeGradient`, `PullbackSE3` | [Mesh](docs/mesh-commands.md#volumetric-moments--se3-gradients---moments-gradient---se3-pivot) |
+| `solid_boolean` / `solid_boolean_diagnose` | Full `SolidBooleanPipeline` (verification, reduction, sheet extension, batch union, typed `remediations[]`, `strict_agent` policy, `timeout_ms`) and read-only `Diagnose()` | `SolidBooleanPipeline`, `SolidBooleanRemediation` | [Mesh](docs/mesh-commands.md#solid_boolean--solid_boolean_diagnose) |
+| `sheet_extend` / `sheet_extend_diagnose` | Extend or diagnose an open cutting sheet rim up to a closed workpiece surface | `MeshSheetExtension` | [Mesh](docs/mesh-commands.md#sheet_extend--sheet_extend_diagnose) |
 | `resolve` | Resolve self-intersections, nested shells, and duplicate faces in one mesh | `ExactMeshBoolean.Resolve` | [Mesh](docs/mesh-commands.md#boolean--resolve) |
 | `remesh` | Isotropic remeshing preserving boundaries, creases, sharp vertices (`--safe`) | `Remesher`, `MeshConstraintUtil` | [Mesh](docs/mesh-commands.md#remesh) |
 | `simplify` | QEM simplification by count, ratio, error, or edge length (`--partitioned`) | `Reducer`, `PartitionedReducer` | [Mesh](docs/mesh-commands.md#simplify) |
@@ -80,12 +82,14 @@ Every invocation writes exactly one JSON object to `stdout` (any diagnostic logg
 |---|---|---|
 | `ok` | `0` | Success |
 | `operation_failed` | `1` | Operation ran but produced no valid result (e.g., an open mesh without `--allow-open`) |
+| `policy_refused` | `1` | Operation succeeded in the library but was refused by the active policy (e.g. `strict_agent`) |
 | `empty_mesh` | `1` | Input contains no triangles (or no valid grid cells) |
 | `invalid_arguments` | `2` | Missing, unknown, malformed, or out-of-range argument |
 | `unknown_command` | `2` | Unrecognized subcommand |
 | `read_error` | `3` | Input file missing, unreadable, or unparseable |
 | `unknown_format` | `3` | Unsupported input or output file extension |
 | `write_error` | `4` | Output file could not be written (e.g., missing directory) |
+| `cancelled` | `5` | Operation cancelled by `timeout_ms` or `CancellationToken` |
 | `internal_error` | `70` | Unexpected exception |
 
 ### Standard `mesh` Summary Schema

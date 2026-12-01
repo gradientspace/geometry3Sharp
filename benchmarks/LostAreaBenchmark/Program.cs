@@ -43,6 +43,25 @@ static class Program
         return m;
     }
 
+    // the unit box and an open sheet through its top face (half of it inside the box, half above): the exact resolve drops it, the half above is
+    // lost outside the result's solid (LostOutsideShare, #1479); a finer box (n x n quads per face) to give the queries some work
+    static DMesh3 BoxWithSheetThroughTop(int n)
+    {
+        DMesh3 m = new GridBox3Generator() { Box = new Box3d(new Vector3d(.5, .5, .5), new Vector3d(.5, .5, .5)), EdgeVertices = n }.Generate().MakeDMesh();
+        var s = new DMesh3();
+        var id = new int[n + 1, n + 1];
+        for (int i = 0; i <= n; ++i)
+            for (int j = 0; j <= n; ++j)
+                id[i, j] = s.AppendVertex(new Vector3d(0.5, 0.25 + 0.5 * i / n, 0.25 + 1.5 * j / n));
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j) {
+                s.AppendTriangle(id[i, j], id[i + 1, j], id[i + 1, j + 1]);
+                s.AppendTriangle(id[i, j], id[i + 1, j + 1], id[i, j + 1]);
+            }
+        MeshEditor.Append(m, s);
+        return m;
+    }
+
     static double Median(List<double> v) { v.Sort(); return v[v.Count / 2]; }
 
     static void Main(string[] args)
@@ -55,11 +74,12 @@ static class Program
             ("sphere with a hole, 1.4k triangles", () => HoledSphere(12)),
             ("two overlapping spheres, 23k triangles", () => OverlappingSpheres(32)),
             ("sphere with a hole, 99k triangles", () => HoledSphere(92)),
+            ("box with a sheet through its top, 20k triangles", () => BoxWithSheetThroughTop(41)),
         };
-        Console.WriteLine("input,triangles,path,repair_ms,with_report_ms,extra_ms,extra_percent,lost_share");
+        Console.WriteLine("input,triangles,path,repair_ms,with_report_ms,extra_ms,extra_percent,lost_share,lost_outside_share");
         foreach (var (name, make) in inputs) {
             var off = new List<double>(); var on = new List<double>(); var extra = new List<double>();
-            string path = ""; double share = double.NaN; int tris = make().TriangleCount;
+            string path = ""; double share = double.NaN, outside = double.NaN; int tris = make().TriangleCount;
             for (int i = 0; i <= reps; ++i) {
                 var a = new MeshRobustRepair(make());
                 var sw = Stopwatch.StartNew();
@@ -69,13 +89,13 @@ static class Program
                 sw.Restart();
                 b.Apply();
                 double tOn = sw.Elapsed.TotalMilliseconds;
-                path = b.ResultPath.ToString(); share = b.LostAreaShare;
+                path = b.ResultPath.ToString(); share = b.LostAreaShare; outside = b.LostOutsideShare;
                 if (i == 0)
                     continue;       // warm-up
                 off.Add(tOff); on.Add(tOn); extra.Add(tOn - tOff);
             }
             double mOff = Median(off), mOn = Median(on), mExtra = Median(extra);
-            Console.WriteLine($"\"{name}\",{tris},{path},{mOff:F1},{mOn:F1},{mExtra:F1},{100 * mExtra / mOff:F1},{share:G6}");
+            Console.WriteLine($"\"{name}\",{tris},{path},{mOff:F1},{mOn:F1},{mExtra:F1},{100 * mExtra / mOff:F1},{share:G6},{outside:G6}");
         }
     }
 }

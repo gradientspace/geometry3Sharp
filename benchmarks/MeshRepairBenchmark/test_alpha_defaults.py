@@ -39,6 +39,8 @@ class Select(unittest.TestCase):
         self.assertEqual(ad.CONFIG_ENV["E"], {"BENCH_WRAP_BUDGET": "300000", "BENCH_WRAP_COARSEN_CAP": "1.2"})
         self.assertEqual(ad.CONFIG_ENV["F"], {"BENCH_WRAP_PULL": "1"})
         self.assertIn("BENCH_WRAP_PULL", ad.UNSET)
+        self.assertEqual(ad.CONFIG_ENV["G"], {"BENCH_WRAP_SNAP": "1"})
+        self.assertIn("BENCH_WRAP_SNAP", ad.UNSET)
 
 
 class RawBoundsSummary(unittest.TestCase):
@@ -68,6 +70,39 @@ class RawBoundsSummary(unittest.TestCase):
             tsv = open(os.path.join(t, "raw_bounds_per_mesh.tsv")).read().splitlines()
             self.assertEqual(len(tsv), 3)
             self.assertTrue(tsv[0].startswith("file\tA_raw_below_bound"))
+
+
+class SnapSummary(unittest.TestCase):
+    # G (SnapToInput, #1478): criterion (a), the snap report's aggregates
+    def test_snap_section(self):
+        def row(f, clean=True, snap=None):
+            r = {"file": f, "after_tris": 10, "after_closed": clean, "after_bowties": 0, "after_boundary_edges": 0,
+                 "after_selfint_exact": 0, "after_valid": True, "wrap_status": "Success", "wrap_ms": 50, "pipe_ms": 80}
+            if snap is not None:
+                moved, partly, refused, up, conv, nc = snap
+                r.update({"snap_vertices": 100, "snap_moved_fully": moved, "snap_moved_partly": partly, "snap_not_moved": 100 - moved - partly,
+                          "snap_refused_intersection": refused, "snap_refused_flip": 0, "snap_refused_degenerate": 0,
+                          "snap_hd_lower_rel": up / 2, "snap_hd_upper_rel": up, "snap_hd_converged": conv,
+                          "snap_min_angle": 0.5, "snap_max_angle": 179.0, "snap_below5": 0.04, "snap_above170": 0.03, "snap_not_clean": nc})
+            return r
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "raw"))
+            a = [row("1.stl"), row("2.stl"), row("3.stl")]
+            g = [row("1.stl", snap=(98, 2, 5, 0.01, True, "")), row("2.stl", snap=(90, 8, 40, 0.02, False, "")),
+                 row("3.stl", snap=(99, 1, 1, 0.001, True, "self-intersections"))]
+            for c, rows in (("A", a), ("G", g)):
+                open(os.path.join(t, "raw", c + ".jsonl"), "w").write("".join(json.dumps(r) + "\n" for r in rows))
+            lst = os.path.join(t, "list.txt")
+            open(lst, "w").write("1\n2\n3\n")
+            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "alpha_defaults_summary.py"), t, lst], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("## G (SnapToInput) against A", r.stdout)
+            self.assertIn("Snap report present on 3 of 3 meshes", r.stdout)
+            self.assertIn("**2 of 3 (66.7 %)**, not met (at least 99 %)", r.stdout)
+            self.assertIn("| moved fully (share of the vertices) | 0.9800 | 0.9000 | 0.9900 |", r.stdout)
+            self.assertIn("| refused intersections (trial moves) | 5 | 1 | 40 |", r.stdout)
+            self.assertIn("| Hausdorff upper bound / diagonal | 0.010000 | 0.001000 | 0.020000 |", r.stdout)
+            self.assertIn("Moved fully on at least 95 % of the vertices: 2 of 3. Hausdorff interval converged (tolerance 0.1 offset): 2 of 3.", r.stdout)
 
 
 class RunAndMerge(unittest.TestCase):

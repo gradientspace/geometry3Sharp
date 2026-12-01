@@ -78,6 +78,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(pts.Count, pn.ConfidentCount);
         }
 
+        // Guide claim: terrain-and-pointclouds#point-clouds
         [Fact]
         public void OpenSheet_IsReportedNotGuessed()
         {
@@ -390,6 +391,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> SimilarityNames() => Similarity.Names();
 
+        // Guide claim: terrain-and-pointclouds#point-clouds
         [Theory]
         [MemberData(nameof(SimilarityNames))]
         public void Invariant_OverSimilarities(string name)

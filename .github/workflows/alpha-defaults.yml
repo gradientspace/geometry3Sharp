@@ -3,7 +3,7 @@ name: Alpha-wrap defaults (800 meshes)
 # The alpha-wrap defaults measurement (#736 sharp-feature pass, #846 raw-size budget): three configurations of the wrap
 # pipeline over the 800-mesh Thingi10K sample (benchmarks/MeshRepairBenchmark/alpha_defaults.py, cases/alpha_defaults_list800.txt):
 #   A library defaults, B A + BENCH_WRAP_FEATURES=1, C A + BENCH_WRAP_BUDGET=300000 (D, E: coarsening caps; F: A +
-#   BENCH_WRAP_PULL=1, MeshAlphaWrap.PullPinchPoints).
+#   BENCH_WRAP_PULL=1, MeshAlphaWrap.PullPinchPoints; G: A + BENCH_WRAP_SNAP=1, MeshAlphaWrap.SnapToInput, #1478).
 # Manual only (workflow_dispatch, no other trigger). It moved here from a cloud session whose container restarts killed a
 # 9-13 h run. The shards are round robin slices of the mesh list; each shard fetches only its own models from huggingface at
 # run time (a PR-tier test never does), runs the three configurations one process at a time, and uploads its raw rows. The
@@ -26,7 +26,7 @@ on:
         description: 'Space-separated mesh ids of the list (overrides mesh_range; empty: the range)'
         default: ''
       configs:
-        description: 'Configurations to run (distinct letters of ABCDEF: A defaults, B features, C budget 300k, D C + coarsening cap 1.5, E C + cap 1.2, F A + PullPinchPoints); the summary compares only meshes with all of them'
+        description: 'Configurations to run (distinct letters of ABCDEFG: A defaults, B features, C budget 300k, D C + coarsening cap 1.5, E C + cap 1.2, F A + PullPinchPoints, G A + SnapToInput); the summary compares only meshes with all of them'
         default: 'ABC'
       timeout_s:
         description: 'Timeout per mesh and configuration in seconds'
@@ -60,8 +60,8 @@ jobs:
           e = os.environ
           if not re.fullmatch(r"[1-9][0-9]?", e["SHARDS"]) or not 1 <= int(e["SHARDS"]) <= 64:
               sys.exit("shards must be 1 to 64")
-          if not re.fullmatch(r"[ABCDEF]{1,6}", e["CONFIGS"]) or len(set(e["CONFIGS"])) != len(e["CONFIGS"]) or "A" not in e["CONFIGS"]:
-              sys.exit("configs must be distinct letters of ABCDEF and include A, the reference of the summary")
+          if not re.fullmatch(r"[ABCDEFG]{1,7}", e["CONFIGS"]) or len(set(e["CONFIGS"])) != len(e["CONFIGS"]) or "A" not in e["CONFIGS"]:
+              sys.exit("configs must be distinct letters of ABCDEFG and include A, the reference of the summary")
           if not re.fullmatch(r"[0-9 ]*", e["IDS"]):
               sys.exit("ids must be numbers separated by spaces")
           if not re.fullmatch(r"[0-9]*:[0-9]*", e["RANGE"]):
@@ -92,13 +92,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: Check that the ref reads BENCH_WRAP_BUDGET in the wrappipe mode (and BENCH_WRAP_COARSEN_CAP for D and E, BENCH_WRAP_PULL for F)
+      - name: Check that the ref reads BENCH_WRAP_BUDGET in the wrappipe mode (and BENCH_WRAP_COARSEN_CAP for D and E, BENCH_WRAP_PULL for F, BENCH_WRAP_SNAP for G)
         env:
           CONFIGS: ${{ inputs.configs }}
         run: |
           grep -q 'wrap_estimate' benchmarks/MeshRepairBenchmark/Program.cs || { echo "::error::ref lacks the BENCH_WRAP_BUDGET fix, config C would equal A"; exit 1; }
           case "$CONFIGS" in *D*|*E*) grep -q 'BENCH_WRAP_COARSEN_CAP' benchmarks/MeshRepairBenchmark/Program.cs || { echo "::error::ref lacks BENCH_WRAP_COARSEN_CAP, configs D and E would equal C"; exit 1; } ;; esac
           case "$CONFIGS" in *F*) grep -q 'BENCH_WRAP_PULL' benchmarks/MeshRepairBenchmark/Program.cs || { echo "::error::ref lacks BENCH_WRAP_PULL, config F would equal A"; exit 1; } ;; esac
+          case "$CONFIGS" in *G*) grep -q 'BENCH_WRAP_SNAP' benchmarks/MeshRepairBenchmark/Program.cs || { echo "::error::ref lacks BENCH_WRAP_SNAP, config G would equal A"; exit 1; } ;; esac
       - name: Build the benchmark
         run: |
           dotnet build benchmarks/MeshRepairBenchmark/MeshRepairBenchmark.csproj -c Release

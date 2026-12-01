@@ -87,6 +87,7 @@ namespace geometry3Sharp.Tests
             from e in new[] { -100, -60, -52, -20, 40, 100 } from c in new[] { "default", "Simplify off" } select new object[] { e, c };
 
         // fails before the fix for e <= -52: an empty mesh (default) or moved vertices (the Hermite normals were zero)
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Theory]
         [MemberData(nameof(ValueScales))]
         public void ValuesTimesAPowerOfTwo_SameMeshBitForBit(int e, string config)

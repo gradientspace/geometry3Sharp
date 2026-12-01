@@ -238,6 +238,7 @@ namespace geometry3Sharp.Tests
         /// candidate, nearly every collapse, flip or move would lower some angle; the smallest angle does not drop (an operation
         /// is made only if the smallest angle of its triangles rises)
         /// </summary>
+        // Guide claim: remeshing-and-deformation#quality-pass
         [Fact]
         public void Lattice_NoOperationLowersTheSmallestAngleOfItsTriangles()
         {
@@ -270,6 +271,7 @@ namespace geometry3Sharp.Tests
         /// triangles the pass reports as certified are exactly those TriangleDeviationBounds certifies, the start is reported
         /// outside the band, and the triangles the pass made are all certified
         /// </summary>
+        // Guide claim: remeshing-and-deformation#quality-pass
         [Fact]
         public void PartlyOutOfBandStart_CertifiedFlagsMatchAnIndependentCheck()
         {
