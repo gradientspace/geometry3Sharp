@@ -56,6 +56,7 @@ namespace geometry3Sharp.Tests
             return t.RealizedVolumeFraction / growth;
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Theory]
         [MemberData(nameof(Cases))]
         public void Estimate_MatchesTheFilledFraction_AndTheMinimumIsNotRefused(TpmsType type, TpmsStyle style, double fraction)
