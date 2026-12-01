@@ -111,7 +111,8 @@ namespace gs
         /// <summary>
         /// Compacted copy with inside-out parts flipped, so that the winding number is +1 inside: closed
         /// components that are inside out for their nesting (eg a disjoint inverted part) on their own, then
-        /// the whole by its signed volume (relative to the center: for open meshes it depends on the origin).
+        /// the whole if its signed volume with the open boundary loops capped is negative (InsideOutAsAWhole, #1994: the same in every frame and
+        /// at every offset; before, the volume relative to the center, which for open parts is the flux through their holes and depends on the origin).
         /// </summary>
         public static DMesh3 OrientedCopy(DMesh3 m)
         {

@@ -872,9 +872,13 @@ namespace gs
                 iou = double.NaN;       // no reference solid (eg a single open sheet): not defined
                 return true;
             }
-            if (cells == null)
+            if (cells == null) {
+                // (all the samples were used and the region's hits are fewer per sample than the strata's: they decide, as in volume_iou, #2005)
+                SampleStrata moreHits = done == samples ? region?.Strata : null;
+                if (moreHits != null && moreHits.PilotHitRate(referenceInside, seed) > (double)inputSolid / done)
+                    return moreHits.VolumeIoUAtLeast(referenceInside, resultInside, minIoU, out iou, samples, seed, z, stats);
                 iou = (double)both / (both + onlyOne);
-            else
+            } else
                 iou = (Kb + (done > 0 ? S * both / done : 0)) / (K + (done > 0 ? S * (both + onlyOne) / done : 0));
             return iou >= minIoU;
         }
@@ -920,15 +924,31 @@ namespace gs
             for (int k = 0; k < samples; ++k)
                 pts[k] = region.Next(rnd);
             int[] cls = new int[samples];
+            // (the reference's test first, on its own: the strata may take over, and then the result's test is not run on the region's points)
+            gParallel.BlockStartEnd(0, samples - 1, (start, end) => {
+                for (int k = start; k <= end; ++k)
+                    cls[k] = referenceInside(pts[k]) ? 1 : 0;
+            }, 256, serial);
+            int inputSolid = 0;
+            foreach (int c in cls)
+                inputSolid += c;
+            // the strata sample the cells at the components: where no sample of the region is in the reference's solid (the solid may be too small a share of the
+            // region to be hit, parts far apart, #1985; NaN if the strata find none either, eg a single open sheet: not defined), and where they hit the solid more
+            // often per sample than the region did (#2005: a few hits in a region far larger than the parts see a lost part by chance, 100 boxes and a far sheet
+            // read IoU 1 with a tenth of them missing). Both are unbiased; the one that puts more samples in the solid decides
+            SampleStrata strata = region.Strata;
+            if (strata != null && (inputSolid == 0 || strata.PilotHitRate(referenceInside, seed) > (double)inputSolid / samples))
+                return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
+            if (inputSolid == 0)
+                return double.NaN;
             Vector3d[] known = resultCache != null && resultCache.Points != null && resultCache.Points.Length == samples ? resultCache.Points : null;
             bool[] knownInside = known != null ? resultCache.Inside : null;
             bool[] inside = resultCache != null ? new bool[samples] : null;
             gParallel.BlockStartEnd(0, samples - 1, (start, end) => {
                 for (int k = start; k <= end; ++k) {
-                    bool a = referenceInside(pts[k]);
                     bool b = (known != null && same_bits(known[k].x, pts[k].x) && same_bits(known[k].y, pts[k].y) && same_bits(known[k].z, pts[k].z)) ? knownInside[k] : resultInside(pts[k]);
                     if (inside != null) inside[k] = b;
-                    cls[k] = (a ? 1 : 0) | (b ? 2 : 0);
+                    cls[k] |= b ? 2 : 0;
                 }
             }, 256, serial);
             if (resultCache != null) {
@@ -939,19 +959,8 @@ namespace gs
             foreach (int c in cls) {
                 if (c == 3) both++; else if (c == 1) onlyIn++; else if (c == 2) onlyOut++;
             }
-            int inputSolid = both + onlyIn;
-            if (inputSolid > 0) {
-                missing = (double)onlyIn / inputSolid;
-                extra = (double)onlyOut / inputSolid;
-            }
-            if (inputSolid == 0) {
-                // no sample in the reference's solid: the solid may be too small a share of the region to be hit (parts far apart, #1985); the
-                // strata sample the cells at the components. NaN if they find none either (eg a single open sheet: not defined)
-                SampleStrata strata = region.Strata;
-                if (strata != null)
-                    return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
-                return double.NaN;
-            }
+            missing = (double)onlyIn / inputSolid;
+            extra = (double)onlyOut / inputSolid;
             int union = both + onlyIn + onlyOut;
             return (double)both / union;
         }
@@ -986,8 +995,8 @@ namespace gs
             // too small a share of it to be hit, #1985)
             // (only where input's own region is the whole-box fallback, as before: a shared region can be that fallback for the result's
             // components alone)
-            SampleStrata strata = region.StrataSource == null ? null : (shared?.Strata ?? region.Strata);
-            if (strata != null && strata.CoreVolume > 0)
+            SampleStrata strata = region.WholeBox == false ? null : (shared?.Strata ?? region.Strata);
+            if (strata != null && strata.HasCore)
                 for (int k = 0; k < 4096; ++k)
                     if (inside(strata.NextCore(rnd)))
                         return true;
@@ -1067,8 +1076,9 @@ namespace gs
                 clip.Contain(TriangleBounds(result));
             clip.Expand(0.01 * clip.DiagonalLength);
             var boxes = new List<AxisAlignedBox3d>();
-            if (component_cover(input, clip, boxes) == false || (result != null && component_cover(result, clip, boxes) == false))
-                return new SampleRegion(clip) { StrataSource = strata_source(clip, input, result) };
+            int components = 0;
+            if (component_cover(input, clip, boxes, ref components) == false || (result != null && component_cover(result, clip, boxes, ref components) == false))
+                return new SampleRegion(clip) { StrataSource = strata_source(clip, input, result), WholeBox = true };
             // boxes inside others add nothing to the union (and identical ones would only lower the acceptance rate)
             var kept = new List<AxisAlignedBox3d>();
             for (int i = 0; i < boxes.Count; ++i) {
@@ -1078,7 +1088,10 @@ namespace gs
                 if (inside == false)
                     kept.Add(boxes[i]);
             }
-            return kept.Count == 0 ? new SampleRegion(clip) : new SampleRegion(kept);
+            // (the strata for the parts as well, #1994 / #2005: the expanded boxes around the components can be far larger than the parts, and the samples
+            // of the region then hit a part a few times or not at all; the estimators take the strata where their pilot hits the solid more often per sample)
+            Func<SampleStrata> source = components > 1 ? strata_source(clip, input, result) : null;
+            return kept.Count == 0 ? new SampleRegion(clip) { StrataSource = source } : new SampleRegion(kept) { StrataSource = source };
         }
 
         // the strata of the box of both meshes (SampleStrata), built once on first use, for the whole-box fallback above MaxSampledComponents
@@ -1092,11 +1105,12 @@ namespace gs
         }
 
         // adds the boxes around the components of mesh (see sample_region), clipped; false if it has too many components
-        static bool component_cover(DMesh3 mesh, AxisAlignedBox3d clip, List<AxisAlignedBox3d> boxes)
+        static bool component_cover(DMesh3 mesh, AxisAlignedBox3d clip, List<AxisAlignedBox3d> boxes, ref int componentCount)
         {
             var comps = new MeshConnectedComponents(mesh);
             comps.FindConnectedT();
             int n = comps.Count;
+            componentCount += n;
             if (n > MaxSampledComponents)
                 return false;
             foreach (var comp in comps.Components) {
@@ -1110,7 +1124,7 @@ namespace gs
                     continue;       // encloses nothing
                 box.Expand(Math.Sqrt(n * area / (1.6 * Math.PI)));
                 box = box.Intersect(clip);
-                if (box.Volume > 0)
+                if (box.Width > 0 && box.Height > 0 && box.Depth > 0)       // (not box.Volume > 0: the volume of a part of 2^-600 underflows)
                     boxes.Add(box);
             }
             return true;
@@ -1198,6 +1212,8 @@ namespace gs
             /// </summary>
             internal Func<SampleStrata> StrataSource;
             internal SampleStrata Strata => StrataSource?.Invoke();
+            /// <summary> the region is the whole box of both meshes (above MaxSampledComponents components), not the boxes around the components </summary>
+            internal bool WholeBox;
 
             public SampleRegion(AxisAlignedBox3d box) : this(new List<AxisAlignedBox3d>() { box }) { }
 
