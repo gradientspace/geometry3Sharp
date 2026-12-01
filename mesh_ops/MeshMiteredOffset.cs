@@ -137,6 +137,16 @@ namespace gs
         // an inset is called empty only if it is empty with the planes moved by this much less, 1e-3 d or tau if that is larger (the vertices of the clipped polytope are only
         // as exact as the input's planes are concurrent); between empty and not, the general path decides
         internal const double ConvexInsetEmptyMarginFactor = 1e-3;
+        // (#2040) The patch-level cell-graph classification of the exact boolean (ExactMeshBoolean: one exact anchor ray per connected component of the cell graph instead of one
+        // winding ray per patch) is on from 2 meshes here (its own default is 3, chosen only so that binary booleans stay untouched at no cost, docs/design/EXACT_MESH_PARTITION.md 2.2:
+        // its results are the per-patch classification's bit for bit, 2.2 "bit-identity contract", and its tests run it on two meshes). The offset's boolean always has two meshes (the
+        // input and the union of the polyhedra) and tens of thousands of patches on a smooth non-convex solid, where the per-patch rays are half of the time. The patch gate stays at the
+        // boolean's own 64: below it the per-patch path is cheaper.
+        internal int CellGraphMinMeshes = 2;
+        internal int CellGraphMinPatches = 64;
+        /// <summary> (tests) set after <see cref="Compute"/>: the exact boolean classified with the cell graph (<see cref="CellGraphMinMeshes"/>), and its number of patches. </summary>
+        internal bool UsedCellGraph;
+        internal int BooleanPatches;
         /// <summary> (tests) false: the convex fast path of <see cref="OffsetModes.Inward"/> (#1806) is not taken, the general path computes every input. </summary>
         internal bool ConvexInsetEnabled = true;
         /// <summary> (tests) the most face-by-vertex tests (faces times vertices) the convexity test of the fast path makes; a larger input takes the general path. </summary>
@@ -203,6 +213,8 @@ namespace gs
             Contacts = 0;
             RoundingClean = false;
             UsedConvexInset = false;
+            UsedCellGraph = false;
+            BooleanPatches = 0;
             ConvexInsetFellBack = false;
 
             if (is_cancelled()) {
@@ -758,6 +770,8 @@ namespace gs
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
                     MaxPieces = MaxPieces,
+                    CellGraphMinMeshes = CellGraphMinMeshes,
+                    CellGraphMinPatches = CellGraphMinPatches,
                     Cancellation = Cancellation
                 };
             } else if (Mode == OffsetModes.Inward) {
@@ -768,6 +782,8 @@ namespace gs
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
                     MaxPieces = MaxPieces,
+                    CellGraphMinMeshes = CellGraphMinMeshes,
+                    CellGraphMinPatches = CellGraphMinPatches,
                     Cancellation = Cancellation
                 };
             } else {
@@ -777,11 +793,15 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     MaxPieces = MaxPieces,
+                    CellGraphMinMeshes = CellGraphMinMeshes,
+                    CellGraphMinPatches = CellGraphMinPatches,
                     Cancellation = Cancellation
                 };
             }
 
             bool booleanOk = booleanOp.Compute();
+            UsedCellGraph = booleanOp.UsedCellGraph;
+            BooleanPatches = booleanOp.Patches;
             if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
                 fail(OffsetStatus.Cancelled, "cancelled during exact boolean");
                 return false;
