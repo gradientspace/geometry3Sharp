@@ -13,7 +13,7 @@ This guide covers isotropic triangle remeshing (`Remesher`, `RemesherPro`), cert
 | QEM simplification & certified deviation | `g3.Reducer`, `gs.PartitionedReducer`, `gs.MeshEnvelope` | In-place (`PartitionedReducer`: new mesh) | [SimplificationExample.cs](../examples/SimplificationExample.cs) |
 | Quad-dominant & pure-quad remeshing | `gs.QuadRemesher`, `g3.DPolyMesh`, `g3.PolyMeshIO` | New `DPolyMesh` | [QuadRemeshExample.cs](../examples/QuadRemeshExample.cs) |
 | Surface smoothing | `g3.MeshIterativeSmooth`, `g3.LaplacianMeshSmoother` | In-place | [SmoothingExample.cs](../examples/SmoothingExample.cs) |
-| Handle-based deformation | `g3.ArapMeshDeformer`, `g3.BiharmonicMeshDeformer`, `g3.LaplacianMeshDeformer` | New / in-place (see below) | [DeformationExample.cs](../examples/DeformationExample.cs) |
+| Handle-based deformation | `g3.ArapMeshDeformer`, `g3.BiharmonicMeshDeformer`, `g3.LaplacianMeshDeformer` | New (`ArapMeshDeformer`, `BiharmonicMeshDeformer`: `Compute(...).Mesh`) / in-place (`LaplacianMeshDeformer.SolveAndUpdateMesh`) | [DeformationExample.cs](../examples/DeformationExample.cs) |
 | Plane cut & cap | `g3.MeshPlaneCut` | In-place | [PlaneCutExample.cs](../examples/PlaneCutExample.cs) |
 
 ---
@@ -102,6 +102,7 @@ RemeshQualityResult r = pass.Compute();   // r.MinAngleAfter >= r.MinAngleBefore
 - **Input / mutability:** a clean closed mesh (`MeshRobustRepair.NotCleanReason` empty, self-intersections included); the input is not modified, `Result` is a new mesh of samples on the input surface (the input's vertices are not kept).
 - **Guarantees & limits:** `Certified` means every check of the certificate held, decided with exact predicates on the final samples: the result is homeomorphic to the input, within `MaxBallRadius` of it both ways, closed, manifold, oriented like the input. `RadiusEdgeBound` is a goal, not part of the certificate: `Certified` does not guarantee it on every triangle when `MinSeparation` blocks a split. Sharp creases below about 45 degrees end `Uncertified` (the method needs a smooth or mildly creased surface). Only a `Certified` result is guaranteed; for `Uncertified` and `LimitReached` `Result` is the mesh as it stands. Deterministic, single-threaded; a power-of-two scale of the input scales the result exactly, unless a nonzero result coordinate falls below 2^-970 in magnitude (then `Uncertified`). The input is scaled internally by the power of two 2^e of its largest absolute coordinate, and the limits of the settings are relative to it.
 - **Example:** [CertifiedRemeshExample.cs](../examples/CertifiedRemeshExample.cs)
+- **In a chain:** `ProfileToSolidExample.CertifiedRemesh` ([ProfileToSolidExample.cs](../examples/ProfileToSolidExample.cs)) remeshes an extruded and Boolean-cut solid with 90 degree creases; at its default radius (1/24 of the diagonal) it is Certified.
 - **Further reading:** [CERTIFIED_REMESHING.md](../design/CERTIFIED_REMESHING.md) (sections 4, 14.8, 14.9)
 
 ```csharp
@@ -161,7 +162,7 @@ reducer.ReduceToTriangleCount(1000);
 
 ```csharp
 var envelope = new MeshEnvelope(reference, 0.01);
-bool inside = envelope.Status == MeshEnvelope.EnvelopeStatus.Ready
+bool inside = envelope.Status == EnvelopeStatus.Ready
     && envelope.ContainsTriangle(a, b, c);
 ```
 
@@ -213,7 +214,7 @@ bool inside = envelope.Status == MeshEnvelope.EnvelopeStatus.Ready
 | `g3.BiharmonicMeshDeformer` | Minimizes squared cotangent Laplacian, exact handle positions, equivariant under similarity transforms, bounded by `MaxMatrixContributions` | No (use `ArapMeshDeformer` for large rotations) | [BIHARMONIC_DEFORMATION.md](../design/BIHARMONIC_DEFORMATION.md) |
 | `g3.LaplacianMeshDeformer` | Basic uniform-weight Laplacian deformation via CG solve | No | — |
 
-Both `ArapMeshDeformer` and `BiharmonicMeshDeformer` report explicit `Status` and convergence residuals (`FixedPointResidual` / `StationarityResidual`).
+Both `ArapMeshDeformer` and `BiharmonicMeshDeformer` report an explicit `Status` and a `Residual` in their `ResultInfo` (ARAP: the largest normalized vertex motion of the last iteration, a stopping heuristic; biharmonic: the largest free-vertex gradient over an absolute contribution bound, a backward-error check).
 
 ---
 
@@ -221,5 +222,5 @@ Both `ArapMeshDeformer` and `BiharmonicMeshDeformer` report explicit `Status` an
 
 - **Namespace & class:** `g3.MeshPlaneCut`
 - **Input / mutability:** Modifies `DMesh3` in place, removing the positive half-space (`planeNormal` side) and returning `CutLoops` and `CutSpans`.
-- **Guarantees & limits:** Uses a scale-relative collapse tolerance (`RelativeDegenerateEdgeTol = 1e-6 * diagonal` when `DegenerateEdgeTol` is at its default) and avoids overflow up to `2^1020`, keeping cuts scale-invariant. Optionally caps open cut loops via `PlanarHoleFiller`.
+- **Guarantees & limits:** Uses a scale-relative collapse tolerance (`RelativeDegenerateEdgeTol = 1e-6 * diagonal` when `DegenerateEdgeTol` is at its default) and avoids overflow up to `2^1020`, keeping cuts scale-invariant. `FillHoles()` optionally caps the closed `CutLoops` with `SimpleHoleFiller` (one triangle for a 3-vertex loop, else a fan around a new centroid vertex); open `CutSpans` are not filled.
 - **Example:** [PlaneCutExample.cs](../examples/PlaneCutExample.cs)

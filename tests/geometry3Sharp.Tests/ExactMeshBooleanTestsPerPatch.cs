@@ -129,6 +129,8 @@ namespace geometry3Sharp.Tests
             Assert.True(patch.Counts["l1_evaluations_saved"] > 0);
         }
 
+        // Slow: each row two Booleans of the open spheres (three in the 2^k frames), up to 2.3 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void PerPatch_SameAsPerPiece_UnderSimilarity(string name)
@@ -145,6 +147,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: three Booleans of the knot whose counts are pinned (serial, then one instance twice), 3.1 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void PerPatch_SerialEqualsParallel_RepeatedAndReused()
         {

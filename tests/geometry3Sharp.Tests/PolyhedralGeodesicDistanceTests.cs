@@ -116,6 +116,7 @@ namespace geometry3Sharp.Tests
             throw new ArgumentException(f);
         }
 
+        // Guide claim: geodesics-and-uv#distances
         [Theory]
         [MemberData(nameof(Families))]
         public void Family_AgreesWithTheCertifiedOracle(string f)

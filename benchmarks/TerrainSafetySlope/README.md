@@ -1,0 +1,69 @@
+# TerrainSafetySlope (#2044)
+
+`TerrainSafetyLines` on a ramp of slope k (a 40 x 40 m grid of 1 m, z = k x), a crest polyline from (10, 10) to (30, 25) on it, `SafetyDistance` 5,
+default `Tolerance` and `ExcessTolerance`, in Horizontal and Guaranteed mode. It compares the refinement in queue order (before #2044, the internal
+`RefineInQueueOrder`) with the longest-first refinement (after), and the certificate's work budget (`MaxCertifyRelaxations`, no budget by default)
+at 1e8 with no budget.
+
+```
+dotnet run -c Release -- [slopes, eg 1,3,10,30,100] [orders: queue,longest] [budgets: inf,1e8]
+```
+
+Columns: wall time of `Compute()`; triangles of `RefinedTerrain`; the smallest angle of the refined triangles (those with an edge below 1 m):
+its minimum, first percentile and median; `UsedSteinerPoints` (S); the relaxations of the certificate's Dijkstra passes; `Certified` (Horizontal
+has no certificate); line points.
+
+## Results (2026-12-01, one run, the cloud container of the session)
+
+| slope | mode | order | budget | ms | refined triangles | min angle: min / p1 / p50 (deg) | S | relaxations | certified | line points |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Horizontal | queue | - | 231 | 13374 | 6.7 / 15.8 / 35.3 | 0 | 0 | False | 518 |
+| 1 | Horizontal | longest | - | 130 | 11202 | 13.3 / 25.2 / 35.3 | 0 | 0 | False | 521 |
+| 1 | Guaranteed | queue | Infinity | 601 | 11978 | 8.0 / 15.8 / 35.3 | 6 | 5.53E+06 | True | 574 |
+| 1 | Guaranteed | queue | 1E+08 | 460 | 11978 | 8.0 / 15.8 / 35.3 | 6 | 5.53E+06 | True | 574 |
+| 1 | Guaranteed | longest | Infinity | 88 | 10122 | 8.0 / 25.2 / 35.3 | 3 | 1.1E+06 | True | 577 |
+| 1 | Guaranteed | longest | 1E+08 | 68 | 10122 | 8.0 / 25.2 / 35.3 | 3 | 1.1E+06 | True | 577 |
+| 3 | Horizontal | queue | - | 52 | 35962 | 3.0 / 8.6 / 17.5 | 0 | 0 | False | 1065 |
+| 3 | Horizontal | longest | - | 49 | 23602 | 2.6 / 17.5 / 35.1 | 0 | 0 | False | 1030 |
+| 3 | Guaranteed | queue | Infinity | 731 | 27322 | 7.8 / 8.6 / 17.5 | 6 | 1.43E+07 | True | 1033 |
+| 3 | Guaranteed | queue | 1E+08 | 681 | 27322 | 7.8 / 8.6 / 17.5 | 6 | 1.43E+07 | True | 1033 |
+| 3 | Guaranteed | longest | Infinity | 150 | 18338 | 14.2 / 17.5 / 35.1 | 3 | 2.24E+06 | True | 961 |
+| 3 | Guaranteed | longest | 1E+08 | 148 | 18338 | 14.2 / 17.5 / 35.1 | 3 | 2.24E+06 | True | 961 |
+| 10 | Horizontal | queue | - | 147 | 156162 | 0.8 / 2.8 / 11.3 | 0 | 0 | False | 3054 |
+| 10 | Horizontal | longest | - | 145 | 96600 | 1.6 / 5.7 / 20.8 | 0 | 0 | False | 2893 |
+| 10 | Guaranteed | queue | Infinity | 10993 | 109748 | 2.8 / 2.8 / 11.3 | 12 | 2.21E+08 | True | 2545 |
+| 10 | Guaranteed | queue | 1E+08 | 2624 | 109748 | 2.8 / 2.8 / 11.3 | 6 | 6.15E+07 | False | 2545 |
+| 10 | Guaranteed | longest | Infinity | 2287 | 69094 | 5.6 / 5.7 / 20.8 | 6 | 3.77E+07 | True | 2501 |
+| 10 | Guaranteed | longest | 1E+08 | 2227 | 69094 | 5.6 / 5.7 / 20.8 | 6 | 3.77E+07 | True | 2501 |
+| 30 | Horizontal | queue | - | 1010 | 816272 | 0.3 / 1.0 / 3.8 | 0 | 0 | False | 8400 |
+| 30 | Horizontal | longest | - | 1008 | 490970 | 0.3 / 1.9 / 7.6 | 0 | 0 | False | 7575 |
+| 30 | Guaranteed | queue | Infinity | 59230 | 569963 | 1.0 / 1.0 / 3.8 | 12 | 1.17E+09 | True | 6866 |
+| 30 | Guaranteed | queue | 1E+08 | 6126 | 569963 | 1.0 / 1.0 / 3.8 | 3 | 7.97E+07 | False | 6866 |
+| 30 | Guaranteed | longest | Infinity | 12896 | 350887 | 1.9 / 1.9 / 7.6 | 6 | 1.96E+08 | True | 6137 |
+| 30 | Guaranteed | longest | 1E+08 | 4895 | 350887 | 1.9 / 1.9 / 7.6 | 3 | 4.82E+07 | False | 6137 |
+
+Slope 100, longest first only (the queue order took 593 s in the spike, 4.95M triangles):
+
+| slope | mode | order | budget | ms | refined triangles | min angle: min / p1 / p50 (deg) | S | relaxations | certified | line points |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 100 | Horizontal | longest | - | 11942 | 4338744 | 0.1 / 0.6 / 4.6 | 0 | 0 | False | 29628 |
+| 100 | Guaranteed | longest | Infinity | 184873 | 3024685 | 0.6 / 0.6 / 4.6 | 6 | 1.71E+09 | True | 22923 |
+| 100 | Guaranteed | longest | 1E+08 | 51954 | 3024685 | 0.6 / 0.6 / 4.6 | 3 | 4.21E+08 | False | 22923 |
+
+## Reading
+
+- **Triangles:** longest first refines to 15 % (slope 1) to 38-40 % (slopes 10, 30) fewer triangles in both modes; the rule of which edge is split
+  is the same, only the order differs.
+- **Shape:** the first percentile of the smallest angle is 1.6 (slope 1) to 2 times larger, the median up to twice (unchanged at slope 1; slope 3 Horizontal: 8.6 / 17.5 degrees before,
+  17.5 / 35.1 after; slope 30: 1.0 / 3.8 before, 1.9 / 7.6 after). The minimum is not always better (slope 3 Horizontal 3.0 before, 2.6 after):
+  no angle bound is claimed (a split at the border of the refined zone need not be at the triangle's longest edge).
+- **Certificate:** fewer and better shaped triangles need fewer Steiner points (slope 10: S 12 -> 6, 2.2e8 -> 3.8e7 relaxations, 11.0 -> 2.3 s;
+  slope 30: 59.2 -> 12.9 s, 1.17e9 -> 1.96e8 relaxations).
+- **Budget** (`MaxCertifyRelaxations` = 1e8; the default is no budget): slope 30 stops after the pass with S 3 (4.8e7 relaxations; the next pass is bounded by 9 T (1 + S)^2 =
+  1.55e8): 4.9 s, `Certified` false, `Success` (with `RequireCertified`: `NotCertified`). Slopes 1 to 10 are not affected after #2044. Before
+  #2044 such a budget would have stopped slope 10 (6.2e7 + the bound of S 12 > 1e8): the budget fits the longest-first refinement, not the queue.
+- **Not bounded:** the first pass (and the refinement): slope 100 still takes 52 s with the budget (4.2e8 relaxations at S 3, 3.0M triangles).
+  A caller who needs the certificate on such a terrain within a budget starts at more points (`SteinerPoints = 6`): the first pass is not
+  limited.
+- **Cost per relaxation:** about 6e-8 s here (slope 30, no budget: 1.96e8 relaxations, 12.9 s with the refinement), so a budget of 1e8
+  bounds the doublings at about 6 s of certificate work.

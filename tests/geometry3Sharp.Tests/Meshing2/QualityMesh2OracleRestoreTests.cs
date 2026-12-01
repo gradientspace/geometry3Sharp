@@ -44,8 +44,10 @@ namespace geometry3Sharp.Tests
 
         /// <summary> the hot pixels the library's snap rounding adds beyond the input points' (crossings and restore), as indices </summary>
         static List<(BigInteger x, BigInteger y)> LibraryExtraPixels(Mesh2Input input)
+            => LibraryExtraPixels(input, SnapRounding2.Apply(ConstrainedDelaunayMesh2Candidate.Convert(input), input.SnapTolerance));
+
+        static List<(BigInteger x, BigInteger y)> LibraryExtraPixels(Mesh2Input input, SnapRounding2 snap)
         {
-            var snap = SnapRounding2.Apply(ConstrainedDelaunayMesh2Candidate.Convert(input), input.SnapTolerance);
             return snap.Result.Points.Skip(snap.InputCount)
                 .Select(p => (new BigInteger(Math.Round(p.x / input.SnapTolerance)), new BigInteger(Math.Round(p.y / input.SnapTolerance)))).Distinct().OrderBy(p => p).ToList();
         }
@@ -107,20 +109,25 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void RestorePixels_MatchTheLibrarys_OnSegmentSoups()
         {
-            var wrong = new List<string>();
-            int spread = 0, forced = 0;
-            for (int seed = 0; seed < 2000; ++seed) {
+            // (the seeds are independent: in parallel, gathered in seed order; the snap rounding once per seed, for the rules' counts and
+            // the library's pixels alike)
+            const int seeds = 2000;
+            var verdict = new string[seeds];
+            var spreads = new int[seeds]; var forceds = new int[seeds];
+            System.Threading.Tasks.Parallel.For(0, seeds, seed => {
                 var input = Soup(seed);
-                if (Enumerable.Range(0, input.Segments.Count).Any(i => input.X[2 * i] == input.X[2 * i + 1] && input.Y[2 * i] == input.Y[2 * i + 1])) continue;
-                var snap = SnapRounding2.Apply(ConstrainedDelaunayMesh2Candidate.Convert(input), 1);
-                spread += snap.Spread; forced += snap.ForcedSpread;
-                var library = LibraryExtraPixels(input);
+                if (Enumerable.Range(0, input.Segments.Count).Any(i => input.X[2 * i] == input.X[2 * i + 1] && input.Y[2 * i] == input.Y[2 * i + 1])) return;
+                var snap = SnapRounding2.Apply(ConstrainedDelaunayMesh2Candidate.Convert(input), input.SnapTolerance);
+                spreads[seed] = snap.Spread; forceds[seed] = snap.ForcedSpread;
+                var library = LibraryExtraPixels(input, snap);
                 var o = new ConstrainedDelaunayMesh2Candidate().Run(input);
-                if (o.Status != Mesh2Status.Success) { wrong.Add(seed + ": status " + o.Status); continue; }
+                if (o.Status != Mesh2Status.Success) { verdict[seed] = seed + ": status " + o.Status; return; }
                 var report = Oracle.Check(input, o, new OracleExpect { Milestone = Milestone.M2 });
                 var oracle = OracleExtraPixels(input, report);
-                if (!oracle.SequenceEqual(library)) wrong.Add(seed + ": library " + string.Join(" ", library) + ", oracle " + string.Join(" ", oracle));
-            }
+                if (!oracle.SequenceEqual(library)) verdict[seed] = seed + ": library " + string.Join(" ", library) + ", oracle " + string.Join(" ", oracle);
+            });
+            var wrong = verdict.Where(w => w != null).ToList();
+            int spread = spreads.Sum(), forced = forceds.Sum();
             Assert.True(wrong.Count == 0, wrong.Count + " seeds differ:\n" + string.Join("\n", wrong.Take(20)));
             Assert.True(spread > 0 && forced > 0, "R1 " + spread + ", R3 " + forced);
         }

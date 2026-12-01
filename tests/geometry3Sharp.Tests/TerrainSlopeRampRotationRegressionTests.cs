@@ -82,7 +82,6 @@ namespace geometry3Sharp.Tests
         [InlineData(177, false)]
         [InlineData(234, false)]
         [InlineData(238, false)]
-        [InlineData(278, false)]
         public void AroundCorner_RotatedWithSliverStrips_Succeeds(int degrees, bool tinyTriangles) { SliverStripsSucceed(degrees, tinyTriangles); }
 
         // (Slow: these four run three or four realizations each, 2.5-4.5 s alone, 5-8 s on a loaded runner; under 10 s)
@@ -91,6 +90,7 @@ namespace geometry3Sharp.Tests
         [InlineData(236, false)]
         [InlineData(244, false)]
         [InlineData(291, false)]
+        [InlineData(278, false)]      // (2.7 s alone, 5.7 s in the full run, #1928)
         public void AroundCorner_RotatedWithSliverStrips_SlowSucceeds(int degrees, bool tinyTriangles) { SliverStripsSucceed(degrees, tinyTriangles); }
 
         static void SliverStripsSucceed(int degrees, bool tinyTriangles)
@@ -253,6 +253,8 @@ namespace geometry3Sharp.Tests
         }
 
         // the strict realization with its sliver bound and strips (119 degrees): the 2^k frames give the identity's result, scaled, bit for bit
+        // Slow: each row one design in its frame against the shared identity design, 1.9 s alone, 3.5 s for the row that makes the shared one (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.NamesExceptExtremeFrame), MemberType = typeof(Similarity))]
         public void SliverStrips_Similarities(string name)
@@ -277,6 +279,8 @@ namespace geometry3Sharp.Tests
             return d;
         });
 
+        // Slow: three designs of 271 degrees (fresh, again on the instance, fresh), 3.9 s alone; nothing to share (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Reuse_AndDeterminism()
         {

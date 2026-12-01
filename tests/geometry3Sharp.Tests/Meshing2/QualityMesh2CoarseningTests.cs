@@ -355,6 +355,234 @@ namespace geometry3Sharp.Tests
                 "triangles: none " + none.Mesh.Triangles.Count + ", one round " + one.Mesh.Triangles.Count + ", 100 rounds " + many.Mesh.Triangles.Count);
         }
 
+        /// <summary> the idle rule of #1990: fewer than max(1, ceil(S / 1000)) removals of S live Steiner vertices </summary>
+        [Theory]
+        [InlineData(0, 0, true)]
+        [InlineData(0, 500, true)]
+        [InlineData(1, 999, false)]
+        [InlineData(1, 1000, false)]
+        [InlineData(1, 1001, true)]
+        [InlineData(2, 2000, false)]
+        [InlineData(2, 2001, true)]
+        [InlineData(3, 2001, false)]
+        [InlineData(200, 1000000, true)]
+        [InlineData(1000, 1000000, false)]
+        public void IdleRound_FewerThanAThousandthOfTheSteinerVertices(int removed, int steiner, bool idle)
+            => Assert.Equal(idle, QualityMesh2.Refiner.IdleRound(removed, steiner));
+
+        static ConstrainedMesh2Input AreaSquare(double scale)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0) }) input.Points.Add(new Vector2d(x * scale, y * scale));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false));
+            return input;
+        }
+
+        static QualityMesh2 AreaMesher(double scale) => new QualityMesh2 { MinAngle = 20, MaxArea = scale * scale / 4000, CoarseningRounds = 100 };
+
+        /// <summary>
+        /// #1990: the rounds stop on small relative progress. The unit square refined to area 1/4000 at 20 degrees (about 2600 Steiner
+        /// vertices, so a round with one or two removals is idle): fewer rounds than the 100 allowed, the count pinned (measured
+        /// 2026-12-01: 5131 triangles; 5125 with the old rule, which counted only rounds without a removal), valid
+        /// </summary>
+        [Fact]
+        public void Coarsening_IdleRule_StopsOnSmallRelativeProgress()
+        {
+            var res = AreaMesher(1).Compute(AreaSquare(1));
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.Empty(res.Mesh.BadTriangles);
+            Assert.True(QualityMesh2.Refiner.CoarseningRoundsRunForTests < 100, QualityMesh2.Refiner.CoarseningRoundsRunForTests + " rounds");
+            var input = new B().Square(1).Area(1.0 / 4000).Min(20).Build();
+            var output = ConstrainedDelaunayMesh2Candidate.Output(res);
+            output.BadTriangles = res.Mesh.BadTriangles.ToArray();
+            var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+            Assert.True(report.Ok, report.ToString());
+            Assert.Equal(5131, res.Mesh.Triangles.Count);
+        }
+
+        /// <summary>
+        /// The frontier of <see cref="QualityMesh2.CoarseningLocalSmoothing"/> is exact: with the global smoothing kept (a test switch)
+        /// it gives the default's mesh bit for bit (a graded and an area-refined square, both modes, segments and a locked ring)
+        /// </summary>
+        [Fact]
+        public void LocalSmoothing_TheFrontierAlone_ChangesNothing()
+        {
+            var inputs = new List<(ConstrainedMesh2Input input, QualityMesh2 mesher)> {
+                (AreaSquare(1), AreaMesher(1)),
+                (ConstrainedDelaunayMesh2Candidate.Convert(Cluster(30, false)), new QualityMesh2 { MinAngle = 30, Conforming = true, CoarseningRounds = 30 }),
+                (ConstrainedDelaunayMesh2Candidate.Convert(Cluster(25, true)), new QualityMesh2 { MinAngle = 25, CoarseningRounds = 30 }),
+                (ConstrainedDelaunayMesh2Candidate.Convert(new B().Square(16).RandomSegments(16, 4, 7).RandomSegments(16, 2, 507, locked: true).RandomPoints(16, 12, 107).Min(20).Area(1).Build()),
+                    new QualityMesh2 { MinAngle = 20, MaxArea = 1, Conforming = true, CoarseningRounds = 30 }),
+                // (a (2,1) move tried from v reads the triangle beyond a cavity edge on w's far side: changing it marks w, and the
+                // neighbour marks reach v; without them this input differs, review of #2059)
+                (Square16(59, 5, false), new QualityMesh2 { MinAngle = 20, MaxArea = 1.5, CoarseningRounds = 30 }),
+            };
+            foreach (var (input, mesher) in inputs) {
+                var plain = mesher.Compute(input);
+                ConstrainedTriangulation2Result framed;
+                try { QualityMesh2.Refiner.FrontierOnlyForTests = true; framed = mesher.Compute(input); }
+                finally { QualityMesh2.Refiner.FrontierOnlyForTests = false; }
+                Assert.True(SameMesh(plain.Mesh, framed.Mesh), plain.Mesh.Triangles.Count + " vs " + framed.Mesh.Triangles.Count + " triangles");
+            }
+        }
+
+        static QualityMesh2 LocalMesher(double scale, double area) => new QualityMesh2 { MinAngle = 20, MaxArea = scale * scale * area, CoarseningRounds = 100, CoarseningLocalSmoothing = true };
+
+        /// <summary>
+        /// The opt-in: valid (the oracle) with every bound met, the count pinned (measured 2026-12-01: 5183 triangles, the default
+        /// 5131), and less than 40 % of the default's work in the three passes (vertices tried)
+        /// </summary>
+        [Fact]
+        public void LocalSmoothing_Valid_Pinned_AndCheaper()
+        {
+            Assert.False(new QualityMesh2().CoarseningLocalSmoothing);
+            QualityMesh2.Refiner.CoarseningTriesForTests = 0;
+            var full = AreaMesher(1).Compute(AreaSquare(1));
+            long fullTries = QualityMesh2.Refiner.CoarseningTriesForTests;
+            QualityMesh2.Refiner.CoarseningTriesForTests = 0;
+            var res = LocalMesher(1, 1.0 / 4000).Compute(AreaSquare(1));
+            long localTries = QualityMesh2.Refiner.CoarseningTriesForTests;
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.Empty(res.Mesh.BadTriangles);
+            var input = new B().Square(1).Area(1.0 / 4000).Min(20).Build();
+            var output = ConstrainedDelaunayMesh2Candidate.Output(res);
+            output.BadTriangles = res.Mesh.BadTriangles.ToArray();
+            var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+            Assert.True(report.Ok, report.ToString());
+            // (measured 2026-12-01: 24 938 against 75 663; trying every vertex in each first removal sweep would be 33 081)
+            Assert.True(5 * localTries < 2 * fullTries, "tried " + localTries + " vertices, the default " + fullTries);
+            Assert.Equal(5183, res.Mesh.Triangles.Count);
+            Assert.Equal(5131, full.Mesh.Triangles.Count);
+        }
+
+        static ConstrainedMesh2Input Square16(int seed, int segments, bool locked)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0) }) input.Points.Add(new Vector2d(x, y));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false, 0, locked));
+            var rnd = new Random(seed);
+            for (int i = 0; i < 12; ++i) input.Points.Add(new Vector2d(1 + rnd.NextDouble() * 14, 1 + rnd.NextDouble() * 14));
+            for (int i = 0; i < segments; ++i) { int a = 4 + rnd.Next(12), b = 4 + rnd.Next(12); if (a != b) input.Segments.Add(new Mesh2Segment(a, b)); }
+            return input;
+        }
+
+        /// <summary>
+        /// The opt-in's marks, pinned on a 16 x 16 square with random points and segments (measured 2026-12-01): a smoothing move marks
+        /// the removal and the (2,1) move around it (256 triangles; 258 if it marks nothing), and a removal marks its neighbourhood at
+        /// once (296; 298 if the marks wait for the next pass). Valid (the oracle). Not pinned, no difference seen on 240 inputs: a
+        /// smoothing move marking the removal alone, without the (2,1) move (the marks are a choice of the local smoothing, not needed
+        /// for the frontier's exactness)
+        /// </summary>
+        [Theory]
+        [InlineData(1, 20.0, true, 1.5, 4, false, 256)]
+        [InlineData(2, 30.0, false, 2.5, 5, true, 296)]
+        public void LocalSmoothing_Marks_Pinned(int seed, double degrees, bool conforming, double area, int segments, bool locked, int triangles)
+        {
+            var res = new QualityMesh2 { MinAngle = degrees, MaxArea = area, Conforming = conforming, CoarseningRounds = 50, CoarseningLocalSmoothing = true, SteinerLimit = 30000 }
+                .Compute(Square16(seed, segments, locked));
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            // (the oracle: every bound met where it must be, the bad triangles excused, conformity, coverage)
+            var c = Square16(seed, segments, locked);
+            var input = new Mesh2Input { X = c.Points.Select(p => p.x).ToArray(), Y = c.Points.Select(p => p.y).ToArray(), MinAngleDeg = degrees, MaxArea = area };
+            if (conforming) input.Conforming = true; else input.ConstrainedQuality = true;
+            input.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false, 0, locked));
+            foreach (var sg in c.Segments) input.Segments.Add(new SegmentInput(sg.A, sg.B));
+            var output = ConstrainedDelaunayMesh2Candidate.Output(res);
+            output.BadTriangles = res.Mesh.BadTriangles.ToArray();
+            var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+            Assert.True(report.Ok, report.ToString());
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+        }
+
+        /// <summary>
+        /// The opt-in under every frame of Similarity.All2D() (valid, the bound met), bit for bit under 2^k (also 2^-500 and 2^200);
+        /// reuse; parallel = serial; on the snap grid it is ignored (the default's mesh)
+        /// </summary>
+        [Fact]
+        public void LocalSmoothing_Invariance_Reuse_Determinism_SnapGrid()
+        {
+            const double area = 1.0 / 1500;
+            var mesher = LocalMesher(1, area);
+            var baseline = mesher.Compute(AreaSquare(1));
+            foreach (var sim in Similarity.All2D()) {
+                var input = AreaSquare(1);
+                input.Points = input.Points.Select(sim.Apply2d).ToList();
+                var res = LocalMesher(sim.Scale, area).Compute(input);
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                Assert.Empty(res.Mesh.BadTriangles);
+                Assert.True(SmallestAngle(res.Mesh) >= 20 - 1e-9, sim.Name);
+                if (!sim.IsExact) continue;
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * sim.Scale, res.Mesh.Vertices[i]);
+                Assert.Equal(baseline.Mesh.Triangles, res.Mesh.Triangles);
+            }
+            foreach (int k in new[] { -500, 200 }) {
+                double s2 = Math.Pow(2, k);
+                var res = LocalMesher(s2, area).Compute(AreaSquare(s2));
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s2, res.Mesh.Vertices[i]);
+                Assert.Equal(baseline.Mesh.Triangles, res.Mesh.Triangles);
+            }
+            Assert.True(SameMesh(baseline.Mesh, mesher.Compute(AreaSquare(1)).Mesh), "reuse of the instance changed the result");
+            var results = new ConstrainedMesh2[2];
+            Parallel.For(0, results.Length, i => results[i] = LocalMesher(1, area).Compute(AreaSquare(1)).Mesh);
+            foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
+            // the snap grid: the option is ignored
+            var gridOn = new QualityMesh2 { MinAngle = 20, MaxArea = 1, SnapTolerance = Math.Pow(2, -4), CoarseningRounds = 30, CoarseningLocalSmoothing = true }.Compute(AreaSquare(16));
+            var gridOff = new QualityMesh2 { MinAngle = 20, MaxArea = 1, SnapTolerance = Math.Pow(2, -4), CoarseningRounds = 30 }.Compute(AreaSquare(16));
+            Assert.True(SameMesh(gridOff.Mesh, gridOn.Mesh));
+        }
+
+        /// <summary>
+        /// The idle rule under every frame of Similarity.All2D(): valid with the bound met; under the exact ones the same rounds and the
+        /// scaled mesh bit for bit
+        /// </summary>
+        [Fact]
+        public void Coarsening_IdleRule_EverySimilarity()
+        {
+            var baseline = AreaMesher(1).Compute(AreaSquare(1));
+            int rounds = QualityMesh2.Refiner.CoarseningRoundsRunForTests;
+            Assert.True(rounds > 2 && rounds < 100, rounds + " rounds");
+            foreach (var sim in Similarity.All2D()) {
+                var input = AreaSquare(1);
+                input.Points = input.Points.Select(sim.Apply2d).ToList();
+                var res = AreaMesher(sim.Scale).Compute(input);
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                Assert.Empty(res.Mesh.BadTriangles);
+                Assert.True(SmallestAngle(res.Mesh) >= 20 - 1e-9, sim.Name + ": smallest angle " + SmallestAngle(res.Mesh));
+                if (!sim.IsExact) continue;
+                Assert.Equal(rounds, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+                Assert.Equal(baseline.Mesh.Vertices.Count, res.Mesh.Vertices.Count);
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * sim.Scale, res.Mesh.Vertices[i]);
+                Assert.Equal(baseline.Mesh.Triangles, res.Mesh.Triangles);
+            }
+            new QualityMesh2 { MinAngle = 20 }.Compute(AreaSquare(1));
+            Assert.Equal(0, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+        }
+
+        /// <summary>
+        /// The idle rule counts in integers: under 2^k (also 2^-500 and 2^200) the same rounds and the scaled mesh bit for bit; reuse;
+        /// parallel = serial
+        /// </summary>
+        [Fact]
+        public void Coarsening_IdleRule_ScaleInvariance_Reuse_AndParallelDeterminism()
+        {
+            var mesher = AreaMesher(1);
+            var baseline = mesher.Compute(AreaSquare(1));
+            int rounds = QualityMesh2.Refiner.CoarseningRoundsRunForTests;
+            foreach (int k in new[] { -500, -3, 7, 200 }) {
+                double s2 = Math.Pow(2, k);
+                var res = AreaMesher(s2).Compute(AreaSquare(s2));
+                Assert.Equal(rounds, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+                Assert.Equal(baseline.Mesh.Triangles.Count, res.Mesh.Triangles.Count);
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s2, res.Mesh.Vertices[i]);
+                for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Mesh.Triangles[i]);
+            }
+            Assert.True(SameMesh(baseline.Mesh, mesher.Compute(AreaSquare(1)).Mesh), "reuse of the instance changed the result");
+            var results = new ConstrainedMesh2[2];
+            Parallel.For(0, results.Length, i => results[i] = AreaMesher(1).Compute(AreaSquare(1)).Mesh);
+            foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
+        }
+
         /// <summary>
         /// Similarity.All2D(): valid and the bound met under every frame, bit for bit the scaled result under 2^k; reuse; determinism.
         /// Conforming at 30 degrees, the constrained mode with lenses at 25, and MinAngle 0 with an area bound (the ODT-only angle rule)

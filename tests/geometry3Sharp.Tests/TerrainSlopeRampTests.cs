@@ -682,6 +682,8 @@ namespace geometry3Sharp.Tests
             return d;
         });
 
+        // Slow: each row one design in its frame against the shared reference, up to 3.4 s alone (the "scale 1e-3" row) (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Similarities_InALocalFrame(string name)

@@ -410,9 +410,15 @@ namespace geometry3Sharp.Tests
 
         [Theory]
         [InlineData(false, 20)]
-        [InlineData(false, 40)]
         [InlineData(true, 20)]
-        public void DenseCavityInCoarseBox_PassesAreNotRolledBack(bool pro, int cavityEdgeVertices)
+        public void DenseCavityInCoarseBox_PassesAreNotRolledBack(bool pro, int cavityEdgeVertices) => DenseCavityInCoarseBox(pro, cavityEdgeVertices);
+
+        // Slow: the cavity of 40 edge vertices, remeshed with the guard and without it, 3.7 s alone (#1928)
+        [Trait("Category", "Slow")]
+        [Fact]
+        public void DenseCavityInCoarseBox_PassesAreNotRolledBack_Dense40() => DenseCavityInCoarseBox(false, 40);
+
+        static void DenseCavityInCoarseBox(bool pro, int cavityEdgeVertices)
         {
             DMesh3 input = CoarseBoxWithDenseCavity(cavityEdgeVertices), mesh = new DMesh3(input);
             Assert.Equal(new Index2i(1, 1), Remesher.ClosedComponentSigns(input));

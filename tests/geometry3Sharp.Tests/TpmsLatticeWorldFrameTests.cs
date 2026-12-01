@@ -111,6 +111,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(Hash(a.Mesh), Hash(b.Mesh));
         }
 
+        // Slow: three lattices at the far origin (one instance twice, then serial), 3.2 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void FarOrigin_Reusable_AndParallelEqualsSerial()
         {

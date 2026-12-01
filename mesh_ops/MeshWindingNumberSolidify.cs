@@ -193,6 +193,11 @@ namespace gs
         public int NonManifoldRefinements;
         /// <summary> number of winding number evaluations </summary>
         public int WindingEvaluations;
+        /// <summary>
+        /// (internal: MeshRobustRepair's counted work) the winding number octree nodes of the adaptive contour (independent of the thread schedule,
+        /// unlike WindingEvaluations); 0 for the grid (Adaptive off)
+        /// </summary>
+        internal long WindingNodes;
         /// <summary> hidden gap edges in the final result (0 = none), and the cell size it was computed with </summary>
         public int HiddenGapEdges;
         /// <summary> grid edges through material thinner than a cell in the final result (0 = none) </summary>
@@ -300,7 +305,7 @@ namespace gs
                 MeshRepairMetrics.ScaleVertices(RawContour, 1 / s);
             gridFillIntersections = inner.gridFillIntersections;
             NonManifoldTriangles = inner.NonManifoldTriangles; NonManifoldRefinements = inner.NonManifoldRefinements;
-            WindingEvaluations = inner.WindingEvaluations; HiddenGapEdges = inner.HiddenGapEdges; HiddenWallEdges = inner.HiddenWallEdges;
+            WindingEvaluations = inner.WindingEvaluations; WindingNodes = inner.WindingNodes; HiddenGapEdges = inner.HiddenGapEdges; HiddenWallEdges = inner.HiddenWallEdges;
             GapEdgesPerLevel = inner.GapEdgesPerLevel; UsedCellSize = inner.UsedCellSize / s;
             RefinedCells = inner.RefinedCells; RefineFactor = inner.RefineFactor;
             StoppedOnSelfIntersections = inner.StoppedOnSelfIntersections;
@@ -342,6 +347,7 @@ namespace gs
             NonManifoldTriangles = 0;
             NonManifoldRefinements = 0;
             WindingEvaluations = 0;
+            WindingNodes = 0;
             HiddenGapEdges = 0;
             HiddenWallEdges = 0;
             GapEdgesPerLevel = new List<int>();
@@ -402,6 +408,7 @@ namespace gs
                 CertificateBlocksGrown = wc.CertificateBlocksGrown; CertificateGrownCells = wc.CertificateGrownCells;
                 CertificateClustersTakenIn = wc.CertificateClustersTakenIn; CertificateBlocksTakenIn = wc.CertificateBlocksTakenIn;
                 WindingEvaluations = wc.WindingEvaluations;
+                WindingNodes = wc.WindingNodes;
                 NonManifoldTriangles = wc.NonManifoldTriangles;
                 NonManifoldRefinements = wc.NonManifoldRefinements;
                 HiddenGapEdges = wc.HiddenGapEdges;

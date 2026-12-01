@@ -100,7 +100,9 @@ namespace geometry3Sharp.Tests
             // pipeline does not use a mesh.
             DMesh3 scene = RobustRepairFarPartTests.Scene(1e8, 2);
             scene.RemoveTriangle(scene.MaxTriangleID - 1);       // (a triangle of the far tetrahedron: open, so that the input needs a repair)
-            var direct = new MeshRobustRepair(new DMesh3(scene)) { PassThroughCleanParts = false };
+            // (the stage result of the repair as a whole: without the per-cluster repair of #1930, which repairs the parts one by one and returns
+            // their union with ScaleDisparity: refused by the pipeline as well)
+            var direct = new MeshRobustRepair(new DMesh3(scene)) { PassThroughCleanParts = false, NoClusterRepair = true };
             Assert.False(direct.Apply());
             Assert.Equal("not repaired", direct.ResultReason);
             Assert.NotEqual(MeshRobustRepair.ScaleDisparity, direct.ResultReason);
@@ -108,7 +110,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(12, direct.Mesh.TriangleCount);
             var p = new SolidBooleanPipeline(scene, Box(new Vector3d(0.2, 0, -0.3), 0.3), U) {
                 InputRepair = SolidBooleanPipeline.InputRepairModes.AutoRepairThenRobust, SkipAutoRepairForTests = true,
-                RobustRepairSetupForTests = r => r.PassThroughCleanParts = false };
+                RobustRepairSetupForTests = r => { r.PassThroughCleanParts = false; r.NoClusterRepair = true; } };
             Assert.False(p.Compute());
             Assert.Equal(SolidBooleanPipeline.PipelineStatus.OpenInput, p.Status);
             Assert.DoesNotContain(MeshRobustRepair.ScaleDisparity, p.Error);

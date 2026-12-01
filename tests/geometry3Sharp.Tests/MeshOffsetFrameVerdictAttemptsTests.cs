@@ -8,6 +8,7 @@ namespace geometry3Sharp.Tests
     /// <summary> the attempts of MeshOffset.Compute (#1977, MeshOffsetFrameVerdictTests): one at its own position, a repeat where the way back from a far position broke the verdict </summary>
     public class MeshOffsetFrameVerdictAttemptsTests
     {
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void WhenNoAttemptIsFree_TheFirstAttemptsResultIsReturned()
         {
@@ -25,16 +26,13 @@ namespace geometry3Sharp.Tests
         }
 
         [Theory]
-        [InlineData(300245, "utm")] [InlineData(300236, "rotated, scale 1e-3, utm")] [InlineData(300399, "rotated, scale 1e-3, utm")]
+        [InlineData(300245, "utm")] [InlineData(300236, "rotated, scale 1e-3, utm")]      // (300399 in that frame: MeshOffsetFrameVerdictTests.Seed300399_FarFrame_VerdictAndRepeat)
         public void FarFrame_RepeatsTheContouring_OriginDoesNot(int seed, string frame)
         {
             Similarity s = Similarity.ByName(frame);
-            DMesh3 input = MeshOffsetFrameVerdictTests.FuzzerInput(seed, out double d);
-            var at0 = new MeshOffset(new DMesh3(input), d) { RelativeCellSize = 0.5, UseParallel = false };
-            Assert.True(at0.Compute());
-            Assert.Equal(1, at0.Attempts);
-            var far = new MeshOffset(Invariance.Transformed(input, s), d * s.Scale) { RelativeCellSize = 0.5, UseParallel = false };
-            Assert.True(far.Compute());
+            // (the offsets at the origin and in the frame are the ones MeshOffsetFrameVerdictTests shares: the same calls, #1928)
+            Assert.Equal(1, MeshOffsetFrameVerdictTests.AtOrigin(seed).At0.Attempts);
+            MeshOffset far = MeshOffsetFrameVerdictTests.InFrame(seed, s);
             Assert.True(far.SelfIntersectionFree);
             Assert.True(far.Attempts >= 2, "attempts " + far.Attempts);      // (the first contour broke on the way back)
         }

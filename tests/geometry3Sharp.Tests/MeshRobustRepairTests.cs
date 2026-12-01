@@ -540,8 +540,12 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2 * Volume(Sphere(1, Vector3d.Zero)), Volume(r.Mesh), 6);
         }
 
-        [Fact]
-        public void UncleanResultThatLostAPart_InputUsed()
+        // (one row per path: exact, solidify, and the result that keeps the solid; the three in one test took 3.4 s alone, #1928)
+        [Theory]
+        [InlineData("exact")]
+        [InlineData("solidify")]
+        [InlineData("kept")]
+        public void UncleanResultThatLostAPart_InputUsed(string part)
         {
             // the repair loses a sphere and leaves the other one open (eg erosion of an open region): the exact
             // stage cannot use it (not closed), and the solidify of it closed the remaining sphere only, without
@@ -556,6 +560,7 @@ namespace geometry3Sharp.Tests
                 return c;
             };
             foreach (bool exact in new[] { true, false }) {
+                if (part != (exact ? "exact" : "solidify")) continue;
                 var r = new MeshRobustRepair(new DMesh3(input)) { RepairF = openA, ExactResolve = exact };
                 Assert.True(r.Apply());
                 Assert.Equal("not closed", r.FallbackReason);
@@ -567,6 +572,7 @@ namespace geometry3Sharp.Tests
                 Assert.True(MeshRepairMetrics.VolumeIoU(input, r.Mesh, out missing, out extra) > 0.97);
             }
             // an unclean result that keeps the solid is still the one solidified
+            if (part != "kept") return;
             var kept = new MeshRobustRepair(new DMesh3(a)) { RepairF = openA, ExactResolve = false };
             Assert.True(kept.Apply());
             Assert.False(kept.UsedInput);
@@ -1241,6 +1247,7 @@ namespace geometry3Sharp.Tests
             Assert.False(r.PhaseMilliseconds.ContainsKey("solidify.finish"));
         }
 
+        // Slow: one repair whose solidify contours and reduces before the wrap fails, up to 4.6 s alone on CI (#2035)
         [Trait("Category", "Slow")]
         [Fact]
         public void WrapFailed_ReasonReported()

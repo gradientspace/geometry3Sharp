@@ -66,6 +66,7 @@ namespace geometry3Sharp.Tests
             return input;
         }
 
+        // Guide claim: meshing-2d-and-tet#quality-meshing
         [Fact]
         public void SnapGrid_DecimalCentres_MatchExactDecimalRounding_WithoutUlpDrift()
         {

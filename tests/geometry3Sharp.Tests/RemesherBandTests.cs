@@ -510,6 +510,7 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> a clean remesh inside the band passes, every field as expected </summary>
+        // Guide claim: remeshing-and-deformation#safeguards
         [Fact]
         public void Certificate_PassesOnACleanRemesh()
         {

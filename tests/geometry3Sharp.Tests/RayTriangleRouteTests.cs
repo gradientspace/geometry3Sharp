@@ -292,6 +292,55 @@ namespace geometry3Sharp.Tests
             Assert.True(hits > 300, hits + " hits");
         }
 
+        // inputs exactly at a gate's threshold, where the gate's comparison (>= or <=) decides the route: a ray along x through a sliver
+        // whose normal's x component cancels to exactly 2^-25 = 2^-26 S (S = 2: edge products 1 + 2^-26 and 1 - 2^-26), the same at
+        // |D . N| = 2^-900 exactly (edge products 2^-880 (1 + 2^-20) and 2^-880), and an origin whose t gate is met with equality,
+        // (9 u SQ + 2^-1070) |D| = 2^-24 |Q| DdN (found by bisection on the origin's x). The double route rounds N and Q . N, so its t
+        // differs in the last bits from the exact quotient there: a gate that excludes its threshold takes the other route
+        static IEnumerable<object[]> ThresholdInputs()
+        {
+            double eps = ScaleB(1, -26), y = ScaleB(1, -440), k = ScaleB(1, -20);
+            // (D . N = 2^-26 S: the D . N filter's ratio)
+            yield return new object[] { "ratio", new Vector3d(-0.07714979264562377, 0.28125 * (1 + eps) + 0.125, 0.28125 * (1 - eps) + 0.125),
+                new Vector3d(0.0057384400402113265, 1 + eps, 1 - eps), new Vector3d(-0.016056709599412473, 1, 1) };
+            // (D . N = 2^-900: the reliable D . N)
+            yield return new object[] { "reliable", new Vector3d(-0.7261394885852903, (0.25 * (1 + k) + 0.46875) * y, 0.71875 * y),
+                new Vector3d(1.2682407416493282, y * (1 + k), y), new Vector3d(-1.3710329683679703, y, y) };
+            // (the t gate with equality)
+            yield return new object[] { "t gate", new Vector3d(-0.48171135220981104, 0.375 * (1 + eps) + 0.25, 0.375 * (1 - eps) + 0.25),
+                new Vector3d(-0.07069110740497664, 1 + eps, 1 - eps), new Vector3d(0.04745962589550048, 1, 1) };
+        }
+
+        [Fact]
+        public void GatesMetWithEquality_TakeTheDoubleRoute_WithinTheBound()
+        {
+            var a = Vector3d.Zero;
+            var d = Vector3d.AxisX;
+            foreach (var v in ThresholdInputs()) {
+                string name = (string)v[0];
+                Vector3d o = (Vector3d)v[1], b = (Vector3d)v[2], c = (Vector3d)v[3];
+                // (the input meets its gate with equality; no scaling: edges and direction in [1, 2))
+                Vector3d n = b.Cross(c);
+                double DdN = Math.Abs(d.Dot(n)), S = Terms(d, b, c), SQ = Terms(o, b, c);
+                Assert.True(Exponent(Math.Max(MaxAbs(b), MaxAbs(c))) == 0, name);
+                if (name == "ratio") Assert.True(DdN == ShallowRatio * S, name);
+                if (name == "reliable") Assert.True(DdN == ReliableDdN && DdN > ShallowRatio * S, name);
+                if (name == "t gate") Assert.True((NumeratorError * SQ + UnderflowError) * MaxAbs(d) == RelativeError * MaxAbs(o) * DdN, name);
+                Assert.True(Documented(o, d, a, b, c, out double t, out _, out _), name);
+                ExactRayTriangleDirectionTests.ExactParameters(o, d, a, b, c, out double te, out _, out _);
+                // (the routes differ: the exact quotient is another double)
+                Assert.True(t != te, name + ": " + t.ToString("R"));
+                var q = new IntrRay3Triangle3(new Ray3d(o, d, true), new Triangle3d(a, b, c));
+                Assert.True(q.Find(), name);
+                Assert.True(q.RayParameter == t, name + ": t " + q.RayParameter.ToString("R") + ", double route " + t.ToString("R") + ", exact " + te.ToString("R"));
+                Ray3d ray = new Ray3d(o, d, true);
+                Assert.True(IntrRay3Triangle3.Intersects(ref ray, ref a, ref b, ref c, out double ts) && ts == t, name);
+                // the double t within the documented bound: (9 u SQ + 2^-1070) / DdN + 2^-24 (1 + 2^-22) t* + 2 u t*
+                double bound = (NumeratorError * SQ + UnderflowError) / DdN + RelativeError * (1 + ScaleB(1, -22)) * te + 2 * U * te;
+                Assert.True(Math.Abs(t - te) <= bound, name + ": " + Math.Abs(t - te).ToString("R") + " > " + bound.ToString("R"));
+            }
+        }
+
         [Fact]
         public void Properties_RayAndTriangleResetTheQuery()
         {

@@ -589,6 +589,8 @@ namespace geometry3Sharp.Tests
         // without the input the simplification crosses it; ReducerSweptClearTests: a collapse that jumps over a small part).
         // Here, after the pass, a simplification without the input does not cross these plates (the pass has put the wrap's
         // vertices on the convex creases' miter lines), so this test states the conclusion and does not repeat those
+        // Slow: one wrap at relative alpha 100, the pass and the simplification within half an offset, 2.6 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Pipeline_PassThenSimplification_KeepsTheGuarantees()
         {
