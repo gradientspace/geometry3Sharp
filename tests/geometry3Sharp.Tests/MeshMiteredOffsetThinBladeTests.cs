@@ -162,5 +162,135 @@ namespace geometry3Sharp.Tests
             Assert.Equal(MeshMiteredOffset.OffsetStatus.Failed, refused.Status);
             Assert.Equal(MeshMiteredOffset.ThinBladeRefusal, refused.Error);
         }
+
+        // a wedge prism whose straight tip has an extra vertex in its middle (a subdivided knife edge, common in CAD tessellation): the tip edge from (0,0,0) to (0,0,1) with a vertex at
+        // (0,0,0.5), back edges at (1, +-tan(alpha / 2), z), the two long faces as fans of exactly coplanar triangles (each a merged patch). The two near-antiparallel edges at the middle vertex
+        // are the two halves of one straight tip, its missing corner is correct (the collinear wedges share their cap, #2051): it must be offset as before the refusal existed
+        static DMesh3 WedgePrism(double alpha, int rotationSeed)
+        {
+            double h = Math.Tan(alpha / 2);
+            var m = new DMesh3();
+            int t0 = m.AppendVertex(new Vector3d(0, 0, 0)), tm = m.AppendVertex(new Vector3d(0, 0, 0.5)), t1 = m.AppendVertex(new Vector3d(0, 0, 1));
+            int p0 = m.AppendVertex(new Vector3d(1, h, 0)), p1 = m.AppendVertex(new Vector3d(1, h, 1));
+            int q0 = m.AppendVertex(new Vector3d(1, -h, 0)), q1 = m.AppendVertex(new Vector3d(1, -h, 1));
+            var tris = new List<Index3i> {
+                new Index3i(tm, t0, p0), new Index3i(tm, p0, p1), new Index3i(tm, p1, t1),         // the +y face, a fan around the middle vertex
+                new Index3i(tm, q0, t0), new Index3i(tm, q1, q0), new Index3i(tm, t1, q1),         // the -y face
+                new Index3i(p0, q0, q1), new Index3i(p0, q1, p1),                                  // the back
+                new Index3i(t0, q0, p0), new Index3i(t1, p1, q1) };                                // the two ends
+            Vector3d c = new Vector3d(0.6, 0, 0.5);
+            foreach (var f in tris)
+            {
+                Vector3d a = m.GetVertex(f.a), b = m.GetVertex(f.b), cc = m.GetVertex(f.c);
+                bool outward = (b - a).Cross(cc - a).Dot((a + b + cc) / 3 - c) > 0;
+                if (outward) m.AppendTriangle(f.a, f.b, f.c); else m.AppendTriangle(f.a, f.c, f.b);
+            }
+            if (rotationSeed > 0)
+            {
+                var rng = new Random(rotationSeed);
+                Vector3d ax = new Vector3d(rng.NextDouble() - .5, rng.NextDouble() - .5, rng.NextDouble() - .5).Normalized;
+                var q = new Quaterniond(ax, 360.0 * rng.NextDouble());
+                foreach (int v in m.VertexIndices().ToList()) m.SetVertex(v, q * m.GetVertex(v));
+            }
+            return m;
+        }
+
+        [Theory]
+        [InlineData(9e-5, 0, MeshMiteredOffset.OffsetModes.Outward)]
+        [InlineData(5e-5, 1, MeshMiteredOffset.OffsetModes.Outward)]
+        [InlineData(3e-5, 2, MeshMiteredOffset.OffsetModes.Outward)]
+        [InlineData(2e-5, 1, MeshMiteredOffset.OffsetModes.Outward)]
+        [InlineData(9e-5, 2, MeshMiteredOffset.OffsetModes.DoubleSided)]
+        [InlineData(5e-5, 0, MeshMiteredOffset.OffsetModes.DoubleSided)]
+        [InlineData(3e-5, 1, MeshMiteredOffset.OffsetModes.DoubleSided)]
+        [InlineData(2e-5, 2, MeshMiteredOffset.OffsetModes.DoubleSided)]
+        public void SubdividedStraightTip_IsOffsetAsBefore(double alpha, int rotationSeed, MeshMiteredOffset.OffsetModes mode)
+        {
+            DMesh3 wedge = WedgePrism(alpha, rotationSeed);
+            Assert.True(wedge.IsClosed());
+            Assert.True(Invariance.Volume(wedge) > 0);
+            var op = new MeshMiteredOffset { Mesh = wedge, Mode = mode, Distance = 0.05 };
+            Assert.True(op.Compute(), op.Status + " " + op.Error);
+            Assert.Equal(MeshMiteredOffset.OffsetStatus.Success, op.Status);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(op.Result, checkSelfIntersections: true));
+            Assert.True(Invariance.Volume(op.Result) > Invariance.Volume(wedge));
+            var tree = new DMeshAABBTree3(wedge, true);
+            foreach (int v in op.Result.VertexIndices())
+            {
+                tree.FindNearestTriangleByClosestPoint(op.Result.GetVertex(v), out double dist);
+                Assert.True(dist >= 0.9 * 0.05, "vertex at " + dist / 0.05 + " d");
+            }
+        }
+
+        // ---- the refusal rule itself, on synthetic data (thin_rim_corner_lost): every condition and both sides of every threshold pinned ----
+
+        // vertex 0 at the origin; face 0 (top, normal +z) and face 1 (bottom, normal (s, 0, -1) normalized: |n0 + n1| about s); edges from vertex 0 to the vertices given, each between
+        // faces 0 and 1; faces 2 and 3 are another pair (a second umbrella of the vertex when umbSet leaves them out)
+        static bool Lost(double sum, Vector3d[] ends, bool merged = true, int[] umb = null, int nearEdges = -1, double[] sums = null)
+        {
+            var verts = new List<Vector3d> { Vector3d.Zero };
+            verts.AddRange(ends);
+            var normals = new Vector3d[4];
+            normals[0] = new Vector3d(0, 0, 1);
+            normals[1] = new Vector3d(sum, 0, -1).Normalized;
+            normals[2] = normals[0]; normals[3] = normals[1];
+            var edges = new List<MeshMiteredOffset.ConvexEdgeInfo>();
+            for (int e = 0; e < ends.Length; ++e)
+            {
+                bool second = umb != null && e >= (nearEdges < 0 ? ends.Length : nearEdges);
+                edges.Add(new MeshMiteredOffset.ConvexEdgeInfo { triA = second ? 2 : 0, triB = second ? 3 : 1, endU = 0, endV = e + 1 });
+            }
+            int[] patchFaces = merged ? new[] { 2, 2, 2, 2 } : new[] { 1, 1, 1, 1 };
+            var umbSet = new HashSet<int>(umb ?? new[] { 0, 1, 2, 3 });
+            return MeshMiteredOffset.thin_rim_corner_lost(edges, 0, umbSet, verts.ToArray(), normals, patchFaces);
+        }
+
+        static readonly Vector3d East = new Vector3d(1, 0, 0), West = new Vector3d(-1, 0, 0), NorthWest = new Vector3d(-0.3, 1, 0);
+
+        [Fact]
+        public void Rule_TwoNonCollinearNearAntiparallelEdgesOfAMergedPatch_AreARimVertex()
+        {
+            Assert.True(Lost(1e-6, new[] { East, NorthWest }));
+            Assert.True(Lost(1.15e-5, new[] { East, NorthWest }));      // the largest sum of a merged blade found in a search of 4000 (above 1e-5: pins the threshold from below)
+            Assert.True(Lost(5e-5, new[] { East, NorthWest }));
+            Assert.True(Lost(9.9e-5, new[] { East, NorthWest }));
+        }
+
+        [Fact]
+        public void Rule_AboveTheNearRazorThreshold_IsNotARimVertex()
+        {
+            Assert.False(Lost(1.01e-4, new[] { East, NorthWest }));
+            Assert.False(Lost(1e-3, new[] { East, NorthWest }));
+            Assert.False(Lost(1e-2, new[] { East, NorthWest }));
+        }
+
+        [Fact]
+        public void Rule_TheTwoHalvesOfAStraightTip_AreNotARimVertex()
+        {
+            Assert.False(Lost(5e-5, new[] { East, West }));
+            Assert.False(Lost(1e-6, new[] { East, West }));
+            // collinear within the coplanar threshold: the directions are opposite up to 1.41e-5 rad (1 - cos = 1e-10): 1e-5 is collinear, 2e-5 is not
+            Vector3d Turned(double delta) => new Vector3d(-Math.Cos(delta), Math.Sin(delta), 0);
+            Assert.False(Lost(5e-5, new[] { East, Turned(1e-5) }));
+            Assert.True(Lost(5e-5, new[] { East, Turned(2e-5) }));
+        }
+
+        [Fact]
+        public void Rule_NeedsAMergedPatch_AndTwoNearEdges()
+        {
+            Assert.False(Lost(5e-5, new[] { East, NorthWest }, merged: false));
+            Assert.False(Lost(5e-5, new[] { East }));
+            Assert.False(Lost(5e-5, new Vector3d[0]));
+        }
+
+        // a vertex with two umbrellas (a bowtie): only the edges of the umbrella of the corner count
+        [Fact]
+        public void Rule_OnlyTheEdgesOfTheUmbrellaCount()
+        {
+            // edges 0 (faces 0, 1) in the umbrella {0, 1}; edge 1 (faces 2, 3) of the other umbrella: one near edge in the umbrella, one outside
+            Assert.False(Lost(5e-5, new[] { East, NorthWest }, umb: new[] { 0, 1 }, nearEdges: 1));
+            // with both umbrellas in the set the same data is a rim vertex
+            Assert.True(Lost(5e-5, new[] { East, NorthWest }, umb: new[] { 0, 1, 2, 3 }, nearEdges: 1));
+        }
     }
 }

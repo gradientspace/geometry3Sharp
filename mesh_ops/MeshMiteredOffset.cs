@@ -78,7 +78,7 @@ namespace gs
             InvalidParameters = 4,
             /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
-            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). The offset of a thin blade (Outward; Inward and DoubleSided for a thin slit or cavity of that shape: two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 2e-6 of its length) is refused with the message of <c>ThinBladeRefusal</c> (#2062): the rim corners of such a tip cannot be built. </summary>
+            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). The offset of a thin blade (at a rim vertex, not on a straight tip; Outward, and Inward and DoubleSided for a thin slit or cavity of that shape: two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 1.8e-6 of its length) is refused with the message of <c>ThinBladeRefusal</c> (#2062): the rim corners of such a tip cannot be built. </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
             Cancelled = 7,
@@ -548,6 +548,11 @@ namespace gs
             // Canonicalize face normals across coplanar consistently-oriented manifold patches so rotated flat quads
             // share bit-identical offset planes and exact diagonal walls (avoiding 1-ulp coplanar normal drift).
             var patchId = canonicalize_coplanar_normals(nt, workVerts, tris, faceValid, faceNormal, edgeKeys, edgeInc);
+            // the number of faces of the patch of each face (once, O(faces); #2062)
+            var patchCount = new Dictionary<int, int>();
+            foreach (int pid in patchId) { patchCount.TryGetValue(pid, out int pc); patchCount[pid] = pc + 1; }
+            var patchFaces = new int[patchId.Length];
+            for (int t = 0; t < patchId.Length; ++t) patchFaces[t] = patchCount[patchId[t]];
 
             // #1806: the Inward inset of an exactly convex solid is a convex polytope, computed directly; the general path below would build n
             // overlapping prisms and an arrangement that grows as n^3 at a needle tip.
@@ -737,7 +742,7 @@ namespace gs
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, +1.0,
                             posExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
-                        else if (thin_rim_corner_lost(vertPosConvexEdges[v], umbSet, faceNormal, patchId)) {
+                        else if (thin_rim_corner_lost(vertPosConvexEdges[v], v, umbSet, workVerts, faceNormal, patchFaces)) {
                             fail(OffsetStatus.Failed, ThinBladeRefusal);
                             return false;
                         }
@@ -746,7 +751,7 @@ namespace gs
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, -1.0,
                             negExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
-                        else if (thin_rim_corner_lost(vertNegConvexEdges[v], umbSet, faceNormal, patchId)) {
+                        else if (thin_rim_corner_lost(vertNegConvexEdges[v], v, umbSet, workVerts, faceNormal, patchFaces)) {
                             fail(OffsetStatus.Failed, ThinBladeRefusal);
                             return false;
                         }
@@ -1287,9 +1292,10 @@ namespace gs
             public bool ownConvex;
         }
 
-        struct ConvexEdgeInfo
+        internal struct ConvexEdgeInfo
         {
             public int triA, triB;
+            public int endU, endV;       // (the two vertices of the edge)
             public (Vector3d n, double rhs)? bevel;
             public (Vector3d nA, Vector3d nB)? partnerNormals;
         }
@@ -1945,7 +1951,7 @@ namespace gs
         static void record_vertex_convex_edge(List<ConvexEdgeInfo>[] perVert, int u, int v, int t0, int t1,
             (Vector3d n, double rhs)? bevelPlane, (Vector3d nA, Vector3d nB)? partnerNormal)
         {
-            var info = new ConvexEdgeInfo { triA = t0, triB = t1, bevel = bevelPlane, partnerNormals = partnerNormal };
+            var info = new ConvexEdgeInfo { triA = t0, triB = t1, endU = u, endV = v, bevel = bevelPlane, partnerNormals = partnerNormal };
             if (perVert[u] == null) perVert[u] = new List<ConvexEdgeInfo>(4);
             if (perVert[v] == null) perVert[v] = new List<ConvexEdgeInfo>(4);
             perVert[u].Add(info);
@@ -1953,7 +1959,7 @@ namespace gs
         }
 
         /// <summary> (#2062) the tip of a thin blade is refused: see <see cref="thin_rim_corner_lost"/> </summary>
-        internal const string ThinBladeRefusal = "the offset of a thin blade is not supported: two faces that meet at an edge are antiparallel within 1e-4 (a tip dihedral below 1e-4 rad) and one of them is a patch of nearly coplanar faces (within CoplanarDotThreshold, 1.4e-5 rad), so the rim corner of the blade has no polyhedron and the offset would have a notch at its vertex; give the tip faces whose normals differ by more than 1.4e-5 rad (a tip thicker than about 2e-6 of its length), or merge the nearly coplanar faces of the tip into one beforehand";
+        internal const string ThinBladeRefusal = "the offset of a thin blade is not supported: two faces that meet at an edge are antiparallel within 1e-4 (a tip dihedral below 1e-4 rad) and one of them is a patch of nearly coplanar faces (within CoplanarDotThreshold, 1.4e-5 rad), so the rim corner of the blade (at a vertex that is not in the middle of a straight tip) has no polyhedron and the offset would have a notch at its vertex; give the tip faces whose normals differ by more than 1.4e-5 rad (a tip thicker than about 1.8e-6 of its length), or merge the nearly coplanar faces of the tip into one beforehand";
 
         /// <summary> (#2062) |n1 + n2| up to which two face normals count as antiparallel (a blade tip): 2 / this exceeds every allowed MiterLimit (1e4 at most), so the wedge between them is a bevel </summary>
         const double NearRazorSumLength = 1e-4;
@@ -1964,40 +1970,37 @@ namespace gs
         /// several coplanar faces. Derivation: the normal of such a patch is the mean of its faces' normals, up to acos(CoplanarDotThreshold) = 1.4e-5 rad off the crease planes of the
         /// faces; for a pair of normals with |n1 + n2| of the same order, the bevel direction u = (n1 + n2) / |n1 + n2| of the wedge is set by that tilt, not by the rim, the corners of the
         /// rim vertices have fewer than three distinct normals (or no strict cone axis) and are dropped, and the offset has a notch at each of them, a result vertex on the input surface.
-        /// A vertex on a straight crease of two patches (the normals not antiparallel) is not a rim vertex: its missing corner is correct (#2051).
+        /// A vertex in the middle of a straight tip (the two near-antiparallel edges are collinear, a subdivided knife edge) is not a rim vertex: its missing corner is correct, the two collinear wedges share their cap (#2051).
         /// </summary>
-        static bool thin_rim_corner_lost(List<ConvexEdgeInfo> edgesAtV, HashSet<int> umbSet, Vector3d[] faceNormal, int[] patchId)
+        internal static bool thin_rim_corner_lost(List<ConvexEdgeInfo> edgesAtV, int v, HashSet<int> umbSet, Vector3d[] workVerts, Vector3d[] faceNormal, int[] patchFaces)
         {
             if (edgesAtV == null)
                 return false;
-            int near = 0;
-            var nearEdges = new List<ConvexEdgeInfo>(2);
+            var nearDirs = new List<Vector3d>(2);
+            bool merged = false;
             for (int i = 0; i < edgesAtV.Count; ++i) {
                 var e = edgesAtV[i];
                 if (!umbSet.Contains(e.triA) && !umbSet.Contains(e.triB))
                     continue;
                 if ((faceNormal[e.triA] + faceNormal[e.triB]).Length > NearRazorSumLength)
                     continue;
-                ++near;
-                nearEdges.Add(e);
+                // (the direction of the edge away from the vertex)
+                Vector3d d = workVerts[e.endU == v ? e.endV : e.endU] - workVerts[v];
+                double len = d.Length;
+                if (!(len > 0))
+                    continue;
+                nearDirs.Add(d / len);
+                // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more)
+                merged |= patchFaces[e.triA] > 1 || patchFaces[e.triB] > 1;
             }
-            if (near < 2)
+            if (!merged)
                 return false;
-            // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more; looked up only now, the scan
-            // of patchId costs O(faces) per call and a vertex with fewer than two such edges is the common case)
-            for (int i = 0; i < nearEdges.Count; ++i)
-                if (patch_has_several_faces(patchId, nearEdges[i].triA) || patch_has_several_faces(patchId, nearEdges[i].triB))
-                    return true;
-            return false;
-        }
-
-        static bool patch_has_several_faces(int[] patchId, int tri)
-        {
-            int pid = patchId[tri];
-            int count = 0;
-            for (int t = 0; t < patchId.Length; ++t)
-                if (patchId[t] == pid && ++count > 1)
-                    return true;
+            // a rim vertex has two such edges that are not the two halves of one straight tip: their directions away from the vertex are not opposite (the vertex of a straight tip, a
+            // subdivided knife edge, needs no corner: the two collinear wedges share their cap, #2051)
+            for (int i = 0; i < nearDirs.Count; ++i)
+                for (int j = i + 1; j < nearDirs.Count; ++j)
+                    if (-nearDirs[i].Dot(nearDirs[j]) <= CoplanarDotThreshold)
+                        return true;
             return false;
         }
 
