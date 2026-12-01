@@ -517,22 +517,23 @@ tests. parcels60 stays at 10 s: its `Domain` constructor (the slab sweep's ratio
 The slowest Meshing2 oracle tests (PR #2012, "Left for M1") were the oracle's own cost, not the mesher's. The changes, each giving
 the same report:
 
+- **The reference path's global Delaunay pass by cofactors** (owner 2026-12-01: the reference path may use the cofactor expansion;
+  still exact, every test, every scan). It tests every triangle against every vertex exactly, with the in-circle determinant expanded
+  along the vertex's row: the triangle's four cofactors once, each vertex's lifted row once, then four exact products per pair
+  (`Exact.InCircleCofactors`, `Exact.InCircleWith`: the same integer determinant, with the terms of `Det4` collected by the vertex's
+  entries; `Meshing2OracleExactTests` compares the sign with `Exact.InCircle` on cocircular grid points and rational points, every
+  orientation).
 - **The reference path's independent exact tests in parallel.** The global Delaunay pass computes, per triangle, the vertices inside
-  its circumcircle (`Exact.InCircle`, every pair, as before) in parallel; the excusals and the reports then run in the order of the
-  serial pass. The conformity sweeps (point in triangle, crossing edges) collect the box pairs first, test them exactly in parallel
-  and sort the list, as before. The arithmetic of every test is unchanged: the reference path stays as the owner decided (every test
-  exact, every scan full); only the order in which independent tests are computed changed. `Oracle.SerialReferenceForTests` runs
-  them one after another, and `ReferencePath_ParallelTests_SameReportAsSerial` compares the reports (every violation in order, the
-  counts) on corrupted meshes, global violations among them, in three parallel runs.
+  its circumcircle in parallel; the excusals and the reports then run in the order of the serial pass. The conformity sweeps (point
+  in triangle, crossing edges) collect the box pairs first, test them exactly in parallel and sort the list, as before.
+  `Oracle.SerialReferenceForTests` runs them one after another, and `ReferencePath_ParallelTests_SameReportAsSerial` compares the
+  reports (every violation in order, the counts) on corrupted meshes, global violations among them, in three parallel runs.
 - **The marker check's stretch ends** (`StretchEnds`, both paths) walked from every subsegment to the end of its stretch, quadratic
   in the stretch with an exact pixel index per step: now the hot test is kept per vertex, and each walk that ends at a hot pixel or a
   chain end stores that end for every step it took (a walk stopped by a cycle is not kept), read where a walk starts (on #729 3290
   of 3372 walks start in the memo). Read in the middle of a walk the memo could differ from the plain walk (a ring whose one hot
   vertex is the walk's other end). The check mode compares the plain walk on every subsegment, also on a ring without hot pixels.
 
-One test at a time on 4 cores: `Meshing2OracleModesTests` (without the Nightly rows) 63 s → 38 s (F-5 7.5 → 2.4 s; F-34 corrupted
-5.2 → 1.9 s); the oracle check of #729 3.4 → 1.1 s; `DiagonalStrip_IsValid(30)` 2.9 → 0.8 s. The Nightly rows are unchanged.
-
-Offered to the owner, not built (it changes the reference path's arithmetic of one test, not its result): the in-circle determinant
-expanded along the vertex's row, the triangle's four cofactors once and four exact products per vertex (the same integer
-determinant). Measured with it: F-5 0.5 s instead of 2.4 s, the class 33 s instead of 38 s.
+One test at a time on 4 cores: `Meshing2OracleModesTests` (without the Nightly rows) 63 s → 31 s (36 s with the three catalogue rows that left Nightly; F-5 7.5 → 0.5 s; F-34
+corrupted 5.2 → 0.4 s; without the cofactors 38 s and F-5 2.4 s); the oracle check of #729 3.4 → 1.1 s; `DiagonalStrip_IsValid(30)`
+2.9 → 0.8 s. The catalogue rows F-39, F-42 and F-24/b left the Nightly tier.

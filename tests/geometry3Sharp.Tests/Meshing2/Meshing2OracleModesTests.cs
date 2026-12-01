@@ -24,10 +24,13 @@ namespace geometry3Sharp.Tests
             new[] { "F-24/b", "F-37", "F-12/b", "F-4/a", "F-5" },
         };
 
-        // The rows of these two tests that take more than 10 s (the exact reference path is the check: F-39 alone is 7.5 s per
-        // Oracle.Check on 1188 triangles) run in the scheduled tier, Category=Nightly (CLAUDE.md, Test time; .github/workflows/nightly.yml),
-        // and not in PR or master CI. The sets are the rows measured above 10 s; the other slow rows stay in the Slow classes.
-        static readonly string[] NightlyCatalogueRows = { "F-39", "F-42", "F-24/b", "F-37" };
+        // The rows of these two tests that could pass 10 s in CI (the exact reference path is the check) run in the scheduled tier,
+        // Category=Nightly (CLAUDE.md, Test time; .github/workflows/nightly.yml), and not in PR or master CI; the other slow rows stay in
+        // the Slow classes. Measured one test at a time on 4 cores (CI about 1.75 times that), 2026-12-01, with the reference path's
+        // cofactor in-circle test: catalogue F-37 5.2 s, the other catalogue rows at most 2.3 s; corrupted F-37 9.2 s, F-39 5.0 s,
+        // F-42 4.2 s, F-4/b 4.1 s, F-24/b and F-38/d 3.7 s. Nightly keeps every row of 3.7 s or more (6.5 s or more in CI, and more
+        // under load: the Slow classes run in parallel with each other).
+        static readonly string[] NightlyCatalogueRows = { "F-37" };
         static readonly string[] NightlyCorruptedRows = { "F-39", "F-42", "F-24/b", "F-37", "F-4/b", "F-38/d" };
 
         static string[] NightlyRows(bool corrupted) => corrupted ? NightlyCorruptedRows : NightlyCatalogueRows;

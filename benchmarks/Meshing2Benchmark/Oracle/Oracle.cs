@@ -4056,16 +4056,22 @@ namespace Meshing2Acceptance
                         GlobalDelaunayIndexed(ids, conforming, outside);
                     }
                     else {
-                        // (every triangle against every vertex, exactly; the in-circle signs per triangle in parallel, independent of
-                        // each other, then the excusals and the reports in the order of the serial pass: the same report)
+                        // (every triangle against every vertex, exactly, with the determinant expanded along the vertex's row: the
+                        // triangle's cofactors once, each vertex's lifted row once; the same exact sign as Exact.InCircle,
+                        // Meshing2OracleExactTests; owner 2026-12-01. The signs per triangle in parallel, independent of each other, then
+                        // the excusals and the reports in the order of the serial pass: the same report)
                         var usedIds = used.ToArray();
+                        var rows = new System.Numerics.BigInteger[usedIds.Length][];
+                        for (int i = 0; i < usedIds.Length; ++i) rows[i] = Exact.Row(v[usedIds[i]]);
                         var inside = new List<int>[o.Triangles.Length];
                         ForEachIndex(o.Triangles.Length, ti => {
                             var tt = o.Triangles[ti];
+                            var cof = Exact.InCircleCofactors(v[tt[0]], v[tt[1]], v[tt[2]]);
                             List<int> list = null;
-                            foreach (int id in usedIds) {
+                            for (int i = 0; i < usedIds.Length; ++i) {
+                                int id = usedIds[i];
                                 if (id == tt[0] || id == tt[1] || id == tt[2]) continue;
-                                if (InCircle(tt[0], tt[1], tt[2], id) > 0) (list ??= new List<int>()).Add(id);
+                                if (Exact.InCircleWith(cof, rows[i]) > 0) (list ??= new List<int>()).Add(id);
                             }
                             inside[ti] = list;
                         });
