@@ -334,5 +334,179 @@ namespace geometry3Sharp.Tests
             foreach (Vector3d q in new[] { tinyPos[0], new Vector3d(0.4 * sc, 0.3 * sc, 0.1 * sc), new Vector3d(10 * sc, 0, 0) })
                 Assert.Equal(BitConverter.DoubleToInt64Bits(BruteAt(tinyPos, tinyAj, a0 * sc, aMin * sc, slope, q)), BitConverter.DoubleToInt64Bits(ft.At(q)));
         }
+
+        // Closes both NodeLowerBound mutation gaps:
+        // 1. Two-leaf tight bound in both visit orders (Leaf B visited first sets best within 1-2 ulp and 1e-10 above
+        //    Leaf A's nearest-face sample): kills widening NodeLowerBound (e.g. slope * boxDist * (1 + 1e-9)).
+        // 2. Exact BigInteger real-valued lower-bound check + tie-query visit check: kills dropping the outer ExactInterval.Down.
+        [Fact]
+        public void SizeField_NodeLowerBound_KillsUnroundedAndWidenedBounds()
+        {
+            const double a0 = 4.0, aMin = 0.25, slope = 0.25;
+            double vA = aMin + slope * 10.0; // 2.75 exact
+            double[] bestMargins = {
+                BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(vA) + 1), // +1 ulp
+                BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(vA) + 2), // +2 ulp
+                vA + 1e-10,                                                             // kills (1 + 1e-9) widening
+            };
+
+            // Both visit orders: sign=+1 puts Leaf B on left and Leaf A on right; sign=-1 mirrors them
+            foreach (double sign in new[] { 1.0, -1.0 }) {
+                foreach (double alphaB1 in bestMargins) {
+                    var pos = new Vector3d[16];
+                    var aj = new double[16];
+                    // Leaf B (8 points, unthinned spacing >= 0.25 > h = 0.125): MinAlpha = 0.25 at x = -10.5*sign,
+                    // plus a sample at q = (0,0,0) setting best = alphaB1 (just above vA = 2.75).
+                    // Because q lies inside Leaf B's box (boxDist = 0), Leaf B's lower bound (~0.25) < Leaf A's (~2.75),
+                    // forcing Leaf B to be visited first regardless of whether Leaf B is the left or right child.
+                    pos[0] = new Vector3d(-10.5 * sign, 0, 0); aj[0] = aMin;
+                    pos[1] = Vector3d.Zero; aj[1] = alphaB1;
+                    for (int k = 2; k < 8; ++k) {
+                        pos[k] = new Vector3d(-0.5 * k * sign, 0, 0);
+                        aj[k] = 3.5;
+                    }
+                    // Leaf A (8 points): sample pA at x = 10*sign lies on the nearest face of Leaf A's box with alpha = aMin
+                    pos[8] = new Vector3d(10.0 * sign, 0, 0); aj[8] = aMin;
+                    for (int k = 1; k < 8; ++k) {
+                        pos[8 + k] = new Vector3d((10.0 + 0.25 * k) * sign, 0, 0);
+                        aj[8 + k] = 3.5;
+                    }
+                    var f = new AlphaSizeField(pos, aj, a0, aMin, slope);
+                    Assert.Equal(16, f.FineSamples);
+
+                    double got = f.At(Vector3d.Zero, out int vis);
+                    double expected = BruteAt(pos, aj, a0, aMin, slope, Vector3d.Zero);
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(got));
+                    Assert.Equal(vA, got);
+                    Assert.Equal(16, vis);
+                }
+            }
+
+            // Tie-query check: Leaf B (visited first, MinAlpha = 0.25, boxDist = 0) sets best = 0.5 exactly;
+            // Leaf A has MinAlpha = 0.5 and boxDist = 0. With outer ExactInterval.Down, NodeLowerBound(Leaf A) = nextDown(0.5) < 0.5
+            // so Leaf A is visited (vis == 16); dropping outer ExactInterval.Down makes NodeLowerBound == 0.5 >= best and prunes it.
+            {
+                var pos = new Vector3d[16];
+                var aj = new double[16];
+                pos[0] = new Vector3d(-2.0, 0, 0); aj[0] = 0.25; // contributes 0.75 at 0, sets Leaf B MinAlpha = 0.25
+                pos[1] = Vector3d.Zero; aj[1] = 0.5;             // sets best = 0.5 at 0
+                for (int k = 2; k < 8; ++k) { pos[k] = new Vector3d(-0.25 * k, 0, 0); aj[k] = 3.5; }
+                pos[8] = new Vector3d(0.0, 0.25, 0); aj[8] = 0.5;
+                pos[9] = new Vector3d(0.0, -0.25, 0); aj[9] = 0.5; // Leaf A box contains (0,0,0) -> boxDist = 0, MinAlpha = 0.5
+                for (int k = 2; k < 8; ++k) { pos[8 + k] = new Vector3d(0.25 * k, 0, 0); aj[8 + k] = 3.5; }
+                var ftie = new AlphaSizeField(pos, aj, a0, aMin, slope);
+                Assert.Equal(16, ftie.FineSamples);
+                double got = ftie.At(Vector3d.Zero, out int vis);
+                Assert.Equal(0.5, got);
+                Assert.Equal(16, vis);
+            }
+
+            // Direct exact BigInteger soundness check of NodeLowerBound against the real sum minAlpha + slope * boxDist:
+            // At minAlpha = 1.0, slope = 0.5, box gap = 3 * 2^-52: fl(1.0 + ExactInterval.Down(0.5 * boxDist)) rounds UP to
+            // 1.0 + 2 * 2^-52 > real(1.0 + 1.5 * 2^-52); outer ExactInterval.Down brings it back to <= real sum.
+            var nlbMi = typeof(AlphaSizeField).GetMethod("NodeLowerBound", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(nlbMi);
+            var fReal = new AlphaSizeField(new[] { Vector3d.Zero }, new[] { 1.0 }, 2.0, 1.0, 0.5);
+            double gap = ExactPoint3.ScaleB(3.0, -52);
+            var bmin = new Vector3d(gap, 0, 0);
+            var bmax = new Vector3d(gap + 1.0, 1.0, 1.0);
+            double lower = (double)nlbMi.Invoke(fReal, new object[] { Vector3d.Zero, 1.0, bmin, bmax });
+            // Exact real check: 2 * lower <= 2 * 1.0 + gap (since slope = 0.5)
+            Assert.True(2 * Scaled(lower) <= 2 * Scaled(1.0) + Scaled(gap),
+                $"NodeLowerBound {lower:R} exceeded exact real lower bound 1.0 + 0.5 * {gap:R}");
+        }
+
+        // Brute-force parity on thinned inputs (FineSamples < pos.Length) and mixed BVH + wideItems inputs.
+        [Fact]
+        public void SizeField_Bvh_ThinnedAndMixedWide_MatchesBruteForceBitForBit()
+        {
+            const double a0 = 1.0, aMin = 0.25, slope = 0.25;
+            double h = aMin / 2.0; // 0.125
+            var rnd = new Random(2089);
+
+            // 1. Dense thinned input: 400 samples at spacing 0.08 < h = 0.125 across 3 clusters (many cell collisions & ties)
+            var densePos = new Vector3d[400];
+            var denseAj = new double[400];
+            for (int i = 0; i < densePos.Length; ++i) {
+                int cl = i % 3;
+                Vector3d basePt = cl == 0 ? Vector3d.Zero : cl == 1 ? new Vector3d(5.0, 0.5, -1.0) : new Vector3d(-3.0, 4.0, 2.0);
+                int local = i / 3;
+                densePos[i] = basePt + new Vector3d((local % 7) * 0.08, ((local / 7) % 7) * 0.08, (local / 49) * 0.08);
+                // Mix of coarse (>= a0), tied, and fine alphas
+                denseAj[i] = (i % 13 == 0) ? a0 : aMin + 0.05 * (rnd.Next(12));
+            }
+            var fDense = new AlphaSizeField(densePos, denseAj, a0, aMin, slope);
+            Assert.True(fDense.FineSamples > 30 && fDense.FineSamples < 250, $"expected thinning: FineSamples={fDense.FineSamples}");
+
+            // Independent thinning oracle: smallest alpha per cube of side h = aMin / 2, first index on tie
+            var keptByCell = new Dictionary<(long, long, long), int>();
+            for (int i = 0; i < densePos.Length; ++i) {
+                if (!(denseAj[i] < a0)) continue;
+                var key = ((long)Math.Floor(densePos[i].x / h), (long)Math.Floor(densePos[i].y / h), (long)Math.Floor(densePos[i].z / h));
+                if (!keptByCell.TryGetValue(key, out int prev) || denseAj[i] < denseAj[prev] || (denseAj[i] == denseAj[prev] && i < prev))
+                    keptByCell[key] = i;
+            }
+            var keptIdx = new List<int>(keptByCell.Values);
+            keptIdx.Sort();
+            Assert.Equal(keptIdx.Count, fDense.FineSamples);
+            var keptPos = new Vector3d[keptIdx.Count];
+            var keptAj = new double[keptIdx.Count];
+            for (int k = 0; k < keptIdx.Count; ++k) { keptPos[k] = densePos[keptIdx[k]]; keptAj[k] = denseAj[keptIdx[k]]; }
+
+            double thinBound = slope * Math.Sqrt(3.0) * h + 1e-12;
+            for (int q = 0; q < 100; ++q) {
+                Vector3d qp = q < 80
+                    ? new Vector3d(rnd.NextDouble() * 14 - 5, rnd.NextDouble() * 10 - 2, rnd.NextDouble() * 8 - 3)
+                    : q < 95 ? densePos[q * 3]
+                    : q == 95 ? new Vector3d(500, 500, 500)
+                    : q == 96 ? new Vector3d(double.PositiveInfinity, 0, 0)
+                    : new Vector3d(double.NaN, 0, 0);
+                double got = fDense.At(qp);
+                double bruteThinned = BruteAt(keptPos, keptAj, a0, aMin, slope, qp);
+                Assert.Equal(BitConverter.DoubleToInt64Bits(bruteThinned), BitConverter.DoubleToInt64Bits(got));
+                if (qp.IsFinite) {
+                    double bruteRaw = BruteAt(densePos, denseAj, a0, aMin, slope, qp);
+                    Assert.True(Math.Abs(got - bruteRaw) <= thinBound, $"thinning diff {Math.Abs(got - bruteRaw)} > {thinBound}");
+                }
+            }
+
+            // 2. Mixed BVH + wideItems brute-force parity (48 normal unthinned BVH points + 10 wide finite points + 2 NaN points)
+            double far = ExactPoint3.ScaleB(1.0, 58);
+            var mixPos = new Vector3d[60];
+            var mixAj = new double[60];
+            for (int i = 0; i < 48; ++i) {
+                int cl = i / 24;
+                int loc = i % 24;
+                Vector3d basePt = cl == 0 ? Vector3d.Zero : new Vector3d(8.0, -4.0, 2.0);
+                mixPos[i] = basePt + new Vector3d((loc % 4) * 0.25, ((loc / 4) % 3) * 0.25, (loc / 12) * 0.25);
+                mixAj[i] = aMin + 0.01 * (i % 40);
+            }
+            for (int i = 0; i < 10; ++i) {
+                double sgn = (i & 1) == 0 ? 1.0 : -1.0;
+                mixPos[48 + i] = new Vector3d(sgn * (far + i * 128.0), (i % 3) * 0.5, 0);
+                mixAj[48 + i] = aMin + 0.04 * i;
+            }
+            mixPos[58] = new Vector3d(double.NaN, 0, 0); mixAj[58] = aMin;
+            mixPos[59] = new Vector3d(0, double.PositiveInfinity, 0); mixAj[59] = aMin;
+
+            var fMix = new AlphaSizeField(mixPos, mixAj, a0, aMin, slope);
+            Assert.Equal(60, fMix.FineSamples);
+
+            var mixQueries = new List<Vector3d>();
+            for (int q = 0; q < 40; ++q)
+                mixQueries.Add(new Vector3d(rnd.NextDouble() * 14 - 2, rnd.NextDouble() * 10 - 6, rnd.NextDouble() * 6 - 1));
+            for (int q = 0; q < 25; ++q)
+                mixQueries.Add(new Vector3d(((q & 1) == 0 ? 1.0 : -1.0) * (far + (q % 10) * 128.0), rnd.NextDouble() * 3 - 1, rnd.NextDouble() * 2 - 1));
+            for (int i = 0; i < 60; i += 6) mixQueries.Add(mixPos[i]);
+            mixQueries.Add(new Vector3d(1e6, 0, 0));
+            mixQueries.Add(new Vector3d(double.NegativeInfinity, 0, 0));
+            mixQueries.Add(new Vector3d(double.NaN, 1, 2));
+
+            foreach (Vector3d qp in mixQueries) {
+                double got = fMix.At(qp);
+                double brute = BruteAt(mixPos, mixAj, a0, aMin, slope, qp);
+                Assert.Equal(BitConverter.DoubleToInt64Bits(brute), BitConverter.DoubleToInt64Bits(got));
+            }
+        }
     }
 }
