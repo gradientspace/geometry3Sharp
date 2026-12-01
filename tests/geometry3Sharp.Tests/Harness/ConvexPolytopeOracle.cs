@@ -10,7 +10,8 @@ namespace geometry3Sharp.Tests
     /// face by face (Sutherland-Hodgman per face, plus the cap polygon of each cut). Independent of the library's offset and
     /// boolean code; double precision. Exactly repeated planes are dropped, and a vertex within OnPlane of a cutting plane
     /// counts as on it (kept, and a corner of the cap), so planes through vertices (touching bevels, symmetric boxes) are
-    /// handled; a cut that leaves no consistent cap (fewer than three distinct points on a plane that does cut) throws.
+    /// handled; a cut that leaves nothing strictly inside gives the empty polytope, and one that leaves points inside but no
+    /// consistent cap (fewer than three distinct points on the cutting plane) throws.
     /// Unit scale only: the tolerances (1e-12 to 1e-9) are absolute, for coordinates of order 1.
     /// </summary>
     public static class ConvexPolytopeOracle
@@ -58,8 +59,13 @@ namespace geometry3Sharp.Tests
                     if (gd.Count >= 3) next.Add(gd);
                 }
                 cut = cut.Aggregate(new List<Vector3d>(), (acc, x) => { if (!acc.Any(y => (y - x).Length <= 1e-12)) acc.Add(x); return acc; });
-                if (cuts && cut.Count < 3)
+                if (cuts && cut.Count < 3) {
+                    // nothing strictly inside the half-space: the polytope is cut to nothing (or to a touching face, edge or
+                    // point of zero volume); otherwise the cut is inconsistent
+                    if (!faces.Any(f => f.Any(x => side(x) < 0)) || Math.Abs(Volume(faces)) <= 1e-15)
+                        return new List<List<Vector3d>>();     // (or already flat: zero volume before this cut)
                     throw new ArgumentException($"plane {n} . x <= {b} cuts, but leaves no cap: not a consistent convex cut");
+                }
                 if (cuts && cut.Count >= 3) {
                     // the cap: the cut points ordered counter-clockwise around n (outward)
                     Vector3d ctr = Vector3d.Zero;

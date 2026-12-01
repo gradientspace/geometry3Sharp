@@ -933,21 +933,28 @@ namespace geometry3Sharp.Tests
 
         public class ContainsTriangleMesh0 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(0); }
 
-        // Slow: ~1200 exact BigInteger oracle verdicts on the 300-triangle sphere (7 s; 110 s before the box pre-filter of the oracle)
-        [Trait("Category", "Slow")]
-        public class ContainsTriangleMesh1 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(1); }
+        // ~1200 exact BigInteger oracle verdicts on the 300-triangle sphere (7 s in one test; 110 s before the box pre-filter of the oracle):
+        // four shards, each takes a quarter of the query triangles and of the mesh triangles
+        public class ContainsTriangleMesh1 {
+            [Theory] [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+            public void ContainsTriangle_MatchesOracle(int shard) => TriangleOracle(1, shard, 4);
+        }
 
         public class ContainsTriangleMesh2 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(2); }
 
-        static void TriangleOracle(int meshIndex)
+        // a hash of the index (the query triangles come in periodic groups: every fourth one is a different kind)
+        static int ShardOf(int i, int shards) => (int)((((uint)i * 2654435761u) >> 16) % (uint)shards);
+
+        static void TriangleOracle(int meshIndex, int shard = 0, int shards = 1)
         {
             var rand = new Random(13);
             int k = 0;
             foreach ((DMesh3 mesh, double eps) in QueryMeshes()) {
                 var env = new PolyhedralEnvelope(mesh, eps);
                 if (k++ != meshIndex) { foreach (var skipped in QueryTriangles(env, rand)) { } continue; }
-                int yes = 0, n = 0, edgesOnly = 0;
+                int yes = 0, n = 0, edgesOnly = 0, qi = 0;
                 foreach ((Vector3d a, Vector3d b, Vector3d c) in QueryTriangles(env, rand)) {
+                    if (ShardOf(qi++, shards) != shard) continue;
                     bool r = env.ContainsTriangle(a, b, c);
                     Assert.True(OracleTriangle(env, a, b, c) == r, $"triangle {a} {b} {c}: {r}");
                     if (r) yes++;
@@ -956,6 +963,7 @@ namespace geometry3Sharp.Tests
                 }
                 Assert.True(yes > n / 5 && yes < n, $"{yes} of {n} contained");
                 foreach (int t in mesh.TriangleIndices()) {
+                    if (ShardOf(t, shards) != shard) continue;
                     Index3i tv = mesh.GetTriangle(t);
                     Assert.True(env.ContainsTriangle(mesh.GetVertex(tv.a), mesh.GetVertex(tv.b), mesh.GetVertex(tv.c)));
                 }
