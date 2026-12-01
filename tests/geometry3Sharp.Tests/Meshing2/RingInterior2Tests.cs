@@ -494,63 +494,86 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Fact]
-        public void AdversarialCombRings_ScaleSubquadratically_WithinTimeBudget()
+        // the adversarial rings of the complexity test, by size: a comb with interior (many teeth crossing every horizontal scanline), a
+        // genuinely zero-interior comb of 1-ULP-wide teeth (no binary64 point strictly inside any tooth), and a 1-ULP-wide vertical-walled
+        // staircase (every slab [1 + k ulp, 1 + (k + 1) ulp] x [10 k, 10 (k + 1)] has provably no binary64 interior point)
+        static List<Vector2d> CombRing(int teeth)
         {
-            // 1. Comb ring with interior (many teeth crossing every horizontal scanline): n = 500 and n = 2000
-            foreach (int teeth in new[] { 250, 1000 }) {
-                var comb = new List<Vector2d>(2 * teeth + 2);
-                comb.Add(new Vector2d(0, 0));
-                comb.Add(new Vector2d(2 * teeth + 1, 0));
-                for (int i = teeth - 1; i >= 0; --i) {
-                    comb.Add(new Vector2d(2 * i + 2, 10.0));
-                    comb.Add(new Vector2d(2 * i + 1, 1.0));
-                }
-                var sw = Stopwatch.StartNew();
-                Assert.True(ConstrainedDelaunayMesh2.TryGetInteriorPoint(comb, out var pt));
-                sw.Stop();
-                AssertStrictlyInside(comb, pt);
-                Assert.True(sw.ElapsedMilliseconds < 2000, $"Comb (teeth={teeth}) took {sw.ElapsedMilliseconds} ms");
+            var comb = new List<Vector2d>(2 * teeth + 2) { new Vector2d(0, 0), new Vector2d(2 * teeth + 1, 0) };
+            for (int i = teeth - 1; i >= 0; --i) {
+                comb.Add(new Vector2d(2 * i + 2, 10.0));
+                comb.Add(new Vector2d(2 * i + 1, 1.0));
             }
+            return comb;
+        }
 
-            // 2. Genuinely zero-interior comb of 1-ULP-wide right-triangle teeth (no binary64 point strictly inside any tooth)
+        static List<Vector2d> ZeroInteriorComb(int teeth)
+        {
+            double ulp = Math.Pow(2, -52), baseX = 1.0;
+            var zeroComb = new List<Vector2d>(3 * teeth + 2) { new Vector2d(baseX, 0.0), new Vector2d(baseX + (2 * teeth) * ulp, 0.0) };
+            for (int i = teeth - 1; i >= 0; --i) {
+                // each tooth spans x in [baseX + 2 i ulp, baseX + (2 i + 1) ulp] (width 1 ULP: no interior double)
+                zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 0.0));
+                zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 10.0));
+                zeroComb.Add(new Vector2d(baseX + (2 * i) * ulp, 0.0));
+            }
+            return zeroComb;
+        }
+
+        static List<Vector2d> UlpStaircase(int steps)
+        {
             double ulp = Math.Pow(2, -52);
-            foreach (int teeth in new[] { 200, 800 }) {
-                var zeroComb = new List<Vector2d>(3 * teeth + 2);
-                double baseX = 1.0;
-                zeroComb.Add(new Vector2d(baseX, 0.0));
-                zeroComb.Add(new Vector2d(baseX + (2 * teeth) * ulp, 0.0));
-                for (int i = teeth - 1; i >= 0; --i) {
-                    // Each tooth spans x in [baseX + 2*i*ulp, baseX + (2*i + 1)*ulp] (width = 1 ULP: zero interior doubles!)
-                    zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 0.0));
-                    zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 10.0));
-                    zeroComb.Add(new Vector2d(baseX + (2 * i) * ulp, 0.0));
-                }
-                var sw = Stopwatch.StartNew();
-                Assert.False(ConstrainedDelaunayMesh2.TryGetInteriorPoint(zeroComb, out _));
-                sw.Stop();
-                Assert.True(sw.ElapsedMilliseconds < 2000, $"Zero-interior comb (teeth={teeth}) took {sw.ElapsedMilliseconds} ms");
+            var stair = new List<Vector2d>(4 * steps);
+            for (int k = 0; k < steps; ++k) {
+                stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
+                stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * (k + 1)));
             }
+            stair.Add(new Vector2d(1.0 + steps * ulp, 10.0 * steps));
+            for (int k = steps - 1; k >= 0; --k) {
+                stair.Add(new Vector2d(1.0 + (k + 1) * ulp, 10.0 * k));
+                if (k > 0) stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
+            }
+            return stair;
+        }
 
-            // 3. Sparse 1-ULP-wide vertical-walled staircase (1000 horizontal slabs, active.Count == 2 per slab,
-            // every slab is [1 + k*ulp, 1 + (k+1)*ulp] x [10*k, 10*(k+1)] with provably 0 binary64 interior points):
-            // must stay O(n log n) via O(1) ExactRat.IsStrictlyBetween without calling O(n) Consider on every slab.
-            {
-                const int steps = 1000;
-                var stair = new List<Vector2d>(4 * steps);
-                for (int k = 0; k < steps; ++k) {
-                    stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
-                    stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * (k + 1)));
-                }
-                stair.Add(new Vector2d(1.0 + steps * ulp, 10.0 * steps));
-                for (int k = steps - 1; k >= 0; --k) {
-                    stair.Add(new Vector2d(1.0 + (k + 1) * ulp, 10.0 * k));
-                    if (k > 0) stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
-                }
+        // the least of three timed calls (milliseconds), each checked; a call above 30 s is a hang, not a slow machine
+        static double LeastMilliseconds(List<Vector2d> ring, bool hasInterior, string what)
+        {
+            double least = double.MaxValue;
+            for (int rep = 0; rep < 3; ++rep) {
                 var sw = Stopwatch.StartNew();
-                Assert.False(ConstrainedDelaunayMesh2.TryGetInteriorPoint(stair, out _));
+                bool ok = ConstrainedDelaunayMesh2.TryGetInteriorPoint(ring, out var pt);
                 sw.Stop();
-                Assert.True(sw.ElapsedMilliseconds < 2000, $"1-ULP staircase (n={stair.Count}) took {sw.ElapsedMilliseconds} ms");
+                Assert.Equal(hasInterior, ok);
+                if (ok) AssertStrictlyInside(ring, pt);
+                Assert.True(sw.Elapsed.TotalSeconds < 30, what + " took " + sw.Elapsed.TotalSeconds.ToString("F1") + " s (a hang guard)");
+                least = Math.Min(least, sw.Elapsed.TotalMilliseconds);
+            }
+            return least;
+        }
+
+        // #2087: the complexity is checked by the growth of the time with the size, measured in the same run, not by a wall-clock budget
+        // (4.4 s against 2 s on a loaded net48 runner, where BigInteger is slower). Each ring at n and 4n, the least of three calls after
+        // a warm-up: O(n log n) grows about 4.4 times (measured 2.5 to 5.0 times on linux net10.0: the comb 2.5, the zero-interior comb 4.4 to 5.0, the staircase
+        // 2.8), O(n^2) 16 times. The bound is 8
+        // times, with a floor of 2 ms on the small time (timer resolution and the fixed cost of a call). The work budgets of the search
+        // (exactBudget, sweepBudget: 64 Consider costs per edge) and the O(1) ExactRat.IsStrictlyBetween pre-filter each keep it
+        // subquadratic; without both, the staircase grows quadratically (125 to 501 ms from 1000 to 2000 steps) and this fails
+        [Fact]
+        public void AdversarialCombRings_ScaleSubquadratically()
+        {
+            LeastMilliseconds(CombRing(50), true, "warm-up");
+            var cases = new (string name, Func<int, List<Vector2d>> ring, int n, bool interior)[] {
+                ("comb with interior", CombRing, 1000, true),
+                ("zero-interior comb", ZeroInteriorComb, 400, false),
+                ("1-ULP staircase", UlpStaircase, 1000, false),
+            };
+            foreach (var c in cases) {
+                double small = LeastMilliseconds(c.ring(c.n), c.interior, c.name + " n=" + c.n);
+                double large = LeastMilliseconds(c.ring(4 * c.n), c.interior, c.name + " n=" + 4 * c.n);
+                double growth = large / Math.Max(small, 2.0);
+                Assert.True(growth < 8, c.name + ": " + small.ToString("F1") + " ms at n=" + c.n + ", " + large.ToString("F1") + " ms at n=" + 4 * c.n
+                    + " (" + growth.ToString("F1") + " times; O(n log n) about 4.4, O(n^2) 16)");
             }
         }
 
