@@ -64,7 +64,7 @@ namespace geometry3Sharp.Tests
         /// </summary>
         [Theory]
         [InlineData("f-40", 33.0, 95.0, 244)]
-        [InlineData("f-23", 30.0, 95.0, 356)]
+        [InlineData("f-23", 30.0, 95.0, 358)]
         public void MaxAngle95_PreviouslyAtTheLimit_Finishes(string name, double degrees, double maxAngle, int triangles)
         {
             var input = name == "f-40" ? F40(degrees) : F23(degrees);
@@ -147,7 +147,9 @@ namespace geometry3Sharp.Tests
                 double s = Math.Pow(2, k);
                 var res = mesher.Compute(Make(basePoints.Select(p => p * s)));
                 Assert.Equal(baseline.Mesh.Vertices.Count, res.Mesh.Vertices.Count);
+                Assert.Equal(baseline.Mesh.Triangles.Count, res.Mesh.Triangles.Count);
                 for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s, res.Mesh.Vertices[i]);
+                for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Mesh.Triangles[i]);
             }
             Assert.True(SameMesh(baseline.Mesh, mesher.Compute(Make(basePoints)).Mesh), "reuse of the instance changed the result");
             var results = new ConstrainedMesh2[4];
@@ -155,10 +157,6 @@ namespace geometry3Sharp.Tests
             foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
         }
 
-        /// <summary>
-        /// Without MaxAngle nothing changes: the candidates are only tried for triangles bad by the largest angle (the golden rows of
-        /// the catalogue, MinAngle only, are the full guard in CI); with MaxAngle 180 (vacuous) the output equals the one without
-        /// </summary>
         /// <summary>
         /// A maximum angle no triangle reaches changes nothing: triangles bad only by their size keep the circumcentre (review of #1999:
         /// with MaxAngle 179 an area-refined square got 1632 instead of 1393 triangles and a largest angle of 143 degrees)
@@ -175,6 +173,29 @@ namespace geometry3Sharp.Tests
             Assert.True(SameMesh(none.Mesh, loose.Mesh), none.Mesh.Triangles.Count + " vs " + loose.Mesh.Triangles.Count + " triangles");
         }
 
+        /// <summary>
+        /// A triangle too big and too obtuse keeps the circumcentre (gate review of #1999: no insertion-radius argument covers the
+        /// candidate for it; with MaxArea 0.05 at 20 / 100 degrees 92 of 351 candidate insertions were of that kind). The count is
+        /// pinned (measured 2026-12-01 on the unit square at area 0.01: 142; 138 when they take the candidate); valid, within both bounds
+        /// </summary>
+        [Fact]
+        public void SizeBadObtuseTriangles_KeepTheCircumcentre()
+        {
+            var input = new B().Square(1).Area(0.01).Min(20).Build();
+            input.MaxAngleDeg = 100;
+            input.Conforming = true;
+            var res = Run(input, new QualityMesh2 { MinAngle = 20, MaxAngle = 100, MaxArea = 0.01, Conforming = true });
+            Assert.Empty(res.Mesh.BadTriangles);
+            AssertOracleClean(input, res);
+            Assert.Equal(PinnedSizeBad, res.Mesh.Triangles.Count);
+        }
+
+        const int PinnedSizeBad = 142;
+
+        /// <summary>
+        /// Without MaxAngle nothing changes: the candidates are only tried for triangles bad by the largest angle (the golden rows of
+        /// the catalogue, MinAngle only, are the full guard in CI); with MaxAngle 180 (vacuous) the output equals the one without
+        /// </summary>
         [Fact]
         public void WithoutMaxAngle_OutputUnchanged()
         {

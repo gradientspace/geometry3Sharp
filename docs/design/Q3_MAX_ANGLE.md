@@ -142,7 +142,7 @@ spike's scratch tables).
 | longest-edge midpoint (spike) | 522× (29) | (29) | (29) |
 | circumcentre + relocation post-pass (spike) | 6.6× | 275× (15) | 521× (29) |
 | relocation + two-stage refinement (spike) | 2.55× | 170× (9) | 522× (29) |
-| **Voronoi-edge candidates (built)** | **2.03×** (worst 3.1×) | **7.6× (0)** (worst 22.7×) | 252× (14) |
+| **Voronoi-edge candidates (built)** | **2.03×** (worst 3.1×) | **7.6× (0)** (worst 22.7×) | 270× (15) |
 | Voronoi + relocation + two-stage (spike) | 1.31× | 5.3× (0) | 271× (15) |
 
 - **Points on an edge fail.** The foot or the midpoint of the longest edge also splits the neighbour across it; the two new triangles there
@@ -152,15 +152,17 @@ spike's scratch tables).
   Voronoi edges; paper only): the circumcentres of the triangles reached from t across unconstrained edges (at most 64, within twice t's
   circumradius) that lie inside t's circumcircle, then 7 evenly spaced points of each Voronoi edge between two of them inside it, in that
   fixed order; a candidate is fit when every new triangle of its cavity is positively oriented (exact), at least MinAngle (the test
-  refinement uses) and at most MaxAngle (the exact predicate), and it encroaches no subsegment; the farthest from its fan's vertices wins, ties to the earlier; none fit: the circumcentre.
-  Only triangles bad by the largest angle (not by their size alone). Lists and mark arrays only, the distance tests in the
+  refinement uses, without the exemptions for small angles the input forces: stricter than refinement) and at most MaxAngle (the
+  exact predicate), and it encroaches no subsegment; the farthest from its fan's vertices wins, ties to the earlier; none fit: the circumcentre.
+  Only triangles bad by the largest angle alone: not below MinAngle and not too big (those keep their points, which the
+  insertion-radius argument covers; gate review of #1999). Lists and mark arrays only, the distance tests in the
   triangle's frame scaled by a power of two: deterministic and 2^k scale-invariant down to 2^-1000. Not on the snap grid.
-- **90°** finishes on every case at MinAngle 0 and 20° (18 of 32 runs, master 3; eg f-11/a at 20° 2140 triangles, f-40 120) and not at
-  30 or 33° except f-23 and p/comb-8 at 30°: the pair [30°, 90°] is too tight for one point per triangle. There it stays best effort: the run
+- **90°** finishes on every case at MinAngle 0 and 20° (17 of 32 runs, master 3; eg f-11/a at 20° 2140 triangles, f-40 120) and not at
+  30 or 33° except p/comb-8 at 30°: the pair [30°, 90°] is too tight for one point per triangle. There it stays best effort: the run
   stops at the Steiner limit with `SteinerLimitReached`, as before, and takes about twice as long to get there (3.5 to 4.8 s per run
-  at 200 000 vertices; the slowest run of all, f-11/a at MinAngle 30° and MaxAngle 90°, 4.8 s; master's slowest 2.3 s).
+  at 200 000 vertices; the slowest run of all, f-11/a at MinAngle 30° and MaxAngle 90°, 4.4 s; master's slowest 2.3 s).
 - **100° and 95°:** f-11/b at 33° 53 411 → 10 018 triangles at 100°; the 15 runs at 95° that reached the limit now finish (eg f-40 at
-  33°: 244 triangles, f-23 at 30°: 356, pinned in `QualityMesh2MaxAngleCandidateTests`). Mesher time per finished run 1 to 556 ms.
+  33°: 244 triangles, f-23 at 30°: 358, pinned in `QualityMesh2MaxAngleCandidateTests`). Mesher time per finished run 1 to 556 ms.
 - **The off-centre factor of Ungor's journal version** (A. Ungor, *Off-centers*, CGTA 42(2), 2009; scaling the off-centre's distance by
   α1 in (0.95, 1)), probed 2026-11-30 for the minimum angle: 4 to 24 % fewer triangles on f-11 without coarsening at 0.95 to 0.99,
   noise of −22 % to +10 % with `CoarseningRounds`, no change on f-40; no default change (coordinator 2026-11-30).

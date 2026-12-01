@@ -3382,7 +3382,7 @@ namespace g3
                 // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
                 // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
                 bool voronoi = false;
-                if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
+                if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && !BadBySize(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
                 else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
@@ -3467,7 +3467,8 @@ namespace g3
             readonly List<Vector2d> maxAngleCentres = new List<Vector2d>(), maxAngleCandidates = new List<Vector2d>();
 
             /// <summary>
-            /// The split point of a triangle t bad by its largest angle only (<see cref="QualityMesh2.MaxAngle"/>), after H. Erten, A.
+            /// The split point of a triangle t bad by its largest angle only (<see cref="QualityMesh2.MaxAngle"/>; not by its smallest angle,
+            /// not by its size: those keep their points, whose insertion radius the termination argument covers), after H. Erten, A.
             /// Ungor, <i>Computing triangulations without small and large angles</i>, ISVD 2009: a point on the Voronoi edges near t whose
             /// whole cavity is fit, instead of the circumcentre, whose cavity often makes new obtuse triangles that need splitting in turn.
             /// The candidates, in a fixed order: the circumcentres of the triangles reached from t across unconstrained edges (breadth first,
@@ -3475,7 +3476,8 @@ namespace g3
             /// circumcentre) that lie inside t's circumcircle, then <see cref="MaxAngleEdgeSamples"/> evenly spaced points of each Voronoi
             /// edge between two of them (in the order the triangles were reached, each edge once) that lie inside it. A candidate is fit when
             /// it can be reached from t without crossing a constraint, t lies in its cavity, every new triangle of its cavity is positively
-            /// oriented (exact), at least <see cref="QualityMesh2.MinAngle"/> (the test refinement uses) and at most <see cref="QualityMesh2.MaxAngle"/> (the exact predicate),
+            /// oriented (exact), at least <see cref="QualityMesh2.MinAngle"/> (refinement's test, but stricter than refinement: without the
+            /// exemptions for small angles the input forces) and at most <see cref="QualityMesh2.MaxAngle"/> (the exact predicate),
             /// and it encroaches no subsegment (<see cref="Insertable"/>). Of the fit candidates the one farthest from the vertices of its
             /// fan wins (Score's insertion radius, in t's frame scaled by a power of two), ties to the earlier. False if none is fit: the
             /// circumcentre then. Lists and mark arrays only (no hash iteration): deterministic; the distance tests in t's frame scaled by a
@@ -3531,9 +3533,12 @@ namespace g3
                     for (int bi = 0; bi < boundaryBuffer.Count && fit; ++bi) {
                         int e = boundaryBuffer[bi];
                         var pu = k.Point(k.V[e]); var pw = k.Point(k.V[Next(e)]);
-                        // (the orientation holds for every candidate Score reached: the cavity of a point is star-shaped from it; x on a
-                        // boundary edge (0) gives a degenerate triangle, which the angle tests refuse as well: a guard, measured never
-                        // to decide alone on 360 random inputs and the benchmark, 2026-12-01)
+                        // (the orientation holds for every candidate Score reached: the cavity of a point is star-shaped from it; a guard,
+                        // measured never to decide alone on 360 random inputs and the benchmark, 2026-12-01.) The suppression covers
+                        // mutants of two kinds: Statement (the test removed) and Equality "<" for "<=": both equivalent, because x on a
+                        // boundary edge (0) makes a triangle with a 180 degree corner, which the MaxAngle test refuses. Stryker cannot
+                        // exclude one replacement only: Equality ">" is not equivalent, and the tests of QualityMesh2MaxAngleCandidateTests
+                        // kill it (7 fail by hand, gate review of #1999), not this run
                         // Stryker disable once Equality,Statement: see above
                         if (ExactPredicates.Orient2d(pu, pw, x) <= 0) { fit = false; break; }
                         fit = !(options.MinAngle > 0 && TriMinSin2(pu, pw, x) < sin2Min) && !maxRefine.AnyCornerAbove(pu, pw, x);
