@@ -91,6 +91,13 @@ namespace gs
     /// starts with SolidifyTooCoarse and the wrap runs; if it is not taken, Apply() is false with that reason and the solidify result in Mesh. The wrap is judged
     /// the same way with alpha for the cell (WrapPartNotKept: the solidify result is judged instead), also above 64 components and below the ratio 13.
     ///
+    /// Per-cluster repair (#1930): where the input as a whole is not repaired (Apply() would be false: eg the solidify of parts far apart fails and
+    /// its wrap is refused as WrapTooCoarse or WrapPartNotKept), and it splits into 2 to 64 clusters of separable parts (components whose boxes,
+    /// padded by 1e-3 of their own diagonals, meet), each cluster is repaired on its own by the same stages, settings and checks, as Apply() repairs
+    /// it alone (the solidify grid and the wrap's alpha then relative to the cluster), and the results are joined. If a cluster is not repaired,
+    /// the outcome of the whole stays. The union is judged by NotCleanReason as a whole (ScaleDisparity, false, if a cluster's triangles are
+    /// degenerate only by the diagonal of all triangles). See ClusterCount and Clusters; an input repaired as a whole is not changed.
+    ///
     /// Clean parts (PassThroughCleanParts, on by default): a closed component that is clean on its own and whose box meets no other component's box is passed through
     /// untouched, and only the other components go through the stages (design note, option B, stage 0); see PassThroughCleanParts. An input that is clean as a
     /// whole (NotCleanReason empty; any number of parts, their boxes may meet, eg a cavity) is returned as it is (ResultPath PassThrough), unless ConfigureRepair
@@ -544,21 +551,9 @@ namespace gs
         /// </returns>
         public bool Apply()
         {
-            lostPartInput = null;
-            wrapGuardInput = null;
-            farParts = false;
-            lostFarRejected = false;
+            reset_apply_state();
             frameScale = 1;
             LastFrameScale = 1;
-            reset_outputs();
-            ComponentsFlippedByNesting = 0;
-            ResultVolumeIoU = double.NaN;
-            reset_lost_area();
-            ResultPath = ResultPaths.None;
-            PassedThroughTriangles = 0;
-            PassThroughFellBack = false;
-            LostPartCheckSkipped = "not reached";
-            PartGuardSkipped = "not reached";
             phase_timer.Restart();
             // unused vertices are no part of the solid, but far away they would make every threshold relative to the
             // diagonal (degenerate area, solidify cell size, wrap alpha) meaningless
@@ -596,6 +591,26 @@ namespace gs
                 frameScale = 1;
             }
             return ok;
+        }
+
+        // the state and outputs an Apply() starts from (also an instance that repairs a cluster)
+        void reset_apply_state()
+        {
+            lostPartInput = null;
+            wrapGuardInput = null;
+            farParts = false;
+            lostFarRejected = false;
+            reset_outputs();
+            ComponentsFlippedByNesting = 0;
+            ResultVolumeIoU = double.NaN;
+            reset_lost_area();
+            ResultPath = ResultPaths.None;
+            PassedThroughTriangles = 0;
+            PassThroughFellBack = false;
+            LostPartCheckSkipped = "not reached";
+            PartGuardSkipped = "not reached";
+            ClusterCount = 0;
+            Clusters = NoClusters;
         }
 
         /// <summary> (tests, benchmarks: an A/B in one build) Apply() works on the mesh as it is, without the working frame </summary>
@@ -915,6 +930,119 @@ namespace gs
 
         bool apply_checked_whole()
         {
+            coreInput = null;
+            bool ok = apply_checked_whole_once();
+            DMesh3 input = coreInput;
+            coreInput = null;
+            if (ok || NoClusterRepair || input == null || CancelF())
+                return ok;
+            // (#1930) refused or failed as a whole: the clusters one by one
+            List<DMesh3> clusters = MeshRobustRepairClusters.Split(input);
+            return clusters == null ? ok : apply_clusters(clusters);
+        }
+
+        /// <summary>
+        /// What a cluster of the per-cluster repair gave (#1930; see Clusters): its stage, reasons and size. Read only
+        /// </summary>
+        public sealed class ClusterReport
+        {
+            /// <summary> Apply() of the cluster alone would have returned this </summary>
+            public bool Repaired { get; internal set; }
+            public ResultPaths ResultPath { get; internal set; }
+            public string ResultReason { get; internal set; } = "";
+            public string SolidifyReason { get; internal set; } = "";
+            public string WrapReason { get; internal set; } = "";
+            /// <summary> triangles of the cluster in the input, and of its result </summary>
+            public int InputTriangles { get; internal set; }
+            public int ResultTriangles { get; internal set; }
+        }
+
+        static readonly IReadOnlyList<ClusterReport> NoClusters = new ClusterReport[0];
+        /// <summary>
+        /// Per-cluster repair (#1930): when the input as a whole is not repaired (eg the solidify of parts far apart fails, or its wrap is refused as
+        /// WrapTooCoarse) and it splits into 2 to 64 clusters (separable parts: components whose boxes, padded by 1e-3 of their own diagonals, meet),
+        /// each cluster is repaired on its own by the same stages and settings, as Apply() would repair it alone (also its checks), and the results are
+        /// joined. ClusterCount is the number of clusters whose union is the result (0: the input was repaired as a whole, the existing members mean
+        /// what they always meant); Clusters reports each cluster that was tried (also when one failed: then the attempt stops there, the outcome of the
+        /// whole is kept and ClusterCount is 0). With clusters, ResultPath is the most demanding stage over them and UsedExactResolve / UsedSolidify /
+        /// UsedAlphaWrap / UsedInput are set if a cluster used it; Solidify, AlphaWrap, SolidifyReason, WrapReason, FallbackReason and the other
+        /// diagnostics stay those of the attempt as a whole (why it was split). The cost is the sum of the clusters' repairs
+        /// </summary>
+        public int ClusterCount { get; private set; }
+        /// <summary> the clusters of the last per-cluster repair (see ClusterCount); empty if none was tried </summary>
+        public IReadOnlyList<ClusterReport> Clusters { get; private set; } = NoClusters;
+        /// <summary> (tests: the stages and guards of the repair as a whole) Apply() without the per-cluster repair </summary>
+        internal bool NoClusterRepair;
+        // the input of the last apply_core (its copy before the repair stage changed Mesh)
+        DMesh3 coreInput;
+
+        // a copy of this instance for a cluster: the same settings and working frame, fresh outputs (no list or timer shared with this one). Its own
+        // per-cluster repair stays on, as for the cluster alone: a cluster is one cluster, it splits again only where the pass-through of its clean
+        // parts takes the parts that linked it, so each level has fewer components and the recursion ends
+        MeshRobustRepair cluster_instance(DMesh3 cluster)
+        {
+            var c = (MeshRobustRepair)MemberwiseClone();
+            c.Mesh = cluster;
+            c.passThroughOff = false;
+            c.MeasureResultVolumeIoU = false;       // (measured on the union by this instance)
+            c.MeasureLostArea = false;
+            c.LostTriangleIds = new List<int>();
+            c.ExactResolveSelfIntersections = new List<int>();
+            c.ExactRoundingEdits = new List<Index2i>();
+            c.PhaseMilliseconds = new Dictionary<string, long>();
+            c.VolumeCheckStats = new List<MeshRepairMetrics.VolumeCheckStats>();
+            c.phase_timer = new Stopwatch();
+            c.inputSolid = null;
+            c.inputSolidOf = null;
+            c.reset_apply_state();
+            return c;
+        }
+
+        // each cluster repaired as Apply() would repair it alone (apply_reported, in this working frame); true with the union in Mesh if every one is
+        bool apply_clusters(List<DMesh3> clusters)
+        {
+            var reports = new List<ClusterReport>(clusters.Count);
+            var results = new List<MeshRobustRepair>(clusters.Count);
+            foreach (DMesh3 cluster in clusters) {
+                int tris = cluster.TriangleCount;
+                MeshRobustRepair c = cluster_instance(cluster);
+                bool ok = c.apply_reported();
+                reports.Add(new ClusterReport() { Repaired = ok, ResultPath = c.ResultPath, ResultReason = c.ResultReason, SolidifyReason = c.SolidifyReason,
+                    WrapReason = c.WrapReason, InputTriangles = tris, ResultTriangles = c.Mesh.TriangleCount });
+                if (CancelF())
+                    return false;
+                if (ok == false) {
+                    Clusters = reports;
+                    return false;       // (the outcome of the whole stays: Mesh, reasons)
+                }
+                results.Add(c);
+            }
+            var union = new DMesh3();
+            foreach (MeshRobustRepair c in results)
+                MeshEditor.Append(union, c.Mesh);
+            Mesh = union;
+            Clusters = reports;
+            ClusterCount = clusters.Count;
+            UsedExactResolve = UsedSolidify = UsedAlphaWrap = UsedInput = false;
+            foreach (MeshRobustRepair c in results) {
+                UsedExactResolve |= c.UsedExactResolve;
+                UsedSolidify |= c.UsedSolidify;
+                UsedAlphaWrap |= c.UsedAlphaWrap;
+                UsedInput |= c.UsedInput;
+            }
+            ResultReason = "";
+            // the union is judged as a whole, as for the clean parts passed through: the degenerate area of NotCleanReason is relative to all
+            // triangles, which parts far apart make larger than a cluster's own (each cluster is clean by its own); not clean by that: the union is
+            // returned, reported as ScaleDisparity
+            if (NotCleanReason(Mesh, CheckSelfIntersections) != "") {
+                ResultReason = ScaleDisparity;
+                return false;
+            }
+            return true;
+        }
+
+        bool apply_checked_whole_once()
+        {
             bool ok;
             try {
                 ok = apply_core();
@@ -1019,6 +1147,7 @@ namespace gs
         bool apply_core()
         {
             DMesh3 input = new DMesh3(Mesh);
+            coreInput = input;
             // the input's solid for the volume checks and the fallbacks: an oriented, welded copy if the input is unwelded or its triangles
             // disagree in orientation (#1548), else the input itself
             // (the welded copy of apply_reported, if Mesh is still the mesh it took it from; a pass-through of parts repairs another mesh)
