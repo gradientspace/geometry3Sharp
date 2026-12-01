@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using g3;
 
 namespace gs
@@ -43,10 +44,17 @@ namespace gs
         readonly AxisAlignedBox3d box;
         readonly int nx, ny, nz;
         readonly double cx, cy, cz;
-        readonly bool[] core;
-        readonly int[] coreCells, restCells;
+        readonly bool[] core;               // the dense grid (null when the core is sparse)
+        readonly HashSet<long> coreSet;     // the sparse core: cell keys x | y << 21 | z << 42 (null when the grid is dense)
+        readonly long[] coreCells;          // the core's cells, in index order: dense (z ny + y) nx + x, sparse the key
+        readonly int[] restCells;           // the dense rest; sparse: not stored, a cell is drawn uniformly and drawn again if it is in the core
         /// <summary> the volumes of the core and of the rest (the box minus the core) </summary>
         internal readonly double CoreVolume, RestVolume;
+        /// <summary>
+        /// the same as the numbers of cells (the weights of the estimates): the volumes are the cell volume times these, which underflows for a scene of 2^-900
+        /// (cx cy cz is 2^-2700) and rounds differently from one scale to the next, so the estimates use the counts, which a 2^k scaled scene has the same
+        /// </summary>
+        readonly double coreWeight, restWeight;
         /// <summary> strata built on this thread (Build runs on the caller's thread, in the Lazy of SampleRegion): for tests of the sharing in has_solid </summary>
         [ThreadStatic] internal static int BuildsOnThisThread;
 
@@ -64,11 +72,41 @@ namespace gs
             nx = dims(box.Width, cell); ny = dims(box.Height, cell); nz = dims(box.Depth, cell);
             // (the product in double: each factor is at most MaxCells = 2^21, so a long product could reach 2^63 and wrap; in double it is
             // exact up to 2^53 and rounds, never wraps, above)
+            // A grid of more than MaxCells cells (a box far larger than its parts, #2005: 100 unit boxes and a far sheet in a box of 6000 x 120 x 120) is not
+            // made coarser until it fits: its core, the cells the parts meet, is kept as a set (at most MaxCells cells: the sum of the parts' cell ranges
+            // bounds it, the cell is doubled until it does, and until the core is at most half of the grid, so that the rest, drawn by rejection, needs two
+            // draws on average), the cells stay as small as the parts and the core's share of the samples hits their solids
+            // as densely as the parts fill their cells
+            HashSet<long> sparse = null;
             while ((double)nx * ny * nz > MaxCells) {
+                double ranges = 0;
+                foreach (var b in parts)
+                    ranges += (double)(index(b.Max.x, box.Min.x, box.Width / nx, nx) - index(b.Min.x, box.Min.x, box.Width / nx, nx) + 1)
+                        * (index(b.Max.y, box.Min.y, box.Height / ny, ny) - index(b.Min.y, box.Min.y, box.Height / ny, ny) + 1)
+                        * (index(b.Max.z, box.Min.z, box.Depth / nz, nz) - index(b.Min.z, box.Min.z, box.Depth / nz, nz) + 1);
+                if (ranges <= MaxCells) {
+                    sparse = sparse_core(parts, nx, ny, nz);
+                    if (2.0 * sparse.Count <= (double)nx * ny * nz)
+                        break;
+                    sparse = null;
+                }
                 cell *= 2;
                 nx = dims(box.Width, cell); ny = dims(box.Height, cell); nz = dims(box.Depth, cell);
             }
             cx = box.Width / nx; cy = box.Height / ny; cz = box.Depth / nz;
+            if (sparse != null) {
+                coreSet = sparse;
+                var keys = new List<long>(sparse);
+                keys.Sort();
+                coreCells = keys.ToArray();
+                restCells = null;
+                double cellVol = cx * cy * cz;
+                CoreVolume = coreCells.Length * cellVol;
+                RestVolume = Math.Max(0, ((double)nx * ny * nz - coreCells.Length) * cellVol);
+                coreWeight = coreCells.Length;
+                restWeight = Math.Max(0, (double)nx * ny * nz - coreCells.Length);
+                return;
+            }
             // the cells each part meets: +1 / -1 at the corners of its cell range (a 3D difference array), then the prefix sums
             int sx = nx + 1, sy = ny + 1, sz = nz + 1;
             var diff = new int[(long)sx * sy * sz];
@@ -108,12 +146,33 @@ namespace gs
                             rest.Add(c);
                         }
                     }
-            coreCells = list.ToArray();
+            coreCells = list.Select(i => (long)i).ToArray();
             restCells = rest.ToArray();
             double cellVolume = cx * cy * cz;
             CoreVolume = coreCells.Length * cellVolume;
             RestVolume = Math.Max(0, (double)(core.Length - coreCells.Length) * cellVolume);
+            coreWeight = coreCells.Length;
+            restWeight = Math.Max(0, (double)(core.Length - coreCells.Length));
         }
+
+        // the cells the parts meet, as keys (the ranges are those of index() on the grid nx x ny x nz)
+        HashSet<long> sparse_core(List<AxisAlignedBox3d> parts, int gx, int gy, int gz)
+        {
+            double sx = box.Width / gx, sy = box.Height / gy, sz = box.Depth / gz;
+            var set = new HashSet<long>();
+            foreach (var b in parts) {
+                int x0 = index(b.Min.x, box.Min.x, sx, gx), x1 = index(b.Max.x, box.Min.x, sx, gx);
+                int y0 = index(b.Min.y, box.Min.y, sy, gy), y1 = index(b.Max.y, box.Min.y, sy, gy);
+                int z0 = index(b.Min.z, box.Min.z, sz, gz), z1 = index(b.Max.z, box.Min.z, sz, gz);
+                for (int z = z0; z <= z1; ++z)
+                    for (int y = y0; y <= y1; ++y)
+                        for (int x = x0; x <= x1; ++x)
+                            set.Add(key(x, y, z));
+            }
+            return set;
+        }
+
+        static long key(int x, int y, int z) { return ((long)z << 42) | ((long)y << 21) | (long)x; }
 
         // the smallest power of two at least x > 0 (exact: from the exponent bits)
         static double pow2_at_least(double x)
@@ -145,7 +204,7 @@ namespace gs
             add_components(a, box, parts);
             if (b != null && b.TriangleCount > 0)
                 add_components(b, box, parts);
-            if (parts.Count == 0 || !(box.Volume > 0))
+            if (parts.Count == 0 || !(box.Width > 0 && box.Height > 0 && box.Depth > 0))
                 return null;
             BuildsOnThisThread++;
             return new SampleStrata(box, parts);
@@ -156,47 +215,69 @@ namespace gs
             var comps = new MeshConnectedComponents(mesh);
             comps.FindConnectedT();
             foreach (var comp in comps.Components) {
-                double area = 0;
+                // (no test of the area: the area of a part of extent 2^-300 underflows to 0 and the part would be left out at that scale and kept at unit size; a
+                // part of zero area is a degenerate triangle, one more cell of the core)
                 var b = AxisAlignedBox3d.Empty;
-                foreach (int tid in comp.Indices) {
-                    area += mesh.GetTriArea(tid);
+                foreach (int tid in comp.Indices)
                     b.Contain(mesh.GetTriBounds(tid));
-                }
-                if (!(area > 0))
-                    continue;
-                b = b.Intersect(clip);
-                if (b.Width >= 0 && b.Height >= 0 && b.Depth >= 0)
+                // (clipped by hand: AxisAlignedBox3d.Intersect returns the empty box for a flat part, a sheet, which would leave it out of the core)
+                b = new AxisAlignedBox3d(Math.Max(b.Min.x, clip.Min.x), Math.Max(b.Min.y, clip.Min.y), Math.Max(b.Min.z, clip.Min.z),
+                    Math.Min(b.Max.x, clip.Max.x), Math.Min(b.Max.y, clip.Max.y), Math.Min(b.Max.z, clip.Max.z));
+                if (b.Max.x - b.Min.x >= 0 && b.Max.y - b.Min.y >= 0 && b.Max.z - b.Min.z >= 0)
                     parts.Add(b);
             }
         }
+
+        /// <summary> the core has a cell </summary>
+        internal bool HasCore { get { return coreWeight > 0; } }
 
         internal bool InCore(Vector3d p) { return in_core(p); }
 
         bool in_core(Vector3d p)
         {
             int x = index(p.x, box.Min.x, cx, nx), y = index(p.y, box.Min.y, cy, ny), z = index(p.z, box.Min.z, cz, nz);
-            return core[(z * ny + y) * nx + x];
+            return coreSet != null ? coreSet.Contains(key(x, y, z)) : core[(z * ny + y) * nx + x];
         }
 
         /// <summary> a uniform point of the core (a cell picked uniformly, a point in it) </summary>
         internal Vector3d NextCore(Random rnd)
         {
-            int c = coreCells[Math.Min(coreCells.Length - 1, (int)(rnd.NextDouble() * coreCells.Length))];
-            int x = c % nx, y = (c / nx) % ny, z = c / (nx * ny);
+            long c = coreCells[Math.Min(coreCells.Length - 1, (int)(rnd.NextDouble() * coreCells.Length))];
+            int x, y, z;
+            if (coreSet != null) { x = (int)(c & 0x1FFFFF); y = (int)((c >> 21) & 0x1FFFFF); z = (int)(c >> 42); }
+            else { x = (int)(c % nx); y = (int)((c / nx) % ny); z = (int)(c / ((long)nx * ny)); }
             return new Vector3d(box.Min.x + (x + rnd.NextDouble()) * cx, box.Min.y + (y + rnd.NextDouble()) * cy, box.Min.z + (z + rnd.NextDouble()) * cz);
         }
 
         /// <summary> a uniform point of the rest (a cell of the rest picked uniformly, a point in it: no rejection, so no unbounded loop) </summary>
         internal Vector3d NextRest(Random rnd)
         {
-            int c = restCells[Math.Min(restCells.Length - 1, (int)(rnd.NextDouble() * restCells.Length))];
-            int x = c % nx, y = (c / nx) % ny, z = c / (nx * ny);
+            int x, y, z;
+            if (coreSet != null) {
+                // (a cell of the grid drawn uniformly, drawn again if it is in the core: the core is at most half of the grid, two draws on average; after 64 draws,
+                // which has a probability of 2^-64, the first cell of the rest from the last draw on, so that the loop is bounded)
+                x = y = z = 0;
+                for (int tries = 0; ; ++tries) {
+                    x = Math.Min(nx - 1, (int)(rnd.NextDouble() * nx)); y = Math.Min(ny - 1, (int)(rnd.NextDouble() * ny)); z = Math.Min(nz - 1, (int)(rnd.NextDouble() * nz));
+                    if (coreSet.Contains(key(x, y, z)) == false)
+                        break;
+                    if (tries >= 64) {
+                        while (coreSet.Contains(key(x, y, z))) {
+                            if (++x == nx) { x = 0; if (++y == ny) { y = 0; z = (z + 1) % nz; } }
+                        }
+                        break;
+                    }
+                }
+            } else {
+                int c = restCells[Math.Min(restCells.Length - 1, (int)(rnd.NextDouble() * restCells.Length))];
+                x = c % nx; y = (c / nx) % ny; z = c / (nx * ny);
+            }
             return new Vector3d(box.Min.x + (x + rnd.NextDouble()) * cx, box.Min.y + (y + rnd.NextDouble()) * cy, box.Min.z + (z + rnd.NextDouble()) * cz);
         }
 
-        // a pilot of PilotSamples points of both strata, split as the full pass (Random(seed ^ 0x5bd1e995)): is any in the reference's solid?
-        // (if not, the full pass is not run: an input without a solid costs the build and the pilot only)
-        bool pilot_hits(Func<Vector3d, bool> referenceInside, int seed)
+        // a pilot of PilotSamples points of both strata, split as the full pass (Random(seed ^ 0x5bd1e995)): how many are in the reference's solid?
+        // (if none, the full pass is not run: an input without a solid costs the build and the pilot only)
+        int pilot_hit_count(Func<Vector3d, bool> referenceInside, int seed)
         {
             var rnd = new Random(seed ^ 0x5bd1e995);
             split(PilotSamples, out int n1, out int n2);
@@ -205,10 +286,20 @@ namespace gs
             for (int k = n1; k < pts.Length; ++k) pts[k] = NextRest(rnd);
             int hit = 0;
             gParallel.BlockStartEnd(0, pts.Length - 1, (start, end) => {
+                int mine = 0;
                 for (int k = start; k <= end; ++k)
-                    if (referenceInside(pts[k])) System.Threading.Interlocked.Exchange(ref hit, 1);
+                    if (referenceInside(pts[k])) ++mine;
+                if (mine > 0) System.Threading.Interlocked.Add(ref hit, mine);
             }, 256, false);
-            return hit != 0;
+            return hit;
+        }
+
+        bool pilot_hits(Func<Vector3d, bool> referenceInside, int seed) { return pilot_hit_count(referenceInside, seed) > 0; }
+
+        /// <summary> the share of the pilot's samples (drawn as the full pass draws them) that are in the reference's solid: the strata's hits per sample </summary>
+        internal double PilotHitRate(Func<Vector3d, bool> referenceInside, int seed)
+        {
+            return (double)pilot_hit_count(referenceInside, seed) / PilotSamples;
         }
 
         // the counts of one stratum: samples, in both solids, in only the input's, in only the result's
@@ -247,8 +338,8 @@ namespace gs
         // the samples of each stratum for a total of n (the rest gets RestShare, the core the remainder; one stratum all if the other is empty)
         void split(int n, out int n1, out int n2)
         {
-            if (!(RestVolume > 0)) { n1 = n; n2 = 0; return; }
-            if (!(CoreVolume > 0)) { n1 = 0; n2 = n; return; }
+            if (!(restWeight > 0)) { n1 = n; n2 = 0; return; }
+            if (!(coreWeight > 0)) { n1 = 0; n2 = n; return; }
             n2 = (int)Math.Round(n * RestShare);
             n1 = n - n2;
         }
@@ -266,18 +357,18 @@ namespace gs
             var c1 = new Counts(); var c2 = new Counts();
             split(samples, out int n1, out int n2);
             sample(new Random(seed), n1, n2, referenceInside, resultInside, serial, ref c1, ref c2);
-            double input = vol(CoreVolume, c1.Input, c1.N) + vol(RestVolume, c2.Input, c2.N);
+            double input = vol(coreWeight, c1.Input, c1.N) + vol(restWeight, c2.Input, c2.N);
             if (c1.Input + c2.Input == 0)
                 return double.NaN;
-            missing = (vol(CoreVolume, c1.OnlyIn, c1.N) + vol(RestVolume, c2.OnlyIn, c2.N)) / input;
-            extra = (vol(CoreVolume, c1.OnlyOut, c1.N) + vol(RestVolume, c2.OnlyOut, c2.N)) / input;
+            missing = (vol(coreWeight, c1.OnlyIn, c1.N) + vol(restWeight, c2.OnlyIn, c2.N)) / input;
+            extra = (vol(coreWeight, c1.OnlyOut, c1.N) + vol(restWeight, c2.OnlyOut, c2.N)) / input;
             return iou(c1, c2);
         }
 
         double iou(Counts c1, Counts c2)
         {
-            double both = vol(CoreVolume, c1.Both, c1.N) + vol(RestVolume, c2.Both, c2.N);
-            double union = vol(CoreVolume, c1.Union, c1.N) + vol(RestVolume, c2.Union, c2.N);
+            double both = vol(coreWeight, c1.Both, c1.N) + vol(restWeight, c2.Both, c2.N);
+            double union = vol(coreWeight, c1.Union, c1.N) + vol(restWeight, c2.Union, c2.N);
             return union > 0 ? both / union : double.NaN;
         }
 
@@ -340,7 +431,7 @@ namespace gs
                     foreach (double q1 in new[] { q1Lo, q1Hi })
                         foreach (double q2 in new[] { q2Lo, q2Hi }) {
                             // (a stratum without samples yet has a in [0, 1] and q in [0, 1]: it widens the interval, as it should)
-                            double w1 = CoreVolume * a1, w2 = RestVolume * a2;
+                            double w1 = coreWeight * a1, w2 = restWeight * a2;
                             if (!(w1 + w2 > 0)) { pLow = Math.Min(pLow, 0); pHigh = Math.Max(pHigh, 1); continue; }
                             double p = (w1 * q1 + w2 * q2) / (w1 + w2);
                             pLow = Math.Min(pLow, p);

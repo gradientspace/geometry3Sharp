@@ -36,6 +36,8 @@ on:
       - 'intersection/IntrExactBox3.cs'
       - 'intersection/TriangleSeparatingAxes.cs'
       - 'math/ExactRayTriangle.cs'
+      # the double route of IntrRay3Triangle3 with its error bounds (tests/mutation/stryker-mesh-ray-triangle-float.json; not exact code: label `mutation` or master)
+      - 'intersection/IntrRay3Triangle3.cs'
       - 'math/ExactDoubleWord.cs'
       - 'intersection/IntrTriangle3Triangle3.cs'
       - 'math/FixedPoint3.cs'

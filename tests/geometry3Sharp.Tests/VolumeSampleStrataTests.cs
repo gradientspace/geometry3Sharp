@@ -33,6 +33,109 @@ namespace geometry3Sharp.Tests
             Assert.Equal(BitConverter.DoubleToInt64Bits(a), BitConverter.DoubleToInt64Bits(b));
         }
 
+        // #2005: 100 unit boxes 50 apart and a far open sheet: a box of 6000 x 120 x 120. The cells stay as small as the boxes (a sparse core, not a grid made
+        // coarse until 2^21 cells fit: cell 8, 512 times a box's volume, the core hit 0.2 % of its samples), so the core holds the boxes and its samples hit
+        // them about as often as the boxes fill their cells; the rest is drawn by rejection and never lies in the core
+        [Fact]
+        public void FarSheet_KeepsTheCellsAsSmallAsTheBoxes_SparseCore()
+        {
+            var boxes = new DMesh3();
+            for (int i = 0; i < 100; ++i) MeshEditor.Append(boxes, Cube(new Vector3d(50.0 * i, 0, 0), 0.5));
+            DMesh3 scene = new DMesh3(boxes);
+            MeshEditor.Append(scene, VolumeCheckClosedReferenceTests.Sheet(6000, false));
+            var region = MeshRepairMetrics.sample_region(scene, null);
+            SampleStrata st = region.Strata;
+            Assert.NotNull(st);
+            var box = MeshRepairMetrics.TriangleBounds(scene);
+            box.Expand(0.01 * box.DiagonalLength);
+            Assert.Equal(box.Volume, st.CoreVolume + st.RestVolume, 3);
+            // (cell 1 or 2: the core is a few hundred cubic units, not the 100 x 512 of the coarse grid)
+            Assert.True(st.CoreVolume < 100 * 100, "core " + st.CoreVolume);
+            var rnd = new Random(3);
+            foreach (int v in scene.VertexIndices())
+                Assert.True(st.InCore(scene.GetVertex(v)), "vertex " + scene.GetVertex(v) + " core " + st.CoreVolume + " rest " + st.RestVolume + " box " + box);
+            for (int k = 0; k < 3000; ++k)
+                Assert.False(st.InCore(st.NextRest(rnd)));
+            for (int k = 0; k < 3000; ++k)
+                Assert.True(st.InCore(st.NextCore(rnd)));
+            // the core's samples hit the boxes (a share of them: the boxes fill their cells, at least a 1/8 of a cell of 2^3 volume)
+            Func<Vector3d, bool> inside = new MeshRepairMetrics.SolidReference(boxes).Inside;
+            int hits = 0;
+            for (int k = 0; k < 4000; ++k)
+                if (inside(st.NextCore(rnd))) hits++;
+            Assert.True(hits > 4000 / 20, "hits " + hits);
+            // deterministic: the same draws from the same seed
+            var a = new Random(9); var b = new Random(9);
+            for (int k = 0; k < 200; ++k) {
+                Assert.Equal(st.NextRest(a), st.NextRest(b));
+                Assert.Equal(st.NextCore(a), st.NextCore(b));
+            }
+        }
+
+        // ---- the pilot rule: the strata take over only where they hit the reference's solid more often per sample than the region's first samples did ----
+
+        // a region of one big box with the strata of one small part (a unit cube at (10, 0, 0) in a box of 40): the core is the cells at the cube, a few ten-thousandths of the box
+        static (AxisAlignedBox3d box, SampleStrata strata) OnePartInABig()
+        {
+            var box = new AxisAlignedBox3d(new Vector3d(-20, -20, -20), new Vector3d(20, 20, 20));
+            SampleStrata st = SampleStrata.Build(box, Cube(new Vector3d(10, 0, 0), 0.5), null);
+            Assert.NotNull(st);
+            Assert.True(st.CoreVolume < 0.001 * box.Volume);
+            return (box, st);
+        }
+
+        // the reference's solid is everything outside the core: the region hits it at once (rate 1), the strata's pilot only with its rest samples (1/8): the region
+        // keeps the estimate, bit for bit the one of the region without strata (master's)
+        [Fact]
+        public void PilotRule_RegionHitsMore_KeepsTheRegionsEstimate_BitForBit()
+        {
+            var (box, st) = OnePartInABig();
+            Func<Vector3d, bool> reference = p => !st.InCore(p), result = p => p.x < 5;
+            double plain = MeshRepairMetrics.volume_iou(reference, new MeshRepairMetrics.SampleRegion(box), result, out double m0, out double e0, 20000, 1, false);
+            double got = MeshRepairMetrics.volume_iou(reference, new MeshRepairMetrics.SampleRegion(box) { StrataSource = () => st }, result, out double m1, out double e1, 20000, 1, false);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(plain), BitConverter.DoubleToInt64Bits(got));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(m0), BitConverter.DoubleToInt64Bits(m1));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(e0), BitConverter.DoubleToInt64Bits(e1));
+            // (the same for the at-least rounds; minIoU at the true IoU, 25 / 40, so that no round decides early and all the region's samples are used)
+            bool a0 = MeshRepairMetrics.volume_iou_at_least(reference, new MeshRepairMetrics.SampleRegion(box), null, result, 0.625, out double i0, 20000, 1, 4, null, false);
+            bool a1 = MeshRepairMetrics.volume_iou_at_least(reference, new MeshRepairMetrics.SampleRegion(box) { StrataSource = () => st }, null, result, 0.625, out double i1, 20000, 1, 4, null, false);
+            Assert.Equal(a0, a1);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(i0), BitConverter.DoubleToInt64Bits(i1));
+        }
+
+        // the reference's solid is the core plus a thin slab (1.25 % of the box): the region hits it at a rate of 0.0125, the strata's pilot at 7/8: the strata take over
+        [Fact]
+        public void PilotRule_StrataHitMore_TakeOver()
+        {
+            var (box, st) = OnePartInABig();
+            Func<Vector3d, bool> reference = p => st.InCore(p) || p.x < -19.5, result = p => st.InCore(p);
+            double plain = MeshRepairMetrics.volume_iou(reference, new MeshRepairMetrics.SampleRegion(box), result, out _, out _, 20000, 1, false);
+            double got = MeshRepairMetrics.volume_iou(reference, new MeshRepairMetrics.SampleRegion(box) { StrataSource = () => st }, result, out double m1, out double e1, 20000, 1, false);
+            double viaStrata = st.VolumeIoU(reference, result, out double m2, out double e2, 20000, 1, false);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(viaStrata), BitConverter.DoubleToInt64Bits(got));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(m2), BitConverter.DoubleToInt64Bits(m1));
+            Assert.NotEqual(BitConverter.DoubleToInt64Bits(plain), BitConverter.DoubleToInt64Bits(got));
+            // (at least: the region's samples all used, then the strata decide)
+            var region = new MeshRepairMetrics.SampleRegion(box) { StrataSource = () => st };
+            bool a1 = MeshRepairMetrics.volume_iou_at_least(reference, region, null, result, 0.0147, out double i1, 20000, 1, 4, null, false);
+            bool aStrata = st.VolumeIoUAtLeast(reference, result, 0.0147, out double i2, 20000, 1, 4, null);
+            bool aRegion = MeshRepairMetrics.volume_iou_at_least(reference, new MeshRepairMetrics.SampleRegion(box), null, result, 0.0147, out double i3, 20000, 1, 4, null, false);
+            Assert.Equal(aStrata, a1);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(i2), BitConverter.DoubleToInt64Bits(i1));
+            Assert.NotEqual(BitConverter.DoubleToInt64Bits(i3), BitConverter.DoubleToInt64Bits(i1));
+        }
+
+        // equal rates (the reference's solid is the whole box, both hit it at 1): the region keeps it (the strata take over only where strictly better)
+        [Fact]
+        public void PilotRule_EqualRates_KeepTheRegion()
+        {
+            var (box, st) = OnePartInABig();
+            Func<Vector3d, bool> reference = p => true, result = p => p.x < 5;
+            double plain = MeshRepairMetrics.volume_iou(reference, new MeshRepairMetrics.SampleRegion(box), result, out _, out _, 20000, 1, false);
+            double got = MeshRepairMetrics.volume_iou(reference, new MeshRepairMetrics.SampleRegion(box) { StrataSource = () => st }, result, out _, out _, 20000, 1, false);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(plain), BitConverter.DoubleToInt64Bits(got));
+        }
+
         [Fact]
         public void Strata_CoverTheBox_TheCoreHoldsTheComponents_TheRestIsSampled()
         {
