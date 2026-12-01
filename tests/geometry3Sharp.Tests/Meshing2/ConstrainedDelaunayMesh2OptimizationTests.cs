@@ -22,6 +22,7 @@ namespace geometry3Sharp.Tests
             return Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M2 });
         }
 
+        // Guide claim: meshing-2d-and-tet#delaunay
         [Fact]
         public void MergeNearPoints_PreservesAscendingIndexOrder_IncludingIndexZero_AndDuplicateOfMerged()
         {
