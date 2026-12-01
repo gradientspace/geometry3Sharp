@@ -111,7 +111,8 @@ namespace g3cli
                     throw new CommandException(ResultCodes.InvalidArguments, "tet mesh: the alpha wrap has invalid parameters" + (tm.Wrap?.Error != null ? ": " + tm.Wrap.Error : ""), failure);
                 bool usable = tm.Status == MeshTetrahedralization.TetStatus.Success || tm.Status == MeshTetrahedralization.TetStatus.PointLimitReached;
                 if (!usable || tm.Result == null || tm.Result.Tets.Count == 0)
-                    throw new CommandException(ResultCodes.OperationFailed, "tet mesh failed: " + tetStatus + (tm.Status == MeshTetrahedralization.TetStatus.WrapFailed ? " (" + wrapStatus + ")" : ""), failure);
+                    throw new CommandException(ResultCodes.OperationFailed, "tet mesh failed: " + tetStatus + (tm.Status == MeshTetrahedralization.TetStatus.WrapFailed ? " (" + wrapStatus + ")" : "")
+                        + (tm.Error != null ? ": " + tm.Error : ""), failure);
                 if (tm.Status == MeshTetrahedralization.TetStatus.PointLimitReached)
                     warnings.Add((tm.Counts.ContainsKey("work_limit_reached") ? "the refinement work bound was reached" : "max_steiner_points reached") + ": the tet mesh is valid but not fully refined (see targets)");
 

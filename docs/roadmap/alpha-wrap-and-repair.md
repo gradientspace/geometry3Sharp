@@ -591,6 +591,8 @@ Reducer A merged in #324 (2026-11-02): −11 to −37 % on the reducer cases, `S
 
 ### Open for the future (2026-11-15)
 
+- **Tet meshing of enclosed cavities (#2081 follow-up, option b).** `MeshTetrahedralization` refuses a hollow solid (`TetStatus.CavityInput`, #2081): the wrap's carving starts from outside and never reaches a cavity, so its tets would fill it. Real support: seed the wrap's carving from inside each cavity as well (its outside region then includes the cavity, and the boundary gets one shell per cavity), with the tests of #2081 turned from the refusal to a result with a hole. Needs a design note (the wrap's guarantees with more than one outside seed, the nesting by parity, cavities with islands) before code.
+
 List as of 2026-11-17. Done and removed from this list: Alpha Wrap 3.0 (B) (#774, #898, its 800 run passed, owner 2026-11-15), #747 (first-pass
 guard no-go, #937), #919 (closed as valid output, #927), the adaptive alpha spike (no-go, stays a study, #924), the procedural
 coverage of `WindingContouring.FinishHoles` (#1069, 2026-11-17, see above), item 5,

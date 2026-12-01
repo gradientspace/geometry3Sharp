@@ -83,6 +83,10 @@ if (!free.Ok)
 - **Example:** [TetMeshExample.cs](../examples/TetMeshExample.cs)
 - **Further reading:** [TET_MESHING.md](../design/TET_MESHING.md), [TetMeshBenchmark README](../../benchmarks/TetMeshBenchmark/README.md)
 
+### Limit: enclosed cavities are refused (#2081)
+
+The alpha wrap sees the outer surface only, so the tets of a hollow solid (a closed inward shell nested inside an outward one, eg a box minus an inner box, a hollow sphere) would fill the cavity: one boundary shell, more volume. Such an input is refused: `Compute()` returns false with `Status` `TetStatus.CavityInput`, `Result` null, and `Error` naming the cavity and its encloser (triangle counts, first triangle, box). The nesting is the one `MeshPostRepairCleanup` uses for inverted components (interior samples, winding numbers, surfaces that do not meet; open components are not shells): a shell inside another with the *same* orientation (an insert in a housing, overlapping solids) is not a cavity and is meshed as the outer solid as before; disjoint solids are meshed as before; an inside-out hollow solid is a cavity too. `FillEnclosedCavities = true` meshes the input as before, the cavity filled. Meshing the cavity as a hole is a roadmap item ([alpha wrap and repair](../roadmap/alpha-wrap-and-repair.md#open-for-the-future-2026-11-15)).
+
 ### Limit: radius-edge next to the fixed boundary
 
 The boundary is the alpha wrap's surface, and the refinement never splits a boundary triangle. Delaunay refinement reaches its radius-edge bound only if it may split boundary triangles that a bad tet encroaches (Shewchuk 1998; TetGen with a preserved boundary, `-Y`, makes no promise either). So `MaxRadiusEdgeRatio` (default `2`) is **not reached next to the boundary** in general: tets there whose circumcentre lies beyond the surface stay (`Counts["unrefined_bad_tets"]`, `Targets.TetsAboveRadiusEdge`, `Targets.RadiusEdgeMet`; all within half an alpha of the surface). Measured with the defaults: 0 on a sphere, 24-65 of 3.5k-11k tets on a torus, a box with a hole and a twisted bar. The smallest dihedral angle is not affected (stage 2 works on it; it has no radius-edge objective).

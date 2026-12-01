@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using g3;
 
 namespace gs
@@ -29,6 +30,10 @@ namespace gs
     ///
     /// The refinement has a work bound (MaxTrialInsertionsPerWrapVertex): below a radius-edge bound of 2 termination is not proven, and near 1 it does
     /// not end in practice; the run then stops with status PointLimitReached and Targets says what was reached (TET_MESHING.md 17.10).
+    ///
+    /// Enclosed cavities (#2081): the wrap sees the outer surface only, so a hollow solid (a closed inward shell inside an outward one) would be
+    /// filled; such an input is refused with TetStatus.CavityInput (Error names the components) unless FillEnclosedCavities is true. Meshing the
+    /// cavity as a hole is a roadmap item (docs/roadmap/alpha-wrap-and-repair.md).
     ///
     /// Serial and deterministic; relative parameters only, so scaling the input by 2^k gives the scaled result bit for bit.
     /// </summary>
@@ -244,10 +249,24 @@ namespace gs
             WrapFailed = 1,
             /// <summary> MaxSteinerPoints or the work bound (MaxTrialInsertionsPerWrapVertex, Counts "work_limit_reached") reached: Result is valid but not fully refined </summary>
             PointLimitReached = 2,
-            Cancelled = 3
+            Cancelled = 3,
+            /// <summary>
+            /// the input has an enclosed cavity (#2081): a closed shell nested inside another with the opposite orientation (a hollow solid). The
+            /// wrap would fill it (one boundary shell around the outer one), so it is refused unless FillEnclosedCavities is true; Error names the
+            /// components, Result is null (the wrap does not run: Wrap is null). Meshing the cavity as a hole is a roadmap item
+            /// </summary>
+            CavityInput = 4
         }
 
         public TetStatus Status;
+        /// <summary> the reason of a refusal (CavityInput: which component encloses which); null otherwise </summary>
+        public string Error;
+        /// <summary>
+        /// an input with an enclosed cavity (a closed inward shell inside an outward one, MeshPostRepairCleanup's nesting test) is refused with
+        /// CavityInput by default (#2081): the alpha wrap sees only the outer surface, so the tets would fill the cavity. true: it is meshed as
+        /// before, the cavity filled (the result is the solid of the outer shell)
+        /// </summary>
+        public bool FillEnclosedCavities = false;
         public MeshAlphaWrap.WrapStatus WrapStatus;
         /// <summary>
         /// the wrap of the last Compute(); its Result is the boundary of Result triangle by triangle if PeelBoundarySlivers is false
@@ -416,6 +435,22 @@ namespace gs
         /// </summary>
         public bool Compute()
         {
+            Error = null;
+            if (!FillEnclosedCavities && Mesh != null && Mesh.TriangleCount > 0) {
+                List<(int[] Cavity, int[] Encloser)> cavities = MeshPostRepairCleanup.FindEnclosedCavities(Mesh);
+                if (cavities.Count > 0) {
+                    // (the state of a run that did not start: none of an earlier run is kept)
+                    Result = null; Targets = null; Wrap = null; WrapStatus = MeshAlphaWrap.WrapStatus.Success;
+                    UsedAlpha = UsedOffset = UsedFloor = 0; InvalidSizeSamples = 0; DiagnosticLines = null;
+                    Counts = new Dictionary<string, long> { ["enclosed_cavities"] = cavities.Count };
+                    var (cav, enc) = cavities[0];
+                    Error = cavities.Count + " enclosed cavit" + (cavities.Count == 1 ? "y" : "ies") + ": the closed component of " + cav.Length
+                        + " triangles (first triangle " + cav.Min() + ", box " + Box(Mesh, cav) + ") is a cavity of the one of " + enc.Length
+                        + " triangles (first triangle " + enc.Min() + ", box " + Box(Mesh, enc) + "); the tets would fill it (FillEnclosedCavities)";
+                    Status = TetStatus.CavityInput;
+                    return false;
+                }
+            }
             gradation = LocalAlphaGradation;
             RetryFirstWorstMinDihedral = double.NaN; GradationFirst = gradation; GradationRetry = 0;
             bool ok = ComputeOnce();
@@ -439,6 +474,15 @@ namespace gs
             Counts["local_alpha_retry"] = 1;
             return ok;
         }
+        static string Box(DMesh3 m, int[] tris)
+        {
+            var b = AxisAlignedBox3d.Empty;
+            foreach (int t in tris) b.Contain(m.GetTriBounds(t));
+            System.Globalization.CultureInfo ic = System.Globalization.CultureInfo.InvariantCulture;
+            return "[" + b.Min.x.ToString("G6", ic) + ", " + b.Min.y.ToString("G6", ic) + ", " + b.Min.z.ToString("G6", ic) + "] to ["
+                + b.Max.x.ToString("G6", ic) + ", " + b.Max.y.ToString("G6", ic) + ", " + b.Max.z.ToString("G6", ic) + "]";
+        }
+
         /// <summary> (tests) the smallest dihedral angle of the first run, when Compute() ran a second time with a smoother field </summary>
         internal double RetryFirstWorstMinDihedral;
 

@@ -104,6 +104,23 @@ namespace g3cli.Tests
                     : text.Split('\n')[text.Split('\n').ToList().IndexOf("$Elements") + 1].Split(' ')[1]));
         }
 
+        // #2081: an input with an enclosed cavity (the hollow cube) is refused, an error that names the status and the components
+        [Fact]
+        public void EnclosedCavity_IsAnOperationFailedError()
+        {
+            string input = m.Path_("hollow_cube.obj");
+            var outer = new g3.TrivialBox3Generator { Box = new g3.Box3d(new g3.Vector3d(1, 1, 1), new g3.Vector3d(1, 1, 1)), NoSharedVertices = false }.Generate().MakeDMesh();
+            var inner = new g3.TrivialBox3Generator { Box = new g3.Box3d(new g3.Vector3d(1, 1, 1), new g3.Vector3d(0.5, 0.5, 0.5)), NoSharedVertices = false }.Generate().MakeDMesh();
+            inner.ReverseOrientation(false);
+            new g3.MeshEditor(outer).AppendMesh(inner);
+            Assert.Equal(g3.IOCode.Ok, g3.StandardMeshWriter.WriteMesh(input, outer, g3.WriteOptions.Defaults).code);
+            var (exit, r) = Run(new[] { "tetmesh", input, m.Path_("hollow.mesh") }.Concat(Fast).ToArray());
+            AssertError(exit, r, ResultCodes.OperationFailed);
+            Assert.Contains("cavity_input", S(r["message"]));
+            Assert.Contains("is a cavity of", S(r["message"]));
+            Assert.False(File.Exists(m.Path_("hollow.mesh")));
+        }
+
         [Fact]
         public void Markers_AreGroupIds_IfTheInputHasGroups()
         {
