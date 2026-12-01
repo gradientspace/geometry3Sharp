@@ -519,6 +519,8 @@ namespace g3
         internal bool ArrangementSingleShard;
         /// <summary> for tests and the benchmark A/B: ExactMeshArrangement.PreDecideCoplanar (default true; the result is the same either way) </summary>
         internal bool ArrangementPreDecideCoplanar = true;
+        /// <summary> for tests and the benchmark A/B: ExactMeshArrangement.LinearCoplanarPairs (Stage 5 Commit 2, default false; bit-identical result) </summary>
+        internal bool ArrangementLinearCoplanarPairs = false;
         /// <summary> coplanar pairs the arrangement decided without clipping (ExactMeshArrangement.PreDecidedPairs) </summary>
         internal int ArrangementPreDecidedPairs;
         /// <summary>
@@ -936,6 +938,7 @@ namespace g3
             return new ExactMeshArrangement(inputs) { SelfIntersections = true, DisableFilters = DisableFilters, CandidateBatchSize = CandidateBatchSize,
                 FixedWidthPoints = FixedWidthPoints, MaxPieces = MaxPieces, Cancellation = Cancellation, LocalFilters = LocalTriangulationFilters,
                 HashSalt = ArrangementHashSalt, SingleShard = ArrangementSingleShard, PreDecideCoplanar = ArrangementPreDecideCoplanar,
+                LinearCoplanarPairs = ArrangementLinearCoplanarPairs,
                 RecordEdgeLines = CoplanarWalk && RegionClipping == false, EdgeLinesMinCoplanar = CoplanarWalkMinCoplanar, RegionClipping = RegionClipping,
                 PreserveTriangleGroups = PreserveTriangleGroups };
         }
@@ -1711,7 +1714,8 @@ namespace g3
                     Seed = owner.Seed, DisableFilters = owner.DisableFilters, CandidateBatchSize = owner.CandidateBatchSize,
                     FixedWidthPoints = owner.FixedWidthPoints, LocalTriangulationFilters = owner.LocalTriangulationFilters,
                     ArrangementHashSalt = owner.ArrangementHashSalt, ArrangementSingleShard = owner.ArrangementSingleShard,
-                    ArrangementPreDecideCoplanar = owner.ArrangementPreDecideCoplanar, Cancellation = owner.Cancellation };
+                    ArrangementPreDecideCoplanar = owner.ArrangementPreDecideCoplanar,
+                    ArrangementLinearCoplanarPairs = owner.ArrangementLinearCoplanarPairs, Cancellation = owner.Cancellation };
                 ExactMeshArrangement a = one.new_arrangement(one.Meshes);
                 a.TriangulateMeshes = new[] { false };
                 a.Compute();
