@@ -34,25 +34,116 @@ namespace geometry3Sharp.Tests
             Assert.True(options.StepsRun >= 1, "no step ran: " + chain);
         }
 
-        // Nightly: the run is the check (hundreds of chains: a chain takes 0.85 s on average with the repeated runs and the frames, up to 13 s with
-        // MeshOffset on a large input, 1500 chains are about 21 minutes, within the 90 minute budget of the job); the seeds are fixed, so a failure is
-        // reproduced by its chain text (a failing chain is also shrunk, 2 minutes at most each; the loop stops after 40 minutes, the job allows 90). Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles)
+        // the chains over both step sets and every input kind (GenerateExtended: the Booleans, MeshRobustRepair, QuadRemesher, RemeshQualityPass and
+        // the extruded 2D profile, #1786): seeds that run in 0.7 s or less each here and together reach every step of the second set and the profile
+        public static IEnumerable<object[]> ExtendedSmokeSeeds() =>
+            new[] { 200001, 200003, 200006, 200011, 200014, 200041, 200045, 200048, 200050, 200064 }.Select(s => new object[] { s });
+
+        [Theory]
+        [MemberData(nameof(ExtendedSmokeSeeds))]
+        public void Smoke_ExtendedChainKeepsTheContract(int seed)
+        {
+            var options = new PipelineOptions();
+            PipelineChain chain = PipelineFuzzer.GenerateExtended(seed);
+            AssertHolds(chain, options);
+            Assert.True(options.StepsRun >= 2, "fewer than two steps ran: " + chain);
+        }
+
+        [Fact]
+        public void ExtendedSmokeSeeds_ReachEverySecondSetStepAndTheProfile()
+        {
+            var chains = ExtendedSmokeSeeds().Select(o => PipelineFuzzer.GenerateExtended((int)o[0])).ToList();
+            foreach (PipelineStep st in PipelineFuzzer.SecondSteps)
+                Assert.Contains(chains, c => c.Steps.Any(s => s.Name == st.Name));
+            Assert.Contains(chains, c => c.Input == "profile");
+        }
+
+        // Nightly: the run is the check (hundreds of chains, the reason for the tier). The seeds are fixed, so a failure is reproduced by its chain text
+        // (a failing chain is also shrunk, 2 minutes at most each). Two parts within one cap of 40 minutes (the job allows 90): 1000 chains of the
+        // first set (Generate; 0.85 s on average with the repeated runs and the frames, up to 13 s with MeshOffset on a large input: about 14
+        // minutes, at most 25), then 500 chains over both sets (GenerateExtended; 0.65 s on average, up to 12 s: about 6 minutes) until the 40
+        // minutes. Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles); #2063 (QuadRemesher on a
+        // coarse open mesh, not judged until fixed: QuadRemeshStep.JudgeOpenCoverage)
         [Fact]
         [Trait("Category", "Nightly")]
         public void Nightly_FixedSeedBudget()
         {
-            const int first = 100000, count = 1500;
             var failures = new List<string>();
             var wall = System.Diagnostics.Stopwatch.StartNew();
-            int ran = 0;
-            for (int seed = first; seed < first + count && wall.Elapsed.TotalMinutes < 40; ++seed, ++ran) {
+            int ran = 0, ranExtended = 0;
+            void One(int seed, PipelineChain chain)
+            {
                 var options = new PipelineOptions { InvarianceRate = 0.5 };
-                PipelineChain chain = PipelineFuzzer.Generate(seed);
                 PipelineFailure f = PipelineFuzzer.Run(chain, options);
                 if (f != null) failures.Add("seed " + seed + ": " + PipelineFuzzer.Report(chain, f, options));
             }
-            Assert.True(failures.Count == 0, failures.Count + " failing chains of " + ran + ":\n" + string.Join("\n", failures));
-            Assert.True(ran >= 500, "only " + ran + " chains in " + wall.Elapsed);
+            for (int seed = 100000; seed < 101000 && wall.Elapsed.TotalMinutes < 25; ++seed, ++ran)
+                One(seed, PipelineFuzzer.Generate(seed));
+            for (int seed = 200000; seed < 200500 && wall.Elapsed.TotalMinutes < 40; ++seed, ++ranExtended)
+                One(seed, PipelineFuzzer.GenerateExtended(seed));
+            Assert.True(failures.Count == 0, failures.Count + " failing chains of " + (ran + ranExtended) + ":\n" + string.Join("\n", failures));
+            Assert.True(ran >= 500 && ranExtended >= 200, "only " + ran + " + " + ranExtended + " chains in " + wall.Elapsed);
+        }
+
+        // ------------------------------------------------------------------ the second set (#1786)
+        [Fact]
+        public void Generate_KeepsTheChainsOfTheFirstSet()
+        {
+            // the second set and the profile input come with GenerateExtended; Generate gives the chains it always gave (tests reproduce inputs from
+            // its seeds, eg MeshOffsetFrameVerdictTests from 300245 and 300399, and the smoke seeds above were chosen by their chains)
+            Assert.Equal("box 1 16 | Remesh 306680 | Geodesic 445546 | Reduce 11206 | Geodesic 28743 | Remesh 510022 | AutoRepair 279408", PipelineFuzzer.Generate(2).ToString());
+            Assert.Equal("torus 7 41 | Smooth 5852 | IoRoundTrip 675701 | Offset 947016 | Curvature 75907 | AutoRepair 512830", PipelineFuzzer.Generate(300245).ToString());
+            Assert.Equal("box 1 6 | Remesh 586114 | IoRoundTrip 935099 | Offset 734685 | AutoRepair 305932 | Reduce 632142", PipelineFuzzer.Generate(300399).ToString());
+            var first = new HashSet<string>(PipelineFuzzer.Steps.Select(s => s.Name));
+            for (int seed = 0; seed < 300; ++seed) {
+                PipelineChain c = PipelineFuzzer.Generate(seed);
+                Assert.Contains(c.Input, PipelineFuzzer.InputKinds);
+                Assert.All(c.Steps, s => Assert.Contains(s.Name, first));
+            }
+        }
+
+        [Fact]
+        public void GenerateExtended_DrawsEveryStepAndInputKind()
+        {
+            var names = new HashSet<string>();
+            var kinds = new HashSet<string>();
+            for (int seed = 0; seed < 300; ++seed) {
+                PipelineChain c = PipelineFuzzer.GenerateExtended(seed);
+                Assert.Equal(c.ToString(), PipelineFuzzer.GenerateExtended(seed).ToString());
+                Assert.InRange(c.Steps.Count, 3, 6);
+                kinds.Add(c.Input);
+                foreach (PipelineStepSpec s in c.Steps) names.Add(s.Name);
+                Assert.Equal(c.ToString(), PipelineChain.Parse(c.ToString()).ToString());
+            }
+            Assert.True(names.SetEquals(PipelineFuzzer.AllSteps.Select(s => s.Name)), string.Join(", ", names));
+            Assert.True(kinds.SetEquals(PipelineFuzzer.AllInputKinds), string.Join(", ", kinds));
+        }
+
+        [Theory]
+        [InlineData(6, 0)]
+        [InlineData(24, 7)]
+        public void ProfileInput_IsACleanClosedSolid(int size, int variant)
+        {
+            // QualityMesh2 of an outline with a hole, extruded along z: a closed prism, outward
+            DMesh3 m = ProfileInput.Build(size, variant);
+            Assert.True(m.IsClosed());
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(m));
+            Assert.True(Invariance.Volume(m) > 0.3);
+            Assert.Equal("", Invariance.Difference(m, ProfileInput.Build(size, variant)));
+        }
+
+        [Fact]
+        public void QuadRemesh_JudgesTheCoverage_TheOpenInputOnceIssue2063IsFixed()
+        {
+            // #2063: on the coarse open patch the step's target 0.085 of the extent gives Success with 1 face (0.4 % of the area). Not judged by
+            // default until #2063 is fixed; with JudgeOpenCoverage the step fails on it (the fix sets the default)
+            var chain = PipelineChain.Parse("patch 8 3 | QuadRemesh 3");
+            Assert.Null(PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 }));
+            var steps = PipelineFuzzer.AllSteps.Select(s => s is QuadRemeshStep ? new QuadRemeshStep { JudgeOpenCoverage = true } : s).ToList();
+            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0, Steps = steps });
+            Assert.NotNull(f);
+            Assert.Equal("status", f.Kind);
+            Assert.Contains("covers", f.Detail);
         }
 
         // ------------------------------------------------------------------ the chain text and the generator

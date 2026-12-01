@@ -141,6 +141,11 @@ namespace geometry3Sharp.Tests
     {
         // ------------------------------------------------------------------ inputs
         public static readonly string[] InputKinds = { "sphere", "torus", "cylinder", "box", "patch" };
+        /// <summary>
+        /// the input kinds of GenerateExtended: InputKinds and "profile" (a 2D outline with a hole, QualityMesh2, extruded: ProfileInput). Generate keeps
+        /// InputKinds, so a seed of the first set gives the chain it always gave (tests reproduce inputs from such seeds, eg MeshOffsetFrameVerdictTests)
+        /// </summary>
+        public static readonly string[] AllInputKinds = { "sphere", "torus", "cylinder", "box", "patch", "profile" };
 
         /// <summary> the smallest and the largest Size of an input kind (a chain's Size is within them; the shrinker goes down to the first) </summary>
         public static (int min, int max) SizeRange(string kind)
@@ -150,6 +155,7 @@ namespace geometry3Sharp.Tests
                 case "torus": return (6, 10);
                 case "cylinder": return (3, 24);
                 case "box": return (1, 1);
+                case "profile": return (6, 24);
                 default: return (2, 16);
             }
         }
@@ -164,29 +170,40 @@ namespace geometry3Sharp.Tests
                 }
                 case "cylinder": return ScenarioParts.Cylinder(0, 0, 0, 1 + 0.5 * (c.Variant % 3), 0.5, c.Size);
                 case "box": return ScenarioParts.Box(new Vector3d(0, 0, 0), new Vector3d(1, 1 + 0.5 * (c.Variant % 3), 0.6));
+                case "profile": return ProfileInput.Build(c.Size, c.Variant);
                 default: return ScenarioInputs.HeightGridMesh(c.Size, 1, (x, y) => 0.15 * Math.Sin(3 * x + c.Variant) * Math.Cos(2 * y));
             }
         }
 
         // ------------------------------------------------------------------ steps (the extensible list)
+        /// <summary> the first set (the chains of Generate: a seed of it gives the chain it always gave) </summary>
         public static readonly List<PipelineStep> Steps = new List<PipelineStep> {
             new RemeshStep(), new ReduceStep(), new OffsetStep(), new AutoRepairStep(), new SmoothStep(),
             new IoRoundTripStep(), new GeodesicStep(), new CurvatureStep(),
         };
 
+        /// <summary> the second set (#1786: the Booleans, MeshRobustRepair, QuadRemesher with its CrossField, RemeshQualityPass; PipelineFuzzerSteps2) </summary>
+        public static readonly List<PipelineStep> SecondSteps = new List<PipelineStep> {
+            new ExactBooleanStep(), new SolidBooleanStep(), new RobustRepairStep(), new QuadRemeshStep(), new RemeshQualityStep(),
+        };
+
+        /// <summary> both sets: the chains of GenerateExtended, and the steps a chain's names are looked up in </summary>
+        public static readonly List<PipelineStep> AllSteps = Steps.Concat(SecondSteps).ToList();
+
         public static PipelineStep FindStep(string name, IList<PipelineStep> steps = null)
         {
-            PipelineStep s = (steps ?? Steps).FirstOrDefault(x => x.Name == name);
+            PipelineStep s = (steps ?? AllSteps).FirstOrDefault(x => x.Name == name);
             if (s == null) throw new ArgumentException("no step " + name);
             return s;
         }
 
         /// <summary> a seeded chain of 3 to 6 steps on a seeded input: the same seed gives the same chain </summary>
-        public static PipelineChain Generate(int seed, int minSteps = 3, int maxSteps = 6, IList<PipelineStep> steps = null)
+        public static PipelineChain Generate(int seed, int minSteps = 3, int maxSteps = 6, IList<PipelineStep> steps = null, string[] kinds = null)
         {
             IList<PipelineStep> pool = steps ?? Steps;
+            kinds = kinds ?? InputKinds;
             var rng = new Random(seed);
-            string kind = InputKinds[rng.Next(InputKinds.Length)];
+            string kind = kinds[rng.Next(kinds.Length)];
             var (lo, hi) = SizeRange(kind);
             int size = lo + rng.Next(hi - lo + 1), variant = rng.Next(100);
             int n = minSteps + rng.Next(maxSteps - minSteps + 1);
@@ -195,6 +212,10 @@ namespace geometry3Sharp.Tests
                 specs.Add(new PipelineStepSpec(pool[rng.Next(pool.Count)].Name, rng.Next(1000000)));
             return new PipelineChain(kind, size, variant, specs);
         }
+
+        /// <summary> a seeded chain over both step sets and every input kind (AllSteps, AllInputKinds) </summary>
+        public static PipelineChain GenerateExtended(int seed, int minSteps = 3, int maxSteps = 6) =>
+            Generate(seed, minSteps, maxSteps, AllSteps, AllInputKinds);
 
         // ------------------------------------------------------------------ running
         /// <summary> runs the chain and checks the contract after every step; null if it holds </summary>
