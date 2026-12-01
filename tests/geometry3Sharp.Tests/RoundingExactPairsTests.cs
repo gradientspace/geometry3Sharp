@@ -216,9 +216,13 @@ namespace geometry3Sharp.Tests
         {
             // the families repair by contractions, flips and zips: ids are freed and reused, and over all of them searches
             // run again in full after many changes; all checked against a full search
+            // (not FoldedCluster seed 1, the unclean case: 5.4 s of the test's 9 s alone, #1928. The same Boolean with the check runs in
+            // SkippingSearch_SameAsFull_AndSkips("FoldedCluster") and in the base of Similarities_SameResult_Pow2BitIdentical_FoldedCluster_OneScaleFrame,
+            // both in the PR tier; the 11 runs here make 16 full searches, against the 12 the assertion asks to exceed)
             int full = 0, edits = 0;
             foreach (string name in new[] { "Sliver", "Collinear", "Cluster", "FoldedCluster" })
                 foreach (int seed in new[] { 1, 2, 3 }) {
+                    if (name == "FoldedCluster" && seed == 1) continue;
                     Family f = (Family)Enum.Parse(typeof(Family), name);
                     DMesh3 m = SafeRoundingDegenerateInputTests.Make(f, f == Family.Cluster || f == Family.FoldedCluster ? 36 : 30, seed);
                     ExactMeshBoolean b = Run(m, new DMesh3(), Ops.Union, check: true);
@@ -226,7 +230,7 @@ namespace geometry3Sharp.Tests
                     edits += b.Rounding.Collapses + b.Rounding.Flips + b.Rounding.Zips;
                 }
             Assert.True(edits > 0, "no edits");
-            Assert.True(full > 12, $"no search ran again in full ({full} full searches in 12 runs)");
+            Assert.True(full > 12, $"no search ran again in full ({full} full searches in 11 runs)");
         }
 
         // the frames of Similarity.All() by index, in three rows (#698: Cluster's base and 8 frames in one row took up to 9.4 s alone and

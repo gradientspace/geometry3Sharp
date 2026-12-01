@@ -308,21 +308,32 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// a remesh through PreserveBoundaryAndFeatures (indexed crease loops) equals the same remesh with every crease target
-        /// replaced by the scan, bit for bit, in parallel and serial: a 64-slice capped cylinder and a sliver cylinder
+        /// replaced by the scan, bit for bit, in parallel and serial: a 64-slice capped cylinder and a sliver cylinder (one row per input
+        /// and mode: the eight remeshes in one test took 7.0 s alone, #1928)
         /// </summary>
-        [Fact]
-        public void Remesh_EqualsTheScan_BitForBit()
+        [Theory]
+        [InlineData("cylinder", true)]
+        [InlineData("cylinder", false)]
+        public void Remesh_EqualsTheScan_BitForBit(string name, bool parallel) => RemeshEqualsTheScan(name, parallel);
+
+        // Slow: the 400-strip sliver cylinder, whose remesh with the scan as every crease target takes 2.7 s (parallel) and 4.5 s (serial) alone
+        [Trait("Category", "Slow")]
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Remesh_EqualsTheScan_BitForBit_Strip(bool parallel) => RemeshEqualsTheScan("strip", parallel);
+
+        static void RemeshEqualsTheScan(string name, bool parallel)
         {
-            DMesh3 cyl = new CappedCylinderGenerator() { BaseRadius = 0.5f, TopRadius = 0.5f, Height = 1, Slices = 64, NoSharedVertices = false }.Generate().MakeDMesh();
-            DMesh3 strip = StripCylinder(400);
-            foreach (var (input, target) in new[] { (cyl, 0.03), (strip, 0.05) })
-                foreach (bool parallel in new[] { true, false }) {
-                    DMesh3 a = Remesh(input, target, 6, null, parallel, out int indexedTargets), b = Remesh(input, target, 6, AsScan, parallel);
-                    Assert.True(indexedTargets >= 2, $"precondition: {indexedTargets} indexed crease targets (both rims)");
-                    Assert.Equal("", Invariance.Difference(a, b));
-                    Assert.True(a.CheckValidity(false, FailMode.ReturnOnly));
-                    Assert.True(a.IsClosed());
-                }
+            DMesh3 input = name == "cylinder"
+                ? new CappedCylinderGenerator() { BaseRadius = 0.5f, TopRadius = 0.5f, Height = 1, Slices = 64, NoSharedVertices = false }.Generate().MakeDMesh()
+                : StripCylinder(400);
+            double target = name == "cylinder" ? 0.03 : 0.05;
+            DMesh3 a = Remesh(input, target, 6, null, parallel, out int indexedTargets), b = Remesh(input, target, 6, AsScan, parallel);
+            Assert.True(indexedTargets >= 2, $"precondition: {indexedTargets} indexed crease targets (both rims)");
+            Assert.Equal("", Invariance.Difference(a, b));
+            Assert.True(a.CheckValidity(false, FailMode.ReturnOnly));
+            Assert.True(a.IsClosed());
         }
 
         // the vertices (bits) and triangles in id order, hashed (as RemesherBandTests)
