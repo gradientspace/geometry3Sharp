@@ -133,15 +133,16 @@ namespace g3
         /// ("Delaunay sifting", M. A. Abdelkader, S. A. Mitchell, M. S. Ebeida, CG:YRF 2014; not on the snap grid) and one
         /// optimal-Delaunay-triangulation smoothing pass (L. Chen, J. Xu, <i>Optimal Delaunay triangulations</i>, J. Comput. Math. 22,
         /// 2004: each free Steiner vertex towards the area-weighted mean of its triangles' circumcentres). The smoothing makes room for
-        /// further removals; the rounds stop early when a round neither removes nor moves a vertex, or two rounds in a row remove
-        /// nothing. Every removal, replacement and move is checked exactly as in <see cref="ReduceSteiner"/> and
+        /// further removals; the rounds stop early when a round neither removes nor moves a vertex, or after two idle rounds in a row
+        /// (small relative progress: fewer removals than one in a thousand of the live Steiner vertices, at least one; issue #1990). Every removal, replacement and move is checked exactly as in <see cref="ReduceSteiner"/> and
         /// <see cref="SmoothingPasses"/> (angle, area, encroachment, Delaunay, maximum angle, the snap grid), except that a move need
         /// not raise the star's smallest angle, only keep it above <see cref="MinAngle"/> (or not lower it where it is already below):
         /// so the result meets every bound refinement met, with fewer triangles. Runs after <see cref="ReduceSteiner"/> and before
         /// <see cref="SmoothingPasses"/>; disabled like <see cref="ReduceSteiner"/> (a size function, per-triangle areas, the Steiner
         /// limit reached; a diagnostic says so). Serial and in vertex-index order: deterministic. Measured in
         /// docs/design/MESHING2D_GRADED_SEEDING.md. Cost: about linear in the mesh; with 100 rounds about 0.15 / 0.8 / 5 s for
-        /// 2.4k / 10k / 43k triangles at 30 degrees, 30 s for 200k (every round visits every vertex: issue #1990).
+        /// 2.4k / 10k / 43k triangles at 30 degrees, about 8 s for 200k (every round visits every vertex; the idle rule stops the rounds
+        /// that remove little).
         /// </summary>
         public int CoarseningRounds;
 
@@ -928,15 +929,18 @@ namespace g3
                 if (options.CoarseningRounds > 0 && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) {
                     siftAborted = false;
                     // (bounded: at most CoarseningRounds rounds, each one removal pass (O(V) frontier work) and one smoothing pass)
-                    // (stops when a round changes nothing, or after two rounds in a row without a removal: the smoothing alone keeps drifting
-                    // by small steps that free nothing, measured 2026-11-30)
+                    // (stops when a round changes nothing, or after two idle rounds in a row: the smoothing alone keeps drifting by small
+                    // steps that free nothing, measured 2026-11-30. A round is idle when it removes fewer than ceil(S / IdleRemovalRatio) of
+                    // the S live Steiner vertices, at least one: the rounds stop on small relative progress (#1990: on 200 000 triangles
+                    // the rounds 10 to 30 removed 220 triangles in 18 s). Integers only: the same rounds at every 2^k scale)
                     for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
+                        CoarseningRoundsRunForTests = round + 1;
                         int removed = ReduceSteiner();
                         removed += SiftPass();
                         // (a (2,1) move whose made fan is not the checked one stops the coarsening: reported, never silent)
                         if (siftAborted) { b.diagnostics.Add("coarsening stopped: " + siftAbortReason); break; }
                         int moved = OdtSmooth();
-                        idle = removed == 0 ? idle + 1 : 0;
+                        idle = IdleRound(removed, LiveSteinerCount()) ? idle + 1 : 0;
                         if ((moved == 0 && removed == 0) || idle >= 2) break;
                     }
                 }
@@ -945,6 +949,26 @@ namespace g3
             }
 
             static int Prev(int e) => e % 3 == 0 ? e + 2 : e - 1;
+
+            /// <summary> a coarsening round is idle when it removes fewer than ceil(steiner / this) live Steiner vertices (#1990) </summary>
+            internal const int IdleRemovalRatio = 1000;
+
+            /// <summary> tests only (per thread): the coarsening rounds the last run started </summary>
+            [ThreadStatic] internal static int CoarseningRoundsRunForTests;
+
+            /// <summary> removed &lt; max(1, ceil(steiner / IdleRemovalRatio)), in integers </summary>
+            internal static bool IdleRound(int removed, int steiner) => removed == 0 || (long)removed * IdleRemovalRatio < steiner;
+
+            /// <summary> the Steiner vertices still in the mesh (a deleted vertex keeps its index with an empty star) </summary>
+            int LiveSteinerCount()
+            {
+                int n = 0;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if (v == k.Infinite) continue;
+                    foreach (int e in k.Star(v)) { ++n; break; }
+                }
+                return n;
+            }
 
             bool LockedSeg(int segId)
             {

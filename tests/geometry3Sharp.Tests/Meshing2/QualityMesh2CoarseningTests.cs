@@ -355,6 +355,76 @@ namespace geometry3Sharp.Tests
                 "triangles: none " + none.Mesh.Triangles.Count + ", one round " + one.Mesh.Triangles.Count + ", 100 rounds " + many.Mesh.Triangles.Count);
         }
 
+        /// <summary> the idle rule of #1990: fewer than max(1, ceil(S / 1000)) removals of S live Steiner vertices </summary>
+        [Theory]
+        [InlineData(0, 0, true)]
+        [InlineData(0, 500, true)]
+        [InlineData(1, 999, false)]
+        [InlineData(1, 1000, false)]
+        [InlineData(1, 1001, true)]
+        [InlineData(2, 2000, false)]
+        [InlineData(2, 2001, true)]
+        [InlineData(3, 2001, false)]
+        [InlineData(200, 1000000, true)]
+        [InlineData(1000, 1000000, false)]
+        public void IdleRound_FewerThanAThousandthOfTheSteinerVertices(int removed, int steiner, bool idle)
+            => Assert.Equal(idle, QualityMesh2.Refiner.IdleRound(removed, steiner));
+
+        static ConstrainedMesh2Input AreaSquare(double scale)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0) }) input.Points.Add(new Vector2d(x * scale, y * scale));
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false));
+            return input;
+        }
+
+        static QualityMesh2 AreaMesher(double scale) => new QualityMesh2 { MinAngle = 20, MaxArea = scale * scale / 4000, CoarseningRounds = 100 };
+
+        /// <summary>
+        /// #1990: the rounds stop on small relative progress. The unit square refined to area 1/4000 at 20 degrees (about 2600 Steiner
+        /// vertices, so a round with one or two removals is idle): fewer rounds than the 100 allowed, the count pinned (measured
+        /// 2026-12-01: 5131 triangles; 5125 with the old rule, which counted only rounds without a removal), valid, well within the time
+        /// rule (about 0.3 s)
+        /// </summary>
+        [Fact]
+        public void Coarsening_IdleRule_StopsOnSmallRelativeProgress()
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var res = AreaMesher(1).Compute(AreaSquare(1));
+            watch.Stop();
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.Empty(res.Mesh.BadTriangles);
+            Assert.True(QualityMesh2.Refiner.CoarseningRoundsRunForTests < 100, QualityMesh2.Refiner.CoarseningRoundsRunForTests + " rounds");
+            var input = new B().Square(1).Area(1.0 / 4000).Min(20).Build();
+            var output = ConstrainedDelaunayMesh2Candidate.Output(res);
+            output.BadTriangles = res.Mesh.BadTriangles.ToArray();
+            var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+            Assert.True(report.Ok, report.ToString());
+            Assert.Equal(5131, res.Mesh.Triangles.Count);
+            Assert.True(watch.ElapsedMilliseconds < 5000, watch.ElapsedMilliseconds + " ms");
+        }
+
+        /// <summary> the idle rule counts in integers: under 2^k the same rounds and the scaled mesh bit for bit; reuse; parallel = serial </summary>
+        [Fact]
+        public void Coarsening_IdleRule_ScaleInvariance_Reuse_AndParallelDeterminism()
+        {
+            var mesher = AreaMesher(1);
+            var baseline = mesher.Compute(AreaSquare(1));
+            int rounds = QualityMesh2.Refiner.CoarseningRoundsRunForTests;
+            foreach (int k in new[] { -500, -3, 7, 200 }) {
+                double s2 = Math.Pow(2, k);
+                var res = AreaMesher(s2).Compute(AreaSquare(s2));
+                Assert.Equal(rounds, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+                Assert.Equal(baseline.Mesh.Triangles.Count, res.Mesh.Triangles.Count);
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s2, res.Mesh.Vertices[i]);
+                for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Mesh.Triangles[i]);
+            }
+            Assert.True(SameMesh(baseline.Mesh, mesher.Compute(AreaSquare(1)).Mesh), "reuse of the instance changed the result");
+            var results = new ConstrainedMesh2[2];
+            Parallel.For(0, results.Length, i => results[i] = AreaMesher(1).Compute(AreaSquare(1)).Mesh);
+            foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
+        }
+
         /// <summary>
         /// Similarity.All2D(): valid and the bound met under every frame, bit for bit the scaled result under 2^k; reuse; determinism.
         /// Conforming at 30 degrees, the constrained mode with lenses at 25, and MinAngle 0 with an area bound (the ODT-only angle rule)
