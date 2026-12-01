@@ -37,7 +37,8 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// runs the property on the cases; property returns "" or the reason it fails; a failure is shrunk and reported. first (0 or more):
-        /// the index of the first case, so that a campaign can run in rows of the same cases (#1928); -1 = G3_PROPERTY_FIRST or 0
+        /// the index of the first case, so that a campaign can run in rows of the same cases (#1928); -1 = G3_PROPERTY_FIRST or 0.
+        /// G3_PROPERTY_SAMPLES still sets the count of each row, so a campaign in rows runs a local campaign in one row (see RampCampaign)
         /// </summary>
         public static void Run<T>(ITestOutputHelper log, string testClass, string name, Gen<T> gen, Func<T, string> property,
             int samples, uint campaign, int shrinkIterations = 200, int first = -1)
