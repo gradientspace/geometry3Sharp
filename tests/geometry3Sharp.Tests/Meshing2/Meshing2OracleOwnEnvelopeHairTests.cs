@@ -84,10 +84,31 @@ namespace geometry3Sharp.Tests
             var b = Run(moved, name);
             Assert.True(b.Report.Ok, name + ": " + b.Report);
             if (s.IsExact) {
-                var a = Run(plain, "plain").Output;
+                // (the unscaled run is the same in every row: computed and judged once per issue)
+                var a = (issue == 728 ? Plain728 : Plain729).Value;
                 Assert.Equal(a.VX.Select(v => v * s.Scale), b.Output.VX);
                 Assert.Equal(a.VY.Select(v => v * s.Scale), b.Output.VY);
                 Assert.Equal(a.Triangles.SelectMany(t => t), b.Output.Triangles.SelectMany(t => t));
+            }
+        }
+
+        static readonly Lazy<Mesh2Output> Plain728 = new Lazy<Mesh2Output>(() => Run(Issue728(1, 0.01), "plain").Output);
+        static readonly Lazy<Mesh2Output> Plain729 = new Lazy<Mesh2Output>(() => Run(Issue729(1, 0.01), "plain").Output);
+
+        /// <summary>
+        /// The oracle's memo of the stretch ends (the snapped chains of the subsegment markers) gives the plain walk's ends: checked on every
+        /// subsegment in the check mode (Oracle.CheckFastPathForTests), on both issues' meshes with their long stretches
+        /// </summary>
+        [Fact]
+        public void StretchEndsMemo_AgreesWithTheWalk()
+        {
+            foreach (var input in new[] { Issue728(), Issue729() }) {
+                var output = new QualityMesh2Candidate().Run(input);
+                Oracle.CheckFastPathForTests = true;
+                OracleReport report;
+                try { report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 }); }
+                finally { Oracle.CheckFastPathForTests = false; }
+                Assert.True(report.Ok, report.ToString());
             }
         }
 

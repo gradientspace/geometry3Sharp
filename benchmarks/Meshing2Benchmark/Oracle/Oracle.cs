@@ -1048,11 +1048,43 @@ namespace Meshing2Acceptance
             (int endA, int endB) StretchEnds(int ia, int ib)
             {
                 EnsureSubsegmentNeighbours();
+                // (memo, after Snap: snapHot is fixed. A walk that stops at a hot pixel or where the chain does not go on depends only on
+                // its start and direction, so every step of it gets that end; a walk stopped by coming back (a cycle without a hot
+                // pixel) depends on ia and ib and is not kept. Without it the walks from every subsegment of a long stretch were quadratic,
+                // 2.2 s on #729)
+                stretchEndMemo ??= new Dictionary<long, int>();
+                stretchHot ??= new Dictionary<int, bool>();
+                bool Hot(int x)
+                {
+                    if (!stretchHot.TryGetValue(x, out bool h)) stretchHot[x] = h = snapHot.Contains(PixelOf(v[x], snapPixel));
+                    return h;
+                }
+                var path = stretchPath;
                 int Walk(int start, int from)
+                {
+                    if (stretchEndMemo.TryGetValue(SubKeyDirected(start, from), out int memo)) return memo;
+                    int prev = from, x = start;
+                    var seen = new HashSet<int> { ia, ib };
+                    path.Clear();
+                    bool cycled = false;
+                    while (!Hot(x) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
+                        if (nb[0] != prev && nb[1] != prev) break;
+                        int next = nb[0] == prev ? nb[1] : nb[0];
+                        if (!seen.Add(next)) { cycled = true; break; }
+                        path.Add(SubKeyDirected(x, prev));
+                        prev = x; x = next;
+                    }
+                    if (!cycled) {
+                        stretchEndMemo[SubKeyDirected(start, from)] = x;
+                        foreach (long key in path) stretchEndMemo[key] = x;
+                    }
+                    return x;
+                }
+                int WalkPlain(int start, int from)
                 {
                     int prev = from, x = start;
                     var seen = new HashSet<int> { ia, ib };
-                    while (!snapHot.Contains(PixelOf(v[x], snapPixel)) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
+                    while (!Hot(x) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
                         if (nb[0] != prev && nb[1] != prev) break;
                         int next = nb[0] == prev ? nb[1] : nb[0];
                         if (!seen.Add(next)) break;
@@ -1060,8 +1092,16 @@ namespace Meshing2Acceptance
                     }
                     return x;
                 }
-                return (Walk(ia, ib), Walk(ib, ia));
+                var ends = (Walk(ia, ib), Walk(ib, ia));
+                if (CheckFastPathForTests && !ends.Equals((WalkPlain(ia, ib), WalkPlain(ib, ia))))
+                    FastPathDiffers("the memoised stretch ends of subsegment " + ia + "-" + ib);
+                return ends;
             }
+
+            Dictionary<long, int> stretchEndMemo;
+            Dictionary<int, bool> stretchHot;
+            readonly List<long> stretchPath = new List<long>();
+            static long SubKeyDirected(int x, int from) => ((long)x << 32) | (uint)from;
 
             HashSet<long> OwnStretch(int ia, int ib)
             {
