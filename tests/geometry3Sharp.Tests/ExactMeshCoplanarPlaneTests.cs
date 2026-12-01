@@ -1561,9 +1561,9 @@ namespace geometry3Sharp.Tests
         public void CertifyEmbedding_ConsecutiveVertexIdRow_FastWithMixingComparer()
         {
             // Blocking #1 regression: row of 4,000 consecutive-ID triangles where default long.GetHashCode()
-            // collapses edge keys (a ^ b) into tiny buckets (32,000 triangles: ~28 s with the default comparer, ~1 s with
-            // EdgeKeyComparer). The limit below is the 5 s rule.
-            int n = 32000;
+            // collapses edge keys (a ^ b) into tiny buckets (12,000 triangles: ~4 s with the default comparer, ~0.5 s with
+            // EdgeKeyComparer; the limit is >= 4x the normal time to survive slow parallel CI runs).
+            int n = 12000;
             var m = new DMesh3();
             for (int i = 0; i < n; ++i) {
                 double x = i * 2.0;
@@ -1582,7 +1582,7 @@ namespace geometry3Sharp.Tests
 
             Assert.True(emb.IsEmbedded, "Consecutive row failed: " + emb.Failure);
             Assert.Equal(n, emb.BoundaryLoopCount);
-            Assert.True(sw.Elapsed.TotalSeconds < 5.0, $"Row of {n} triangles took {sw.Elapsed.TotalSeconds:F2} s");
+            Assert.True(sw.Elapsed.TotalSeconds < 2.0, $"Row of {n} triangles took {sw.Elapsed.TotalSeconds:F2} s");
         }
 
         [Fact]
