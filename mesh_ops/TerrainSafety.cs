@@ -393,15 +393,29 @@ namespace gs
         /// only the edge length limit of SafetyDistance); Guaranteed: the line is drawn this much outside.
         /// An absolute length in the units of the terrain (the default 0.01 is 1 cm for a terrain in metres), not relative to
         /// SafetyDistance: for data in other units or at another scale set it (eg at 2^-10 of metres with the default, a Guaranteed line
-        /// is drawn about 6 SafetyDistances away, #1786)
+        /// is drawn about 6 SafetyDistances away, #1786), or use TolerancesRelativeToSafetyDistance
         /// </summary>
         public double Tolerance = 0.01;
         /// <summary>
         /// Guaranteed: line points farther than this beyond SafetyDistance (upper bound) are not certified;
         /// +infinity: no upper limit, only the lower bound (MinLineDistance) is certified. An absolute length in the units of the
-        /// terrain (the default 0.2 is 20 cm for metres), not relative to SafetyDistance: set it for other units or scales
+        /// terrain (the default 0.2 is 20 cm for metres), not relative to SafetyDistance: set it for other units or scales, or use
+        /// TolerancesRelativeToSafetyDistance
         /// </summary>
         public double ExcessTolerance = 0.2;
+        /// <summary>
+        /// Opt-in (#1786): Tolerance and ExcessTolerance are taken relative to SafetyDistance, as SafetyDistance / 500 and
+        /// SafetyDistance / 25 (at a SafetyDistance of 5 the defaults 0.01 and 0.2), and the two fields are not read. The lines then
+        /// scale with the input: the same result in metres, millimetres or at any power-of-two scale. Off by default: the absolute
+        /// fields apply. UsedTolerance and UsedExcessTolerance give the values of the last Compute.
+        /// </summary>
+        public bool TolerancesRelativeToSafetyDistance = false;
+        /// <summary> the Tolerance and ExcessTolerance the last Compute used (see TolerancesRelativeToSafetyDistance); 0 before a Compute
+        /// and when it refused the input before them (eg an invalid SafetyDistance) </summary>
+        public double UsedTolerance { get { return tol; } }
+        /// <summary> see UsedTolerance </summary>
+        public double UsedExcessTolerance { get { return excessTol; } }
+        double tol, excessTol;
         /// <summary> Guaranteed: Compute fails if a line point is not certified </summary>
         public bool RequireCertified = false;
         /// <summary>
@@ -525,6 +539,7 @@ namespace gs
         public bool Compute()
         {
             clear_outputs();
+            tol = excessTol = 0;        // (here, not in clear_outputs: a TooLarge refusal after them keeps them, as the other failures)
             failStatus = Statuses.InvalidInput;
             // (an exception leaves Failed, not the status of an earlier Compute)
             Status = Statuses.Failed;
@@ -553,6 +568,8 @@ namespace gs
             if (Terrain == null || Terrain.TriangleCount == 0) return fail(Statuses.InvalidInput, "the terrain has no triangles");
             if (invalidSourceVertex != null) return fail(Statuses.InvalidInput, "source vertex " + invalidSourceVertex + " is not a vertex of the terrain");
             if (positive_finite(SafetyDistance) == false) return fail(Statuses.InvalidInput, "SafetyDistance must be positive and finite");
+            tol = TolerancesRelativeToSafetyDistance ? SafetyDistance / 500 : Tolerance;
+            excessTol = TolerancesRelativeToSafetyDistance ? SafetyDistance / 25 : ExcessTolerance;
             if (terrain_finite() == false) return fail(Statuses.InvalidInput, "a vertex of a terrain triangle is not finite");
             if (sources_finite() == false) return fail(Statuses.InvalidInput, "a source point is not finite, or a source segment's length is not");
             if (!(MaxTerrainSlope > 0)) return fail(Statuses.InvalidInput, "MaxTerrainSlope must be positive");
@@ -806,11 +823,11 @@ namespace gs
             Lines.Clear();
             build_segments();
             if (segments.Count == 0) return fail(Statuses.InvalidInput, "no sources");
-            if (!(Tolerance > 0)) return fail(Statuses.InvalidInput, "Tolerance must be positive (Horizontal)");
+            if (!(tol > 0)) return fail(Statuses.InvalidInput, "Tolerance must be positive (Horizontal)");
             // the line points are exact on the edges; between them a chord of an arc of radius
             // SafetyDistance (around convex corners and line ends) lies at most len^2 / (8 SafetyDistance)
             // inside it: edges near the sources are split down to the length that keeps this below Tolerance
-            double maxLength = Math.Min(Math.Sqrt(8 * SafetyDistance * Tolerance), SafetyDistance);
+            double maxLength = Math.Min(Math.Sqrt(8 * SafetyDistance * tol), SafetyDistance);
             if (has_outliers(SafetyDistance) || refinement_too_large(SafetyDistance, maxLength))
                 return false;
             RefinedTerrain = refine_near_sources(maxLength, SafetyDistance);
@@ -829,12 +846,12 @@ namespace gs
         {
             build_segments();
             if (segments.Count == 0) return fail(Statuses.InvalidInput, "no sources");
-            if (positive_finite(Tolerance) == false) return fail(Statuses.InvalidInput, "Tolerance must be positive and finite (Guaranteed)");
-            if (!(ExcessTolerance > 0)) return fail(Statuses.InvalidInput, "ExcessTolerance must be positive (Guaranteed)");
+            if (positive_finite(tol) == false) return fail(Statuses.InvalidInput, "Tolerance must be positive and finite (Guaranteed)");
+            if (!(excessTol > 0)) return fail(Statuses.InvalidInput, "ExcessTolerance must be positive (Guaranteed)");
             // as Horizontal, with the 3D distance (a lower bound of the distance along the terrain); the
             // chords between the line points lie at most Tolerance inside the level, so outside SafetyDistance
-            double level = SafetyDistance + Tolerance;
-            double maxLength = Math.Min(Math.Sqrt(8 * level * Tolerance), level);
+            double level = SafetyDistance + tol;
+            double maxLength = Math.Min(Math.Sqrt(8 * level * tol), level);
             if (has_outliers(level))
                 return false;
             if (refinement_too_large(level, maxLength))
@@ -883,7 +900,7 @@ namespace gs
         // samples of one pass of certify along the lines
         double certify_samples()
         {
-            double h = ExcessTolerance / 8, samples = 0;
+            double h = excessTol / 8, samples = 0;
             foreach (var line in Lines)
                 for (int i = 0; i + 1 < line.Count; ++i)
                     samples += Math.Max(1, Math.Ceiling(line[i].Distance(line[i + 1]) / h));
@@ -938,7 +955,7 @@ namespace gs
             UsedSteinerPoints = S;
             int V = m.MaxVertexID;
             int N = V + m.MaxEdgeID * S;
-            double cutoff = SafetyDistance + 2 * ExcessTolerance + maxLength;
+            double cutoff = SafetyDistance + 2 * excessTol + maxLength;
             var U = new double[N];
             for (int k = 0; k < N; ++k) U[k] = double.PositiveInfinity;
             Func<int, Vector3d> pos = (id) => {
@@ -1030,7 +1047,7 @@ namespace gs
                 }
                 return (best <= cutoff) ? best : double.PositiveInfinity;
             };
-            double h = ExcessTolerance / 8;
+            double h = excessTol / 8;
             foreach (var line in Lines) {
                 var ex = new List<double>(line.Count);
                 double prev = bound(line[0]);
@@ -1046,7 +1063,7 @@ namespace gs
                     }
                     ex.Add(prev - SafetyDistance);
                     MaxExcess = Math.Max(MaxExcess, segMax);
-                    if (!(segMax <= ExcessTolerance)) {
+                    if (!(segMax <= excessTol)) {
                         UncertifiedSegments++;
                         certified = false;
                     }
