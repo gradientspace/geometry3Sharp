@@ -101,8 +101,8 @@ namespace geometry3Sharp.Tests
         public void EveryPipelineHasATable() =>
             Assert.Equal(Pipelines.Keys.OrderBy(k => k), Expected.Keys.OrderBy(k => k));
 
-        // The robust repair pipeline is split into 13 parts (corpus index mod 13: the cases of 5-6 s alone are in different parts, the
-        // largest part takes 6.7 s serial; the pipeline took 30.7 s serial, 18 s in the old test with two cores). The parts together are
+        // The robust repair pipeline is split into 13 parts (corpus index mod 13: the two heavy cases are in different parts, see
+        // CasesOfPart; the pipeline took 30.7 s serial, 18 s in the old test with two cores). The parts together are
         // the corpus (Parts_OfEveryPipeline_CoverTheCorpusExactlyOnce), the table is checked against all of it (Tables_HaveExactlyTheCorpusCases)
         const int RobustParts = 13;
 
@@ -140,6 +140,8 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(names, Expected[pipeline].Keys.OrderBy(x => x).ToList());
         }
 
+        // Slow: robust repair parts 4 and 10 each repair "flat" (a sphere of zero volume: a wrap and its simplification), 7.0 and up to 8.4 s
+        // alone on CI (#2035); the other parts are below 2 s
         [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(PipelineParts))]

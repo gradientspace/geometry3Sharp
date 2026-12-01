@@ -134,8 +134,8 @@ namespace geometry3Sharp.Tests
                 MaxRadiusEdgeRatio = hard.MaxRadiusEdgeRatio };
         });
 
-        // Slow: the reference and one full run of the retry (the second with half the slope), 9.6 s alone locally, about 4.3 s on CI (with the
-        // reuse check in one test: 15.5 s locally, 7.0 s on CI, #2035)
+        // Slow: the reference and one full run of the retry (the second with half the slope), about 4.3 s alone on CI (with the reuse check in one
+        // test it was 7.0 s; locally 9.6 against 15.5 s, #2035)
         [Fact]
         [Trait("Category", "Slow")]
         public void MissedDihedralTarget_RunsOnceMoreWithASmootherField_AndKeepsTheBetterResult()
@@ -162,8 +162,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(check.WorstMinDihedral, hard.Targets.WorstMinDihedral);
         }
 
-        // Slow: two full runs of the retry on one instance (the shared first and the reuse), split from the test above, 12.7 s alone locally,
-        // about 5.7 s on CI (#2035)
+        // Slow: two full runs of the retry on one instance (the shared first and the reuse), split from the test above, about 5.7 s alone on
+        // CI (locally 12.7 s, on a box about 2.2 times slower than CI, #2035)
         [Fact]
         [Trait("Category", "Slow")]
         public void MissedDihedralTarget_Reuse_SameInstanceGivesTheSameResult()
