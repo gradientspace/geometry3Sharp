@@ -89,7 +89,7 @@ namespace geometry3Sharp.Tests
         // first set (Generate; 0.85 s on average with the repeated runs and the frames, up to 13 s with MeshOffset on a large input: about 14
         // minutes, at most 25), then 500 chains over both sets (GenerateExtended; 0.73 s on average over 300 chains, up to 13 s: about 6 minutes) until the 40
         // minutes (measured locally: both parts, 1500 chains, in 14.4 minutes). Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles); #2063 (QuadRemesher on a
-        // coarse open mesh, not judged until fixed: QuadRemeshStep.JudgeOpenCoverage)
+        // coarse open mesh: fixed, QuadRemeshStep.JudgeOpenCoverage)
         [Fact]
         [Trait("Category", "Nightly")]
         public void Nightly_FixedSeedBudget()
@@ -159,17 +159,18 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void QuadRemesh_JudgesTheCoverage_TheOpenInputOnceIssue2063IsFixed()
+        public void QuadRemesh_JudgesTheCoverageOfAnOpenInput_Issue2063()
         {
-            // #2063: on the coarse open patch the step's target 0.085 of the extent gives Success with 1 face (0.4 % of the area). Not judged by
-            // default until #2063 is fixed; with JudgeOpenCoverage the step fails on it (the fix sets the default)
-            var chain = PipelineChain.Parse("patch 8 3 | QuadRemesh 3");
-            Assert.Null(PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 }));
-            var steps = PipelineFuzzer.AllSteps.Select(s => s is QuadRemeshStep ? new QuadRemeshStep { JudgeOpenCoverage = true } : s).ToList();
-            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0, Steps = steps });
-            Assert.NotNull(f);
-            Assert.Equal("status", f.Kind);
-            Assert.Contains("covers", f.Detail);
+            // #2063: on the coarse open patch the step's targets of 0.085 to 0.09 of the extent gave Success with 1 to 7 faces (0.4 to 2.8 % of
+            // the area). The step judges an open input's coverage by default now, and the chains pass, also in the frame each step draws
+            Assert.True(new QuadRemeshStep().JudgeOpenCoverage);
+            foreach (string text in new[] { "patch 8 3 | QuadRemesh 3", "patch 8 3 | QuadRemesh 5", "patch 8 3 | QuadRemesh 7" }) {
+                PipelineChain chain = PipelineChain.Parse(text);
+                PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 });
+                Assert.True(f == null, text + ": " + f);
+                PipelineFailure framed = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 1 });
+                Assert.True(framed == null, text + " in its frame: " + framed);
+            }
         }
 
         // ------------------------------------------------------------------ the chain text and the generator
