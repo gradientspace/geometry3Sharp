@@ -89,6 +89,10 @@ Research or not scheduled (not built without a new decision):
   f-40 1.42x reached). About 5 vertices per octave against the reference's 2.7, so closing it needs a different placement
   strategy. Further options (a size function, one point per ring, quadtree meshing, smoothing) recorded, not scheduled
   (off-centres, Üngör 2004, are already the default split point; Erten / Üngör 2007's candidates are grading step 2).
+  **Reopened 2026-11-30 (owner priority):** step 0 benchmark `angles` (#1980), design note with three routes (#1984,
+  [MESHING2D_GRADED_SEEDING.md](../design/MESHING2D_GRADED_SEEDING.md)); route (c) built as the opt-in `QualityMesh2.CoarseningRounds`
+  (removal, the (2,1) move, ODT smoothing): f-11/a 1.12x, f-11/b 0.95x, f-40 1.12x the reference rows, 0.2-0.4x master at 30/33°.
+  Open: corpus sample and Herne times for the stop rule; a default change is an owner decision in its own PR.
 - **<= 2x the fork's mesher-only time: closed (owner 2026-11-16)**, like the boolean's 2x target (80 % rule): after #384
   about 2.7-2.8x on cq 373600 q30 and about 3.4x on q20; the SplitTriangle breakdown (#909, 2026-11-15) shows only 6-9 %
   left without changing the output, and more needs output changes. Fewer triangles stay the route if a use case asks.

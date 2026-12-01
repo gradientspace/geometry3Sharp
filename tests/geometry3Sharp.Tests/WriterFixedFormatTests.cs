@@ -102,6 +102,7 @@ namespace geometry3Sharp.Tests
 
         static string[] Lines(string text) => text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
 
+        // Guide claim: file-formats#precision
         [Fact]
         public void Off_UtmPositions_ReadBackBitForBit()
         {

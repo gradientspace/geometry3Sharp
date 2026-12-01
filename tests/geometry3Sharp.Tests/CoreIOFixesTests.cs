@@ -43,6 +43,7 @@ namespace geometry3Sharp.Tests
 
         // ---------------------------------------------------------------- HBitArray
 
+        // Guide claim: file-formats#triangle-mesh
         [Fact]
         public void HBitArray_ClearingOneBit_KeepsOtherBitsOfSameBlockEnumerable()
         {

@@ -37,6 +37,9 @@ namespace gs
     /// open boundary edges), and the returned world-coordinate mesh is verified closed, 2-manifold, positively oriented,
     /// and free of degenerate triangles and crossing self-intersections (exact touching contacts where offset shells meet
     /// are split into manifold pairs and counted in <see cref="Contacts"/>).
+    /// Cost: all offset polyhedra enter one exact arrangement. Where Distance exceeds the local thickness of a finely
+    /// tessellated sharp feature (eg Inward on a needle-like cone tip), all n polyhedra around it overlap and the time grows
+    /// as n^3 (#1806); <see cref="MaxPieces"/> refuses such inputs early with <see cref="OffsetStatus.BudgetExceeded"/>.
     /// Usage: set the fields, call <see cref="Compute"/>, and read <see cref="Result"/> and <see cref="Status"/>.
     /// <see cref="Compute"/> can be called repeatedly on the same instance after changing parameters.
     /// </summary>
@@ -67,14 +70,19 @@ namespace gs
             NotClosed = 2,
             /// <summary> Outward or Inward mode was requested on a closed mesh with an inside-out shell. </summary>
             InsideOut = 3,
-            /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, or MiterLimit outside [1, 1e4]. </summary>
+            /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, MiterLimit outside [1, 1e4], or negative MaxPieces. </summary>
             InvalidParameters = 4,
-            /// <summary> Inward inset consumed the entire solid cleanly (empty result). </summary>
+            /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
             /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
-            Cancelled = 7
+            Cancelled = 7,
+            /// <summary>
+            /// <see cref="MaxPieces"/> is positive and the exact boolean of the offset polyhedra would have more pieces than
+            /// that (found before its triangulation; <see cref="Error"/> names the predicted count). <see cref="Result"/> is null.
+            /// </summary>
+            BudgetExceeded = 8
         }
 
         /// <summary> Input mesh (never modified). Isolated vertices are ignored; coincident vertices are welded by exact position. </summary>
@@ -90,6 +98,19 @@ namespace gs
         public double MiterLimit = 4.0;
         /// <summary> Strict safe rounding and world-coordinate cleanliness verification (default true). </summary>
         public bool SafeRounding = true;
+        /// <summary>
+        /// Optional budget of the exact boolean of the offset polyhedra: the largest number of arrangement pieces
+        /// (<see cref="ExactMeshBoolean.MaxPieces"/>) it takes on. With more, <see cref="Compute"/> stops before the
+        /// triangulation and returns <see cref="OffsetStatus.BudgetExceeded"/> (no partial result). 0 (the default): no limit,
+        /// the result is the same as without this option. Must not be negative.
+        /// The cost of the boolean grows with the pieces. For most inputs they grow about linearly with the triangle count, but
+        /// where <see cref="Distance"/> exceeds the local thickness of a finely tessellated sharp feature (an <see cref="OffsetModes.Inward"/>
+        /// inset of a needle-like cone tip), every face polyhedron around it overlaps every other and the pieces grow as n^3:
+        /// for a cone of radius 1 and tip radius 0.01, inset by 0.05, 8 / 16 / 24 / 32 slices give about 25 thousand / 190
+        /// thousand / 640 thousand / 1.5 million pieces and 0.75 / 6 / 21 / 50 s (#1806). A budget of a few hundred thousand
+        /// pieces refuses such inputs within about a second.
+        /// </summary>
+        public long MaxPieces = 0;
         /// <summary> Optional cancellation token propagated through polyhedron generation and <see cref="ExactMeshBoolean"/>, and checked around world-space rounding repair. </summary>
         public CancellationToken Cancellation = CancellationToken.None;
 
@@ -126,7 +147,10 @@ namespace gs
             return status;
         }
 
-        /// <summary> Computes the mitered offset or thickened shell. Returns true on Success (or Empty for Inward). </summary>
+        /// <summary>
+        /// Computes the mitered offset or thickened shell. Returns true on Success, and also on Empty (Inward only: the inset consumed the
+        /// whole solid, Result is an empty mesh), so Compute() is not Status == Success here. MeshOffset differs: its Empty returns false.
+        /// </summary>
         public bool Compute()
         {
             Result = null;
@@ -154,6 +178,10 @@ namespace gs
             }
             if (!MathUtil.IsFinite(MiterLimit) || !(MiterLimit >= 1.0) || MiterLimit > MaxMiterLimit) {
                 fail(OffsetStatus.InvalidParameters, "MiterLimit must be finite and in [1, 1e4]");
+                return false;
+            }
+            if (MaxPieces < 0) {
+                fail(OffsetStatus.InvalidParameters, "MaxPieces must not be negative");
                 return false;
             }
 
@@ -321,7 +349,7 @@ namespace gs
                         if (Mode == OffsetModes.Inward && worldRepairOk) {
                             Result = new DMesh3();
                             Status = OffsetStatus.Empty;
-                            RoundingClean = true;
+                            RoundingClean = booleanRoundingClean;       // (as the other Empty path; it was true whatever the boolean's rounding, #1786)
                             return true;
                         }
                         fail(OffsetStatus.Failed, "rounding repair left an empty mesh");
@@ -580,13 +608,27 @@ namespace gs
                 }
             }
 
-            // 2b. Non-manifold convex edge sectors (> pi exterior on +n, > pi interior on -n).
+            // 2b. Non-manifold edge sectors: > pi interior on -n (Inward), > pi exterior on +n (DoubleSided), and in Outward mode the material sectors < pi, each the
+            // convex edge of its own solid (#1956: the union of the offsets of the solids; no wedge across a gap between two solids).
             for (int si = 0; si < nonManifoldSectors.Count; ++si) {
                 if (is_cancelled()) { fail(OffsetStatus.Cancelled, "cancelled"); return false; }
                 var s = nonManifoldSectors[si];
                 if (patchId[s.triA] == patchId[s.triB])
                     continue;
-                if (s.isExterior && doPos) {
+                if (s.ownConvex) {
+                    // Outward: the offset of the input is the union of the offsets of its solids (also where solids touch along an edge): each
+                    // material sector of less than pi has the miter wedge of its own two faces, as a manifold convex edge
+                    if (Mode == OffsetModes.Outward && doPos
+                        && emit_edge_wedge(combined, workVerts[s.uRef], workVerts[s.vRef], s.uRef, s.vRef, workVerts[s.oppA],
+                            faceNormal[s.triA], faceNormal[s.triB], dWork, MiterLimit, isNegSide: false, s.triA, s.triB,
+                            vertUmbrellas, vertTriToUmb, faceNormal, out var ownBevel)) {
+                        polyCount++;
+                        record_vertex_convex_edge(vertPosConvexEdges, s.uRef, s.vRef, s.triA, s.triB, ownBevel, partnerNormal: null);
+                    }
+                    continue;
+                }
+                // (Outward: no wedge across the gap between two solids, that is the offset of the solids merged, not their union)
+                if (s.isExterior && doPos && Mode != OffsetModes.Outward) {
                     if (emit_edge_wedge(combined, workVerts[s.uRef], workVerts[s.vRef], s.uRef, s.vRef, workVerts[s.oppA],
                         faceNormal[s.triA], faceNormal[s.triB], dWork, MiterLimit, isNegSide: false, s.triA, s.triB,
                         vertUmbrellas, vertTriToUmb, faceNormal, out var bevelPlane)) {
@@ -656,6 +698,7 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
+                    MaxPieces = MaxPieces,
                     Cancellation = Cancellation
                 };
             } else if (Mode == OffsetModes.Inward) {
@@ -665,6 +708,7 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
+                    MaxPieces = MaxPieces,
                     Cancellation = Cancellation
                 };
             } else {
@@ -673,6 +717,7 @@ namespace gs
                     StrictRounding = SafeRounding,
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
+                    MaxPieces = MaxPieces,
                     Cancellation = Cancellation
                 };
             }
@@ -680,6 +725,12 @@ namespace gs
             bool booleanOk = booleanOp.Compute();
             if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
                 fail(OffsetStatus.Cancelled, "cancelled during exact boolean");
+                return false;
+            }
+            if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) {
+                fail(OffsetStatus.BudgetExceeded, "the exact boolean of the offset polyhedra would have "
+                    + (booleanOp.Counts.TryGetValue("predicted_pieces", out long predicted) ? predicted.ToString(System.Globalization.CultureInfo.InvariantCulture) : "more")
+                    + " pieces, more than MaxPieces = " + MaxPieces.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 return false;
             }
 
@@ -851,6 +902,8 @@ namespace gs
         {
             public int uRef, vRef, triA, triB, oppA;
             public bool isExterior;
+            // a material sector of less than pi between two faces of one solid (Outward mode): the convex edge of that solid alone
+            public bool ownConvex;
         }
 
         struct ConvexEdgeInfo
@@ -1550,7 +1603,7 @@ namespace gs
         /// <summary>
         /// Sorts an even-valence non-manifold edge cyclically using exact Orient3d radial order, arranges same-ray
         /// coplanar opposite-winding ties to alternate cleanly with their cyclic neighbors (handling both touching
-        /// exterior solids and cavity-touching-wall edges), links interior umbrella pairs, and collects &gt; pi sectors.
+        /// exterior solids and cavity-touching-wall edges), links interior umbrella pairs, and collects the &gt; pi sectors and the material sectors &lt; pi (own convex edges, #1956).
         /// </summary>
         static void collect_nonmanifold_sectors(Vector3d[] workVerts, Vector3d[] faceNormals, int uRef, int vRef,
             List<HalfEdgeInc> inc, Dictionary<long, List<int>> vertTriAdj, List<NonManifoldSector> sectorsOut)
@@ -1639,6 +1692,11 @@ namespace gs
                     if (sectorOverPi) {
                         sectorsOut.Add(new NonManifoldSector {
                             uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false
+                        });
+                    } else if (sectorOrient > 0) {
+                        // (#1956) a material sector of less than pi: a convex edge of its own solid, as a manifold edge of two faces
+                        sectorsOut.Add(new NonManifoldSector {
+                            uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false, ownConvex = true
                         });
                     }
                 } else if (curFwd && !nxtFwd) {
@@ -1956,6 +2014,7 @@ namespace gs
                 for (int p = 1; p < profile.Count; ++p) {
                     if (n.Dot(profile[p]) > tol) {
                         violated = true;
+                        // Stryker disable once Statement: violated is already true, so the remaining profile points cannot change it
                         break;
                     }
                 }
@@ -1966,6 +2025,7 @@ namespace gs
                         if (clipPlanes[c].n.Dot(n) > CoplanarDotThreshold
                             && Math.Abs(n.Dot(vPos - clipPlanes[c].origin) + (d - clipPlanes[c].offset)) <= 1e-9 * d) {
                             dup = true;
+                            // Stryker disable once Statement: dup is already true; the remaining planes cannot unset it
                             break;
                         }
                     }
@@ -1986,6 +2046,7 @@ namespace gs
         {
             // 1. Collect deduplicated face normals and extra bevel/partner planes for this umbrella.
             var normals = new List<Vector3d>(umbrella.Count);
+            // Stryker disable once Arithmetic: initial capacity only
             var planes = new List<(Vector3d n, double rhs)>(umbrella.Count * 2 + 4);
             Vector3d vPos = workVerts[v];
             Vector3d normalSum = Vector3d.Zero;
@@ -2007,6 +2068,7 @@ namespace gs
                 return false;
 
             // Collect incident edge directions first so they can also supply a strict supporting axis for acute corners.
+            // Stryker disable once Arithmetic: initial capacity only
             var rawEdgePlanes = new List<(Vector3d dir, double rhs, double maxLenNorm)>(umbrella.Count + 2);
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
@@ -2120,6 +2182,7 @@ namespace gs
                     Vector3d p = poly.Verts[preUsed[i]];
                     if (nAvg.Dot(p) > miterLimit * (1.0 + 1e-5)) {
                         exceedsAlongAxis = true;
+                        // Stryker disable once Statement: exceedsAlongAxis is already true; the remaining vertices cannot unset it
                         break;
                     }
                 }
@@ -2222,7 +2285,8 @@ namespace gs
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
                 for (int k = 0; k < 3; ++k) {
-                    int w = k == 0 ? f.a : (k == 1 ? f.b : f.c);
+                    int w = f[k];
+                    // Stryker disable once Statement: for w == v the difference is zero, safe_normalize fails and the condition below is false
                     if (w == v) continue;
                     if (safe_normalize(workVerts[w] - vPos, out Vector3d diffUnit, out _) && rimOut.Dot(diffUnit) > 1e-6)
                         return true;

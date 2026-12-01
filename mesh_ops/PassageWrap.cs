@@ -78,8 +78,8 @@ namespace gs
             /// <summary> a pin's radius is not below the input's clearance from its axis: no wrap with an offset keeps that pin open </summary>
             PinBlockedByInput = 3,
             /// <summary>
-            /// MaxTriangles is set and the estimated size of the wrap at the alpha the pins need (EstimatedTriangles at Alpha) is above it:
-            /// nothing was wrapped (Result is null). The wrap is never coarsened past the pins; the budget or the pins have to change.
+            /// MaxTriangles is set and the estimated size of the wrap at the alpha the pins need (EstimatedTriangles at BoundAlpha), or of a
+            /// fallback wrap (in Error), is above it: Result is null. The wrap is never coarsened past the pins; the budget or the pins have to change.
             /// </summary>
             BudgetExceeded = 4,
             /// <summary> the wrap itself failed (see WrapStatus) </summary>
@@ -104,7 +104,7 @@ namespace gs
         /// without wrapping. It never coarsens alpha past what the pins allow.
         /// </summary>
         public int MaxTriangles = 0;
-        /// <summary> an upper limit of alpha for a finer wrap than the pins need (0 or less = none) </summary>
+        /// <summary> an upper limit of alpha for a finer wrap than the pins need (0 or less = none; NaN is InvalidPins) </summary>
         public double MaxAlphaLimit = 0;
         /// <summary> simplify the wrap within half an offset (MeshRobustRepair.SimplifyAlphaWrap) and keep it if it passes too (default true) </summary>
         public bool Simplify = true;
@@ -297,7 +297,7 @@ namespace gs
             for (int i = 0; i < Pins.Count; ++i) {
                 PassagePin pin = Pins[i];
                 PolylineClearance(inputTree, pin.Axis, 1e-4 * pin.Radius, double.MaxValue, out double lo, out double hi, CancelF);
-                if (CancelF()) { Status = PassageStatus.Cancelled; return false; }
+                if (CancelF()) { Status = PassageStatus.Cancelled; Error = "cancelled"; return false; }
                 foreach (Vector3d q in isolated)
                     lo = Math.Min(lo, PolylineDistance(pin.Axis, q));
                 results[i] = new PassagePinResult { InputClearance = lo };
@@ -325,14 +325,15 @@ namespace gs
 
             double alpha = bound * FirstAlphaScale;
             for (int step = 0; step <= MaxFallbackSteps; ++step, alpha *= FallbackFactor) {
-                if (CancelF()) { Status = PassageStatus.Cancelled; return false; }
+                if (CancelF()) { Status = PassageStatus.Cancelled; Error = "cancelled"; return false; }
                 if (step > 0 && MaxTriangles > 0) {
-                    // a fallback wrap is finer: the budget holds for it too (Result stays the last wrap that failed the check)
+                    // a fallback wrap is finer: the budget holds for it too. As documented, BudgetExceeded leaves no Result (it kept the last
+                    // wrap that failed the check, and EstimatedTriangles became the fallback's estimate instead of the one at BoundAlpha, #1786)
                     double est = estimate(alpha, true);
                     if (est > MaxTriangles) {
                         Status = PassageStatus.BudgetExceeded;
                         Error = "fallback at alpha " + alpha + " is estimated at " + est.ToString("F0") + " triangles, budget " + MaxTriangles;
-                        EstimatedTriangles = est;
+                        Result = null;
                         return false;
                     }
                 }
@@ -341,7 +342,7 @@ namespace gs
                 bool ok = wrap.Compute();
                 WrapStatus = wrap.Status;
                 WrapCounts = new Dictionary<string, long>(wrap.Counts);
-                if (wrap.Status == MeshAlphaWrap.WrapStatus.Cancelled) { Status = PassageStatus.Cancelled; return false; }
+                if (wrap.Status == MeshAlphaWrap.WrapStatus.Cancelled) { Status = PassageStatus.Cancelled; Error = "cancelled"; return false; }
                 if (wrap.Result == null || !(ok || wrap.Status == MeshAlphaWrap.WrapStatus.PointLimitReached)) {
                     Status = PassageStatus.WrapFailed;
                     Error = wrap.Error ?? wrap.Status.ToString();
@@ -509,7 +510,7 @@ namespace gs
             if (Mesh == null || Mesh.TriangleCount == 0) { Error = "no input triangles"; return PassageStatus.InvalidInput; }
             foreach (int v in Mesh.VertexIndices()) {
                 Vector3d p = Mesh.GetVertex(v);
-                if (double.IsNaN(p.x + p.y + p.z) || double.IsInfinity(p.x + p.y + p.z)) { Error = "non-finite input coordinates"; return PassageStatus.InvalidInput; }
+                if (!p.IsFinite) { Error = "non-finite input coordinates"; return PassageStatus.InvalidInput; }      // (per component: the sum of finite large ones overflowed)
             }
             // the alpha wrap supports nonzero coordinates with a magnitude in [2^-128, 2^128] only (MeshAlphaWrap): refuse
             // such input here at once, not as a late WrapFailed (the wrap's extent rule, 2^-40 of the largest magnitude, is left to the wrap)
@@ -526,10 +527,11 @@ namespace gs
                 if (pin == null || pin.Axis == null || pin.Axis.Count == 0) { Error = "pin " + i + " has no axis"; return PassageStatus.InvalidPins; }
                 if (!(pin.Radius > 0) || double.IsInfinity(pin.Radius)) { Error = "pin " + i + ": the radius must be positive and finite"; return PassageStatus.InvalidPins; }
                 foreach (Vector3d p in pin.Axis)
-                    if (double.IsNaN(p.x + p.y + p.z) || double.IsInfinity(p.x + p.y + p.z) || p.MaxAbs > 1e100) { Error = "pin " + i + ": non-finite axis point or above 1e100"; return PassageStatus.InvalidPins; }
+                    if (!p.IsFinite || p.MaxAbs > 1e100) { Error = "pin " + i + ": non-finite axis point or above 1e100"; return PassageStatus.InvalidPins; }
             }
             if (!(OffsetRatio >= 3) || double.IsInfinity(OffsetRatio)) { Error = "OffsetRatio must be at least 3"; return PassageStatus.InvalidPins; }
             if (!(FallbackFactor > 0 && FallbackFactor < 1) || MaxFallbackSteps < 0) { Error = "bad fallback options"; return PassageStatus.InvalidPins; }
+            if (double.IsNaN(MaxAlphaLimit)) { Error = "MaxAlphaLimit is NaN (0 or less = no limit)"; return PassageStatus.InvalidPins; }      // (it was ignored, #1786)
             return PassageStatus.Success;
         }
     }

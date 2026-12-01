@@ -277,6 +277,78 @@ namespace gs
         // (without it the manifold step moves the cells with box corners inside, which is what failed)
         bool forceRefineNonManifold;
 
+        /// <summary>
+        /// Opt-in (default false; off, Compute() is the one before, bit for bit): snap the result back onto the input (issue #1478). After a
+        /// successful wrap, every result vertex moves to its nearest point on the input triangles, as far as an exact check of its one ring
+        /// allows: no degenerate triangle (the threshold of MeshRobustRepair.NotCleanReason), no flipped triangle, no self-intersection
+        /// (exact). A refused move is tried at 1/2, 1/4 and 1/8 of the way, up to four rounds; serial and in a fixed order, so the result does
+        /// not depend on MaxThreads. The result stays closed, 2-manifold, consistently oriented and free of self-intersections (by induction
+        /// over the checked moves) and keeps the wrap's topology.
+        /// <para>What it gives up: the input is no longer strictly inside, the result no longer keeps the Offset from the input and it
+        /// touches the input at every moved vertex (the guarantees of the class doc on the input, the offset band and the separation do
+        /// not hold for the snapped result). The triangle shape is not kept either: at sharp convex edges of the input the wrap's rounding
+        /// strip is flattened onto the edge, into slivers (measured on 66 procedural configurations, median: triangles with a smallest angle
+        /// below 5 degrees 0.5 % -> 4.2 %, with a largest above 170 degrees 0.2 % -> 2.9 %, the smallest angle down to about 0); the angle
+        /// bound of the class doc does not hold. SnapReport measures the result's angles.</para>
+        /// <para>What it gains: the offset error leaves most of the surface (median 98 % of the vertices on the input; accuracy spikes: the
+        /// median sample distance from 1e-3 to about 1e-9 of the diagonal at Alpha = diagonal / 100, Offset 1e-3). What it does not change:
+        /// the worst point; concavities and gaps the ball did not enter stay bridged (the Alpha floor), and at sharp convex edges a share of
+        /// the Offset remains. The replacement guarantee is SnapReport: a certified two-sided Hausdorff interval between the snapped result
+        /// and the input triangles. Input points without triangles are not snap targets (an input of points only is not moved). The
+        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. The snap pass is serial; the Hausdorff report runs
+        /// MeshHausdorffDistance's own parallel loops whatever MaxThreads is (its result does not depend on the threads). Guide:
+        /// docs/guides/repair-and-wrapping.md.</para>
+        /// </summary>
+        public bool SnapToInput = false;
+
+        /// <summary> the report of SnapToInput (null unless the snap ran in the last Compute()) </summary>
+        public sealed class SnapToInputReport
+        {
+            /// <summary> vertices of the result; those that reached their nearest input point, moved part of the way, or stayed </summary>
+            public int Vertices, MovedFully, MovedPartly, NotMoved;
+            /// <summary> trial moves refused, by the first check that refused them (a vertex has up to four trials per round) </summary>
+            public int RefusedDegenerate, RefusedFlip, RefusedIntersection;
+            /// <summary>
+            /// two-sided Hausdorff distance between the snapped result and the input triangles (MeshHausdorffDistance, Symmetric, with
+            /// CertifiedUpper: the interval contains the exact distance, rounding included). HausdorffConverged: the interval is narrower
+            /// than HausdorffTolerance; if not (the subdivision budget ran out: min(64 T, 2^19) subdivisions for T triangles of both meshes, a
+            /// ceiling that bounds the report's time, so on large wraps the interval is not narrowed and HausdorffConverged is false),
+            /// HausdorffUpper is still a certified upper bound, only looser; it can be double.MaxValue where a triangle's bound could not be
+            /// resolved before the budget ran out (rounding in a degenerate triangle). NaN if the distance could not be computed (no input
+            /// triangles). The report's parallel loops (MeshHausdorffDistance) do not follow MaxThreads; its result does not depend on the threads.
+            /// </summary>
+            public double HausdorffLower = double.NaN, HausdorffUpper = double.NaN;
+            /// <summary> the tolerance of the Hausdorff interval (0.1 UsedOffset) </summary>
+            public double HausdorffTolerance;
+            public bool HausdorffConverged;
+            /// <summary> the smallest and the largest angle of the result's triangles (degrees), measured, no bound </summary>
+            public double MinAngleDegrees = double.NaN, MaxAngleDegrees = double.NaN;
+            /// <summary> the shares of the result's triangles with a smallest angle below 5 degrees, and with a largest angle above 170 degrees </summary>
+            public double ShareBelow5Degrees = double.NaN, ShareAbove170Degrees = double.NaN;
+            /// <summary> MovedFully / Vertices (1 for a result without vertices) </summary>
+            public double MovedFullyShare { get { return Vertices > 0 ? (double)MovedFully / Vertices : 1; } }
+        }
+
+        /// <summary> output of SnapToInput (null if it did not run) </summary>
+        public SnapToInputReport SnapReport;
+
+        /// <summary> (tests) set up the snap pass before it runs </summary>
+        internal Action<AlphaWrapSnapPass> ConfigureSnap;
+        /// <summary>
+        /// the ceiling of the snap's Hausdorff report: SnapHausdorffBudget(T, this) subdivisions for T triangles of both meshes (tests lower it).
+        /// Measured (net10.0, cloud container, CertifiedUpper): about 15 to 25 us per subdivision, so 2^19 take about 7 to 13 s; the report's own
+        /// pass before the subdivisions (a distance query per vertex and a bound per triangle, in parallel) took 0.25 s for 191k triangles. The
+        /// thin plate of 1e-4 of the diagonal at Alpha = diagonal / 100, Offset 1e-4 (191k triangles) needs 1.36M subdivisions to converge (31 s);
+        /// with the ceiling it gives a certified upper bound of about ten offsets in 8.7 s (benchmarks/WrapAccuracyProbe README)
+        /// </summary>
+        internal int SnapHausdorffMaxSubdivisions = 1 << 19;
+
+        /// <summary> the subdivision budget of the snap's Hausdorff report: min(64 T, ceiling) for T triangles of both meshes </summary>
+        internal static int SnapHausdorffBudget(long triangles, int ceiling)
+        {
+            return (int)Math.Max(1, Math.Min(64 * Math.Max(0, triangles), Math.Max(1, ceiling)));
+        }
+
         /// <summary> return true to cancel (checked during the refinement and the manifold step); null = never </summary>
         public Func<bool> CancelF = () => { return false; };
 
@@ -407,7 +479,11 @@ namespace gs
             UsedThreads = threads;
             team = threads > 1 ? new WorkerTeam(threads) : null;
             try {
-                return compute_with_retry();
+                SnapReport = null;
+                bool ok = compute_with_retry();
+                if (ok && SnapToInput)
+                    ok = snap_to_input();
+                return ok;
             } finally {
                 team?.Dispose();
                 team = null;
@@ -529,6 +605,72 @@ namespace gs
             return Status == WrapStatus.Success;
         }
 
+
+        // SnapToInput: the angle quality of the snapped result (measured, no bound)
+        static void snap_angles(DMesh3 m, SnapToInputReport report)
+        {
+            if (m.TriangleCount == 0)
+                return;
+            double lo = 180, hi = 0;
+            int below = 0, above = 0;
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tv = m.GetTriangle(t);
+                var tri = new Triangle3d(m.GetVertex(tv.a), m.GetVertex(tv.b), m.GetVertex(tv.c));
+                double a = AlphaWrapFeaturePass.MinAngle(tri), b = AlphaWrapFeaturePass.MaxAngle(tri);
+                lo = Math.Min(lo, a); hi = Math.Max(hi, b);
+                if (a < 5) below++;
+                if (b > 170) above++;
+            }
+            report.MinAngleDegrees = lo; report.MaxAngleDegrees = hi;
+            report.ShareBelow5Degrees = (double)below / m.TriangleCount;
+            report.ShareAbove170Degrees = (double)above / m.TriangleCount;
+        }
+
+        // SnapToInput: the snap pass on Result, then the certified Hausdorff report (Status Cancelled and Result null if cancelled)
+        bool snap_to_input()
+        {
+            phaseTimer.Restart();
+            var report = new SnapToInputReport();
+            DMesh3 snapped = new DMesh3(Result, true);
+            // (a cancel seen once stays seen: CancelF need not latch, and a run whose Hausdorff report stopped on it must not read as Success)
+            bool cancelSeen = false;
+            Func<bool> cancel = () => cancelSeen || (cancelSeen = cancelled());
+            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = cancel };
+            ConfigureSnap?.Invoke(pass);
+            if (!pass.Compute() || cancelSeen) {
+                Result = null;
+                Status = WrapStatus.Cancelled;
+                return false;
+            }
+            end_phase("snap");
+            report.Vertices = pass.Vertices; report.MovedFully = pass.MovedFully; report.MovedPartly = pass.MovedPartly; report.NotMoved = pass.NotMoved;
+            report.RefusedDegenerate = pass.RefusedDegenerate; report.RefusedFlip = pass.RefusedFlip;
+            report.RefusedIntersection = pass.RefusedIntersection;
+            snap_angles(snapped, report);
+            report.HausdorffTolerance = 0.1 * UsedOffset;
+            if (Mesh != null && Mesh.TriangleCount > 0 && snapped.TriangleCount > 0) {
+                int budget = SnapHausdorffBudget((long)snapped.TriangleCount + Mesh.TriangleCount, SnapHausdorffMaxSubdivisions);
+                var hd = new MeshHausdorffDistance(snapped, Mesh) {
+                    Symmetric = true, CertifiedUpper = true, Tolerance = report.HausdorffTolerance,
+                    MaxSubdivisions = budget, CancelF = cancel };
+                bool computed = hd.Compute();
+                if (cancelSeen) {
+                    Result = null;
+                    Status = WrapStatus.Cancelled;
+                    return false;
+                }
+                if (computed) {
+                    report.HausdorffLower = hd.LowerBound;
+                    report.HausdorffUpper = hd.UpperBound;
+                    report.HausdorffConverged = hd.Converged;
+                }
+            }
+            end_phase("snap.hausdorff");
+            Counts["snap_moved_fully"] = report.MovedFully;
+            Result = snapped;
+            SnapReport = report;
+            return true;
+        }
 
         const double RangeMin = 2.9387358770557188e-39, RangeMax = 3.402823669209385e38;   // 2^-128, 2^128
 
@@ -3099,7 +3241,8 @@ namespace gs
         /// <summary>
         /// The inside cells of the last successful Compute() as a tetrahedral mesh (docs/design/TET_MESHING.md, stage 0).
         /// The wrap surface is a union of facets of the triangulation, so the inside cells are a valid tetrahedral mesh of the
-        /// wrapped volume whose boundary is exactly Result (same vertex positions, no rounding). Delaunay, positive
+        /// wrapped volume whose boundary is exactly Result (same vertex positions, no rounding; with SnapToInput the boundary is the wrap
+        /// before the snap, not the snapped Result). Delaunay, positive
         /// volumes exactly, but without any quality bound in the interior. Null if there is no successful Result.
         /// </summary>
         public TetMesh3 ExtractTetMesh()

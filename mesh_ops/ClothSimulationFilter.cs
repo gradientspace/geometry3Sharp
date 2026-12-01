@@ -28,11 +28,15 @@ namespace gs
     {
         public IList<Vector3d> Points;
 
-        /// <summary> particle spacing of the cloth (about the point spacing or a bit larger) </summary>
+        // Units (#1786): the defaults of ClothResolution, ClassThreshold, SlopeStep and SlopeStepDown are absolute lengths in
+        // the units of the points, chosen for metres and an airborne cloud of about 1 point per square metre; for another unit or
+        // point spacing, scale all four with the cloud (eg for millimetres multiply them by 1000).
+
+        /// <summary> particle spacing of the cloth (about the point spacing or a bit larger); default 1, a length in the units of the points (metres) </summary>
         public double ClothResolution = 1.0;
         /// <summary> spring relaxation passes per time step (1 soft .. 3 stiff); 2 works for hills and open pits </summary>
         public int Rigidness = 2;
-        /// <summary> points within this vertical distance of the cloth are ground </summary>
+        /// <summary> points within this vertical distance of the cloth are ground; default 0.5, a length in the units of the points (metres) </summary>
         public double ClassThreshold = 0.5;
         /// <summary> iterations after the cloth fell over the whole relief at its maximum speed </summary>
         public int MaxIterations = 500;
@@ -42,11 +46,20 @@ namespace gs
         /// the terrain if it rises there by less than SlopeStep above the settled neighbour (continuous
         /// terrain; objects like buildings and vehicles have larger steps), or falls by less than
         /// SlopeStepDown: objects stand up from the ground, so going down (eg from a crest down a steep
-        /// face) is terrain. 0 = off.
+        /// face) is terrain. 0 = off. Default 1.5, a length in the units of the points (metres).
         /// </summary>
         public double SlopeStep = 1.5;
         /// <summary> see SlopeStep: largest drop per ClothResolution that is still followed (steep faces); a length in the units of the points, like SlopeStep and ClassThreshold: the caller scales it with the cloud (#1854) </summary>
         public double SlopeStepDown = 20;
+        /// <summary>
+        /// Opt-in (#1786): ClothResolution, ClassThreshold, SlopeStep and SlopeStepDown are multiples of the point spacing
+        /// estimated from the cloud (PointSpacing: the median distance to the 6th nearest distinct point divided by sqrt(6 / pi), the side
+        /// of the area per point, as PointCloudNormals.Spacing), not
+        /// lengths: their defaults 1, 0.5, 1.5 and 20 then give the cloth the spacing of the points, and the classification
+        /// scales with the cloud (the same in metres or millimetres, and bit for bit at power-of-two scales). For about one point
+        /// per square metre the spacing is about 1, so the defaults are close to the absolute ones. Off by default.
+        /// </summary>
+        public bool LengthsInPointSpacings = false;
 
         // share of the height difference each of two movable particles moves per relaxation pass
         // (a movable particle next to a settled one moves twice as far), about as in the original CSF
@@ -60,6 +73,11 @@ namespace gs
         public double[,] ClothHeight;
         public Vector2d ClothOrigin;
         public int Iterations;
+        /// <summary> the point spacing the last Compute estimated (LengthsInPointSpacings); 0 when it is off or Compute refused the input
+        /// before the estimate or in it; kept when a later step fails (MaxCells, a cancel) </summary>
+        public double PointSpacing;
+        /// <summary> why the last Compute() returned false (names the option for an invalid one); null after a success </summary>
+        public string Error;
 
 
         /// <summary> largest cloth (particles); Compute fails for larger ones (bounds / ClothResolution) </summary>
@@ -72,11 +90,26 @@ namespace gs
         }
 
 
+        /// <summary>
+        /// Classifies Points. False (and the outputs reset, nothing of an earlier run) for no points, no finite point, a cloth
+        /// larger than MaxCells, a cancel, or invalid options: ClothResolution not finite and positive, TimeStep zero or not finite (it is
+        /// used squared, so a negative step is the positive one), ClassThreshold not finite and non-negative, SlopeStep or SlopeStepDown NaN.
+        /// A negative MaxIterations counts as 0. Error says why it returned false (null Points and a null CancelF are refused there too).
+        /// </summary>
         public bool Compute()
         {
+            // the outputs of an earlier run must not survive a failure (#1786)
+            IsGround = null; ClothHeight = null; ClothOrigin = Vector2d.Zero; Iterations = 0; Error = null; PointSpacing = 0;
+            if (Points == null)
+                return fail("Points is null");
+            if (CancelF == null)
+                return fail("CancelF is null");
             int n = Points.Count;
-            if (n == 0 || ClothResolution <= 0)
-                return false;
+            if (n == 0)
+                return fail("no points");
+            string invalid = InvalidOption();
+            if (invalid != null)
+                return fail(invalid);
 
             // bounds; heights relative to a local reference (UTM). Non-finite points are skipped.
             bool[] valid = new bool[n];
@@ -89,13 +122,36 @@ namespace gs
             int nValid = 0;
             foreach (bool v in valid) if (v) nValid++;
             if (nValid == 0)
-                return false;
-            double r = ClothResolution;
+                return fail("no point is finite");
+            // the lengths, in the units of the points (LengthsInPointSpacings: multiples of the spacing)
+            double unit = 1;
+            if (LengthsInPointSpacings) {
+                var finite = new List<Vector3d>(nValid);
+                for (int k = 0; k < n; ++k) if (valid[k]) finite.Add(Points[k]);
+                unit = PointCloudNormals.EstimateSpacing(finite);
+                if (!(unit > 0) || double.IsInfinity(unit))
+                    return fail("LengthsInPointSpacings: the point spacing could not be estimated (fewer than " + (PointCloudNormals.SpacingNeighbour + 1)
+                        + " different finite points, or their extent is outside the range of doubles)");
+                PointSpacing = unit;
+            }
+            double r = ClothResolution * unit;
+            classThreshold = ClassThreshold * unit; slopeStep = SlopeStep * unit; slopeStepDown = SlopeStepDown * unit;
+            // (the products can overflow or underflow where the options alone are valid: the checks of InvalidOption again)
+            if (!(r > 0) || double.IsInfinity(r))
+                return fail("LengthsInPointSpacings: ClothResolution * PointSpacing must be finite and positive (is " + r + ")");
+            if (double.IsInfinity(classThreshold))
+                return fail("LengthsInPointSpacings: ClassThreshold * PointSpacing must be finite (is " + classThreshold + ")");
+            // a positive option whose product underflows to 0 or a subnormal would switch a step off (SlopeStep) or change the
+            // classification (a zero ClassThreshold) silently
+            string under = underflow("ClothResolution", ClothResolution, r) ?? underflow("ClassThreshold", ClassThreshold, classThreshold) ?? underflow("SlopeStep", SlopeStep, slopeStep)
+                ?? underflow("SlopeStepDown", SlopeStepDown, slopeStepDown);
+            if (under != null)
+                return fail(under);
             const int margin = 2;
-            ClothOrigin = new Vector2d(bounds.Min.x - margin * r, bounds.Min.y - margin * r);
             // eg a 70 km corridor at 1 m: the cloth would not fit in memory (and nx * ny overflows int)
             if (!((Math.Ceiling(bounds.Width / r) + 2 * margin + 1) * (Math.Ceiling(bounds.Height / r) + 2 * margin + 1) <= MaxCells))
-                return false;
+                return fail("the cloth (bounds / ClothResolution) has more than MaxCells = " + MaxCells + " particles");
+            ClothOrigin = new Vector2d(bounds.Min.x - margin * r, bounds.Min.y - margin * r);
             int nx = MathUtil.ToIntSaturating(Math.Ceiling(bounds.Width / r)) + 2 * margin + 1;
             int ny = MathUtil.ToIntSaturating(Math.Ceiling(bounds.Height / r)) + 2 * margin + 1;
             double zref = bounds.Max.z;
@@ -115,7 +171,7 @@ namespace gs
                     collide[c] = zi;
             }
             fill_empty(collide, nx, ny);
-            if (CancelF()) return false;
+            if (CancelF()) { ClothOrigin = Vector2d.Zero; return fail("cancelled"); }
 
             // the cloth starts above the inverted cloud and falls (h decreases) until it touches it
             int N = nx * ny;
@@ -134,10 +190,10 @@ namespace gs
             // plus the steps to fall from the start down to the lowest collision height (deep pits)
             double minCollide = double.MaxValue;
             foreach (double c in collide) minCollide = Math.Min(minCollide, c);
-            int maxIterations = MaxIterations + MathUtil.ToIntSaturating((start - minCollide) / maxSpeed);
+            int maxIterations = (int)Math.Min((long)Math.Max(MaxIterations, 0) + MathUtil.ToIntSaturating((start - minCollide) / maxSpeed), int.MaxValue);
 
             for (Iterations = 0; Iterations < maxIterations; ++Iterations) {
-                if (CancelF()) return false;
+                if (CancelF()) { ClothOrigin = Vector2d.Zero; Iterations = 0; return fail("cancelled"); }
                 // gravity (Verlet)
                 double maxMove = 0;
                 for (int k = 0; k < N; ++k) {
@@ -175,7 +231,7 @@ namespace gs
             // faces). Particles next to settled ones are settled too if the terrain height under them differs
             // from the settled neighbour's by less than SlopeStep (continuous terrain, not an object edge),
             // spreading from particle to particle
-            if (SlopeStep > 0) {
+            if (slopeStep > 0) {
                 Queue<int> queue = new Queue<int>();
                 for (int k = 0; k < N; ++k)
                     if (movable[k] == false) queue.Enqueue(k);
@@ -187,7 +243,7 @@ namespace gs
                         if (m < 0 || movable[m] == false) continue;
                         // inverted heights: collide[m] > collide[k] is a drop in the terrain
                         double rise = collide[k] - collide[m];
-                        if (rise < SlopeStep && -rise < SlopeStepDown) {
+                        if (rise < slopeStep && -rise < slopeStepDown) {
                             h[m] = collide[m];
                             movable[m] = false;
                             queue.Enqueue(m);
@@ -218,14 +274,45 @@ namespace gs
                 // perpendicular to it (the vertical distance overstates it on steep faces, and bilinear
                 // interpolation between nodes on a face is off by more than the threshold). Where the cloth
                 // bridges objects it stays vertical.
-                if (dz > ClassThreshold && settled[i0 + nx * j0] && settled[i0 + 1 + nx * j0] && settled[i0 + nx * (j0 + 1)] && settled[i0 + 1 + nx * (j0 + 1)]) {
+                if (dz > classThreshold && settled[i0 + nx * j0] && settled[i0 + 1 + nx * j0] && settled[i0 + nx * (j0 + 1)] && settled[i0 + 1 + nx * (j0 + 1)]) {
                     double gx = ((1 - ty) * (ClothHeight[i0 + 1, j0] - ClothHeight[i0, j0]) + ty * (ClothHeight[i0 + 1, j0 + 1] - ClothHeight[i0, j0 + 1])) / r;
                     double gy = ((1 - tx) * (ClothHeight[i0, j0 + 1] - ClothHeight[i0, j0]) + tx * (ClothHeight[i0 + 1, j0 + 1] - ClothHeight[i0 + 1, j0])) / r;
                     dz /= Math.Sqrt(1 + gx * gx + gy * gy);
                 }
-                IsGround[k] = dz <= ClassThreshold;
+                IsGround[k] = dz <= classThreshold;
             });
             return true;
+        }
+
+        // the lengths of this Compute, in the units of the points
+        double classThreshold, slopeStep, slopeStepDown;
+
+        // options that give a meaningless classification instead of a refusal: a NaN or zero time step stops the cloth (it never
+        // falls), an infinite resolution makes the cloth origin infinite, a NaN threshold or slope step compares false everywhere
+        // (null when they are valid, else the reason naming the option)
+        string InvalidOption()
+        {
+            bool finitePositive(double x) => x > 0 && !double.IsInfinity(x);
+            if (!finitePositive(ClothResolution)) return "ClothResolution must be finite and positive (is " + ClothResolution + ")";
+            if (!finitePositive(Math.Abs(TimeStep))) return "TimeStep must be finite and not zero (is " + TimeStep + ")";
+            if (!(ClassThreshold >= 0 && !double.IsInfinity(ClassThreshold))) return "ClassThreshold must be finite and non-negative (is " + ClassThreshold + ")";
+            if (double.IsNaN(SlopeStep)) return "SlopeStep is NaN";
+            if (double.IsNaN(SlopeStepDown)) return "SlopeStepDown is NaN";
+            return null;
+        }
+
+        // (null, or the reason: a positive option whose product with the spacing is below the normal doubles)
+        static string underflow(string name, double option, double product)
+        {
+            if (option > 0 && Math.Abs(product) < 2.2250738585072014e-308)
+                return "LengthsInPointSpacings: " + name + " * PointSpacing underflows (is " + product + ")";
+            return null;
+        }
+
+        bool fail(string reason)
+        {
+            Error = reason;
+            return false;
         }
 
         // spring between particles a and b: both movable -> each moves half way, one fixed -> the other moves

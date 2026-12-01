@@ -61,6 +61,7 @@ namespace geometry3Sharp.Tests
             return "c=" + t.Components + ";g=" + string.Join(",", t.ComponentList.Select(c => c.Genus).OrderBy(x => x));
         }
 
+        // Guide claim: contouring-and-offsets#two-level
         [Theory]
         [InlineData(1.5)]
         [InlineData(0.5)]
@@ -211,6 +212,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(first, gen.Mesh));
         }
 
+        // Guide claim: contouring-and-offsets#two-level
         [Fact]
         public void ParallelEqualsSerial_AndRepeats()
         {
@@ -219,6 +221,7 @@ namespace geometry3Sharp.Tests
                 Assert.Equal("", Invariance.Difference(serial, Contour("gyroid", 0.3, Similarity.Identity, true)));
         }
 
+        // Guide claim: contouring-and-offsets#two-level
         [Fact]
         public void SliverGuard_KeepsPlanesOffTheGridNodes()
         {

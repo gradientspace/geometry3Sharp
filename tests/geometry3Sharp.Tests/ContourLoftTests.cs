@@ -207,6 +207,7 @@ namespace geometry3Sharp.Tests
                     yield return new object[] { seed, m, n };
         }
 
+        // Guide claim: contouring-and-offsets#loft
         [Theory]
         [MemberData(nameof(BruteCases))]
         public void MinimumArea_EqualsBruteForce(int seed, int m, int n)
@@ -724,6 +725,7 @@ namespace geometry3Sharp.Tests
             Assert.Null(r.Mesh);
         }
 
+        // Guide claim: contouring-and-offsets#loft
         [Fact]
         public void TwistedBand_IsSelfIntersecting_NotReturned()
         {
@@ -760,6 +762,7 @@ namespace geometry3Sharp.Tests
             return (Star(rand, 23, 0, 0, 0, 2), Star(rand, 14, 1.3, 0.3, -0.2, 1.6));
         }
 
+        // Guide claim: contouring-and-offsets#loft
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Similarity_GivesTheSameBand(string name)

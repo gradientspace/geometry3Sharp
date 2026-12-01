@@ -928,6 +928,16 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void AlphaWrapExample_WrapAndSnap_IsCleanOnTheBox()
+        {
+            MeshAlphaWrap.SnapToInputReport report = AlphaWrapExample.WrapAndSnap(out DMesh3 result);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(result));
+            Assert.True(report.MovedFullyShare > 0.9, "moved fully " + report.MovedFullyShare);
+            Assert.True(report.HausdorffLower <= report.HausdorffUpper && report.HausdorffUpper < 0.01);
+
+        }
+
+        [Fact]
         public void SolidBooleanPipelineExample_CutsWithAnOpenSheet()
         {
             SolidBooleanPipeline pipeline = SolidBooleanPipelineExample.CutWithAnOpenSheet();

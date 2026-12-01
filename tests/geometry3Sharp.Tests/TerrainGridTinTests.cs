@@ -76,6 +76,7 @@ namespace geometry3Sharp.Tests
 
         // ---- the guarantee ----
 
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Theory]
         [InlineData(0.05, false)]
         [InlineData(0.2, false)]
@@ -233,6 +234,7 @@ namespace geometry3Sharp.Tests
             return (g, line);
         }
 
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Theory]
         [MemberData(nameof(SimilarityNames))]
         public void Invariance_ScaleAndTranslation(string name)
@@ -276,6 +278,7 @@ namespace geometry3Sharp.Tests
         }
 
         // (one test of five Compute() calls took 5.9 s in the full run: split in two, #1773)
+        // Guide claim: terrain-and-pointclouds#height-grids
         [Fact]
         public void Compute_Twice_OnOneInstance_GivesTheSameResult()
         {

@@ -7,7 +7,8 @@ using g3;
 
 // Committed benchmark & large-scale differential verifier for Stage 3A (4A-1, ExactMeshBoolean patch cell-graph DFS).
 // Measures per-patch ray casting (4A-1 OFF) vs patch cell-graph DFS (4A-1 ON) on dense104 (12, 24, 48, 96, 192 balls),
-// verifying bit-exact Result equivalence on every run.
+// verifying bit-exact Result equivalence on every run. Two adverse rows follow: many disjoint components (one exact anchor
+// ray per component, so the cell graph saves no rays) and a coplanar grid of face-sharing boxes.
 static class Program
 {
     struct Ball { public Vector3d C; public double R; public Ball(Vector3d c, double r) { C = c; R = r; } }
@@ -37,6 +38,34 @@ static class Program
                 balls.Add(new Ball(c, r));
         }
         return balls.Select(b => MakeSphere(b.C, b.R, edgeVerts)).ToArray();
+    }
+
+    // count meshes, each holding perMesh disjoint spheres; all count * perMesh spheres are pairwise disjoint (one
+    // cell-graph component, hence one anchor ray, per sphere).
+    static DMesh3[] MakeDisjointSpheres(int count, int perMesh, int edgeVerts = 5)
+    {
+        var meshes = new DMesh3[count];
+        int side = (int)Math.Ceiling(Math.Sqrt(count * perMesh));
+        for (int m = 0; m < count; ++m) {
+            var mesh = new DMesh3();
+            var editor = new MeshEditor(mesh);
+            for (int k = 0; k < perMesh; ++k) {
+                int idx = k * count + m;
+                editor.AppendMesh(MakeSphere(new Vector3d(3.0 * (idx % side), 3.0 * (idx / side), 0), 1.0, edgeVerts));
+            }
+            meshes[m] = mesh;
+        }
+        return meshes;
+    }
+
+    // n x n unit boxes, one mesh each, sharing their side faces (coplanar opposite stacks along every inner face).
+    static DMesh3[] MakeBoxGrid(int n)
+    {
+        var meshes = new List<DMesh3>();
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                meshes.Add(new GridBox3Generator { Box = new Box3d(new Vector3d(i + 0.5, j + 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5)), EdgeVertices = 3 }.Generate().MakeDMesh());
+        return meshes.ToArray();
     }
 
     static ulong HashMesh(DMesh3 mesh)
@@ -141,5 +170,7 @@ static class Program
         Console.WriteLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|");
         foreach (int n in sizes)
             RunCase($"dense104_{n}", MakeDense104(n), n >= 96 ? Math.Min(reps, 1) : reps);
+        RunCase("disjoint_3x60", MakeDisjointSpheres(3, 60), Math.Max(reps, 5));
+        RunCase("boxgrid_4x4", MakeBoxGrid(4), Math.Max(reps, 5));
     }
 }

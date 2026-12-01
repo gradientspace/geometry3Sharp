@@ -36,6 +36,8 @@ on:
       - 'intersection/IntrExactBox3.cs'
       - 'intersection/TriangleSeparatingAxes.cs'
       - 'math/ExactRayTriangle.cs'
+      # the double route of IntrRay3Triangle3 with its error bounds (tests/mutation/stryker-mesh-ray-triangle-float.json; not exact code: label `mutation` or master)
+      - 'intersection/IntrRay3Triangle3.cs'
       - 'math/ExactDoubleWord.cs'
       - 'intersection/IntrTriangle3Triangle3.cs'
       - 'math/FixedPoint3.cs'
@@ -83,6 +85,7 @@ on:
       - 'parameterization/MeshParameterization.cs'
       # the exact code of .editorconfig (select_shards.exact_globs; the files without a shard get the notice of `hint`)
       - 'comp_geom/SnapRounding2.cs'
+      - 'comp_geom/QualityMesh2AnglePredicates.cs'
       - 'math/Exact*.cs'
       - 'intersection/ExactTriangleIntersection.cs'
       - 'intersection/TriangleTriangleFilter.cs'

@@ -65,6 +65,7 @@ namespace geometry3Sharp.Tests
 
         // ---------------------------------------------------------------- refinement
 
+        // Guide claim: geodesics-and-uv#refinement
         [Fact]
         public void Refine_ObtuseBoundary_AllCotanWeightsNonNegative()
         {
@@ -161,6 +162,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(r.SkippedTriangles, bad);
         }
 
+        // Guide claim: geodesics-and-uv#refinement
         [Fact]
         public void Refine_InsertionLimit_ReportsStatus()
         {
@@ -178,6 +180,7 @@ namespace geometry3Sharp.Tests
             Assert.True(T.MinAngle() * 180 / Math.PI >= 28 - 1e-9);
         }
 
+        // Guide claim: geodesics-and-uv#intrinsic
         [Fact]
         public void InsertVertex_SplitEdge_KeepGeometryAndSignposts()
         {
@@ -527,6 +530,7 @@ namespace geometry3Sharp.Tests
             Assert.Contains("passes through vertex " + w, cs.Error);
         }
 
+        // Guide claim: geodesics-and-uv#refinement
         [Fact]
         public void VectorHeat_BowtieMesh_Throws()
         {

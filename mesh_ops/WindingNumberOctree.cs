@@ -48,9 +48,9 @@ namespace gs
 
         /// <summary> octree depth; leaf grid is 2^MaxDepth cells along each axis. Ignored if TargetLeafCellSize > 0 </summary>
         public int MaxDepth = 7;
-        /// <summary> if > 0, MaxDepth is chosen so that leaf cells have this size </summary>
+        /// <summary> if > 0, MaxDepth is chosen so that leaf cells have this size; Build throws for +infinity </summary>
         public double TargetLeafCellSize = 0;
-        /// <summary> empty leaf cells kept around the mesh bounds </summary>
+        /// <summary> empty leaf cells kept around the mesh bounds; Build throws for a negative value or one above 2^MaxSupportedDepth (2 * PaddingCells overflowed) </summary>
         public int PaddingCells = 2;
 
         /// <summary>
@@ -81,6 +81,8 @@ namespace gs
         public double LeafCellSize;
         public int LeafCount;
         public List<Vector3i> SurfaceCells = new List<Vector3i>();
+        /// <summary> true if CancelF stopped the last Build / BuildOnGrid: SurfaceCells are then incomplete </summary>
+        public bool Cancelled { get { return cancelled; } }
         public int WindingEvaluations { get { return evaluations; } }
         /// <summary> number of nodes with a known winding number (evaluated or propagated) </summary>
         public int NodeCount { get { return cache == null ? 0 : cache.Count; } }
@@ -122,7 +124,7 @@ namespace gs
 
         /// <summary>
         /// Octree depth needed for leaf cells of the given size over the bounds; int.MaxValue if there is none: the cell is not a
-        /// positive number, or the grid cannot be represented: the nodes origin + i * cell must be separate doubles, so the cell has
+        /// positive finite number, or the grid cannot be represented: the nodes origin + i * cell must be separate doubles, so the cell has
         /// to be at least 2^-46 of the largest coordinate (64 spacings of doubles; below that, neighbouring nodes coincide or are a few
         /// units apart, and the edge between them has no direction: a flat mesh at x = 1.7e69 with a cell of 0.01 gave NaN directions and
         /// an exception in the hidden-edge test)
@@ -131,7 +133,7 @@ namespace gs
         {
             double largest = Math.Max(Math.Max(Math.Abs(bounds.Min.x), Math.Abs(bounds.Max.x)),
                 Math.Max(Math.Max(Math.Abs(bounds.Min.y), Math.Abs(bounds.Max.y)), Math.Max(Math.Abs(bounds.Min.z), Math.Abs(bounds.Max.z))));
-            if (!(cellSize > 0) || !(cellSize >= largest * 1.4210854715202004e-14))
+            if (!(cellSize > 0) || double.IsInfinity(cellSize) || !(cellSize >= largest * 1.4210854715202004e-14))
                 return int.MaxValue;
             double maxDim = Math.Max(bounds.MaxDim, MathUtil.Epsilon);
             double n = maxDim / cellSize + 2 * paddingCells;
@@ -146,6 +148,12 @@ namespace gs
             if (bounds.MaxDim < 0)
                 throw new ArgumentException("WindingNumberOctree: no triangles");
             double maxDim = Math.Max(bounds.MaxDim, MathUtil.Epsilon);
+            // (an infinite cell gave depth 2 and a NaN Origin with no exception, and negative padding put the mesh's min side outside
+            // the grid, #1786)
+            if (double.IsPositiveInfinity(TargetLeafCellSize))
+                throw new ArgumentException("WindingNumberOctree: TargetLeafCellSize is infinite");
+            if (PaddingCells < 0 || PaddingCells > (1 << MaxSupportedDepth))
+                throw new ArgumentException("WindingNumberOctree: PaddingCells " + PaddingCells + " is negative or larger than the largest grid");
             int depth = MaxDepth;
             if (TargetLeafCellSize > 0)
                 depth = RequiredDepth(bounds, TargetLeafCellSize, PaddingCells);
@@ -169,6 +177,11 @@ namespace gs
         {
             if (depth < 1 || depth > MaxSupportedDepth)
                 throw new ArgumentException("WindingNumberOctree: depth " + depth + " is not supported");
+            if (!origin.IsFinite)
+                throw new ArgumentException("WindingNumberOctree: origin is not finite");
+            // (#1786: a NaN, zero, negative or infinite cell built on NaN or coinciding node positions)
+            if (!(leafCellSize > 0) || double.IsInfinity(leafCellSize))
+                throw new ArgumentException("WindingNumberOctree: leaf cell size " + leafCellSize + " is not a positive finite number");
             keepCache = cache != null && origin == Origin && leafCellSize == LeafCellSize && depth == MaxDepth;
             MaxDepth = depth;
             LeafCount = 1 << depth;
@@ -178,6 +191,8 @@ namespace gs
         }
 
         bool keepCache = false;
+        // set by any thread of refine that saw CancelF return true (only ever set to true there, so the writes do not race in effect)
+        volatile bool cancelled = false;
         double cacheIso, cacheMargin;
         bool cacheExact;
 
@@ -210,6 +225,7 @@ namespace gs
             cacheMargin = PropagateMargin;
             cacheExact = UseExactWinding;
 
+            cancelled = false;
             ConcurrentBag<Vector3i> cells = new ConcurrentBag<Vector3i>();
             refine(Vector3i.Zero, LeafCount, cells, 0, null);
             SurfaceCells = cells.ToList();
@@ -373,8 +389,10 @@ namespace gs
         // those instead of querying the tree of the whole mesh.
         void refine(Vector3i min, int size, ConcurrentBag<Vector3i> cells, int level, int[][] tris)
         {
-            if (CancelF())
+            if (CancelF()) {
+                cancelled = true;
                 return;
+            }
             if (RegionF != null && RegionF(min, size) == false)
                 return;
             // input triangles overlapping the cell (slightly enlarged, so triangles exactly on a cell

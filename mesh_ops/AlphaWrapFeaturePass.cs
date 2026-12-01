@@ -684,6 +684,12 @@ namespace gs
             return unit_normal(t, out n) && !ExactTriangleIntersection.IsDegenerate(ref t);
         }
 
+        // (shared with AlphaWrapSnapPass: the same shape checks and grid)
+        internal static bool UnitNormal(Triangle3d t, out Vector3d n) { return unit_normal(t, out n); }
+        internal static double MinAngle(Triangle3d t) { return min_angle(t); }
+        internal static double MaxAngle(Triangle3d t) { return max_angle(t); }
+        internal static TriangleHashGrid BuildGrid(DMesh3 mesh) { return build_grid(mesh); }
+
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
         const double FastScaleMin = 7.888609052210118e-31; // 2^-100
         const double FastScaleMax = 1.2676506002282294e30; // 2^100

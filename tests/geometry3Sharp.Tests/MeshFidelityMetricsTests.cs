@@ -1231,12 +1231,15 @@ namespace geometry3Sharp.Tests
             DMesh3 reference, mesh;
             Pair(out reference, out mesh);
             int total = 0;
-            var counting = new MeshFidelityMetrics(reference, mesh) { CancelF = () => { total++; return false; } };
+            // (fewer samples than the defaults: the cancel points are at the stage boundaries, the same with any positive count, and the
+            // test computes once per point; with the defaults it took 3.6 s alone, #1928)
+            const int surface = 2000, edge = 500, volume = 2000;
+            var counting = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = surface, EdgeSamples = edge, VolumeSamples = volume, CancelF = () => { total++; return false; } };
             Assert.True(counting.Compute());
             Assert.True(total >= 4);
             for (int stop = 1; stop <= total; ++stop) {
                 int calls = 0;
-                var f = new MeshFidelityMetrics(reference, mesh) { CancelF = () => ++calls >= stop };
+                var f = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = surface, EdgeSamples = edge, VolumeSamples = volume, CancelF = () => ++calls >= stop };
                 Assert.False(f.Compute());
                 Assert.True(double.IsNaN(f.Size) && double.IsNaN(f.Chamfer) && double.IsNaN(f.EdgeChamfer) && double.IsNaN(f.OuterShare));
                 Assert.True(f.FScore == null && f.OuterRecall == null && f.EdgeRecall == null && f.OuterEdgeRecall == null && f.NormalsMeshToReference == null);
@@ -1349,24 +1352,31 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Trait("Category", "Slow")]
+        // a quarter of the default samples (the six runs at the defaults took 7 s): still several chunks for the parallel path
+        static MeshFidelityMetrics Fewer(DMesh3 reference, DMesh3 mesh, bool parallel = true, int seed = -1)
+        {
+            var f = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = 12500, EdgeSamples = 2500, VolumeSamples = 25000, Parallel = parallel };
+            if (seed >= 0) f.Seed = seed;
+            return f;
+        }
+
         [Fact]
         public void Determinism_ParallelEqualsSerial_RepeatedRuns()
         {
             DMesh3 reference, mesh;
             Pair(out reference, out mesh);
-            var p = new MeshFidelityMetrics(reference, mesh);
+            var p = Fewer(reference, mesh);
             Assert.True(p.Compute());
-            var s = new MeshFidelityMetrics(reference, mesh) { Parallel = false };
+            var s = Fewer(reference, mesh, parallel: false);
             Assert.True(s.Compute());
             AssertBitEqual(Values(p), Values(s));
             for (int k = 0; k < 3; ++k) {
-                var r = new MeshFidelityMetrics(reference, mesh);
+                var r = Fewer(reference, mesh);
                 Assert.True(r.Compute());
                 AssertBitEqual(Values(p), Values(r));
             }
             // another seed gives other samples, but about the same values
-            var other = new MeshFidelityMetrics(reference, mesh) { Seed = 7 };
+            var other = Fewer(reference, mesh, seed: 7);
             Assert.True(other.Compute());
             Assert.NotEqual(p.Chamfer, other.Chamfer);
             Assert.InRange(other.Chamfer, p.Chamfer * 0.95, p.Chamfer * 1.05);

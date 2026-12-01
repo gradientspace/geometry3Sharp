@@ -12,9 +12,13 @@ namespace g3
     /// upstream), and a ray that starts on the triangle hits it at t = 0. No tolerance: upstream rejected rays within
     /// about 1e-8 of the plane as parallel and rounded edge tests on and near edges either way. RayParameter and TriangleBaryCoords are computed in doubles (the barycentrics clamped into the triangle),
     /// as upstream (with the direction and the edges scaled by powers of two into [1, 2), which leaves them the same doubles where no product
-    /// underflows or overflows, and the same for every 2^k scaling of the input); where that |D . N| is below 2^-900 (a shallow ray or a sliver,
-    /// where the products can be subnormal and 1 / (D . N) can overflow), a scaled component is in the subnormal range, or a quotient is not
-    /// finite, they are the exact quotients, each rounded once (#1686).
+    /// underflows or overflows, and the same for every 2^k scaling of the input); where that D . N has no reliable relative accuracy (a ray within
+    /// about 1e-8 of the triangle's plane, where D . N cancels (#1705), a sliver, |D . N| below 2^-900, where the products can be subnormal and
+    /// 1 / (D . N) can overflow), a scaled component is in the subnormal range, or a quotient is not finite, they are the exact quotients, each
+    /// rounded once (#1686). Where the numerator of t or of a barycentric cancels likewise (an origin near the plane), that value is
+    /// the exact quotient too. On the double route the hit point lies within 2^-23 (|Origin - V0| + t |Direction|) (max norms) of the
+    /// exact one along the ray (plus 2^-1075 |Direction| where t itself is subnormal), and the point of the barycentrics within 2^-21
+    /// (|V1 - V0| + |V2 - V0| + |Origin - V0|) of it (#1705).
     /// </summary>
     public class IntrRay3Triangle3
     {
@@ -94,6 +98,7 @@ namespace g3
         internal static bool Intersects(ref Ray3d ray, ref Vector3d lineDirection, ref Vector3d V0, ref Vector3d V1, ref Vector3d V2, out double rayT)
         {
             double b1, b2;
+            // Stryker disable once Boolean: the barycentrics are not used here; computing them changes neither t nor the result
             return hit(ref ray, ref lineDirection, ref V0, ref V1, ref V2, false, out rayT, out b1, out b2);
         }
 
@@ -147,14 +152,20 @@ namespace g3
             double DdN = Math.Abs(dir.Dot(ref normal));
             double inv = (1) / DdN;
             // The exact quotients instead of the double ones (#1686; the hit implies D . N != 0 exactly, so they exist):
+            // - a shallow ray or a sliver (#1705): D . N cancels. With E1, E2 the rounded differences and N their rounded cross
+            //   product, |fl(D . N) - D . N| <= gamma_7 S + (underflow) <= 8 u S, S = sum |d_i| (|e1_j e2_k| + |e1_k e2_j|) of
+            //   the scaled doubles, u = 2^-53 (Higham 2002, 2.2 and 3.1: two roundings of each edge, the product, the difference,
+            //   the product with d_i and two sums). Where |D . N| < 2^-26 S its relative error can exceed 2^-24: a ray within
+            //   about 1e-8 of the plane, about the rays upstream rejected as parallel;
             // - |D . N| below 2^-900: the products can be subnormal, without relative accuracy, and 1 / DdN can overflow;
             // - a scaled component in the subnormal range (an input whose components span more than about 1000 binades:
             //   the scaling rounded it);
-            // - a double quotient that is not finite (below).
+            // - t's numerator Q . N cancels too where the origin is near the plane (below), and a double quotient that is not finite.
             // Everything is computed from the scaled doubles, the same for every 2^k scaling of the input, so is the route.
-            // (Not covered: a D . N that cancels for a ray within about 1e-16 of a tilted plane is noise far above 2^-900;
-            // a separate issue, since a relative filter changes MeshSheetExtension's grazing walls)
-            if (!(DdN >= ReliableDdN) || has_subnormal(ref dir) || has_subnormal(ref edge1)
+            double S = Math.Abs(dir.x) * (Math.Abs(edge1.y * edge2.z) + Math.Abs(edge1.z * edge2.y))
+                + Math.Abs(dir.y) * (Math.Abs(edge1.z * edge2.x) + Math.Abs(edge1.x * edge2.z))
+                + Math.Abs(dir.z) * (Math.Abs(edge1.x * edge2.y) + Math.Abs(edge1.y * edge2.x));
+            if (!(DdN >= ReliableDdN) || !(DdN >= ShallowRatio * S) || has_subnormal(ref dir) || has_subnormal(ref edge1)
                 || has_subnormal(ref edge2) || has_subnormal(ref diff)) {
                 exact_parameters(ref ray, ref V0, ref V1, ref V2, h == ExactRayTriangle.AtOrigin, bary, out rayT, out b1, out b2);
                 return true;
@@ -162,11 +173,30 @@ namespace g3
             if (h == ExactRayTriangle.AtOrigin) {
                 rayT = 0;
             } else {
+                // t = |Q . N| / |D . N|. |fl(Q . N) - Q . N| <= 9 u SQ + 2^-1070 (as for D . N, with one more rounding of Q =
+                // Origin - V0; the underflow of N's products, at most 2^-1074 each, enters times |q_i|, so it is at most about
+                // 3 2^-1074 (|Q| + 1); the 2^-1070 covers the underflow of the three products q_i N_i, and the rest is absorbed because
+                // it is at most 2^-147 of the right-hand side 2^-24 |Q| DdN >= 2^-924 |Q| below), SQ = sum |q_i| (|e1_j e2_k| + |e1_k e2_j|); with D . N's
+                // relative error of at most 2^-24 (the filter above), |t - t*| <= (9 u SQ + 2^-1070) / DdN + 2^-24 (1 + 2^-22) t* +
+                // 2 u t*. Where (9 u SQ + 2^-1070) |D| <= 2^-24 |Q| DdN (max norms) the hit point therefore lies within
+                // 2^-23 (|Q| + t* |D|) of the exact one along the ray: the double route. Otherwise Q . N cancels to its rounding
+                // against |Q| (an origin near the plane, along a direction whose terms in S are small: a ray along an axis in a
+                // plane through that axis), and the exact quotients
+                double SQ = Math.Abs(diff.x) * (Math.Abs(edge1.y * edge2.z) + Math.Abs(edge1.z * edge2.y))
+                    + Math.Abs(diff.y) * (Math.Abs(edge1.z * edge2.x) + Math.Abs(edge1.x * edge2.z))
+                    + Math.Abs(diff.z) * (Math.Abs(edge1.x * edge2.y) + Math.Abs(edge1.y * edge2.x));
+                if (!within(NumeratorError * SQ, UnderflowError, MaxAbs(ref dir), RelativeError * MaxAbs(ref diff) * DdN)) {
+                    exact_parameters(ref ray, ref V0, ref V1, ref V2, false, bary, out rayT, out b1, out b2);
+                    return true;
+                }
                 rayT = Math.Abs(diff.Dot(ref normal)) * inv;
+                // (a far origin against a small triangle: the scaled diff overflows, SQ is infinite and passes the t gate as inf <= inf, and
+                // t' is not finite: the exact quotients)
                 if (double.IsNaN(rayT) || double.IsInfinity(rayT)) {
                     exact_parameters(ref ray, ref V0, ref V1, ref V2, false, bary, out rayT, out b1, out b2);
                     return true;
-                } else if (scaleExp != 0 || dirExp != 0) {
+                }
+                if (scaleExp != 0 || dirExp != 0) {
                     rayT = ExactPoint3.ScaleB(rayT, dirExp - scaleExp);      // (one rounding, also for a subnormal t)
                     if (double.IsInfinity(rayT))
                         rayT = double.MaxValue;      // (farther than the doubles reach)
@@ -177,7 +207,8 @@ namespace g3
                 double DdQxE2 = Math.Abs(dir.Dot(ref cross));
                 cross = edge1.Cross(ref diff);
                 double DdE1xQ = Math.Abs(dir.Dot(ref cross));
-                if (DdQxE2 + DdE1xQ > DdN) {
+                bool third = DdQxE2 + DdE1xQ > DdN;
+                if (third) {
                     // (rounded past the third edge, where upstream rejected: onto it)
                     double sum = DdQxE2 + DdE1xQ;
                     b1 = DdQxE2 / sum;
@@ -186,9 +217,31 @@ namespace g3
                     b1 = DdQxE2 * inv;
                     b2 = DdE1xQ * inv;
                 }
-                if (double.IsNaN(b1) || double.IsInfinity(b1) || double.IsNaN(b2) || double.IsInfinity(b2)) {
+                // |fl(D . (Q x E2)) - D . (Q x E2)| <= 9 u SB1 + 2^-1070, SB1 = sum |d_i| (|q_j e2_k| + |q_k e2_j|), and so for b2
+                // (E1 x Q, SB2). Where (9 u SB1 + 2^-1070) |E1| <= 2^-24 (|E| + |Q|) DdN (max norms, |E| = max(|E1|, |E2|)), and so
+                // for b2 with |E2|, |b1 - b1*| |E1| <= 2^-24 (|E| + |Q|) + (2^-24 (1 + 2^-22) + 2 u) b1* |E1| <= 2^-22 (|E| + |Q|):
+                // the point of the barycentrics lies within 2^-21 (|E| + |Q|) of the exact hit. Onto the third edge (the sum above
+                // DdN), b1 = n1 / (n1 + n2) moves with n2's error too: |b1 - b1*| <= (e1 + b1* (e1 + e2 + 8 u S)) / DdN, e_i the
+                // numerators' bounds, so there both are gated together, (e1 + e2) |E| <= 2^-24 (|E| + |Q|) DdN, and the same
+                // 2^-22 (|E| + |Q|) holds (a needle near its long edge: n2's error moved b1 by 540 times that, review of #1704/#1705).
+                // Measured along each edge, not in the barycentric itself, so that a needle at a moderate angle stays on the double
+                // route (its short edge's barycentric has the error of the long edge's scale, as before). Otherwise the exact
+                // barycentrics; t stays
+                double SB1 = Math.Abs(dir.x) * (Math.Abs(diff.y * edge2.z) + Math.Abs(diff.z * edge2.y))
+                    + Math.Abs(dir.y) * (Math.Abs(diff.z * edge2.x) + Math.Abs(diff.x * edge2.z))
+                    + Math.Abs(dir.z) * (Math.Abs(diff.x * edge2.y) + Math.Abs(diff.y * edge2.x));
+                double SB2 = Math.Abs(dir.x) * (Math.Abs(edge1.y * diff.z) + Math.Abs(edge1.z * diff.y))
+                    + Math.Abs(dir.y) * (Math.Abs(edge1.z * diff.x) + Math.Abs(edge1.x * diff.z))
+                    + Math.Abs(dir.z) * (Math.Abs(edge1.x * diff.y) + Math.Abs(edge1.y * diff.x));
+                double e1m = MaxAbs(ref edge1), e2m = MaxAbs(ref edge2), scale = (Math.Max(e1m, e2m) + MaxAbs(ref diff)) * DdN;
+                if (!within(NumeratorError * SB1, UnderflowError, e1m, RelativeError * scale)
+                    || !within(NumeratorError * SB2, UnderflowError, e2m, RelativeError * scale)
+                    || (third && !within(NumeratorError * (SB1 + SB2), 2 * UnderflowError, Math.Max(e1m, e2m), RelativeError * scale))
+                    || double.IsNaN(b1) || double.IsInfinity(b1) || double.IsNaN(b2) || double.IsInfinity(b2)) {
                     double t;
-                    exact_parameters(ref ray, ref V0, ref V1, ref V2, h == ExactRayTriangle.AtOrigin, true, out t, out b1, out b2);
+                    // Stryker disable once Boolean: false computes t as well and discards it, the barycentrics are the same
+                    bool skipT = true;
+                    exact_parameters(ref ray, ref V0, ref V1, ref V2, skipT, true, out t, out b1, out b2);      // (skipT: the barycentrics only)
                 }
             }
             return true;
@@ -197,7 +250,28 @@ namespace g3
         // 2^-900: a |D . N| (direction and edges in [1, 2)) at or above it is a normal double whose partial products lose at
         // most 2^-1075 each (a relative 2^-175), and 1 / DdN is finite
         const double ReliableDdN = 1.1830521861667747e-271;      // 2^-900
+        // 2^-26 (#1705): |D . N| at least this fraction of S = sum |d_i| (|e1_j e2_k| + |e1_k e2_j|) (the scaled doubles). Derivation, in the
+        // standard model fl(a op b) = (a op b)(1 + delta), |delta| <= u = 2^-53 (Higham 2002, 2.2), gamma_n = n u / (1 - n u) (3.1): each edge
+        // component is rounded once (V1 - V0), each product of two of them is the exact product times (1 + theta_3), the difference N_i one more
+        // rounding: |fl(N_i) - N_i| <= gamma_4 (|e1_j e2_k| + |e1_k e2_j|); the dot product with D adds a product and two sums, gamma_3 on each
+        // term; so |fl(D . N) - D . N| <= gamma_7 (1 + gamma_4) S < 8 u S (the scaling by powers of two is exact: no component is subnormal
+        // there, and an underflowing product loses at most 2^-1075, below 2^-175 of a DdN >= 2^-900). With DdN >= 2^-26 S the relative error of
+        // D . N is below 8 u 2^26 = 2^-24. Measured (3000 random tilted triangles per angle 2^-k, against the exact quotients): the double
+        // route's t error is about 2^k u, 1.5e-8 at k = 24 and 0.24 at k = 48; with this filter at most 1.5e-8 at every k
+        const double ShallowRatio = 1.4901161193847656e-08;      // 2^-26
+        // the bound of a rounded numerator (Q . N, D . (Q x E2), D . (E1 x Q)): 9 u times its sum of absolute terms, plus 2^-1070 for
+        // the underflow of its products; the double route where that is at most 2^-24 of the denominator (in the units of the bounds above)
+        const double NumeratorError = 9.9920072216264089e-16;    // 9 u = 9 * 2^-53
+        const double UnderflowError = 7.9050503334599447e-323;   // 2^-1070 (16 subnormal units)
+        const double RelativeError = 5.9604644775390625e-08;     // 2^-24
         const double MinNormal = 2.2250738585072014e-308;        // 2^-1022
+
+        // a gate of the double route: (terms + underflow) m <= rhs, the numerator's rounding bound (9 u times its sum of absolute terms, plus
+        // the underflow of its products) against its share of the denominator
+        static bool within(double terms, double underflow, double m, double rhs)
+        {
+            return (terms + underflow) * m <= rhs;
+        }
 
         static bool has_subnormal(ref Vector3d v)
         {
@@ -221,7 +295,9 @@ namespace g3
             var DN = dot(D, N);
             rayT = 0;
             b1 = b2 = 0;
-            if (DN.IsZero) {
+            if (DN.IsZero)
+            // Stryker disable once all: the block is not reached (a hit has D . N != 0: a line parallel to the plane or in it meets no closed triangle)
+            {
                 // (not a hit; not reached)
                 b1 = b2 = 1.0 / 3.0;
                 return;
@@ -265,7 +341,9 @@ namespace g3
                 long bits = BitConverter.DoubleToInt64Bits(pts[i / 3][i % 3]);
                 int e = (int)((bits >> 52) & 0x7FF);
                 long frac = bits & 0xFFFFFFFFFFFFFL;
-                if (e == 0) exp[i] = -1074; else { frac |= 1L << 52; exp[i] = e - 1075; }
+                if (e == 0) exp[i] = -1074; else { frac += 1L << 52; exp[i] = e - 1075; }      // (the hidden bit; bit 52 of frac is clear)
+                // Stryker disable once Equality: bits == 0 is +0, whose sign is not read; and the sign flipped for every coordinate reflects the
+                // ray and the triangle through the origin, which leaves t = -(Q . N) / (D . N) and the barycentric quotients unchanged
                 mant[i] = bits < 0 ? -frac : frac;
                 if (mant[i] != 0) emin = Math.Min(emin, exp[i]);
             }
@@ -274,7 +352,7 @@ namespace g3
                 r[i] = new System.Numerics.BigInteger[3];
                 for (int j = 0; j < 3; ++j) {
                     int k = 3 * i + j;
-                    r[i][j] = mant[k] == 0 ? System.Numerics.BigInteger.Zero : new System.Numerics.BigInteger(mant[k]) << (exp[k] - emin);
+                    r[i][j] = new System.Numerics.BigInteger(mant[k]) << (exp[k] - emin);      // (a zero shifted is zero)
                 }
             }
             return r;
@@ -289,11 +367,23 @@ namespace g3
         static int ScaleExponent(ref Vector3d a, ref Vector3d b, ref Vector3d c)
         {
             double m = Math.Max(MaxAbs(ref a), Math.Max(MaxAbs(ref b), MaxAbs(ref c)));
-            if (!(m > 0) || !(m <= double.MaxValue))
+            // Stryker disable once Logical: m = 0 and a non-finite m exclude each other, and no hit reaches either (a degenerate triangle, a
+            // zero direction and a non-finite coordinate are misses), so every form of the || here returns alike
+            if (m == 0 || double.IsNaN(m) || double.IsInfinity(m))
                 return 0;
             int e = (int)((BitConverter.DoubleToInt64Bits(m) >> 52) & 0x7FF);
-            if (e == 0)
-                e = (int)((BitConverter.DoubleToInt64Bits(m * 18446744073709551616.0) >> 52) & 0x7FF) - 64;      // subnormal
+            if (e == 0) {
+                // (a subnormal m: its exponent from m 2^64)
+                // Stryker disable once Arithmetic,Bitwise: m / 2^64 is 0 and << leaves no exponent field (both give e = -64 below), >>> is >>
+                // for a positive m; e = -64 scales a subnormal triangle by 2^1087 instead of 2^1023 to 2^1074, which keeps its scaled
+                // values normal and their products in range (every subnormal is an integer multiple of 2^-1074, so after either scaling
+                // (at least 2^1023) every nonzero coordinate is at least 2^-51, normal, and m 2^1087 < 2^65 keeps the products in range),
+                // and the scaling is exact and cancels in t and the barycentrics: the same doubles
+                long f = BitConverter.DoubleToInt64Bits(m * 18446744073709551616.0) >> 52;
+                // Stryker disable once Arithmetic: + 64 scales by 2^-128 less, the same doubles for the same reason (the gates are
+                // homogeneous, and DdN stays far above 2^-900 since the D . N filter keeps it above 2^-26 S)
+                e = (int)(f & 0x7FF) - 64;
+            }
             return -(e - 1023);
         }
 

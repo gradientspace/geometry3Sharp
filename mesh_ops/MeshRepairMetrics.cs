@@ -146,12 +146,21 @@ namespace gs
         /// another is flipped too: ComponentsFlippedByNesting, NestingReadingsIoU, #1609) is > 0.5, inside the result likewise. 1 = same
         /// solid. Also returns the parts of the input solid missing in the result (eg lost thin walls) and the result
         /// solid not in the input (eg filled cavities), relative to the input solid. NaN if the input encloses no
-        /// volume (eg a single open sheet), 0 if the input has no triangles, and 0 (missing and extra NaN) if the
-        /// input's solid is too small to be hit by the samples at all (then the result's solid is far larger).
+        /// volume (eg a single open sheet: it has no closed component of nonzero volume either), 0 if the input has no
+        /// triangles, and 0 (missing and extra NaN) if the input's solid is too small to be hit by the samples at all
+        /// (then the result's solid is far larger). If the oriented copy encloses nothing although the input has closed
+        /// components of nonzero volume (far open parts can decide the sign of the whole and turn the closed solids
+        /// inside out, #1932), the result is not accepted by default: the closed components of the input (the welded copy for an unwelded input, as Apply() gives it) count as the solid (ClosedReference:
+        /// without those that a nearly closed open body encloses, each outward unless a cavity of closed components by parity,
+        /// MeshPostRepairCleanup.FindInvertedComponents), and only what the result lacks of it is judged, not its extra volume (open parts may be
+        /// closed in a repair). The returned value is then 1 - the missing share of that solid (not an IoU), missing is that share and extra NaN.
+        /// NaN stays where there are no such closed components, or where they have no solid either.
         /// Estimated from samples random points (fixed seed, so repeatable) in the bounds of the triangles of both
         /// meshes, or, for meshes with up to MaxSampledComponents components, only near the components (where the
         /// winding number can reach 0.5), so components far apart are sampled as densely as a single one; small
-        /// differences are sampling noise.
+        /// differences are sampling noise. Above MaxSampledComponents components, where none of the samples of the whole box lies in the input's
+        /// solid (parts far apart, #1985), they are drawn again in strata, the grid cells at the components and the rest of the box (SampleStrata),
+        /// before the input counts as having no solid.
         /// </summary>
         public static double VolumeIoU(DMesh3 input, DMesh3 result, out double missing, out double extra, int samples = 100000, int seed = 1)
         {
@@ -163,14 +172,109 @@ namespace gs
                 return VolumeIoU(scaled(input, scale), scaled(result, scale), out missing, out extra, samples, seed);
             // the solid the solidify fallback sees: inside-out inputs (winding number -1 inside) count as
             // their solid, not as none
-            input = WindingContouring.OrientedCopy(input);
-            Func<Vector3d, bool> inside = winding_inside(input);
-            double iou = volume_iou(inside, sample_region(input, result), result, out missing, out extra, samples, seed);
-            if (double.IsNaN(iou) && has_solid(inside, input, seed)) {
-                missing = extra = double.NaN;
-                return 0;
+            return volume_iou_oriented(WindingContouring.OrientedCopy(input), input, result, out missing, out extra, samples, seed);
+        }
+
+        // VolumeIoU of an input whose oriented copy is given (original: the input itself, for the closed parts). Without a solid
+        // in the oriented copy (NaN) but with closed parts that no open body encloses, and only then, the reference is the solid of those
+        // closed parts (ClosedReference) and only what the result lacks of it is judged (#1932)
+        static double volume_iou_oriented(DMesh3 oriented, DMesh3 original, DMesh3 result, out double missing, out double extra, int samples, int seed)
+        {
+            Func<Vector3d, bool> inside = winding_inside(oriented);
+            SampleRegion region = sample_region(oriented, result);
+            double iou = volume_iou(inside, region, result, out missing, out extra, samples, seed);
+            if (double.IsNaN(iou)) {
+                if (has_solid(inside, oriented, seed, region)) {
+                    missing = extra = double.NaN;
+                    return 0;
+                }
+                DMesh3 closed = ClosedReference(original);
+                if (closed != null) {
+                    Func<Vector3d, bool> closedInside = winding_inside(closed);
+                    double share = missing_share(closedInside, closed_region(closed), SolidInside(result), samples, seed, false, double.NaN, 0);
+                    if (double.IsNaN(share) == false) {
+                        missing = share;
+                        extra = double.NaN;     // (extra volume is not judged: open parts of the input may be closed in the result)
+                        return 1 - share;
+                    }
+                    if (has_solid(closedInside, closed, seed)) {
+                        missing = extra = double.NaN;
+                        return 0;
+                    }
+                }
             }
             return iou;
+        }
+
+        /// <summary>
+        /// The closed parts of input (the input itself, not its oriented copy) that stand in for its solid where the oriented copy (WindingContouring.OrientedCopy) encloses
+        /// nothing although the input has closed components of nonzero exact volume (#1932: the flux of far open parts decides the sign of the whole
+        /// and turns the closed solids inside out): the closed components, without those that an odd number of nearly closed open components
+        /// enclose (a cavity of an open shell, a solid inside one: their meaning depends on the open body), each outward unless it is a cavity
+        /// of closed components by parity (MeshPostRepairCleanup.FindInvertedComponents), with no global reversal. null if none is left.
+        /// </summary>
+        internal static DMesh3 ClosedReference(DMesh3 input)
+        {
+            return input == null || input.TriangleCount == 0 ? null : MeshPostRepairCleanup.ClosedReference(input);
+        }
+
+        /// <summary>
+        /// The sample region of a closed reference (ClosedReference): the boxes of its connected components, each expanded by 1 % of its diagonal, with
+        /// no cap on their number. (sample_region, made for open surfaces, expands the boxes for their winding margin and falls back to the whole box
+        /// above MaxSampledComponents components: far too sparse here, where the share of the samples in the solid decides how small a missing part can be seen.)
+        /// </summary>
+        internal static SampleRegion closed_region(DMesh3 closed)
+        {
+            var comps = new MeshConnectedComponents(closed);
+            comps.FindConnectedT();
+            var boxes = new List<AxisAlignedBox3d>();
+            foreach (var comp in comps.Components) {
+                var box = AxisAlignedBox3d.Empty;
+                foreach (int tid in comp.Indices)
+                    box.Contain(closed.GetTriBounds(tid));
+                box.Expand(0.01 * box.DiagonalLength);
+                boxes.Add(box);
+            }
+            return boxes.Count == 0 ? new SampleRegion(TriangleBounds(closed)) : new SampleRegion(boxes, true);
+        }
+
+        /// <summary>
+        /// The share of the samples in the solid of the reference (referenceInside, sampled in region, Random(seed)) that lie outside the
+        /// result: what the result lacks of the reference. Extra volume of the result is not judged. NaN if no sample is in the reference.
+        /// maxShare (not NaN): as VolumeIoUAtLeast, samples in rounds, stopping when the Wilson interval (z) of the share lies on one
+        /// side of maxShare. Deterministic (counts only), also in parallel.
+        /// </summary>
+        internal static double missing_share(Func<Vector3d, bool> referenceInside, SampleRegion region, Func<Vector3d, bool> resultInside,
+            int samples, int seed, bool serial, double maxShare, double z)
+        {
+            var rnd = new Random(seed);
+            int done = 0, solid = 0, missing = 0;
+            int round = double.IsNaN(maxShare) ? samples : Math.Max(1, samples / 32);
+            while (done < samples) {
+                int count = Math.Min(samples, done + round) - done;
+                var pts = new Vector3d[count];
+                for (int k = 0; k < count; ++k)
+                    pts[k] = region.Next(rnd);
+                var cls = new byte[count];
+                gParallel.BlockStartEnd(0, count - 1, (start, end) => {
+                    for (int k = start; k <= end; ++k)
+                        if (referenceInside(pts[k]))
+                            cls[k] = (byte)(resultInside(pts[k]) ? 1 : 2);
+                }, 256, serial);
+                foreach (byte c in cls) {
+                    if (c != 0) ++solid;
+                    if (c == 2) ++missing;
+                }
+                done += count;
+                round = done;
+                if (double.IsNaN(maxShare) == false && solid > 0 && done < samples) {
+                    double lo, hi;
+                    wilson(missing, solid, z, out lo, out hi);
+                    if (hi < maxShare || lo > maxShare)
+                        break;
+                }
+            }
+            return solid == 0 ? double.NaN : (double)missing / solid;
         }
 
         /// <summary>
@@ -186,8 +290,10 @@ namespace gs
         /// estimates the same IoU with less variance and fewer samples (docs/design/VOLUME_CHECK_SAMPLING.md).
         /// Otherwise (open meshes) the samples are those of VolumeIoU: with all of them (results close to minIoU) the
         /// answer and iou are those of VolumeIoU.
-        /// iou is the estimate from the samples used; NaN (and true) if the input encloses no volume,
-        /// as VolumeIoU (no solid to compare with); 0 (and false) if its solid is too small to be hit by the samples.
+        /// iou is the estimate from the samples used; NaN (and true) if the input encloses no volume (no solid in its oriented copy
+        /// and no closed component of nonzero volume that no open body encloses, or none with a solid), as VolumeIoU; in the fallback of VolumeIoU
+        /// (#1932: the closed components stand in for an oriented copy without a solid) iou is 1 - the share of their solid that the result lacks,
+        /// true if that share is at most 1 - minIoU; 0 (and false) if its solid is too small to be hit by the samples.
         /// Typically 10-30x cheaper than VolumeIoU for results that clearly agree with the input.
         /// </summary>
         public static bool VolumeIoUAtLeast(DMesh3 input, DMesh3 result, double minIoU, out double iou, int samples = 100000, int seed = 1, double z = 4)
@@ -283,10 +389,70 @@ namespace gs
                 return componentBoxes;
             }
 
+            readonly object gate = new object();
+            bool closedOnly, closedTried;
+            SolidReference closed;
+            DMesh3 original;            // the input itself (the welded copy for an unwelded input, as Apply() gives it; null: none, no closed reference)
+            SolidReference parent;      // the reference this one is the scaled copy of (see VolumeIoUAtLeast), and the factor
+            double parentScale = 1;
+            /// <summary>
+            /// The reference of the closed parts of the input (ClosedReference, from the input itself, not its oriented copy), for the case that this one has no solid at all, or null
+            /// if there are none, or this is already that reference (#1932). Built once (a scaled copy takes that of its parent).
+            /// </summary>
+            internal SolidReference ClosedOnly()
+            {
+                lock (gate) {
+                    if (closedTried == false) {
+                        closedTried = true;
+                        DMesh3 m = null;
+                        if (closedOnly == false) {
+                            if (parent != null)
+                                m = parent.ClosedMeshAtScale(parentScale);
+                            else if (original != null)
+                                m = ClosedReference(original);
+                        }
+                        if (m != null) {
+                            closed = new SolidReference(m, false);
+                            closed.closedOnly = true;
+                        }
+                    }
+                    return closed;
+                }
+            }
+
+            DMesh3 scaledClosed;
+            double scaledClosedScale;
+            bool scaledClosedDone;
+            // ClosedReference of the input, scaled by scale (the checks run on the normalized size, where its volumes and samples are
+            // normal numbers), kept for the next call with the same scale (the results of a repair share one scale)
+            DMesh3 ClosedMeshAtScale(double scale)
+            {
+                lock (gate) {
+                    if (scaledClosedDone == false || scaledClosedScale != scale) {
+                        scaledClosedDone = true;
+                        scaledClosedScale = scale;
+                        scaledClosed = original == null ? null : ClosedReference(scale == 1 ? original : scaled(original, scale));
+                    }
+                    return scaledClosed;
+                }
+            }
+
+            /// <summary> a copy of this reference with every coordinate times scale (a power of two); its closed reference is that of the input, scaled </summary>
+            internal SolidReference Scaled(double scale)
+            {
+                var r = Unoriented(scaled(Mesh, scale));
+                r.parent = this;
+                r.parentScale = scale;
+                r.closedOnly = closedOnly;
+                return r;
+            }
+
             internal SolidReference(DMesh3 input) : this(input, true) { }
 
             SolidReference(DMesh3 input, bool orient)
             {
+                if (orient)
+                    original = input;
                 Mesh = input.TriangleCount > 0 && orient ? WindingContouring.OrientedCopy(input) : input;
                 if (Mesh.TriangleCount > 0)
                     Inside = winding_inside(Mesh, out Tree);
@@ -487,11 +653,12 @@ namespace gs
                 return iou >= minIoU;
             double scale = normalizing_scale(input.Mesh, result.Mesh);
             if (scale != 1)
-                return VolumeIoUAtLeast(SolidReference.Unoriented(scaled(input.Mesh, scale)), SolidReference.Unoriented(scaled(result.Mesh, scale)),
+                return VolumeIoUAtLeast(input.Scaled(scale), SolidReference.Unoriented(scaled(result.Mesh, scale)),
                     minIoU, out iou, samples, seed, z, stats, useCells, childBudget);
             var timer = System.Diagnostics.Stopwatch.StartNew();
             bool atLeast;
             bool sort = stats?.SortSamplesByMorton ?? SortsSamplesByMorton(input.Mesh.TriangleCount, result.Mesh.TriangleCount);
+            SampleRegion sampled = null;        // (the region the estimate sampled, if any: its strata are shared with has_solid)
             if (useCells && result.Mesh.TriangleCount > 0 && input.WindingClosed && result.WindingClosed) {
                 AxisAlignedBox3d root = TriangleBounds(input.Mesh);
                 root.Contain(TriangleBounds(result.Mesh));
@@ -501,6 +668,7 @@ namespace gs
                 // components far apart, the cells at the depth the budget allows can be far larger
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
                 if (cells.SampledVolume > region.Volume()) {
+                    sampled = region;
                     if (stats != null) {
                         stats.CellsRejected = true;
                         stats.BuildTicks = timer.ElapsedTicks;
@@ -525,6 +693,7 @@ namespace gs
                 atLeast = volume_iou_at_least(input.Inside, null, cells, result.Inside, minIoU, out iou, samples, seed, z, stats, sort);
             } else {
                 SampleRegion region = sample_region(input.Mesh, result.Mesh);
+                sampled = region;
                 if (stats != null)
                     stats.BuildTicks = timer.ElapsedTicks;
                 timer.Restart();
@@ -533,9 +702,25 @@ namespace gs
         done:
             if (stats != null)
                 stats.SampleTicks = timer.ElapsedTicks;
-            if (double.IsNaN(iou) && has_solid(input.Inside, input.Mesh, seed)) {
-                iou = 0;
-                return iou >= minIoU;
+            if (double.IsNaN(iou)) {
+                if (has_solid(input.Inside, input.Mesh, seed, sampled)) {
+                    iou = 0;
+                    return iou >= minIoU;
+                }
+                // no solid in the oriented copy, but closed parts (their solids turned inside out by the reversal of the whole, #1932): not accepted
+                // by default; what the result lacks of them is judged (not its extra volume: open parts may be closed in it). iou = 1 - that share
+                SolidReference closed = input.ClosedOnly();
+                if (closed != null) {
+                    double share = missing_share(closed.Inside, closed_region(closed.Mesh), result.Inside, samples, seed, false, 1 - minIoU, z);
+                    if (double.IsNaN(share) == false) {
+                        iou = 1 - share;
+                        return share <= 1 - minIoU;
+                    }
+                    if (has_solid(closed.Inside, closed.Mesh, seed)) {
+                        iou = 0;
+                        return iou >= minIoU;
+                    }
+                }
             }
             return atLeast;
         }
@@ -557,9 +742,12 @@ namespace gs
 
         // the z of each of two intervals that together miss at most as often as one interval at z (Bonferroni: each gets
         // half of the two-sided tail probability erfc(z / sqrt 2)); z = 4 gives about 4.17
-        internal static double BonferroniZ(double z)
+        internal static double BonferroniZ(double z) { return BonferroniZ(z, 2); }
+
+        // the z of each of k intervals that together miss at most as often as one interval at z (each gets 1 / k of the tail)
+        internal static double BonferroniZ(double z, int k)
         {
-            double target = 0.5 * erfc(z / Math.Sqrt(2));
+            double target = erfc(z / Math.Sqrt(2)) / k;
             double lo = z, hi = z + 4;
             for (int i = 0; i < 100; ++i) {
                 double mid = 0.5 * (lo + hi);
@@ -677,6 +865,10 @@ namespace gs
                 stats.IoUHigh = 1 - pLow;
             }
             if (inputSolid == 0 && knownInput == 0) {
+                // (no sample in the input's solid: the strata, as in volume_iou, #1985)
+                SampleStrata strata = cells == null ? region?.Strata : null;
+                if (strata != null)
+                    return strata.VolumeIoUAtLeast(referenceInside, resultInside, minIoU, out iou, samples, seed, z, stats);
                 iou = double.NaN;       // no reference solid (eg a single open sheet): not defined
                 return true;
             }
@@ -752,8 +944,14 @@ namespace gs
                 missing = (double)onlyIn / inputSolid;
                 extra = (double)onlyOut / inputSolid;
             }
-            if (inputSolid == 0)
-                return double.NaN;      // no reference solid (eg a single open sheet): not defined
+            if (inputSolid == 0) {
+                // no sample in the reference's solid: the solid may be too small a share of the region to be hit (parts far apart, #1985); the
+                // strata sample the cells at the components. NaN if they find none either (eg a single open sheet: not defined)
+                SampleStrata strata = region.Strata;
+                if (strata != null)
+                    return strata.VolumeIoU(referenceInside, resultInside, out missing, out extra, samples, seed, serial);
+                return double.NaN;
+            }
             int union = both + onlyIn + onlyOut;
             return (double)both / union;
         }
@@ -774,13 +972,25 @@ namespace gs
 
         // Does the input (with no sample of the IoU in its solid) enclose a volume after all, too small to be hit?
         // Sampled only near the input itself.
-        internal static bool has_solid(Func<Vector3d, bool> inside, DMesh3 input, int seed)
+        // shared: the region the caller's estimate sampled (of input and its result), whose strata, if built, are taken here instead of building
+        // those of input alone again (#1985: the components and a grid of up to 2^21 cells). Their core holds input's components (and the
+        // result's), so its samples reach input's solids as those of input's own strata; the first loop, on input's own region, is as before
+        internal static bool has_solid(Func<Vector3d, bool> inside, DMesh3 input, int seed, SampleRegion shared = null)
         {
             SampleRegion region = sample_region(input, null);
             var rnd = new Random(seed);
             for (int k = 0; k < 4096; ++k)
                 if (inside(region.Next(rnd)))
                     return true;
+            // (then the core of the strata, the cells at the components: in a region far larger than the solids, eg parts far apart, a solid is
+            // too small a share of it to be hit, #1985)
+            // (only where input's own region is the whole-box fallback, as before: a shared region can be that fallback for the result's
+            // components alone)
+            SampleStrata strata = region.StrataSource == null ? null : (shared?.Strata ?? region.Strata);
+            if (strata != null && strata.CoreVolume > 0)
+                for (int k = 0; k < 4096; ++k)
+                    if (inside(strata.NextCore(rnd)))
+                        return true;
             return false;
         }
 
@@ -858,7 +1068,7 @@ namespace gs
             clip.Expand(0.01 * clip.DiagonalLength);
             var boxes = new List<AxisAlignedBox3d>();
             if (component_cover(input, clip, boxes) == false || (result != null && component_cover(result, clip, boxes) == false))
-                return new SampleRegion(clip);
+                return new SampleRegion(clip) { StrataSource = strata_source(clip, input, result) };
             // boxes inside others add nothing to the union (and identical ones would only lower the acceptance rate)
             var kept = new List<AxisAlignedBox3d>();
             for (int i = 0; i < boxes.Count; ++i) {
@@ -869,6 +1079,16 @@ namespace gs
                     kept.Add(boxes[i]);
             }
             return kept.Count == 0 ? new SampleRegion(clip) : new SampleRegion(kept);
+        }
+
+        // the strata of the box of both meshes (SampleStrata), built once on first use, for the whole-box fallback above MaxSampledComponents
+        // components only: the estimators take them only where the region's own samples found no point in the input's solid (#1985). (Up to
+        // MaxSampledComponents components the region is the boxes around them and stays as it was, also where it misses a tiny solid, eg the
+        // cavity of an inside-out oriented copy that the closed-parts fallback of #1932 is meant to judge instead)
+        static Func<SampleStrata> strata_source(AxisAlignedBox3d clip, DMesh3 input, DMesh3 result)
+        {
+            var lazy = new Lazy<SampleStrata>(() => SampleStrata.Build(clip, input, result));
+            return () => lazy.Value;
         }
 
         // adds the boxes around the components of mesh (see sample_region), clipped; false if it has too many components
@@ -971,8 +1191,34 @@ namespace gs
         {
             readonly List<AxisAlignedBox3d> boxes;
             readonly double[] cumulative;
+            readonly List<int>[] earlierOverlaps;     // per box, the boxes before it that meet it (null: test them all)
+            /// <summary>
+            /// the strata of the whole-box fallback of sample_region (above MaxSampledComponents components; null otherwise): taken by the
+            /// estimators only where the region's own samples found no point in the input's solid (#1985)
+            /// </summary>
+            internal Func<SampleStrata> StrataSource;
+            internal SampleStrata Strata => StrataSource?.Invoke();
 
             public SampleRegion(AxisAlignedBox3d box) : this(new List<AxisAlignedBox3d>() { box }) { }
+
+            /// <summary> indexOverlaps: find, per box, the earlier boxes that meet it (a sweep along x), so that many boxes cost a sample only the few it can lie in </summary>
+            public SampleRegion(List<AxisAlignedBox3d> boxes, bool indexOverlaps) : this(boxes)
+            {
+                if (indexOverlaps == false || boxes.Count < 2)
+                    return;
+                earlierOverlaps = new List<int>[boxes.Count];
+                int[] order = Enumerable.Range(0, boxes.Count).OrderBy(i => boxes[i].Min.x).ThenBy(i => i).ToArray();
+                var active = new List<int>();
+                foreach (int i in order) {
+                    active.RemoveAll(j => boxes[j].Max.x < boxes[i].Min.x);
+                    foreach (int j in active)
+                        if (boxes[j].Intersects(boxes[i])) {
+                            int hi = Math.Max(i, j), lo = Math.Min(i, j);
+                            (earlierOverlaps[hi] ?? (earlierOverlaps[hi] = new List<int>())).Add(lo);
+                        }
+                    active.Add(i);
+                }
+            }
 
             public SampleRegion(List<AxisAlignedBox3d> boxes)
             {
@@ -1035,8 +1281,14 @@ namespace gs
                     k = Math.Min(k, boxes.Count - 1);
                     Vector3d p = point(boxes[k], rnd);
                     bool earlier = false;
-                    for (int j = 0; j < k && earlier == false; ++j)
-                        earlier = boxes[j].Contains(p);
+                    if (earlierOverlaps != null) {
+                        List<int> meet = earlierOverlaps[k];
+                        for (int m = 0; meet != null && m < meet.Count && earlier == false; ++m)
+                            earlier = boxes[meet[m]].Contains(p);
+                    } else {
+                        for (int j = 0; j < k && earlier == false; ++j)
+                            earlier = boxes[j].Contains(p);
+                    }
                     if (earlier == false)
                         return p;
                 }

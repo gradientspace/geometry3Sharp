@@ -71,6 +71,7 @@ namespace geometry3Sharp.Tests
             Assert.True(read.HasVertexNormals);
         }
 
+        // Guide claim: file-formats#precision
         [Fact]
         public void LargeCoordinates_KeepPrecision_WithCenteredNodes()
         {

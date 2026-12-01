@@ -39,7 +39,7 @@ namespace gs
             NormalsFailed = 1,
             /// <summary> the iso-surface is empty </summary>
             EmptyResult = 2,
-            /// <summary> the result is not a single closed manifold component (see Error); Result is set for diagnostics </summary>
+            /// <summary> the result is not a single clean component (closed, manifold, finite, no bowtie, consistently oriented, not inside out: MeshRobustRepair.FindDefects without the self-intersection and degenerate-triangle tests; see Error); Result is set for diagnostics </summary>
             NotClean = 3,
             /// <summary> the grid would have more nodes than MaxGridNodes </summary>
             GridTooLarge = 4,
@@ -111,10 +111,10 @@ namespace gs
             var timer = System.Diagnostics.Stopwatch.StartNew();
             UncoveredFraction = 0;
             Status = SurfaceStatus.NotClean;          // (an exception leaves a status that is not Success)
-            if (!(HoleFactor > 0) || double.IsInfinity(HoleFactor) || !(MinComponentAreaFraction >= 0 && MinComponentAreaFraction <= 1)
-                || !(CubeSize >= 0) || double.IsInfinity(CubeSize) || !(MaxGridNodes > 0) || !(MaxUncoveredFraction >= 0) || !(CoverFactor > 0)) {
+            string invalid = InvalidOption();
+            if (invalid != null) {
                 Status = SurfaceStatus.InvalidOptions;
-                Error = "HoleFactor must be positive, MinComponentAreaFraction in [0, 1], CubeSize finite and not negative, MaxGridNodes positive";
+                Error = invalid;        // (one message for all options named only four of the six, #1786)
                 return false;
             }
 
@@ -289,10 +289,15 @@ namespace gs
                 if (tid == DMesh3.InvalidID || Math.Sqrt(sqr) > CoverFactor * pointSpacing[i]) uncovered++;
             }
             UncoveredFraction = (double)uncovered / m;
+            // closed, finite, valid, and clean as MeshRobustRepair.FindDefects (no bowtie, consistently oriented, not inside out), one
+            // component (the custom check did not test the orientation, #1786). Left out: the self-intersection test (its cost is that of a
+            // Boolean) and the degenerate-triangle test (marching cubes makes slivers below 1e-12 of the squared diagonal where the surface
+            // passes near a grid node; they are not a defect of the surface, and refusing them failed clean clouds)
             string reason = "";
             if (!mesh.IsClosed()) reason = "not closed";
             else if (mesh.Vertices().Any(v => !v.IsFinite)) reason = "non-finite vertices";
             else if (!mesh.CheckValidity(false, FailMode.ReturnOnly)) reason = "invalid mesh";
+            else if ((reason = MeshRobustRepair.DescribeDefects(MeshRobustRepair.FindDefects(mesh, false) & ~MeshRobustRepair.Defects.DegenerateTriangles)) != "") { }
             else {
                 var left = new MeshConnectedComponents(mesh);
                 left.FindConnectedT();
@@ -309,6 +314,18 @@ namespace gs
             }
             Status = SurfaceStatus.Success;
             return true;
+        }
+
+        // the first option out of range, or null
+        string InvalidOption()
+        {
+            if (!(HoleFactor > 0) || double.IsInfinity(HoleFactor)) return "HoleFactor must be positive and finite";
+            if (!(MinComponentAreaFraction >= 0 && MinComponentAreaFraction <= 1)) return "MinComponentAreaFraction must be in [0, 1]";
+            if (!(CubeSize >= 0) || double.IsInfinity(CubeSize)) return "CubeSize must be finite and not negative";
+            if (!(MaxGridNodes > 0)) return "MaxGridNodes must be positive";
+            if (!(MaxUncoveredFraction >= 0)) return "MaxUncoveredFraction must not be negative";
+            if (!(CoverFactor > 0)) return "CoverFactor must be positive";
+            return null;
         }
 
         delegate double RawFieldF(Vector3d p, out bool inBand);
