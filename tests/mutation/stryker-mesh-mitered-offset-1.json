@@ -6,9 +6,9 @@
     ],
     "target-framework": "net10.0",
     "mutate": [
-      "**/mesh_ops/MeshMiteredOffset.cs{0..29029}"
+      "**/mesh_ops/MeshMiteredOffset.cs{0..30254}"
     ],
-    "test-case-filter": "FullyQualifiedName~MeshMiteredOffsetTests|FullyQualifiedName~MeshMiteredOffsetConvexInsetTests|FullyQualifiedName~SolidBooleanPipelineTests.ThickenOpenSheet|FullyQualifiedName~DocExamplesTests.MiteredOffsetExample",
+    "test-case-filter": "FullyQualifiedName~MeshMiteredOffsetTests|FullyQualifiedName~MeshMiteredOffsetConvexInsetTests|FullyQualifiedName~MeshMiteredOffsetCellGraphTests|FullyQualifiedName~SolidBooleanPipelineTests.ThickenOpenSheet|FullyQualifiedName~DocExamplesTests.MiteredOffsetExample",
     "coverage-analysis": "perTest",
     "configuration": "Release",
     "additional-timeout": 10000,
