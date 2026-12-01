@@ -258,7 +258,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void MainReproducer_OnlyExactResolveOff_DefaultsOtherwise()
         {
-            var rr = new MeshRobustRepair(Scene(Math.Pow(2, 10))) { ExactResolve = false };
+            // (the guard of the repair as a whole: without the per-cluster repair of #1930, which gives the same outcome here at about 1.4 times the cost)
+            var rr = new MeshRobustRepair(Scene(Math.Pow(2, 10))) { ExactResolve = false, NoClusterRepair = true };
             bool ok = rr.Apply();
             // the issue's reproducer with one setting changed: the working frame and the pass-through are on. The guard refuses the wrap, the
             // exact resolve of the parts is the result (volume of the parts 1.43), not the blob of master (42 triangles, volume 6.86)

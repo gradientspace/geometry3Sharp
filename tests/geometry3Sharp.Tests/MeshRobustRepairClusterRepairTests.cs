@@ -133,6 +133,29 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void UnionDegenerateOnlyByTheSceneDiagonal_ScaleDisparity()
+        {
+            // an open unit sphere and an open sphere of radius 1e-3 at x = 1000: each cluster is repaired clean on its own, but the small sphere's
+            // triangles (about 1e-7) are below the degenerate area of the whole scene (1e-12 of its squared diagonal, about 1e-6): the union is
+            // returned with ScaleDisparity, Apply() false, as for the clean parts passed through
+            DMesh3 scene = new Sphere3Generator_NormalizedCube() { Radius = 1, EdgeVertices = 12 }.Generate().MakeDMesh();
+            scene.RemoveTriangle(5, true, false);
+            DMesh3 small = new Sphere3Generator_NormalizedCube() { Radius = 1e-3, EdgeVertices = 12 }.Generate().MakeDMesh();
+            small.RemoveTriangle(5, true, false);
+            MeshTransforms.Translate(small, new Vector3d(1000, 0, 0));
+            MeshEditor.Append(scene, small);
+            var rr = new MeshRobustRepair(scene) { RepairF = x => new DMesh3(x), ExactResolve = false };
+            bool ok = rr.Apply();
+            o.WriteLine($"ok={ok} reason='{rr.ResultReason}' clusters={rr.ClusterCount} {string.Join(",", rr.Clusters.Select(c => c.Repaired + ":" + c.ResultPath))} clean='{MeshRobustRepair.NotCleanReason(rr.Mesh)}'");
+            Assert.False(ok);
+            Assert.Equal(MeshRobustRepair.ScaleDisparity, rr.ResultReason);
+            Assert.Equal(2, rr.ClusterCount);
+            Assert.All(rr.Clusters, c => Assert.True(c.Repaired));
+            Assert.Equal(2, MeshConnectedComponents.Separate(rr.Mesh).Length);
+            Assert.NotEqual("", MeshRobustRepair.NotCleanReason(rr.Mesh));
+        }
+
+        [Fact]
         public void SeamOff_TheWholeOutcomeAsBefore()
         {
             var rr = PlateRr(MeshRobustRepairFarPartSolidifyTests.PlateScene(2));
