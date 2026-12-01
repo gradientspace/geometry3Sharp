@@ -51,6 +51,15 @@ namespace gs
         public double SlopeStep = 1.5;
         /// <summary> see SlopeStep: largest drop per ClothResolution that is still followed (steep faces); a length in the units of the points, like SlopeStep and ClassThreshold: the caller scales it with the cloud (#1854) </summary>
         public double SlopeStepDown = 20;
+        /// <summary>
+        /// Opt-in (#1786): ClothResolution, ClassThreshold, SlopeStep and SlopeStepDown are multiples of the point spacing
+        /// estimated from the cloud (PointSpacing: the median distance to the 6th nearest distinct point divided by sqrt(6 / pi), the side
+        /// of the area per point, as PointCloudNormals.Spacing), not
+        /// lengths: their defaults 1, 0.5, 1.5 and 20 then give the cloth the spacing of the points, and the classification
+        /// scales with the cloud (the same in metres or millimetres, and bit for bit at power-of-two scales). For about one point
+        /// per square metre the spacing is about 1, so the defaults are close to the absolute ones. Off by default.
+        /// </summary>
+        public bool LengthsInPointSpacings = false;
 
         // share of the height difference each of two movable particles moves per relaxation pass
         // (a movable particle next to a settled one moves twice as far), about as in the original CSF
@@ -64,6 +73,9 @@ namespace gs
         public double[,] ClothHeight;
         public Vector2d ClothOrigin;
         public int Iterations;
+        /// <summary> the point spacing the last Compute estimated (LengthsInPointSpacings); 0 when it is off or Compute refused the input
+        /// before the estimate or in it; kept when a later step fails (MaxCells, a cancel) </summary>
+        public double PointSpacing;
         /// <summary> why the last Compute() returned false (names the option for an invalid one); null after a success </summary>
         public string Error;
 
@@ -87,7 +99,7 @@ namespace gs
         public bool Compute()
         {
             // the outputs of an earlier run must not survive a failure (#1786)
-            IsGround = null; ClothHeight = null; ClothOrigin = Vector2d.Zero; Iterations = 0; Error = null;
+            IsGround = null; ClothHeight = null; ClothOrigin = Vector2d.Zero; Iterations = 0; Error = null; PointSpacing = 0;
             if (Points == null)
                 return fail("Points is null");
             if (CancelF == null)
@@ -111,7 +123,22 @@ namespace gs
             foreach (bool v in valid) if (v) nValid++;
             if (nValid == 0)
                 return fail("no point is finite");
-            double r = ClothResolution;
+            // the lengths, in the units of the points (LengthsInPointSpacings: multiples of the spacing)
+            double unit = 1;
+            if (LengthsInPointSpacings) {
+                unit = point_spacing(valid);
+                if (!(unit > 0) || double.IsInfinity(unit))
+                    return fail("LengthsInPointSpacings: the point spacing could not be estimated (fewer than " + (SpacingNeighbour + 1)
+                        + " different finite points, or their extent is outside the range of doubles)");
+                PointSpacing = unit;
+            }
+            double r = ClothResolution * unit;
+            classThreshold = ClassThreshold * unit; slopeStep = SlopeStep * unit; slopeStepDown = SlopeStepDown * unit;
+            // (the products can overflow or underflow where the options alone are valid: the checks of InvalidOption again)
+            if (!(r > 0) || double.IsInfinity(r))
+                return fail("LengthsInPointSpacings: ClothResolution * PointSpacing must be finite and positive (is " + r + ")");
+            if (double.IsInfinity(classThreshold))
+                return fail("LengthsInPointSpacings: ClassThreshold * PointSpacing must be finite (is " + classThreshold + ")");
             const int margin = 2;
             // eg a 70 km corridor at 1 m: the cloth would not fit in memory (and nx * ny overflows int)
             if (!((Math.Ceiling(bounds.Width / r) + 2 * margin + 1) * (Math.Ceiling(bounds.Height / r) + 2 * margin + 1) <= MaxCells))
@@ -196,7 +223,7 @@ namespace gs
             // faces). Particles next to settled ones are settled too if the terrain height under them differs
             // from the settled neighbour's by less than SlopeStep (continuous terrain, not an object edge),
             // spreading from particle to particle
-            if (SlopeStep > 0) {
+            if (slopeStep > 0) {
                 Queue<int> queue = new Queue<int>();
                 for (int k = 0; k < N; ++k)
                     if (movable[k] == false) queue.Enqueue(k);
@@ -208,7 +235,7 @@ namespace gs
                         if (m < 0 || movable[m] == false) continue;
                         // inverted heights: collide[m] > collide[k] is a drop in the terrain
                         double rise = collide[k] - collide[m];
-                        if (rise < SlopeStep && -rise < SlopeStepDown) {
+                        if (rise < slopeStep && -rise < slopeStepDown) {
                             h[m] = collide[m];
                             movable[m] = false;
                             queue.Enqueue(m);
@@ -239,14 +266,57 @@ namespace gs
                 // perpendicular to it (the vertical distance overstates it on steep faces, and bilinear
                 // interpolation between nodes on a face is off by more than the threshold). Where the cloth
                 // bridges objects it stays vertical.
-                if (dz > ClassThreshold && settled[i0 + nx * j0] && settled[i0 + 1 + nx * j0] && settled[i0 + nx * (j0 + 1)] && settled[i0 + 1 + nx * (j0 + 1)]) {
+                if (dz > classThreshold && settled[i0 + nx * j0] && settled[i0 + 1 + nx * j0] && settled[i0 + nx * (j0 + 1)] && settled[i0 + 1 + nx * (j0 + 1)]) {
                     double gx = ((1 - ty) * (ClothHeight[i0 + 1, j0] - ClothHeight[i0, j0]) + ty * (ClothHeight[i0 + 1, j0 + 1] - ClothHeight[i0, j0 + 1])) / r;
                     double gy = ((1 - tx) * (ClothHeight[i0, j0 + 1] - ClothHeight[i0, j0]) + tx * (ClothHeight[i0 + 1, j0 + 1] - ClothHeight[i0 + 1, j0])) / r;
                     dz /= Math.Sqrt(1 + gx * gx + gy * gy);
                 }
-                IsGround[k] = dz <= ClassThreshold;
+                IsGround[k] = dz <= classThreshold;
             });
             return true;
+        }
+
+        // the lengths of this Compute, in the units of the points
+        double classThreshold, slopeStep, slopeStepDown;
+
+        // the neighbour whose distance gives the spacing: the 6th, as PointCloudNormals
+        const int SpacingNeighbour = 6;
+
+        // the median distance to the 6th nearest different point over the valid points, divided by sqrt(6 / pi) (the radius of 6
+        // points of area spacing^2 each), as PointCloudNormals.Spacing: in a frame centred on the points and scaled by a power of two
+        // to an extent in [1, 2), so it scales bit for bit with the cloud at power-of-two scales and does not depend on a translation
+        // (UTM) beyond rounding. NaN for fewer than 7 different points
+        double point_spacing(bool[] valid)
+        {
+            var list = new List<Vector3d>();
+            for (int k = 0; k < valid.Length; ++k) if (valid[k]) list.Add(Points[k]);
+            list.Sort((a, b) => { int c = a.x.CompareTo(b.x); if (c == 0) c = a.y.CompareTo(b.y); return c != 0 ? c : a.z.CompareTo(b.z); });
+            var unique = new List<Vector3d>(list.Count);
+            foreach (Vector3d p in list)
+                if (unique.Count == 0 || unique[unique.Count - 1] != p) unique.Add(p);
+            int m = unique.Count, k6 = SpacingNeighbour + 1;      // (the nearest is the point itself)
+            if (m < k6) return double.NaN;
+            AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
+            foreach (Vector3d p in unique) box.Contain(p);
+            double ex = box.Max.x - box.Min.x, ey = box.Max.y - box.Min.y, ez = box.Max.z - box.Min.z;
+            double extent = Math.Max(ex, Math.Max(ey, ez));
+            if (!(extent >= 2.3e-308) || double.IsInfinity(extent)) return double.NaN;
+            int e = (int)((BitConverter.DoubleToInt64Bits(extent) >> 52) & 0x7FF) - 1023;
+            double toUnit = ExactPoint3.ScaleB(1.0, -e), fromUnit = ExactPoint3.ScaleB(1.0, e);
+            Vector3d center = new Vector3d(box.Min.x + 0.5 * ex, box.Min.y + 0.5 * ey, box.Min.z + 0.5 * ez);
+            var pts = new Vector3d[m];
+            for (int i = 0; i < m; ++i) pts[i] = (unique[i] - center) * toUnit;
+            var tree = new PointCloudNormals.PointTree(pts);
+            double[] d6 = new double[m];
+            int[] index = new int[k6];
+            double[] dist2 = new double[k6];
+            for (int i = 0; i < m; ++i) {
+                tree.Nearest(i, k6, index, dist2);
+                d6[i] = Math.Sqrt(dist2[SpacingNeighbour]);
+            }
+            Array.Sort(d6);
+            double median = (m % 2 == 1) ? d6[m / 2] : 0.5 * (d6[m / 2 - 1] + d6[m / 2]);
+            return median / Math.Sqrt(SpacingNeighbour / Math.PI) * fromUnit;
         }
 
         // options that give a meaningless classification instead of a refusal: a NaN or zero time step stops the cloth (it never
