@@ -341,8 +341,7 @@ namespace g3
                 long bits = BitConverter.DoubleToInt64Bits(pts[i / 3][i % 3]);
                 int e = (int)((bits >> 52) & 0x7FF);
                 long frac = bits & 0xFFFFFFFFFFFFFL;
-                // Stryker disable once Assignment: bit 52 of frac is clear, so | and ^ set it alike (^= is the only Assignment mutant here)
-                if (e == 0) exp[i] = -1074; else { frac |= 1L << 52; exp[i] = e - 1075; }
+                if (e == 0) exp[i] = -1074; else { frac += 1L << 52; exp[i] = e - 1075; }      // (the hidden bit; bit 52 of frac is clear)
                 // Stryker disable once Equality: bits == 0 is +0, whose sign is not read; and the sign flipped for every coordinate reflects the
                 // ray and the triangle through the origin, which leaves t = -(Q . N) / (D . N) and the barycentric quotients unchanged
                 mant[i] = bits < 0 ? -frac : frac;
