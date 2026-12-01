@@ -269,6 +269,46 @@ namespace geometry3Sharp.Tests
             Assert.Equal(36, BoxPoints(f));
         }
 
+        // positive options whose products with a tiny spacing underflow are refused (a SlopeStep of 0 switched the slope pass off, a
+        // ClassThreshold of 0 changed the classification, silently)
+        [Theory]
+        [InlineData("ClothResolution")]
+        [InlineData("ClassThreshold")]
+        [InlineData("SlopeStep")]
+        [InlineData("SlopeStepDown")]
+        public void Cloth_Relative_UnderflowingLengths_AreRefused(string option)
+        {
+            var f = new ClothSimulationFilter(Cloud(1e-300)) { LengthsInPointSpacings = true };
+            switch (option) {
+                case "ClothResolution": f.ClothResolution = 1e-10; break;
+                case "ClassThreshold": f.ClassThreshold = 1e-10; break;
+                case "SlopeStep": f.SlopeStep = 1e-10; break;
+                case "SlopeStepDown": f.SlopeStepDown = 1e-10; break;
+            }
+            Assert.False(f.Compute());
+            Assert.Contains(option + " * PointSpacing underflows", f.Error);
+            Assert.Null(f.IsGround);
+            // the defaults at this spacing are fine, and a SlopeStep of 0 (off) is not an underflow
+            f = new ClothSimulationFilter(Cloud(1e-300)) { LengthsInPointSpacings = true };
+            Assert.True(f.Compute(), f.Error);
+            Assert.Equal(36, BoxPoints(f));
+            f.SlopeStep = 0;
+            Assert.True(f.Compute(), f.Error);
+        }
+
+        // the cloth's spacing is PointCloudNormals' estimate (one shared implementation): on a cloud where every point has a normal
+        // axis (Spacing then uses every distinct point), the same bits
+        [Fact]
+        public void Cloth_PointSpacing_IsThatOfPointCloudNormals()
+        {
+            var f = new ClothSimulationFilter(Cloud()) { LengthsInPointSpacings = true };
+            var pn = new PointCloudNormals(Cloud()) { Orient = false };     // (the spacing does not depend on the orientation)
+            Assert.True(f.Compute());
+            Assert.True(pn.Compute(), pn.Error);
+            Assert.Equal(pn.AxisCount, Cloud().Count);
+            Assert.Equal(pn.Spacing, f.PointSpacing);
+        }
+
         [Fact]
         public void Cloth_Relative_ComputeTwice_SameResult_AndTooFewPointsIsRefused()
         {

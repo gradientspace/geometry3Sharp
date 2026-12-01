@@ -152,40 +152,16 @@ namespace gs
             }
 
             // merge exact duplicates: unique points U, map[i] = index in U
-            int[] order = new int[n];
-            for (int i = 0; i < n; ++i) order[i] = i;
-            Vector3d[] all = new Vector3d[n];
-            for (int i = 0; i < n; ++i) all[i] = Points[i];
-            Array.Sort(order, (a, b) => {
-                int c = all[a].x.CompareTo(all[b].x);
-                if (c == 0) c = all[a].y.CompareTo(all[b].y);
-                if (c == 0) c = all[a].z.CompareTo(all[b].z);
-                return c != 0 ? c : a.CompareTo(b);
-            });
             int[] map = new int[n];
-            List<Vector3d> unique = new List<Vector3d>();
-            for (int j = 0; j < n; ++j) {
-                int i = order[j];
-                if (j == 0 || all[i].x != all[order[j - 1]].x || all[i].y != all[order[j - 1]].y || all[i].z != all[order[j - 1]].z)
-                    unique.Add(all[i]);
-                map[i] = unique.Count - 1;
-            }
-            Vector3d[] pts = unique.ToArray();
+            Vector3d[] pts = UniquePoints(Points, map);
             int m = pts.Length;
             if (m <= k) { Status = NormalsStatus.TooFewPoints; Error = m + " different points, need " + (k + 1); return false; }
 
             // the frame of the neighbourhoods: centred, scaled by a power of two to an extent in [1, 2)
-            AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
-            foreach (Vector3d p in pts) box.Contain(p);
-            double ex = box.Max.x - box.Min.x, ey = box.Max.y - box.Min.y, ez = box.Max.z - box.Min.z;
-            double extent = Math.Max(ex, Math.Max(ey, ez));
-            if (double.IsInfinity(extent) || double.IsNaN(extent)) { Status = NormalsStatus.InvalidInput; Error = "the extent of the points overflows"; return false; }
-            if (!(extent >= 2.3e-308)) { Status = NormalsStatus.InvalidInput; Error = "the extent of the points is below the supported range"; return false; }
-            int exponent = (int)((BitConverter.DoubleToInt64Bits(extent) >> 52) & 0x7FF) - 1023;
-            double toUnit = PowerOfTwo(-exponent), fromUnit = PowerOfTwo(exponent);
-            Vector3d center = new Vector3d(box.Min.x + 0.5 * ex, box.Min.y + 0.5 * ey, box.Min.z + 0.5 * ez);
-            Vector3d[] unit = new Vector3d[m];
-            for (int i = 0; i < m; ++i) unit[i] = (pts[i] - center) * toUnit;
+            double fromUnit;
+            Vector3d[] unit;
+            string frameError = UnitFrame(pts, out unit, out fromUnit);
+            if (frameError != null) { Status = NormalsStatus.InvalidInput; Error = frameError; return false; }
 
             // neighbourhoods, PCA axes, spacing and noise
             PointTree tree = new PointTree(unit);
@@ -194,7 +170,7 @@ namespace gs
             bool[] degenerate = new bool[m];
             Action<int, Work> body = (i, work) => {
                 tree.Nearest(i, k, work.Index, work.Dist2);
-                d6[i] = Math.Sqrt(work.Dist2[Math.Min(6, k - 1)]);        // [0] is the point itself
+                d6[i] = Math.Sqrt(work.Dist2[Math.Min(SpacingNeighbour, k - 1)]);        // [0] is the point itself
                 int jn = Math.Min(8, k - 1);
                 areaUnit[i] = Math.PI * work.Dist2[jn] / (jn + 1);
                 double lmin;
@@ -226,14 +202,14 @@ namespace gs
                 for (int i = 0; i < m; ++i) sign[i] = CanonicalSign(axes[i]);
                 expand(sign);
                 if (validUnique > 0) {
-                    Spacing = Median(d6Valid.ToArray()) / Math.Sqrt(6.0 / Math.PI) * fromUnit;
+                    Spacing = SpacingFromNeighbourDistances(d6Valid.ToArray(), fromUnit);
                     NoiseSigma = Math.Sqrt(Math.Max(0, Median(lambdaValid.ToArray()))) * fromUnit;
                 }
                 Status = NormalsStatus.DegenerateInput;
                 Error = AxisCount + " of " + n + " points have a normal axis";
                 return false;
             }
-            Spacing = Median(d6Valid.ToArray()) / Math.Sqrt(6.0 / Math.PI) * fromUnit;
+            Spacing = SpacingFromNeighbourDistances(d6Valid.ToArray(), fromUnit);
             NoiseSigma = Math.Sqrt(Math.Max(0, Median(lambdaValid.ToArray()))) * fromUnit;
             double condition = Math.Max(SpacingFactor * Spacing, NoiseFactor * NoiseSigma);
 
@@ -367,6 +343,91 @@ namespace gs
             double ax = Math.Abs(v.x), ay = Math.Abs(v.y), az = Math.Abs(v.z);
             double m = ax >= ay && ax >= az ? v.x : (ay >= az ? v.y : v.z);
             return m < 0 ? -v : v;
+        }
+
+        // ---- the spacing estimate, shared with ClothSimulationFilter.LengthsInPointSpacings (#1786)
+
+        /// <summary> the neighbour whose distance gives the spacing: the 6th ([0] of a query is the point itself) </summary>
+        internal const int SpacingNeighbour = 6;
+
+        /// <summary>
+        /// the points without exact duplicates, in (x, y, z) order; map[i] (if map is not null) is the index of points[i] in them.
+        /// The points must be finite.
+        /// </summary>
+        internal static Vector3d[] UniquePoints(IList<Vector3d> points, int[] map)
+        {
+            int n = points.Count;
+            int[] order = new int[n];
+            for (int i = 0; i < n; ++i) order[i] = i;
+            Vector3d[] all = new Vector3d[n];
+            for (int i = 0; i < n; ++i) all[i] = points[i];
+            Array.Sort(order, (a, b) => {
+                int c = all[a].x.CompareTo(all[b].x);
+                if (c == 0) c = all[a].y.CompareTo(all[b].y);
+                if (c == 0) c = all[a].z.CompareTo(all[b].z);
+                return c != 0 ? c : a.CompareTo(b);
+            });
+            List<Vector3d> unique = new List<Vector3d>();
+            for (int j = 0; j < n; ++j) {
+                int i = order[j];
+                if (j == 0 || all[i].x != all[order[j - 1]].x || all[i].y != all[order[j - 1]].y || all[i].z != all[order[j - 1]].z)
+                    unique.Add(all[i]);
+                if (map != null) map[i] = unique.Count - 1;
+            }
+            return unique.ToArray();
+        }
+
+        /// <summary>
+        /// the points in a frame centred on their bounds and scaled by a power of two to an extent in [1, 2) (exact: results computed
+        /// there scale bit for bit with the input at power-of-two scales); fromUnit maps lengths back. Null, or why the extent is
+        /// outside the supported range.
+        /// </summary>
+        internal static string UnitFrame(Vector3d[] pts, out Vector3d[] unit, out double fromUnit)
+        {
+            unit = null; fromUnit = 0;
+            AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
+            foreach (Vector3d p in pts) box.Contain(p);
+            double ex = box.Max.x - box.Min.x, ey = box.Max.y - box.Min.y, ez = box.Max.z - box.Min.z;
+            double extent = Math.Max(ex, Math.Max(ey, ez));
+            if (double.IsInfinity(extent) || double.IsNaN(extent)) return "the extent of the points overflows";
+            if (!(extent >= 2.3e-308)) return "the extent of the points is below the supported range";
+            int exponent = (int)((BitConverter.DoubleToInt64Bits(extent) >> 52) & 0x7FF) - 1023;
+            double toUnit = PowerOfTwo(-exponent);
+            fromUnit = PowerOfTwo(exponent);
+            Vector3d center = new Vector3d(box.Min.x + 0.5 * ex, box.Min.y + 0.5 * ey, box.Min.z + 0.5 * ez);
+            unit = new Vector3d[pts.Length];
+            for (int i = 0; i < pts.Length; ++i) unit[i] = (pts[i] - center) * toUnit;
+            return null;
+        }
+
+        /// <summary> the spacing from the distances (in the unit frame) to the SpacingNeighbour-th neighbour: their median divided by
+        /// sqrt(6 / pi), the radius of 6 points of area spacing^2 each, in the units of the input </summary>
+        internal static double SpacingFromNeighbourDistances(double[] d6, double fromUnit)
+        {
+            return Median(d6) / Math.Sqrt(6.0 / Math.PI) * fromUnit;
+        }
+
+        /// <summary>
+        /// the spacing of finite points alone (ClothSimulationFilter): as Spacing, but over every distinct point (Compute leaves out the
+        /// points without a normal axis, which it finds with the PCA that this does not run). NaN for fewer than SpacingNeighbour + 1
+        /// distinct points or an extent outside the supported range.
+        /// </summary>
+        internal static double EstimateSpacing(IList<Vector3d> points)
+        {
+            Vector3d[] pts = UniquePoints(points, null);
+            int m = pts.Length, k = SpacingNeighbour + 1;
+            if (m < k) return double.NaN;
+            Vector3d[] unit;
+            double fromUnit;
+            if (UnitFrame(pts, out unit, out fromUnit) != null) return double.NaN;
+            PointTree tree = new PointTree(unit);
+            double[] d6 = new double[m], dist2 = new double[k];
+            int[] index = new int[k];
+            for (int i = 0; i < m; ++i) {
+                tree.Nearest(i, k, index, dist2);
+                d6[i] = Math.Sqrt(dist2[SpacingNeighbour]);
+            }
+            return SpacingFromNeighbourDistances(d6, fromUnit);
         }
 
         static double Median(double[] values)
