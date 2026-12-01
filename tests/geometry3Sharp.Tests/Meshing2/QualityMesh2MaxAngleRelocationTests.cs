@@ -1,0 +1,194 @@
+// Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using g3;
+using Meshing2Acceptance;
+using Xunit;
+
+namespace geometry3Sharp.Tests
+{
+    /// <summary>
+    /// The two phases of the maximum angle (<see cref="QualityMesh2.MaxAngle"/>, docs/design/Q3_MAX_ANGLE.md 4.1): refinement for the
+    /// other bounds first, then the free Steiner vertices moved to lower their stars' largest angles, then the splits for the maximum
+    /// angle. Results judged by the oracle, not only by the status.
+    /// </summary>
+    public class QualityMesh2MaxAngleRelocationTests
+    {
+        static Mesh2Input Cluster(double degrees, double e)
+            => new B().Square(1).Point(0.5, 0.5).Point(0.5 + e, 0.5).Point(0.5, 0.5 + e).Min(degrees).Build();
+
+        static ConstrainedTriangulation2Result Run(Mesh2Input input, QualityMesh2 mesher)
+        {
+            var res = mesher.Compute(ConstrainedDelaunayMesh2Candidate.Convert(input));
+            Assert.True(res.Status == Triangulation2Status.Success, string.Join("; ", res.Diagnostics));
+            return res;
+        }
+
+        static void AssertOracleClean(Mesh2Input input, ConstrainedTriangulation2Result res)
+        {
+            var output = ConstrainedDelaunayMesh2Candidate.Output(res);
+            output.BadTriangles = res.Mesh.BadTriangles.ToArray();
+            output.SteinerLimitReached = res.Mesh.SteinerLimitReached;
+            var report = Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 });
+            Assert.True(report.Ok, "oracle: " + string.Join("\n", report.Violations.Select(v => v.ToString())));
+        }
+
+        static double LargestAngle(ConstrainedMesh2 m)
+        {
+            double max = 0;
+            foreach (var t in m.Triangles) {
+                var a = m.Vertices[t.a]; var b = m.Vertices[t.b]; var c = m.Vertices[t.c];
+                foreach (var (u, v, w) in new[] { (a, b, c), (b, c, a), (c, a, b) })
+                    max = Math.Max(max, Math.Acos(Math.Max(-1, Math.Min(1, (v - u).Normalized.Dot((w - u).Normalized)))) * 180 / Math.PI);
+            }
+            return max;
+        }
+
+        static bool SameMesh(ConstrainedMesh2 a, ConstrainedMesh2 b)
+        {
+            if (a.Vertices.Count != b.Vertices.Count || a.Triangles.Count != b.Triangles.Count) return false;
+            for (int i = 0; i < a.Vertices.Count; ++i)
+                if (BitConverter.DoubleToInt64Bits(a.Vertices[i].x) != BitConverter.DoubleToInt64Bits(b.Vertices[i].x)
+                    || BitConverter.DoubleToInt64Bits(a.Vertices[i].y) != BitConverter.DoubleToInt64Bits(b.Vertices[i].y)) return false;
+            for (int i = 0; i < a.Triangles.Count; ++i) if (a.Triangles[i] != b.Triangles[i]) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Graded inputs at 100 and 95 degrees, both modes: every triangle within both bounds, the result valid, vertices actually moved.
+        /// The counts are pinned like golden rows (measured 2026-12-01); they change without the relocation, without the second phase,
+        /// or with the pass cap at 0 or 1
+        /// </summary>
+        [Theory]
+        [InlineData(20.0, 100.0, false, PinA)]
+        [InlineData(20.0, 100.0, true, PinB)]
+        [InlineData(33.0, 95.0, false, PinC)]
+        public void TwoPhases_GradedInput_BoundsMet_CountPinned(double degrees, double maxAngle, bool constrained, int triangles)
+        {
+            var input = Cluster(degrees, Math.Pow(2, -20));
+            input.MaxAngleDeg = maxAngle;
+            if (constrained) input.ConstrainedQuality = true; else input.Conforming = true;
+            QualityMesh2.Refiner.RelocatedForTests = 0;
+            var res = Run(input, new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = !constrained });
+            Assert.True(QualityMesh2.Refiner.RelocatedForTests > 0, "no vertex was relocated");
+            Assert.Empty(res.Mesh.BadTriangles);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            Assert.True(LargestAngle(res.Mesh) <= maxAngle + 1e-9);
+            AssertOracleClean(input, res);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+        }
+
+        const int PinA = 216, PinB = 411, PinC = 1674;
+
+        /// <summary> the pass cap: one pass and no pass give other meshes than the default (16, cut earlier when a pass moves nothing) </summary>
+        [Fact]
+        public void PassCap_ZeroAndOnePass_Differ()
+        {
+            var input = ConstrainedDelaunayMesh2Candidate.Convert(Cluster(20, Math.Pow(2, -20)));
+            QualityMesh2 M() => new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true };
+            var full = M().Compute(input);
+            try {
+                QualityMesh2.Refiner.RelocationPassesForTests = 0;
+                var none = M().Compute(input);
+                QualityMesh2.Refiner.RelocationPassesForTests = 1;
+                var one = M().Compute(input);
+                Assert.False(SameMesh(full.Mesh, none.Mesh));
+                Assert.False(SameMesh(full.Mesh, one.Mesh));
+                Assert.Empty(one.Mesh.BadTriangles);
+                Assert.Empty(none.Mesh.BadTriangles);
+            } finally { QualityMesh2.Refiner.RelocationPassesForTests = null; }
+        }
+
+        /// <summary>
+        /// Only free Steiner vertices move: the input points stay where they are, and every vertex of a subsegment lies on an input
+        /// segment (free and locked segments, a hole, both modes, 95 degrees)
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void OnlyFreeSteinerVerticesMove(bool constrained)
+        {
+            var input = new B().Square(32).Hole(12, 12, 18, 12, 18, 15, 12, 15).RandomSegments(32, 4, 7).RandomSegments(32, 2, 507, locked: true)
+                .RandomPoints(32, 12, 107).Min(20).Build();
+            input.MaxAngleDeg = 95;
+            if (constrained) input.ConstrainedQuality = true; else input.Conforming = true;
+            QualityMesh2.Refiner.RelocatedForTests = 0;
+            var res = Run(input, new QualityMesh2 { MinAngle = 20, MaxAngle = 95, Conforming = !constrained, SteinerLimit = 50000 });
+            Assert.True(QualityMesh2.Refiner.RelocatedForTests > 0, "no vertex was relocated");
+            AssertOracleClean(input, res);
+            var m = res.Mesh;
+            for (int i = 0; i < input.Count; ++i) Assert.Equal(new Vector2d(input.X[i], input.Y[i]), m.Vertices[m.InputToVertex[i]]);
+            // the input segments: free and locked ones, the rings' edges
+            var segs = new List<(Vector2d a, Vector2d b)>();
+            foreach (var sg in input.Segments) segs.Add((new Vector2d(input.X[sg.A], input.Y[sg.A]), new Vector2d(input.X[sg.B], input.Y[sg.B])));
+            foreach (var r in input.Rings) {
+                int n = r.Vertices.Length > 1 && r.Vertices[0] == r.Vertices[r.Vertices.Length - 1] ? r.Vertices.Length - 1 : r.Vertices.Length;
+                for (int i = 0; i < n; ++i) { int a = r.Vertices[i], b = r.Vertices[(i + 1) % n]; segs.Add((new Vector2d(input.X[a], input.Y[a]), new Vector2d(input.X[b], input.Y[b]))); }
+            }
+            // (split points and crossings are rounded to doubles, so "on" is within 1e-12 of the 32-wide square: a moved vertex is far off)
+            bool OnSegment(Vector2d p) => segs.Any(sg => {
+                var d = sg.b - sg.a; double t = Math.Max(0, Math.Min(1, (p - sg.a).Dot(d) / d.LengthSquared));
+                return (sg.a + d * t - p).Length <= 1e-12 * 32;
+            });
+            foreach (var sub in m.Subsegments) {
+                Assert.True(OnSegment(m.Vertices[sub.A]), "a subsegment vertex off every input segment: " + m.Vertices[sub.A]);
+                Assert.True(OnSegment(m.Vertices[sub.B]), "a subsegment vertex off every input segment: " + m.Vertices[sub.B]);
+            }
+        }
+
+        /// <summary>
+        /// Similarity.All2D(): valid and within the bounds; under 2^k (also 2^-1000 to 2^200) the scaled result bit for bit, triangles
+        /// compared; reuse; parallel = serial (no parallel path: no state between calls or instances); vertices are relocated here
+        /// </summary>
+        [Fact]
+        public void Relocation_ScaleInvariance_Reuse_Determinism()
+        {
+            double e = Math.Pow(2, -16);
+            var basePoints = new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(0, 1), new Vector2d(0.5, 0.5), new Vector2d(0.5 + e, 0.5), new Vector2d(0.5, 0.5 + e) };
+            ConstrainedMesh2Input Make(IEnumerable<Vector2d> pts) => new ConstrainedMesh2Input { Points = pts.ToList(), Rings = new List<Mesh2Ring> { new Mesh2Ring(new[] { 0, 1, 2, 3 }, false) } };
+            QualityMesh2 Mesher() => new QualityMesh2 { MinAngle = 25, MaxAngle = 100, Conforming = true };
+            var mesher = Mesher();
+            QualityMesh2.Refiner.RelocatedForTests = 0;
+            var baseline = mesher.Compute(Make(basePoints));
+            Assert.True(QualityMesh2.Refiner.RelocatedForTests > 0, "no vertex was relocated");
+            Assert.Empty(baseline.Mesh.BadTriangles);
+            void Same(ConstrainedMesh2 res, double s)
+            {
+                Assert.Equal(baseline.Mesh.Vertices.Count, res.Vertices.Count);
+                Assert.Equal(baseline.Mesh.Triangles.Count, res.Triangles.Count);
+                for (int i = 0; i < baseline.Mesh.Vertices.Count; ++i) Assert.Equal(baseline.Mesh.Vertices[i] * s, res.Vertices[i]);
+                for (int i = 0; i < baseline.Mesh.Triangles.Count; ++i) Assert.Equal(baseline.Mesh.Triangles[i], res.Triangles[i]);
+            }
+            foreach (var sim in Similarity.All2D()) {
+                var res = mesher.Compute(Make(basePoints.Select(sim.Apply2d)));
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                Assert.Empty(res.Mesh.BadTriangles);
+                if (sim.IsExact) Same(res.Mesh, sim.Scale);
+            }
+            foreach (int k in new[] { -1000, -900, -540, -500, 200 }) {
+                double s = Math.Pow(2, k);
+                Same(mesher.Compute(Make(basePoints.Select(p => p * s))).Mesh, s);
+            }
+            Assert.True(SameMesh(baseline.Mesh, mesher.Compute(Make(basePoints)).Mesh), "reuse of the instance changed the result");
+            var results = new ConstrainedMesh2[4];
+            Parallel.For(0, results.Length, i => results[i] = Mesher().Compute(Make(basePoints)).Mesh);
+            foreach (var r in results) Assert.True(SameMesh(baseline.Mesh, r), "a parallel run differed from the serial one");
+        }
+
+        /// <summary> on the snap grid the relocation does not run (the moves would need rounding); the result stays valid </summary>
+        [Fact]
+        public void SnapGrid_NoRelocation()
+        {
+            var input = Cluster(20, Math.Pow(2, -8));
+            input.SnapTolerance = Math.Pow(2, -12);
+            input.MaxAngleDeg = 100;
+            input.Conforming = true;
+            QualityMesh2.Refiner.RelocatedForTests = 0;
+            var res = Run(input, new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true, SnapTolerance = Math.Pow(2, -12) });
+            Assert.Equal(0, QualityMesh2.Refiner.RelocatedForTests);
+            AssertOracleClean(input, res);
+        }
+    }
+}

@@ -850,6 +850,16 @@ namespace g3
                 int sweepStart = k.VertexCount;
                 while (true) {
                     if (segments.Count == 0 && triangles.Count == 0) {
+                        // the second phase: relocation, then every triangle again, now also judged by the maximum angle
+                        if (hasMax && !maxPhase) {
+                            maxPhase = true;
+                            RelocateForMaxAngle();
+                            // (the relocation changed triangles that the first phase may have given up: they are judged again)
+                            exempt.Clear();
+                            sweepStart = k.VertexCount;
+                            QueueAll();
+                            continue;
+                        }
                         // On the grid a refusal is not final: a split point or circumcentre refused because a constraint crossed its pixel
                         // becomes valid when that constraint is split and its pieces bend away (found by the grid fuzz test). When the
                         // queues drain after a sweep that inserted vertices, the refusals are dropped and everything is looked at again;
@@ -1190,6 +1200,134 @@ namespace g3
             /// two (the star's largest offset to unit size), so an input scaled by 2^k moves by 2^k times the same offset. Returns the
             /// number of vertices moved.
             /// </summary>
+            /// <summary> at most this many passes of <see cref="RelocateForMaxAngle"/> (a work bound: each pass visits every free Steiner vertex
+            /// once; the passes stop earlier when one moves nothing) </summary>
+            internal const int MaxAngleRelocationPasses = 16;
+            /// <summary> tests only (per thread): the passes of <see cref="RelocateForMaxAngle"/> to run, instead of the constant </summary>
+            [ThreadStatic] internal static int? RelocationPassesForTests;
+            /// <summary> tests only (per thread): vertices moved by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
+            [ThreadStatic] internal static int RelocatedForTests;
+            readonly List<int> relocStar = new List<int>(16);
+            readonly List<Vector2d> relocCandidates = new List<Vector2d>(24);
+
+            /// <summary>
+            /// Between the two phases of the maximum angle (<see cref="maxPhase"/>): every free Steiner vertex (<see cref="FreeSteiner"/>:
+            /// made by refinement, no constraint and no hull edge at it; input vertices and vertices on constraints never move) whose star
+            /// has a triangle above the maximum angle moves, in vertex-index order, to the candidate that lowers the largest angle of its star most: the
+            /// centroid of its link, the area-weighted mean of its triangles' circumcentres (the ODT point, L. Chen, J. Xu 2004) and, for each
+            /// star triangle, the apex of the equilateral triangle over its link edge, each at the steps 1, 1/2, 1/4 towards it (ties to
+            /// the earlier). A move is made only if it lowers that largest angle and <see cref="CanMoveSteiner"/> accepts it (orientation,
+            /// the minimum angle kept or not lowered, no triangle newly above the maximum angle, area, encroachment, Delaunay: the exact
+            /// checks of every move). Each move lowers the largest angle of the triangles it changes, so no sequence of moves repeats;
+            /// the passes stop when one moves nothing, or after <see cref="MaxAngleRelocationPasses"/> (cut there, more obtuse triangles are
+            /// left to the second phase: the result stays correct). The offsets are taken in a frame scaled by a power of two per star: an
+            /// input scaled by 2^k moves by 2^k times the same offsets. Not on the snap grid (the moves would need rounding).
+            /// The idea of moving vertices to lower the largest angle: H. Erten, A. Ungor, ISVD 2009 (paper only).
+            /// </summary>
+            void RelocateForMaxAngle()
+            {
+                if (grid != null) return;
+                int passes = RelocationPassesForTests ?? MaxAngleRelocationPasses;
+                for (int pass = 0; pass < passes; ++pass) {
+                    b.cancel.ThrowIfCancellationRequested();
+                    if (RelocationPass() == 0) break;
+                }
+            }
+
+            /// <summary> the smallest cosine of the corners of v's star with v at p (the cosine of its largest angle), in the frame
+            /// scaled by 2^-ex around p </summary>
+            double StarLargestAngleCos(Vector2d p, List<int> star, int ex)
+            {
+                double minCos = 1;
+                for (int i = 0; i < star.Count; ++i) {
+                    int e = star[i];
+                    var u = ScaleB(k.Point(k.V[Next(e)]) - p, -ex); var w = ScaleB(k.Point(k.V[Prev(e)]) - p, -ex);
+                    var o = Vector2d.Zero;
+                    minCos = Math.Min(minCos, CornerCos(o, u, w));
+                    minCos = Math.Min(minCos, CornerCos(u, w, o));
+                    minCos = Math.Min(minCos, CornerCos(w, o, u));
+                }
+                return minCos;
+            }
+
+            static double CornerCos(Vector2d a, Vector2d b, Vector2d c)
+            {
+                var d1 = b - a; var d2 = c - a;
+                double l = Math.Sqrt(d1.LengthSquared * d2.LengthSquared);
+                return l > 0 ? d1.Dot(d2) / l : -1;
+            }
+
+            int RelocationPass()
+            {
+                var star = relocStar; var cands = relocCandidates;
+                int moved = 0, checkedCount = 0;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (v == k.Infinite || !FreeSteiner(v)) continue;
+                    star.Clear();
+                    foreach (int e in k.Star(v)) star.Add(e);
+                    if (star.Count < 3) continue;
+                    var p0 = k.Point(v);
+                    int ex = int.MinValue;
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = k.Point(k.V[Next(star[i])]) - p0;
+                        ex = Math.Max(ex, ScaleOf(u.x, u.y, 0, 0));
+                    }
+                    // only stars with a triangle above the maximum angle (a bound no triangle reaches changes nothing)
+                    bool above = false;
+                    for (int i = 0; i < star.Count && !above; ++i) {
+                        int e = star[i];
+                        above = maxRefine.AnyCornerAbove(p0, k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]));
+                    }
+                    if (!above) continue;
+                    double old = StarLargestAngleCos(p0, star, ex);
+                    double oldMinSin2 = double.MaxValue; int oldBelow = 0;
+                    for (int i = 0; i < star.Count; ++i) {
+                        double s2 = TriMinSin2ForTriangle(star[i] / 3, v, p0);
+                        oldMinSin2 = Math.Min(oldMinSin2, s2);
+                        if (options.MinAngle > 0 && s2 < sin2Min) ++oldBelow;
+                    }
+                    // the candidates as offsets from p0 in the frame scaled by 2^-ex
+                    cands.Clear();
+                    Vector2d cen = Vector2d.Zero, sc = Vector2d.Zero; double sa = 0;
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
+                        cen += u;
+                        if (TryLocalCircumcentreOffset(u.x, u.y, w.x, w.y, out double cx, out double cy)) {
+                            double a = Math.Abs(u.x * w.y - u.y * w.x);
+                            sa += a; sc += new Vector2d(cx, cy) * a;
+                        }
+                    }
+                    cands.Add(cen / star.Count);
+                    if (sa > 0) cands.Add(sc / sa);
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
+                        var m = (u + w) * 0.5; var d = w - u; var n = new Vector2d(-d.y, d.x);
+                        // (towards p0's side of uw: the apex of the equilateral triangle on that side)
+                        if (n.Dot(-m) < 0) n = -n;
+                        double nl = n.Length;
+                        if (nl > 0) cands.Add(m + n * (0.8660254037844386 * d.Length / nl));
+                    }
+                    double best = old; Vector2d bestPos = p0;
+                    double required = options.MinAngle > 0 ? Math.Min(oldMinSin2, sin2Min) : oldMinSin2;
+                    for (int ci = 0; ci < cands.Count; ++ci)
+                        for (double step = 1; step >= 0.25; step *= 0.5) {
+                            var off = cands[ci] * step;
+                            var c = new Vector2d(p0.x + ExactPoint3.ScaleB(off.x, ex), p0.y + ExactPoint3.ScaleB(off.y, ex));
+                            if (!Usable(c) || c == p0) continue;
+                            double nc = StarLargestAngleCos(c, star, ex);
+                            if (!(nc > best)) continue;
+                            if (!CanMoveSteiner(v, p0, c, star, oldBelow, required, out _)) continue;
+                            best = nc; bestPos = c;
+                        }
+                    if (bestPos == p0) continue;
+                    k.X[v] = bestPos.x; k.Y[v] = bestPos.y;
+                    if (b.heights != null) b.SetHeightOnReference(v);
+                    ++moved; ++RelocatedForTests;
+                }
+                return moved;
+            }
+
             int OdtSmooth()
             {
                 var star = odtStar; star.Clear();
@@ -2213,7 +2351,16 @@ namespace g3
             bool AboveMaxReport(int t) => maxReport.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 
             /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine) </summary>
-            bool BadByMaxAngle(int t) => hasMax && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+            /// <summary>
+            /// The maximum angle is refined for in a second phase (Q3_MAX_ANGLE.md 4.1): the first phase refines for every other bound and
+            /// leaves the triangles above the maximum angle alone; when its queues drain, the free Steiner vertices are moved to lower the
+            /// largest angles of their stars (<see cref="RelocateForMaxAngle"/>), every triangle is queued again, and those still above the
+            /// maximum angle are split. Neither part gains alone; together they need about a third fewer triangles at 95 and 100 degrees
+            /// (measured 2026-12-01)
+            /// </summary>
+            bool maxPhase;
+
+            bool BadByMaxAngle(int t) => hasMax && maxPhase && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 
             /// <summary> t is bad by either angle bound (the angle part of Bad, and what a candidate point's score counts) </summary>
             bool BadByAnyAngle(int t) => BadByAngle(t) || BadByMaxAngle(t);
