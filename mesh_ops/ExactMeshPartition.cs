@@ -128,7 +128,8 @@ namespace g3
         /// <summary>
         /// When true (default), applies Sheet-Decomposed Coupled Rounding (Policy R2) to eliminate rounding degeneracies and crossings.
         /// Stage 1 (<see cref="MeshRoundingRepair"/>) supports coordinates in <c>[2^-200, 2^200]</c>; outside this range Stage 1
-        /// does not run and <see cref="RoundingClean"/> is set to false.
+        /// does not run and <see cref="RoundingClean"/> is set to false. When <c>SafeRounding = false</c>, Stage 1 and its
+        /// range gate are skipped while the exact global and orientation audits still run on the raw rounded vertices.
         /// </summary>
         public bool SafeRounding { get; set; } = true;
 
@@ -398,15 +399,11 @@ namespace g3
             return false;
         }
 
-        bool fail(PartitionStatus status, string message, bool preserveRoundingDiagnostics = false)
+        bool fail(PartitionStatus status, string message)
         {
             Status = status;
             Error = message;
             RoundingClean = false;
-            if (!preserveRoundingDiagnostics) {
-                AbsorbedCells = new int[0];
-                SharedThreeWitnesses = new SharedThreeWitness[0];
-            }
             Complex = null;
             InterfaceMaterials = null;
             ResultProvenance = null;
@@ -418,18 +415,7 @@ namespace g3
 
         bool cancelled()
         {
-            Status = PartitionStatus.Cancelled;
-            Error = "operation was cancelled";
-            RoundingClean = false;
-            MaterialIds = new int[0];
-            AbsorbedCells = new int[0];
-            SharedThreeWitnesses = new SharedThreeWitness[0];
-            Complex = null;
-            InterfaceMaterials = null;
-            ResultProvenance = null;
-            ExactMaterialVolumes = new Dictionary<int, MaterialVolumeInterval>();
-            OccupancyMaskOfMaterial = new Dictionary<int, bool[]>();
-            return false;
+            return fail(PartitionStatus.Cancelled, "operation was cancelled");
         }
 
         void reset_state()
@@ -704,10 +690,10 @@ namespace g3
                 MaxRoundingBound = maxBound;
 
                 if (clean) {
-                    AbsorbedCells = absorbedList.ToArray();
-                    SharedThreeWitnesses = new SharedThreeWitness[0];
                     if (!build_complex_output(sheetKeys, finalPos, finalTris, finalSheets, finalProv))
                         return false;
+                    AbsorbedCells = absorbedList.ToArray();
+                    SharedThreeWitnesses = new SharedThreeWitness[0];
                     RoundingClean = true;
                     Counts["partition_sheets"] = sheetKeys.Count;
                     Counts["partition_triangles"] = Complex.TriangleCount;
@@ -764,11 +750,9 @@ namespace g3
                     }
                 }
 
-                // Unresolvable defects remain: populate self-contained 3D SharedThreeWitnesses deterministically.
-                RoundingClean = false;
-                AbsorbedCells = absorbedList.ToArray();
-                SharedThreeWitnesses = build_shared_three_witnesses(finalPos, sharedThreeHits);
-                Counts["partition_shared3_witnesses"] = SharedThreeWitnesses.Count;
+                // Unresolvable defects remain: build self-contained 3D SharedThreeWitnesses deterministically.
+                SharedThreeWitness[] witnesses = build_shared_three_witnesses(finalPos, sharedThreeHits);
+                Counts["partition_shared3_witnesses"] = witnesses.Length;
                 Counts["partition_absorbed_cells"] = absorbedList.Count;
                 if (hasInverted)
                     Counts["partition_inverted_shells"] = lastInvertedShellBoxes.Count;
@@ -777,22 +761,28 @@ namespace g3
                     string reason;
                     if (!(lastStage1FailureReason is null)) {
                         reason = string.Format(CultureInfo.InvariantCulture, "StrictRounding refused: {0}", new object[] { lastStage1FailureReason });
-                    } else if (SharedThreeWitnesses.Count > 0) {
+                    } else if (witnesses.Length > 0) {
                         reason = string.Format(CultureInfo.InvariantCulture,
-                            "StrictRounding refused: {0} unresolvable shared=3 collapsed double face(s) remain", new object[] { SharedThreeWitnesses.Count });
+                            "StrictRounding refused: {0} unresolvable shared=3 collapsed double face(s) remain", new object[] { witnesses.Length });
                     } else if (hasInverted) {
                         reason = string.Format(CultureInfo.InvariantCulture,
                             "StrictRounding refused: {0} inverted or zero-volume rounded material shell(s) remain", new object[] { lastInvertedShellBoxes.Count });
                     } else {
                         reason = "StrictRounding refused: rounding audit found remaining degeneracies or crossings";
                     }
-                    return fail(PartitionStatus.RoundingNotClean, reason, preserveRoundingDiagnostics: true);
+                    fail(PartitionStatus.RoundingNotClean, reason);
+                    AbsorbedCells = absorbedList.ToArray();
+                    SharedThreeWitnesses = witnesses;
+                    return false;
                 }
 
-                if (!(lastStage1FailureReason is null))
-                    Error = lastStage1FailureReason;
                 if (!build_complex_output(sheetKeys, finalPos, finalTris, finalSheets, finalProv))
                     return false;
+                RoundingClean = false;
+                AbsorbedCells = absorbedList.ToArray();
+                SharedThreeWitnesses = witnesses;
+                if (!(lastStage1FailureReason is null))
+                    Error = lastStage1FailureReason;
                 Counts["partition_sheets"] = sheetKeys.Count;
                 Counts["partition_triangles"] = Complex.TriangleCount;
                 Counts["partition_vertices"] = Complex.VertexCount;
@@ -1502,11 +1492,10 @@ namespace g3
             int[] sheetsArr = allSheets.ToArray();
             TriangleProvenance[] provArr = TrackFaceProvenance ? allProv.ToArray() : null;
 
-            // Global Exact Audit (§3.3 req 3) + exact rounded orientation audit (B1).
+            // Global Exact Audit (§3.3 req 3).
             List<int> degenTris;
             List<Index2i> crossingPairs;
             audit_global(workPos, trisArr, sheetsArr, sheetKeys, maxCompDiag, out degenTris, out crossingPairs, out sharedThreeHits);
-            audit_rounded_orientations(workPos, trisArr, sheetsArr, sheetKeys, out lastInvertedMaterials, out lastInvertedShellBoxes);
 
             // If Stage 1 could not run (OutsideRange / ScaleNotFinite), never report clean or run Policy R2 on out-of-range coordinates.
             if (!(lastStage1FailureReason is null)) {
@@ -1518,15 +1507,6 @@ namespace g3
                 return true;
             }
 
-            if (degenTris.Count == 0 && crossingPairs.Count == 0 && sharedThreeHits.Count == 0 && lastInvertedMaterials.Count == 0) {
-                outPos = workPos;
-                outTris = trisArr;
-                outSheets = sheetsArr;
-                outProv = provArr;
-                isClean = true;
-                return true;
-            }
-
             // Stage 2: Policy R2 coupled seam-vertex moves + coupled junction-edge collapse (§3.3 req 4).
             if (SafeRounding && (degenTris.Count > 0 || crossingPairs.Count > 0)) {
                 run_policy_r2(workPos, baseOrigPos, vComp, compMaxAbs, maxCompDiag,
@@ -1534,8 +1514,10 @@ namespace g3
                     ref degenTris, ref crossingPairs, ref sharedThreeHits);
                 if (Cancellation.IsCancellationRequested)
                     return cancelled();
-                audit_rounded_orientations(workPos, trisArr, sheetsArr, sheetKeys, out lastInvertedMaterials, out lastInvertedShellBoxes);
             }
+
+            // Exact post-rounding orientation audit (B1) on the final rounded coordinates.
+            audit_rounded_orientations(workPos, trisArr, sheetsArr, sheetKeys, out lastInvertedMaterials, out lastInvertedShellBoxes);
 
             outPos = workPos;
             outTris = trisArr;
@@ -1827,6 +1809,9 @@ namespace g3
             double scaleRef = is_finite(m) ? MathUtil.MaxExact(m, cap) : cap;
             if (!(scaleRef > 0) || !is_finite(scaleRef))
                 return false;
+            // Scaled fallback for extreme magnitudes where direct squaring overflows/underflows double.
+            // Policy R2 never runs outside Stage 1's supported range [2^-200, 2^200] (early return above),
+            // so ldexp_exact cannot underflow into subnormal rounding on reachable inputs.
             int shift = -ExactMeshBoolean.ilogb_pos(scaleRef);
             ExactInterval sdx = ExactInterval.Of(ExactMeshBoolean.ldexp_exact(cand.x, shift)) - ExactInterval.Of(ExactMeshBoolean.ldexp_exact(orig.x, shift));
             ExactInterval sdy = ExactInterval.Of(ExactMeshBoolean.ldexp_exact(cand.y, shift)) - ExactInterval.Of(ExactMeshBoolean.ldexp_exact(orig.y, shift));

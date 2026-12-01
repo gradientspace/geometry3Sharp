@@ -1026,6 +1026,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(PartitionStatus.RoundingNotClean, pOffStrict.Status);
             Assert.False(pOffStrict.RoundingClean);
             Assert.Null(pOffStrict.Complex);
+            Assert.Empty(pOffStrict.MaterialIds);
+            Assert.Empty(pOffStrict.ExactMaterialVolumes);
             Assert.Empty(pOffStrict.AbsorbedCells);
             Assert.NotEmpty(pOffStrict.SharedThreeWitnesses);
             foreach (var w in pOffStrict.SharedThreeWitnesses)
@@ -1609,9 +1611,27 @@ namespace geometry3Sharp.Tests
             Assert.True(part.Compute(), part.Error);
             AssertBitIdenticalPartitions(freshAbsorb, part);
 
-            // 5b. Populate witnesses again, then clear all input triangles -> succeed_empty() relies on reset_state()
-            //     having cleared SharedThreeWitnesses and AbsorbedCells!
+            // 5b. Populate witnesses again, then reuse into a cancelled run -> diagnostics & outputs must all clear!
             part.AbsorbThinCells = false;
+            Assert.False(part.Compute());
+            Assert.NotEmpty(part.SharedThreeWitnesses);
+            using (var cts = new CancellationTokenSource()) {
+                cts.Cancel();
+                part.Cancellation = cts.Token;
+                Assert.False(part.Compute());
+                Assert.Equal(PartitionStatus.Cancelled, part.Status);
+                Assert.False(part.RoundingClean);
+                Assert.Null(part.Complex);
+                Assert.Empty(part.SharedThreeWitnesses);
+                Assert.Empty(part.AbsorbedCells);
+                Assert.Empty(part.MaterialIds);
+                Assert.Empty(part.ExactMaterialVolumes);
+                Assert.Empty(part.OccupancyMaskOfMaterial);
+                part.Cancellation = CancellationToken.None;
+            }
+
+            // 5c. Populate witnesses again, then clear all input triangles -> succeed_empty() relies on reset_state()
+            //     having cleared SharedThreeWitnesses and AbsorbedCells!
             Assert.False(part.Compute());
             Assert.NotEmpty(part.SharedThreeWitnesses);
             foreach (var mesh in shared3Inputs)
@@ -1839,26 +1859,22 @@ namespace geometry3Sharp.Tests
             Assert.True(pNoAbsorbNonStrict.Compute());
             Assert.False(pNoAbsorbNonStrict.RoundingClean);
 
-            // 3. Default AbsorbThinCells=true with StrictRounding=true: either refuses honestly or resolves cleanly
-            //    with zero inverted components and strictly positive exact volume on every material!
+            // 3. Default AbsorbThinCells=true with StrictRounding=true MUST absorb the sub-4-ulp inverted tip cleanly
+            //    (kills dropping step 2 inverted-shell candidates in try_absorb_thin_defect_cells!).
             var pDefaultStrict = new ExactMeshPartition(new[] { tetA, boxB }) {
                 Rule = PartitionMaterialRule.HighestIndexWins,
                 AbsorbThinCells = true,
                 StrictRounding = true
             };
-            bool ok = pDefaultStrict.Compute();
-            if (ok) {
-                Assert.True(pDefaultStrict.RoundingClean);
-                AuditComplexExactClean(pDefaultStrict, out int d, out int c, out int s3, "B1_TinyTetTip");
-                Assert.Equal(0, d);
-                Assert.Equal(0, c);
-                Assert.Equal(0, s3);
-                foreach (int m in pDefaultStrict.MaterialIds)
-                    Assert.Equal("", MeshRobustRepair.NotCleanReason(pDefaultStrict.ExtractMaterial(m)));
-            } else {
-                Assert.Equal(PartitionStatus.RoundingNotClean, pDefaultStrict.Status);
-                Assert.False(pDefaultStrict.RoundingClean);
-            }
+            Assert.True(pDefaultStrict.Compute(), $"B1 default absorb should succeed cleanly: {pDefaultStrict.Error}");
+            Assert.True(pDefaultStrict.RoundingClean);
+            Assert.NotEmpty(pDefaultStrict.AbsorbedCells);
+            AuditComplexExactClean(pDefaultStrict, out int d, out int c, out int s3, "B1_TinyTetTip");
+            Assert.Equal(0, d);
+            Assert.Equal(0, c);
+            Assert.Equal(0, s3);
+            foreach (int m in pDefaultStrict.MaterialIds)
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(pDefaultStrict.ExtractMaterial(m)));
         }
 
         [Theory]
@@ -1870,7 +1886,7 @@ namespace geometry3Sharp.Tests
         {
             // B2: MeshRoundingRepair supports [2^-200, 2^200]. At 2^±199 shared=3 tet absorbs cleanly;
             // at 2^±220 Stage 1 reports OutsideRange and partition MUST refuse under StrictRounding=true
-            // and report RoundingClean=false under StrictRounding=false.
+            // and report RoundingClean=false under StrictRounding=false (even for an axis-aligned clean fixture!).
             double ulp1 = ExactInterval.Up(1.0) - 1.0;
             double scale = ExactMeshBoolean.ldexp_exact(1.0, exp2);
             DMesh3[] scaled = MakeShared3TetrahedronFixture(ulp1).Select(m => {
@@ -1908,6 +1924,45 @@ namespace geometry3Sharp.Tests
                 };
                 Assert.True(pNonStrict.Compute());
                 Assert.False(pNonStrict.RoundingClean);
+
+                // Axis-aligned dyadic boxes scaled by 2^±220 round with zero geometric defects; only the Stage 1
+                // OutsideRange early return marks SafeRounding=true unclean (kills dropping the early return!).
+                DMesh3[] cleanBoxes = new[] {
+                    MakeBox(Vector3d.Zero, new Vector3d(2 * scale, 2 * scale, 2 * scale)),
+                    MakeBox(new Vector3d(scale, scale, scale), new Vector3d(3 * scale, 3 * scale, 3 * scale))
+                };
+                var pCleanSafeStrict = new ExactMeshPartition(cleanBoxes) {
+                    Rule = PartitionMaterialRule.LowestIndexWins,
+                    SafeRounding = true,
+                    StrictRounding = true
+                };
+                Assert.False(pCleanSafeStrict.Compute(), $"Axis-aligned 2^{exp2} must be refused under SafeRounding=true, StrictRounding=true");
+                Assert.Equal(PartitionStatus.RoundingNotClean, pCleanSafeStrict.Status);
+                Assert.False(pCleanSafeStrict.RoundingClean);
+                Assert.Null(pCleanSafeStrict.Complex);
+                Assert.Contains("range", pCleanSafeStrict.Error, StringComparison.OrdinalIgnoreCase);
+
+                var pCleanSafeNonStrict = new ExactMeshPartition(cleanBoxes) {
+                    Rule = PartitionMaterialRule.LowestIndexWins,
+                    SafeRounding = true,
+                    StrictRounding = false
+                };
+                Assert.True(pCleanSafeNonStrict.Compute());
+                Assert.False(pCleanSafeNonStrict.RoundingClean);
+
+                // Documented contract: SafeRounding=false skips Stage 1 (and its [2^-200, 2^200] range gate) while
+                // still running exact global & orientation audits, so exact dyadic boxes succeed cleanly.
+                var pCleanRaw = new ExactMeshPartition(cleanBoxes) {
+                    Rule = PartitionMaterialRule.LowestIndexWins,
+                    SafeRounding = false,
+                    StrictRounding = true
+                };
+                Assert.True(pCleanRaw.Compute(), $"Axis-aligned 2^{exp2} with SafeRounding=false should succeed cleanly: {pCleanRaw.Error}");
+                Assert.True(pCleanRaw.RoundingClean);
+                AuditComplexExactClean(pCleanRaw, out int rd, out int rc, out int rs3, $"RawClean_2^{exp2}");
+                Assert.Equal(0, rd);
+                Assert.Equal(0, rc);
+                Assert.Equal(0, rs3);
             }
         }
 
