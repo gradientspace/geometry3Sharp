@@ -62,8 +62,24 @@ Slope 100, longest first only (the queue order took 593 s in the spike, 4.95M tr
 - **Budget** (`MaxCertifyRelaxations` = 1e8; the default is no budget): slope 30 stops after the pass with S 3 (4.8e7 relaxations; the next pass is bounded by 9 T (1 + S)^2 =
   1.55e8): 4.9 s, `Certified` false, `Success` (with `RequireCertified`: `NotCertified`). Slopes 1 to 10 are not affected after #2044. Before
   #2044 such a budget would have stopped slope 10 (6.2e7 + the bound of S 12 > 1e8): the budget fits the longest-first refinement, not the queue.
-- **Not bounded:** the first pass (and the refinement): slope 100 still takes 52 s with the budget (4.2e8 relaxations at S 3, 3.0M triangles).
+- **Not bounded in #2044:** the first pass (and the refinement): slope 100 still took 52 s with the budget (4.2e8 relaxations at S 3, 3.0M
+  triangles). Since #2068 the first pass is checked too (see the table below).
   A caller who needs the certificate on such a terrain within a budget starts at more points (`SteinerPoints = 6`): the first pass is not
   limited.
 - **Cost per relaxation:** about 6e-8 s here (slope 30, no budget: 1.96e8 relaxations, 12.9 s with the refinement), so a budget of 1e8
   bounds the doublings at about 6 s of certificate work.
+
+## After #2068 (the first pass checked against the budget, one certificate tree per Compute; 2026-12-01, one run)
+
+| slope | mode | order | budget | ms | refined triangles | min angle: min / p1 / p50 (deg) | S | relaxations | certified | line points |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 30 | Horizontal | longest | - | 1305 | 490970 | 0.3 / 1.9 / 7.6 | 0 | 0 | False | 7575 |
+| 30 | Guaranteed | longest | Infinity | 12073 | 350887 | 1.9 / 1.9 / 7.6 | 6 | 1.96E+08 | True | 6137 |
+| 30 | Guaranteed | longest | 1E+08 | 3667 | 350887 | 1.9 / 1.9 / 7.6 | 3 | 4.82E+07 | False | 6137 |
+| 100 | Horizontal | longest | - | 7777 | 4338744 | 0.1 / 0.6 / 4.6 | 0 | 0 | False | 29628 |
+| 100 | Guaranteed | longest | Infinity | 137924 | 3024685 | 0.6 / 0.6 / 4.6 | 6 | 1.71E+09 | True | 22923 |
+| 100 | Guaranteed | longest | 1E+08 | 5690 | 3024685 | 0.6 / 0.6 / 4.6 | 0 | 0 | False | 22923 |
+
+Slope 100 with a budget of 1e8: 52.0 s -> 5.7 s (no pass is made: the first could need more than 1e8 relaxations; the time is the refinement and the
+lines). Without a budget the result is the same bits, 185 s -> 138 s (one AABB tree instead of one per pass, about 1.5 s per pass, and run-to-run
+noise); its first pass alone takes about 37 s, the defect that #2068 PR 2 addresses (a well-shaped certificate mesh).

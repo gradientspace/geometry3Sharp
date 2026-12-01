@@ -433,14 +433,15 @@ namespace gs
         public int SteinerPoints = 3, MaxSteinerPoints = 12;
         /// <summary>
         /// Guaranteed: a budget for the work of the certificate, in relaxations of its shortest-path passes (about 6e-8 s each on a current
-        /// machine). The first pass, with SteinerPoints, always runs; a doubling of the points is not made when the relaxations so far plus the
-        /// most the next pass can make (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then
-        /// stays uncertified at the points reached (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified). Default: no budget
-        /// (+infinity). Eg 1e8 (about 6 s) stops the 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in
-        /// 12.9 s (benchmarks/TerrainSafetySlope). NaN or negative is InvalidInput.
+        /// machine). A pass, the first one (with SteinerPoints) included, is not made when the relaxations so far plus the most it can make
+        /// (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then stays uncertified
+        /// (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified): at the points reached, or, without a first pass, with every
+        /// line point uncertified and MaxExcess +infinity (UsedSteinerPoints 0). Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
+        /// 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in 12.9 s (benchmarks/TerrainSafetySlope).
+        /// NaN or negative is InvalidInput.
         /// </summary>
         public double MaxCertifyRelaxations { get; set; } = double.PositiveInfinity;
-        /// <summary> Guaranteed, after Compute: MaxCertifyRelaxations stopped the doublings of the points (the result is then not certified) </summary>
+        /// <summary> Guaranteed, after Compute: MaxCertifyRelaxations stopped the certificate, before its first pass or a doubling of the points (the result is then not certified) </summary>
         public bool CertifyBudgetExhausted { get; private set; }
 
         // Limits for finite values that would need more steps or memory than any sensible use: above them Compute
@@ -917,7 +918,11 @@ namespace gs
         internal bool RefineInQueueOrder;
         /// <summary> (tests, measurements) the relaxations of the last Compute's certificate </summary>
         internal long CertifyRelaxations;
-        long lastSeeds;
+        // the most seeds a pass of certify makes (one per step of the densified source lines and per source point; a seed whose triangle is not
+        // found is skipped), set before the first pass
+        double seedBound;
+        /// <summary> (tests) build the certificate's AABB tree in every pass, as before #2068: the tree is the same in every pass and is built once </summary>
+        internal bool RebuildCertifyTreePerPassForTests;
 
         /// <summary>
         /// the longest chord of a circle of radius d whose sagitta (the distance of its middle inside the circle) is at most tol,
@@ -992,28 +997,40 @@ namespace gs
                 clear_outputs();
                 return fail(Statuses.TooLarge, "SteinerPoints " + S0 + " would give more than MaxCertifySteps graph nodes");
             }
-            // the work of the passes is bounded too (#2044): a doubling of S is not made when the relaxations so far plus the most the next
-            // pass can make (relaxation_bound) would exceed MaxCertifyRelaxations; the result then stays uncertified (Success, or NotCertified
-            // with RequireCertified). The first pass is bounded by MaxCertifySteps only
+            // the work of the passes is bounded too (#2044, #2068): a pass, the first one included, is not made when the relaxations so far plus the
+            // most it can make (relaxation_bound) would exceed MaxCertifyRelaxations; the result then stays uncertified (Success, or NotCertified
+            // with RequireCertified). Without a first pass nothing is bounded: every line point uncertified, the excess +infinity
             CertifyRelaxations = 0; CertifyBudgetExhausted = false;
-            for (int S = S0; ; S *= 2) {
-                certify(RefinedTerrain, maxLength, S);
-                if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
-                if (!(CertifyRelaxations + relaxation_bound(RefinedTerrain.TriangleCount, 2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
+            seedBound = source_steps(0.25 * maxLength) + (polyLines != null ? polyLines.Count : 0) + SourcePoints.Count;
+            if (!(relaxation_bound(RefinedTerrain.TriangleCount, S0) <= MaxCertifyRelaxations)) {
+                CertifyBudgetExhausted = true;
+                Excess.Clear();
+                foreach (var line in Lines) Excess.Add(Enumerable.Repeat(double.PositiveInfinity, line.Count).ToList());
+                MaxExcess = double.PositiveInfinity;
+                UncertifiedSegments = Lines.Sum(l => Math.Max(0, l.Count - 1));
+            } else {
+                // (one tree for every pass: it depends on the refined terrain only)
+                DMeshAABBTree3 spatial = RebuildCertifyTreePerPassForTests ? null : new DMeshAABBTree3(RefinedTerrain, true);
+                for (int S = S0; ; S *= 2) {
+                    certify(RefinedTerrain, maxLength, S, spatial ?? new DMeshAABBTree3(RefinedTerrain, true));
+                    if (Certified || 2L * S > MaxSteinerPoints || !fits(2 * S)) break;
+                    if (!(CertifyRelaxations + relaxation_bound(RefinedTerrain.TriangleCount, 2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
+                }
             }
             // (MinLineDistance >= SafetyDistance here: the guard above)
             if (Certified == false && RequireCertified)
                 fail(Statuses.NotCertified, "a line point is not certified (RequireCertified): MaxExcess " + MaxExcess + " above ExcessTolerance"
-                    + (CertifyBudgetExhausted ? " (the certificate's work budget ran out at SteinerPoints " + UsedSteinerPoints + ")" : ""));
+                    + (CertifyBudgetExhausted ? (UsedSteinerPoints == 0 ? " (the certificate's work budget would be exceeded by its first pass)"
+                        : " (the certificate's work budget ran out at SteinerPoints " + UsedSteinerPoints + ")") : ""));
             return Certified || RequireCertified == false;
         }
 
         // the most relaxations a pass of certify with S points per edge makes: a node is settled once and relaxes the 3 + 3 S nodes of each
         // triangle it lies on; the vertices lie on 3 T triangles in all, the S points of an edge on its (at most 2) triangles, 3 T S in all:
-        // 9 T (1 + S)^2, and the seeds, 3 (1 + S) each (the seeds of the last pass: the same points for every S)
+        // 9 T (1 + S)^2, and the seeds, 3 (1 + S) each (at most seedBound: the same points for every S)
         internal double relaxation_bound(int triangles, int S)
         {
-            return 9.0 * triangles * (1.0 + S) * (1.0 + S) + 3.0 * (1.0 + S) * lastSeeds;
+            return 9.0 * triangles * (1.0 + S) * (1.0 + S) + 3.0 * (1.0 + S) * seedBound;
         }
 
         // samples of one pass of certify along the lines
@@ -1066,7 +1083,7 @@ namespace gs
         // Every line segment lies in one triangle; it is sampled every ExcessTolerance / 8, and between
         // samples a and b (distance h) the bound is (U(a) + U(b) + h) / 2 (the distance is 1-Lipschitz along
         // the surface), so the whole segment is certified.
-        void certify(DMesh3 m, double maxLength, int S)
+        void certify(DMesh3 m, double maxLength, int S, DMeshAABBTree3 spatial)
         {
             // (Certified is set at the end: the allocations below can throw, see S26 in ROBUSTNESS_SWEEP.md)
             bool certified = true;
@@ -1091,9 +1108,8 @@ namespace gs
                 for (int j = 0; j < 3; ++j)
                     for (int k = 0; k < S; ++k) triNodes.Add(V + te[j] * S + k);
             };
-            var spatial = new DMeshAABBTree3(m, true);
             var pq = new MinHeap();
-            long relaxations = 0, seeds = 0;
+            long relaxations = 0;
             // sources: the densified source lines, projected onto the terrain (+ their distance to it)
             var lines = new List<List<Vector3d>>();
             if (polyLines != null) lines.AddRange(polyLines);
@@ -1108,7 +1124,7 @@ namespace gs
                         Vector3d sp = MeshQueries.TriangleDistance(m, tid, s).TriangleClosest;
                         double off = s.Distance(sp);
                         nodes_of(tid);
-                        relaxations += triNodes.Count; seeds++;
+                        relaxations += triNodes.Count;
                         foreach (int q in triNodes) {
                             double d = off + sp.Distance(pos(q));
                             if (d < U[q]) { U[q] = d; pq.Enqueue(q, d); }
@@ -1194,7 +1210,6 @@ namespace gs
             }
             Certified = certified;
             CertifyRelaxations += relaxations;
-            lastSeeds = seeds;
         }
 
         // binary min-heap of (key, id) with lazy deletion (netstandard2.0 has no PriorityQueue); equal keys by the smaller id, so the order
