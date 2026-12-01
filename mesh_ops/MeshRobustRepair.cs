@@ -2342,52 +2342,22 @@ namespace gs
             return MeshRoundingRepair.numerically_zero_volume(m, list, volume, area, largest, tripleNorms);
         }
 
-        // the positions P of DropThinComponents' provenance (review of #2000): the vertex positions of the qualifying connected components of
+        // the positions P of DropThinComponents' provenance (reviews of #2000): the vertex positions of the qualifying connected components of
         // input (the welded input), minus every position that is also a vertex of a component that does not qualify. A component qualifies
-        // if it is closed, whatever its volume, or open with a capped volume that is not numerically zero (capped_zero_volume). A flat open
+        // if it is closed, whatever its volume, or open with a capped volume that is not numerically zero (CappedZeroVolume). A flat open
         // sheet caps to zero volume and does not qualify, so the positions it shares with a box (a vertex of its interior or boundary on the
-        // box's face or corner, a cube at its corner) are not in P, and its pseudo-solid has no vertex in P
-        // One pass over input (review of #2000: a submesh and a copy per open component cost k times the input's size for k open
-        // components): the components, the boundary loops of the whole input once, each assigned to the component of its first edge, and
-        // each open component's capped volume summed from the input's positions (capped_zero_volume_of). If the loops of the whole input
-        // cannot be walked, each open component is capped on its own (capped_zero_volume, as before)
+        // box's face or corner, a cube at its corner) are not in P, and its pseudo-solid has no vertex in P. One pass over input: the
+        // components, and per open component its own boundary (O(n log n) in all, the buffers reused across components)
         internal static HashSet<Vector3d> ProvenancePositions(DMesh3 input)
         {
             var qualifying = new HashSet<Vector3d>();
             var other = new HashSet<Vector3d>();
             var comps = new MeshConnectedComponents(input);
             comps.FindConnectedT();
-            var componentOf = new int[input.MaxTriangleID];
-            var open = new bool[comps.Count];
-            for (int c = 0; c < comps.Count; ++c)
-                foreach (int t in comps.Components[c].Indices) {
-                    componentOf[t] = c;
-                    Index3i te = input.GetTriEdges(t);
-                    open[c] |= input.IsBoundaryEdge(te.a) || input.IsBoundaryEdge(te.b) || input.IsBoundaryEdge(te.c);
-                }
-            List<EdgeLoop>[] loopsOf = null;
-            bool anyOpen = false;
-            foreach (bool o in open) anyOpen |= o;
-            if (anyOpen) {
-                var loops = new MeshBoundaryLoops(input, false);
-                bool walked;
-                try {
-                    walked = loops.Compute();
-                } catch (MeshBoundaryLoopsException) {
-                    walked = false;
-                }
-                if (walked) {
-                    loopsOf = new List<EdgeLoop>[comps.Count];
-                    foreach (EdgeLoop loop in loops.Loops) {
-                        int c = componentOf[input.GetEdgeT(loop.Edges[0]).a];
-                        (loopsOf[c] ?? (loopsOf[c] = new List<EdgeLoop>())).Add(loop);
-                    }
-                }
-            }
+            var cap = new CapBuffers();
             for (int c = 0; c < comps.Count; ++c) {
                 int[] tris = comps.Components[c].Indices;
-                bool qualifies = open[c] == false
-                    || (loopsOf != null ? capped_zero_volume_of(input, tris, loopsOf[c]) : capped_zero_volume(input, tris)) == false;
+                bool qualifies = CappedZeroVolume(input, tris, cap) == false;
                 HashSet<Vector3d> into = qualifies ? qualifying : other;
                 foreach (int t in tris) {
                     Index3i tv = input.GetTriangle(t);
@@ -2400,41 +2370,73 @@ namespace gs
             return qualifying;
         }
 
-        // capped_zero_volume of the open component tris of input with its boundary loops (input's vertex ids), without a copy: the
-        // triangles of tris and then the fan of each loop (from its first vertex, oriented against the loop's first edge), in the order and
-        // with the sums of zero_volume_closed on capped_zero_volume's copy. A fan that the copy would refuse (a loop of fewer than three
-        // vertices, a fan triangle with two equal corners or on an edge that already has two triangles, eg the fan of a single quad, which
-        // runs along its own diagonal) counts as not zero: the component qualifies, as there (kept, the conservative side)
-        internal static bool capped_zero_volume_of(DMesh3 input, int[] tris, List<EdgeLoop> loops)
+        // the buffers of CappedZeroVolume, reused across the components of one ProvenancePositions
+        internal sealed class CapBuffers
         {
-            var corners = new List<int>(3 * tris.Length + 16);
+            internal readonly List<long> Edges = new List<long>();       // directed boundary edges (from << 32 | to), sorted
+            internal readonly List<bool> Used = new List<bool>();
+            internal readonly List<int> Corners = new List<int>();
+            internal readonly List<int> Loop = new List<int>();
+        }
+
+        /// <summary>
+        /// Whether the open component tris of input has a numerically zero volume (MeshRoundingRepair.numerically_zero_volume, the rule of
+        /// #1067) once its boundary loops are capped; false for a closed component (it is not capped and qualifies whatever its volume) and
+        /// for one whose boundary does not close into loops (it qualifies: kept, the conservative side). Canonical (review of #2000): the
+        /// decision depends on the triangles and their vertex ids, not on the order of the triangles. The boundary is the component's own (a
+        /// bowtie vertex shared with another component does not lead into it): its edges with one triangle, directed as that triangle has
+        /// them, sorted by (start, end) vertex id. A loop starts at the smallest unused start and follows the edge from the current vertex
+        /// with the smallest end vertex id; it starts at its smallest vertex. Its cap is the fan from its first vertex v0, (v0, v[i+1], v[i]),
+        /// against the boundary's direction, so the capped surface is oriented as the component. The cap is only a volume sum: a fan triangle
+        /// along an existing edge of the component is not refused. The decision is exact (the volume sum against the threshold), so the order
+        /// in which the floating-point sums are formed does not change it.
+        /// </summary>
+        internal static bool CappedZeroVolume(DMesh3 input, int[] tris, CapBuffers buffers = null)
+        {
+            var b = buffers ?? new CapBuffers();
+            List<long> edges = b.Edges;
+            edges.Clear();
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t), te = input.GetTriEdges(t);
+                for (int k = 0; k < 3; ++k)
+                    if (input.IsBoundaryEdge(te[k]))
+                        edges.Add(((long)tv[k] << 32) | (uint)tv[(k + 1) % 3]);
+            }
+            if (edges.Count == 0)
+                return false;
+            edges.Sort();
+            List<bool> used = b.Used;
+            used.Clear();
+            for (int i = 0; i < edges.Count; ++i)
+                used.Add(false);
+            List<int> corners = b.Corners;
+            corners.Clear();
             foreach (int t in tris) {
                 Index3i tv = input.GetTriangle(t);
                 corners.Add(tv.a); corners.Add(tv.b); corners.Add(tv.c);
             }
-            if (loops == null)
-                return false;
-            var added = new Dictionary<Index2i, int>();       // (fan triangles on each edge, by sorted vertex pair)
-            foreach (EdgeLoop loop in loops) {
-                int[] v = loop.Vertices;
-                if (v.Length < 3)
-                    return false;
-                Index3i tri = input.GetTriangle(input.GetEdgeT(input.FindEdge(v[0], v[1])).a);
-                bool forward = (tri.a == v[0] && tri.b == v[1]) || (tri.b == v[0] && tri.c == v[1]) || (tri.c == v[0] && tri.a == v[1]);
-                for (int i = 1; i + 1 < v.Length; ++i) {
-                    int a = v[0], b = forward ? v[i + 1] : v[i], d = forward ? v[i] : v[i + 1];
-                    if (a == b || b == d || d == a)
-                        return false;
-                    foreach (var (p, q) in new[] { (a, b), (b, d), (d, a) }) {
-                        var key = p < q ? new Index2i(p, q) : new Index2i(q, p);
-                        int eid = input.FindEdge(p, q);
-                        int existing = eid == DMesh3.InvalidID ? 0 : (input.GetEdgeT(eid).b == DMesh3.InvalidID ? 1 : 2);
-                        added.TryGetValue(key, out int n);
-                        if (existing + n + 1 > 2)
-                            return false;
-                        added[key] = n + 1;
-                    }
-                    corners.Add(a); corners.Add(b); corners.Add(d);
+            List<int> loop = b.Loop;
+            int next = 0;
+            while (true) {
+                while (next < edges.Count && used[next])
+                    ++next;
+                if (next == edges.Count)
+                    break;
+                // a loop: from the smallest unused start, each step the unused edge of the current vertex with the smallest end
+                loop.Clear();
+                int start = (int)(edges[next] >> 32), cur = (int)(uint)edges[next];
+                used[next] = true;
+                loop.Add(start);
+                while (cur != start) {
+                    int e = first_unused_from(edges, used, cur);
+                    if (e < 0)
+                        return false;       // (an open span: the boundary does not close, the component qualifies)
+                    used[e] = true;
+                    loop.Add(cur);
+                    cur = (int)(uint)edges[e];
+                }
+                for (int i = 1; i + 1 < loop.Count; ++i) {
+                    corners.Add(loop[0]); corners.Add(loop[i + 1]); corners.Add(loop[i]);
                 }
             }
             int count = corners.Count / 3;
@@ -2463,35 +2465,19 @@ namespace gs
             }, volume, area, largest, tripleNorms);
         }
 
-        // (the per-component cap of before: a submesh and a copy of it per open component, O(size of the input) each; the fallback where
-        // the loops of the whole input cannot be walked)
-        internal static bool capped_zero_volume(DMesh3 input, int[] comp)
+        // the first unused edge in edges (sorted by start, then end) that starts at v: the one with the smallest end; -1 if none
+        static int first_unused_from(List<long> edges, List<bool> used, int v)
         {
-            DMesh3 sub = new DSubmesh3(input, comp).SubMesh;
-            var loops = new MeshBoundaryLoops(sub, false);
-            try {
-                if (loops.Compute() == false)
-                    return false;
-            } catch (MeshBoundaryLoopsException) {
-                return false;
+            long key = (long)v << 32;
+            int lo = 0, hi = edges.Count;
+            while (lo < hi) {
+                int mid = (lo + hi) >> 1;
+                if (edges[mid] < key) lo = mid + 1; else hi = mid;
             }
-            var capped = new DMesh3(sub);       // (not compacted: the loops are in sub's vertex ids)
-            foreach (EdgeLoop loop in loops.Loops) {
-                int[] v = loop.Vertices;
-                if (v.Length < 3)
-                    return false;
-                // (the cap runs against the loop's first edge as the component's triangle there has it)
-                Index2i et = sub.GetEdgeT(sub.FindEdge(v[0], v[1]));
-                Index3i tri = sub.GetTriangle(et.a);
-                bool forward = (tri.a == v[0] && tri.b == v[1]) || (tri.b == v[0] && tri.c == v[1]) || (tri.c == v[0] && tri.a == v[1]);
-                for (int i = 1; i + 1 < v.Length; ++i) {
-                    int r = forward ? capped.AppendTriangle(v[0], v[i + 1], v[i]) : capped.AppendTriangle(v[0], v[i], v[i + 1]);
-                    if (r < 0)
-                        return false;
-                }
-            }
-            var all = new List<int>(capped.TriangleIndices());
-            return zero_volume_closed(capped, all, out _, out _);
+            for (int i = lo; i < edges.Count && (edges[i] >> 32) == v; ++i)
+                if (used[i] == false)
+                    return i;
+            return -1;
         }
 
         // sets TopologyChanged, GenusBefore and GenusAfter for the exact resolve of from into res (judged only if from

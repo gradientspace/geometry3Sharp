@@ -362,7 +362,8 @@ namespace geometry3Sharp.Tests
             Assert.True(r.Mesh.CachedBounds.Max.z < 1 + 1e-6, $"top {r.Mesh.CachedBounds.Max.z}");
         }
 
-        // a half-cylinder sheet (open, curved) of radius 0.3 on the unit box's top face: axis along y from 0.2 to 0.8 at (0.5, 0.9)
+        // a half-cylinder sheet (open, curved) of radius 0.3 on the unit box's top face: axis along y from 0.2 to 0.8 at (0.5, 0.9). (12 x 12
+        // quads: the exact resolve takes it, 0.04 to 0.14 s alone; coarser sheets go to the wrap, 2 to 10 s)
         static DMesh3 BoxWithHalfCylinderSheet()
         {
             DMesh3 m = UnitBox();
@@ -401,59 +402,172 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static long FastestMs(Action run)
-        {
-            long best = long.MaxValue;
-            for (int i = 0; i < 3; ++i) {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                run();
-                best = Math.Min(best, sw.ElapsedMilliseconds);
-            }
-            return best;
-        }
-
+#if NET
         [Fact]
-        public void ProvenancePositions_ManyOpenComponents_CostLikeOneSheet()
+        public void ProvenancePositions_ManyOpenComponents_AllocateLikeOneSheet()
         {
-            // review of #2000: a submesh and a copy per open component made the step k times the input's size (7000 quads: 1.3 s, one sheet of
-            // the same size 0.01 s). One pass over the input now: 7000 quads cost about twice one sheet of 14000 triangles; bounded by 8 times
-            // plus 50 ms (the per-component copies are 100 times)
+            // review of #2000: a submesh and a copy per open component allocated O(k V) for k open components (hundreds of MB for 7000 quads).
+            // One pass over the input with buffers reused across components: 7000 quads allocate at most 10 times what one sheet of the same
+            // size does (deterministic, unlike a wall time)
             DMesh3 quads = BoxAndQuads(7000), sheet = BoxAndOneSheet(7000);
+            MeshRobustRepair.ProvenancePositions(sheet);
+            long b0 = GC.GetAllocatedBytesForCurrentThread();
+            MeshRobustRepair.ProvenancePositions(sheet);
+            long bs = GC.GetAllocatedBytesForCurrentThread() - b0;
+            b0 = GC.GetAllocatedBytesForCurrentThread();
             MeshRobustRepair.ProvenancePositions(quads);
-            long tq = FastestMs(() => MeshRobustRepair.ProvenancePositions(quads)), ts = FastestMs(() => MeshRobustRepair.ProvenancePositions(sheet));
-            Assert.True(tq <= 8 * ts + 50, $"7000 quads {tq} ms, one sheet {ts} ms");
-            // (a single quad's fan from its first vertex runs along its own diagonal, an edge with two triangles already, so its cap cannot be
-            // built and the quad counts as qualifying: kept, the conservative side, as the cap per component decides it too, see
-            // ProvenancePositions_OnePass_DecidesAsTheCapPerComponent; the box's 8 corners and the quads' 4 each)
-            Assert.Equal(8 + 4 * 7000, MeshRobustRepair.ProvenancePositions(quads).Count);
+            long bq = GC.GetAllocatedBytesForCurrentThread() - b0;
+            Assert.True(bq <= 10 * bs, $"7000 quads {bq} bytes, one sheet {bs} bytes");
+        }
+#endif
+
+        [Fact]
+        public void ProvenancePositions_FlatQuadsDoNotQualify()
+        {
+            // a single flat quad caps to zero volume (the cap is only a volume sum: its fan along the quad's diagonal is not refused, as a copy
+            // of the mesh would refuse it): none of the 7000 qualifies, P is the box's 8 corners
+            Assert.Equal(8, MeshRobustRepair.ProvenancePositions(BoxAndQuads(7000)).Count);
+        }
+
+        // the input with its triangles appended in a random order (the same vertices, the same ids)
+        static DMesh3 Permuted(DMesh3 m, int seed)
+        {
+            var r = new DMesh3();
+            foreach (int v in m.VertexIndices()) {
+                while (r.MaxVertexID < v) r.AppendVertex(Vector3d.Zero);
+                r.AppendVertex(m.GetVertex(v));
+            }
+            int[] order = m.TriangleIndices().ToArray();
+            var rnd = new Random(seed);
+            for (int i = order.Length - 1; i > 0; --i) {
+                int j = rnd.Next(i + 1);
+                (order[i], order[j]) = (order[j], order[i]);
+            }
+            foreach (int t in order) {
+                Index3i tv = m.GetTriangle(t);
+                Assert.True(r.AppendTriangle(tv.a, tv.b, tv.c) >= 0);
+            }
+            return r;
+        }
+
+        // a grid of n x n unit cells in z = h(i, j), vertex id (n + 1) i + j, cells skipped where skip(i, j)
+        static DMesh3 Grid(int n, Func<int, int, double> h, Func<int, int, bool> skip = null)
+        {
+            var m = new DMesh3();
+            for (int i = 0; i <= n; ++i)
+                for (int j = 0; j <= n; ++j)
+                    m.AppendVertex(new Vector3d(i, j, h(i, j)));
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    if (skip != null && skip(i, j)) continue;
+                    int a = (n + 1) * i + j, b = a + n + 1;
+                    m.AppendTriangle(a, b, b + 1);
+                    m.AppendTriangle(a, b + 1, a + 1);
+                }
+            return m;
+        }
+
+        // two fan quads that share the vertices p0 and p2 by id but no edge (bowtie vertices): A flat at z = 0 around its centre, B with
+        // random other vertices
+        static DMesh3 BowtieFans(int seed)
+        {
+            var rnd = new Random(seed);
+            var m = new DMesh3();
+            int p0 = m.AppendVertex(new Vector3d(0, 0, 0)), p2 = m.AppendVertex(new Vector3d(2, 2, 0));
+            int ac = m.AppendVertex(new Vector3d(1, 1, 0)), a1 = m.AppendVertex(new Vector3d(2, 0, 0)), a3 = m.AppendVertex(new Vector3d(0, 2, 0));
+            m.AppendTriangle(ac, p0, a1); m.AppendTriangle(ac, a1, p2); m.AppendTriangle(ac, p2, a3); m.AppendTriangle(ac, a3, p0);
+            Func<Vector3d> r = () => new Vector3d(rnd.NextDouble() * 4 - 1, rnd.NextDouble() * 4 - 1, rnd.NextDouble() * 2 - 1);
+            int bc = m.AppendVertex(r()), b1 = m.AppendVertex(r()), b3 = m.AppendVertex(r());
+            m.AppendTriangle(bc, p0, b1); m.AppendTriangle(bc, b1, p2); m.AppendTriangle(bc, p2, b3); m.AppendTriangle(bc, b3, p0);
+            return m;
+        }
+
+        public static IEnumerable<object[]> PermutationScenes() => new[] {
+            new object[] { "flat grid" }, new object[] { "bumped grid" }, new object[] { "annulus" }, new object[] { "quad" },
+            new object[] { "bowtie fans" }, new object[] { "grid without two cells" } };
+
+        static DMesh3 PermutationScene(string name, int seed)
+        {
+            switch (name) {
+                case "flat grid": return Grid(3, (i, j) => 0);
+                case "bumped grid": return Grid(4, (i, j) => ((i * 7 + j * 3) % 5 - 2) * 1e-15);
+                case "annulus": return Grid(3, (i, j) => 0, (i, j) => i == 1 && j == 1);
+                case "quad": return Grid(1, (i, j) => 0);
+                case "bowtie fans": return BowtieFans(seed);
+                default: return Grid(3, (i, j) => 0, (i, j) => (i == 0 && j == 1) || (i == 1 && j == 0));
+            }
+        }
+
+        [Theory]
+        [MemberData(nameof(PermutationScenes))]
+        public void TheDecision_DoesNotDependOnTheTriangleOrder(string scene)
+        {
+            // review of #2000: the loops' start vertices followed the triangle order (the edge ids), and with them the fans, the near-zero sums
+            // and which fans ran along an existing diagonal; at bowtie vertices the walk turned into the other component. The cap is now
+            // canonical and per component: the decision of each component, and P, are the same for 50 random triangle orders of the input
+            for (int seed = 0; seed < 50; ++seed) {
+                DMesh3 m = PermutationScene(scene, seed);
+                HashSet<Vector3d> p = MeshRobustRepair.ProvenancePositions(m);
+                Dictionary<string, bool> decisions = ComponentDecisions(m);
+                for (int k = 0; k < 4; ++k) {
+                    DMesh3 q = Permuted(m, 1000 * seed + k);
+                    Assert.True(p.SetEquals(MeshRobustRepair.ProvenancePositions(q)), $"{scene} seed {seed} order {k}: P differs");
+                    Dictionary<string, bool> other = ComponentDecisions(q);
+                    Assert.Equal(decisions.Count, other.Count);
+                    foreach (var kv in decisions)
+                        Assert.True(other[kv.Key] == kv.Value, $"{scene} seed {seed} order {k}: component {kv.Key}");
+                }
+            }
+        }
+
+        // CappedZeroVolume of each component, keyed by its sorted vertex ids
+        static Dictionary<string, bool> ComponentDecisions(DMesh3 m)
+        {
+            var comps = new MeshConnectedComponents(m);
+            comps.FindConnectedT();
+            var d = new Dictionary<string, bool>();
+            foreach (var c in comps.Components) {
+                var ids = new SortedSet<int>();
+                foreach (int t in c.Indices) { Index3i tv = m.GetTriangle(t); ids.Add(tv.a); ids.Add(tv.b); ids.Add(tv.c); }
+                d[string.Join(",", ids)] = MeshRobustRepair.CappedZeroVolume(m, c.Indices);
+            }
+            return d;
         }
 
         [Fact]
-        public void ProvenancePositions_OnePass_DecidesAsTheCapPerComponent()
+        public void TheCappedVolume_AgainstAnIndependentReference()
         {
-            // the open components of the scenes of this class and the contact scenes, in every frame: the cap summed from the input's loops
-            // (capped_zero_volume_of) decides as the cap of a copy of the component (capped_zero_volume, the fallback)
-            var scenes = new List<Func<DMesh3>> {
-                () => MeshRobustRepairLostOutsideTests.BoxWithSheetThroughTop(), BoxWithHalfCylinderSheet, () => CrackedCornerCubeFar(1e-5),
-                () => CrackedCornerCubeFar(2e-5), () => BoxAndQuads(20),
-            };
-            int compared = 0;
-            foreach (Func<DMesh3> scene in scenes)
-                foreach (Similarity s in Similarity.All()) {
-                    DMesh3 m = Invariance.Transformed(scene(), s);
-                    var comps = new MeshConnectedComponents(m);
-                    comps.FindConnectedT();
-                    var loops = new MeshBoundaryLoops(m);
-                    foreach (var c in comps.Components) {
-                        var set = new HashSet<int>(c.Indices);
-                        List<EdgeLoop> own = loops.Loops.Where(l => set.Contains(m.GetEdgeT(l.Edges[0]).a)).ToList();
-                        if (own.Count == 0)
-                            continue;
-                        Assert.Equal(MeshRobustRepair.capped_zero_volume(m, c.Indices), MeshRobustRepair.capped_zero_volume_of(m, c.Indices, own));
-                        compared++;
-                    }
-                }
-            Assert.True(compared > 100, "compared " + compared);
+            // simple components whose capped volume is known: a flat sheet, a flat annulus and a flat quad cap to exactly zero; a half
+            // cylinder caps to half a cylinder (0.3^2 pi / 2 x 0.6 = 0.085), a box without its top to the box, the cracked cubes of side 2e-5 and
+            // 1e-5 at 3e10 to 1.7 and 0.87 ulps of their coordinates
+            Func<DMesh3, bool> zero = m => MeshRobustRepair.CappedZeroVolume(m, m.TriangleIndices().ToArray());
+            Assert.True(zero(Grid(3, (i, j) => 0)));
+            Assert.True(zero(Grid(3, (i, j) => 0, (i, j) => i == 1 && j == 1)));
+            Assert.True(zero(Grid(1, (i, j) => 0)));
+            Assert.False(zero(Sheet((u, v) => new Vector3d(0.3 * Math.Cos(Math.PI * u), 0.6 * v, 0.3 * Math.Sin(Math.PI * u)), 6)));
+            DMesh3 open = Box(new Vector3d(0.5, 0.5, 0.5), new Vector3d(0.5, 0.5, 0.5));
+            foreach (int t in open.TriangleIndices().Where(t => open.GetTriCentroid(t).z > 0.99).ToArray())
+                open.RemoveTriangle(t);
+            Assert.False(zero(open));
+            foreach (var (w, isZero) in new[] { (2e-5, false), (1e-5, true) }) {
+                DMesh3 cube = Box(new Vector3d(3e10 + 1, 1, 1), new Vector3d(w / 2, w / 2, w / 2));
+                cube.RemoveTriangle(cube.TriangleIndices().First());
+                Assert.Equal(isZero, zero(cube));
+            }
+            // a closed component is not capped: never zero here (it qualifies whatever its volume)
+            Assert.False(zero(FlatTetrahedron(0)));
+            // a skew quad (vertex 3 lifted by 0.5): capped from its smallest vertex 0 the fan runs along its own diagonal 0-3, the cap is the
+            // quad reversed, exactly zero: a non-planar single quad is still a sheet. (From another vertex the cap would cross the diagonal and
+            // enclose a tetrahedron: the start vertex is part of the rule)
+            Assert.True(zero(Grid(1, (i, j) => i == 1 && j == 1 ? 0.5 : 0)));
+            // two triangles on one edge with opposite orientations (DMesh3 accepts it): its directed boundary does not close into a loop (an
+            // open span), so the component qualifies, the conservative side
+            var twisted = new DMesh3();
+            int a = twisted.AppendVertex(new Vector3d(0, 0, 0)), b = twisted.AppendVertex(new Vector3d(1, 0, 0)), c = twisted.AppendVertex(new Vector3d(0, 1, 0)),
+                d = twisted.AppendVertex(new Vector3d(0, -1, 0.5));
+            twisted.AppendTriangle(a, b, c);
+            Assert.True(twisted.AppendTriangle(a, b, d) >= 0);
+            Assert.False(zero(twisted));
         }
 
         [Fact]
@@ -473,9 +587,7 @@ namespace geometry3Sharp.Tests
                 m.AppendTriangle(bottom[i], bottom[j], top[j]); m.AppendTriangle(bottom[i], top[j], top[i]);
             }
             Assert.False(m.IsClosed());
-            Assert.False(MeshRobustRepair.capped_zero_volume(m, m.TriangleIndices().ToArray()));
-            // (the same with the one-pass cap, from the loops of the whole input)
-            Assert.False(MeshRobustRepair.capped_zero_volume_of(m, m.TriangleIndices().ToArray(), new MeshBoundaryLoops(m).Loops));
+            Assert.False(MeshRobustRepair.CappedZeroVolume(m, m.TriangleIndices().ToArray()));
         }
 
         [Fact]
