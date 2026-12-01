@@ -804,10 +804,12 @@ namespace gs
         // Split the edges that come within reach of the sources until they are at most maxLength long. Splits at edge
         // midpoints do not change the surface. The reach is measured in the metric of the mode's field: horizontally
         // (Horizontal, AlongSurface), in 3D (Guaranteed, its level is a 3D distance, #2037). This is what bounds the chords of
-        // the line (see compute_horizontal): every edge with a point within reach is split, and an edge that is not
-        // split although longer has its midpoint beyond reach + half its length, in the same metric
-        DMesh3 refine_near_sources(double maxLength, double reach, bool reach3d = false)
+        // the line (see compute_horizontal): every edge with a point within reach is split, and with marginRule a longer edge AB
+        // is split also where the margins of its ends beyond reach, d(A) - reach + d(B) - reach, add up to at most |AB| (in the
+        // same metric; d clamped at reach + |AB|): an edge that stays longer then has margins of more than its length
+        DMesh3 refine_near_sources(double maxLength, double reach, bool reach3d = false, bool marginRule = false)
         {
+            MarginRuleSplits = 0;
             DMesh3 mesh = new DMesh3(Terrain);
             var queue = new Queue<int>(mesh.EdgeIndices());
             while (queue.Count > 0) {
@@ -818,13 +820,24 @@ namespace gs
                 double len = a.Distance(b);
                 if (len <= maxLength) continue;
                 // lower bound of the edge's distance: midpoint distance minus half the length
-                if (reach3d && ReachHorizontalInGuaranteed == false) {
+                bool in3d = reach3d && ReachHorizontalInGuaranteed == false;
+                bool split3 = false;
+                if (in3d) {
                     double r3 = reach + 0.5 * len;
-                    if (distance_3d(0.5 * (a + b), r3) > r3) continue;
+                    split3 = distance_3d(0.5 * (a + b), r3) <= r3;
                 } else {
                     double r = reach + 0.5 * a.xy.Distance(b.xy);
-                    if (horizontal_distance(0.5 * (a.xy + b.xy), r) > r) continue;
+                    split3 = horizontal_distance(0.5 * (a.xy + b.xy), r) <= r;
                 }
+                if (!split3 && marginRule && SkipMarginRule == false) {
+                    // the margins of the ends: a distance to several sources (a polyline, several crests) is not convex, and the
+                    // midpoint test alone does not bound them (#2037); the distance is 1-Lipschitz, which the chord bound needs
+                    double l = in3d ? len : a.xy.Distance(b.xy), cap = reach + l;
+                    double da = Math.Min(in3d ? distance_3d(a, cap) : horizontal_distance(a.xy, cap), cap);
+                    double db = Math.Min(in3d ? distance_3d(b, cap) : horizontal_distance(b.xy, cap), cap);
+                    if ((da - reach) + (db - reach) <= l) { split3 = true; MarginRuleSplits++; }
+                }
+                if (!split3) continue;
                 DMesh3.EdgeSplitInfo split;
                 if (mesh.SplitEdge(eid, out split) != MeshResult.Ok) continue;
                 queue.Enqueue(eid); queue.Enqueue(split.eNewBN); queue.Enqueue(split.eNewCN);
@@ -846,18 +859,16 @@ namespace gs
             // 0.134 SafetyDistance where the cap below applied for a Tolerance above SafetyDistance / 8); a chord inside a
             // triangle crossed by the line, V inside and A, B outside, is at most that length (#2037): VA and VB have a point at
             // distance SafetyDistance, so they are split down to it; if AB is too (or is no longer), |PQ| <= max(|VA|, |VB|, |AB|);
-            // if AB is longer and not split, its midpoint M is beyond SafetyDistance + |AB| / 2; for one convex source (a point,
-            // a segment) the distance is convex, |M| <= (|A| + |B|) / 2, so the margins of A and B outside the distance add up to
-            // more than |AB|, and with |PA| >= the margin of A, |QB| >= that of B: |PQ| <= |VA| + |VB| - |PA| - |QB| < 2 maxLength
-            // - |AB| < maxLength. For several sources (a polyline, several crests) the distance is a minimum of convex ones and this
-            // step does not follow: a search of two point sources found that case at most 0.19 Tolerances inside (#2037). The sagitta
-            // bound itself holds for any union of convex sources. An edge whose split fails (SplitEdge) stays long, outside this
+            // if AB is longer and not split, the margins of A and B beyond the distance add up to more than |AB| (the refinement
+            // splits it otherwise, refine_near_sources), and the distance to any set of sources is 1-Lipschitz, so |PA| >= the margin
+            // of A, |QB| >= that of B: |PQ| <= |VA| + |VB| - |PA| - |QB| < 2 maxLength - |AB| < maxLength. The sagitta bound holds
+            // for the distance to any union of convex sources. An edge whose split fails (SplitEdge) stays long, outside this
             // argument (Guaranteed mode refuses a line inside the distance). The edges are split to that length, and at most to
             // SafetyDistance (a chord of SafetyDistance has a sagitta of 0.134 SafetyDistance, below a Tolerance from SafetyDistance on)
             double maxLength = MaxChordLength(SafetyDistance, tol);
             if (has_outliers(SafetyDistance) || refinement_too_large(SafetyDistance, maxLength))
                 return false;
-            RefinedTerrain = refine_near_sources(maxLength, SafetyDistance);
+            RefinedTerrain = refine_near_sources(maxLength, SafetyDistance, marginRule: true);
             double D = SafetyDistance;
             Func<Vector3d, double> field = (p) => Math.Min(horizontal_distance(p.xy, 2 * D), 2 * D) - D;
             var iso = new MeshIsoCurves(RefinedTerrain, field) {
@@ -871,6 +882,9 @@ namespace gs
 
         /// <summary> (tests) the reach of the refinement in Guaranteed mode measured horizontally, as before #2037: the seam that reaches the safe-side guard </summary>
         internal bool ReachHorizontalInGuaranteed;
+        /// <summary> (tests, measurements) the margin rule of the refinement off, as before #2037; and the splits it made in the last refinement </summary>
+        internal bool SkipMarginRule;
+        internal int MarginRuleSplits;
 
         /// <summary>
         /// the longest chord of a circle of radius d whose sagitta (the distance of its middle inside the circle) is at most tol,
@@ -904,7 +918,7 @@ namespace gs
             if (!(source_steps(0.25 * maxLength) <= MaxCertifySteps))
                 return fail(Statuses.TooLarge, "the certificate would need more than MaxCertifySteps steps along the sources");
             MinLineDistance = double.MaxValue;
-            RefinedTerrain = refine_near_sources(maxLength, level, reach3d: true);
+            RefinedTerrain = refine_near_sources(maxLength, level, reach3d: true, marginRule: true);
             Func<Vector3d, double> field = (p) => Math.Min(distance_3d(p, 2 * level), 2 * level) - level;
             var iso = new MeshIsoCurves(RefinedTerrain, field) {
                 RootMode = MeshIsoCurves.RootfindingModes.Bisection, RootModeSteps = 40, WantGraphEdgeInfo = true
