@@ -375,9 +375,10 @@ namespace g3
             if (e == 0) {
                 // (a subnormal m: its exponent from m 2^64)
                 // Stryker disable once Arithmetic,Bitwise: m / 2^64 is 0 and << leaves no exponent field (both give e = -64 below), >>> is >>
-                // for a positive m; e = -64 scales a subnormal triangle by 2^1087 instead of about 2^1058, which keeps its scaled values
-                // normal and their products in range (every coordinate of a subnormal input is within 2^-52 of the largest one, so none
-                // becomes subnormal either way), and the scaling is exact and cancels in t and the barycentrics: the same doubles
+                // for a positive m; e = -64 scales a subnormal triangle by 2^1087 instead of 2^1023 to 2^1074, which keeps its scaled
+                // values normal and their products in range (every subnormal is an integer multiple of 2^-1074, so after either scaling
+                // (at least 2^1023) every nonzero coordinate is at least 2^-51, normal, and m 2^1087 < 2^65 keeps the products in range),
+                // and the scaling is exact and cancels in t and the barycentrics: the same doubles
                 long f = BitConverter.DoubleToInt64Bits(m * 18446744073709551616.0) >> 52;
                 // Stryker disable once Arithmetic: + 64 scales by 2^-128 less, the same doubles for the same reason (the gates are
                 // homogeneous, and DdN stays far above 2^-900 since the D . N filter keeps it above 2^-26 S)
