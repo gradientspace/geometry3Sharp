@@ -2174,6 +2174,37 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
+        public void BoxWithSplitEdges_MidEdgeVertices_GetNoCornerPiece()
+        {
+            // Every edge of the box [-1, 1]^3 split at its midpoint: the new vertex has four triangles and two convex edges, but only
+            // two face planes, so it gets no corner piece. PolyhedraCount counts a prism per triangle, a wedge per convex edge and a
+            // corner piece per vertex with three or more face planes, and the result is the cube of side 2 + 2 d (miter sqrt 3 below
+            // the limit). (mutation shard mitered-offset-5: a corner reported as emitted for two face planes counts 12 more)
+            var hs = new List<(Vector3d n, double b)> {
+                (Vector3d.AxisX, 1), (-Vector3d.AxisX, 1), (Vector3d.AxisY, 1), (-Vector3d.AxisY, 1), (Vector3d.AxisZ, 1), (-Vector3d.AxisZ, 1) };
+            DMesh3 mesh = ConvexPolytopeOracle.Mesh(ConvexPolytopeOracle.Faces(hs));
+            bool convex(int e) { Index2i t = mesh.GetEdgeT(e); return mesh.GetTriNormal(t.a).Dot(mesh.GetTriNormal(t.b)) < 0.5; }
+            foreach (int e in mesh.EdgeIndices().Where(convex).ToList())
+                Assert.Equal(MeshResult.Ok, mesh.SplitEdge(e, out _));
+            int convexEdges = mesh.EdgeIndices().Count(convex);
+            int corners = mesh.VertexIndices().Count(v => {
+                var normals = new List<Vector3d>();
+                foreach (int t in mesh.VtxTrianglesItr(v)) {
+                    Vector3d n = mesh.GetTriNormal(t);
+                    if (!normals.Any(m => m.Dot(n) > 1 - 1e-10)) normals.Add(n);
+                }
+                return normals.Count >= 3;
+            });
+            Assert.Equal((36, 24, 8), (mesh.TriangleCount, convexEdges, corners));
+            double d = 0.1;
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = 4 };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "split box");
+            Assert.Equal(mesh.TriangleCount + convexEdges + corners, op.PolyhedraCount);
+            Assert.Equal(Math.Pow(2 + 2 * d, 3), Volume(op.Result), 9);
+        }
+
+        [Fact]
         public void ReflexSolidAndWedgeAroundOneEdge_Inward_IsTheSumOfTheInsets()
         {
             // Two prisms of height 1 meet only along the z axis edge: L, the square [-1,1]^2 cut to the sector 0 to 240 degrees
