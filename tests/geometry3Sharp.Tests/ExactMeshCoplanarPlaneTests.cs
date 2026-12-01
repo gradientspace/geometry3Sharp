@@ -908,6 +908,8 @@ namespace geometry3Sharp.Tests
             new MeshEditor(baseOppOverlap).AppendMesh(MakeGrid(1, 1, 1, 1, 2, 2, flipNormal: true));
 
             CoplanarTrapMap baselineMap = null;
+            string[] baselineEdges = null;
+            string[] baselineLocates = null;
             int exactCount = 0;
 
             foreach (Similarity s in Similarity.All()) {
@@ -925,17 +927,50 @@ namespace geometry3Sharp.Tests
                 Assert.True(map.BuildSucceeded, $"Frame '{s.Name}' TrapMap exceeded depth cap");
                 Assert.True(map.VerifyIntegrity(arr, out string err), $"Frame '{s.Name}': {err}");
 
+                // Map arrangement point IDs back to baseHole vertex IDs for frame-invariant comparison.
+                var ptToOrigV = new Dictionary<int, int>(mh.VertexCount);
+                for (int vid = 0; vid < mh.VertexCount; ++vid)
+                    ptToOrigV[arr.VertexPoints[0][vid]] = vid;
+
+                var edgeSigs = new string[emb.Edges.Count];
+                for (int i = 0; i < emb.Edges.Count; ++i) {
+                    CoplanarEdge e = emb.Edges[i];
+                    int va = ptToOrigV[e.P], vb = ptToOrigV[e.Q];
+                    int loV = va < vb ? va : vb, hiV = va < vb ? vb : va;
+                    int tA = e.AboveTri, tB = e.BelowTri;
+                    int loT = tA < tB ? tA : tB, hiT = tA < tB ? tB : tA;
+                    edgeSigs[i] = $"{loV}-{hiV}:{e.IsFlat}:{loT},{hiT}";
+                }
+                Array.Sort(edgeSigs, StringComparer.Ordinal);
+
+                var locateSigs = new List<string>(tris.Count * 3);
                 foreach (int ti in tris) {
                     Index3i c = arr.Triangles[ti].Corners;
                     AssertLocateMatchesOracle(arr, planeRef, map, tris, c.a);
+                    TrapLocation locV = map.Locate(arr, c.a);
+                    locateSigs.Add($"V{ti}:{locV.Kind}:{ptToOrigV[locV.VertexId]}");
+
                     int cent = arr.AddPoint(ExactCentroid(arr, c.a, c.b, c.c));
                     AssertLocateMatchesOracle(arr, planeRef, map, tris, cent);
+                    TrapLocation locC = map.Locate(arr, cent);
+                    locateSigs.Add($"C{ti}:{locC.Kind}:{locC.Triangle}");
+
                     int mid = arr.AddPoint(ExactMidpoint(arr, c.a, c.b));
                     AssertLocateMatchesOracle(arr, planeRef, map, tris, mid);
+                    TrapLocation locM = map.Locate(arr, mid);
+                    int mLo = locM.TriA < locM.TriB ? locM.TriA : locM.TriB;
+                    int mHi = locM.TriA < locM.TriB ? locM.TriB : locM.TriA;
+                    locateSigs.Add($"M{ti}:{locM.Kind}:{mLo},{mHi}");
                 }
 
-                if (s == Similarity.Identity)
+                if (s == Similarity.Identity) {
                     baselineMap = map;
+                    baselineEdges = edgeSigs;
+                    baselineLocates = locateSigs.ToArray();
+                } else {
+                    Assert.Equal(baselineEdges, edgeSigs);
+                    Assert.Equal(baselineLocates, locateSigs.ToArray());
+                }
                 if (s.IsExact) {
                     exactCount++;
                     Assert.Equal(baselineMap.MaxDepth, map.MaxDepth);
@@ -1139,6 +1174,360 @@ namespace geometry3Sharp.Tests
                 arrOverlap, refOverlap, AllTrianglesOfMesh(arrOverlap, 0));
             Assert.False(embOverlap.IsEmbedded);
             Assert.Equal(CoplanarEmbeddingFailure.CoveringDegreeExceedsOne, embOverlap.Failure);
+        }
+
+        [Fact]
+        public void VerifyBoundaryCoveringDegree_DepthCapExceeded_FailsClosedAndPreservesInput()
+        {
+            DMesh3 fan = MakeFan(16);
+            ExactMeshArrangement arr = BuildArrangement(fan);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, planeRef, AllTrianglesOfMesh(arr, 0));
+            Assert.True(emb.IsEmbedded);
+
+            // Build boundary edges in reverse order so sorting would visibly mutate the caller's array if done in place.
+            int b = emb.BoundaryEdgeIndices.Count;
+            var bdEdges = new CoplanarEdge[b];
+            for (int i = 0; i < b; ++i) {
+                CoplanarEdge e = emb.Edges[emb.BoundaryEdgeIndices[b - 1 - i]];
+                int dirAbove = e.AboveTri >= 0 ? 1 : 0;
+                bdEdges[i] = new CoplanarEdge(e.P, e.Q, dirAbove, 1 - dirAbove, false);
+            }
+            var snapshot = (CoplanarEdge[])bdEdges.Clone();
+
+            // Depth cap 2 is impossible for 16 boundary edges: must fail closed with DepthCapExceeded.
+            bool ok = CoplanarTrapMap.VerifyBoundaryCoveringDegree(arr, in planeRef, bdEdges, out CoplanarEmbeddingFailure failure, depthCap: 2);
+            Assert.False(ok);
+            Assert.Equal(CoplanarEmbeddingFailure.DepthCapExceeded, failure);
+
+            // Verify caller's array was not mutated in place.
+            for (int i = 0; i < b; ++i) {
+                Assert.Equal(snapshot[i].P, bdEdges[i].P);
+                Assert.Equal(snapshot[i].Q, bdEdges[i].Q);
+            }
+
+            // A single open non-cycle boundary edge violates covering-degree consistency (exercises deg[nb] != expected).
+            var openEdge = new[] { bdEdges[0] };
+            bool openOk = CoplanarTrapMap.VerifyBoundaryCoveringDegree(arr, in planeRef, openEdge, out CoplanarEmbeddingFailure openFail);
+            Assert.False(openOk);
+            Assert.Equal(CoplanarEmbeddingFailure.CoveringDegreeExceedsOne, openFail);
+        }
+
+        [Fact]
+        public void PlaneRef_OppositeNormalSign_ProducesIdenticalCanonicalOrientAndEdges()
+        {
+            // Two disjoint squares on z=0 with opposite 3D normals (+Z and -Z): reference triangles have Sign == +1 vs -1.
+            DMesh3 m = MakeGrid(1, 1, 0, 0, 2, 2, flipNormal: false);
+            new MeshEditor(m).AppendMesh(MakeGrid(1, 1, 4, 0, 2, 2, flipNormal: true));
+            ExactMeshArrangement arr = BuildArrangement(m);
+            List<int> tris = AllTrianglesOfMesh(arr, 0);
+
+            CoplanarPlaneRef refPos = CoplanarPlaneRef.FromTriangle(arr, 0);
+            CoplanarPlaneRef refNeg = CoplanarPlaneRef.FromTriangle(arr, 2);
+            Assert.Equal(refPos.Axis, refNeg.Axis);
+            Assert.Equal(-refPos.Sign, refNeg.Sign);
+
+            // CanonicalOrient must agree bit-for-bit on all triangle corner triples regardless of RefTri's 3D normal sign.
+            foreach (int ti in tris) {
+                Index3i c = arr.Triangles[ti].Corners;
+                Assert.Equal(refPos.CanonicalOrient(arr, c.a, c.b, c.c), refNeg.CanonicalOrient(arr, c.a, c.b, c.c));
+                Assert.Equal(refPos.CanonicalOrient(arr, c.a, c.c, c.b), refNeg.CanonicalOrient(arr, c.a, c.c, c.b));
+            }
+
+            CoplanarEmbeddingResult embPos = ExactMeshCoplanarPlane.CertifyEmbedding(arr, refPos, tris);
+            CoplanarEmbeddingResult embNeg = ExactMeshCoplanarPlane.CertifyEmbedding(arr, refNeg, tris);
+            Assert.True(embPos.IsEmbedded);
+            Assert.True(embNeg.IsEmbedded);
+            Assert.Equal(embPos.Edges.Count, embNeg.Edges.Count);
+            for (int i = 0; i < embPos.Edges.Count; ++i) {
+                CoplanarEdge ep = embPos.Edges[i];
+                CoplanarEdge en = embNeg.Edges[i];
+                Assert.Equal(ep.P, en.P);
+                Assert.Equal(ep.Q, en.Q);
+                Assert.Equal(ep.AboveTri, en.AboveTri);
+                Assert.Equal(ep.BelowTri, en.BelowTri);
+                Assert.Equal(ep.IsFlat, en.IsFlat);
+            }
+
+            // Also verify Condition (4) overlap rejection using the Sign == -1 reference triangle.
+            DMesh3 overlap = MakeGrid(1, 1, 0, 0, 4, 4, flipNormal: true);
+            new MeshEditor(overlap).AppendMesh(MakeGrid(1, 1, 1, 1, 2, 2, flipNormal: false));
+            ExactMeshArrangement arrOv = BuildArrangement(overlap);
+            CoplanarPlaneRef refOvNeg = CoplanarPlaneRef.FromTriangle(arrOv, 0);
+            Assert.Equal(-1, refOvNeg.Sign);
+            CoplanarEmbeddingResult embOv = ExactMeshCoplanarPlane.CertifyEmbedding(arrOv, refOvNeg, AllTrianglesOfMesh(arrOv, 0));
+            Assert.False(embOv.IsEmbedded);
+            Assert.Equal(CoplanarEmbeddingFailure.CoveringDegreeExceedsOne, embOv.Failure);
+        }
+
+        [Fact]
+        public void IsCoplanarTriangle_RejectsEachOffPlaneCornerIndividually()
+        {
+            // Reference triangle lies on z=0; test three triangles with ONLY V0, ONLY V1, or ONLY V2 at z=1.
+            var m = new DMesh3();
+            int r0 = m.AppendVertex(new Vector3d(0, 0, 0));
+            int r1 = m.AppendVertex(new Vector3d(2, 0, 0));
+            int r2 = m.AppendVertex(new Vector3d(0, 2, 0));
+            m.AppendTriangle(r0, r1, r2);
+
+            // Off-plane V0 only:
+            int a0 = m.AppendVertex(new Vector3d(4, 0, 1));
+            int a1 = m.AppendVertex(new Vector3d(6, 0, 0));
+            int a2 = m.AppendVertex(new Vector3d(4, 2, 0));
+            m.AppendTriangle(a0, a1, a2);
+
+            // Off-plane V1 only:
+            int b0 = m.AppendVertex(new Vector3d(8, 0, 0));
+            int b1 = m.AppendVertex(new Vector3d(10, 0, 1));
+            int b2 = m.AppendVertex(new Vector3d(8, 2, 0));
+            m.AppendTriangle(b0, b1, b2);
+
+            // Off-plane V2 only:
+            int c0 = m.AppendVertex(new Vector3d(12, 0, 0));
+            int c1 = m.AppendVertex(new Vector3d(14, 0, 0));
+            int c2 = m.AppendVertex(new Vector3d(12, 2, 1));
+            m.AppendTriangle(c0, c1, c2);
+
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            Assert.True(planeRef.IsCoplanarTriangle(arr, 0));
+
+            for (int offTri = 1; offTri <= 3; ++offTri) {
+                Assert.False(planeRef.IsCoplanarTriangle(arr, offTri));
+                CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, planeRef, new[] { 0, offTri });
+                Assert.False(emb.IsEmbedded);
+                Assert.Equal(CoplanarEmbeddingFailure.NotCoplanar, emb.Failure);
+            }
+        }
+
+        [Fact]
+        public void CertifyEmbedding_DegenerateTriangle_ReturnsDegenerateFailure()
+        {
+            var m = new DMesh3();
+            int v0 = m.AppendVertex(new Vector3d(0, 0, 0));
+            int v1 = m.AppendVertex(new Vector3d(2, 0, 0));
+            int v2 = m.AppendVertex(new Vector3d(0, 2, 0));
+            m.AppendTriangle(v0, v1, v2);
+            // Collinear triangle on z=0:
+            int d0 = m.AppendVertex(new Vector3d(4, 0, 0));
+            int d1 = m.AppendVertex(new Vector3d(5, 0, 0));
+            int d2 = m.AppendVertex(new Vector3d(6, 0, 0));
+            m.AppendTriangle(d0, d1, d2);
+
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            Assert.False(planeRef.IsCoplanarTriangle(arr, 1));
+            CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, planeRef, new[] { 0, 1 });
+            Assert.False(emb.IsEmbedded);
+            Assert.Equal(CoplanarEmbeddingFailure.DegenerateTriangle, emb.Failure);
+        }
+
+        [Fact]
+        public void LocateRayAtVertex_BoundaryEndRay_HitsCmpEndBranch()
+        {
+            // Single CCW triangle (0,0)-(2,0)-(1,2): at boundary vertex (0,0), StartVertex=(2,0), EndVertex=(1,2).
+            // Querying along the CCW-most boundary ray (0,0)->(1,2) exercises cmpEnd == 0 in LocateRayAtVertex.
+            DMesh3 m = MakePlanarMesh(
+                new[] { new Vector2d(0, 0), new Vector2d(2, 0), new Vector2d(1, 2) },
+                new[,] { { 0, 1, 2 } });
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, planeRef, AllTrianglesOfMesh(arr, 0));
+            Assert.True(emb.IsEmbedded);
+
+            int v0 = arr.VertexPoints[0][0];
+            int vStart = arr.VertexPoints[0][1];
+            int vEnd = arr.VertexPoints[0][2];
+
+            VertexRayHit hitStart = emb.LocateRayAtVertex(arr, v0, vStart);
+            Assert.Equal(RayHitKind.Edge, hitStart.Kind);
+            Assert.Equal(0, hitStart.TriA);
+            Assert.Equal(-1, hitStart.TriB);
+            Assert.Equal(vStart, hitStart.EdgeEndpoint);
+
+            VertexRayHit hitEnd = emb.LocateRayAtVertex(arr, v0, vEnd);
+            Assert.Equal(RayHitKind.Edge, hitEnd.Kind);
+            Assert.Equal(-1, hitEnd.TriA);
+            Assert.Equal(0, hitEnd.TriB);
+            Assert.Equal(vEnd, hitEnd.EdgeEndpoint);
+        }
+
+        [Fact]
+        public void DefaultDepthCap_ExactValuesAndLargeInputNoOverflow()
+        {
+            Assert.Equal(24, CoplanarTrapMap.DefaultDepthCap(0));
+            Assert.Equal(24, CoplanarTrapMap.DefaultDepthCap(6));
+            Assert.Equal(32, CoplanarTrapMap.DefaultDepthCap(7));
+            Assert.Equal(32, CoplanarTrapMap.DefaultDepthCap(14));
+            Assert.Equal(40, CoplanarTrapMap.DefaultDepthCap(15));
+            Assert.Equal(248, CoplanarTrapMap.DefaultDepthCap(int.MaxValue - 2));
+        }
+
+        [Fact]
+        public void BoundaryCrossingSweep_MatchesBruteForceOracle_RandomAndDegenerateCases()
+        {
+            // Build an 8x8 integer lattice on z=0 so vertical, horizontal, slanted, T-junction,
+            // collinear-overlapping, pinch, and crossing segments all occur with high density.
+            int grid = 8;
+            var m = new DMesh3();
+            int[,] vid = new int[grid, grid];
+            for (int y = 0; y < grid; ++y)
+                for (int x = 0; x < grid; ++x)
+                    vid[x, y] = m.AppendVertex(new Vector3d(x, y, 0));
+            // One reference triangle on z=0 so ExactMeshArrangement initializes cleanly.
+            m.AppendTriangle(vid[0, 0], vid[1, 0], vid[0, 1]);
+
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            int[] pts = new int[grid * grid];
+            for (int i = 0; i < pts.Length; ++i)
+                pts[i] = arr.VertexPoints[0][i];
+
+            ulong state = 0x123456789ABCDEF0UL;
+            int NextInt(int bound)
+            {
+                state += 0x9E3779B97F4A7C15UL;
+                ulong z = state;
+                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+                return (int)((z ^ (z >> 31)) % (ulong)bound);
+            }
+
+            bool BruteForceConflict(CoplanarEdge[] segs)
+            {
+                for (int i = 0; i < segs.Length; ++i) {
+                    for (int j = i + 1; j < segs.Length; ++j) {
+                        int a = segs[i].P, b = segs[i].Q, c = segs[j].P, d = segs[j].Q;
+                        bool aEqC = a == c, aEqD = a == d, bEqC = b == c, bEqD = b == d;
+                        int shared = (aEqC || aEqD ? 1 : 0) + (bEqC || bEqD ? 1 : 0);
+                        if (shared >= 2) return true;
+                        if (shared == 1) {
+                            int v = (aEqC || aEqD) ? a : b;
+                            int u1 = (v == a) ? b : a;
+                            int u2 = (v == c) ? d : c;
+                            if (planeRef.CanonicalOrient(arr, v, u1, u2) == 0
+                                && (planeRef.LexCompare(arr, v, u1) < 0) == (planeRef.LexCompare(arr, v, u2) < 0))
+                                return true;
+                            continue;
+                        }
+                        int o1 = planeRef.CanonicalOrient(arr, a, b, c);
+                        int o2 = planeRef.CanonicalOrient(arr, a, b, d);
+                        int o3 = planeRef.CanonicalOrient(arr, c, d, a);
+                        int o4 = planeRef.CanonicalOrient(arr, c, d, b);
+                        if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
+                            && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)))
+                            return true;
+                        if (o1 == 0 && planeRef.LexCompare(arr, a, c) <= 0 && planeRef.LexCompare(arr, c, b) <= 0) return true;
+                        if (o2 == 0 && planeRef.LexCompare(arr, a, d) <= 0 && planeRef.LexCompare(arr, d, b) <= 0) return true;
+                        if (o3 == 0 && planeRef.LexCompare(arr, c, a) <= 0 && planeRef.LexCompare(arr, a, d) <= 0) return true;
+                        if (o4 == 0 && planeRef.LexCompare(arr, c, b) <= 0 && planeRef.LexCompare(arr, b, d) <= 0) return true;
+                    }
+                }
+                return false;
+            }
+
+            int conflictsFound = 0, disjointFound = 0;
+            for (int trial = 0; trial < 200; ++trial) {
+                int count = 2 + NextInt(14);
+                var segs = new CoplanarEdge[count];
+                for (int i = 0; i < count; ++i) {
+                    int p = pts[NextInt(pts.Length)];
+                    int q = pts[NextInt(pts.Length)];
+                    while (q == p) q = pts[NextInt(pts.Length)];
+                    if (planeRef.LexCompare(arr, p, q) > 0) { int tmp = p; p = q; q = tmp; }
+                    segs[i] = new CoplanarEdge(p, q, -1, -1, false);
+                }
+                bool expected = BruteForceConflict(segs);
+                bool actual = ExactMeshCoplanarPlane.HasSegmentConflict(arr, in planeRef, segs);
+                Assert.Equal(expected, actual);
+                if (expected) conflictsFound++; else disjointFound++;
+            }
+            Assert.True(conflictsFound > 20 && disjointFound > 20);
+        }
+
+        [Fact]
+        public void CertifyEmbedding_ConsecutiveVertexIdRow_FastWithMixingComparer()
+        {
+            // Blocking #1 regression: row of 4,000 consecutive-ID triangles where default long.GetHashCode()
+            // collapses edge keys (a ^ b) into tiny buckets. With LongKeyComparer this completes in ~0.1 s.
+            int n = 4000;
+            var m = new DMesh3();
+            for (int i = 0; i < n; ++i) {
+                double x = i * 2.0;
+                int v0 = m.AppendVertex(new Vector3d(x, 0, 0));
+                int v1 = m.AppendVertex(new Vector3d(x + 1.0, 0, 0));
+                int v2 = m.AppendVertex(new Vector3d(x + 0.5, 1.0, 0));
+                m.AppendTriangle(v0, v1, v2);
+            }
+            ExactMeshArrangement arr = BuildArrangement(m);
+            CoplanarPlaneRef planeRef = CoplanarPlaneRef.FromTriangle(arr, 0);
+            List<int> tris = AllTrianglesOfMesh(arr, 0);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(arr, planeRef, tris);
+            sw.Stop();
+
+            Assert.True(emb.IsEmbedded, "Consecutive row failed: " + emb.Failure);
+            Assert.Equal(n, emb.BoundaryLoopCount);
+            Assert.True(sw.Elapsed.TotalSeconds < 3.0, $"Row of {n} triangles took {sw.Elapsed.TotalSeconds:F2} s");
+        }
+
+        [Fact]
+        public void CertifyEmbedding_SlantedParallelSliversAndLongNeedles_FastSweepCondition3()
+        {
+            // Blocking #2 regression: 2,000 thin slanted parallel slivers whose 2D bounding boxes ALL
+            // pairwise overlap (quadratic under BoxTree2; O(b log b) under Shamos-Hoey sweep).
+            int nSlivers = 2000;
+            var mSlivers = new DMesh3();
+            for (int i = 0; i < nSlivers; ++i) {
+                double yOff = i * 2.0;
+                int v0 = mSlivers.AppendVertex(new Vector3d(0, yOff, 0));
+                int v1 = mSlivers.AppendVertex(new Vector3d(100000.0, yOff + 100000.0, 0));
+                int v2 = mSlivers.AppendVertex(new Vector3d(100000.0, yOff + 100000.5, 0));
+                mSlivers.AppendTriangle(v0, v1, v2);
+            }
+            ExactMeshArrangement arrS = BuildArrangement(mSlivers);
+            CoplanarPlaneRef refS = CoplanarPlaneRef.FromTriangle(arrS, 0);
+
+            var swS = System.Diagnostics.Stopwatch.StartNew();
+            CoplanarEmbeddingResult embS = ExactMeshCoplanarPlane.CertifyEmbedding(arrS, refS, AllTrianglesOfMesh(arrS, 0));
+            swS.Stop();
+
+            Assert.True(embS.IsEmbedded, "Slanted slivers failed: " + embS.Failure);
+            Assert.Equal(nSlivers, embS.BoundaryLoopCount);
+            Assert.True(swS.Elapsed.TotalSeconds < 3.0, $"{nSlivers} slanted slivers took {swS.Elapsed.TotalSeconds:F2} s");
+
+            // Adding one diagonal triangle crossing the middle slivers must be rejected by Condition 3.
+            int c0 = mSlivers.AppendVertex(new Vector3d(50000.0, 50000.0, 0));
+            int c1 = mSlivers.AppendVertex(new Vector3d(51000.0, 50000.0, 0));
+            int c2 = mSlivers.AppendVertex(new Vector3d(50000.0, 52000.0, 0));
+            mSlivers.AppendTriangle(c0, c1, c2);
+            ExactMeshArrangement arrCross = BuildArrangement(mSlivers);
+            CoplanarEmbeddingResult embCross = ExactMeshCoplanarPlane.CertifyEmbedding(
+                arrCross, CoplanarPlaneRef.FromTriangle(arrCross, 0), AllTrianglesOfMesh(arrCross, 0));
+            Assert.False(embCross.IsEmbedded);
+            Assert.Equal(CoplanarEmbeddingFailure.BoundaryEdgeIntersection, embCross.Failure);
+
+            // Also 2,000 long needles meeting in a single fan (all boxes overlap near the apex).
+            int nNeedles = 2000;
+            var mNeedles = new DMesh3();
+            int apex = mNeedles.AppendVertex(new Vector3d(0, 0, 0));
+            for (int i = 0; i < nNeedles; ++i) {
+                int v1 = mNeedles.AppendVertex(new Vector3d(100000.0, 2 * i, 0));
+                int v2 = mNeedles.AppendVertex(new Vector3d(100000.0, 2 * i + 1, 0));
+                mNeedles.AppendTriangle(apex, v1, v2);
+            }
+            ExactMeshArrangement arrN = BuildArrangement(mNeedles);
+            CoplanarPlaneRef refN = CoplanarPlaneRef.FromTriangle(arrN, 0);
+
+            var swN = System.Diagnostics.Stopwatch.StartNew();
+            CoplanarEmbeddingResult embN = ExactMeshCoplanarPlane.CertifyEmbedding(arrN, refN, AllTrianglesOfMesh(arrN, 0));
+            swN.Stop();
+
+            Assert.True(embN.IsEmbedded, "Long needles failed: " + embN.Failure);
+            Assert.Equal(1, embN.BoundaryLoopCount);
+            Assert.Equal(nNeedles, embN.VertexDegree(arrN.VertexPoints[0][0]));
+            Assert.True(swN.Elapsed.TotalSeconds < 3.0, $"{nNeedles} long needles took {swN.Elapsed.TotalSeconds:F2} s");
         }
     }
 }

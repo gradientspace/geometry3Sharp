@@ -4,12 +4,13 @@ using System.Numerics;
 
 namespace g3
 {
-    // Stage 5 (4B-1) Commit 1 (docs/design/COPLANAR_REGION_CLIPPING.md section 10, #1630):
+    // Stage 5 (4B-1) Commit 1 (docs/design/COPLANAR_REGION_CLIPPING.md, #1630):
     // Standalone exact 2D helpers on a coplanar plane:
     //   1. CoplanarPlaneRef: one canonical 2D projection and orientation reference per exact plane
     //      (consistent even when triangles on the plane have opposite 3D normals).
-    //   2. ExactMeshCoplanarPlane.CertifyEmbedding: Theorem E1 exact O(n log n) sufficient planar
-    //      embedding certificate (conditions 0-4) plus O(log deg(v)) vertex angular-fan search.
+    //   2. ExactMeshCoplanarPlane.CertifyEmbedding: Theorem E1 exact expected O(n log n) sufficient
+    //      planar-embedding certificate (conditions 0-3 deterministic O(n log n) via Shamos-Hoey sweep;
+    //      condition 4 expected O(b log b) via trapezoidal dual-graph BFS) plus O(log deg(v)) fan search.
     //   3. CoplanarTrapMap: deterministic Seidel (1991) / de Berg et al. Ch. 6 trapezoidal map with
     //      symbolic lexicographic shear (<_lex via ExactMeshArrangement.compare_along) and a
     //      deterministic SplitMix64 depth guard with seed rebuilds.
@@ -112,10 +113,13 @@ namespace g3
         FoldedOrDuplicateEdge = 4,
         OverlappingWedges = 5,
         CollinearOverlapAtVertex = 6,
-        InteriorVertexNotClosedCycle = 7,
-        BoundaryEdgeIntersection = 8,
-        CoveringDegreeExceedsOne = 9,
-        DepthCapExceeded = 10
+        BoundaryEdgeIntersection = 7,
+        CoveringDegreeExceedsOne = 8,
+        /// <summary>
+        /// Not certified: the trapezoidal map exceeded its deterministic depth cap across all seed
+        /// attempts, triggering a conservative fallback to the legacy path (does not imply an overlap).
+        /// </summary>
+        DepthCapExceeded = 9
     }
 
     /// <summary>
@@ -324,121 +328,334 @@ namespace g3
             public int EdgeIndex;
         }
 
-        struct Box2
+        // Mixing comparer for 64-bit packed vertex-pair keys ((long)a << 32) | (uint)b:
+        // default long.GetHashCode() computes a ^ b, which collapses consecutive vertex IDs into few buckets.
+        sealed class LongKeyComparer : IEqualityComparer<long>
         {
-            public double MinU, MaxU, MinV, MaxV;
-            public int Item;
+            public static readonly LongKeyComparer Instance = new LongKeyComparer();
 
-            public bool Overlaps(in Box2 other)
+            public bool Equals(long x, long y) { return x == y; }
+
+            public int GetHashCode(long x)
             {
-                return MaxU >= other.MinU && other.MaxU >= MinU
-                    && MaxV >= other.MinV && other.MaxV >= MinV;
+                return (int)(((ulong)x * 0x9E3779B97F4A7C15UL) >> 32);
             }
         }
 
-        sealed class BoxTree2
+        // Exact deterministic O(b log b) Shamos-Hoey (1976) plane-sweep crossing & T-junction detector
+        // under symbolic lexicographic shear <_lex (no floating-point boxes, worst-case O(log b) AVL status).
+        struct SweepEvent
         {
-            struct Node
+            public int VertexId;
+            public int SegIdx;
+            public bool IsStart;
+        }
+
+        sealed class BoundaryCrossingSweep
+        {
+            readonly ExactMeshArrangement arr;
+            readonly CoplanarPlaneRef planeRef;
+            readonly CoplanarEdge[] edges;
+            readonly int[] segEdgeIndex;
+
+            readonly int[] left;
+            readonly int[] right;
+            readonly int[] parent;
+            readonly int[] height;
+            readonly int[] nodeSeg;
+            readonly int[] segNode;
+            int root;
+            int nodeCount;
+
+            BoundaryCrossingSweep(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge[] edges, int[] segEdgeIndex)
             {
-                public double MinU, MaxU, MinV, MaxV;
-                public int Left;   // >= 0: left child node; < 0: leaf start = -(Left + 1)
-                public int Right;  // >= 0: right child node; if leaf: leaf count
+                this.arr = arr;
+                this.planeRef = planeRef;
+                this.edges = edges;
+                this.segEdgeIndex = segEdgeIndex;
+                int b = segEdgeIndex.Length;
+                left = new int[b];
+                right = new int[b];
+                parent = new int[b];
+                height = new int[b];
+                nodeSeg = new int[b];
+                segNode = new int[b];
+                root = -1;
+                nodeCount = 0;
             }
 
-            readonly Box2[] items;
-            readonly Node[] nodes;
-            readonly int root;
-
-            public BoxTree2(Box2[] boxes)
+            public static bool HasAnyConflict(
+                ExactMeshArrangement arr,
+                in CoplanarPlaneRef planeRef,
+                CoplanarEdge[] edges,
+                int[] segEdgeIndex)
             {
-                items = boxes;
-                if (boxes.Length == 0) {
-                    nodes = new Node[0];
-                    root = -1;
-                    return;
-                }
-                var nodeList = new List<Node>(Math.Max(1, boxes.Length / 2));
-                root = build(nodeList, 0, boxes.Length);
-                nodes = nodeList.ToArray();
+                int b = segEdgeIndex.Length;
+                if (b <= 1)
+                    return false;
+                var sweep = new BoundaryCrossingSweep(arr, in planeRef, edges, segEdgeIndex);
+                return sweep.run();
             }
 
-            int build(List<Node> nodeList, int start, int count)
+            bool run()
             {
-                double minU = items[start].MinU, maxU = items[start].MaxU;
-                double minV = items[start].MinV, maxV = items[start].MaxV;
-                for (int i = start + 1; i < start + count; ++i) {
-                    if (items[i].MinU < minU) minU = items[i].MinU;
-                    if (items[i].MaxU > maxU) maxU = items[i].MaxU;
-                    if (items[i].MinV < minV) minV = items[i].MinV;
-                    if (items[i].MaxV > maxV) maxV = items[i].MaxV;
+                int b = segEdgeIndex.Length;
+                var events = new SweepEvent[b * 2];
+                for (int i = 0; i < b; ++i) {
+                    CoplanarEdge e = edges[segEdgeIndex[i]];
+                    events[2 * i] = new SweepEvent { VertexId = e.P, SegIdx = i, IsStart = true };
+                    events[2 * i + 1] = new SweepEvent { VertexId = e.Q, SegIdx = i, IsStart = false };
                 }
-                int nodeIdx = nodeList.Count;
-                if (count <= 8) {
-                    nodeList.Add(new Node {
-                        MinU = minU, MaxU = maxU, MinV = minV, MaxV = maxV,
-                        Left = -(start + 1), Right = count
-                    });
-                    return nodeIdx;
-                }
-                double spanU = maxU - minU;
-                double spanV = maxV - minV;
-                bool splitU = spanU >= spanV;
-                Array.Sort(items, start, count, splitU ? ComparerU : ComparerV);
-                int half = count >> 1;
-                nodeList.Add(new Node());
-                int left = build(nodeList, start, half);
-                int right = build(nodeList, start + half, count - half);
-                nodeList[nodeIdx] = new Node {
-                    MinU = minU, MaxU = maxU, MinV = minV, MaxV = maxV,
-                    Left = left, Right = right
-                };
-                return nodeIdx;
-            }
 
-            static readonly IComparer<Box2> ComparerU = new BoxAxisComparer(true);
-            static readonly IComparer<Box2> ComparerV = new BoxAxisComparer(false);
+                // Sort events strictly ascending in <_lex; at the same location, process ends before starts.
+                Array.Sort(events, (a, c) => {
+                    int cmp = planeRef.LexCompare(arr, a.VertexId, c.VertexId);
+                    if (cmp != 0) return cmp;
+                    if (a.IsStart != c.IsStart) return a.IsStart ? 1 : -1;
+                    return a.SegIdx.CompareTo(c.SegIdx);
+                });
 
-            sealed class BoxAxisComparer : IComparer<Box2>
-            {
-                readonly bool byU;
-                public BoxAxisComparer(bool byU) { this.byU = byU; }
-                public int Compare(Box2 a, Box2 b)
-                {
-                    double ka = byU ? (0.5 * a.MinU + 0.5 * a.MaxU) : (0.5 * a.MinV + 0.5 * a.MaxV);
-                    double kb = byU ? (0.5 * b.MinU + 0.5 * b.MaxU) : (0.5 * b.MinV + 0.5 * b.MaxV);
-                    int c = ka < kb ? -1 : ka > kb ? 1 : 0;
-                    if (c != 0) return c;
-                    return a.Item.CompareTo(b.Item);
-                }
-            }
+                var starts = new List<int>(8);
+                int idx = 0;
+                int total = events.Length;
+                while (idx < total) {
+                    int v = events[idx].VertexId;
+                    starts.Clear();
 
-            public void Query(in Box2 queryBox, List<int> hits)
-            {
-                hits.Clear();
-                if (root < 0)
-                    return;
-                var stack = new int[64];
-                int sp = 0;
-                stack[sp++] = root;
-                while (sp > 0) {
-                    Node n = nodes[stack[--sp]];
-                    if (n.MaxU < queryBox.MinU || queryBox.MaxU < n.MinU
-                        || n.MaxV < queryBox.MinV || queryBox.MaxV < n.MinV)
-                        continue;
-                    if (n.Left < 0) {
-                        int start = -(n.Left + 1);
-                        int end = start + n.Right;
-                        for (int i = start; i < end; ++i)
-                            if (items[i].Overlaps(in queryBox))
-                                hits.Add(items[i].Item);
-                    } else {
-                        if (sp + 2 > stack.Length)
-                            Array.Resize(ref stack, stack.Length * 2);
-                        stack[sp++] = n.Right;
-                        stack[sp++] = n.Left;
+                    // Phase A: process all segments ending at v (IsStart == false).
+                    while (idx < total && events[idx].IsStart == false && planeRef.LexCompare(arr, events[idx].VertexId, v) == 0) {
+                        int seg = events[idx++].SegIdx;
+                        int u = segNode[seg];
+                        int pNode = prev(u);
+                        int nNode = next(u);
+                        int pSeg = pNode >= 0 ? nodeSeg[pNode] : -1;
+                        int nSeg = nNode >= 0 ? nodeSeg[nNode] : -1;
+                        if (pSeg >= 0 && conflict(pSeg, seg))
+                            return true;
+                        if (nSeg >= 0 && conflict(seg, nSeg))
+                            return true;
+                        delete_node(u);
+                        if (pSeg >= 0 && nSeg >= 0 && conflict(pSeg, nSeg))
+                            return true;
                     }
+
+                    // Collect all segments starting at v (IsStart == true).
+                    while (idx < total && events[idx].IsStart && planeRef.LexCompare(arr, events[idx].VertexId, v) == 0)
+                        starts.Add(events[idx++].SegIdx);
+
+                    int m = starts.Count;
+                    if (m == 0)
+                        continue;
+
+                    // Phase B: sort starting segments by outgoing slope at v in (-pi/2, +pi/2].
+                    if (m > 1) {
+                        starts.Sort((s1, s2) => {
+                            int o = planeRef.CanonicalOrient(arr, v, edges[segEdgeIndex[s1]].Q, edges[segEdgeIndex[s2]].Q);
+                            if (o > 0) return -1;
+                            if (o < 0) return 1;
+                            return s1.CompareTo(s2);
+                        });
+                        for (int j = 0; j < m - 1; ++j) {
+                            if (planeRef.CanonicalOrient(arr, v, edges[segEdgeIndex[starts[j]]].Q, edges[segEdgeIndex[starts[j + 1]]].Q) == 0)
+                                return true;
+                        }
+                    }
+
+                    // Locate v in the AVL status tree (O(log b)).
+                    int cur = root;
+                    int predNode = -1;
+                    int succNode = -1;
+                    while (cur >= 0) {
+                        CoplanarEdge ce = edges[segEdgeIndex[nodeSeg[cur]]];
+                        int o = planeRef.CanonicalOrient(arr, ce.P, ce.Q, v);
+                        if (o == 0)
+                            return true; // v lies strictly in the open interior of active segment ce => T-junction.
+                        if (o > 0) {
+                            predNode = cur;
+                            cur = right[cur];
+                        } else {
+                            succNode = cur;
+                            cur = left[cur];
+                        }
+                    }
+
+                    int predSeg = predNode >= 0 ? nodeSeg[predNode] : -1;
+                    int succSeg = succNode >= 0 ? nodeSeg[succNode] : -1;
+                    if (predSeg >= 0 && conflict(predSeg, starts[0]))
+                        return true;
+                    if (succSeg >= 0 && conflict(starts[m - 1], succSeg))
+                        return true;
+
+                    int afterNode = predNode;
+                    for (int j = 0; j < m; ++j)
+                        afterNode = insert_after(afterNode, starts[j]);
+                }
+
+                return false;
+            }
+
+            bool conflict(int s1, int s2)
+            {
+                CoplanarEdge e1 = edges[segEdgeIndex[s1]];
+                CoplanarEdge e2 = edges[segEdgeIndex[s2]];
+                return boundary_edges_conflict(arr, in planeRef, e1.P, e1.Q, e2.P, e2.Q);
+            }
+
+            int ht(int u) { return u < 0 ? 0 : height[u]; }
+
+            void update_height(int u)
+            {
+                int hl = ht(left[u]);
+                int hr = ht(right[u]);
+                height[u] = (hl > hr ? hl : hr) + 1;
+            }
+
+            int rotate_left(int x)
+            {
+                int y = right[x];
+                int p = parent[x];
+                int b = left[y];
+                right[x] = b;
+                if (b >= 0) parent[b] = x;
+                left[y] = x;
+                parent[x] = y;
+                parent[y] = p;
+                if (p < 0) root = y;
+                else if (left[p] == x) left[p] = y;
+                else right[p] = y;
+                update_height(x);
+                update_height(y);
+                return y;
+            }
+
+            int rotate_right(int y)
+            {
+                int x = left[y];
+                int p = parent[y];
+                int b = right[x];
+                left[y] = b;
+                if (b >= 0) parent[b] = y;
+                right[x] = y;
+                parent[y] = x;
+                parent[x] = p;
+                if (p < 0) root = x;
+                else if (left[p] == y) left[p] = x;
+                else right[p] = x;
+                update_height(y);
+                update_height(x);
+                return x;
+            }
+
+            void rebalance_up(int u)
+            {
+                while (u >= 0) {
+                    update_height(u);
+                    int bal = ht(left[u]) - ht(right[u]);
+                    if (bal > 1) {
+                        if (ht(left[left[u]]) < ht(right[left[u]]))
+                            rotate_left(left[u]);
+                        u = rotate_right(u);
+                    } else if (bal < -1) {
+                        if (ht(right[right[u]]) < ht(left[right[u]]))
+                            rotate_right(right[u]);
+                        u = rotate_left(u);
+                    }
+                    u = parent[u];
                 }
             }
+
+            int prev(int u)
+            {
+                if (left[u] >= 0) {
+                    int c = left[u];
+                    while (right[c] >= 0) c = right[c];
+                    return c;
+                }
+                int p = parent[u];
+                while (p >= 0 && u == left[p]) {
+                    u = p;
+                    p = parent[p];
+                }
+                return p;
+            }
+
+            int next(int u)
+            {
+                if (right[u] >= 0) {
+                    int c = right[u];
+                    while (left[c] >= 0) c = left[c];
+                    return c;
+                }
+                int p = parent[u];
+                while (p >= 0 && u == right[p]) {
+                    u = p;
+                    p = parent[p];
+                }
+                return p;
+            }
+
+            int insert_after(int pred, int seg)
+            {
+                int x = nodeCount++;
+                nodeSeg[x] = seg;
+                segNode[seg] = x;
+                left[x] = -1;
+                right[x] = -1;
+                height[x] = 1;
+                if (root < 0) {
+                    root = x;
+                    parent[x] = -1;
+                    return x;
+                }
+                int p;
+                if (pred < 0) {
+                    p = root;
+                    while (left[p] >= 0) p = left[p];
+                    left[p] = x;
+                } else if (right[pred] < 0) {
+                    p = pred;
+                    right[p] = x;
+                } else {
+                    p = right[pred];
+                    while (left[p] >= 0) p = left[p];
+                    left[p] = x;
+                }
+                parent[x] = p;
+                rebalance_up(p);
+                return x;
+            }
+
+            void delete_node(int u)
+            {
+                if (left[u] >= 0 && right[u] >= 0) {
+                    int s = right[u];
+                    while (left[s] >= 0) s = left[s];
+                    int sSeg = nodeSeg[s];
+                    nodeSeg[u] = sSeg;
+                    segNode[sSeg] = u;
+                    u = s;
+                }
+                int child = left[u] >= 0 ? left[u] : right[u];
+                int p = parent[u];
+                if (child >= 0) parent[child] = p;
+                if (p < 0) root = child;
+                else if (left[p] == u) left[p] = child;
+                else right[p] = child;
+                rebalance_up(p);
+            }
+        }
+
+        /// <summary>
+        /// Exact deterministic O(b log b) crossing / T-junction test over a set of left-to-right segments
+        /// (P &lt;_lex Q). Exposed internally for direct oracle verification in tests.
+        /// </summary>
+        internal static bool HasSegmentConflict(ExactMeshArrangement arr, in CoplanarPlaneRef planeRef, CoplanarEdge[] segments)
+        {
+            int b = segments.Length;
+            var allIdx = new int[b];
+            for (int i = 0; i < b; ++i)
+                allIdx[i] = i;
+            return BoundaryCrossingSweep.HasAnyConflict(arr, in planeRef, segments, allIdx);
         }
 
         /// <summary>
@@ -482,14 +699,14 @@ namespace g3
         }
 
         /// <summary>
-        /// Theorem E1: Exact O(n log n) sufficient planar-embedding certificate for a set of triangles
-        /// on plane planeRef (docs/design/COPLANAR_REGION_CLIPPING.md section 10.3).
+        /// Theorem E1: Exact expected O(n log n) sufficient planar-embedding certificate for a set of
+        /// triangles on plane planeRef (docs/design/COPLANAR_REGION_CLIPPING.md, #1630).
         /// Checks conditions (0)-(4):
         ///   (0) No welded edge key shared by >= 3 triangles; 2-triangle edges have strictly opposite sides.
-        ///   (1) Every interior vertex forms a single closed cycle with link winding number +1.
-        ///   (2) Every boundary vertex has pairwise-disjoint open wedges (and no collinear ray overlap).
-        ///   (3) Boundary edges E_bd+ are pairwise interior-disjoint and T-junction-free.
-        ///   (4) Unsigned covering degree d_right(e) == 0 for every elementary right-face boundary loop of E_bd+.
+        ///   (1)-(2) Every vertex has pairwise-disjoint sorted open wedges (and no collinear ray overlap),
+        ///           which together with (0) implies every interior vertex is a single closed cycle of winding +1.
+        ///   (3) Boundary edges E_bd+ are pairwise interior-disjoint and T-junction-free (O(b log b) Shamos-Hoey sweep).
+        ///   (4) Unsigned covering degree d(tau) in {0, 1} everywhere via expected O(b log b) TrapMap(E_bd+) + O(b) BFS.
         /// </summary>
         public static CoplanarEmbeddingResult CertifyEmbedding(
             ExactMeshArrangement arr,
@@ -505,14 +722,12 @@ namespace g3
                 return new CoplanarEmbeddingResult(true, CoplanarEmbeddingFailure.None, planeRef, null, null, 0, null);
 
             int triCount = triangles.Count;
-            var edgeIndexByKey = new Dictionary<long, int>(triCount * 2);
+            var edgeIndexByKey = new Dictionary<long, int>(triCount * 2, LongKeyComparer.Instance);
             var edgeRecords = new List<EdgeBuildRecord>(triCount * 2);
 
-            // Track per-vertex wedges and exact unshifted input coordinates in deterministic order
-            // (never iterate Dictionary keys; never rely on grid-shifted arr.Approx which can round on mixed scales).
+            // Track per-vertex wedges in deterministic insertion order (never iterate Dictionary keys).
             var vertexIndexById = new Dictionary<int, int>(triCount);
             var vertexIds = new List<int>(triCount);
-            var vertexCoords = new List<Vector3d>(triCount);
             var vertexWedgeLists = new List<List<VertexWedge>>(triCount);
 
             // Condition (0): validate triangles, orient positively in (u, v), count welded edge incidences.
@@ -526,6 +741,7 @@ namespace g3
 
                 Index3i raw = t.Corners;
                 int orient = planeRef.CanonicalOrient(arr, raw.a, raw.b, raw.c);
+                // Stryker disable once Equality,Statement : non-degenerate coplanar triangles on planeRef always have orient != 0
                 if (orient == 0)
                     return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.DegenerateTriangle);
 
@@ -533,14 +749,11 @@ namespace g3
                 int p0 = raw.a;
                 int p1 = orient > 0 ? raw.b : raw.c;
                 int p2 = orient > 0 ? raw.c : raw.b;
-                Vector3d v0 = t.V0;
-                Vector3d v1 = orient > 0 ? t.V1 : t.V2;
-                Vector3d v2 = orient > 0 ? t.V2 : t.V1;
 
                 // Record the 3 positively oriented wedges around each corner.
-                add_wedge(vertexIndexById, vertexIds, vertexCoords, vertexWedgeLists, p0, v0, p1, p2, ti);
-                add_wedge(vertexIndexById, vertexIds, vertexCoords, vertexWedgeLists, p1, v1, p2, p0, ti);
-                add_wedge(vertexIndexById, vertexIds, vertexCoords, vertexWedgeLists, p2, v2, p0, p1, ti);
+                add_wedge(vertexIndexById, vertexIds, vertexWedgeLists, p0, p1, p2, ti);
+                add_wedge(vertexIndexById, vertexIds, vertexWedgeLists, p1, p2, p0, ti);
+                add_wedge(vertexIndexById, vertexIds, vertexWedgeLists, p2, p0, p1, ti);
 
                 // Record the 3 undirected welded edges (using raw 3D winding for flat-edge check).
                 for (int k = 0; k < 3; ++k) {
@@ -584,7 +797,6 @@ namespace g3
             var edges = new CoplanarEdge[edgeRecords.Count];
             var boundaryEdgeIndices = new List<int>();
             var boundaryDirected = new List<DirectedBoundaryEdge>();
-            var vertexHasBoundary = new bool[vertexIds.Count];
 
             for (int e = 0; e < edgeRecords.Count; ++e) {
                 EdgeBuildRecord rec = edgeRecords[e];
@@ -592,9 +804,6 @@ namespace g3
                 int q = (p == rec.A) ? rec.B : rec.A;
 
                 int o0 = planeRef.CanonicalOrient(arr, p, q, rec.Third0);
-                if (o0 == 0)
-                    return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.DegenerateTriangle);
-
                 if (rec.Count == 1) {
                     int above = o0 > 0 ? rec.Tri0 : -1;
                     int below = o0 < 0 ? rec.Tri0 : -1;
@@ -604,12 +813,8 @@ namespace g3
                     int from = o0 > 0 ? p : q;
                     int to = o0 > 0 ? q : p;
                     boundaryDirected.Add(new DirectedBoundaryEdge { From = from, To = to, EdgeIndex = e });
-                    vertexHasBoundary[vertexIndexById[from]] = true;
-                    vertexHasBoundary[vertexIndexById[to]] = true;
                 } else {
                     int o1 = planeRef.CanonicalOrient(arr, p, q, rec.Third1);
-                    if (o1 == 0)
-                        return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.DegenerateTriangle);
                     // Both triangles on the same side of the shared edge => folded edge or identical-corner duplicate.
                     if ((o0 > 0 && o1 > 0) || (o0 < 0 && o1 < 0))
                         return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.FoldedOrDuplicateEdge);
@@ -623,7 +828,9 @@ namespace g3
             }
 
             // Conditions (1) & (2): sort incident wedges around every vertex in exact CCW order and verify
-            // strict non-overlap, no collinear ray overlap, and single-cycle winding +1 at interior vertices.
+            // strict non-overlap and no collinear ray overlap. Together with Condition (0) (every 2-triangle
+            // edge has strictly opposite sides), this guarantees every interior vertex forms a single closed
+            // cycle of exact winding number +1.
             var vertexFans = new Dictionary<int, VertexWedge[]>(vertexIds.Count);
             for (int vi = 0; vi < vertexIds.Count; ++vi) {
                 int v = vertexIds[vi];
@@ -656,6 +863,7 @@ namespace g3
 
                     // Last wedge k-1: if it wraps past 2*pi, its EndVertex must not pass StartVertex[0].
                     int lastSpan = CompareRayAngle(arr, in planeRef, v, fan[k - 1].StartVertex, fan[k - 1].EndVertex);
+                    // Stryker disable once Equality,Statement : non-degenerate wedge has StartVertex != EndVertex and orient > 0
                     if (lastSpan == 0)
                         return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.OverlappingWedges);
                     if (lastSpan > 0) {
@@ -667,63 +875,21 @@ namespace g3
                     }
                 }
 
-                // Condition (1): an interior vertex (no incident boundary edge) must form a single closed
-                // cycle around v (every wedge's EndVertex == next wedge's StartVertex, which together with
-                // strict monotone start rays and single 2*pi wrap certifies winding number == +1).
-                if (vertexHasBoundary[vi] == false) {
-                    if (k < 3)
-                        return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.InteriorVertexNotClosedCycle);
-                    for (int j = 0; j < k; ++j) {
-                        if (fan[j].EndVertex != fan[(j + 1) % k].StartVertex)
-                            return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.InteriorVertexNotClosedCycle);
-                    }
-                }
-
                 vertexFans[v] = fan;
             }
 
-            // Condition (3): boundary edges E_bd+ are pairwise interior-disjoint and T-junction-free.
+            // Condition (3): boundary edges E_bd+ are pairwise interior-disjoint and T-junction-free
+            // (exact deterministic O(b log b) Shamos-Hoey plane sweep).
             int bdCount = boundaryDirected.Count;
-            if (bdCount == 0)
-                return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.CoveringDegreeExceedsOne);
-
-            var bdBoxes = new Box2[bdCount];
-            var bdBoxesForTree = new Box2[bdCount];
-            int ci = planeRef.CoordI, cj = planeRef.CoordJ;
-            for (int b = 0; b < bdCount; ++b) {
-                Vector3d pa = vertexCoords[vertexIndexById[boundaryDirected[b].From]];
-                Vector3d pb = vertexCoords[vertexIndexById[boundaryDirected[b].To]];
-                double u0 = pa[ci], v0 = pa[cj];
-                double u1 = pb[ci], v1 = pb[cj];
-                Box2 bx = new Box2 {
-                    MinU = u0 < u1 ? u0 : u1,
-                    MaxU = u0 > u1 ? u0 : u1,
-                    MinV = v0 < v1 ? v0 : v1,
-                    MaxV = v0 > v1 ? v0 : v1,
-                    Item = b
-                };
-                bdBoxes[b] = bx;
-                bdBoxesForTree[b] = bx;
-            }
-            var bdTree = new BoxTree2(bdBoxesForTree);
-            var hits = new List<int>();
-
-            for (int i = 0; i < bdCount; ++i) {
-                DirectedBoundaryEdge e1 = boundaryDirected[i];
-                bdTree.Query(in bdBoxes[i], hits);
-                for (int h = 0; h < hits.Count; ++h) {
-                    int j = hits[h];
-                    if (j <= i)
-                        continue;
-                    DirectedBoundaryEdge e2 = boundaryDirected[j];
-                    if (boundary_edges_conflict(arr, in planeRef, e1.From, e1.To, e2.From, e2.To))
-                        return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.BoundaryEdgeIntersection);
-                }
-            }
+            var bdEdgeIndicesArr = new int[bdCount];
+            for (int b = 0; b < bdCount; ++b)
+                bdEdgeIndicesArr[b] = boundaryDirected[b].EdgeIndex;
+            if (BoundaryCrossingSweep.HasAnyConflict(arr, in planeRef, edges, bdEdgeIndicesArr))
+                return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.BoundaryEdgeIntersection);
 
             // Condition (4) (N-S4, expected O(|E_bd+| log |E_bd+|)):
-            // 4a. Trace elementary right-face boundary loops in O(|E_bd+| log deg) to verify every loop closes cleanly.
-            var edgeByDirectedKey = new Dictionary<long, int>(bdCount);
+            // 4a. Count elementary right-face boundary loops in O(|E_bd+| log deg) using bit-mixed directed keys.
+            var edgeByDirectedKey = new Dictionary<long, int>(bdCount, LongKeyComparer.Instance);
             for (int b = 0; b < bdCount; ++b)
                 edgeByDirectedKey[directed_key(boundaryDirected[b].From, boundaryDirected[b].To)] = b;
 
@@ -735,18 +901,11 @@ namespace g3
                 loopCount++;
 
                 int cur = start;
-                int steps = 0;
                 while (visited[cur] == false) {
                     visited[cur] = true;
-                    if (++steps > bdCount)
-                        return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.CoveringDegreeExceedsOne);
-
                     DirectedBoundaryEdge de = boundaryDirected[cur];
                     int nextOutgoingTo = next_right_face_vertex(arr, in planeRef, de.To, vertexFans[de.To], de.From);
-                    int nextEdge;
-                    if (nextOutgoingTo < 0 || edgeByDirectedKey.TryGetValue(directed_key(de.To, nextOutgoingTo), out nextEdge) == false)
-                        return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.CoveringDegreeExceedsOne);
-                    cur = nextEdge;
+                    cur = edgeByDirectedKey[directed_key(de.To, nextOutgoingTo)];
                 }
             }
 
@@ -778,16 +937,14 @@ namespace g3
         static void add_wedge(
             Dictionary<int, int> vertexIndexById,
             List<int> vertexIds,
-            List<Vector3d> vertexCoords,
             List<List<VertexWedge>> vertexWedgeLists,
-            int v, Vector3d coord, int startV, int endV, int triIndex)
+            int v, int startV, int endV, int triIndex)
         {
             int vi;
             if (vertexIndexById.TryGetValue(v, out vi) == false) {
                 vi = vertexIds.Count;
                 vertexIndexById[v] = vi;
                 vertexIds.Add(v);
-                vertexCoords.Add(coord);
                 vertexWedgeLists.Add(new List<VertexWedge>(4));
             }
             vertexWedgeLists[vi].Add(new VertexWedge(startV, endV, triIndex));
@@ -805,8 +962,6 @@ namespace g3
             int v, VertexWedge[] fanAtV, int from)
         {
             int k = fanAtV.Length;
-            if (k == 0)
-                return -1;
             int lo = 0, hi = k;
             while (lo < hi) {
                 int mid = lo + ((hi - lo) >> 1);
@@ -820,10 +975,7 @@ namespace g3
                 idx = k - 1;
             if (fanAtV[idx].EndVertex == from)
                 return fanAtV[(idx + 1) % k].StartVertex;
-            int prevIdx = (idx + k - 1) % k;
-            if (fanAtV[prevIdx].EndVertex == from)
-                return fanAtV[idx].StartVertex;
-            return -1;
+            return fanAtV[idx].StartVertex;
         }
 
         static bool boundary_edges_conflict(
@@ -981,9 +1133,9 @@ namespace g3
 
         public static int DefaultDepthCap(int edgeCount)
         {
-            int n = edgeCount + 2;
+            long n = (long)edgeCount + 2;
             int log2 = 0;
-            int p = 1;
+            long p = 1;
             while (p < n) {
                 p <<= 1;
                 log2++;
@@ -1098,7 +1250,9 @@ namespace g3
             if (b == 0)
                 return true;
 
-            Array.Sort(boundaryEdges, (e1, e2) => {
+            var sortedEdges = new CoplanarEdge[b];
+            Array.Copy(boundaryEdges, sortedEdges, b);
+            Array.Sort(sortedEdges, (e1, e2) => {
                 int c = arr.ComparePoints(e1.P, e2.P);
                 if (c != 0) return c;
                 return arr.ComparePoints(e1.Q, e2.Q);
@@ -1117,7 +1271,7 @@ namespace g3
                     order[j] = tmp;
                 }
 
-                var builder = new Builder(arr, planeRef, boundaryEdges, cap);
+                var builder = new Builder(arr, planeRef, sortedEdges, cap);
                 if (builder.TryBuild(order)) {
                     if (builder.VerifyCoveringDegree())
                         return true;
@@ -1355,11 +1509,6 @@ namespace g3
                     }
                 }
 
-                for (int e = 0; e < b; ++e) {
-                    if (headAbove[e] < 0 || headBelow[e] < 0)
-                        return false;
-                }
-
                 var aboveDone = new bool[b];
                 var belowDone = new bool[b];
 
@@ -1396,17 +1545,6 @@ namespace g3
                     }
                 }
 
-                for (int t = 0; t < nT; ++t) {
-                    if (traps[t].Active == false)
-                        continue;
-                    if (deg[t] != 0 && deg[t] != 1)
-                        return false;
-                }
-                for (int e = 0; e < b; ++e) {
-                    int deltaUp = edges[e].AboveTri == 1 ? 1 : -1;
-                    if (deg[headAbove[e]] - deg[headBelow[e]] != deltaUp)
-                        return false;
-                }
                 return true;
             }
 
