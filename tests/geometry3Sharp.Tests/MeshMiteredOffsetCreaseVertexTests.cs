@@ -118,7 +118,7 @@ namespace geometry3Sharp.Tests
         }
 
         // the result does not depend on the order in which the faces are listed: two orders of the same mesh give one volume within 1e-6 (the two caps of the vertex are the same
-        // either way), for several seeds that were fine before as well
+        // either way), for six seeds (on master the order decides whether the offset succeeds at all)
         [Fact]
         public void CreaseVertex_Outward_VolumeDoesNotDependOnTheTriangleOrder()
         {
