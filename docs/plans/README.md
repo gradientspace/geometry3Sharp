@@ -16,7 +16,7 @@ to [archive](../archive/README.md) when the item is done or dropped.
 | [boolean-multimaterial-partition-spike-2b0.md](boolean-multimaterial-partition-spike-2b0.md) | multi-material cellular complexes (2B) & patch cell-graph DFS (4A-1) — Spike 2B-0 passed (Phase 3; needs the sign-off of the not yet written design spec) | — |
 | [boolean-provenance-and-attributes.md](boolean-provenance-and-attributes.md) | opt-in attribute & provenance propagation for `ExactMeshBoolean` (Phase 1 — 2A, done by #1764) | — |
 | [boolean-scaling-hygiene-and-batch-union.md](boolean-scaling-hygiene-and-batch-union.md) | boolean scaling hygiene (4B-0, done by #1758) & opt-in `SolidBooleanPipeline.BatchUnion` (4A-2, `Auto` route `Sphere ∧ PCA-OBB >= 11.0`); `4C-1` dropped after Spike `4C-0` | — |
-| [boolean-speed-program.md](boolean-speed-program.md) | Tier-L exact boolean speed program (post-2026-11-29 stop lift: Phase 0 refresh, #1630 `4B-1`, serial tail, #1047 / HP 8, `102375` box tree) | — |
+| [boolean-speed-program.md](boolean-speed-program.md) | Tier-L exact boolean speed program (post-2026-11-29 stop lift: Phase 0 refresh + `102375` diagnosis, #1630 `4B-1` after #2017, #1047 / HP 8, combined ≥ 10 % serial tail) | — |
 | [boolean-speed-work-parked.md](boolean-speed-work-parked.md) | boolean speed work (#1064 levers, normal-cone certificate, ABC chain step 3 lead) | #1253 |
 | [boolean-verification-v2.md](boolean-verification-v2.md) | `SolidBooleanPipeline.Verification` v2 & internal certificate hygiene (Phase 1 — 1A + 1B) | — |
 | [dc-coarse-first-construction.md](dc-coarse-first-construction.md) | dual contouring coarse-first construction (opt-in sparse grid with implicit bounds) | #1276 |
