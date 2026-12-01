@@ -2374,18 +2374,24 @@ namespace gs
         }
 
         /// <summary>
-        /// input without its flat open components (#2010): those whose capped volume is numerically zero (CappedZeroVolume; the components
-        /// that do not qualify in ProvenancePositions). The input's solid of the volume checks is where the generalized winding number
-        /// exceeds 0.5. An open sheet adds up to about +-0.5 next to it, so two crossing flat sheets, oriented alike, read as a solid in the
-        /// wedge between them (the unit box with two crossing sheets through its top: IoU 0.94 of the box against that reading, in every
-        /// frame, so the exact resolve's box was refused and the solidify grid, which depends on the frame, was taken). A flat sheet has no
-        /// solid (its capped pseudo-solid is dropped before the resolve's union, DropThinComponents), so it adds none to the reference
-        /// either. A flat face of a solid is kept (review of #2010): a component whose boundary lies on the rest of the surface, eg the end
-        /// caps of a cylinder band that meet it at T-junctions (they share no edge with it, so each is a component of its own), bounds the
-        /// solid. A flat component is left out only if fewer than half of its boundary vertices lie on another component (within a
-        /// hundredth of the shortest edge at the vertex, the weld scale of OrientedReference): two crossing sheets share only the ends of
-        /// their crossing line. input itself if it has no boundary edge, no component to leave out, or only such components (then there
-        /// is no solid either way)
+        /// input without the flat open sheets that cross a solid of it (#2010). The input's solid of the volume checks is where the
+        /// generalized winding number exceeds 0.5. An open sheet adds up to about +-0.5 next to it, so two crossing flat sheets, oriented
+        /// alike, read as a solid in the wedge between them: the unit box with two crossing sheets through its top read IoU 0.94 against
+        /// that reading, in every frame, so the exact resolve's box was refused, and the solidify grid, which depends on the frame, was
+        /// taken. Such a sheet has no solid: its capped pseudo-solid is dropped before the resolve's union (DropThinComponents), so it adds
+        /// none to the reference either. A component is left out if all three hold:
+        /// - it is flat: open, with a capped volume that is numerically zero (CappedZeroVolume; the components that do not qualify in
+        ///   ProvenancePositions);
+        /// - it crosses a solid: one of its vertices is clearly inside the other components and one clearly outside (their winding number
+        ///   above 0.75 and below 0.25, the flat components all left out). The faces of a polygon soup, with gaps between them or meeting
+        ///   at T-junctions, and the flat caps of a coin cross no solid, and a solid made of them keeps its reference (review of #2010);
+        /// - it is not a face of a solid: fewer than half of its boundary vertices lie on another component (within a hundredth of the
+        ///   shortest edge of positive length at the vertex, the weld scale of OrientedReference), eg not a coin's cap where the coin
+        ///   passes through a box. Two crossing sheets share only the ends of their crossing line.
+        /// input itself if nothing is left out, and if the components that are not flat have no triangle (then there is no solid either way).
+        /// (DropThinComponents needs no "face of a solid" exception: it removes closed components of numerically zero volume of the
+        /// resolve's input, the repair stage's caps, and keeps any with a vertex at an exclusive position of a qualifying input component;
+        /// a face of a soup is open, and a soup solid that the repair stage closes has a real volume)
         /// </summary>
         internal static DMesh3 WithoutFlatSheets(DMesh3 input)
         {
@@ -2400,33 +2406,67 @@ namespace gs
             comps.FindConnectedT();
             var cap = new CapBuffers();
             List<int> flat = null;
-            int[] componentOf = null;
-            DMeshAABBTree3 tree = null;
+            int flatTriangles = 0;
             for (int c = 0; c < comps.Count; ++c) {
                 int[] tris = comps.Components[c].Indices;
-                if (CappedZeroVolume(input, tris, cap) == false)
-                    continue;
-                if (componentOf == null) {
-                    componentOf = new int[input.MaxTriangleID];
-                    for (int k = 0; k < comps.Count; ++k)
-                        foreach (int t in comps.Components[k].Indices)
-                            componentOf[t] = k;
-                    tree = new DMeshAABBTree3(input, true);
+                if (CappedZeroVolume(input, tris, cap)) {
+                    (flat = flat ?? new List<int>()).Add(c);
+                    flatTriangles += tris.Length;
                 }
+            }
+            if (flat == null || flatTriangles == input.TriangleCount)
+                return input;
+            // the other components and their winding number
+            var solid = new DMesh3(input);
+            foreach (int c in flat)
+                foreach (int t in comps.Components[c].Indices)
+                    solid.RemoveTriangle(t, false);
+            var solidTree = new DMeshAABBTree3(solid, true);
+            int[] componentOf = new int[input.MaxTriangleID];
+            for (int k = 0; k < comps.Count; ++k)
+                foreach (int t in comps.Components[k].Indices)
+                    componentOf[t] = k;
+            DMeshAABBTree3 tree = null;
+            List<int> leaveOut = null;
+            foreach (int c in flat) {
+                int[] tris = comps.Components[c].Indices;
+                if (crosses_solid(input, tris, solidTree) == false)
+                    continue;
+                tree = tree ?? new DMeshAABBTree3(input, true);
                 if (bounds_other_components(input, tris, c, componentOf, tree))
                     continue;
-                (flat = flat ?? new List<int>()).AddRange(tris);
+                (leaveOut = leaveOut ?? new List<int>()).AddRange(tris);
             }
-            if (flat == null || flat.Count == input.TriangleCount)
+            if (leaveOut == null)
                 return input;
             var m = new DMesh3(input);
-            foreach (int t in flat)
+            foreach (int t in leaveOut)
                 m.RemoveTriangle(t, false);
             return m;
         }
 
+        // whether the component tris has a vertex inside the solid of solidTree (winding number above 0.75) and one outside (below 0.25)
+        static bool crosses_solid(DMesh3 input, int[] tris, DMeshAABBTree3 solidTree)
+        {
+            bool inside = false, outside = false;
+            var seen = new HashSet<int>();
+            foreach (int t in tris) {
+                Index3i tv = input.GetTriangle(t);
+                for (int k = 0; k < 3; ++k) {
+                    if (seen.Add(tv[k]) == false)
+                        continue;
+                    double w = solidTree.WindingNumber(input.GetVertex(tv[k]));
+                    inside |= w > 0.75;
+                    outside |= w < 0.25;
+                    if (inside && outside)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         // whether at least half of the boundary vertices of the component tris (number c in componentOf) lie on a triangle of another
-        // component: closer than a hundredth of the shortest edge at the vertex (WithoutFlatSheets: a face of a solid, not a free sheet)
+        // component: closer than a hundredth of the shortest edge of positive length at the vertex (none: not on another component)
         static bool bounds_other_components(DMesh3 input, int[] tris, int c, int[] componentOf, DMeshAABBTree3 tree)
         {
             var boundary = new HashSet<int>();
@@ -2444,8 +2484,11 @@ namespace gs
                 foreach (int v in boundary) {
                     Vector3d p = input.GetVertex(v);
                     double shortest = double.PositiveInfinity;
-                    foreach (int w in input.VtxVerticesItr(v))
-                        shortest = Math.Min(shortest, p.Distance(input.GetVertex(w)));
+                    foreach (int w in input.VtxVerticesItr(v)) {
+                        double d = p.Distance(input.GetVertex(w));
+                        if (d > 0)
+                            shortest = Math.Min(shortest, d);
+                    }
                     double tol = 0.01 * shortest;
                     if (tol > 0 && tol < double.PositiveInfinity && tree.FindNearestTriangle(p, tol) != DMesh3.InvalidID)
                         ++on;
