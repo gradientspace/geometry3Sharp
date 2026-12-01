@@ -147,6 +147,12 @@ namespace Meshing2Acceptance
         /// </summary>
         [ThreadStatic] public static bool CheckFastPathForTests;
 
+        /// <summary>
+        /// Tests only (per thread): the reference path's independent exact tests (the global Delaunay pass, the conformity sweeps)
+        /// one after another instead of in parallel; the reports must be the same either way
+        /// </summary>
+        [ThreadStatic] public static bool SerialReferenceForTests;
+
         internal static void FastPathDiffers(string what) => throw new InvalidOperationException("fast path differs: " + what);
 
         // Binary64 outputs use certified geometric pruning by default. Keep the sweep for A/B diagnosis;
@@ -243,11 +249,20 @@ namespace Meshing2Acceptance
             static int KeyB(long k) => (int)(uint)k;
 
             System.Diagnostics.Stopwatch watch;
+            bool serialReference;
+
+            /// <summary> body(0 .. n-1): in parallel (independent calls; the caller keeps their results by index), serially in the test mode </summary>
+            void ForEachIndex(int n, Action<int> body)
+            {
+                if (serialReference) { for (int i = 0; i < n; ++i) body(i); return; }
+                System.Threading.Tasks.Parallel.For(0, n, body);
+            }
             void Lap(string name) { if (watch != null) { Console.Error.WriteLine("ORACLE " + name + " " + watch.Elapsed.TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " ms"); watch.Restart(); } }
 
             public OracleReport Execute()
             {
                 watch = Environment.GetEnvironmentVariable("G3_ORACLE_TIMING") != null ? System.Diagnostics.Stopwatch.StartNew() : null;
+                serialReference = SerialReferenceForTests;
                 if (!CheckInput()) return r;
                 Lap("input");
                 if (o == null) { r.Add(Violation.StatusInconsistent, "no result"); return r; }
@@ -1050,8 +1065,9 @@ namespace Meshing2Acceptance
                 EnsureSubsegmentNeighbours();
                 // (memo, after Snap: snapHot is fixed. A walk that stops at a hot pixel or where the chain does not go on depends only on
                 // its start and direction, so every step of it gets that end; a walk stopped by coming back (a cycle without a hot
-                // pixel) depends on ia and ib and is not kept. Without it the walks from every subsegment of a long stretch were quadratic,
-                // 2.2 s on #729)
+                // pixel) depends on ia and ib and is not kept. The memo is read only where a walk starts: read in the middle it could
+                // differ from the plain walk on a ring whose one hot vertex is this walk's ib, where the plain walk stops one step
+                // before. The hot test per vertex is kept too. On #729 the walks took 2.2 s; now 3290 of 3372 walks start in the memo)
                 stretchEndMemo ??= new Dictionary<long, int>();
                 stretchHot ??= new Dictionary<int, bool>();
                 bool Hot(int x)
@@ -2281,7 +2297,7 @@ namespace Meshing2Acceptance
                         pairs.Add((ti, id));
                     });
                     var hit = new bool[pairs.Count];
-                    System.Threading.Tasks.Parallel.For(0, pairs.Count, i => {
+                    ForEachIndex(pairs.Count, i => {
                         var (ti, id) = pairs[i];
                         var t = o.Triangles[ti];
                         hit[i] = OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0;
@@ -2321,7 +2337,7 @@ namespace Meshing2Acceptance
                         pairs.Add((i, j));
                     });
                     var hit = new bool[pairs.Count];
-                    System.Threading.Tasks.Parallel.For(0, pairs.Count, n => {
+                    ForEachIndex(pairs.Count, n => {
                         var (i, j) = pairs[n];
                         hit[n] = ProperCrossV(KeyA(keys[i]), KeyB(keys[i]), KeyA(keys[j]), KeyB(keys[j]));
                     });
@@ -4039,20 +4055,35 @@ namespace Meshing2Acceptance
                         }
                         GlobalDelaunayIndexed(ids, conforming, outside);
                     }
-                    else
-                        foreach (var t in o.Triangles) {
+                    else {
+                        // (every triangle against every vertex, exactly; the in-circle signs per triangle in parallel, independent of
+                        // each other, then the excusals and the reports in the order of the serial pass: the same report)
+                        var usedIds = used.ToArray();
+                        var inside = new List<int>[o.Triangles.Length];
+                        ForEachIndex(o.Triangles.Length, ti => {
+                            var tt = o.Triangles[ti];
+                            List<int> list = null;
+                            foreach (int id in usedIds) {
+                                if (id == tt[0] || id == tt[1] || id == tt[2]) continue;
+                                if (InCircle(tt[0], tt[1], tt[2], id) > 0) (list ??= new List<int>()).Add(id);
+                            }
+                            inside[ti] = list;
+                        });
+                        for (int ti = 0; ti < o.Triangles.Length; ++ti) {
+                            var t = o.Triangles[ti];
                             o11Pending = 0;
                             bool flagged = false;
-                            foreach (int id in used) {
-                                if (id == t[0] || id == t[1] || id == t[2]) continue;
-                                if (InCircle(t[0], t[1], t[2], id) > 0 && !(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
-                                    r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
-                                    flagged = true;
-                                    break;
+                            if (inside[ti] != null)
+                                foreach (int id in inside[ti]) {
+                                    if (!(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
+                                        r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
+                                        flagged = true;
+                                        break;
+                                    }
                                 }
-                            }
                             if (!flagged) r.O11GlobalExcused += o11Pending;
                         }
+                    }
                 }
             }
 

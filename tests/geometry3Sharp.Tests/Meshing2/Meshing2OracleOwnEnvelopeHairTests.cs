@@ -84,7 +84,7 @@ namespace geometry3Sharp.Tests
             var b = Run(moved, name);
             Assert.True(b.Report.Ok, name + ": " + b.Report);
             if (s.IsExact) {
-                // (the unscaled run is the same in every row: computed and judged once per issue)
+                // (the unscaled run is the same in every row: computed once per issue, with the asserts of Run)
                 var a = (issue == 728 ? Plain728 : Plain729).Value;
                 Assert.Equal(a.VX.Select(v => v * s.Scale), b.Output.VX);
                 Assert.Equal(a.VY.Select(v => v * s.Scale), b.Output.VY);
@@ -110,6 +110,28 @@ namespace geometry3Sharp.Tests
                 finally { Oracle.CheckFastPathForTests = false; }
                 Assert.True(report.Ok, report.ToString());
             }
+        }
+
+        /// <summary>
+        /// The memo keeps no walk stopped by a cycle (its end depends on the subsegment it started from): a corrupted output whose
+        /// subsegments are one ring through five Steiner vertices, none in a hot pixel. In the check mode the plain walk is compared on
+        /// every subsegment of the ring (the verdict itself is not the point: the ring is no constraint of the input)
+        /// </summary>
+        [Fact]
+        public void StretchEndsMemo_RingWithoutHotPixels_AgreesWithTheWalk()
+        {
+            var input = new Mesh2Input { X = new[] { 0.0, 16, 16, 0 }, Y = new[] { 0.0, 0, 16, 16 }, MinAngleDeg = 20, MaxArea = 4, SnapTolerance = 1, SteinerLimit = 20000 };
+            input.Rings.Add(new RingInput(new[] { 0, 1, 2, 3 }, false));
+            var output = new QualityMesh2Candidate().Run(input);
+            Assert.Equal(Mesh2Status.Success, output.Status);
+            // five Steiner vertices away from the corners' pixels, in index order
+            var ring = Enumerable.Range(input.Count, output.VX.Length - input.Count)
+                .Where(i => output.VX[i] >= 3 && output.VX[i] <= 13 && output.VY[i] >= 3 && output.VY[i] <= 13).Take(5).ToArray();
+            Assert.Equal(5, ring.Length);
+            output.Subsegments = Enumerable.Range(0, 5).Select(i => new SubsegmentOutput(ring[i], ring[(i + 1) % 5])).ToList();
+            Oracle.CheckFastPathForTests = true;
+            try { Oracle.Check(input, output, new OracleExpect { Milestone = Milestone.M3 }); }
+            finally { Oracle.CheckFastPathForTests = false; }
         }
 
         /// <summary> one mesher, two computes, and a fresh mesher: the same mesh </summary>
