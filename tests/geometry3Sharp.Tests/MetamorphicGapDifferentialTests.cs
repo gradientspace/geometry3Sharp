@@ -5,7 +5,6 @@ using System.Linq;
 using g3;
 using gs;
 using Xunit;
-using Xunit.Abstractions;
 using H = geometry3Sharp.Tests.MetamorphicGapHelpers;
 
 namespace geometry3Sharp.Tests
@@ -21,9 +20,6 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class MetamorphicGapDifferentialTests
     {
-        readonly ITestOutputHelper output;
-        public MetamorphicGapDifferentialTests(ITestOutputHelper output) { this.output = output; }
-
         // ------------------------------------------------------------------ R4: Winding differential
 
         static DMesh3 WindingShape(string name)
@@ -160,17 +156,19 @@ namespace geometry3Sharp.Tests
             var poly = new PolyhedralGeodesicDistance(mesh);
             Assert.Equal(PolyhedralGeodesicStatus.Ok, poly.Compute(new[] { src }));
 
-            // Exact vs MeshGeodesicDistance (heat with IntrinsicDelaunay & IntrinsicRefine)
+            // Exact vs MeshGeodesicDistance (heat with IntrinsicDelaunay & IntrinsicRefine).
+            // Measured heat/VHM mean error on these 10-300 vertex meshes is 0.72%-3.36% of diagonal; a 4% ceiling
+            // catches wrong time-step scaling, broken cotan/intrinsic refinement, or bad normalization.
             var heat = new MeshGeodesicDistance(mesh) { IntrinsicDelaunay = true, IntrinsicRefine = true };
             Assert.True(heat.Compute(new[] { src }), name + ": heat failed");
-            Assert.Equal("", H.CheckGeodesicDifferential(mesh, src, poly.Distance, heat.Distance, 0.10, name + " heat"));
+            Assert.Equal("", H.CheckGeodesicDifferential(mesh, src, poly.Distance, heat.Distance, 0.04, name + " heat"));
 
             // Exact vs VectorHeatMethod.ComputeLogMap radial distance
             var vhm = new VectorHeatMethod(mesh) { IntrinsicDelaunay = true, IntrinsicRefine = true };
             Vector2d[] log = vhm.ComputeLogMap(src);
             double[] logLen = new double[mesh.MaxVertexID];
             foreach (int v in mesh.VertexIndices()) logLen[v] = log[v].Length;
-            Assert.Equal("", H.CheckGeodesicDifferential(mesh, src, poly.Distance, logLen, 0.10, name + " VHM"));
+            Assert.Equal("", H.CheckGeodesicDifferential(mesh, src, poly.Distance, logLen, 0.04, name + " VHM"));
         }
 
         // ------------------------------------------------------------------ R8 (part 1): QualityMesh2 area & boundary
@@ -361,108 +359,98 @@ namespace geometry3Sharp.Tests
             Assert.Throws<ArgumentOutOfRangeException>(() => H.ResolveNightlyBase(d0, "-5"));
         }
 
-        // ------------------------------------------------------------------ Nightly rotating-seed sweep
+        // ------------------------------------------------------------------ Shared multi-seed R4/R7/R8 differential check
 
         /// <summary>
-        /// Nightly (Category=Nightly: multi-seed differential sweep of R4 winding classifiers, R7 geodesics, and
-        /// R8 QualityMesh2 across random seeded meshes/polygons and UTM offsets; runs up to 2 minutes, exceeding
-        /// the 5 s PR-tier limit and well within the 90-minute nightly job budget).
-        /// Seeds rotate daily via MetamorphicGapHelpers.ResolveNightlyBase (override with G3_METAMORPHIC_NIGHTLY_BASE).
+        /// Runs one seeded R4 (winding grid + octree vs exact), R7 (exact vs heat geodesics, 9% ceiling on coarse
+        /// seeded meshes), and R8 (QualityMesh2 star-with-hole at origin or UTM offset) differential check.
+        /// Invoked deterministically in PR tier below and with daily-rotating seeds inside Nightly_R1R2.
         /// </summary>
-        [Fact, Trait("Category", "Nightly")]
-        public void Nightly_R4R7R8_WindingGeodesicMesh2_SeedsOfTheDay()
+        internal static void CheckSeedR4R7R8(int seed, bool far, bool allowSlivers, List<string> failures)
         {
-            int baseSeed = H.ResolveNightlyBase(
-                DateTime.UtcNow,
-                Environment.GetEnvironmentVariable(H.NightlyOverrideVariable),
-                Environment.GetEnvironmentVariable(NightlySeeds.OverrideVariable));
-            string header = $"R4/R7/R8 nightly base seed {baseSeed} (repeat with {H.NightlyOverrideVariable}={baseSeed})";
-            output.WriteLine(header);
+            DMesh3 mesh = H.SeededSolid(seed, allowSlivers: allowSlivers);
+            if (far) mesh = H.Shifted(mesh, H.FarOffset);
+            double diag = H.TriBounds(mesh).DiagonalLength;
 
-            var failures = new List<string>();
-            var wall = Stopwatch.StartNew();
-            int ran = 0;
+            // R4: Grid Full vs Narrow vs Exact + Octree Exact vs Exact
+            var sw = Stopwatch.StartNew();
+            var tree = new DMeshAABBTree3(mesh, true);
+            var full = new MeshWindingNumberGrid(mesh, tree, diag / 14.0) { ComputeMode = MeshWindingNumberGrid.ComputeModes.FullGrid };
+            var narrow = new MeshWindingNumberGrid(mesh, tree, diag / 14.0) { ComputeMode = MeshWindingNumberGrid.ComputeModes.NarrowBand };
+            full.Compute(); narrow.Compute();
+            if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: Grid took {sw.Elapsed.TotalSeconds:F2}s");
+            string gErr = H.CheckWindingGridVsExact(full, narrow, tree, $"seed {seed} grid");
+            if (gErr != "") failures.Add(gErr);
 
-            for (int i = 0; i < 30 && wall.Elapsed.TotalMinutes < 2.0; ++i, ++ran) {
-                int seed = baseSeed + 200 + i;
-                DMesh3 mesh = H.SeededSolid(seed, allowSlivers: i % 4 == 0);
-                if (i % 3 == 2) mesh = H.Shifted(mesh, H.FarOffset);
-                double diag = H.TriBounds(mesh).DiagonalLength;
+            var oct = new WindingNumberOctree(mesh, tree) { MaxDepth = 5, UseExactWinding = true, PropagateValues = true };
+            oct.Build();
+            string oErr = H.CheckWindingOctreeVsExact(oct, tree, diag, true, $"seed {seed} octree");
+            if (oErr != "") failures.Add(oErr);
 
-                // R4: Grid Full vs Narrow vs Exact + Octree Exact vs Exact
-                var sw = Stopwatch.StartNew();
-                var tree = new DMeshAABBTree3(mesh, true);
-                var full = new MeshWindingNumberGrid(mesh, tree, diag / 14.0) { ComputeMode = MeshWindingNumberGrid.ComputeModes.FullGrid };
-                var narrow = new MeshWindingNumberGrid(mesh, tree, diag / 14.0) { ComputeMode = MeshWindingNumberGrid.ComputeModes.NarrowBand };
-                full.Compute(); narrow.Compute();
-                if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: Grid took {sw.Elapsed.TotalSeconds:F2}s");
-                string gErr = H.CheckWindingGridVsExact(full, narrow, tree, $"seed {seed} grid");
-                if (gErr != "") failures.Add(gErr);
-
-                var oct = new WindingNumberOctree(mesh, tree) { MaxDepth = 5, UseExactWinding = true, PropagateValues = true };
-                oct.Build();
-                string oErr = H.CheckWindingOctreeVsExact(oct, tree, diag, true, $"seed {seed} octree");
-                if (oErr != "") failures.Add(oErr);
-
-                // R7: Geodesics (only on single-component manifold solids)
-                var comps = new MeshConnectedComponents(mesh);
-                comps.FindConnectedT();
-                if (comps.Count == 1 && mesh.VertexCount <= 1200) {
-                    int src = mesh.VertexIndices().First();
-                    sw.Restart();
-                    var poly = new PolyhedralGeodesicDistance(mesh);
-                    var st = poly.Compute(new[] { src });
-                    if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: Polyhedral took {sw.Elapsed.TotalSeconds:F2}s");
-                    if (st != PolyhedralGeodesicStatus.Ok) {
-                        failures.Add($"seed {seed}: PolyhedralGeodesicDistance failed with {st}");
-                    } else {
-                        var heat = new MeshGeodesicDistance(mesh) { IntrinsicDelaunay = true, IntrinsicRefine = true };
-                        if (!heat.Compute(new[] { src })) {
-                            failures.Add($"seed {seed}: MeshGeodesicDistance failed");
-                        } else {
-                            string ge = H.CheckGeodesicDifferential(mesh, src, poly.Distance, heat.Distance, 0.15, $"seed {seed} heat");
-                            if (ge != "") failures.Add(ge);
-                        }
-                    }
-                }
-
-                // R8: QualityMesh2 with rotating star & hole
-                var rng = new Random(seed * 1237 + 5);
-                int n = 6 + rng.Next(6) * 2;
-                double phase = rng.NextDouble() * 2 * Math.PI;
-                var outer = Enumerable.Range(0, n).Select(k => {
-                    double a = phase + 2 * Math.PI * k / n;
-                    double r = (k % 2 == 0) ? 2.0 : (0.9 + 0.5 * rng.NextDouble());
-                    return new Vector2d(r * PortableMath.Cos(a), r * PortableMath.Sin(a));
-                }).ToList();
-                var hole = Enumerable.Range(0, 4).Select(k => {
-                    double a = -2 * Math.PI * k / 4;
-                    return new Vector2d(0.35 * PortableMath.Cos(a), 0.35 * PortableMath.Sin(a));
-                }).ToList();
-                Vector2d o2 = (i % 2 == 0) ? Vector2d.Zero : H.FarOffset2d;
-                var m2In = new ConstrainedMesh2Input();
-                m2In.Points.AddRange(outer.Select(p => p + o2));
-                m2In.Rings.Add(new Mesh2Ring(Enumerable.Range(0, outer.Count).ToArray(), false));
-                m2In.Points.AddRange(hole.Select(p => p + o2));
-                m2In.Rings.Add(new Mesh2Ring(Enumerable.Range(outer.Count, hole.Count).ToArray(), true));
-                var m2 = new QualityMesh2 { MinAngle = 22, Conforming = (i % 2 == 0) }.Compute(m2In);
-                if (m2.Status != Triangulation2Status.Success) {
-                    failures.Add($"seed {seed}: QualityMesh2 status={m2.Status}");
+            // R7: Geodesics (single-component manifold solids; SeededSolid includes 12-vertex L-shapes with h ~ 0.35*diag
+            // where discrete heat bias reaches ~7%, so 9% catches wrong scaling/refinement while dedicated R7 stays at 4%)
+            var comps = new MeshConnectedComponents(mesh);
+            comps.FindConnectedT();
+            if (comps.Count == 1 && mesh.VertexCount <= 1200) {
+                int src = mesh.VertexIndices().First();
+                sw.Restart();
+                var poly = new PolyhedralGeodesicDistance(mesh);
+                var st = poly.Compute(new[] { src });
+                if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: Polyhedral took {sw.Elapsed.TotalSeconds:F2}s");
+                if (st != PolyhedralGeodesicStatus.Ok) {
+                    failures.Add($"seed {seed}: PolyhedralGeodesicDistance failed with {st}");
                 } else {
-                    double expA = Math.Abs(RingSignedArea(outer)) - Math.Abs(RingSignedArea(hole));
-                    double expP = Enumerable.Range(0, outer.Count).Sum(k => outer[k].Distance(outer[(k + 1) % outer.Count]))
-                                + Enumerable.Range(0, hole.Count).Sum(k => hole[k].Distance(hole[(k + 1) % hole.Count]));
-                    double oMax = Math.Max(Math.Abs(o2.x), Math.Abs(o2.y));
-                    double aTol = 1e-8 * expA + 64 * Math.Max(1.0, oMax) * MathUtil.Epsilon * expP;
-                    double pTol = 1e-8 * expP + 64 * Math.Max(1.0, oMax) * MathUtil.Epsilon * (outer.Count + hole.Count);
-                    string qErr = H.CheckQualityMesh2AreaBoundary(m2.Mesh, expA, expP, aTol, pTol, $"seed {seed} qm2", expectedHoles: 1);
-                    if (qErr != "") failures.Add(qErr);
+                    var heat = new MeshGeodesicDistance(mesh) { IntrinsicDelaunay = true, IntrinsicRefine = true };
+                    if (!heat.Compute(new[] { src })) {
+                        failures.Add($"seed {seed}: MeshGeodesicDistance failed");
+                    } else {
+                        string ge = H.CheckGeodesicDifferential(mesh, src, poly.Distance, heat.Distance, 0.09, $"seed {seed} heat");
+                        if (ge != "") failures.Add(ge);
+                    }
                 }
             }
 
-            output.WriteLine($"Ran {ran} R4/R7/R8 seeds in {wall.Elapsed}");
-            Assert.True(failures.Count == 0, header + ":\n" + string.Join("\n", failures.Take(10)));
-            Assert.True(ran >= 10, header + ": too few seeds ran (" + ran + ")");
+            // R8: QualityMesh2 with rotating star & hole
+            var rng = new Random(seed * 1237 + 5);
+            int n = 6 + rng.Next(6) * 2;
+            double phase = rng.NextDouble() * 2 * Math.PI;
+            var outer = Enumerable.Range(0, n).Select(k => {
+                double a = phase + 2 * Math.PI * k / n;
+                double r = (k % 2 == 0) ? 2.0 : (0.9 + 0.5 * rng.NextDouble());
+                return new Vector2d(r * PortableMath.Cos(a), r * PortableMath.Sin(a));
+            }).ToList();
+            var hole = Enumerable.Range(0, 4).Select(k => {
+                double a = -2 * Math.PI * k / 4;
+                return new Vector2d(0.35 * PortableMath.Cos(a), 0.35 * PortableMath.Sin(a));
+            }).ToList();
+            Vector2d o2 = far ? H.FarOffset2d : Vector2d.Zero;
+            var m2In = new ConstrainedMesh2Input();
+            m2In.Points.AddRange(outer.Select(p => p + o2));
+            m2In.Rings.Add(new Mesh2Ring(Enumerable.Range(0, outer.Count).ToArray(), false));
+            m2In.Points.AddRange(hole.Select(p => p + o2));
+            m2In.Rings.Add(new Mesh2Ring(Enumerable.Range(outer.Count, hole.Count).ToArray(), true));
+            var m2 = new QualityMesh2 { MinAngle = 22, Conforming = (seed % 2 == 0) }.Compute(m2In);
+            if (m2.Status != Triangulation2Status.Success) {
+                failures.Add($"seed {seed}: QualityMesh2 status={m2.Status}");
+            } else {
+                double expA = Math.Abs(RingSignedArea(outer)) - Math.Abs(RingSignedArea(hole));
+                double expP = Enumerable.Range(0, outer.Count).Sum(k => outer[k].Distance(outer[(k + 1) % outer.Count]))
+                            + Enumerable.Range(0, hole.Count).Sum(k => hole[k].Distance(hole[(k + 1) % hole.Count]));
+                double oMax = Math.Max(Math.Abs(o2.x), Math.Abs(o2.y));
+                double aTol = 1e-8 * expA + 64 * Math.Max(1.0, oMax) * MathUtil.Epsilon * expP;
+                double pTol = 1e-8 * expP + 64 * Math.Max(1.0, oMax) * MathUtil.Epsilon * (outer.Count + hole.Count);
+                string qErr = H.CheckQualityMesh2AreaBoundary(m2.Mesh, expA, expP, aTol, pTol, $"seed {seed} qm2", expectedHoles: 1);
+                if (qErr != "") failures.Add(qErr);
+            }
+        }
+
+        [Fact]
+        public void R4R7R8_WindingGeodesicMesh2_MultiSeedSmoke()
+        {
+            var failures = new List<string>();
+            for (int i = 0; i < 12; ++i)
+                CheckSeedR4R7R8(47800 + i, far: i % 3 == 2, allowSlivers: i % 4 == 0, failures);
+            Assert.True(failures.Count == 0, string.Join("\n", failures.Take(10)));
         }
     }
 }

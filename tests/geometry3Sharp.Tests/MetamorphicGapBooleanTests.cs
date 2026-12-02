@@ -120,7 +120,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        static List<string> CheckTripleAssociativity(string name, DMesh3 A, DMesh3 B, DMesh3 C, bool usePipe, bool verifyCert, bool isSliver, bool allowRefusal, int seed, out int checkedCount)
+        static List<string> CheckUnionAssociativity(string name, DMesh3 A, DMesh3 B, DMesh3 C, bool usePipe, bool verifyCert, bool isSliver, bool allowRefusal, int seed, out int checkedCount)
         {
             var failures = new List<string>();
             checkedCount = 0;
@@ -128,7 +128,6 @@ namespace geometry3Sharp.Tests
             Func<DMesh3, DMesh3, Ops, string, DMesh3> Op = (x, y, op, t) =>
                 (x == null || y == null) ? null : (usePipe ? RunPipe(x, y, op, t, allowRefusal, failures) : RunExact(x, y, op, t, verifyCert, isSliver, requireClean: !isSliver && !allowRefusal, failures));
 
-            // 1) Union associativity: (A u B) u C == A u (B u C)
             DMesh3 abU = Op(A, B, Ops.Union, $"{eng}/{name}/AuB");
             DMesh3 lhsU = Op(abU, C, Ops.Union, $"{eng}/{name}/(AuB)uC");
             DMesh3 bcU = Op(B, C, Ops.Union, $"{eng}/{name}/BuC");
@@ -138,16 +137,36 @@ namespace geometry3Sharp.Tests
                 string d = H.CheckSameSolid(lhsU, rhsU, H.RoundingPosTol(lhsU, rhsU) * 3, seed, $"{eng}/{name}/UnionAssoc", checkSurface: false);
                 if (d != "") failures.Add(d);
             }
+            return failures;
+        }
 
-            // 2) Intersection associativity: (A n B) n C == A n (B n C)
+        static List<string> CheckIntersectionAssociativity(string name, DMesh3 A, DMesh3 B, DMesh3 C, bool usePipe, bool verifyCert, bool isSliver, bool allowRefusal, int seed, out int checkedCount)
+        {
+            var failures = new List<string>();
+            checkedCount = 0;
+            string eng = usePipe ? "Pipe" : "Exact";
+            Func<DMesh3, DMesh3, Ops, string, DMesh3> Op = (x, y, op, t) =>
+                (x == null || y == null) ? null : (usePipe ? RunPipe(x, y, op, t, allowRefusal, failures) : RunExact(x, y, op, t, verifyCert, isSliver, requireClean: !isSliver && !allowRefusal, failures));
+
             DMesh3 abI = Op(A, B, Ops.Intersection, $"{eng}/{name}/AnB");
             DMesh3 lhsI = Op(abI, C, Ops.Intersection, $"{eng}/{name}/(AnB)nC");
             DMesh3 bcI = Op(B, C, Ops.Intersection, $"{eng}/{name}/BnC");
             DMesh3 rhsI = Op(A, bcI, Ops.Intersection, $"{eng}/{name}/An(BnC)");
             if (lhsI != null && rhsI != null) {
                 checkedCount++;
-                string d = H.CheckSameSolid(lhsI, rhsI, H.RoundingPosTol(lhsI, rhsI) * 3, seed + 100, $"{eng}/{name}/InterAssoc", checkSurface: false);
+                // Axis-aligned dyadic touching-2e-20 produces an exact ~4.2e-7-volume slab; use a tight tolerance
+                // (volTol ~1e-9 << 4.2e-7) and probe the slab interior directly so the check is non-vacuous.
+                bool tightSlab = name == "touching-2e-20";
+                double tol = tightSlab ? 1e-10 : H.RoundingPosTol(lhsI, rhsI) * 3;
+                string d = H.CheckSameSolid(lhsI, rhsI, tol, seed + 100, $"{eng}/{name}/InterAssoc", checkSurface: tightSlab);
                 if (d != "") failures.Add(d);
+                if (tightSlab) {
+                    var pSlab = new Vector3d(1.0 - Math.Pow(2, -21), 0.45, 0.45);
+                    if (!(new DMeshAABBTree3(lhsI, true).WindingNumber(pSlab) > 0.5))
+                        failures.Add($"{eng}/{name}/InterAssoc: lhsI missing slab interior midpoint");
+                    if (!(new DMeshAABBTree3(rhsI, true).WindingNumber(pSlab) > 0.5))
+                        failures.Add($"{eng}/{name}/InterAssoc: rhsI missing slab interior midpoint");
+                }
             }
             return failures;
         }
@@ -168,8 +187,17 @@ namespace geometry3Sharp.Tests
             DMesh3 doubleDiff = Op(A, aMinusB, Ops.Difference, $"{eng}/{name}/A-(A-B)");
             if (doubleDiff != null && abI != null) {
                 checkedCount++;
-                string d = H.CheckSameSolid(doubleDiff, abI, H.RoundingPosTol(doubleDiff, abI) * 3, seed + 200, $"{eng}/{name}/DoubleDiff", checkSurface: false);
+                bool tightSlab = name == "touching-2e-20";
+                double tol = tightSlab ? 1e-10 : H.RoundingPosTol(doubleDiff, abI) * 3;
+                string d = H.CheckSameSolid(doubleDiff, abI, tol, seed + 200, $"{eng}/{name}/DoubleDiff", checkSurface: tightSlab);
                 if (d != "") failures.Add(d);
+                if (tightSlab) {
+                    var pSlab = new Vector3d(1.0 - Math.Pow(2, -21), 0.5, 0.5);
+                    if (!(new DMeshAABBTree3(doubleDiff, true).WindingNumber(pSlab) > 0.5))
+                        failures.Add($"{eng}/{name}/DoubleDiff: doubleDiff missing slab interior midpoint");
+                    if (!(new DMeshAABBTree3(abI, true).WindingNumber(pSlab) > 0.5))
+                        failures.Add($"{eng}/{name}/DoubleDiff: abI missing slab interior midpoint");
+                }
             }
             DMesh3 part = Op(aMinusB, abI, Ops.Union, $"{eng}/{name}/(A-B)u(AnB)");
             if (part != null) {
@@ -204,12 +232,28 @@ namespace geometry3Sharp.Tests
         [InlineData("cyl-torus-profile", false)]
         [InlineData("far-offset-hollow", true)]
         [InlineData("sliver-L-rot", false)]
-        public void R1_BooleanAlgebra_Associativity_UnionAndIntersection(string name, bool usePipe)
+        public void R1_BooleanAlgebra_UnionAssociativity(string name, bool usePipe)
         {
             var (A, B, C, isSliver) = BuildTriple(name);
-            List<string> failures = CheckTripleAssociativity(name, A, B, C, usePipe, verifyCert: !isSliver, isSliver: isSliver, allowRefusal: false, seed: name.Length * 17 + (usePipe ? 1 : 0), out int checkedCount);
+            List<string> failures = CheckUnionAssociativity(name, A, B, C, usePipe, verifyCert: !isSliver, isSliver: isSliver, allowRefusal: false, seed: name.Length * 17 + (usePipe ? 1 : 0), out int checkedCount);
             Assert.True(failures.Count == 0, string.Join("\n", failures));
-            Assert.Equal(2, checkedCount);
+            Assert.Equal(1, checkedCount);
+        }
+
+        [Theory]
+        [InlineData("coplanar-rot", false)]
+        [InlineData("coplanar-rot", true)]
+        [InlineData("touching-2e-20", false)]
+        [InlineData("touching-2e-20", true)]
+        [InlineData("cyl-torus-profile", false)]
+        [InlineData("far-offset-hollow", true)]
+        [InlineData("sliver-L-rot", false)]
+        public void R1_BooleanAlgebra_IntersectionAssociativity(string name, bool usePipe)
+        {
+            var (A, B, C, isSliver) = BuildTriple(name);
+            List<string> failures = CheckIntersectionAssociativity(name, A, B, C, usePipe, verifyCert: !isSliver, isSliver: isSliver, allowRefusal: false, seed: name.Length * 17 + (usePipe ? 1 : 0), out int checkedCount);
+            Assert.True(failures.Count == 0, string.Join("\n", failures));
+            Assert.Equal(1, checkedCount);
         }
 
         [Theory]
@@ -349,9 +393,10 @@ namespace geometry3Sharp.Tests
         // ------------------------------------------------------------------ Nightly rotating-seed sweep
 
         /// <summary>
-        /// Nightly (Category=Nightly: multi-seed metamorphic &amp; differential sweep of R1 and R2 over random procedural
-        /// triples, rotated/touching/coplanar/far-offset placements and multi-body BatchUnion; runs up to 3 minutes,
-        /// well above the 5 s PR-tier limit and within the 90-minute nightly job budget).
+        /// Nightly (Category=Nightly: multi-seed metamorphic &amp; differential sweep of R1, R2, R4, R7, and R8 over
+        /// random procedural triples, rotated/touching/coplanar/far-offset placements, multi-body BatchUnion, winding
+        /// grids/octrees, geodesics, and QualityMesh2; runs ~25-35 s (&gt; 10 s Nightly threshold, well within the
+        /// 90-minute nightly job budget).
         /// Seeds rotate daily via MetamorphicGapHelpers.ResolveNightlyBase (override with G3_METAMORPHIC_NIGHTLY_BASE).
         /// </summary>
         [Fact, Trait("Category", "Nightly")]
@@ -361,7 +406,7 @@ namespace geometry3Sharp.Tests
                 DateTime.UtcNow,
                 Environment.GetEnvironmentVariable(H.NightlyOverrideVariable),
                 Environment.GetEnvironmentVariable(NightlySeeds.OverrideVariable));
-            string header = $"R1/R2 nightly base seed {baseSeed} (repeat with {H.NightlyOverrideVariable}={baseSeed})";
+            string header = $"R1/R2/R4/R7/R8 nightly base seed {baseSeed} (repeat with {H.NightlyOverrideVariable}={baseSeed})";
             output.WriteLine(header);
 
             var failures = new List<string>();
@@ -384,9 +429,10 @@ namespace geometry3Sharp.Tests
                 if (far) { a = H.Shifted(a, shift); b = H.Shifted(b, shift); c = H.Shifted(c, shift); }
 
                 bool usePipe = (i % 2 == 1);
-                List<string> f = CheckTripleAssociativity("seed-" + seed, a, b, c, usePipe, verifyCert: false, isSliver: isSliver, allowRefusal: true, seed, out int cAssoc);
+                List<string> f = CheckUnionAssociativity("seed-" + seed, a, b, c, usePipe, verifyCert: false, isSliver: isSliver, allowRefusal: true, seed, out int cU);
+                f.AddRange(CheckIntersectionAssociativity("seed-" + seed, a, b, c, usePipe, verifyCert: false, isSliver: isSliver, allowRefusal: true, seed, out int cI));
                 f.AddRange(CheckPairIdentities("seed-" + seed, a, b, usePipe, verifyCert: false, isSliver: isSliver, allowRefusal: true, seed, out int cPair));
-                completedAlgebra += cAssoc + cPair;
+                completedAlgebra += cU + cI + cPair;
                 if (f.Count > 0) failures.Add($"seed {seed}: " + string.Join("; ", f));
 
                 // Differential: pipeline vs exact on (A, B) for one operation
@@ -431,8 +477,12 @@ namespace geometry3Sharp.Tests
                         }
                     }
                 }
+
+                // Rotating-seed R4/R7/R8 differential checks folded here so every Nightly test exceeds 10 s
+                if (i % 2 == 0)
+                    MetamorphicGapDifferentialTests.CheckSeedR4R7R8(seed + 200, far, i % 4 == 0, failures);
             }
-            output.WriteLine($"Ran {ran} R1/R2 seeds in {wall.Elapsed} (algebra={completedAlgebra}, diff={completedDiff}, batch={completedBatch})");
+            output.WriteLine($"Ran {ran} R1/R2/R4/R7/R8 seeds in {wall.Elapsed} (algebra={completedAlgebra}, diff={completedDiff}, batch={completedBatch})");
             Assert.True(failures.Count == 0, header + ":\n" + string.Join("\n", failures.Take(10)));
             Assert.True(ran >= 10, header + ": too few seeds ran (" + ran + ")");
             Assert.True(completedAlgebra >= ran * 3, header + ": too many skipped algebraic checks (" + completedAlgebra + ")");
