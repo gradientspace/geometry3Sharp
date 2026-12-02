@@ -22,7 +22,7 @@ namespace g3cli
         public static readonly List<Command> All = new List<Command>() {
             Measure(), Repair(), Boolean(), Resolve(), Remesh(), Simplify(), Uv(), Convert(), Mesh2d(), Query2d(), Slope(), Dgm(), DgmTin(), CellVolumes(),
             Fidelity(), Quality(), DeviationCommand(), Thickness(), Fit(), Wrap(), Geodesic(), Query3d(), Polygon2dCommand(), PolygonSolidsCommand(), Curvature(), Offset(), Hull2d(), Tpms(), TetMesh(), Quad(),
-            SolidBoolean(), SolidBooleanDiagnose(), SheetExtend(), SheetExtendDiagnose()
+            SolidBoolean(), SolidBooleanDiagnose(), SheetExtend(), SheetExtendDiagnose(), PassageWrapCommand()
         };
 
         public static Command Find(string name)
