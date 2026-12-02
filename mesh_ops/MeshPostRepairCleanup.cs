@@ -586,6 +586,74 @@ namespace gs
         }
 
         /// <summary>
+        /// The enclosed cavities of mesh (#2081): closed components nested in an odd number of other closed components, by the nesting test of
+        /// FindInvertedComponents (interior samples, |winding number| above 0.5 at most of them, surfaces that do not meet), whose orientation (the
+        /// exact sign of the volume) is the opposite of the innermost component around them (the one of least |volume|): the hollow of a hollow
+        /// solid, also when the solid is inside out as a whole. A closed shell inside another with the same orientation (an insert in a housing,
+        /// a part modelled twice) is not a cavity, and crossing or touching components have no nesting (a cavity whose surface touches its
+        /// encloser's, or that a third component crosses, is not found). A component of zero exact volume is neither a cavity nor an encloser
+        /// (it has no orientation). Open components are not considered. Each
+        /// entry: the cavity's triangles and its encloser's. Empty if there are none. Does not modify the mesh.
+        /// </summary>
+        internal static List<(int[] Cavity, int[] Encloser)> FindEnclosedCavities(DMesh3 mesh)
+        {
+            var result = new List<(int[], int[])>();
+            var comps = new MeshConnectedComponents(mesh);
+            comps.FindConnectedT();
+            var closed = new List<int[]>();
+            foreach (var c in comps.Components)
+                if (c.Indices.All(t => {
+                    Index3i te = mesh.GetTriEdges(t);
+                    return !mesh.IsBoundaryEdge(te.a) && !mesh.IsBoundaryEdge(te.b) && !mesh.IsBoundaryEdge(te.c);
+                }))
+                    closed.Add(c.Indices);
+            if (closed.Count < 2)
+                return result;
+            var boxes = closed.Select(c => {
+                var box = AxisAlignedBox3d.Empty;
+                foreach (int t in c) box.Contain(mesh.GetTriBounds(t));
+                return box;
+            }).ToList();
+            var containers = enclosing_boxes(boxes);
+            if (containers.All(l => l.Count == 0))
+                return result;
+            // (GetBounds, not the cached CachedBounds: the mesh is the caller's input, #1661)
+            Vector3d center = mesh.GetBounds().Center;
+            var volAreas = closed.Select(c => MeshMeasurements.VolumeArea(mesh, c, (vid) => mesh.GetVertex(vid) - center)).ToList();
+            // (the exact sign of each volume: a component of zero volume, eg a flat closed sliver, has no orientation and is neither a cavity nor
+            // the encloser of one; its samples lie on its own surface)
+            var signs = new int?[closed.Count];
+            Func<int, int> sign = k => (signs[k] ?? (signs[k] = volume_sign(mesh, closed[k]))).Value;
+            var trees = new DMeshAABBTree3[closed.Count];
+            var subs = new DSubmesh3[closed.Count];
+            for (int i = 0; i < closed.Count; ++i) {
+                if (containers[i].Count == 0 || sign(i) == 0)
+                    continue;
+                List<Vector3d> samples = interior_samples(mesh, closed[i], sign(i) < 0,
+                    Math.Min(1e-4 * boxes[i].DiagonalLength, 0.25 * Math.Abs(volAreas[i].x) / volAreas[i].y));
+                var nestedIn = new List<int>();
+                foreach (int j in containers[i]) {
+                    if (trees[j] == null) {
+                        subs[j] = new DSubmesh3(mesh, closed[j]);
+                        trees[j] = new DMeshAABBTree3(subs[j].SubMesh, true);
+                    }
+                    int votes = samples.Count(p => Math.Abs(trees[j].FastWindingNumber(p)) > 0.5);
+                    if (2 * votes > samples.Count)
+                        nestedIn.Add(j);
+                }
+                if ((nestedIn.Count % 2) == 0)
+                    continue;
+                int inner = nestedIn.OrderBy(j => Math.Abs(volAreas[j].x)).ThenBy(j => j).First();
+                if (sign(inner) == 0 || sign(i) == sign(inner))
+                    continue;
+                if (nestedIn.Any(j => surfaces_meet(mesh, closed[i], subs[j], trees[j])))
+                    continue;
+                result.Add((closed[i], closed[inner]));
+            }
+            return result;
+        }
+
+        /// <summary>
         /// The closed components of mesh with a nonzero exact volume that no odd number of nearly closed open components encloses (a cavity of an open
         /// shell, a solid inside one: OpenBodies.Encloses, |winding number| above 0.75), as a compacted mesh, each reversed where FindInvertedComponents
         /// flags it (outward unless a cavity of closed components by parity), with no global reversal; null if none is left. Their reading uses

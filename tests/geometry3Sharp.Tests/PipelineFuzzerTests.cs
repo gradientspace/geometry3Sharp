@@ -5,15 +5,19 @@ using System.Threading;
 using g3;
 using gs;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace geometry3Sharp.Tests
 {
     /// <summary>
-    /// The pipeline fuzzer (#1786 part 2, Harness/PipelineFuzzer.cs): a small seeded smoke set for the PR tier, a nightly run with a fixed seed budget, and
+    /// The pipeline fuzzer (#1786 part 2, Harness/PipelineFuzzer.cs): a small seeded smoke set for the PR tier, a nightly run with new seeds every night (NightlySeeds), and
     /// tests of the machinery itself with faulty steps (every kind of failure is found, the shrinker returns the minimal chain, the report is a regression test).
     /// </summary>
     public class PipelineFuzzerTests
     {
+        readonly ITestOutputHelper output;
+        public PipelineFuzzerTests(ITestOutputHelper output) { this.output = output; }
+
         // ------------------------------------------------------------------ the smoke set and the nightly run
         // seeds that run in 0.3 s or less each here (the chains differ in input and steps); the others are the nightly's
         public static IEnumerable<object[]> SmokeSeeds() => new[] { 2, 4, 5, 8, 14, 15, 16, 20, 24, 26 }.Select(s => new object[] { s });
@@ -84,16 +88,27 @@ namespace geometry3Sharp.Tests
             Assert.Equal(-1, f.StepIndex);
         }
 
-        // Nightly: the run is the check (hundreds of chains, the reason for the tier). The seeds are fixed, so a failure is reproduced by its chain text
-        // (a failing chain is also shrunk, 2 minutes at most each). Two parts within one cap of 40 minutes (the job allows 90): 1000 chains of the
-        // first set (Generate; 0.85 s on average with the repeated runs and the frames, up to 13 s with MeshOffset on a large input: about 14
-        // minutes, at most 25), then 500 chains over both sets (GenerateExtended; 0.73 s on average over 300 chains, up to 13 s: about 6 minutes) until the 40
-        // minutes (measured locally: both parts, 1500 chains, in 14.4 minutes). Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422: skipped above MaxTriangles); #2063 (QuadRemesher on a
-        // coarse open mesh, not judged until fixed: QuadRemeshStep.JudgeOpenCoverage)
+        // Nightly: the run is the check (hundreds of chains, the reason for the tier). Every night runs new seeds (#1786: the exit criterion is
+        // "nothing new in 7 consecutive nightly runs", which a fixed range meets by design after its first night): NightlySeeds takes a base seed
+        // from the UTC date (disjoint ranges for different dates), printed in the output and in a failure; the variable G3_FUZZ_NIGHTLY_BASE set
+        // to that base repeats the run, and every failure keeps its seed and chain text (a failing chain is also shrunk, 2 minutes at most each),
+        // which reproduce it alone. Two parts within one cap of 40 minutes (the job allows 90): 1000 chains of the first set (Generate; 0.85 s
+        // on average with the repeated runs and the frames, up to 13 s with MeshOffset on a large input: about 14 minutes, at most 25), then 500
+        // chains over both sets (GenerateExtended; 0.73 s on average over 300 chains, up to 13 s: about 6 minutes) until the 40 minutes
+        // (measured locally: both parts, 1500 chains, in 14.4 minutes). The fixed ranges of before (100000 to 100999, 200000 to 200499) are not
+        // run any more: they find nothing new after their first night, the PR-tier smoke sets keep fixed chains as the regression check, and on a
+        // slower runner they would take the cap from the new seeds. Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422:
+        // skipped above MaxTriangles); #2063 (QuadRemesher on a coarse open mesh: fixed, QuadRemeshStep.JudgeOpenCoverage)
         [Fact]
         [Trait("Category", "Nightly")]
-        public void Nightly_FixedSeedBudget()
+        public void Nightly_SeedsOfTheDay()
         {
+            int baseSeed = NightlySeeds.Resolve(DateTime.UtcNow, Environment.GetEnvironmentVariable(NightlySeeds.OverrideVariable));
+            var (genFirst, genCount) = NightlySeeds.GenerateRange(baseSeed);
+            var (extFirst, extCount) = NightlySeeds.ExtendedRange(baseSeed);
+            string seeds = "nightly base seed " + baseSeed + " (Generate " + genFirst + ".." + (genFirst + genCount - 1) + ", GenerateExtended "
+                + extFirst + ".." + (extFirst + extCount - 1) + "; repeat with " + NightlySeeds.OverrideVariable + "=" + baseSeed + ")";
+            output.WriteLine(seeds);
             var failures = new List<string>();
             var wall = System.Diagnostics.Stopwatch.StartNew();
             int ran = 0, ranExtended = 0;
@@ -103,12 +118,44 @@ namespace geometry3Sharp.Tests
                 PipelineFailure f = PipelineFuzzer.Run(chain, options);
                 if (f != null) failures.Add("seed " + seed + ": " + PipelineFuzzer.Report(chain, f, options));
             }
-            for (int seed = 100000; seed < 101000 && wall.Elapsed.TotalMinutes < 25; ++seed, ++ran)
+            for (int seed = genFirst; seed < genFirst + genCount && wall.Elapsed.TotalMinutes < 25; ++seed, ++ran)
                 One(seed, PipelineFuzzer.Generate(seed));
-            for (int seed = 200000; seed < 200500 && wall.Elapsed.TotalMinutes < 40; ++seed, ++ranExtended)
+            for (int seed = extFirst; seed < extFirst + extCount && wall.Elapsed.TotalMinutes < 40; ++seed, ++ranExtended)
                 One(seed, PipelineFuzzer.GenerateExtended(seed));
-            Assert.True(failures.Count == 0, failures.Count + " failing chains of " + (ran + ranExtended) + ":\n" + string.Join("\n", failures));
-            Assert.True(ran >= 500 && ranExtended >= 200, "only " + ran + " + " + ranExtended + " chains in " + wall.Elapsed);
+            output.WriteLine(ran + " + " + ranExtended + " chains in " + wall.Elapsed);
+            Assert.True(failures.Count == 0, seeds + ": " + failures.Count + " failing chains of " + (ran + ranExtended) + ":\n" + string.Join("\n", failures));
+            Assert.True(ran >= 500 && ranExtended >= 200, seeds + ": only " + ran + " + " + ranExtended + " chains in " + wall.Elapsed);
+        }
+
+        // the seeds of the nightly run (NightlySeeds): new ones every date, the same on one date, the override first
+        [Fact]
+        public void NightlySeeds_TwoDatesHaveDisjointRanges_OneDateTheSame()
+        {
+            var d0 = new DateTime(2026, 12, 2, 3, 15, 0, DateTimeKind.Utc);
+            Assert.Equal(NightlySeeds.BaseFor(d0), NightlySeeds.BaseFor(new DateTime(2026, 12, 2, 23, 59, 59, DateTimeKind.Utc)));
+            Assert.Equal(NightlySeeds.First, NightlySeeds.BaseFor(NightlySeeds.Epoch));
+            int Last(int b) => NightlySeeds.ExtendedRange(b).first + NightlySeeds.ExtendedRange(b).count - 1;
+            foreach (int days in new[] { 1, 2, 7, 365, 10000 }) {
+                int a = NightlySeeds.BaseFor(d0), b = NightlySeeds.BaseFor(d0.AddDays(days));
+                Assert.True(Last(a) < b, days + " days: " + a + ".." + Last(a) + " and " + b);
+            }
+            // within a base the two parts are disjoint and above the fixed seeds of the other tests
+            int x = NightlySeeds.BaseFor(d0);
+            Assert.Equal(x + NightlySeeds.GenerateCount, NightlySeeds.ExtendedRange(x).first);
+            Assert.True(NightlySeeds.GenerateRange(x).first >= 1000000);
+            Assert.Throws<ArgumentOutOfRangeException>(() => NightlySeeds.BaseFor(NightlySeeds.Epoch.AddDays(-1)));
+        }
+
+        [Fact]
+        public void NightlySeeds_TheOverrideWins()
+        {
+            var d = new DateTime(2027, 3, 4, 0, 0, 0, DateTimeKind.Utc);
+            Assert.Equal(1234567, NightlySeeds.Resolve(d, "1234567"));
+            Assert.Equal(1234567, NightlySeeds.Resolve(d, " 1234567 "));
+            Assert.Equal(NightlySeeds.BaseFor(d), NightlySeeds.Resolve(d, null));
+            Assert.Equal(NightlySeeds.BaseFor(d), NightlySeeds.Resolve(d, ""));
+            Assert.Throws<FormatException>(() => NightlySeeds.Resolve(d, "x"));
+            Assert.Throws<ArgumentOutOfRangeException>(() => NightlySeeds.Resolve(d, "-1"));
         }
 
         // ------------------------------------------------------------------ the second set (#1786)
@@ -159,17 +206,18 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void QuadRemesh_JudgesTheCoverage_TheOpenInputOnceIssue2063IsFixed()
+        public void QuadRemesh_JudgesTheCoverageOfAnOpenInput_Issue2063()
         {
-            // #2063: on the coarse open patch the step's target 0.085 of the extent gives Success with 1 face (0.4 % of the area). Not judged by
-            // default until #2063 is fixed; with JudgeOpenCoverage the step fails on it (the fix sets the default)
-            var chain = PipelineChain.Parse("patch 8 3 | QuadRemesh 3");
-            Assert.Null(PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 }));
-            var steps = PipelineFuzzer.AllSteps.Select(s => s is QuadRemeshStep ? new QuadRemeshStep { JudgeOpenCoverage = true } : s).ToList();
-            PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0, Steps = steps });
-            Assert.NotNull(f);
-            Assert.Equal("status", f.Kind);
-            Assert.Contains("covers", f.Detail);
+            // #2063: on the coarse open patch the step's targets of 0.085 to 0.09 of the extent gave Success with 1 to 7 faces (0.4 to 2.8 % of
+            // the area). The step judges an open input's coverage by default now, and the chains pass, also in the frame each step draws
+            Assert.True(new QuadRemeshStep().JudgeOpenCoverage);
+            foreach (string text in new[] { "patch 8 3 | QuadRemesh 3", "patch 8 3 | QuadRemesh 5", "patch 8 3 | QuadRemesh 7" }) {
+                PipelineChain chain = PipelineChain.Parse(text);
+                PipelineFailure f = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 0 });
+                Assert.True(f == null, text + ": " + f);
+                PipelineFailure framed = PipelineFuzzer.Run(chain, new PipelineOptions { InvarianceRate = 1 });
+                Assert.True(framed == null, text + " in its frame: " + framed);
+            }
         }
 
         // ------------------------------------------------------------------ the chain text and the generator

@@ -20,8 +20,11 @@ inputs. Stryker.NET (Apache-2.0) mutates `math/ExactPredicates.cs`, `math/ExactP
   An incremental run: Stryker mutates only the changed lines, the other mutants keep their result from the
   baseline of the last full run on master (its report, kept in the Actions cache, matched by a line diff), and the break
   threshold applies to the combined score of the shard; without a baseline the shard is not run on the PR ("full run on master").
-- A score below the break threshold fails a full run (a run for changed tests only reports). It starts at the measured score (rounded down, less one
-  point for timeouts that vary between runners) and only goes up.
+- A score below the break threshold fails a full run (a run for changed tests only reports). It only goes up.
+- **Thresholds of a new shard (owner 2026-12-01).** A new shard's thresholds are set from its first master CI full-run score:
+  break = score - 3, rounded down; low = break + 2; high = the measured score. A shard that scores below 85 first gets a PR with tests
+  that kill survivors, and its thresholds are set after that run. Thresholds are never lowered. Until the first full run a new shard
+  carries the placeholders break 86, low 87, high 90 (eg `partition-1` .. `-7`); the coordinator sets the final values after it.
 - Surviving mutants are either killed with a new test or recorded as equivalent, with a reason.
 - The score is 87.05 % (October 2026, from 83.4 % at the start); the break threshold is 86. Details are in
   [tests/mutation/README.md](../../tests/mutation/README.md).

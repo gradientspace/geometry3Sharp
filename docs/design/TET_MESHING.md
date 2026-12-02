@@ -235,7 +235,9 @@ public class MeshTetrahedralization {                // new, mirrors MeshAlphaWr
     public double MinFeatureFactor = 1;              // the floor
     public int MaxVertices;  public Func<bool> CancelF;
     public bool Compute();  public TetMesh3 Result;
-    public TetStatus Status;                         // Success, WrapFailed, PointLimitReached, Cancelled
+    public TetStatus Status;                         // Success, WrapFailed, PointLimitReached, Cancelled, CavityInput (#2081)
+    public string Error;                             // the reason of a refusal (CavityInput: which component encloses which)
+    public bool FillEnclosedCavities;                // false: an enclosed cavity is refused (CavityInput); true: meshed filled
     public Dictionary<string, long> Counts, PhaseMilliseconds;   // incl. UnrefinedBadTets, unsplittable_facets
 }
 ```

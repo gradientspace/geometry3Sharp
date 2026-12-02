@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using g3;
 using gs;
 using Xunit;
@@ -15,13 +16,20 @@ namespace geometry3Sharp.Tests
     {
         internal static readonly string[] Names = { "box-cyl", "spheres", "plate", "tee" };
 
+        /// <summary>
+        /// the shapes of the second half of S4: Boolean results with small dihedral angles and thin strips (quad remeshing them is the hard case): "twin-box" is the union of a unit box
+        /// and a copy of it turned by 3 degrees about z (3 degree creases and slivers along the overlapping faces), "wedge" the unit box minus a box turned by 10 degrees (a 10 degree
+        /// dihedral and a wedge of small angle at its edge), "strip" a plate with a through slot that leaves a strip of 0.01 along one side
+        /// </summary>
+        internal static readonly string[] ThinNames = { "twin-box", "wedge", "strip" };
+
         static readonly Dictionary<string, DMesh3> cache = new Dictionary<string, DMesh3>();
 
         /// <summary> the quad target edge length of a shape (the shapes are of size about 1) </summary>
         internal static double TargetOf(string name) { return name == "plate" ? 0.08 : 0.1; }
 
         /// <summary> the Euler characteristic of a closed shape: 2 for the genus 0 ones, 0 for the box with a through hole, -2 for the plate with two </summary>
-        internal static int EulerOf(string name) { return name == "box-cyl" ? 0 : name == "plate" ? -2 : 2; }
+        internal static int EulerOf(string name) { return name == "box-cyl" || name == "strip" ? 0 : name == "plate" ? -2 : 2; }
 
         internal static DMesh3 Shape(string name)
         {
@@ -44,10 +52,35 @@ namespace geometry3Sharp.Tests
                     p = Boolean(p, Cylinder(new Vector3d(0.5, 0.5, -0.2), new Vector3d(0.5, 0.5, 0.45), 0.2, 24, 2), ExactMeshBoolean.Operations.Difference);
                     return Boolean(p, Cylinder(new Vector3d(1.4, 0.5, -0.2), new Vector3d(1.4, 0.5, 0.45), 0.25, 24, 2), ExactMeshBoolean.Operations.Difference);
                 }
+                case "twin-box": {  // a unit box united with its copy turned by 3 degrees about z (about its centre)
+                    DMesh3 a = Box(new Vector3d(-0.5, -0.5, -0.5), new Vector3d(0.5, 0.5, 0.5), 5);
+                    return Boolean(a, TurnedAboutZ(a, 3, Vector3d.Zero), ExactMeshBoolean.Operations.Union);
+                }
+                case "wedge": {     // a unit box minus a box turned by 10 degrees about z at x = 0.2: a 10 degree dihedral and its small-angle wedge at the edges
+                    DMesh3 a = Box(new Vector3d(-0.5, -0.5, -0.5), new Vector3d(0.5, 0.5, 0.5), 5);
+                    DMesh3 b = TurnedAboutZ(Box(new Vector3d(0.2, -1, -1), new Vector3d(2, 1, 1), 3), 10, new Vector3d(0.2, 0, 0));
+                    return Boolean(a, b, ExactMeshBoolean.Operations.Difference);
+                }
+                case "strip": {     // a plate with a through slot that leaves a strip of 0.01 along one side
+                    DMesh3 a = Box(new Vector3d(-1, -0.5, -0.15), new Vector3d(1, 0.5, 0.15), 9);
+                    return Boolean(a, Box(new Vector3d(-0.5, -0.49, -1), new Vector3d(0.5, 0.49, 1), 3), ExactMeshBoolean.Operations.Difference);
+                }
                 case "tee":         // a T-junction of two cylinders
                     return Boolean(Cylinder(new Vector3d(-1, 0, 0), new Vector3d(1, 0, 0), 0.3, 32, 8), Cylinder(Vector3d.Zero, new Vector3d(0, 0, 1), 0.2, 24, 4), ExactMeshBoolean.Operations.Union);
             }
             throw new ArgumentException(name);
+        }
+
+        /// <summary> a copy turned by degrees about the axis z through center (PortableMath sine and cosine: the same bits on every platform) </summary>
+        static DMesh3 TurnedAboutZ(DMesh3 m, double degrees, Vector3d center)
+        {
+            double a = degrees * Math.PI / 180, c = PortableMath.Cos(a), s = PortableMath.Sin(a);
+            var r = new DMesh3(m);
+            foreach (int v in r.VertexIndices().ToList()) {
+                Vector3d p = r.GetVertex(v) - center;
+                r.SetVertex(v, center + new Vector3d(c * p.x - s * p.y, s * p.x + c * p.y, p.z));
+            }
+            return r;
         }
 
         static DMesh3 Boolean(DMesh3 a, DMesh3 b, ExactMeshBoolean.Operations op)
