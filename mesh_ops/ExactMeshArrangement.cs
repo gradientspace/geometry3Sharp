@@ -517,6 +517,10 @@ namespace g3
         internal bool TryExactDouble(int id, out Vector3d d) { return exact_double(id, exact_ref(id), out d); }
         /// <summary> for tests: the exact point is stored in fixed width </summary>
         internal bool IsExactFixed(int id) { return exact_ref(id) > 0; }
+        /// <summary> exact storage reference of id (&gt; 0: 1-based index into FixedPoint, -1: BigInteger exactPoints) </summary>
+        internal int ExactRef(int id) { return exact_ref(id); }
+        /// <summary> fixed-width exact point by positive reference r from ExactRef </summary>
+        internal ref FixedPoint3 FixedPoint(int r) { return ref fixedPoints[r - 1]; }
         internal double ApproxError(int id) { return approxErr[id]; }
         internal Vector3d Approx(int id) { return approx[id]; }
 

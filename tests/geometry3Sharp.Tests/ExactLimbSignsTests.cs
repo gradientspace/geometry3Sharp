@@ -230,6 +230,82 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, bad);
         }
 
+        // #1047: PreparedLimbs.FromCentroid computes the exact unreduced centroid directly from FixedPoint3 on stack limbs
+        [Fact]
+        public void PreparedFromCentroid_MatchesBigIntegerCentroid()
+        {
+            var r = new Random(1047);
+            int onStack = 0, overflowFallback = 0, zeros = 0;
+            // All 8 combinations of (a.W == 1, b.W == 1, c.W == 1), plus 1..4 limb values and near-2^255 magnitudes
+            for (int i = 0; i < 600; ++i) {
+                int mask = i & 7;
+                ExactPoint3[] pts = new ExactPoint3[3];
+                FixedPoint3[] fpts = new FixedPoint3[3];
+                for (int k = 0; k < 3; ++k) {
+                    int bits = (i % 12 == 0) ? 254 : r.Next(1, 250);
+                    BigInteger x = (i % 15 == 0 && k == 0) ? BigInteger.Zero : Rand(r, bits);
+                    BigInteger y = Rand(r, bits);
+                    BigInteger z = Rand(r, bits);
+                    BigInteger w = ((mask & (1 << k)) != 0) ? BigInteger.One : BigInteger.Abs(Rand(r, r.Next(2, 250))) + 2;
+                    pts[k] = ExactPoint3.Create(x, y, z, w);
+                    Assert.True(FixedPoint3.TryCreate(pts[k], out fpts[k]));
+                }
+                PreparedLimbs fromFixed = PreparedLimbs.FromCentroid(ref fpts[0], ref fpts[1], ref fpts[2]);
+                Assert.NotNull(fromFixed);
+
+                // Reference unreduced centroid in BigInteger (exact formula of centroid_point(ot, false))
+                BigInteger wbc = pts[1].W * pts[2].W, wac = pts[0].W * pts[2].W, wab = pts[0].W * pts[1].W;
+                BigInteger cx = pts[0].X * wbc + pts[1].X * wac + pts[2].X * wab;
+                BigInteger cy = pts[0].Y * wbc + pts[1].Y * wac + pts[2].Y * wab;
+                BigInteger cz = pts[0].Z * wbc + pts[1].Z * wac + pts[2].Z * wab;
+                BigInteger cw = 3 * pts[0].W * wbc;
+                var fromBig = new PreparedLimbs(cx, cy, cz, cw);
+
+                // Test against normal plane, exact-zero plane (plane through centroid), and +/-1 perturbed plane
+                BigInteger pa = Rand(r, 120), pb = Rand(r, 120), pc = Rand(r, 120);
+                BigInteger pd = (i % 3 == 0)
+                    ? (pa * cx + pb * cy + pc * cz) / cw
+                    : Rand(r, 200);
+                // Construct exact-zero plane: (pa * cw, pb * cw, pc * cw, pa * cx + pb * cy + pc * cz)
+                if (i % 4 == 0) {
+                    BigInteger za = pa * cw, zb = pb * cw, zc = pc * cw;
+                    BigInteger zd = pa * cx + pb * cy + pc * cz + (i % 8 == 0 ? 0 : (i % 16 == 4 ? 1 : -1));
+                    var zPlane = new PreparedLimbs(za, zb, zc, zd);
+                    int expZ = ExactLimbSigns.PlaneSide(za, zb, zc, zd, cx, cy, cz, cw);
+                    Assert.Equal(expZ, PreparedLimbs.PlaneSide(zPlane, fromFixed));
+                    Assert.Equal(expZ, PreparedLimbs.PlaneSide(zPlane, fromBig));
+                    if (expZ == 0) zeros++;
+                }
+                var plane = new PreparedLimbs(pa, pb, pc, pd);
+                int exp = ExactLimbSigns.PlaneSide(pa, pb, pc, pd, cx, cy, cz, cw);
+                Assert.Equal(exp, PreparedLimbs.PlaneSide(plane, fromFixed));
+                Assert.Equal(exp, PreparedLimbs.PlaneSide(plane, fromBig));
+                onStack++;
+
+                // Wide plane exceeding MaxOperandLimbs: forces lazy BigInteger reconstruction (get_big) from limbs
+                if (i % 20 == 0) {
+                    BigInteger wa = (BigInteger.One << (64 * 90)) + pa;
+                    BigInteger wb = (BigInteger.One << (64 * 90)) + pb;
+                    BigInteger wc = (BigInteger.One << (64 * 90)) + pc;
+                    BigInteger wd = (BigInteger.One << (64 * 90)) + pd;
+                    var widePlane = new PreparedLimbs(wa, wb, wc, wd);
+                    int expWide = (wa * cx + wb * cy + wc * cz - wd * cw).Sign;
+                    Assert.Equal(expWide, PreparedLimbs.PlaneSide(widePlane, fromFixed));
+                    Assert.Equal(expWide, PreparedLimbs.PlaneSide(widePlane, fromBig));
+                    overflowFallback++;
+                }
+            }
+            Assert.True(onStack == 600 && overflowFallback == 30 && zeros > 0);
+
+            // Defensive guard: W <= 0 returns null
+            FixedPoint3 zeroW = default(FixedPoint3);
+            FixedPoint3 valid;
+            Assert.True(FixedPoint3.TryCreate(ExactPoint3.FromInteger(1, 2, 3), out valid));
+            Assert.Null(PreparedLimbs.FromCentroid(ref zeroW, ref valid, ref valid));
+            Assert.Null(PreparedLimbs.FromCentroid(ref valid, ref zeroW, ref valid));
+            Assert.Null(PreparedLimbs.FromCentroid(ref valid, ref valid, ref zeroW));
+        }
+
         [Fact]
         public void Dot_MatchesBigInteger()
         {
