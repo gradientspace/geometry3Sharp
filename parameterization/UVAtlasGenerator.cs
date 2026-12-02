@@ -120,9 +120,9 @@ namespace g3
         /// </summary>
         public double AchievedPadding;
         /// <summary>
-        /// the packer lowered the gap to AchievedPadding: it found no layout with Padding within its iteration limit (many charts, or a
-        /// Padding near UVPacker.MaxPadding; such a layout may still exist). The layout is valid, but a caller that needs the gap
-        /// (eg bleed for texture filtering) must check this
+        /// the packer lowered the gap to AchievedPadding: no layout with Padding fits the unit square (for N positive-area
+        /// charts, the gaps alone need at least (ceil(sqrt(N)) + 1) * Padding >= 1). The layout is valid, but a caller that
+        /// needs the gap (eg bleed for texture filtering) must check this
         /// </summary>
         public bool PaddingLowered;
         /// <summary> per chart: how it was flattened and its distortion </summary>
