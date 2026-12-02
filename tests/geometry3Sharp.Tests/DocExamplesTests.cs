@@ -1100,6 +1100,23 @@ namespace geometry3Sharp.Tests
             for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
         }
 
+        // scenario S4 (#1786): union of two spheres -> CrossField -> QuadRemesher with the field given (edges well below the target)
+        [Fact]
+        public void QuadRemeshExample_CrossFieldThenQuads_IsAClosedQuadMesh()
+        {
+            QuadRemesher qr = QuadRemeshExample.CrossFieldThenQuads(out CrossField field);
+            Assert.NotNull(qr);
+            Assert.Equal(CrossFieldStatus.Success, field.Status);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(qr.Mesh));
+            Assert.Equal(QuadRemeshStatus.Success, qr.Status);
+            PolyMeshMetrics metrics = PolyMeshMetrics.Compute(qr.Result);
+            Assert.True(metrics.IsManifold);
+            Assert.Equal(0, metrics.BoundaryVertices);
+            Assert.Equal(2, metrics.EulerCharacteristic);
+            Assert.True(metrics.QuadFraction > 0.75);
+            for (int v = 0; v < qr.Result.VertexCount; ++v) Assert.True(qr.Result.GetVertex(v).IsFinite);
+        }
+
         [Fact]
         public void ProfileToSolidExample_MeshesExtrudesCutsAndImproves()
         {
@@ -1116,6 +1133,10 @@ namespace geometry3Sharp.Tests
             Vector2d volumeArea = MeshMeasurements.VolumeArea(result, result.TriangleIndices(), result.GetVertex);
             Assert.True(Math.Abs(volumeArea.x - expected) < band * volumeArea.y, $"volume {volumeArea.x} vs {expected}");
             Assert.Throws<ArgumentOutOfRangeException>(() => ProfileToSolidExample.Extrude(mesh2.Mesh, -1));
+            // the certified remesh of the result (scenario S8)
+            DMesh3 certified = ProfileToSolidExample.CertifiedRemesh(result, out string certifyError);
+            Assert.True(certified != null, certifyError);
+            Assert.Equal("", gs.MeshRobustRepair.NotCleanReason(certified));
         }
 
         [Fact]

@@ -39,7 +39,6 @@ namespace geometry3Sharp.Tests
             return n;
         }
 
-        // Guide claim: geodesics-and-uv#parameterisation
         [Fact]
         public void LowPolyCylinder_LscmAndArapWithFlippedMap_NotSuccess()
         {

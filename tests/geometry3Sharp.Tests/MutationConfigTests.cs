@@ -21,8 +21,11 @@ namespace geometry3Sharp.Tests
             ["mesh_ops/MeshRoundingRepair.cs"] = new[] { "public bool Apply(", "Vector3d pos(", "void position_add(", "void rebuild_tree(", "List<int> degenerate_triangles(", "void ghost_add(", "static double segments_distance(", "bool try_zip(", "List<int> strip_around(", "static double ulp(", "void set_vertex(", "int position_search(", "internal void forget_failed_pairs(", "void fix_intersection(" },
             ["mesh_ops/SolidBooleanPipeline.cs"] = new[] { "bool compute(", "internal static void SeparateSelfContactsChecked(", "static bool closed_and_consistent(", "static bool IsFinite(" },
             ["mesh_ops/MeshMiteredOffset.cs"] = new[] { "bool compute_in_work_frame(", "static void extract_welded_work_mesh(", "static void link_umbrella_tris(", "static void collect_violated_endpoint_planes(", "static bool try_strict_cone_axis(" },
+            ["mesh_ops/ExactMeshPartition.cs"] = new[] { "static int find_mask_id(", "bool run_rounding_pipeline(", "static bool tri_runs(",
+                "static void pair_nonmanifold_shell_edge(", "bool try_coupled_edge_collapse(", "int pick_absorption_target(" },
             ["mesh_ops/PolyhedralEnvelope.cs"] = new[] { "void add(", "static long bit_length(", "public bool ContainsTriangle(" },
             ["mesh_ops/ExactMeshGeodesicDistance.cs"] = new[] { "void Add(" },
+            ["mesh_ops/PolyhedralGeodesicDistance.cs"] = new[] { "double Len(", "int PopMin(", "void MakeChild(", "internal static double OpeningCharge(" },
             ["math/ExactPredicates.cs"] = new[] { "static void negate128(" },
             // (generated: a regeneration that moves the split fails here, then move the span of bisector-1 / -2)
             ["math/Generated/BisectorPredicates.cs"] = new[] { "internal static int DetSitesNormal(ref FixedPoint3 o," },

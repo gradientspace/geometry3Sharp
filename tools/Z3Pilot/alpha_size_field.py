@@ -11,7 +11,7 @@ of subnormal squares (below), and the solved claims are:
 The scaled SafeDistance model is relative only: subnormal outputs are not modelled (BoxDistanceLower has the trailing Down for them).
 The 3-bit exponent, 4-bit significand run of the pruning lemma only illustrates it; the binary64 proof rests on the IEEE round-to-nearest monotonicity of + and *.
 Assumptions (not C# code here): the callers keep alphaJ >= alphaMin (MeshTetrahedralization clamps aj to aMin); ExactInterval.Down(v) <= v
-for the rounded gap; fl is monotone (IEEE). Not modelled and not pinned: the query window (TryQueryKey, clamp, the > 16 cell full scan),
+for the rounded gap; fl is monotone (IEEE). Not modelled and not pinned: the BVH construction (`TryQueryKey`, `BuildBvh`),
 the NaN guards; AlphaSizeFieldBoundsTests and TetMeshLocalAlphaTests cover them.
 """
 from fractions import Fraction
@@ -34,8 +34,8 @@ ANCHORS = [
      '11b6f569080bfc1c2d3dccb774044b7e02a461019e543e655c9b36a8c040c368'),
     ('internal static double SafeDistance(', 'public double At(Vector3d x)',
      '980714c776be498f85d08cb06144cdc1d347ca40b086e7aa50b502052ede1c65'),
-    ('void VisitItems(', 'public static Vector3d[] Samples(',
-     '23b1ee48f530fedbb6fa0993043084e5a7bd35fa361c3b74299a33c36e7c4724'),
+    ('double NodeLowerBound(', 'public static Vector3d[] Samples(',
+     '6223eb7ae0b2c89a33b8d93126e8ca26d2200d015e4d609e9ed642cf715c6790'),
 ]
 
 U = Fraction(1, 2**53)

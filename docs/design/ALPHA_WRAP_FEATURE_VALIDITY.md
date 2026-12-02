@@ -39,8 +39,8 @@ The pass applies three operations, each kept only if its checks pass, and change
 | operation | replaces | by | swept region S |
 |---|---|---|---|
 | move of a vertex p to x (`try_move`) | the triangles around p | the same triangles with p at x | the tetrahedra (a, b, p, x) over the link edges (a, b) |
-| split of an edge (a, b) with a new vertex at m (`split_pass`) | the two triangles (a, b, c), (b, a, d) | (a, m, c), (m, b, c), (b, m, d), (m, a, d) | the tetrahedra (a, b, c, m) and (b, a, d, m) |
-| flip of an edge (a, b) (`flip_pass`) | (a, b, c), (b, a, d) | (c, a, d), (d, b, c) | the tetrahedron (a, b, c, d) |
+| split of an edge (a, b) with a new vertex at m (`try_split_edge`) | the two triangles (a, b, c), (b, a, d) | (a, m, c), (m, b, c), (b, m, d), (m, a, d) | the tetrahedra (a, b, c, m) and (b, a, d, m) |
+| flip of an edge (a, b) (`try_flip_edge`) | (a, b, c), (b, a, d) | (c, a, d), (d, b, c) | the tetrahedron (a, b, c, d) |
 
 In each case a triangulated disk D of R is replaced by a triangulated disk D' with the same boundary cycle.
 

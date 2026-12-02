@@ -749,6 +749,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: geodesics-and-uv#refinement
         [Fact]
         public void Refinement_BowtieMesh_SplitAndRefined()
         {

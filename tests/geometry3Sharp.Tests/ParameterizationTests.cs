@@ -726,6 +726,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ParameterizationStatus.InvalidTopology, new TutteEmbedding(FlatAnnulus()).Compute().Status);
         }
 
+        // Guide claim: geodesics-and-uv#parameterisation
         [Fact]
         public void SLIM_Hemisphere_FlipFree_LowEnergy()
         {

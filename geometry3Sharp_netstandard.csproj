@@ -77,6 +77,8 @@
     <InternalsVisibleTo Include="SelfIntersectionBenchmark" />
     <!-- the exact bisector predicates and the restricted Delaunay refinement (benchmarks/RestrictedDelaunaySpike) -->
     <InternalsVisibleTo Include="RestrictedDelaunaySpike" />
+    <!-- the refinement order and the certificate budget of TerrainSafetyLines (benchmarks/TerrainSafetySlope, #2044) -->
+    <InternalsVisibleTo Include="TerrainSafetySlope" />
     <!-- the internal variants and diagnostics of RemeshQualityPass (benchmarks/RemeshQualityBenchmark post=) -->
     <InternalsVisibleTo Include="RemeshQualityBenchmark" />
     <!-- the doubling series of coplanar fans with RegionClipping (benchmarks/CoplanarRegionClipping, #1630) -->

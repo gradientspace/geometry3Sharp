@@ -115,6 +115,7 @@ namespace geometry3Sharp.Tests
 
         // the values times 2^k, small and large: below 2^-126 a float value is subnormal or 0 (the contour was empty or partial, no status), above
         // 2^127 it was clamped
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Theory]
         [InlineData(-60)]
         [InlineData(-140)]

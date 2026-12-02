@@ -22,7 +22,7 @@ namespace g3cli
         public static readonly List<Command> All = new List<Command>() {
             Measure(), Repair(), Boolean(), Resolve(), Remesh(), Simplify(), Uv(), Convert(), Mesh2d(), Query2d(), Slope(), Dgm(), DgmTin(), CellVolumes(),
             Fidelity(), Quality(), DeviationCommand(), Thickness(), Fit(), Wrap(), Geodesic(), Query3d(), Polygon2dCommand(), PolygonSolidsCommand(), Curvature(), Offset(), Hull2d(), Tpms(), TetMesh(), Quad(),
-            SolidBoolean(), SolidBooleanDiagnose(), SheetExtend(), SheetExtendDiagnose()
+            SolidBoolean(), SolidBooleanDiagnose(), SheetExtend(), SheetExtendDiagnose(), PassageWrapCommand()
         };
 
         public static Command Find(string name)
@@ -1012,7 +1012,7 @@ namespace g3cli
             c.Params.Add(new Param("max_charts", ParamType.Integer, "at most this many charts") { Default = 128 });
             c.Params.Add(new Param("max_normal_angle", ParamType.Number, "charts: largest angle between a triangle normal and its chart normal (degrees)") { Default = 50.0 });
             c.Params.Add(new Param("feature_weight", ParamType.Number, "seams prefer sharp edges (0 = shortest seams)") { Default = 1.0 });
-            c.Params.Add(new Param("padding", ParamType.Number, "gap between charts in the unit square, in [0, 0.25)") { Default = 0.005 });
+            c.Params.Add(new Param("padding", ParamType.Number, "gap between charts in the unit square, in [0, 0.25); lowered (and reported) if the packer finds no layout with it") { Default = 0.005 });
             c.Params.Add(Binary());
             c.Run = args => {
                 MeshFiles.CheckWritable(args.String("output"));
@@ -1024,8 +1024,8 @@ namespace g3cli
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_conformal_distortion' must be >= 1");
                 if (args.Integer("max_charts") < 1)
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_charts' must be >= 1");
-                if (!(padding >= 0 && padding < 0.25))
-                    throw new CommandException(ResultCodes.InvalidArguments, "'padding' must be in [0, 0.25)");
+                if (!(padding >= 0 && padding < UVPacker.MaxPadding))
+                    throw new CommandException(ResultCodes.InvalidArguments, "'padding' must be in [0, " + UVPacker.MaxPadding.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
                 if (!(angle > 0 && angle <= 180))
                     throw new CommandException(ResultCodes.InvalidArguments, "'max_normal_angle' must be in (0, 180]");
                 if (!(args.Number("feature_weight") >= 0))
@@ -1045,10 +1045,12 @@ namespace g3cli
                     FeatureWeight = args.Number("feature_weight"), Padding = padding,
                 };
                 atlas.Compute();
-                if (atlas.Status == UVAtlasStatus.InvalidMesh || atlas.Status == UVAtlasStatus.Failed || atlas.AtlasMesh == null)
+                if ((atlas.Status != UVAtlasStatus.Success && atlas.Status != UVAtlasStatus.DistortionLimitExceeded) || atlas.AtlasMesh == null)
                     throw new CommandException(ResultCodes.OperationFailed, "uv atlas failed: " + atlas.Error);
                 if (atlas.Status == UVAtlasStatus.DistortionLimitExceeded)
                     warnings.Add(atlas.Error);
+                if (atlas.PaddingLowered)
+                    warnings.Add("the packer found no layout with padding " + MeshReport.Num(padding) + ": the gap was lowered to " + MeshReport.Num(atlas.AchievedPadding));
                 MeshFiles.Write(args.String("output"), atlas.AtlasMesh, args.Bool("binary"), uvs: true, warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output"), ["method"] = args.String("method") };
@@ -1061,6 +1063,8 @@ namespace g3cli
                 o["cone_components"] = atlas.ConeComponents;
                 o["seam_length"] = MeshReport.Num(atlas.SeamLength);
                 o["coverage"] = MeshReport.Num(atlas.Coverage);
+                o["achieved_padding"] = MeshReport.Num(atlas.AchievedPadding);
+                o["padding_lowered"] = atlas.PaddingLowered;
                 o["overlapping_pairs"] = atlas.Overlap.OverlappingPairs;
                 o["inverted_triangles"] = atlas.Overlap.InvertedTriangles;
                 o["float_rounding_defects"] = atlas.FloatRoundingDefects;

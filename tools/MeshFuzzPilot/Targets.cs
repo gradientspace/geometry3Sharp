@@ -696,6 +696,7 @@ public static partial class Program
     // (the library also checks isolated vertices and Points, and returns EmptyInput for no input: the decoded shapes always have triangles and no loose vertices)
     static bool WrapRangeOk(DMesh3 m)
     {
+        const double MinNormal = 2.2250738585072014e-308; // 2^-1022
         double biggest = 0;
         Vector3d lo = new Vector3d(double.MaxValue, double.MaxValue, double.MaxValue), hi = -lo;
         foreach (int tid in m.TriangleIndices()) {
@@ -704,12 +705,13 @@ public static partial class Program
                 Vector3d p = m.GetVertex(t[k]);
                 for (int c = 0; c < 3; ++c) {
                     double a = Math.Abs(p[c]);
-                    if (!(a == 0 || (a >= Pow2(-128) && a <= Pow2(128)))) return false;
+                    if (a != 0 && a < MinNormal) return false;
                     biggest = Math.Max(biggest, a);
                     lo[c] = Math.Min(lo[c], p[c]); hi[c] = Math.Max(hi[c], p[c]);
                 }
             }
         }
+        if (biggest > 0 && (biggest < Pow2(-128) || biggest > Pow2(128))) return false;
         double extent = Math.Max(hi.x - lo.x, Math.Max(hi.y - lo.y, hi.z - lo.z));
         return extent == 0 || extent >= biggest * Pow2(-40);
     }
@@ -718,8 +720,8 @@ public static partial class Program
     {
         var input = new DMesh3(c.A);
         new MeshEditor(input).AppendMesh(c.B);
-        // the supported range of the wrap (class comment, QA.md 2.5a): every nonzero coordinate in [2^-128, 2^128], the extent zero
-        // or at least 2^-40 of the largest magnitude. Outside, the documented status is InvalidInput (no hang, no false success)
+        // the supported range of the wrap (class comment, QA.md 2.5a): no subnormal coordinates, largest coordinate magnitude in [2^-128, 2^128],
+        // and the extent zero or at least 2^-40 of the largest magnitude. Outside, the documented status is InvalidInput (no hang, no false success)
         if (!WrapRangeOk(input)) {
             var outside = new MeshAlphaWrap(input) { RelativeAlpha = 5, RelativeOffset = 100, MaxSteinerPoints = 3000 };
             if (outside.Compute() || outside.Status != MeshAlphaWrap.WrapStatus.InvalidInput)

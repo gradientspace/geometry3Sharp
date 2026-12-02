@@ -8,7 +8,8 @@ namespace g3.Examples
     /// <summary>
     /// A 2D profile to a solid (stabilisation scenario S3): a quality 2D mesh of a profile with a hole and a notch
     /// (QualityMesh2), extruded to a closed solid (MeshExtrudeMesh), cut and joined with a box through a side wall
-    /// (ExactMeshBoolean), and improved by the crease-keeping quality pass (RemeshQualityPass). Each 3D step's result is a
+    /// (ExactMeshBoolean), and improved by the crease-keeping quality pass (RemeshQualityPass); CertifiedRemesh gives a certified
+    /// remesh of such a solid (CertifiedRemesher, stabilisation scenario S8). Each 3D step's result is a
     /// clean solid (MeshRobustRepair.NotCleanReason empty); check it the same way after a step of your own.
     /// The sizes are absolute (a profile of 10 x 6 units, triangles of at most 0.5): scale maxArea and the cutters with the
     /// profile. The profile lies in the plane z = baseZ; for another plane, transform the solid afterwards.
@@ -91,6 +92,22 @@ namespace g3.Examples
             improved = new DMesh3(solid);
             var pass = new RemeshQualityPass(improved, solid) { MaxDeviation = relativeDeviation * solid.CachedBounds.DiagonalLength };
             return pass.Compute();
+        }
+
+        /// <summary>
+        /// A certified remesh of a solid (stabilisation scenario S8): samples on its surface with a largest Delaunay ball radius of
+        /// relativeRadius times its diagonal, which is also the distance bound both ways. Only a Certified result is guaranteed
+        /// (homeomorphic to the input, within the radius both ways, closed, manifold, oriented like it); null otherwise, with the
+        /// status and the reason (the remesher's Error, or the violations left) in error. The input is not changed.
+        /// </summary>
+        public static DMesh3 CertifiedRemesh(DMesh3 solid, out string error, double relativeRadius = 1.0 / 24)
+        {
+            if (solid == null) throw new ArgumentNullException(nameof(solid));
+            var remesher = new CertifiedRemesher { MaxBallRadius = relativeRadius * solid.CachedBounds.DiagonalLength };
+            remesher.Compute(solid);
+            if (remesher.Status == CertifiedRemesher.ResultStatus.Certified) { error = null; return remesher.Result; }
+            error = remesher.Status + ": " + (remesher.Error ?? (remesher.Violations.Total + " violations left"));
+            return null;
         }
 
         /// <summary> the whole chain: the profile with the box cut out of its side wall, improved; null and the reason on a failure </summary>

@@ -136,6 +136,7 @@ namespace geometry3Sharp.Tests
                     Assert.True(!double.IsNaN(v[d]) && !double.IsInfinity(v[d]));
         }
 
+        // Guide claim: contouring-and-offsets#marching-cubes
         [Theory]
         [InlineData(double.NaN)]
         [InlineData(double.PositiveInfinity)]

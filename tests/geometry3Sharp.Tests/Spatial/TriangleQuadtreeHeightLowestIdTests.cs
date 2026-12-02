@@ -16,6 +16,7 @@ namespace geometry3Sharp.Tests
             new Triangle3d(new Vector3d(x, y, z), new Vector3d(x + size, y, z), new Vector3d(x, y + size, z));
 
         // the overlapping triangle inserted after a bulk build has the higher ID: the older one gives the height, in every frame of the plane
+        // Guide claim: analysis-and-queries#quadtree
         [Theory]
         [MemberData(nameof(Similarity.Names2D), MemberType = typeof(Similarity))]
         public void Inserted_OverlappingTriangle_TheLowerIdGivesTheHeight(string name)

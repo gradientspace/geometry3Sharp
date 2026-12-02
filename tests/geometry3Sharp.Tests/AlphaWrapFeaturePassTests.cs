@@ -752,5 +752,657 @@ namespace geometry3Sharp.Tests
             Assert.True((bool)anyWithinMi.Invoke(unitGrid, new object[] { new Vector3d(0, 1e11, 0), 1e12 }));
             Assert.False((bool)anyWithinMi.Invoke(unitGrid, new object[] { new Vector3d(0, 2e12, 0), 1e12 }));
         }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void FeaturePass_Rounds_BitIdenticalAcrossMaxThreads(bool varifold)
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+
+            AlphaWrapFeaturePass run(int maxThreads)
+            {
+                var p = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                    VarifoldCreases = varifold,
+                    MaxThreads = maxThreads
+                };
+                Assert.True(p.Compute());
+                return p;
+            }
+
+            var t1 = run(1);
+            Assert.True(t1.PlaneSubRounds > 0 && t1.CreaseSubRounds > 0, $"sub-rounds plane={t1.PlaneSubRounds}, crease={t1.CreaseSubRounds}");
+            Assert.True(ConcaveCoverage(t1.Mesh, w.UsedOffset, Similarity.Identity) > 0.8);
+            AssertGuarantees(t1.Mesh, input, w.UsedOffset, $"varifold={varifold} threads=1");
+            string refHash = AlphaWrapManifoldStepTests.Hash(t1.Mesh);
+
+            foreach (int mt in new[] { 1, 2, 2, 4, 4, 8, 0 }) {
+                var tk = run(mt);
+                Assert.Equal(refHash, AlphaWrapManifoldStepTests.Hash(tk.Mesh));
+                Assert.Equal(t1.PlaneMoves, tk.PlaneMoves);
+                Assert.Equal(t1.CreaseSnaps, tk.CreaseSnaps);
+                Assert.Equal(t1.Splits, tk.Splits);
+                Assert.Equal(t1.Flips, tk.Flips);
+                Assert.Equal(t1.Rejected, tk.Rejected);
+                Assert.Equal(t1.CrossingEdges, tk.CrossingEdges);
+                Assert.Equal(t1.InputCreases, tk.InputCreases);
+                Assert.Equal(t1.VarifoldQueries, tk.VarifoldQueries);
+                Assert.Equal(t1.PlaneSubRounds, tk.PlaneSubRounds);
+                Assert.Equal(t1.CreaseSubRounds, tk.CreaseSubRounds);
+                Assert.Equal(t1.CornerSnaps, tk.CornerSnaps);
+                Assert.Equal(t1.CornerRejected, tk.CornerRejected);
+                Assert.Equal(t1.RetryPlaneMoves, tk.RetryPlaneMoves);
+                Assert.Equal(t1.RetryCreaseSnaps, tk.RetryCreaseSnaps);
+                Assert.Equal(t1.RetrySplits, tk.RetrySplits);
+                Assert.Equal(t1.RetryCorners, tk.RetryCorners);
+                Assert.Equal(t1.RetryFlips, tk.RetryFlips);
+            }
+        }
+
+        // Proves independent-set serialization soundness and plane-pass completeness without relying on a pinned hash:
+        // Replaying the exact recorded vertex order one vertex at a time (evaluating and committing each vertex before the next)
+        // must produce the bit-identical mesh and counters, and planeOrder must cover every eligible RoundWindow=0 plane vertex
+        // exactly once. A broken conflict check, dropped conflicted vertices, missing 1-ring in MoveBox, or skipped dirty
+        // deferral in crease_snap_pass_rounds (exercised at RoundWindow = 2 where a neighbor snaps earlier in the same sweep)
+        // fails immediately.
+        [Theory]
+        [InlineData(256, false)]
+        [InlineData(256, true)]
+        [InlineData(2, false)]
+        public void FeaturePass_Rounds_MatchSequentialReplay(int window, bool varifold)
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+            var serialPlaneOrder = new List<int>();
+            var serial = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 0,
+                VarifoldCreases = varifold,
+                RecordPlaneOrder = serialPlaneOrder
+            };
+            Assert.True(serial.Compute());
+
+            var planeOrder = new List<int>();
+            var creaseOrder = new List<int>();
+            var batched = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = window,
+                VarifoldCreases = varifold,
+                MaxThreads = 2,
+                RecordPlaneOrder = planeOrder,
+                RecordCreaseOrder = creaseOrder
+            };
+            Assert.True(batched.Compute());
+            Assert.NotEmpty(planeOrder);
+            Assert.NotEmpty(creaseOrder);
+
+            // Completeness: plane_pass_rounds must visit every eligible RoundWindow=0 plane vertex once and only once
+            var planeSet = new HashSet<int>(planeOrder);
+            Assert.Equal(planeOrder.Count, planeSet.Count);
+            Assert.True(planeSet.SetEquals(serialPlaneOrder), $"planeOrder count={planeOrder.Count} vs serial={serialPlaneOrder.Count}");
+            Assert.Equal(serial.PlaneMoves + serial.PlaneRejected, batched.PlaneMoves + batched.PlaneRejected);
+            AssertGuarantees(batched.Mesh, input, w.UsedOffset, $"replay window={window} varifold={varifold}");
+
+            var replayed = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                VarifoldCreases = varifold
+            };
+            Assert.True(replayed.ComputeReplayOrder(planeOrder, creaseOrder));
+
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(replayed.Mesh), AlphaWrapManifoldStepTests.Hash(batched.Mesh));
+            Assert.Equal(replayed.PlaneMoves, batched.PlaneMoves);
+            Assert.Equal(replayed.PlaneRejected, batched.PlaneRejected);
+            Assert.Equal(replayed.CreaseSnaps, batched.CreaseSnaps);
+            Assert.Equal(replayed.Splits, batched.Splits);
+            Assert.Equal(replayed.Flips, batched.Flips);
+            Assert.Equal(replayed.Rejected, batched.Rejected);
+            Assert.Equal(replayed.CornerSnaps, batched.CornerSnaps);
+            Assert.Equal(replayed.CornerRejected, batched.CornerRejected);
+            Assert.Equal(replayed.RetryPlaneMoves, batched.RetryPlaneMoves);
+            Assert.Equal(replayed.RetryCreaseSnaps, batched.RetryCreaseSnaps);
+            Assert.Equal(replayed.RetrySplits, batched.RetrySplits);
+            Assert.Equal(replayed.RetryCorners, batched.RetryCorners);
+            Assert.Equal(replayed.RetryFlips, batched.RetryFlips);
+        }
+
+        // Opposing sheets whose 1-rings sit in separated BoxConflictSet cells (empty cell between them), while plane_pass
+        // moves the bottom sheet up to z = 1.0 and the top sheet down to z = 0.95 (crossing at the gap midpoint).
+        // With target in MoveBox, the conflict boxes overlap in the middle cell so the moves serialize cleanly (no
+        // self-intersections, bit-identical to sequential replay). Without target in MoveBox, both are admitted in the same
+        // batch, cross each other, introduce exact self-intersections, and diverge from sequential replay.
+        [Fact]
+        public void FeaturePass_Rounds_OpposingSheets_RequiresTargetInMoveBox()
+        {
+            static DMesh3 makeBox(Vector3d min, Vector3d max, int edgeVerts)
+            {
+                var g = new GridBox3Generator() {
+                    Box = new Box3d(0.5 * (min + max), 0.5 * (max - min)),
+                    EdgeVertices = edgeVerts
+                };
+                g.Generate();
+                return g.MakeDMesh();
+            }
+
+            // Input: two boxes with opposing faces at z = 0 (+Z -> offset plane z = 1.0) and z = 1.95 (-Z -> offset plane z = 0.95)
+            DMesh3 input = makeBox(new Vector3d(-6, -6, -2), new Vector3d(6, 6, 0), 2);
+            MeshEditor.Append(input, makeBox(new Vector3d(-6, -6, 1.95), new Vector3d(6, 6, 3.95), 2));
+
+            // Starting wrap: two closed boxes whose facing sheets sit at z = 0.1 and z = 1.85 (> 1.5 grid cells apart)
+            DMesh3 start = makeBox(new Vector3d(-8, -8, -3.9), new Vector3d(8, 8, 0.1), 17);
+            MeshEditor.Append(start, makeBox(new Vector3d(-8, -8, 1.85), new Vector3d(8, 8, 5.85), 17));
+
+            const double alpha = 2.0, offset = 1.0;
+            var serialPlaneOrder = new List<int>();
+            var serial = new AlphaWrapFeaturePass(new DMesh3(start, true), input, alpha, offset) {
+                RoundWindow = 0,
+                RecordPlaneOrder = serialPlaneOrder
+            };
+            Assert.True(serial.Compute());
+
+            var planeOrder = new List<int>();
+            var creaseOrder = new List<int>();
+            var batched = new AlphaWrapFeaturePass(new DMesh3(start, true), input, alpha, offset) {
+                RoundWindow = AlphaWrapVertexRounds.DefaultRoundWindow,
+                MaxThreads = 2,
+                RecordPlaneOrder = planeOrder,
+                RecordCreaseOrder = creaseOrder
+            };
+            Assert.True(batched.Compute());
+            Assert.NotEmpty(planeOrder);
+            Assert.True(batched.PlaneMoves > 0);
+            Assert.True(new HashSet<int>(planeOrder).SetEquals(serialPlaneOrder));
+            Assert.Equal(serial.PlaneMoves + serial.PlaneRejected, batched.PlaneMoves + batched.PlaneRejected);
+            Assert.Equal("", MeshRobustRepair.NotCleanReason(batched.Mesh));
+
+            var replayed = new AlphaWrapFeaturePass(new DMesh3(start, true), input, alpha, offset);
+            Assert.True(replayed.ComputeReplayOrder(planeOrder, creaseOrder));
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(replayed.Mesh), AlphaWrapManifoldStepTests.Hash(batched.Mesh));
+            Assert.Equal(replayed.PlaneMoves, batched.PlaneMoves);
+            Assert.Equal(replayed.PlaneRejected, batched.PlaneRejected);
+            Assert.Equal(replayed.CreaseSnaps, batched.CreaseSnaps);
+            Assert.Equal(replayed.Rejected, batched.Rejected);
+        }
+
+        [Fact]
+        public void FeaturePass_WindowOne_MatchesSerialPlaneAndCleanCreasePass()
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+            // Isolate plane_pass (MaxMiterDistance < 0 skips crease snaps and splits): RoundWindow = 1 matches RoundWindow = 0 bit-for-bit
+            var p0 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 0, MaxMiterDistance = -1
+            };
+            Assert.True(p0.Compute());
+            var p1 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                RoundWindow = 1, MaxThreads = 1, MaxMiterDistance = -1
+            };
+            Assert.True(p1.Compute());
+            Assert.Equal(p0.PlaneMoves, p1.PlaneMoves);
+            Assert.Equal(p0.Rejected, p1.Rejected);
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(p0.Mesh), AlphaWrapManifoldStepTests.Hash(p1.Mesh));
+
+            // Full pass with RoundWindow = 1 keeps guarantees and crease coverage (dirty-neighbor deferral changes crease visit order vs RoundWindow = 0)
+            var w0 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RoundWindow = 0 };
+            Assert.True(w0.Compute());
+            var w1 = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RoundWindow = 1, MaxThreads = 1 };
+            Assert.True(w1.Compute());
+            Assert.Equal(w0.PlaneMoves, w1.PlaneMoves);
+            Assert.True(w1.CreaseSnaps > 0);
+            Assert.True(ConcaveCoverage(w1.Mesh, w.UsedOffset, Similarity.Identity) > 0.8);
+            AssertGuarantees(w1.Mesh, input, w.UsedOffset, "window=1");
+        }
+
+        [Fact]
+        public void FeaturePass_CancelMidRounds_KeepsGuarantees()
+        {
+            DMesh3 input = LShape();
+            MeshAlphaWrap w = Wrap(input);
+            int calls = 0;
+            var pass = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) {
+                MaxThreads = 2,
+                RoundWindow = 32,
+                CancelF = () => ++calls >= 5
+            };
+            Assert.False(pass.Compute());
+            Assert.True(pass.PlaneSubRounds > 0);
+            AssertGuarantees(pass.Mesh, input, w.UsedOffset, "cancelled mid-rounds");
+        }
+
+        // ---- corners (3+ planes) and bounded retry tests ----
+
+        static DMesh3 Prism(List<Vector2d> poly, double h)
+        {
+            var mesh = new DMesh3();
+            int n = poly.Count;
+            for (int i = 0; i < n; ++i) mesh.AppendVertex(new Vector3d(poly[i].x, poly[i].y, 0));
+            for (int i = 0; i < n; ++i) mesh.AppendVertex(new Vector3d(poly[i].x, poly[i].y, h));
+            // convex / star-shaped fan from centroid or simple ear-clipping
+            var idx = new List<int>(n);
+            for (int i = 0; i < n; ++i) idx.Add(i);
+            Func<Vector2d, Vector2d, Vector2d, double> cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            while (idx.Count > 3) {
+                bool clipped = false;
+                for (int k = 0; k < idx.Count && !clipped; ++k) {
+                    int a = idx[(k + idx.Count - 1) % idx.Count], b = idx[k], c = idx[(k + 1) % idx.Count];
+                    if (cross(poly[a], poly[b], poly[c]) <= 1e-12) continue;
+                    bool ear = true;
+                    foreach (int o in idx) {
+                        if (o == a || o == b || o == c) continue;
+                        if (cross(poly[a], poly[b], poly[o]) >= 0 && cross(poly[b], poly[c], poly[o]) >= 0 && cross(poly[c], poly[a], poly[o]) >= 0) { ear = false; break; }
+                    }
+                    if (!ear) continue;
+                    mesh.AppendTriangle(a, c, b);
+                    mesh.AppendTriangle(n + a, n + b, n + c);
+                    idx.RemoveAt(k);
+                    clipped = true;
+                }
+                Assert.True(clipped, "ear clipping failed");
+            }
+            mesh.AppendTriangle(idx[0], idx[2], idx[1]);
+            mesh.AppendTriangle(n + idx[0], n + idx[1], n + idx[2]);
+            for (int i = 0; i < n; ++i) {
+                int j = (i + 1) % n;
+                mesh.AppendTriangle(i, j, n + j);
+                mesh.AppendTriangle(i, n + j, n + i);
+            }
+            return mesh;
+        }
+
+        static DMesh3 ChamferedBox()
+        {
+            return Prism(new List<Vector2d> {
+                new Vector2d(1.5, 0), new Vector2d(8.5, 0), new Vector2d(10, 1.5), new Vector2d(10, 4.5),
+                new Vector2d(8.5, 6), new Vector2d(1.5, 6), new Vector2d(0, 4.5), new Vector2d(0, 1.5)
+            }, 4);
+        }
+
+        // square pyramid: 4 base 3-plane corners and 1 4-plane apex (tests rank-3 QEF with 4 planes)
+        static DMesh3 SquarePyramid()
+        {
+            var m = new DMesh3();
+            int v0 = m.AppendVertex(new Vector3d(0, 0, 0));
+            int v1 = m.AppendVertex(new Vector3d(8, 0, 0));
+            int v2 = m.AppendVertex(new Vector3d(8, 8, 0));
+            int v3 = m.AppendVertex(new Vector3d(0, 8, 0));
+            int apex = m.AppendVertex(new Vector3d(4, 4, 6));
+            m.AppendTriangle(v0, v2, v1);
+            m.AppendTriangle(v0, v3, v2);
+            m.AppendTriangle(v0, v1, apex);
+            m.AppendTriangle(v1, v2, apex);
+            m.AppendTriangle(v2, v3, apex);
+            m.AppendTriangle(v3, v0, apex);
+            return m;
+        }
+
+        static DMesh3 FilletedBlock()
+        {
+            var p = new List<Vector2d>();
+            double[] cx = { 8.5, 8.5, 1.5, 1.5 }, cy = { 1.5, 4.5, 4.5, 1.5 };
+            for (int c = 0; c < 4; ++c)
+                for (int k = 0; k <= 12; ++k) {
+                    double t = (c - 1) * Math.PI / 2 + k * Math.PI / 24;
+                    p.Add(new Vector2d(cx[c] + 1.5 * Math.Cos(t), cy[c] + 1.5 * Math.Sin(t)));
+                }
+            return Prism(p, 4);
+        }
+
+        // exact mitered offset corners of a clean polyhedron (vertices where >= 3 distinct face planes meet)
+        static List<Vector3d> MiteredCorners(DMesh3 solid, double delta)
+        {
+            double cosSame = Math.Cos(5.0 * MathUtil.Deg2Rad);
+            var corners = new List<Vector3d>();
+            foreach (int vid in solid.VertexIndices()) {
+                var ns = new List<Vector3d>();
+                foreach (int tid in solid.VtxTrianglesItr(vid)) {
+                    Vector3d n = solid.GetTriNormal(tid);
+                    if (n.LengthSquared < 0.5 || ns.Any(m => m.Dot(n) > cosSame)) continue;
+                    ns.Add(n);
+                }
+                if (ns.Count < 3) continue;
+                var a = new double[9];
+                Vector3d rhs = Vector3d.Zero;
+                foreach (Vector3d n in ns) {
+                    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) a[3 * i + j] += n[i] * n[j];
+                    rhs += delta * n;
+                }
+                var mat = new Matrix3d(a);
+                if (Math.Abs(mat.Determinant) < 1e-6) continue;
+                Vector3d d = mat.Inverse() * rhs;
+                double len = d.Length;
+                if (len > 4 * delta) d *= 4 * delta / len;
+                corners.Add(solid.GetVertex(vid) + d);
+            }
+            return corners;
+        }
+
+        static double CornerHitShare(DMesh3 mesh, List<Vector3d> corners, double tol)
+        {
+            int hit = 0;
+            double tol2 = tol * tol;
+            foreach (Vector3d c in corners) {
+                double best = double.MaxValue;
+                foreach (int vid in mesh.VertexIndices())
+                    best = Math.Min(best, mesh.GetVertex(vid).DistanceSquared(c));
+                if (best <= tol2) hit++;
+            }
+            return corners.Count == 0 ? 1.0 : (double)hit / corners.Count;
+        }
+
+        // CAD solids (cube, L-shape, chamfered block, 4-plane square pyramid): corners recovered within 0.25 offset
+        // (and < 1 offset), strictly improving on Corners = false, while keeping every guarantee of the wrap.
+        [Fact]
+        public void Corners_CadSolids_RecoveredWithinOneOffset()
+        {
+            var cases = new (string name, DMesh3 mesh, double minShare)[] {
+                ("box", PolyCube(10, 6, 4, (x, y, z) => true), 1.0),
+                ("lshape", LShape(), 0.9),
+                ("chamfer", ChamferedBox(), 1.0),
+                ("pyramid", SquarePyramid(), 1.0),
+            };
+            foreach (var (name, input, minShare) in cases) {
+                MeshAlphaWrap w = Wrap(input, 50);
+                List<Vector3d> corners = MiteredCorners(input, w.UsedOffset);
+                Assert.True(corners.Count >= 5, $"{name}: expected corners");
+
+                var off = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { Corners = false };
+                Assert.True(off.Compute());
+                Assert.Equal(0, off.CornerSnaps);
+                double before025 = CornerHitShare(off.Mesh, corners, 0.25 * w.UsedOffset);
+
+                var on = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset);
+                Assert.True(on.Compute());
+                double after025 = CornerHitShare(on.Mesh, corners, 0.25 * w.UsedOffset);
+                double after1 = CornerHitShare(on.Mesh, corners, 1.0 * w.UsedOffset);
+
+                Assert.True(on.CornerSnaps >= corners.Count - 1, $"{name}: CornerSnaps={on.CornerSnaps} / {corners.Count}");
+                Assert.True(after025 >= minShare, $"{name}: corner025 {before025:F2} -> {after025:F2}");
+                Assert.True(after1 >= minShare, $"{name}: corner1 -> {after1:F2}");
+                Assert.True(after025 > before025 + 0.5, $"{name}: corner step must strictly improve {before025:F2} -> {after025:F2}");
+                AssertGuarantees(on.Mesh, input, w.UsedOffset, $"corners {name}");
+            }
+        }
+
+        // Unwelded triangle soup with VarifoldCreases = true: corners recovered without input edge connectivity
+        [Fact]
+        public void Corners_VarifoldSoup_Recovered()
+        {
+            DMesh3 solid = PolyCube(10, 6, 4, (x, y, z) => true);
+            DMesh3 soup = new DMesh3();
+            foreach (int tid in solid.TriangleIndices()) {
+                Index3i t = solid.GetTriangle(tid);
+                soup.AppendTriangle(soup.AppendVertex(solid.GetVertex(t.a)), soup.AppendVertex(solid.GetVertex(t.b)), soup.AppendVertex(solid.GetVertex(t.c)));
+            }
+            MeshAlphaWrap w = Wrap(soup, 45);
+            List<Vector3d> corners = MiteredCorners(solid, w.UsedOffset);
+            Assert.Equal(8, corners.Count);
+
+            var off = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), soup, w.UsedAlpha, w.UsedOffset) { VarifoldCreases = true, Corners = false };
+            Assert.True(off.Compute());
+            double before025 = CornerHitShare(off.Mesh, corners, 0.25 * w.UsedOffset);
+
+            var on = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), soup, w.UsedAlpha, w.UsedOffset) { VarifoldCreases = true };
+            Assert.True(on.Compute());
+            double after025 = CornerHitShare(on.Mesh, corners, 0.25 * w.UsedOffset);
+
+            Assert.Equal(8, on.CornerSnaps);
+            Assert.Equal(1.0, after025);
+            Assert.True(before025 < 0.5, $"expected < 0.5 without corners, got {before025}");
+            AssertGuarantees(on.Mesh, soup, w.UsedOffset, "varifold soup corners");
+        }
+
+        // Smooth / filleted parts and curved cylinder cap rims (whose 1-rings span > 30 degrees near sharp cap rims) must
+        // produce zero false corners because their confirmed creases lie in a single plane and do not span 3D.
+        [Fact]
+        public void Corners_SmoothAndFillet_NoFalseCorners()
+        {
+            DMesh3 fillet = FilletedBlock();
+            MeshAlphaWrap wf = Wrap(fillet, 45);
+            foreach (bool vf in new[] { false, true }) {
+                var pf = new AlphaWrapFeaturePass(new DMesh3(wf.Result, true), fillet, wf.UsedAlpha, wf.UsedOffset) { VarifoldCreases = vf };
+                Assert.True(pf.Compute());
+                Assert.Equal(0, pf.CornerSnaps);
+                Assert.Equal(0, pf.RetryCorners);
+                AssertGuarantees(pf.Mesh, fillet, wf.UsedOffset, $"fillet vf={vf}");
+            }
+
+            // Box (8 true corners) + thin capped cylinder (0 true corners, cap rim creases span only 2D)
+            DMesh3 box = PolyCube(10, 6, 4, (x, y, z) => true);
+            DMesh3 cyl = new CappedCylinderGenerator() { BaseRadius = 0.25f, TopRadius = 0.25f, Height = 4, Slices = 64 }.Generate().MakeDMesh();
+            MeshTransforms.Translate(cyl, new Vector3d(14, 0, 3));
+            DMesh3 scene = new DMesh3(box, true);
+            MeshEditor.Append(scene, cyl);
+            MeshAlphaWrap ws = Wrap(scene, 50);
+            var ps = new AlphaWrapFeaturePass(new DMesh3(ws.Result, true), scene, ws.UsedAlpha, ws.UsedOffset);
+            Assert.True(ps.Compute());
+            // Exactly the 8 corners of the box are snapped; zero false corners on the cylinder rims
+            Assert.Equal(8, ps.CornerSnaps + ps.RetryCorners);
+            AssertGuarantees(ps.Mesh, scene, ws.UsedOffset, "box+thin cylinder");
+        }
+
+        // Bounded retry round: recovers operations refused earlier once neighbours moved, stays off when RetryRefused = false,
+        // and preserves every guarantee.
+        [Fact]
+        public void RetryRefused_RecoversBlockedOperation_AndFailsWhenDisabled()
+        {
+            DMesh3 input = PolyCube(8, 8, 8, (x, y, z) => !(x >= 4 && y >= 4 && z >= 4));
+            MeshAlphaWrap w = Wrap(input, 50);
+
+            var off = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RetryRefused = false };
+            Assert.True(off.Compute());
+            Assert.Equal(0, off.RetryPlaneMoves + off.RetryCreaseSnaps + off.RetrySplits + off.RetryCorners + off.RetryFlips);
+
+            var on = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset) { RetryRefused = true };
+            Assert.True(on.Compute());
+            int recovered = on.RetryPlaneMoves + on.RetryCreaseSnaps + on.RetrySplits + on.RetryCorners + on.RetryFlips;
+            Assert.True(recovered > 0, "expected at least one refused operation recovered on the bounded retry round");
+            Assert.True(on.RetrySkippedUnchanged > 0, "expected unchanged-neighbourhood refused vertices to be skipped on retry");
+            Assert.Equal(0, off.RetrySkippedUnchanged);
+            Assert.NotEqual(AlphaWrapManifoldStepTests.Hash(off.Mesh), AlphaWrapManifoldStepTests.Hash(on.Mesh));
+            AssertGuarantees(on.Mesh, input, w.UsedOffset, "retry octant");
+        }
+
+        // Square pyramid whose apex is split into a tiny ridge shorter than the 0.5-offset corner dedupe radius:
+        // two distinct 3-plane corner targets lie within 0.5 offset of each other at the apex, so try_move/clear()
+        // alone would allow both vertices to snap; snappedCorners.ContainsNear deduplicates them to one corner snap.
+        static DMesh3 HippedPyramid(double halfRidge)
+        {
+            var m = new DMesh3();
+            int v0 = m.AppendVertex(new Vector3d(0, 0, 0));
+            int v1 = m.AppendVertex(new Vector3d(8, 0, 0));
+            int v2 = m.AppendVertex(new Vector3d(8, 8, 0));
+            int v3 = m.AppendVertex(new Vector3d(0, 8, 0));
+            int a0 = m.AppendVertex(new Vector3d(4 - halfRidge, 4, 6));
+            int a1 = m.AppendVertex(new Vector3d(4 + halfRidge, 4, 6));
+            m.AppendTriangle(v0, v2, v1);
+            m.AppendTriangle(v0, v3, v2);
+            m.AppendTriangle(v0, v1, a1);
+            m.AppendTriangle(v0, a1, a0);
+            m.AppendTriangle(v2, v3, a0);
+            m.AppendTriangle(v2, a0, a1);
+            m.AppendTriangle(v3, v0, a0);
+            m.AppendTriangle(v1, v2, a1);
+            return m;
+        }
+
+        [Fact]
+        public void Corners_NearbyCandidates_DeduplicatedToOneSnapPerCorner()
+        {
+            // Base diagonal ~12.8; at RelativeAlpha = 50, offset ~0.0256, so ridge length 0.01 is ~0.39 offset (< 0.5 offset).
+            DMesh3 input = HippedPyramid(0.005);
+            MeshAlphaWrap w = Wrap(input, 50);
+            var pass = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset);
+            Assert.True(pass.Compute());
+            Assert.Equal(5, pass.CornerSnaps + pass.RetryCorners);
+            AssertGuarantees(pass.Mesh, input, w.UsedOffset, "hipped pyramid corner dedupe");
+        }
+
+        // Invariance over Similarity.All() (2^k scales bit-for-bit), determinism across MaxThreads, and reuse (second Compute
+        // resets counters and snappedCorners both on the already-snapped mesh and on a fresh raw wrap).
+        [Fact]
+        public void Corners_Invariance_Determinism_AndReuse()
+        {
+            DMesh3 input = PolyCube(10, 6, 4, (x, y, z) => true);
+            MeshAlphaWrap w0 = Wrap(input, 30);
+            var p0 = new AlphaWrapFeaturePass(new DMesh3(w0.Result, true), input, w0.UsedAlpha, w0.UsedOffset);
+            Assert.True(p0.Compute());
+            Assert.Equal(8, p0.CornerSnaps);
+            Assert.Equal(1.0, CornerHitShare(p0.Mesh, MiteredCorners(input, w0.UsedOffset), 0.25 * w0.UsedOffset));
+            string h0 = AlphaWrapManifoldStepTests.Hash(p0.Mesh);
+
+            // Determinism across MaxThreads and repeated runs
+            foreach (int mt in new[] { 1, 2, 4, 0, 1 }) {
+                var pm = new AlphaWrapFeaturePass(new DMesh3(w0.Result, true), input, w0.UsedAlpha, w0.UsedOffset) { MaxThreads = mt };
+                Assert.True(pm.Compute());
+                Assert.Equal(h0, AlphaWrapManifoldStepTests.Hash(pm.Mesh));
+                Assert.Equal(p0.CornerSnaps, pm.CornerSnaps);
+            }
+
+            // Similarity.All(): 2^k scales exact bit-for-bit, rotations/translations recover all 8 corners cleanly
+            foreach (Similarity s in Similarity.All()) {
+                DMesh3 m = new DMesh3(input);
+                MeshTransforms.PerVertexTransform(m, s.Apply);
+                MeshAlphaWrap w = Wrap(m, 30);
+                var p = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), m, w.UsedAlpha, w.UsedOffset);
+                Assert.True(p.Compute(), s.Name);
+                AssertGuarantees(p.Mesh, m, w.UsedOffset, s.Name);
+                Assert.Equal(1.0, CornerHitShare(p.Mesh, MiteredCorners(m, w.UsedOffset), 0.25 * w.UsedOffset));
+                if (s.IsExact) {
+                    Assert.Equal(8, p.CornerSnaps);
+                    Assert.Equal(p0.Mesh.TriangleCount, p.Mesh.TriangleCount);
+                    Assert.True(p0.Mesh.VertexIndices().All(v => p.Mesh.GetVertex(v) == s.Apply(p0.Mesh.GetVertex(v))), s.Name);
+                }
+            }
+
+            // Reuse on the same instance with a fresh raw wrap must reset snappedCorners and reproduce h0 bit-for-bit
+            p0.Mesh = new DMesh3(w0.Result, true);
+            Assert.True(p0.Compute());
+            Assert.Equal(8, p0.CornerSnaps);
+            Assert.Equal(h0, AlphaWrapManifoldStepTests.Hash(p0.Mesh));
+
+            // Reuse on the already-snapped mesh is idempotent and matches a fresh instance bit-for-bit
+            var fresh = new AlphaWrapFeaturePass(new DMesh3(p0.Mesh, false), input, w0.UsedAlpha, w0.UsedOffset);
+            Assert.True(fresh.Compute());
+            Assert.True(p0.Compute());
+            Assert.Equal(0, p0.CornerSnaps);
+            Assert.Equal(fresh.CornerSnaps, p0.CornerSnaps);
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(new DMesh3(fresh.Mesh, true)), AlphaWrapManifoldStepTests.Hash(new DMesh3(p0.Mesh, true)));
+        }
+
+        [Fact]
+        public void SegmentGrid_AnyWithinCorner_ExtremeScales_AndDirectionAlignment()
+        {
+            Type sgType = typeof(AlphaWrapFeaturePass).GetNestedType("SegmentGrid", BindingFlags.NonPublic);
+            ConstructorInfo ctor = sgType.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null,
+                new[] { typeof(List<Segment3d>), typeof(double), typeof(Vector3d) }, null);
+            MethodInfo anyCornerMi = sgType.GetMethod("AnyWithinCorner", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.NotNull(ctor);
+            Assert.NotNull(anyCornerMi);
+            double cosAlign = Math.Cos(15.0 * MathUtil.Deg2Rad);
+
+            foreach (int exp in new[] { 0, -600, 600 }) {
+                double s = ExactPoint3.ScaleB(1.0, exp);
+                double off = ExactPoint3.ScaleB(s, -6);
+                var seg = new Segment3d(new Vector3d(0.5 * s, 0, 0), Vector3d.AxisX, 0.5 * s);
+                object grid = ctor.Invoke(new object[] { new List<Segment3d> { seg }, s, Vector3d.Zero });
+
+                // Corner lying 2.5 offsets past segment endpoint along X, 0.5 offsets off line: must match X, reject Y
+                Vector3d corner = new Vector3d(s + 2.5 * off, 0.5 * off, 0);
+                Assert.True((bool)anyCornerMi.Invoke(grid, new object[] { corner, Vector3d.AxisX, cosAlign, 1.0 * off, 4.0 * off }), $"exp={exp} aligned");
+                Assert.False((bool)anyCornerMi.Invoke(grid, new object[] { corner, Vector3d.AxisY, cosAlign, 1.0 * off, 4.0 * off }), $"exp={exp} orthogonal rejected");
+                // Perpendicular distance 2 offsets > perpTol (1 offset): rejected
+                Assert.False((bool)anyCornerMi.Invoke(grid, new object[] { new Vector3d(0.5 * s, 2.0 * off, 0), Vector3d.AxisX, cosAlign, 1.0 * off, 4.0 * off }), $"exp={exp} perp rejected");
+                // Extension 5 offsets > extTol (4 offsets): rejected
+                Assert.False((bool)anyCornerMi.Invoke(grid, new object[] { new Vector3d(s + 5.0 * off, 0, 0), Vector3d.AxisX, cosAlign, 1.0 * off, 4.0 * off }), $"exp={exp} ext rejected");
+            }
+
+            // Non-finite segment center/direction and degenerate zero-extent segment must safely return false (no recursion crash)
+            var badSegs = new List<Segment3d> {
+                new Segment3d(new Vector3d(double.PositiveInfinity, 0, 0), Vector3d.AxisX, 1.0),
+                new Segment3d(Vector3d.Zero, new Vector3d(double.NaN, 0, 0), 1.0),
+                new Segment3d(Vector3d.Zero, Vector3d.AxisX, 0.0),
+            };
+            object badGrid = ctor.Invoke(new object[] { badSegs, 1.0, Vector3d.Zero });
+            Assert.False((bool)anyCornerMi.Invoke(badGrid, new object[] { Vector3d.Zero, Vector3d.AxisX, cosAlign, 1.0, 4.0 }));
+
+            // Opposite-sign 1e308 coordinates along diagonal (1,1,1)/sqrt(3): dot product would overflow without rescaling
+            Vector3d diagDir = new Vector3d(1, 1, 1).Normalized;
+            var hugeSeg = new Segment3d(new Vector3d(-6e307, -6e307, -6e307), diagDir, 1e307);
+            object hugeGrid = ctor.Invoke(new object[] { new List<Segment3d> { hugeSeg }, 1e307, Vector3d.Zero });
+            Vector3d hugePt = hugeSeg.Center + 1.2e307 * diagDir;
+            Assert.True((bool)anyCornerMi.Invoke(hugeGrid, new object[] { hugePt, diagDir, cosAlign, 1e306, 5e306 }));
+            Assert.False((bool)anyCornerMi.Invoke(hugeGrid, new object[] { new Vector3d(6e307, 6e307, 6e307), diagDir, cosAlign, 1e306, 5e306 }));
+
+            // wideSegs and MaxQueryCells fallback paths
+            var wide = new Segment3d(new Vector3d(5e11, 0, 0), Vector3d.AxisX, 5e11);
+            object wideGrid = ctor.Invoke(new object[] { new List<Segment3d> { wide }, 1.0, Vector3d.Zero });
+            Assert.True((bool)anyCornerMi.Invoke(wideGrid, new object[] { new Vector3d(1e12 + 2.0, 0.5, 0), Vector3d.AxisX, cosAlign, 1.0, 4.0 }));
+            Assert.False((bool)anyCornerMi.Invoke(wideGrid, new object[] { new Vector3d(1e12 + 2.0, 0.5, 0), Vector3d.AxisY, cosAlign, 1.0, 4.0 }));
+
+            var unit = new Segment3d(new Vector3d(0.5, 0, 0), Vector3d.AxisX, 0.5);
+            object unitGrid = ctor.Invoke(new object[] { new List<Segment3d> { unit }, 1.0, Vector3d.Zero });
+            Assert.True((bool)anyCornerMi.Invoke(unitGrid, new object[] { new Vector3d(1.5, 0.5, 0), Vector3d.AxisX, cosAlign, 1.0, 1e6 }));
+            Assert.False((bool)anyCornerMi.Invoke(unitGrid, new object[] { new Vector3d(1.5, 5.0, 0), Vector3d.AxisX, cosAlign, 1.0, 1e6 }));
+        }
+
+        [Fact]
+        public void CornerSolvers_EdgeCases_RankTwoAtOrigin_ExtremeScales_AndNonFinite()
+        {
+            Type peType = typeof(AlphaWrapFeaturePass).GetNestedType("PlaneEntry", BindingFlags.NonPublic);
+            FieldInfo nFi = peType.GetField("N"), dFi = peType.GetField("D");
+            MethodInfo solve3Mi = typeof(AlphaWrapFeaturePass).GetMethod("solve_three_planes", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo solveQefMi = typeof(AlphaWrapFeaturePass).GetMethod("solve_qef_planes", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(solve3Mi);
+            Assert.NotNull(solveQefMi);
+
+            object makePlane(Vector3d n, double d)
+            {
+                object pe = Activator.CreateInstance(peType);
+                nFi.SetValue(pe, n);
+                dFi.SetValue(pe, d);
+                return pe;
+            }
+
+            Type listType = typeof(List<>).MakeGenericType(peType);
+            MethodInfo addMi = listType.GetMethod("Add");
+            var solver = new SymmetricEigenSolver(3, 64);
+
+            // Rank-2 pencil of 4 planes all passing through v = (0,0,0) (mr == 0): QEF must still reject rank < 3!
+            object rank2 = Activator.CreateInstance(listType);
+            addMi.Invoke(rank2, new[] { makePlane(Vector3d.AxisX, 0) });
+            addMi.Invoke(rank2, new[] { makePlane(Vector3d.AxisY, 0) });
+            addMi.Invoke(rank2, new[] { makePlane(new Vector3d(1, 1, 0).Normalized, 0) });
+            addMi.Invoke(rank2, new[] { makePlane(new Vector3d(1, -1, 0).Normalized, 0) });
+            var qArgs = new object[] { rank2, Vector3d.Zero, solver, Vector3d.Zero };
+            Assert.False((bool)solveQefMi.Invoke(null, qArgs));
+
+            // Extreme scales 2^±600: exact scaled solution in both solve_three_planes and solve_qef_planes
+            foreach (int exp in new[] { 0, -600, 600 }) {
+                double s = ExactPoint3.ScaleB(1.0, exp);
+                var p0 = makePlane(Vector3d.AxisX, s);
+                var p1 = makePlane(Vector3d.AxisY, s);
+                var p2 = makePlane(Vector3d.AxisZ, s);
+                var p3 = makePlane(new Vector3d(1, 1, 1).Normalized, Math.Sqrt(3.0) * s);
+
+                var args3 = new object[] { p0, p1, p2, Vector3d.Zero, Vector3d.Zero };
+                Assert.True((bool)solve3Mi.Invoke(null, args3), $"solve3 exp={exp}");
+                Assert.Equal(new Vector3d(s, s, s), (Vector3d)args3[4]);
+
+                object qPlanes = Activator.CreateInstance(listType);
+                addMi.Invoke(qPlanes, new[] { p0 });
+                addMi.Invoke(qPlanes, new[] { p1 });
+                addMi.Invoke(qPlanes, new[] { p2 });
+                addMi.Invoke(qPlanes, new[] { p3 });
+                var argsQ = new object[] { qPlanes, Vector3d.Zero, solver, Vector3d.Zero };
+                Assert.True((bool)solveQefMi.Invoke(null, argsQ), $"solveQef exp={exp}");
+                Vector3d got = (Vector3d)argsQ[3];
+                Assert.True((got - new Vector3d(s, s, s)).MaxAbs <= 1e-12 * s, $"solveQef exp={exp} got={got}");
+            }
+
+            // Non-finite v or D must safely return false
+            object badQ = Activator.CreateInstance(listType);
+            addMi.Invoke(badQ, new[] { makePlane(Vector3d.AxisX, double.NaN) });
+            addMi.Invoke(badQ, new[] { makePlane(Vector3d.AxisY, 1) });
+            addMi.Invoke(badQ, new[] { makePlane(Vector3d.AxisZ, 1) });
+            Assert.False((bool)solveQefMi.Invoke(null, new object[] { badQ, Vector3d.Zero, solver, Vector3d.Zero }));
+            Assert.False((bool)solve3Mi.Invoke(null, new object[] { makePlane(Vector3d.AxisX, double.PositiveInfinity), makePlane(Vector3d.AxisY, 1), makePlane(Vector3d.AxisZ, 1), Vector3d.Zero, Vector3d.Zero }));
+        }
     }
 }

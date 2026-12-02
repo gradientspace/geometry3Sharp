@@ -3,7 +3,7 @@
 - **Board row:** OPEN_TOPICS.md §3 "Ready to start", row "Alpha wrap: feature pass K follow-ups (corners, split retries)"
 - **Kind:** ready to start (scoped, not scheduled; board: "a PR when a caller needs sharper corners")
 - **Tier:** M (outside exact code; uses exact checks via `Reducer.KeepClearOf` / `TetrahedraMeet`)
-- **Plan status:** draft, 2026-11-20 (Berlin). Plan only.
+- **Plan status:** implemented in PR #2105 (closed on `OPEN_TOPICS.md`; external Thingi10K T1 meshes are not mounted in this environment, so verification ran on the 6 procedural CAD solids + adversarial shapes).
 
 ## Current state
 

@@ -402,3 +402,30 @@ net10.0, Release, one run at a time (timings vary by about 5 %; the digests of "
 The default stays above 20 s on all three (diagnosis in docs/design/TET_MESHING.md 17.17: no stall, real work with diminishing returns). With N = 10 the runs take 44 to 64 % of the time and
 leave 1 to 36 % more tets below the floor at the same worst angle (N = 5: 37 to 55 % of the time, 3 to 18 % more). The procedural box (floor 30, alpha / 40): 4.6 s to 3.9 s from the scan cache alone.
 Open lever (not built): the 82k real split attempts at 0.24 ms each are 47 % of the 40011 run; a cheaper rejection before the exact checks of a split would lower the cost per attempt.
+
+## Mode `sizefield`: `AlphaSizeField` BVH queries (`MaxSurfaceDeviation`, 2026-12-01)
+
+`SizeFieldProbe.cs` benchmarks `AlphaSizeField.At` (recorded gate query stream from `W1`), the local-alpha re-wrap `W1`, and
+end-to-end `MeshTetrahedralization` (`MaxSurfaceDeviation` at `diag / 150` and `diag / 250`, `LocalAlphaPasses = 1` and `2`,
+`RelativeAlpha = 40`, `RelativeOffset = 600`), median of 5 runs (1 warm-up), with bit-identity checksums.
+
+```
+dotnet run -c Release --project benchmarks/TetMeshBenchmark -- sizefield
+```
+
+Back-to-back isolated comparison (`origin/master` `6510f020`, 5×5×5 `Dictionary` cell walk vs balanced nearest-child-first BVH
+with `BvhLeafSize = 8`, 2-core Linux x64, net10.0 Release; all 10/10 query checksums and tet counts bit-identical):
+
+| Case & Tol | `At` ms (`master` → BVH, speedup) | `W1` ms (`master` → BVH, speedup) | `Tet1` ms (`master` → BVH) | `Tet2` ms (`master` → BVH) |
+|---|---:|---:|---:|---:|
+| `Slot d/150` | 113.5 → **23.2 (4.89x)** | 226.4 → **137.2 (1.65x)** | 712.1 → **625.2 (-12.2%)** | 964.4 → **762.7 (-20.9%)** |
+| `Slot d/250` | 131.8 → **18.8 (7.01x)** | 240.1 → **129.2 (1.86x)** | 811.7 → **695.1 (-14.4%)** | 1101.5 → **847.1 (-23.1%)** |
+| `VNotch d/150` | 102.9 → **8.3 (12.40x)** | 200.0 → **98.2 (2.04x)** | 702.4 → **595.4 (-15.2%)** | 1052.1 → **803.3 (-23.6%)** |
+| `VNotch d/250` | 120.7 → **11.9 (10.14x)** | 244.0 → **121.5 (2.01x)** | 758.6 → **642.5 (-15.3%)** | 1003.9 → **765.3 (-23.8%)** |
+| `Gear12 d/150` | 73.4 → **21.4 (3.43x)** | 174.3 → **111.4 (1.56x)** | 434.6 → **361.9 (-16.7%)** | 689.4 → **564.4 (-18.1%)** |
+| `Gear12 d/250` | 128.1 → **57.8 (2.22x)** | 272.0 → **188.9 (1.44x)** | 595.3 → **517.8 (-13.0%)** | 1107.7 → **907.4 (-18.1%)** |
+| `Comb d/150` | 112.0 → **24.9 (4.50x)** | 239.3 → **145.3 (1.65x)** | 550.7 → **487.1 (-11.5%)** | 953.1 → **765.3 (-19.7%)** |
+| `Comb d/250` | 155.1 → **54.7 (2.84x)** | 332.0 → **212.8 (1.56x)** | 826.6 → **677.5 (-18.0%)** | 1285.3 → **1043.4 (-18.8%)** |
+| `TwoBox d/150` | 164.2 → **57.9 (2.84x)** | 298.7 → **180.0 (1.66x)** | 894.5 → **784.2 (-12.3%)** | 1336.1 → **1107.1 (-17.1%)** |
+| `TwoBox d/250` | 189.0 → **58.8 (3.21x)** | 334.0 → **189.9 (1.76x)** | 1042.6 → **887.2 (-14.9%)** | 1443.5 → **1147.9 (-20.5%)** |
+
