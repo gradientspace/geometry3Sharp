@@ -1,7 +1,11 @@
 using System;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
+using System.Threading;
 using Xunit;
 using g3;
 using gs;
@@ -469,6 +473,145 @@ namespace g3cli.Tests
                 AssertError(exit, r, "invalid_arguments");
                 Assert.False(File.Exists(outPath));
             }
+        }
+
+        // PR #2100 review (High): a pin whose long decoy segments exhaust the 2048-split pre-check budget must be
+        // refused fail-closed with invalid_arguments instead of bypassing the CLI safety floor into an unbounded wrap.
+        [Fact]
+        public void PassageWrap_DecoyPinExhaustingPrecheckBudget_IsRefusedFast()
+        {
+            string cubePath = m.Path_("pw_decoy_cube.obj");
+            if (!File.Exists(cubePath)) {
+                DMesh3 cube = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, Vector3d.One) }.Generate().MakeDMesh();
+                StandardMeshWriter.WriteMesh(cubePath, cube, WriteOptions.Defaults);
+            }
+            var sb = new StringBuilder();
+            sb.Append("[{\"axis\":[[1.002,0,0],[3,0,0],[3,0,1.5]");
+            for (int i = 0; i < 9990; ++i) {
+                double x = (i % 2 == 0) ? -3.0 : 3.0;
+                double z = 1.5 + 1e-5 * i;
+                sb.AppendFormat(CultureInfo.InvariantCulture, ",[{0:G17},0,{1:G17}]", x, z);
+            }
+            sb.Append("],\"radius\":0.0001}]");
+            string pinsFile = m.Path_("pw_decoy_pins.json");
+            File.WriteAllText(pinsFile, sb.ToString());
+            string outPath = m.Path_("pw_decoy_out.obj");
+
+            var sw = Stopwatch.StartNew();
+            var (exit, r) = Run("passage_wrap", cubePath, outPath, "--pins", "@" + pinsFile, "--compact");
+            sw.Stop();
+            AssertError(exit, r, "invalid_arguments");
+            Assert.Contains("pre-check budget", S(r["message"]));
+            Assert.False(File.Exists(outPath));
+            Assert.True(sw.Elapsed.TotalSeconds < 5.0, $"Decoy pin pre-check took {sw.Elapsed.TotalSeconds:F2} s");
+        }
+
+        // PR #2100 review (Medium): timeout_ms and CancellationToken (both CLI and MCP server --timeout-ms) stop
+        // wrap and passage_wrap cooperatively, return cancelled (exit 5), and write no output.
+        [Fact]
+        public void WrapAndPassageWrap_TimeoutAndCancellation_StopAndWriteNothing()
+        {
+            string input = MakeTwoPillarChannelMesh();
+            string validPins = "[{\"axis\":[[0,0,-2],[0,0,2]],\"radius\":0.4}]";
+
+            // Negative timeout_ms is invalid_arguments for both commands
+            var (ewBad, rwBad) = Run("wrap", m.Sphere, m.Path_("w_bad_to.obj"), "--timeout-ms", "-1");
+            AssertError(ewBad, rwBad, "invalid_arguments");
+            var (epBad, rpBad) = Run("passage_wrap", input, m.Path_("pw_bad_to.obj"), "--pins", validPins, "--timeout-ms", "-1");
+            AssertError(epBad, rpBad, "invalid_arguments");
+
+            // 1 ms timeout on a fine wrap and passage_wrap returns cancelled with no output written
+            string wOut = m.Path_("w_timeout.obj");
+            var (ew, rw) = Run("wrap", m.Sphere, wOut, "--relative-alpha", "120", "--timeout-ms", "1", "--compact");
+            AssertError(ew, rw, "cancelled");
+            Assert.False(File.Exists(wOut));
+
+            string pwOut = m.Path_("pw_timeout.obj");
+            var (ep, rp) = Run("passage_wrap", input, pwOut, "--pins", validPins, "--max-alpha-limit", "0.06", "--timeout-ms", "1", "--compact");
+            AssertError(ep, rp, "cancelled");
+            Assert.False(File.Exists(pwOut));
+
+            // Pre-cancelled token via MCP server default timeout cancels both wrap and passage_wrap cleanly
+            string mcpWrapOut = m.Path_("mcp_w_cancel.obj");
+            string mcpPwOut = m.Path_("mcp_pw_cancel.obj");
+            var reqs = new StringBuilder();
+            reqs.AppendLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}");
+            reqs.AppendLine(new JsonObject {
+                ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/call",
+                ["params"] = new JsonObject {
+                    ["name"] = "wrap",
+                    ["arguments"] = new JsonObject { ["input"] = m.Sphere, ["output"] = mcpWrapOut, ["relative_alpha"] = 120 }
+                }
+            }.ToJsonString());
+            reqs.AppendLine(new JsonObject {
+                ["jsonrpc"] = "2.0", ["id"] = 3, ["method"] = "tools/call",
+                ["params"] = new JsonObject {
+                    ["name"] = "passage_wrap",
+                    ["arguments"] = new JsonObject { ["input"] = input, ["output"] = mcpPwOut, ["pins"] = validPins, ["max_alpha_limit"] = 0.06 }
+                }
+            }.ToJsonString());
+            var outWriter = new StringWriter();
+            new McpServer(new StringReader(reqs.ToString()), outWriter, defaultTimeoutMs: 1).Run();
+            var lines = outWriter.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(3, lines.Length);
+            JsonObject mcpWrap = JsonNode.Parse(lines[1]).AsObject();
+            JsonObject mcpPw = JsonNode.Parse(lines[2]).AsObject();
+            Assert.True(B(mcpWrap["result"]["isError"]));
+            Assert.Equal("cancelled", S(mcpWrap["result"]["structuredContent"]["code"]));
+            Assert.True(B(mcpPw["result"]["isError"]));
+            Assert.Equal("cancelled", S(mcpPw["result"]["structuredContent"]["code"]));
+            Assert.False(File.Exists(mcpWrapOut));
+            Assert.False(File.Exists(mcpPwOut));
+        }
+
+        // PR #2100 review (Low + Nits): SamePath(pins, output), isolated vertices via PointAABBTree3, and BoundSafety=0.999 margin.
+        [Fact]
+        public void PassageWrap_SamePathPins_IsolatedVertices_AndBoundSafetyMargin()
+        {
+            string input = MakeTwoPillarChannelMesh();
+            string pinsContent = "[{\"axis\":[[0,0,-2],[0,0,2]],\"radius\":0.4}]";
+            string pinsPath = m.Path_("same_pins_out.obj");
+            File.WriteAllText(pinsPath, pinsContent);
+            var (es, rs) = Run("passage_wrap", input, pinsPath, "--pins", "@" + pinsPath, "--compact");
+            AssertError(es, rs, "invalid_arguments");
+            Assert.Contains("same path", S(rs["message"]));
+            Assert.Equal(pinsContent, File.ReadAllText(pinsPath));
+
+            // Isolated vertices handled via PointAABBTree3: many isolated points do not cause O(isolated * points) slowdown,
+            // an isolated point creating tiny clearance trips the safety floor, and one inside the radius gives pin_blocked_by_input.
+            DMesh3 withIsolated = ReadMesh(input);
+            for (int i = 0; i < 2000; ++i)
+                withIsolated.AppendVertex(new Vector3d(10 + 0.01 * i, 10, 0));
+            withIsolated.AppendVertex(new Vector3d(0.4005, 0, 0)); // clearance 0.4005 from (0,0,0), radius 0.4 -> tiny alpha below floor
+            string isoFloorPath = m.Path_("two_pillars_iso_floor.obj");
+            StandardMeshWriter.WriteMesh(isoFloorPath, withIsolated, WriteOptions.Defaults);
+            string isoOut = m.Path_("pw_iso_out.obj");
+            var (ef, rf) = Run("passage_wrap", isoFloorPath, isoOut, "--pins", "[{\"axis\":[[0,0,-2],[0,0,2]],\"radius\":0.4}]", "--compact");
+            AssertError(ef, rf, "invalid_arguments");
+            Assert.False(File.Exists(isoOut));
+
+            withIsolated.AppendVertex(new Vector3d(0.2, 0, 0)); // clearance 0.2 < radius 0.4 -> blocked by isolated vertex
+            string isoBlockedPath = m.Path_("two_pillars_iso_blocked.obj");
+            StandardMeshWriter.WriteMesh(isoBlockedPath, withIsolated, WriteOptions.Defaults);
+            var (eb, rb) = Run("passage_wrap", isoBlockedPath, isoOut, "--pins", "[{\"axis\":[[0,0,-2],[0,0,2]],\"radius\":0.4}]", "--compact");
+            AssertError(eb, rb, "operation_failed");
+            Assert.Equal("pin_blocked_by_input", S(rb["passage_status"]));
+            Assert.False(File.Exists(isoOut));
+
+            // BoundSafety = 0.999 margin: pick a pin radius on the two-pillar channel (clearance = 1.0, max_fallback_steps = 0)
+            // whose raw MaxAlpha(1.0, r, 30) is just above diag/1000 while 0.999 * MaxAlpha(1.0, r, 30) is below diag/1000.
+            double diag = ReadMesh(input).GetBounds().DiagonalLength;
+            double floorAlpha = diag / 1000.0;
+            // Solve MaxAlpha(1.0, r, 30) = targetAlpha = floorAlpha / 0.9995: (1 - a/30)^2 - a^2 = r^2
+            double targetAlpha = floorAlpha / 0.9995;
+            double k = 1.0 / 30.0;
+            double rEdge = Math.Sqrt((1.0 - k * targetAlpha) * (1.0 - k * targetAlpha) - targetAlpha * targetAlpha);
+            double rawA = PassageWrap.MaxAlpha(1.0, rEdge, 30.0, false);
+            Assert.True(rawA > floorAlpha && 0.999 * rawA < floorAlpha);
+            string edgePins = string.Format(CultureInfo.InvariantCulture, "[{{\"axis\":[[0,0,0]],\"radius\":{0:G17}}}]", rEdge);
+            var (em, rm) = Run("passage_wrap", input, isoOut, "--pins", edgePins, "--max-fallback-steps", "0", "--compact");
+            AssertError(em, rm, "invalid_arguments");
+            Assert.False(File.Exists(isoOut));
         }
 
 

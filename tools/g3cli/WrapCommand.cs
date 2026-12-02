@@ -59,6 +59,8 @@ namespace g3cli
             c.Params.Add(Deviation());
             c.Params.Add(SelfIntersections());
             c.Params.Add(Binary());
+            c.Params.Add(new Param("timeout_ms", ParamType.Integer,
+                "optional cooperative cancellation timeout in milliseconds (0 = no extra limit); over MCP the server's --timeout-ms still applies, the shorter one wins"));
             c.Run = args => {
                 MeshFiles.CheckWritable(args.String("output"));
                 if (args.Has("alpha") && args.Has("relative_alpha"))
@@ -66,7 +68,9 @@ namespace g3cli
                 if (args.Has("offset") && args.Has("relative_offset"))
                     throw new CommandException(ResultCodes.InvalidArguments, "give offset or relative_offset, not both");
                 var warnings = new List<string>();
-                var wrapper = new MeshAlphaWrap((DMesh3)null);
+                var wrapper = new MeshAlphaWrap((DMesh3)null) {
+                    CancelF = () => args.Cancellation.IsCancellationRequested
+                };
                 if (args.Has("alpha")) wrapper.Alpha = Positive(args, "alpha");
                 if (args.Has("relative_alpha")) wrapper.RelativeAlpha = AtMost(Positive(args, "relative_alpha"), 1000, "relative_alpha");
                 if (args.Has("offset")) wrapper.Offset = Positive(args, "offset");
@@ -100,7 +104,9 @@ namespace g3cli
                         throw new CommandException(ResultCodes.InvalidArguments, "'max_alpha_coarsening' requires 'max_estimated_triangles' > 0");
                     wrapper.MaxAlphaCoarsening = cap;
                 }
+                args.Cancellation.ThrowIfCancellationRequested();
                 DMesh3 input = MeshFiles.Read(args.String("input"), warnings);
+                args.Cancellation.ThrowIfCancellationRequested();
                 wrapper.Mesh = input;
                 // the cost grows with 1 / alpha^2: absolute values are bounded relative to the input's size, as the relative ones are
                 double diagonal = input.GetBounds().DiagonalLength;
@@ -110,6 +116,9 @@ namespace g3cli
                     throw new CommandException(ResultCodes.InvalidArguments, "'offset' must be at least 1/100000 of the bounding box diagonal (" + diagonal / 100000 + ")");
                 wrapper.Compute();
                 string status = ToSnake(wrapper.Status.ToString());
+                if (wrapper.Status == MeshAlphaWrap.WrapStatus.Cancelled)
+                    throw new CommandException(ResultCodes.Cancelled, "alpha wrap cancelled",
+                        new JsonObject() { ["wrap_status"] = status });
                 if (wrapper.Status == MeshAlphaWrap.WrapStatus.InvalidParameters)
                     throw new CommandException(ResultCodes.InvalidArguments, "alpha wrap: invalid parameters" + (wrapper.Error != null ? ": " + wrapper.Error : ""),
                         new JsonObject() { ["wrap_status"] = status });
@@ -117,6 +126,7 @@ namespace g3cli
                 if (usable == false || wrapper.Result == null || wrapper.Result.TriangleCount == 0)
                     throw new CommandException(ResultCodes.OperationFailed, "alpha wrap failed: " + status + (wrapper.Error != null ? ": " + wrapper.Error : ""),
                         new JsonObject() { ["wrap_status"] = status });
+                args.Cancellation.ThrowIfCancellationRequested();
                 if (wrapper.Status == MeshAlphaWrap.WrapStatus.PointLimitReached) {
                     warnings.Add("max_steiner_points reached: the wrap is closed, manifold and encloses the input, but has less detail than requested");
                     if (wrapper.SnapToInput && wrapper.SnapReport == null)
@@ -342,18 +352,8 @@ namespace g3cli
             }
         }
 
-        static double PolylinePointDistance(List<Vector3d> axis, Vector3d q)
-        {
-            double best = axis[0].Distance(q);
-            for (int i = 0; i + 1 < axis.Count; ++i) {
-                Vector3d a = axis[i], b = axis[i + 1], ab = b - a;
-                double l2 = ab.LengthSquared;
-                double t = l2 > 0 ? Math.Max(0, Math.Min(1, (q - a).Dot(ab) / l2)) : 0;
-                double d = (a + t * ab).Distance(q);
-                if (d < best) best = d;
-            }
-            return best;
-        }
+        const int MaxPrecheckSplits = 2048;
+        const double PassageBoundSafety = 0.999;    // matches PassageWrap.BoundSafety
 
         static JsonArray FormatPinResults(PassagePinResult[] results)
         {
@@ -394,10 +394,18 @@ namespace g3cli
             c.Params.Add(Deviation());
             c.Params.Add(SelfIntersections());
             c.Params.Add(Binary());
+            c.Params.Add(new Param("timeout_ms", ParamType.Integer,
+                "optional cooperative cancellation timeout in milliseconds (0 = no extra limit); over MCP the server's --timeout-ms still applies, the shorter one wins"));
             c.Run = args => {
-                MeshFiles.CheckWritable(args.String("output"));
-                List<PassagePin> pins = ParsePassagePins(args.String("pins"));
-                var pw = new PassageWrap((DMesh3)null);
+                string outputPath = args.String("output");
+                MeshFiles.CheckWritable(outputPath);
+                string pinsSpec = args.String("pins");
+                if (pinsSpec.StartsWith("@") && SamePath(pinsSpec.Substring(1), outputPath))
+                    throw new CommandException(ResultCodes.InvalidArguments, "'pins' file and 'output' must not be the same path");
+                List<PassagePin> pins = ParsePassagePins(pinsSpec);
+                var pw = new PassageWrap((DMesh3)null) {
+                    CancelF = () => args.Cancellation.IsCancellationRequested
+                };
                 pw.Pins.AddRange(pins);
                 if (args.Has("offset_ratio")) {
                     double r = Positive(args, "offset_ratio");
@@ -430,8 +438,10 @@ namespace g3cli
                 if (args.Has("pull_pinch_points"))
                     pw.PullPinchPoints = args.Bool("pull_pinch_points");
 
+                args.Cancellation.ThrowIfCancellationRequested();
                 var warnings = new List<string>();
                 DMesh3 input = MeshFiles.Read(args.String("input"), warnings);
+                args.Cancellation.ThrowIfCancellationRequested();
                 double diagonal = input.GetBounds().DiagonalLength;
                 if (!(diagonal > 0) || double.IsInfinity(diagonal))
                     throw new CommandException(ResultCodes.OperationFailed, "passage wrap failed: invalid_input: input has zero or non-finite extent",
@@ -441,21 +451,34 @@ namespace g3cli
                 if (pw.MaxAlphaLimit > 0 && pw.MaxAlphaLimit < minAllowedAlpha)
                     throw new CommandException(ResultCodes.InvalidArguments,
                         "'max_alpha_limit' with 'offset_ratio' and fallback steps falls below the CLI safety floor (alpha >= diag/1000, offset >= diag/100000)");
-                // Pre-check untrusted pins unconditionally (best-first PriorityQueue + isolated vertices): reject pins proved
-                // to be unblocked yet requiring alpha/offset below the CLI safety floor, while leaving any pin that may be
-                // blocked (lowest remaining bound <= pin.Radius) to PassageWrap's pin_blocked_by_input.
+                // Pre-check untrusted pins unconditionally (best-first PriorityQueue over triangles and a PointAABBTree3
+                // over isolated vertices): reject pins proved unblocked yet requiring alpha/offset below the CLI safety
+                // floor (matching PassageWrap.BoundSafety = 0.999), and refuse fail-closed if the split budget runs out
+                // without certifying clearance above the floor or proving the pin blocked.
                 {
-                    var preTree = new DMeshAABBTree3(input, true);
-                    var isolated = input.VertexIndices().Where(v => input.GetVtxEdgeCount(v) == 0).Select(v => input.GetVertex(v)).ToList();
-                    Func<Vector3d, double> distToInput = p => { preTree.FindNearestTriangle(p, out double d2); return Math.Sqrt(d2); };
+                    DMeshAABBTree3 preTree = input.TriangleCount > 0 ? new DMeshAABBTree3(input, true) : null;
+                    var isolatedMesh = new DMesh3();
+                    foreach (int v in input.VertexIndices())
+                        if (input.GetVtxEdgeCount(v) == 0) isolatedMesh.AppendVertex(input.GetVertex(v));
+                    PointAABBTree3 isolatedTree = isolatedMesh.VertexCount > 0 ? new PointAABBTree3(isolatedMesh, true) : null;
+                    Func<Vector3d, double> distToInput = p => {
+                        double d = double.MaxValue;
+                        if (preTree != null) {
+                            preTree.FindNearestTriangle(p, out double d2);
+                            d = Math.Sqrt(d2);
+                        }
+                        if (isolatedTree != null) {
+                            int vid = isolatedTree.FindNearestPoint(p, d);
+                            if (vid != DMesh3.InvalidID)
+                                d = Math.Min(d, isolatedMesh.GetVertex(vid).Distance(p));
+                        }
+                        return d;
+                    };
                     foreach (PassagePin pin in pins) {
                         double best = double.MaxValue;
-                        foreach (Vector3d q in isolated) {
-                            double d = PolylinePointDistance(pin.Axis, q);
-                            if (d < best) best = d;
-                        }
                         var vals = new double[pin.Axis.Count];
                         for (int i = 0; i < pin.Axis.Count; ++i) {
+                            if ((i & 63) == 0) args.Cancellation.ThrowIfCancellationRequested();
                             vals[i] = distToInput(pin.Axis[i]);
                             if (vals[i] < best) best = vals[i];
                         }
@@ -466,10 +489,17 @@ namespace g3cli
                         }
                         double minRemainingLb = best;
                         int splits = 0;
-                        while (pq.TryDequeue(out var seg, out double lb) && best > pin.Radius && splits < 2048) {
+                        bool budgetExhausted = false;
+                        while (pq.TryDequeue(out var seg, out double lb) && best > pin.Radius) {
+                            if ((splits & 63) == 0) args.Cancellation.ThrowIfCancellationRequested();
                             if (lb >= best) { minRemainingLb = Math.Min(minRemainingLb, best); break; }
-                            if (lb > pin.Radius && PassageWrap.MaxAlpha(lb, pin.Radius, pw.OffsetRatio, pw.PullPinchPoints) >= minAllowedAlpha) {
+                            if (lb > pin.Radius && PassageBoundSafety * PassageWrap.MaxAlpha(lb, pin.Radius, pw.OffsetRatio, pw.PullPinchPoints) >= minAllowedAlpha) {
                                 minRemainingLb = Math.Min(minRemainingLb, Math.Min(best, lb));
+                                break;
+                            }
+                            if (splits >= MaxPrecheckSplits) {
+                                budgetExhausted = true;
+                                minRemainingLb = Math.Min(minRemainingLb, lb);
                                 break;
                             }
                             double len = seg.a.Distance(seg.b);
@@ -488,7 +518,10 @@ namespace g3cli
                         }
                         if (pq.TryPeek(out _, out double peekLb))
                             minRemainingLb = Math.Min(minRemainingLb, peekLb);
-                        double upperAlpha = PassageWrap.MaxAlpha(best, pin.Radius, pw.OffsetRatio, pw.PullPinchPoints);
+                        if (best > pin.Radius && budgetExhausted)
+                            throw new CommandException(ResultCodes.InvalidArguments,
+                                "cannot certify the pin clearance within the pre-check budget (simplify the pin axis or pass a smaller pin radius)");
+                        double upperAlpha = PassageBoundSafety * PassageWrap.MaxAlpha(best, pin.Radius, pw.OffsetRatio, pw.PullPinchPoints);
                         if (upperAlpha > 0 && upperAlpha < minAllowedAlpha && minRemainingLb > pin.Radius)
                             throw new CommandException(ResultCodes.InvalidArguments, "pin clearance requires alpha/offset below the CLI safety floor (pass a smaller pin radius or smaller offset_ratio)");
                     }
@@ -518,7 +551,8 @@ namespace g3cli
                     throw new CommandException(ResultCodes.OperationFailed, "passage wrap failed: " + status + (pw.Error != null ? ": " + pw.Error : ""), errData);
                 }
 
-                MeshFiles.Write(args.String("output"), pw.Result, args.Bool("binary"), warnings: warnings);
+                args.Cancellation.ThrowIfCancellationRequested();
+                MeshFiles.Write(outputPath, pw.Result, args.Bool("binary"), warnings: warnings);
 
                 var o = new JsonObject() { ["input"] = args.String("input"), ["output"] = args.String("output") };
                 o["passage_status"] = status;
