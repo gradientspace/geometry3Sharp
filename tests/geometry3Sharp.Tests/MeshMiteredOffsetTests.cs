@@ -2091,6 +2091,119 @@ namespace geometry3Sharp.Tests
             AssertMatchesOracle(op.Result, ConvexPolytopeOracle.Shifted(planes, d), $"knife {dihedral} / {tilt}", 1e-6);
         }
 
+        [Theory]
+        [InlineData(2.0, 80.0, 3.0)] [InlineData(4.0, 85.0, 1.5)] [InlineData(10.0, 70.0, 1.5)]
+        public void ClampedKnifeCorners_WithoutANormalAxis_AreCappedAcrossTheNegatedEdgeSum(double dihedral, double tilt, double miterLimit)
+        {
+            // The corners of a knife edge (2 to 10 degrees) at an end cap tilted by 70 to 85 degrees: the sum of their face normals
+            // is no strict axis of the normal cone (some normal makes an angle of 90 degrees or more with it), so the clamp axis is
+            // the negated sum of the incident edge directions (step 3a, the second axis; the triangulation's edges count). A
+            // clamped corner is capped across that axis at MiterLimit d, so the result reaches exactly that far along it.
+            // (mutation shard mitered-offset-5: with the edge sum added instead of subtracted, the dual cone's axis caps it
+            // 5 to 8 % farther)
+            double h = 0.5 * dihedral * Math.PI / 180, t = tilt * Math.PI / 180;
+            var hs = new List<(Vector3d n, double b)> {
+                (new Vector3d(0, Math.Cos(h), Math.Sin(h)), 0), (new Vector3d(0, -Math.Cos(h), Math.Sin(h)), 0),
+                (-Vector3d.AxisZ, 1), (new Vector3d(Math.Cos(t), 0, Math.Sin(t)), 1), (-Vector3d.AxisX, 1) };
+            DMesh3 mesh = ConvexPolytopeOracle.Mesh(ConvexPolytopeOracle.Faces(hs));
+            double d = 0.02;
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = miterLimit };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "clamped knife");
+            int corners = 0;
+            foreach (int v in mesh.VertexIndices()) {
+                Vector3d p0 = mesh.GetVertex(v);
+                var normals = new List<Vector3d>();
+                var dirs = new List<Vector3d>();
+                foreach (int tri in mesh.VtxTrianglesItr(v)) {
+                    Vector3d n = mesh.GetTriNormal(tri);
+                    if (!normals.Any(m => m.Dot(n) > 1 - 1e-10)) normals.Add(n);
+                    Index3i tv = mesh.GetTriangle(tri);
+                    foreach (int w in new[] { tv.a, tv.b, tv.c }) {
+                        if (w == v) continue;
+                        Vector3d e = (mesh.GetVertex(w) - p0).Normalized;
+                        if (!dirs.Any(q => q.Dot(e) > 1 - 1e-10)) dirs.Add(e);
+                    }
+                }
+                Vector3d sum = Vector3d.Zero;
+                foreach (var n in normals) sum += n;
+                if (normals.All(n => sum.Normalized.Dot(n) > 1e-9))
+                    continue;       // (the normal sum is an axis: not one of these corners)
+                Vector3d axis = Vector3d.Zero;
+                foreach (var e in dirs) axis -= e;
+                axis = axis.Normalized;
+                Assert.True(normals.All(n => axis.Dot(n) > 1e-9), "the negated edge sum is a strict axis");
+                double reach = op.Result.Vertices().Where(p => (p - p0).Length < (miterLimit + 2) * d).Max(p => axis.Dot(p - p0));
+                Assert.True(Math.Abs(reach - miterLimit * d) <= 1e-9 * d, $"corner {p0}: reach {reach / d} d along the edge-sum axis, limit {miterLimit}");
+                corners++;
+            }
+            Assert.Equal(2, corners);
+        }
+
+        [Theory]
+        [InlineData(2.0, 1.5)] [InlineData(2.0, 3.0)] [InlineData(6.0, 2.0)]
+        public void ClampedKnifeEdgeEnd_CornerIsCutAcrossItsProtrudingVertex(double dihedral, double miterLimit)
+        {
+            // A knife edge along x (dihedral 2 to 6 degrees) ends at the face x = -1. Its edge wedge is bevel-clamped at MiterLimit d
+            // above the edge (z); its corner piece at v = (-1, 0, 0), before the final clamp (step 6), reaches past the end face to
+            // the vertices p = (-d, +-y, MiterLimit d) - v: the end face's offset plane, a knife face's offset plane and the bevel
+            // (y = (d - MiterLimit d sin h) / cos h). The corner's apex lies far outside the clipping box (miter about 1 / sin h),
+            // so neither the axis cap nor the oblique caps (steps 3a, 3b) apply, and step 6 cuts the corner at MiterLimit d across
+            // the direction u of p. Along u the result then reaches max(MiterLimit d, u . w), w = (0, +-y, MiterLimit d) the end
+            // corner of the edge's own bevel, not |p|. (mutation shard mitered-offset-5: without step 6 the corner keeps p, up to
+            // 0.43 d farther)
+            double h = 0.5 * dihedral * Math.PI / 180;
+            var hs = new List<(Vector3d n, double b)> {
+                (new Vector3d(0, Math.Cos(h), Math.Sin(h)), 0), (new Vector3d(0, -Math.Cos(h), Math.Sin(h)), 0),
+                (-Vector3d.AxisZ, 1), (Vector3d.AxisX, 1), (-Vector3d.AxisX, 1) };
+            DMesh3 mesh = ConvexPolytopeOracle.Mesh(ConvexPolytopeOracle.Faces(hs));
+            double d = 0.02;
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = miterLimit };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "clamped knife end");
+            Vector3d v = new Vector3d(-1, 0, 0);
+            double y = (d - miterLimit * d * Math.Sin(h)) / Math.Cos(h);
+            foreach (double s in new[] { 1.0, -1.0 }) {
+                Vector3d p = new Vector3d(-d, s * y, miterLimit * d), w = new Vector3d(0, s * y, miterLimit * d);
+                Assert.True(p.Length > miterLimit * d * 1.1, "the corner protrudes past the limit before step 6");
+                Vector3d u = p.Normalized;
+                double expected = Math.Max(miterLimit * d, u.Dot(w));
+                double reach = op.Result.Vertices().Where(q => (q - v).Length < 4 * miterLimit * d).Max(q => u.Dot(q - v));
+                Assert.True(Math.Abs(reach - expected) <= 1e-9 * d, $"side {s}: reach {reach / d} d along u, expected {expected / d} d (|p| = {p.Length / d} d)");
+            }
+        }
+
+        [Fact]
+        public void BoxWithSplitEdges_MidEdgeVertices_GetNoCornerPiece()
+        {
+            // Every edge of the box [-1, 1]^3 split at its midpoint: the new vertex has four triangles and two convex edges, but only
+            // two face planes, so it gets no corner piece. PolyhedraCount counts a prism per triangle, a wedge per convex edge and a
+            // corner piece per vertex with three or more face planes, and the result is the cube of side 2 + 2 d (miter sqrt 3 below
+            // the limit). (mutation shard mitered-offset-5: a corner reported as emitted for two face planes counts 12 more)
+            var hs = new List<(Vector3d n, double b)> {
+                (Vector3d.AxisX, 1), (-Vector3d.AxisX, 1), (Vector3d.AxisY, 1), (-Vector3d.AxisY, 1), (Vector3d.AxisZ, 1), (-Vector3d.AxisZ, 1) };
+            DMesh3 mesh = ConvexPolytopeOracle.Mesh(ConvexPolytopeOracle.Faces(hs));
+            bool convex(int e) { Index2i t = mesh.GetEdgeT(e); return mesh.GetTriNormal(t.a).Dot(mesh.GetTriNormal(t.b)) < 0.5; }
+            foreach (int e in mesh.EdgeIndices().Where(convex).ToList())
+                Assert.Equal(MeshResult.Ok, mesh.SplitEdge(e, out _));
+            int convexEdges = mesh.EdgeIndices().Count(convex);
+            int corners = mesh.VertexIndices().Count(v => {
+                var normals = new List<Vector3d>();
+                foreach (int t in mesh.VtxTrianglesItr(v)) {
+                    Vector3d n = mesh.GetTriNormal(t);
+                    if (!normals.Any(m => m.Dot(n) > 1 - 1e-10)) normals.Add(n);
+                }
+                return normals.Count >= 3;
+            });
+            Assert.Equal((36, 24, 8), (mesh.TriangleCount, convexEdges, corners));
+            double d = 0.1;
+            var op = new MeshMiteredOffset { Mesh = mesh, Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d, MiterLimit = 4 };
+            Assert.True(op.Compute(), op.Error);
+            AssertClean(op.Result, "split box");
+            Assert.Equal(mesh.TriangleCount + convexEdges + corners, op.PolyhedraCount);
+            Assert.Equal(Math.Pow(2 + 2 * d, 3), Volume(op.Result), 9);
+        }
+
         [Fact]
         public void ReflexSolidAndWedgeAroundOneEdge_Inward_IsTheSumOfTheInsets()
         {
