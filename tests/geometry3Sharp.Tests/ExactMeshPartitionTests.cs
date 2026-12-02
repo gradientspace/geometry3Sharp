@@ -3010,6 +3010,7 @@ namespace geometry3Sharp.Tests
                 c = Y.CompareTo(o.Y);
                 return c != 0 ? c : Z.CompareTo(o.Z);
             }
+            public override string ToString() => $"(0x{X:X16}, 0x{Y:X16}, 0x{Z:X16})";
         }
 
         struct BitTriKey : IComparable<BitTriKey>
@@ -3027,6 +3028,7 @@ namespace geometry3Sharp.Tests
                 c = B.CompareTo(o.B);
                 return c != 0 ? c : C.CompareTo(o.C);
             }
+            public override string ToString() => $"[{BackMat},{FrontMat} {A} {B} {C}]";
         }
 
         static DMesh3 MakeExactBox2079(Vector3d min, Vector3d max)
@@ -3182,6 +3184,8 @@ namespace geometry3Sharp.Tests
             foreach (int m in bSame.MaterialIds) {
                 DMesh3 ex = bSame.ExtractMaterial(m);
                 Assert.True(ex.IsClosed());
+                // FindDefects(ex) uses the combined bounding-box diagonal across disjoint components;
+                // per-component degenerate-triangle cleanliness is checked by NotCleanReason(comp) below.
                 Assert.Equal(MeshRobustRepair.Defects.None,
                     MeshRobustRepair.FindDefects(ex) & ~MeshRobustRepair.Defects.DegenerateTriangles);
                 foreach (DMesh3 comp in MeshConnectedComponents.Separate(ex))
@@ -3556,6 +3560,127 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(mergedVerts[0]);
             Assert.Contains(2, mergedVerts[0]);
             Assert.Contains(1, mergedVerts[0]);
+        }
+
+        [Fact]
+        public void Issue2079_Stage1AndPolicyR2Cap_SmallComponentNotRelaxedByHugeDisjointComponent()
+        {
+            // Component 0 (compDiag = sqrt(3) ~ 1.732): unit cube [0,1]^3 unioned with a small protrusion
+            // [0.25, 0.25 + 1e-3]^2 x [0.5, 1.0 + 1e-10] on the same material (single sheet (0,1), so all
+            // protrusion vertices are non-seam interior vertices). Its 4 vertical side walls have area
+            // 5e-14 < 1e-12 * 3 = 3e-12 (degenerate) and shortest edge length 1e-10.
+            // With RoundingMaxDisplacement = 1e-11:
+            //   - Component 0 cap = max(1e-11 * 1.732, 256 * ulp(1)) ~ 1.732e-11 < 1e-10 (cannot collapse).
+            //   - Huge disjoint Component 1 [1e4, 2e4]^3 cap = 1e-11 * 1.732e4 ~ 1.732e-7 >> 1e-10.
+            // Neither Stage 1 (cDiag = compDiag[compId]) nor Policy R2 (vert_d2_bound) may relax Component 0's
+            // displacement cap to Component 1's scale.
+            Func<int[], int> rule = occ => {
+                if (occ[0] != 0 || occ[1] != 0) return 1;
+                if (occ.Length > 2 && occ[2] != 0) return 2;
+                return 0;
+            };
+
+            List<DMesh3> BuildSmallProtrusion() => new List<DMesh3> {
+                MakeExactBox2079(new Vector3d(0.0, 0.0, 0.0), new Vector3d(1.0, 1.0, 1.0)),
+                MakeExactBox2079(new Vector3d(0.25, 0.25, 0.5), new Vector3d(0.25 + 1e-3, 0.25 + 1e-3, 1.0 + 1e-10))
+            };
+
+            // Positive control: relaxing RoundingMaxDisplacement to 1e-8 (cap ~ 1.732e-8 >> 1e-10) repairs cleanly in Stage 1.
+            var partRelaxed = new ExactMeshPartition(BuildSmallProtrusion()) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 1e-8
+            };
+            Assert.True(partRelaxed.Compute(), partRelaxed.Error);
+            Assert.True(partRelaxed.RoundingClean);
+            Assert.True(!partRelaxed.Counts.TryGetValue("partition_stage1_unclean_sheets", out long relaxedUnclean) || relaxedUnclean == 0);
+
+            // Component 0 alone under tight cap 1e-11: Stage 1 and Policy R2 both refuse to exceed cap0 (~1.732e-11 < 1e-10).
+            var partAlone = new ExactMeshPartition(BuildSmallProtrusion()) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 1e-11
+            };
+            Assert.True(partAlone.Compute(), partAlone.Error);
+            Assert.False(partAlone.RoundingClean);
+            Assert.True(partAlone.Counts.TryGetValue("partition_stage1_unclean_sheets", out long aloneUnclean) && aloneUnclean >= 1);
+
+            // Combined with huge disjoint Component 1 [1e4, 2e4]^3 (cap1 ~ 1.732e-7 >> 1e-10):
+            // Stage 1 must still leave Component 0 unclean (kills Stage 1 global maxCompDiag mutant),
+            // Policy R2 must still refuse (kills vert_d2_bound global maxCompDiag mutant),
+            // and Component 0 output must stay bit-identical to partAlone.
+            var combined = BuildSmallProtrusion();
+            combined.Add(MakeExactBox2079(new Vector3d(1e4, 1e4, 1e4), new Vector3d(2e4, 2e4, 2e4)));
+            var partCombined = new ExactMeshPartition(combined) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 1e-11
+            };
+            Assert.True(partCombined.Compute(), partCombined.Error);
+            Assert.False(partCombined.RoundingClean);
+            Assert.True(partCombined.Counts.TryGetValue("partition_stage1_unclean_sheets", out long combUnclean) && combUnclean >= 1);
+            AssertRegionBitIdentical(partAlone, partCombined, p => p.x <= 10.0);
+        }
+
+        [Fact]
+        public void Issue2079_VertD2Bound_UsesOwnComponentDiagAndMaxAbs()
+        {
+            const System.Reflection.BindingFlags NPInst =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags NPStatic =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+
+            var tPart = typeof(ExactMeshPartition);
+            var miBound = tPart.GetMethod("vert_d2_bound", NPInst);
+            var miWithin = tPart.GetMethod("within_orig_bounds", NPInst);
+            var miUlp = tPart.GetMethod("ulp_exact", NPStatic);
+            Assert.NotNull(miBound);
+            Assert.NotNull(miWithin);
+            Assert.NotNull(miUlp);
+
+            var vComp = new int[] { 0, 1 };
+            var compDiag = new double[] { 1.0, 1e6 };
+            var compMaxAbs = new double[] { 1.0, 2e6 };
+            var origPos = new Vector3d[] { new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5e6, 0.0, 0.0) };
+            var mergedVerts = new List<int>[2];
+
+            // Default RoundingMaxDisplacement = 1e-5: relative term dominates for both components.
+            var part = new ExactMeshPartition(Array.Empty<DMesh3>()) { RoundingMaxDisplacement = 1e-5 };
+            double ulp0 = (double)miUlp.Invoke(null, new object[] { compMaxAbs[0] });
+            double ulp1 = (double)miUlp.Invoke(null, new object[] { compMaxAbs[1] });
+            double expected0 = MathUtil.MaxExact(1e-5 * compDiag[0], 256.0 * ulp0);
+            double expected1 = MathUtil.MaxExact(1e-5 * compDiag[1], 256.0 * ulp1);
+
+            double b0 = (double)miBound.Invoke(part, new object[] { 0, vComp, compMaxAbs, compDiag });
+            double b1 = (double)miBound.Invoke(part, new object[] { 1, vComp, compMaxAbs, compDiag });
+            Assert.Equal(BitConverter.DoubleToInt64Bits(expected0), BitConverter.DoubleToInt64Bits(b0));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(expected1), BitConverter.DoubleToInt64Bits(b1));
+
+            // A 1e-3 move exceeds component 0's 1e-5 bound (must reject) but fits component 1's 10.0 bound (must accept).
+            bool ok0 = (bool)miWithin.Invoke(part, new object[] {
+                0, origPos[0] + new Vector3d(1e-3, 0, 0), origPos, vComp, compMaxAbs, compDiag, mergedVerts
+            });
+            bool ok1 = (bool)miWithin.Invoke(part, new object[] {
+                1, origPos[1] + new Vector3d(1e-3, 0, 0), origPos, vComp, compMaxAbs, compDiag, mergedVerts
+            });
+            Assert.False(ok0);
+            Assert.True(ok1);
+
+            // With RoundingMaxDisplacement = 0: ulp term governs and must use each component's own compMaxAbs.
+            part.RoundingMaxDisplacement = 0.0;
+            double b0Ulp = (double)miBound.Invoke(part, new object[] { 0, vComp, compMaxAbs, compDiag });
+            double b1Ulp = (double)miBound.Invoke(part, new object[] { 1, vComp, compMaxAbs, compDiag });
+            Assert.Equal(BitConverter.DoubleToInt64Bits(256.0 * ulp0), BitConverter.DoubleToInt64Bits(b0Ulp));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(256.0 * ulp1), BitConverter.DoubleToInt64Bits(b1Ulp));
         }
     }
 }
