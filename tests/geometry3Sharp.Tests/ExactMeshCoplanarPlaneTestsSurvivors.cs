@@ -593,29 +593,24 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void VerifyIntegrity_LeftPNotLexBeforeRightP_IncludingPointZero_FailsWithExactMessage()
         {
-            int badTrap = -1;
             string err = Fails((map, act) => {
-                badTrap = act[0];
+                int badTrap = act[0];
                 // Force both LeftP == 0 and RightP == 0 (point ID 0) so LeftP >= 0 and RightP >= 0 boundaries are both exercised
                 SetTrapField(map, badTrap, "LeftP", 0);
                 SetTrapField(map, badTrap, "RightP", 0);
             }, out bool ok);
             Assert.False(ok);
-            Assert.Equal("Trapezoid " + badTrap + " does not satisfy LeftP <_lex RightP.", err);
+            Assert.Equal("Trapezoid does not satisfy LeftP <_lex RightP.", err);
         }
 
         [Fact]
         public void VerifyIntegrity_TriangleOwnershipMismatch_FailsWithExactMessage()
         {
-            int badTrap = -1;
-            int expectedTri = -1;
             string err = Fails((map, act) => {
-                badTrap = act[0];
-                expectedTri = (int)GetTrapField(map, badTrap, "TriangleId");
-                SetTrapField(map, badTrap, "TriangleId", 987654);
+                SetTrapField(map, act[0], "TriangleId", 987654);
             }, out bool ok);
             Assert.False(ok);
-            Assert.Equal("Trapezoid " + badTrap + " has mismatched top/bottom triangle ownership (" + expectedTri + " vs " + expectedTri + ").", err);
+            Assert.Equal("Trapezoid has mismatched top/bottom triangle ownership.", err);
         }
 
         [Theory]
@@ -625,9 +620,8 @@ namespace geometry3Sharp.Tests
         [InlineData(3)]   // another trapezoid's leaf (wrong Ref)
         public void VerifyIntegrity_BadLeafBackPointer_FailsWithExactMessage(int variant)
         {
-            int badTrap = -1;
             string err = Fails((map, act) => {
-                badTrap = act[0];
+                int badTrap = act[0];
                 int v;
                 if (variant == 0) v = -1;
                 else if (variant == 1) v = map.NodeCount;
@@ -636,7 +630,7 @@ namespace geometry3Sharp.Tests
                 SetTrapField(map, badTrap, "LeafNode", v);
             }, out bool ok);
             Assert.False(ok);
-            Assert.Equal("Trapezoid " + badTrap + " leaf back-pointer is invalid.", err);
+            Assert.Equal("Trapezoid leaf back-pointer is invalid.", err);
         }
 
         [Theory]
@@ -650,9 +644,8 @@ namespace geometry3Sharp.Tests
         [InlineData("LowerLeft", false, 1)]
         public void VerifyIntegrity_BadInactiveOrOutOfRangeNeighbor_FailsWithExactMessage(string field, bool right, int variant)
         {
-            int badTrap = -1;
-            int badNb = -1;
             string err = Fails((map, act) => {
+                int badTrap = -1;
                 // Find an active trapezoid whose target slot is currently -1 so overwriting it does not break an earlier trapezoid's back-pointer.
                 foreach (int t in act) {
                     if ((int)GetTrapField(map, t, field) == -1) {
@@ -661,12 +654,12 @@ namespace geometry3Sharp.Tests
                     }
                 }
                 Assert.True(badTrap >= 0);
-                badNb = variant == 0 ? TrapCount(map) : 0; // trap 0 is always split/inactive on Grid2
+                int badNb = variant == 0 ? TrapCount(map) : 0; // trap 0 is always split/inactive on Grid2
                 SetTrapField(map, badTrap, field, badNb);
             }, out bool ok);
             Assert.False(ok);
             Assert.Equal(
-                "Trapezoid " + badTrap + (right ? " references inactive right neighbor " : " references inactive left neighbor ") + badNb + ".",
+                right ? "Trapezoid references inactive right neighbor." : "Trapezoid references inactive left neighbor.",
                 err);
         }
 
@@ -677,8 +670,6 @@ namespace geometry3Sharp.Tests
         [InlineData("LowerLeft", false)]
         public void VerifyIntegrity_NeighborDoesNotPointBack_FailsWithExactMessage(string field, bool right)
         {
-            int badTrap = -1;
-            int badNb = -1;
             string err = Fails((map, act) => {
                 // Choose an active trapezoid a whose target slot is currently -1, and an active trapezoid b != a that does not link back to a.
                 foreach (int a in act) {
@@ -690,8 +681,6 @@ namespace geometry3Sharp.Tests
                             ? ((int)GetTrapField(map, b, "UpperLeft") == a || (int)GetTrapField(map, b, "LowerLeft") == a)
                             : ((int)GetTrapField(map, b, "UpperRight") == a || (int)GetTrapField(map, b, "LowerRight") == a);
                         if (back) continue;
-                        badTrap = a;
-                        badNb = b;
                         SetTrapField(map, a, field, b);
                         return;
                     }
@@ -700,7 +689,7 @@ namespace geometry3Sharp.Tests
             }, out bool ok);
             Assert.False(ok);
             Assert.Equal(
-                "Trapezoid " + badTrap + (right ? " right neighbor " : " left neighbor ") + badNb + " does not point back.",
+                right ? "Trapezoid right neighbor does not point back." : "Trapezoid left neighbor does not point back.",
                 err);
         }
 
@@ -709,10 +698,9 @@ namespace geometry3Sharp.Tests
         {
             Setup(out ExactMeshArrangement arr, out CoplanarEmbeddingResult emb);
             CoplanarTrapMap map = CoplanarTrapMap.Build(arr, emb);
-            int actual = map.TrapezoidCount;
-            SetBacking(map, "TrapezoidCount", actual + 1);
+            SetBacking(map, "TrapezoidCount", map.TrapezoidCount + 1);
             Assert.False(map.VerifyIntegrity(arr, out string err));
-            Assert.Equal("Active trapezoid count mismatch (" + actual + " vs " + (actual + 1) + ").", err);
+            Assert.Equal("Active trapezoid count mismatch.", err);
         }
 
         [Fact]
@@ -720,10 +708,9 @@ namespace geometry3Sharp.Tests
         {
             Setup(out ExactMeshArrangement arr, out CoplanarEmbeddingResult emb);
             CoplanarTrapMap map = CoplanarTrapMap.Build(arr, emb);
-            int actual = map.MaxDepth;
-            SetBacking(map, "MaxDepth", actual + 1);
+            SetBacking(map, "MaxDepth", map.MaxDepth + 1);
             Assert.False(map.VerifyIntegrity(arr, out string err));
-            Assert.Equal("DAG MaxDepth mismatch (" + actual + " vs " + (actual + 1) + ").", err);
+            Assert.Equal("DAG MaxDepth mismatch.", err);
         }
     }
 }
