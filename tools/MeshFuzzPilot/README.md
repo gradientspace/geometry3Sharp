@@ -133,7 +133,7 @@ of every input that gives a finding or an exception: a smoke test without covera
 +-150 (one in eight of those at the edges, +-100 .. +-150) and one time in four anywhere in [-1022, 1023]. Inside a module's
 supported range every claim applies. Outside it only the second property is judged, by the operation's own range (the table
 in QA.md 2.5a): `robust-repair` (outside [2^-200, 2^400] or an extent below 2^-40 of the largest magnitude) must return false,
-`alpha-wrap` (outside [2^-128, 2^128], or an extent below
+`alpha-wrap` (largest coordinate outside [2^-128, 2^128], any subnormal coordinate, or an extent below
 2^-40 of the largest magnitude) must return `InvalidInput`; `rounding-repair` and the Boolean operations are judged as always (the rounding repair has its range check since #593: outside it `Apply()` is false and not clean; the exact arrangement has
 no range; `RoundingClean` must not be claimed where the rounding result is not clean). Inputs recorded before this change decode
 to other cases: the hex reproducers of FINDINGS.md belong to the earlier decoder (`dump` of an old file shows what it was).

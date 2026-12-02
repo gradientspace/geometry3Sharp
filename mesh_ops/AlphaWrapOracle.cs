@@ -66,11 +66,49 @@ namespace gs
                 primBox[k] = b;
                 Bounds.Contain(b);
                 if (kind[k] == 2)
-                    pn[k] = Unit((pb[k] - pa[k]).Cross(pc[k] - pa[k]));
+                    pn[k] = Unit(SafeCross(pb[k] - pa[k], pc[k] - pa[k]));
                 if (kind[k] == 0) Points++; else if (kind[k] == 1) Segments++; else Triangles++;
             }
             if (n > 0)
                 build();
+        }
+
+        const double SafeScaleLo = 6.2230152778611417e-61;  // 2^-200
+        const double SafeScaleHi = 1.6069380442589903e60;   // 2^200
+
+        // exact power-of-two factor(s) bringing finite m > 0 into [1, 2): (v * s1) * s2 is bit-exact for every finite double
+        static void pow2_normalize(double m, out double s1, out double s2)
+        {
+            long bits = BitConverter.DoubleToInt64Bits(m);
+            int exp = (int)((bits >> 52) & 0x7FF) - 1023;
+            if (exp == -1023) {
+                s1 = 18014398509481984.0;   // 2^54: lifts any subnormal into normal range
+                long nbits = BitConverter.DoubleToInt64Bits(m * s1);
+                int nexp = (int)((nbits >> 52) & 0x7FF) - 1023;
+                s2 = BitConverter.Int64BitsToDouble((long)(1023 - nexp) << 52);
+            } else if (exp > 1022) {
+                s1 = 0.5;
+                s2 = BitConverter.Int64BitsToDouble((long)(1023 - (exp - 1)) << 52);
+            } else {
+                s1 = 1.0;
+                s2 = BitConverter.Int64BitsToDouble((long)(1023 - exp) << 52);
+            }
+        }
+
+        // direction of u x v without intermediate underflow or overflow (preserves the sign of dot products)
+        static Vector3d SafeCross(Vector3d u, Vector3d v)
+        {
+            double mu = u.MaxAbs, mv = v.MaxAbs;
+            if (!(mu > 0) || !(mv > 0) || double.IsInfinity(mu) || double.IsInfinity(mv)) return Vector3d.Zero;
+            if (mu < SafeScaleLo || mu > SafeScaleHi) {
+                pow2_normalize(mu, out double s1, out double s2);
+                u = (u * s1) * s2;
+            }
+            if (mv < SafeScaleLo || mv > SafeScaleHi) {
+                pow2_normalize(mv, out double s1, out double s2);
+                v = (v * s1) * s2;
+            }
+            return u.Cross(v);
         }
 
         /// <summary>
@@ -89,12 +127,22 @@ namespace gs
 
         static void add_triangle(Vector3d a, Vector3d b, Vector3d c, List<Vector3d> la, List<Vector3d> lb, List<Vector3d> lc, List<byte> lk)
         {
-            double lab = a.DistanceSquared(b), lbc = b.DistanceSquared(c), lca = c.DistanceSquared(a);
-            double lmax = Math.Max(lab, Math.Max(lbc, lca));
-            double n2 = (b - a).Cross(c - a).LengthSquared;
-            if (lmax == 0) {
+            Vector3d ab = b - a, bc = c - b, ac = c - a;
+            double m = Math.Max(ab.MaxAbs, Math.Max(bc.MaxAbs, ac.MaxAbs));
+            if (!(m > 0) || double.IsInfinity(m)) {
                 la.Add(a); lb.Add(a); lc.Add(a); lk.Add(0);
-            } else if (n2 <= 1e-28 * lmax * lmax) {
+                return;
+            }
+            if (m < SafeScaleLo || m > SafeScaleHi) {
+                pow2_normalize(m, out double s1, out double s2);
+                ab = (ab * s1) * s2;
+                bc = (bc * s1) * s2;
+                ac = (ac * s1) * s2;
+            }
+            double lab = ab.LengthSquared, lbc = bc.LengthSquared, lca = ac.LengthSquared;
+            double lmax = Math.Max(lab, Math.Max(lbc, lca));
+            double n2 = ab.Cross(ac).LengthSquared;
+            if (n2 <= 1e-28 * lmax * lmax) {
                 // (height below 1e-14 of the longest edge: a segment, the geometry changes by less than that)
                 Vector3d p = a, q = b;
                 if (lbc == lmax) { p = b; q = c; } else if (lca == lmax) { p = c; q = a; }
@@ -147,17 +195,29 @@ namespace gs
 
         void set_slab(int node, int start, int count, AxisAlignedBox3d box)
         {
+            double maxEdge = 0;
+            for (int k = start; k < start + count; ++k) {
+                int i = order[k];
+                if (kind[i] != 2) continue;
+                double e = Math.Max((pb[i] - pa[i]).MaxAbs, (pc[i] - pa[i]).MaxAbs);
+                if (e > maxEdge) maxEdge = e;
+            }
+            bool scale = maxEdge > 0 && (maxEdge < SafeScaleLo || maxEdge > SafeScaleHi);
+            double s1 = 1.0, s2 = 1.0;
+            if (scale) pow2_normalize(maxEdge, out s1, out s2);
             Vector3d n = Vector3d.Zero, first = Vector3d.Zero;
             for (int k = start; k < start + count; ++k) {
                 int i = order[k];
                 if (kind[i] != 2) continue;
-                Vector3d w = (pb[i] - pa[i]).Cross(pc[i] - pa[i]);     // area weighted
+                Vector3d e1 = pb[i] - pa[i], e2 = pc[i] - pa[i];
+                if (scale) { e1 = (e1 * s1) * s2; e2 = (e2 * s1) * s2; }
+                Vector3d w = e1.Cross(e2);     // area weighted
                 if (first == Vector3d.Zero) first = w;
                 n += (w.Dot(first) < 0) ? -w : w;                  // (soups: orientations are arbitrary)
             }
-            double len = n.Length;
-            if (len > 0) {
-                n /= len;
+            Vector3d un = Unit(n);
+            if (un != Vector3d.Zero) {
+                n = un;
             } else {
                 Vector3d e = box.Diagonal;
                 n = (e.x <= e.y && e.x <= e.z) ? Vector3d.AxisX : (e.y <= e.z ? Vector3d.AxisY : Vector3d.AxisZ);
@@ -232,6 +292,17 @@ namespace gs
         internal static Vector3d ClosestOnSegment(Vector3d p, Vector3d a, Vector3d b)
         {
             Vector3d ab = b - a;
+            double m = ab.MaxAbs;
+            if (!(m > 0)) return a;
+            if (m < SafeScaleLo || m > SafeScaleHi) {
+                pow2_normalize(m, out double s1, out double s2);
+                Vector3d abS = (ab * s1) * s2;
+                double l2s = abS.LengthSquared;
+                double ts = (((p - a).Dot(abS) / l2s) * s1) * s2;
+                if (ts <= 0) return a;
+                if (ts >= 1) return b;
+                return double.IsNaN(ts) ? a : a + ts * ab;
+            }
             double l2 = ab.LengthSquared;
             if (l2 == 0) return a;
             double t = (p - a).Dot(ab) / l2;
@@ -244,28 +315,122 @@ namespace gs
         internal static Vector3d ClosestOnTriangle(Vector3d p, Vector3d a, Vector3d b, Vector3d c)
         {
             Vector3d ab = b - a, ac = c - a, ap = p - a;
+            double eMax = Math.Max(ab.MaxAbs, ac.MaxAbs);
+            if (!(eMax > 0)) return a;
+            double allMax = Math.Max(eMax, ap.MaxAbs);
+            if (eMax < SafeScaleLo || allMax > SafeScaleHi || allMax > 1e8 * eMax)
+                return closest_on_triangle_scaled(p, a, b, c, ab, ac, ap, eMax);
             double d1 = ab.Dot(ap), d2 = ac.Dot(ap);
             if (d1 <= 0 && d2 <= 0) return a;
             Vector3d bp = p - b;
             double d3 = ab.Dot(bp), d4 = ac.Dot(bp);
             if (d3 >= 0 && d4 <= d3) return b;
             double vc = d1 * d4 - d3 * d2;
-            if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + (d1 / (d1 - d3)) * ab;
+            if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+                double den = d1 - d3;
+                return den > 0 ? a + (d1 / den) * ab : closest_on_triangle_scaled(p, a, b, c, ab, ac, ap, eMax);
+            }
             Vector3d cp = p - c;
             double d5 = ab.Dot(cp), d6 = ac.Dot(cp);
             if (d6 >= 0 && d5 <= d6) return c;
             double vb = d5 * d2 - d1 * d6;
-            if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + (d2 / (d2 - d6)) * ac;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+                double den = d2 - d6;
+                return den > 0 ? a + (d2 / den) * ac : closest_on_triangle_scaled(p, a, b, c, ab, ac, ap, eMax);
+            }
             double va = d3 * d6 - d5 * d4;
-            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
-            double denom = 1.0 / (va + vb + vc);
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+                double den = (d4 - d3) + (d5 - d6);
+                return den > 0 ? b + ((d4 - d3) / den) * (c - b) : closest_on_triangle_scaled(p, a, b, c, ab, ac, ap, eMax);
+            }
+            double s = va + vb + vc;
+            if (!(s >= MinNormal))
+                return closest_on_triangle_scaled(p, a, b, c, ab, ac, ap, eMax);
+            double denom = 1.0 / s;
             return a + ab * (vb * denom) + ac * (vc * denom);
+        }
+
+        static Vector3d closest_on_triangle_scaled(Vector3d p, Vector3d a, Vector3d b, Vector3d c,
+            Vector3d ab, Vector3d ac, Vector3d ap, double eMax)
+        {
+            if (double.IsInfinity(eMax))
+                return a;
+            pow2_normalize(eMax, out double s1, out double s2);
+            Vector3d abS = (ab * s1) * s2, acS = (ac * s1) * s2;
+            double u = abS.Dot(ap), v = acS.Dot(ap);
+            double d1 = (u * s1) * s2, d2 = (v * s1) * s2;
+            // any interior point has |d1|, |d2| <= max(e00, |e01|, e11) <= 12; beyond 100 edge lengths the closest point lies on the boundary
+            if (!MathUtil.IsFinite(d1) || !MathUtil.IsFinite(d2) || Math.Abs(d1) > 100 || Math.Abs(d2) > 100)
+                return pick_closest(p, ClosestOnSegment(p, a, b), ClosestOnSegment(p, b, c), ClosestOnSegment(p, c, a));
+            double e00 = abS.LengthSquared, e01 = abS.Dot(acS), e11 = acS.LengthSquared;
+            if (d1 <= 0 && d2 <= 0) return a;
+            double d3 = d1 - e00, d4 = d2 - e01;
+            if (d3 >= 0 && d4 <= d3) return b;
+            double vc = e00 * d2 - e01 * d1;
+            if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+                double den = d1 - d3;
+                return den > 0 ? a + (d1 / den) * ab : a;
+            }
+            double d5 = d1 - e01, d6 = d2 - e11;
+            if (d6 >= 0 && d5 <= d6) return c;
+            double vb = e11 * d1 - e01 * d2;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+                double den = d2 - d6;
+                return den > 0 ? a + (d2 / den) * ac : a;
+            }
+            double det = e00 * e11 - e01 * e01;
+            double va = det - vb - vc;
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+                double den = (d4 - d3) + (d5 - d6);
+                return den > 0 ? b + ((d4 - d3) / den) * (c - b) : b;
+            }
+            if (!(det > 0) || vb < 0 || vc < 0 || vb + vc > det)
+                return pick_closest(p, ClosestOnSegment(p, a, b), ClosestOnSegment(p, b, c), ClosestOnSegment(p, c, a));
+            return a + ab * (vb / det) + ac * (vc / det);
+        }
+
+        static Vector3d pick_closest(Vector3d p, Vector3d q0, Vector3d q1, Vector3d q2)
+        {
+            return closer_of(p, closer_of(p, q0, q1), q2);
+        }
+
+        // returns b if |p - b| < |p - a|, breaking floating-point distance ties (when |b - a| < ulp(|p - a|))
+        // via |p - a|^2 - |p - b|^2 = 2 * (b - a) . (0.5 * (p - a) + 0.5 * (p - b)) > 0
+        static Vector3d closer_of(Vector3d p, Vector3d a, Vector3d b)
+        {
+            double da = safe_dist_key(p - a), db = safe_dist_key(p - b);
+            if (db < da) return b;
+            if (da < db) return a;
+            Vector3d diff = b - a;
+            double md = diff.MaxAbs;
+            if (!(md > 0) || double.IsInfinity(md)) return a;
+            Vector3d sum = 0.5 * (p - a) + 0.5 * (p - b);
+            double ms = sum.MaxAbs;
+            if (!(ms > 0) || double.IsInfinity(ms)) return a;
+            if (md < SafeScaleLo || md > SafeScaleHi) {
+                pow2_normalize(md, out double s1, out double s2);
+                diff = (diff * s1) * s2;
+            }
+            if (ms < SafeScaleLo || ms > SafeScaleHi) {
+                pow2_normalize(ms, out double s1, out double s2);
+                sum = (sum * s1) * s2;
+            }
+            return diff.Dot(sum) > 0 ? b : a;
+        }
+
+        static double safe_dist_key(Vector3d d)
+        {
+            double m = d.MaxAbs;
+            if (!(m > 0)) return 0;
+            if (m >= SafeScaleLo && m <= SafeScaleHi) return d.Length;
+            Vector3d s = d / m;
+            return m * s.Length;
         }
 
         // x on the plane of the triangle: inside or on its edges
         static bool in_triangle(Vector3d x, Vector3d a, Vector3d b, Vector3d c, Vector3d n)
         {
-            return (b - a).Cross(x - a).Dot(n) >= 0 && (c - b).Cross(x - b).Dot(n) >= 0 && (a - c).Cross(x - c).Dot(n) >= 0;
+            return SafeCross(b - a, x - a).Dot(n) >= 0 && SafeCross(c - b, x - b).Dot(n) >= 0 && SafeCross(a - c, x - c).Dot(n) >= 0;
         }
 
 
@@ -298,7 +463,7 @@ namespace gs
         struct Tet
         {
             public Vector3d V0, V1, V2, V3;
-            public Vector3d N0, N1, N2, N3;      // face normals (not normalized)
+            public Vector3d N0, N1, N2, N3;      // face normals (normalized only when |N|^2 would underflow or overflow)
             // per face normal N(f): the projections of the vertices, min and max, computed as separated() computes them;
             // |N(f)|^2 and margin^2 |N(f)|^2 as separated() computes them, NaN for a zero normal
             public Vector4d TMin, TMax, L2, Gap2;
@@ -308,7 +473,7 @@ namespace gs
             public Tet(Vector3d a, Vector3d b, Vector3d c, Vector3d d, double margin)
             {
                 V0 = a; V1 = b; V2 = c; V3 = d;
-                N0 = (c - b).Cross(d - b); N1 = (d - a).Cross(c - a); N2 = (b - a).Cross(d - a); N3 = (c - a).Cross(b - a);
+                N0 = SafeCross(c - b, d - b); N1 = SafeCross(d - a, c - a); N2 = SafeCross(b - a, d - a); N3 = SafeCross(c - a, b - a);
                 TMin = TMax = L2 = Gap2 = Vector4d.Zero;
                 MaxAbs = Math.Max(Math.Max(a.MaxAbs, b.MaxAbs), Math.Max(c.MaxAbs, d.MaxAbs));
                 Hint = -1; Tests = 0;
@@ -316,15 +481,21 @@ namespace gs
                 for (int f = 0; f < 4; ++f) {
                     Vector3d axis = N(f);
                     double l2 = axis.LengthSquared;
+                    if (l2 < 4 * MinNormal || double.IsInfinity(l2)) {
+                        axis = Unit(axis);
+                        set_N(f, axis);
+                        l2 = axis.LengthSquared;
+                    }
                     double t0 = axis.Dot(V0), t1 = axis.Dot(V1), t2 = axis.Dot(V2), t3 = axis.Dot(V3);
                     TMin[f] = Math.Min(Math.Min(t0, t1), Math.Min(t2, t3));
                     TMax[f] = Math.Max(Math.Max(t0, t1), Math.Max(t2, t3));
                     L2[f] = l2;
-                    Gap2[f] = (l2 > 0 && m2 >= MinNormal && !double.IsInfinity(m2)) ? m2 * l2 : double.NaN;
+                    Gap2[f] = (l2 >= 4 * MinNormal && !double.IsInfinity(l2) && m2 >= MinNormal && !double.IsInfinity(m2)) ? m2 * l2 : double.NaN;
                 }
             }
             public Vector3d V(int i) { return i == 0 ? V0 : (i == 1 ? V1 : (i == 2 ? V2 : V3)); }
             public Vector3d N(int i) { return i == 0 ? N0 : (i == 1 ? N1 : (i == 2 ? N2 : N3)); }
+            void set_N(int i, Vector3d n) { if (i == 0) N0 = n; else if (i == 1) N1 = n; else if (i == 2) N2 = n; else N3 = n; }
         }
 
         const double MinNormal = 2.2250738585072014e-308; // 2^-1022
@@ -338,8 +509,9 @@ namespace gs
         // adds N . d scaled by tmax <= 1 (5.2 eps M), the product (u * 2 M) and the sum s0 + tmax N . d (eps M): about 15 eps M.
         // 64 eps M is four times that, and ExactInterval.Up / Down add one ulp of the bound itself. M is taken as the larger of the node's
         // and the query's magnitude, so the slack is also valid when the query is far from the node. Below M ~ 2^-1016 the slack and the
-        // products underflow to subnormals (an absolute error of about 2^-1074 that the slack no longer covers); that is outside
-        // the supported coordinate range (2^-128 .. 2^128, as for MeshAlphaWrap), so there is no guard.
+        // products underflow to subnormals (an absolute error of about 2^-1074 that the slack no longer covers); inside MeshAlphaWrap's
+        // supported range (largest coordinate in [2^-128, 2^128], no subnormal) query tetrahedra and offset r stay well above 2^-1016,
+        // so there is no guard.
         bool tet_rec(int node, ref Tet t, AxisAlignedBox3d box, double margin)
         {
             if (box_box_apart(nd[node].Min, nd[node].Max, box, margin))
@@ -434,7 +606,11 @@ namespace gs
         static bool separated(ref Tet t, Vector3d axis, Vector3d p0, Vector3d p1, Vector3d p2, double margin)
         {
             double l2 = axis.LengthSquared;
-            if (!(l2 > 0)) return false;
+            if (!(l2 >= 4 * MinNormal) || double.IsInfinity(l2)) {
+                axis = Unit(axis);
+                l2 = axis.LengthSquared;
+                if (!(l2 >= 0.5)) return false;
+            }
             double t0 = axis.Dot(t.V0), t1 = axis.Dot(t.V1), t2 = axis.Dot(t.V2), t3 = axis.Dot(t.V3);
             double tmin = Math.Min(Math.Min(t0, t1), Math.Min(t2, t3)), tmax = Math.Max(Math.Max(t0, t1), Math.Max(t2, t3));
             double q0 = axis.Dot(p0), q1 = axis.Dot(p1), q2 = axis.Dot(p2);
@@ -461,8 +637,16 @@ namespace gs
                 for (int k = 0; k < ne; ++k) {
                     Vector3d pe = k == 0 ? b - a : (k == 1 ? c - b : a - c);
                     Vector3d axis = te.Cross(pe);
-                    if (axis.LengthSquared <= 1e-24 * te.LengthSquared * pe.LengthSquared)
+                    double a2 = axis.LengthSquared, te2 = te.LengthSquared, pe2 = pe.LengthSquared;
+                    double rhs = 1e-24 * te2 * pe2;
+                    if (a2 < 4 * MinNormal || double.IsInfinity(a2) || rhs < 4 * MinNormal || double.IsInfinity(rhs)) {
+                        Vector3d tu = Unit(te), pu = Unit(pe);
+                        if (tu == Vector3d.Zero || pu == Vector3d.Zero) continue;
+                        axis = tu.Cross(pu);
+                        if (axis.LengthSquared <= 1e-24) continue;
+                    } else if (a2 <= rhs) {
                         continue;       // parallel edges: covered by the other axes
+                    }
                     if (separated(ref t, axis, a, b, c, margin)) return false;
                 }
             }

@@ -155,10 +155,8 @@ namespace geometry3Sharp.Tests
             var line = new DMesh3();
             line.AppendVertex(Vector3d.Zero); line.AppendVertex(new Vector3d(1, 0, 0)); line.AppendVertex(new Vector3d(2, 0, 0));
             line.AppendTriangle(0, 1, 2);
-            DMesh3 tiny = UVAtlasTests.Sphere(8);
-            foreach (int v in tiny.VertexIndices().ToList()) tiny.SetVertex(v, tiny.GetVertex(v) * 1e-150);
+            // (a sphere scaled by 1e-150 was another case until #2084: computed at unit scale it is a valid atlas, UVAtlasScaleTests)
             yield return new object[] { "collinear triangle", line };
-            yield return new object[] { "sphere times 1e-150", tiny };
         }
 
         // Padding 0 and every chart of zero size: the packer refuses (no square to scale into); the generator fails closed

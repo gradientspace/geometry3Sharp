@@ -89,7 +89,7 @@ namespace g3
         public int ComponentCount;
         /// <summary> components flattened with cones </summary>
         public int ConeComponents;
-        /// <summary> total length of the seams (input edges that became boundary edges) </summary>
+        /// <summary> total length of the seams (input edges that became boundary edges); infinity if out of the double range </summary>
         public double SeamLength;
         /// <summary> UV triangles of zero area whose surface triangle is not degenerate (0 unless Status is Failed) </summary>
         public int CollapsedTriangleCount;
@@ -107,10 +107,25 @@ namespace g3
         public int FloatRoundingDefects;
         /// <summary> exact overlap test of the final UVs (double, as in UV) </summary>
         public UVOverlap Overlap;
-        /// <summary> distortion of the final UVs (charts scaled to their surface area) </summary>
+        /// <summary> distortion of the final UVs (charts scaled to their surface area), measured on the input times a power of two with
+        /// edges of unit size (#2084): AreaScale is converted to the input's scale (0 or infinity if out of the double range); the
+        /// scale-free measures are as at any scale; SymmetricDirichlet and ARAPEnergy, which depend on the scale, are those at unit scale </summary>
         public ParameterizationDistortion Distortion;
         /// <summary> fraction of the unit square covered (after packing) </summary>
         public double Coverage;
+        /// <summary>
+        /// the gap kept between the charts' bounding rectangles and to the border of the unit square after packing
+        /// (UVPacker.AchievedPadding): at least Padding, within 1e-9 relative and the rounding of placing the charts, unless
+        /// PaddingLowered; 0 without Pack or when packing failed (#2085)
+        /// </summary>
+        public double AchievedPadding;
+        /// <summary>
+        /// the packer found no layout with Padding and lowered the gap to AchievedPadding. With rotation (UVPacker.AllowRotation, the
+        /// default, which the generator uses) none exists: for N positive-area charts the gaps alone need at least
+        /// (ceil(sqrt(N)) + 1) * Padding >= 1; without rotation, mixed chart sizes can be lowered although a layout exists. The
+        /// layout is valid, but a caller that needs the gap (eg bleed for texture filtering) must check this
+        /// </summary>
+        public bool PaddingLowered;
         /// <summary> per chart: how it was flattened and its distortion </summary>
         public List<ChartInfo> Charts = new List<ChartInfo>();
 
@@ -142,6 +157,7 @@ namespace g3
         }
 
         DMesh3 work;
+        int scaleExp;               // the unit scale: the atlas is computed on the input times 2^-scaleExp (see Compute)
         List<int[]> discToAtlasT;
         int[] workToV, workToT;
         List<Chart> charts;
@@ -155,7 +171,7 @@ namespace g3
         public bool Compute()
         {
             Status = UVAtlasStatus.Success; Error = null; AtlasMesh = null; UV = null;
-            ChartCount = ChartsOverLimit = ConeCount = ConeComponents = ComponentCount = CollapsedTriangleCount = FloatRoundingDefects = 0; SeamLength = 0; Coverage = 0;
+            ChartCount = ChartsOverLimit = ConeCount = ConeComponents = ComponentCount = CollapsedTriangleCount = FloatRoundingDefects = 0; SeamLength = 0; Coverage = 0; AchievedPadding = 0; PaddingLowered = false;
             Charts = new List<ChartInfo>();
             Overlap = null; Distortion = null; StoredOverlap = null;
             AtlasToInputVertex = AtlasToInputTriangle = TriangleChart = null;
@@ -168,9 +184,28 @@ namespace g3
                 if (!MathUtil.IsFinite(p.x) || !MathUtil.IsFinite(p.y) || !MathUtil.IsFinite(p.z))
                     return fail(UVAtlasStatus.InvalidMesh, "vertex " + vid + " is not finite");
             }
+            // Unit scale (#2084, as MeshGeodesicDistance and QuadRemesher): the atlas is computed on the input times 2^-scaleExp, the
+            // exponent of its longest edge, so that the absolute thresholds of the flatteners and the packer act on edges of unit size
+            // (at 1e300 or 1e-150 they collapsed the layout) and every power-of-two scale of an input gives the same UVs; assemble
+            // puts the input positions back into AtlasMesh and scales SeamLength and the AreaScale of the distortions back.
+            scaleExp = gs.IntrinsicTriangulation.EdgeExponent(Mesh);
+            // a coordinate far beyond the edges (eg a triangle collapsed to a point, whose edges EdgeExponent does not see) must stay
+            // below 2^500 at unit scale, so that its square is finite
+            double maxCoord = 0;
+            foreach (int vid in Mesh.VertexIndices()) {
+                Vector3d p = Mesh.GetVertex(vid);
+                maxCoord = Math.Max(maxCoord, Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z))));
+            }
+            if (maxCoord > 0)
+                scaleExp = Math.Max(scaleExp, MathUtil.FloorLog2(maxCoord) - 500);
             work = MeshDiscCut.SplitAlongEdges(Mesh, null, out workToV, out workToT);
             if (work == null)
                 return fail(UVAtlasStatus.InvalidMesh, "could not split the bowtie vertices");
+            if (scaleExp != 0)
+                foreach (int vid in work.VertexIndices()) {
+                    Vector3d p = work.GetVertex(vid);
+                    work.SetVertex(vid, new Vector3d(ExactPoint3.ScaleB(p.x, -scaleExp), ExactPoint3.ScaleB(p.y, -scaleExp), ExactPoint3.ScaleB(p.z, -scaleExp)));
+                }
             charts = new List<Chart>();
 
             List<List<int>> components = triangleComponents(work);
@@ -454,14 +489,26 @@ namespace g3
             UV = uv.ToArray();
 
             string packError = null;
+            Vector2d[] unitUV = null;           // unpacked UVs at unit scale, for Distortion (both sides of it at unit scale)
             if (Pack) {
                 var packer = new UVPacker(atlas) { UV = UV, Padding = Padding, ScaleChartsToSurfaceArea = true };
                 ParameterizationResult pr = packer.Compute();
                 if (pr.Succeeded) {
                     UV = pr.UV;
                     Coverage = packer.Coverage;
+                    AchievedPadding = packer.AchievedPadding;
+                    PaddingLowered = !pr.Converged;
                 } else
                     packError = "packing failed (" + pr.Status + "): " + pr.Error;   // fails closed below: the UVs are unpacked
+            }
+            if (!Pack && scaleExp != 0) {
+                // unpacked UVs are in surface lengths: back to the input's scale (the per-chart tests below use the unit-scale
+                // chart UVs; the float range is checked on the stored UVs). The packer refuses only charts of zero size, whose
+                // UVs are at one point: the same at every scale.
+                unitUV = UV;
+                UV = new Vector2d[unitUV.Length];
+                for (int v = 0; v < UV.Length; ++v)
+                    UV[v] = new Vector2d(ExactPoint3.ScaleB(unitUV[v].x, scaleExp), ExactPoint3.ScaleB(unitUV[v].y, scaleExp));
             }
             foreach (int v in atlas.VertexIndices())
                 atlas.SetVertexUV(v, (Vector2f)UV[v]);
@@ -474,7 +521,7 @@ namespace g3
                     SeamLength += 0.5 * atlas.GetVertex(ev.a).Distance(atlas.GetVertex(ev.b));
             }
 
-            Distortion = ParameterizationDistortion.Compute(atlas, UV);
+            Distortion = ParameterizationDistortion.Compute(atlas, unitUV ?? UV);
             if (Pack) {
                 Overlap = UVOverlap.Compute(atlas, UV);
                 StoredOverlap = UVOverlap.Compute(atlas, storedUV(UV));
@@ -508,6 +555,16 @@ namespace g3
                 Error = ChartsOverLimit + " of " + ChartCount + " charts exceed the distortion limits";
             } else
                 Error = null;   // a chart attempt that failed and was replaced (eg a disc cut, then a split) is not an error of the result
+            if (scaleExp != 0) {
+                // back to the input's scale: its positions, the seam length and, for packed UVs (in the unit square), UV area /
+                // surface area (the unpacked UVs, in surface lengths, were scaled back before they were stored). The charts' distortions compare a chart's UVs with
+                // its surface, both at unit scale: they hold at the input's scale as they are.
+                foreach (int v in atlas.VertexIndices())
+                    atlas.SetVertex(v, Mesh.GetVertex(AtlasToInputVertex[v]));
+                SeamLength = ExactPoint3.ScaleB(SeamLength, scaleExp);
+                if (Pack)
+                    Distortion.AreaScale = ExactPoint3.ScaleB(Distortion.AreaScale, -2 * scaleExp);
+            }
         }
 
         static Vector2d[] storedUV(Vector2d[] uv)

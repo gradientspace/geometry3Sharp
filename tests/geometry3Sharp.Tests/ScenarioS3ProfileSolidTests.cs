@@ -152,21 +152,22 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(referenceBefore, reference));
         }
 
-        // #2064 (in the exact Boolean core, not fixed here): in the rotated frames the flush box's corner on the solid's top front edge
-        // and the edge's point round to one double, a false contact the rounding repair misses (RoundingClean is true). Allowed
-        // here, and only that: closed, finite, the volume, and every self-intersecting pair meets at two vertices of one position
-        static void AssertOnlyIssue2064(DMesh3 m, double expectedVolume, double tolerance, string step)
+        // #2064 (by design, ExactBooleanFlushTouchTests): in the rotated frames the exact result of the flush difference touches
+        // itself at the flush box's corner (an input vertex): two vertices of ONE exact point, ExactMeshBoolean.Contacts, not a false
+        // contact. MeshRobustRepair.NotCleanReason counts the point touch as a self-intersection. Allowed here, and only that:
+        // closed, finite, the volume, exactly one position with coincident vertices, and every self-intersecting pair meets at it
+        static void AssertOnlyTheFlushTouch(DMesh3 m, double expectedVolume, double tolerance, string step)
         {
             Assert.Equal(MeshRobustRepair.Defects.SelfIntersections, MeshRobustRepair.FindDefects(m));
             Assert.True(ScenarioInputs.Finite(m), step + ": not finite");
             double v = Invariance.Volume(m);
             Assert.True(Math.Abs(v - expectedVolume) <= tolerance * expectedVolume, $"{step}: volume {v:R} vs {expectedVolume:R}");
             var coincident = new HashSet<Vector3d>(m.VertexIndices().GroupBy(m.GetVertex).Where(g => g.Count() > 1).Select(g => g.Key));
-            Assert.NotEmpty(coincident);
+            Assert.Single(coincident);
             foreach (Index2i pair in MeshRepairMetrics.SelfIntersectionPairs(m)) {
                 Index3i a = m.GetTriangle(pair.a), b = m.GetTriangle(pair.b);
                 bool atTheContact = new[] { a.a, a.b, a.c }.Any(u => coincident.Contains(m.GetVertex(u))) && new[] { b.a, b.b, b.c }.Any(u => coincident.Contains(m.GetVertex(u)));
-                Assert.True(atTheContact, $"{step}: a self-intersection that is not the #2064 contact");
+                Assert.True(atTheContact, $"{step}: a self-intersection that is not the flush box's touch point");
             }
         }
 
@@ -203,17 +204,17 @@ namespace geometry3Sharp.Tests
             AssertSolid(c.Union, UnionVolume * s3, tol, s.Name + " union");
             // coplanar faces: the flush box shares the planes of the front wall and the top
             c.Flush = Boolean(c.Solid, flush, ExactMeshBoolean.Operations.Difference, s.Name + " flush difference");
-            bool issue2064 = s.IsRotated && MeshRobustRepair.NotCleanReason(c.Flush) != "";
-            if (issue2064)
-                AssertOnlyIssue2064(c.Flush, FlushVolume * s3, tol, s.Name + " flush difference");
+            bool flushTouch = s.IsRotated && MeshRobustRepair.NotCleanReason(c.Flush) != "";
+            if (flushTouch)
+                AssertOnlyTheFlushTouch(c.Flush, FlushVolume * s3, tol, s.Name + " flush difference");
             else
                 AssertSolid(c.Flush, FlushVolume * s3, tol, s.Name + " flush difference");
             Assert.Equal("", Invariance.Difference(solidBefore, c.Solid));          // the Booleans leave their inputs as they were
             Assert.Equal("", Invariance.Difference(cutterBefore, cutter));
             c.DifferenceImproved = Improved(c.Difference, s.Name + " difference improved");
             c.UnionImproved = Improved(c.Union, s.Name + " union improved");
-            // (the quality pass needs a clean reference: not on the #2064 result)
-            c.FlushImproved = issue2064 ? null : Improved(c.Flush, s.Name + " flush difference improved");
+            // (the quality pass needs a clean reference: not on the self-touching result)
+            c.FlushImproved = flushTouch ? null : Improved(c.Flush, s.Name + " flush difference improved");
             return c;
         }
 

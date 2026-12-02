@@ -64,10 +64,10 @@ namespace gs
     /// Not covered by the guarantees: with MaxSteinerPoints reached (PointLimitReached) the box corners can be
     /// vertices of the result.
     ///
-    /// Supported input range (docs/QA.md 2.5a): every nonzero coordinate has a magnitude in [2^-128, 2^128] (about 3e-39
-    /// to 3e38) and the extent of the input is zero (a single point) or at least 2^-40 of the largest magnitude; otherwise Compute() returns false
-    /// with InvalidInput. Measured (sphere, relative alpha 5, relative offset 100): usable between 2^-160 and 2^160; at
-    /// 2^+-180 and 2^+-200 the wrap degrades or runs for minutes.
+    /// Supported input range (docs/QA.md 2.5a): the largest coordinate magnitude lies in [2^-128, 2^128] (about 3e-39
+    /// to 3e38), no coordinate is subnormal (below 2^-1022, about 2.2e-308), and the extent of the input is zero (a single point)
+    /// or at least 2^-40 of the largest magnitude; otherwise Compute() returns false with InvalidInput. Measured (sphere, relative
+    /// alpha 5, relative offset 100): usable between 2^-160 and 2^160; at 2^+-180 and 2^+-200 the wrap degrades or runs for minutes.
     ///
     /// Implemented from the paper, no code taken over (docs/SOURCES.md).
     /// </summary>
@@ -281,9 +281,9 @@ namespace gs
         /// Opt-in (default false; off, Compute() is the one before, bit for bit): snap the result back onto the input (issue #1478). After a
         /// successful wrap, every result vertex moves to its nearest point on the input triangles, as far as an exact check of its one ring
         /// allows: no degenerate triangle (the threshold of MeshRobustRepair.NotCleanReason), no flipped triangle, no self-intersection
-        /// (exact). A refused move is tried at 1/2, 1/4 and 1/8 of the way, up to four rounds; serial and in a fixed order, so the result does
-        /// not depend on MaxThreads. The result stays closed, 2-manifold, consistently oriented and free of self-intersections (by induction
-        /// over the checked moves) and keeps the wrap's topology.
+        /// (exact). A refused move is tried at 1/2, 1/4 and 1/8 of the way, up to four rounds, in deterministic independent-set sub-rounds
+        /// evaluated in parallel (MaxThreads), so the result does not depend on MaxThreads. The result stays closed, 2-manifold,
+        /// consistently oriented and free of self-intersections (by induction over the checked moves) and keeps the wrap's topology.
         /// <para>What it gives up: the input is no longer strictly inside, the result no longer keeps the Offset from the input and it
         /// touches the input at every moved vertex (the guarantees of the class doc on the input, the offset band and the separation do
         /// not hold for the snapped result). The triangle shape is not kept either: at sharp convex edges of the input the wrap's rounding
@@ -295,8 +295,8 @@ namespace gs
         /// the worst point; concavities and gaps the ball did not enter stay bridged (the Alpha floor), and at sharp convex edges a share of
         /// the Offset remains. The replacement guarantee is SnapReport: a certified two-sided Hausdorff interval between the snapped result
         /// and the input triangles. Input points without triangles are not snap targets (an input of points only is not moved). The
-        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. The snap pass is serial; the Hausdorff report runs
-        /// MeshHausdorffDistance's own parallel loops whatever MaxThreads is (its result does not depend on the threads). Guide:
+        /// tetrahedra of ExtractTetMesh() are those of the wrap before the snap. The snap pass follows MaxThreads; the Hausdorff report runs
+        /// MeshHausdorffDistance's own parallel loops whatever MaxThreads is (neither result depends on the threads). Guide:
         /// docs/guides/repair-and-wrapping.md.</para>
         /// </summary>
         public bool SnapToInput = false;
@@ -635,7 +635,7 @@ namespace gs
             // (a cancel seen once stays seen: CancelF need not latch, and a run whose Hausdorff report stopped on it must not read as Success)
             bool cancelSeen = false;
             Func<bool> cancel = () => cancelSeen || (cancelSeen = cancelled());
-            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = cancel };
+            var pass = new AlphaWrapSnapPass(snapped, Mesh) { CancelF = cancel, MaxThreads = MaxThreads, Team = team };
             ConfigureSnap?.Invoke(pass);
             if (!pass.Compute() || cancelSeen) {
                 Result = null;
@@ -674,7 +674,7 @@ namespace gs
 
         const double RangeMin = 2.9387358770557188e-39, RangeMax = 3.402823669209385e38;   // 2^-128, 2^128
 
-        /// <summary> null if every nonzero coordinate has a magnitude in [2^-128, 2^128] and the extent is zero or at least 2^-40 of the largest one, otherwise why not </summary>
+        /// <summary> null if no coordinate is subnormal, the largest coordinate magnitude is zero or in [2^-128, 2^128], and the extent is zero or at least 2^-40 of the largest one, otherwise why not </summary>
         static string outside_range(List<Vector3d> tris, List<Vector3d> pts)
         {
             Vector3d lo = new Vector3d(double.MaxValue, double.MaxValue, double.MaxValue), hi = -lo;
@@ -683,12 +683,14 @@ namespace gs
                 foreach (Vector3d p in list)
                     for (int c = 0; c < 3; ++c) {
                         double a = Math.Abs(p[c]);
-                        if (!(a == 0 || (a >= RangeMin && a <= RangeMax)))
-                            return "outside the supported range: a nonzero coordinate has a magnitude outside [2^-128, 2^128]";
+                        if (a != 0 && a < MinNormal)
+                            return "outside the supported range: a coordinate is subnormal (below 2^-1022)";
                         biggest = Math.Max(biggest, a);
                         lo[c] = Math.Min(lo[c], p[c]);
                         hi[c] = Math.Max(hi[c], p[c]);
                     }
+            if (biggest > 0 && (biggest < RangeMin || biggest > RangeMax))
+                return "outside the supported range: the largest coordinate magnitude is outside [2^-128, 2^128]";
             double extent = Math.Max(hi.x - lo.x, Math.Max(hi.y - lo.y, hi.z - lo.z));
             if (extent > 0 && extent < biggest * 9.094947017729282e-13)
                 return "outside the supported range: the extent of the input is below 2^-40 of the largest coordinate magnitude";
@@ -721,8 +723,8 @@ namespace gs
                         Error = "input has non-finite coordinates";
                         return WrapStatus.InvalidInput;
                     }
-            // the supported range (class comment, docs/QA.md 2.5a): outside it the wrap ran for minutes (beyond 2^+-180) or
-            // reported a success with an input vertex outside (coordinates of 1e-276 next to an extent of 1e17)
+            // the supported range (class comment, docs/QA.md 2.5a): outside it the wrap ran for minutes (beyond 2^+-180),
+            // subnormals break exact 2^k scaling, and clusters far from the origin lose precision (extent < 2^-40 * max)
             string outside = outside_range(tris, pts);
             if (outside != null) {
                 Error = outside;
