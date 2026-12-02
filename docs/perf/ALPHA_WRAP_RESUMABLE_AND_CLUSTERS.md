@@ -54,7 +54,7 @@ dotnet run -c Release --project <scratch>/AlphaWrapProbes/AlphaWrapProbes.csproj
 | `LShape@300` | `52x` | 86,561 | 86,585 | 3.13 | 3.20 | 0.09 | 0.28 | 3.11 | **68.37** | 4.7% | **4.6%** | 4.7% | 3.11 | — | — |
 | `LShape@400` | `92x` | 152,908 | 152,939 | 5.67 | 5.78 | 0.15 | 0.46 | 5.63 | **138.46** | 4.2% | **4.1%** | 4.2% | 5.63 | — | — |
 
-The re-insertion share **shrinks monotonically** with input size as `O(V^-0.5)`: wrapping grows with surface area `O(alpha^-2) = O(V)`, while volumetric tetrahedralization (`Refiner` + `TetMeshImprover`) grows with volume `O(alpha^-3) = O(V^1.5)`. Across the 8 large cases, 5 of 8 sit below 10% (median **8.9%** on default `LocalAlphaPasses = 1`), dropping to **4.1%** (`5.63 s` out of `138.46 s`, where `91.4%` is volumetric tet meshing) at `153k` vertices.
+The re-insertion share **shrinks monotonically** with input size: wrapping grows roughly linearly in surface vertices `O(V)`, while total `MeshTetrahedralization` time grows as `O(V^1.27)` (`120 -> 400`, driven by Stage-1 Delaunay refinement at `O(V^1.31)` — `84–95%` of total time — even though `Tets` itself grows as `O(V^1.01)`; tracked in issue `#2120`). Across the 8 large cases, 5 of 8 sit below 10% (median **8.9%** on default `LocalAlphaPasses = 1`), dropping to **4.1%** (`5.63 s` out of `138.46 s`, where `91.5%` is Stage-1 tet refinement) at `153k` vertices.
 
 ### 1.4 Short Design Note (Bit-Identity, Guarantees, and Why No-Go)
 
