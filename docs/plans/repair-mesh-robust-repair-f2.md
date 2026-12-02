@@ -15,6 +15,10 @@
     `LostSeparatePart` so the 29 silent losses no longer return `Apply() == true` silently.
   - **F2 (prevent the loss) was parked (owner 2026-11-17: "F2 not now"):** per-part references in rows 7, 12 (tiny test
     and drift bound) and 13, plus far-part mode for open inputs.
+  - **Per-cluster alpha wrap (Priority 5) measured no-go (2026-12-02, [ALPHA_WRAP_RESUMABLE_AND_CLUSTERS.md](../perf/ALPHA_WRAP_RESUMABLE_AND_CLUSTERS.md)):**
+    `#1930` (`MeshRobustRepairClusters`) already runs per-cluster repair on `WrapTooCoarse` / `WrapPartNotKept` for 2–64 clusters;
+    extreme disparity (`30/54` with `ExactResolve = false`) still stops on `DegenerateInScene` (global D3), and the residual
+    `4/25` dirty default cases stop on `#1930`'s intentional `WorkCap` (`#2007`).
   - Known risks from the study (§5 & review): (1) F2 still ends in `Apply() == false` with `ScaleDisparity` while
     `NotCleanReason` remains scene-relative (the "D" cells); (2) `MeshRoundingRepair.cs:899-912` documents an earlier
     regression when the area reference shrank; (3) tighter per-part bounds reject more rounding edits and cause more
