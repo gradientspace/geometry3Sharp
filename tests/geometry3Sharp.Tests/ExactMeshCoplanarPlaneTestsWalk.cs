@@ -467,14 +467,61 @@ namespace geometry3Sharp.Tests
             Assert.False(bad.IsEmbedded);
             Assert.Throws<ArgumentException>(() => CoplanarRegionIndex.TryBuild(arr, bad));
             Assert.Throws<ArgumentException>(() => CoplanarBoundaryTree.Build(arr, bad));
+            Assert.Throws<ArgumentNullException>(() => CoplanarBoundaryTree.Build(null, bad));
+            Assert.Throws<ArgumentNullException>(() => CoplanarBoundaryTree.Build(arr, null));
             Assert.Throws<ArgumentNullException>(() => CoplanarRegionIndex.TryBuild(null, bad));
             Assert.Throws<ArgumentNullException>(() => CoplanarRegionIndex.TryBuild(arr, null));
 
             Fixture f = MakeFixture(RandomCells(2, 2, 100, 1, Frames[0], allCells: true), 1, null, 0);
+            Assert.Same(f.Emb, f.Index.Embedding);
+            Assert.NotNull(f.Index.TrapMap);
             int p = f.Arr.VertexPoints[0][0];
             Assert.Throws<ArgumentException>(() => f.Index.WalkLine(p, p, f.MeshBox));
             Assert.Throws<ArgumentNullException>(() => f.Index.BoundaryTree.Query(f.MeshBox, null));
             Assert.Null(CoplanarRegionIndex.TryBuild(f.Arr, f.Emb, null, depthCap: 1, maxAttempts: 1));
+        }
+
+        [Fact]
+        public void Walks_PointAllLocations_AndCollinearBoundaryEndpoints_MatchOracle()
+        {
+            // 2x2 grid on z=0: tests every TrapLocationKind in walk_point (Outside, Interior, 1-tri boundary Edge,
+            // 2-tri interior Edge, Vertex with both proxied == null and proxied != null) plus exact collinear
+            // boundary-edge endpoint touches and disjoint collinear segments in classify.
+            DMesh3 mesh = RandomCells(2, 2, 100, 3, Frames[0], allCells: true);
+            Fixture fAll = MakeFixture(mesh, 1, null, 0);
+            Fixture fSub = MakeFixture(mesh, 1, t => t % 2 == 0, 0);
+
+            foreach (var pair in new[] { (fAll, (Func<int, bool>)null), (fSub, (Func<int, bool>)(t => t % 2 == 0)) }) {
+                Fixture f = pair.Item1;
+                Func<int, bool> px = pair.Item2;
+                int AddPt(double x, double y)
+                {
+                    int id = f.Arr.AddPoint(ExactPoint3.Create(
+                        f.Arr.GridValue(x, 0), f.Arr.GridValue(y, 1), f.Arr.GridValue(0, 2), BigInteger.One));
+                    f.Pool.Add(id);
+                    f.PoolApprox.Add(new Vector3d(x, y, 0));
+                    return f.Pool.Count - 1;
+                }
+                int iOut = AddPt(-1.0, 0.5);      // Outside
+                int iInt = AddPt(0.25, 0.75);     // Interior of a triangle
+                int iBdEdge = AddPt(0.5, 0.0);    // Open interior of 1-tri boundary edge (0,0)-(1,0)
+                int iInEdge = AddPt(1.0, 0.5);    // Open interior of 2-tri interior edge (1,0)-(1,1)
+                int iVert = AddPt(1.0, 1.0);      // Interior vertex
+                int iBdVert = AddPt(0.0, 0.0);    // Boundary vertex
+                foreach (int idx in new[] { iOut, iInt, iBdEdge, iInEdge, iVert, iBdVert })
+                    CheckWalk(f, false, idx, idx, px, $"point {idx}");
+
+                // Collinear with bottom boundary y = 0: disjoint left, touch only at (0,0), partial overlap,
+                // touch only at (2,0), disjoint right, and reversed endpoints.
+                int cNeg2 = AddPt(-2.0, 0.0), cNeg1 = AddPt(-1.0, 0.0), cZero = iBdVert;
+                int cHalf = iBdEdge, cTwo = AddPt(2.0, 0.0), cThree = AddPt(3.0, 0.0), cFour = AddPt(4.0, 0.0);
+                foreach (var seg in new[] {
+                    (cNeg2, cNeg1), (cNeg1, cZero), (cZero, cNeg1),
+                    (cNeg1, cHalf), (cHalf, cTwo), (cTwo, cThree), (cThree, cTwo), (cThree, cFour)
+                }) {
+                    CheckWalk(f, false, seg.Item1, seg.Item2, px, $"collinear seg {seg.Item1}-{seg.Item2}");
+                }
+            }
         }
 
         // ---- invariance, determinism, reuse, concurrency ----

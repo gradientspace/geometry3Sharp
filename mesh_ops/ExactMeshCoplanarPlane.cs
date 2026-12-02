@@ -2049,53 +2049,24 @@ namespace g3
     // ---- Stage 5 Commit 2a: boundary tree and closed-set walks (spec: COPLANAR_REGION_CLIPPING.md, 10.4 "Commit 2a addendum") ----
 
     /// <summary>
-    /// Static AABB tree over the geometric boundary edges of one certified (m, Pi): one leaf per boundary edge (box = the
-    /// exact input vertices of the edge), nodes of at most 4 leaves, median split along the longest axis. Deterministic.
+    /// Static AABB tree over the geometric boundary edges of one certified (m, Pi), backed by
+    /// <see cref="TriangleBoxTree"/>: one leaf box per boundary edge (the exact input vertices of the edge). Deterministic
+    /// and thread-safe for concurrent queries with separate hit lists.
     /// </summary>
     internal sealed class CoplanarBoundaryTree
     {
-        const int LeafSize = 4;
-
-        struct Node
-        {
-            public Vector3d Min;
-            public Vector3d Max;
-            public int Lo;      // range [Lo, Hi) into leafEdges / leafMin / leafMax
-            public int Hi;
-            public int Left;    // -1 for a leaf node
-            public int Right;
-        }
-
-        static double min_d(double a, double b) { return a < b ? a : b; }
-        static double max_d(double a, double b) { return a > b ? a : b; }
-
-        readonly List<Node> nodes = new List<Node>();
+        readonly TriangleBoxTree tree;
         readonly int[] leafEdges;
-        readonly Vector3d[] leafMin;
-        readonly Vector3d[] leafMax;
 
         /// <summary>Number of boundary edges (leaves).</summary>
         public int BoundaryEdgeCount { get { return leafEdges.Length; } }
         /// <summary>Number of tree nodes (0 if there is no boundary edge).</summary>
-        public int NodeCount { get { return nodes.Count; } }
+        public int NodeCount { get { return tree.NodeCount; } }
 
-        CoplanarBoundaryTree(int[] edgeIdx, Vector3d[] min, Vector3d[] max)
+        CoplanarBoundaryTree(int[] edgeIdx, List<AxisAlignedBox3d> boxes)
         {
-            int n = edgeIdx.Length;
-            var order = new int[n];
-            var scratch = new int[n];
-            for (int i = 0; i < n; ++i)
-                order[i] = i;
-            if (n > 0)
-                build(order, scratch, 0, n, edgeIdx, min, max);
-            leafEdges = new int[n];
-            leafMin = new Vector3d[n];
-            leafMax = new Vector3d[n];
-            for (int i = 0; i < n; ++i) {
-                leafEdges[i] = edgeIdx[order[i]];
-                leafMin[i] = min[order[i]];
-                leafMax[i] = max[order[i]];
-            }
+            leafEdges = edgeIdx;
+            tree = new TriangleBoxTree(boxes);
         }
 
         static Vector3d corner_position(ExactMeshArrangement.InputTriangle t, int pointId)
@@ -2115,8 +2086,7 @@ namespace g3
             if (emb.IsEmbedded == false)
                 throw new ArgumentException("CoplanarBoundaryTree requires a certified embedded CoplanarEmbeddingResult.", nameof(emb));
             var edgeIdx = new List<int>();
-            var mins = new List<Vector3d>();
-            var maxs = new List<Vector3d>();
+            var boxes = new List<AxisAlignedBox3d>();
             for (int e = 0; e < emb.Edges.Count; ++e) {
                 CoplanarEdge ce = emb.Edges[e];
                 if (ce.IsBoundary == false)
@@ -2124,88 +2094,9 @@ namespace g3
                 ExactMeshArrangement.InputTriangle t = arr.Triangles[ce.AboveTri >= 0 ? ce.AboveTri : ce.BelowTri];
                 Vector3d p = corner_position(t, ce.P), q = corner_position(t, ce.Q);
                 edgeIdx.Add(e);
-                mins.Add(new Vector3d(min_d(p.x, q.x), min_d(p.y, q.y), min_d(p.z, q.z)));
-                maxs.Add(new Vector3d(max_d(p.x, q.x), max_d(p.y, q.y), max_d(p.z, q.z)));
+                boxes.Add(new AxisAlignedBox3d(p, q));
             }
-            return new CoplanarBoundaryTree(edgeIdx.ToArray(), mins.ToArray(), maxs.ToArray());
-        }
-
-        static int cmp_centre(int x, int y, Vector3d[] min, Vector3d[] max, int[] edgeOf, int axis)
-        {
-            double cx = min[x][axis] + max[x][axis], cy = min[y][axis] + max[y][axis];
-            if (cx < cy) return -1;
-            if (cx > cy) return 1;
-            return edgeOf[x].CompareTo(edgeOf[y]);
-        }
-
-        static void merge_sort_order(int[] a, int[] buf, int lo, int hi, Vector3d[] min, Vector3d[] max, int[] edgeOf, int axis)
-        {
-            if (hi - lo <= 1)
-                return;
-            int mid = lo + ((hi - lo) >> 1);
-            merge_sort_order(a, buf, lo, mid, min, max, edgeOf, axis);
-            merge_sort_order(a, buf, mid, hi, min, max, edgeOf, axis);
-            int i = lo, j = mid, k = lo;
-            while (i < mid && j < hi) {
-                if (cmp_centre(a[i], a[j], min, max, edgeOf, axis) <= 0)
-                    buf[k++] = a[i++];
-                else
-                    buf[k++] = a[j++];
-            }
-            while (i < mid) buf[k++] = a[i++];
-            while (j < hi) buf[k++] = a[j++];
-            for (int p = lo; p < hi; ++p) a[p] = buf[p];
-        }
-
-        int build(int[] order, int[] scratch, int lo, int hi, int[] edgeIdx, Vector3d[] min, Vector3d[] max)
-        {
-            Vector3d bmin = min[order[lo]], bmax = max[order[lo]];
-            for (int i = lo + 1; i < hi; ++i) {
-                Vector3d a = min[order[i]], b = max[order[i]];
-                bmin = new Vector3d(min_d(bmin.x, a.x), min_d(bmin.y, a.y), min_d(bmin.z, a.z));
-                bmax = new Vector3d(max_d(bmax.x, b.x), max_d(bmax.y, b.y), max_d(bmax.z, b.z));
-            }
-            int self = nodes.Count;
-            nodes.Add(new Node { Min = bmin, Max = bmax, Lo = lo, Hi = hi, Left = -1, Right = -1 });
-            if (hi - lo <= LeafSize)
-                return self;
-            double ex = bmax.x - bmin.x, ey = bmax.y - bmin.y, ez = bmax.z - bmin.z;
-            int axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ez ? 1 : 2);
-            merge_sort_order(order, scratch, lo, hi, min, max, edgeIdx, axis);
-            int mid = lo + ((hi - lo) >> 1);
-            int left = build(order, scratch, lo, mid, edgeIdx, min, max);
-            int right = build(order, scratch, mid, hi, edgeIdx, min, max);
-            Node nd = nodes[self];
-            nd.Left = left;
-            nd.Right = right;
-            nodes[self] = nd;
-            return self;
-        }
-
-        static bool overlap(in Vector3d amin, in Vector3d amax, in AxisAlignedBox3d b)
-        {
-            return amin.x <= b.Max.x && b.Min.x <= amax.x
-                && amin.y <= b.Max.y && b.Min.y <= amax.y
-                && amin.z <= b.Max.z && b.Min.z <= amax.z;
-        }
-
-        static void merge_sort_ints(List<int> list, int[] buf, int lo, int hi, int offset)
-        {
-            if (hi - lo <= 1)
-                return;
-            int mid = lo + ((hi - lo) >> 1);
-            merge_sort_ints(list, buf, lo, mid, offset);
-            merge_sort_ints(list, buf, mid, hi, offset);
-            int i = lo, j = mid, k = lo - offset;
-            while (i < mid && j < hi) {
-                if (list[i] <= list[j])
-                    buf[k++] = list[i++];
-                else
-                    buf[k++] = list[j++];
-            }
-            while (i < mid) buf[k++] = list[i++];
-            while (j < hi) buf[k++] = list[j++];
-            for (int p = lo; p < hi; ++p) list[p] = buf[p - offset];
+            return new CoplanarBoundaryTree(edgeIdx.ToArray(), boxes);
         }
 
         /// <summary>
@@ -2216,27 +2107,13 @@ namespace g3
         {
             if (hits == null)
                 throw new ArgumentNullException(nameof(hits));
-            if (nodes.Count == 0)
-                return;
-            int first = hits.Count;
-            var stack = new Stack<int>();
-            stack.Push(0);
-            while (stack.Count > 0) {
-                Node nd = nodes[stack.Pop()];
-                if (overlap(in nd.Min, in nd.Max, in box) == false)
-                    continue;
-                if (nd.Left < 0) {
-                    for (int i = nd.Lo; i < nd.Hi; ++i)
-                        if (overlap(in leafMin[i], in leafMax[i], in box))
-                            hits.Add(leafEdges[i]);
-                } else {
-                    stack.Push(nd.Right);
-                    stack.Push(nd.Left);
-                }
-            }
-            int added = hits.Count - first;
-            if (added > 1)
-                merge_sort_ints(hits, new int[added], first, hits.Count, first);
+            var raw = new List<int>();
+            tree.Query(box, raw);
+            for (int i = 0; i < raw.Count; ++i)
+                raw[i] = leafEdges[raw[i]];
+            raw.Sort();
+            for (int i = 0; i < raw.Count; ++i)
+                hits.Add(raw[i]);
         }
     }
 
@@ -2315,7 +2192,7 @@ namespace g3
             this.isProxied = isProxied;
             pr = emb.PlaneRef;
             bd = CoplanarBoundaryTree.Build(arr, emb);
-            edgeByKey = new Dictionary<long, int>(emb.Edges.Count * 2, EdgeKeyComparer.Instance);
+            edgeByKey = new Dictionary<long, int>(emb.Edges.Count, EdgeKeyComparer.Instance);
             for (int e = 0; e < emb.Edges.Count; ++e)
                 edgeByKey[ExactMeshArrangement.EdgeKey(emb.Edges[e].P, emb.Edges[e].Q)] = e;
             if (isProxied != null) {
@@ -2382,8 +2259,8 @@ namespace g3
             return pr.CanonicalOrient(arr, p, q, r);
         }
 
-        // Precondition: p <_lex q (CoplanarEdge invariant); when !line && !isPoint, sLo <_lex sHi.
-        EdgeHit classify(bool line, bool isPoint, int sLo, int sHi, int p, int q)
+        // Precondition: p <_lex q (CoplanarEdge invariant) and sLo <_lex sHi.
+        EdgeHit classify(bool line, int sLo, int sHi, int p, int q)
         {
             var h = new EdgeHit();
             if (line) {
@@ -2400,15 +2277,6 @@ namespace g3
                     h.Open = true;
                 return h;
             }
-            if (isPoint) {
-                if (pr.LexCompare(arr, sLo, p) == 0)
-                    h.POn = true;
-                else if (pr.LexCompare(arr, sLo, q) == 0)
-                    h.QOn = true;
-                else if (co(p, q, sLo) == 0 && pr.LexCompare(arr, p, sLo) < 0 && pr.LexCompare(arr, sLo, q) < 0)
-                    h.Open = true;
-                return h;
-            }
             int o1 = co(sLo, sHi, p), o2 = co(sLo, sHi, q);
             if (o1 == 0 && o2 == 0) {
                 int lo = pr.LexCompare(arr, sLo, p) >= 0 ? sLo : p;
@@ -2416,8 +2284,8 @@ namespace g3
                 int c = pr.LexCompare(arr, lo, hi);
                 if (c > 0)
                     return h;
-                h.POn = pr.LexCompare(arr, sLo, p) <= 0 && pr.LexCompare(arr, p, sHi) <= 0;
-                h.QOn = pr.LexCompare(arr, sLo, q) <= 0 && pr.LexCompare(arr, q, sHi) <= 0;
+                h.POn = pr.LexCompare(arr, sLo, p) <= 0;
+                h.QOn = pr.LexCompare(arr, q, sHi) <= 0;
                 if (c < 0)
                     h.Overlap = true;
                 return h;
@@ -2472,8 +2340,6 @@ namespace g3
         {
             IReadOnlyList<VertexWedge> fan = emb.VertexFan(v);
             int k = fan.Count;
-            if (k == 0)
-                return new VertexRayHit(RayHitKind.Outside, -1, -1, -1);
             int lo = 0, hi = k;
             while (lo < hi) {
                 int mid = lo + ((hi - lo) >> 1);
@@ -2501,15 +2367,38 @@ namespace g3
             return new VertexRayHit(RayHitKind.Outside, -1, -1, -1);
         }
 
+        CoplanarWalkResult walk_point(int a)
+        {
+            TrapLocation loc = map.Locate(arr, a);
+            var visitedList = new List<int>();
+            var events = new List<CoplanarWalkVertexEvent>();
+            if (loc.Kind == TrapLocationKind.Interior) {
+                visitedList.Add(loc.Triangle);
+            } else if (loc.Kind == TrapLocationKind.Edge) {
+                if (loc.TriA >= 0) visitedList.Add(loc.TriA);
+                if (loc.TriB >= 0) visitedList.Add(loc.TriB);
+                visitedList.Sort();
+            } else if (loc.Kind == TrapLocationKind.Vertex) {
+                int v = loc.VertexId;
+                int deg = emb.VertexDegree(v);
+                int degP = proxiedDegree != null ? proxiedDegree[v] : deg;
+                events.Add(new CoplanarWalkVertexEvent(v, deg, degP, 0, 0));
+            }
+            return new CoplanarWalkResult(visitedList, events);
+        }
+
         CoplanarWalkResult walk(bool line, int a, int b, in AxisAlignedBox3d queryBox)
         {
+            int cmpAB = pr.LexCompare(arr, a, b);
+            if (line == false && cmpAB == 0)
+                return walk_point(a);
+
             var visited = new HashSet<int>();
             var visitedList = new List<int>();
             var triStack = new Stack<int>();
             var vertices = new HashSet<int>();
             var vertexList = new List<int>();
             var vertexStack = new Stack<int>();
-            var edgeDone = new HashSet<int>();
 
             void visit(int t)
             {
@@ -2541,22 +2430,19 @@ namespace g3
                 }
             }
 
-            int cmpAB = pr.LexCompare(arr, a, b);
-            bool isPoint = line == false && cmpAB == 0;
-            int sLo = cmpAB <= 0 ? a : b;
-            int sHi = cmpAB <= 0 ? b : a;
+            int sLo = cmpAB < 0 ? a : b;
+            int sHi = cmpAB < 0 ? b : a;
 
             // 1. seeds: the located endpoints and the boundary edges that meet S
             if (line == false) {
                 seed(map.Locate(arr, a));
-                if (isPoint == false)
-                    seed(map.Locate(arr, b));
+                seed(map.Locate(arr, b));
             }
             var cands = new List<int>();
             bd.Query(in queryBox, cands);
             foreach (int e in cands) {
                 CoplanarEdge ce = emb.Edges[e];
-                EdgeHit h = classify(line, isPoint, sLo, sHi, ce.P, ce.Q);
+                EdgeHit h = classify(line, sLo, sHi, ce.P, ce.Q);
                 if (h.POn) vertex(ce.P);
                 if (h.QOn) vertex(ce.Q);
                 if (h.Open || h.Overlap)
@@ -2568,22 +2454,17 @@ namespace g3
                     int t = triStack.Pop();
                     Index3i c = arr.Triangles[t].Corners;
                     for (int k = 0; k < 3; ++k) {
-                        int e = edgeByKey[ExactMeshArrangement.EdgeKey(c[k], c[(k + 1) % 3])];
-                        if (edgeDone.Add(e) == false)
-                            continue;
-                        CoplanarEdge ce = emb.Edges[e];
-                        EdgeHit h = classify(line, isPoint, sLo, sHi, ce.P, ce.Q);
+                        CoplanarEdge ce = emb.Edges[edgeByKey[ExactMeshArrangement.EdgeKey(c[k], c[(k + 1) % 3])]];
+                        EdgeHit h = classify(line, sLo, sHi, ce.P, ce.Q);
                         if (h.POn) vertex(ce.P);
                         if (h.QOn) vertex(ce.Q);
-                        if ((h.Open || h.Overlap) && ce.IsBoundary == false) {
+                        if (h.Open || h.Overlap) {
                             visit(ce.AboveTri);
                             visit(ce.BelowTri);
                         }
                     }
                 } else {
                     int v = vertexStack.Pop();
-                    if (isPoint)
-                        continue;
                     VertexRayHit r1, r2;
                     if (line) {
                         r1 = locate_ray(v, 1, sLo, sHi);
@@ -2592,14 +2473,10 @@ namespace g3
                         r1 = pr.LexCompare(arr, v, sLo) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, sLo, -1);
                         r2 = pr.LexCompare(arr, v, sHi) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, sHi, -1);
                     }
-                    if (r1.Kind != RayHitKind.Outside) {
-                        visit(r1.TriA);
-                        visit(r1.TriB);
-                    }
-                    if (r2.Kind != RayHitKind.Outside) {
-                        visit(r2.TriA);
-                        visit(r2.TriB);
-                    }
+                    visit(r1.TriA);
+                    visit(r1.TriB);
+                    visit(r2.TriA);
+                    visit(r2.TriB);
                 }
             }
 
