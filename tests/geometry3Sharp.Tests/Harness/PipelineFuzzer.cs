@@ -189,8 +189,13 @@ namespace geometry3Sharp.Tests
             new ExactBooleanStep(), new SolidBooleanStep(), new RobustRepairStep(), new QuadRemeshStep(), new RemeshQualityStep(),
         };
 
-        /// <summary> both sets: the chains of GenerateExtended, and the steps a chain's names are looked up in </summary>
-        public static readonly List<PipelineStep> AllSteps = Steps.Concat(SecondSteps).ToList();
+        /// <summary> the third set (Brief B step 1: MeshMiteredOffset, MeshAlphaWrap, CertifiedRemesher, solid-feeding I/O round trip, similarity transform; PipelineFuzzerSteps3) </summary>
+        public static readonly List<PipelineStep> ThirdSteps = new List<PipelineStep> {
+            new MiteredOffsetStep(), new AlphaWrapStep(), new CertifiedRemeshStep(), new SolidIoRoundTripStep(), new SimilarityTransformStep(),
+        };
+
+        /// <summary> all sets: the chains of GenerateExtended, and the steps a chain's names are looked up in </summary>
+        public static readonly List<PipelineStep> AllSteps = Steps.Concat(SecondSteps).Concat(ThirdSteps).ToList();
 
         public static PipelineStep FindStep(string name, IList<PipelineStep> steps = null)
         {
@@ -215,7 +220,7 @@ namespace geometry3Sharp.Tests
             return new PipelineChain(kind, size, variant, specs);
         }
 
-        /// <summary> a seeded chain over both step sets and every input kind (AllSteps, AllInputKinds) </summary>
+        /// <summary> a seeded chain over all step sets and every input kind (AllSteps, AllInputKinds) </summary>
         public static PipelineChain GenerateExtended(int seed, int minSteps = 3, int maxSteps = 6) =>
             Generate(seed, minSteps, maxSteps, AllSteps, AllInputKinds);
 

@@ -156,7 +156,11 @@ namespace g3
             return Result;
         }
 
-        // pack, then grow the padding (in chart units) until it is at least Padding in the unit square
+        // pack, then solve for the smallest padding (in chart units) that is at least Padding in the unit square.
+        // For N positive-area charts, a grid of C = ceil(sqrt(N)) columns needs at least C + 1 gaps along the longer axis,
+        // so Padding < 1 / (C + 1) is the exact feasibility ceiling. Where feasible, secant extrapolation on the piecewise-linear
+        // side(pad) jumps directly to the fixed point (and bisects if a layout switch overshoots); where infeasible, the bounded
+        // fallback lowers the gap cleanly without collapsing chart precision.
         bool pack(List<Chart> charts, out double pad, out double side, out bool padded, out int iterations)
         {
             double area = charts.Sum(c => c.W * c.H);
@@ -164,15 +168,128 @@ namespace g3
             side = 0;
             padded = false;
             iterations = 0;
-            while (true) {
-                iterations++;
-                side = packBest(charts, pad);
-                padded = pad >= Padding * side * (1 - 1e-9) || Padding == 0;
-                if (padded || iterations == 20)
-                    break;
-                pad = Padding * side * 1.0001;
+            if (Padding == 0) {
+                iterations = 1;
+                side = packBest(charts, 0, 1);
+                padded = true;
+                return side > 0 && MathUtil.IsFinite(side);
             }
-            return side > 0;
+            int grid = (int)Math.Ceiling(Math.Sqrt(charts.Count));
+            while (grid > 1 && (long)(grid - 1) * (grid - 1) >= charts.Count) grid--;
+            while ((long)grid * grid < charts.Count) grid++;
+            double headroom = 1.0 - Padding * (grid + 1);
+            bool feasible = headroom > 1e-12;
+
+            double loPad = 0, hiPad = double.PositiveInfinity, hiSide = 0;
+            double fallbackPad = 0, fallbackSide = 0;
+            double prevPad = -1, prevSide = -1;
+            double placedPad = -1;
+            const double PadTol = 1 - 1e-9;
+            const double TightRatio = 1.001;
+
+            for (int step = 0; step < 20; ++step) {
+                iterations++;
+                double s = packBest(charts, pad, grid);
+                placedPad = pad;
+                if (!(s > 0) || !MathUtil.IsFinite(s)) {
+                    if (fallbackSide > 0) {
+                        pad = fallbackPad; side = fallbackSide;
+                        break;
+                    }
+                    return false;
+                }
+                side = s;
+                fallbackPad = pad; fallbackSide = s;
+                if (pad >= Padding * side * PadTol) {
+                    hiPad = pad; hiSide = side;
+                    if (loPad == 0 || pad <= Padding * side * TightRatio) {
+                        padded = true;
+                        return true;
+                    }
+                    break;
+                }
+                loPad = Math.Max(loPad, pad);
+                if (step == 19)
+                    break;
+                double nextPad = Padding * side * 1.0001;
+                if (feasible && prevPad > 0 && pad > prevPad) {
+                    double m = (side - prevSide) / (pad - prevPad);
+                    double denom = 1.0 - Padding * m;
+                    if (m >= 0 && denom > 1e-12) {
+                        double secant = (pad + (Padding * side - pad) / denom) * 1.0001;
+                        if (secant > nextPad && MathUtil.IsFinite(secant))
+                            nextPad = Math.Min(secant, pad * 1e6);
+                    }
+                }
+                prevPad = pad; prevSide = side;
+                pad = nextPad;
+            }
+
+            if (!feasible) {
+                if (placedPad != fallbackPad) {
+                    iterations++;
+                    side = packBest(charts, fallbackPad, grid);
+                }
+                pad = fallbackPad;
+                padded = false;
+                return side > 0 && MathUtil.IsFinite(side);
+            }
+
+            // If layout transitions prevented secant convergence, jump to the theoretical C x R grid upper bound and bracket.
+            if (double.IsPositiveInfinity(hiPad)) {
+                double maxDim = 0;
+                foreach (Chart c in charts)
+                    maxDim = Math.Max(maxDim, Math.Max(c.W, c.H));
+                double bound = Padding * grid * maxDim / headroom * 1.01;
+                double guess = Math.Max(loPad * 2.0, bound);
+                double limit = 1e150 / Math.Max(1.0, grid);
+                for (int k = 0; k < 16 && guess > 0 && guess <= limit; ++k) {
+                    iterations++;
+                    double gs = packBest(charts, guess, grid);
+                    placedPad = guess;
+                    if (!(gs > 0) || !MathUtil.IsFinite(gs))
+                        break;
+                    if (guess >= Padding * gs * PadTol) {
+                        hiPad = guess; hiSide = gs;
+                        break;
+                    }
+                    loPad = Math.Max(loPad, guess);
+                    guess *= 2.0;
+                }
+            }
+
+            if (double.IsPositiveInfinity(hiPad)) {
+                pad = fallbackPad;
+                side = fallbackSide;
+                if (placedPad != pad && pad > 0) {
+                    iterations++;
+                    side = packBest(charts, pad, grid);
+                }
+                padded = false;
+                return side > 0 && MathUtil.IsFinite(side);
+            }
+
+            // Bisect [loPad, hiPad] until the achieved padding is tight (within 0.1% of Padding or 1e-4 relative width).
+            for (int k = 0; k < 20 && hiPad > Padding * hiSide * TightRatio && (hiPad - loPad) > hiPad * 1e-4; ++k) {
+                double mid = 0.5 * (loPad + hiPad);
+                iterations++;
+                double ms = packBest(charts, mid, grid);
+                placedPad = mid;
+                if (ms > 0 && MathUtil.IsFinite(ms) && mid >= Padding * ms * PadTol) {
+                    hiPad = mid; hiSide = ms;
+                } else {
+                    loPad = mid;
+                }
+            }
+
+            pad = hiPad;
+            side = hiSide;
+            if (placedPad != pad) {
+                iterations++;
+                side = packBest(charts, pad, grid);
+            }
+            padded = pad >= Padding * side * PadTol;
+            return side > 0 && MathUtil.IsFinite(side);
         }
 
         // UVs of the placed charts in the unit square, and their bounds
@@ -409,8 +526,9 @@ namespace g3
             c.W = b.Width; c.H = b.Height;
         }
 
-        // pack with several bin widths, keep the smallest square; returns its side
-        double packBest(List<Chart> charts, double pad)
+        // pack with several bin widths (including exact ceil(sqrt(N))-column widths so large N never jumps over the
+        // grid-column window), keep the smallest square; returns its side
+        double packBest(List<Chart> charts, double pad, int grid)
         {
             List<Chart> order = charts.OrderByDescending(c => Math.Max(c.W, c.H) + pad).ThenByDescending(c => Math.Min(c.W, c.H)).ToList();
             double area = 0, minW = 0;
@@ -424,9 +542,31 @@ namespace g3
             const int steps = 24;
             for (int k = 0; k <= steps; ++k) {
                 double W = s0 * (1 + 1.0 * k / steps);
-                double H = skyline(order, W, pad, false);
-                double side = Math.Max(W, H) + pad;
+                double span = skyline(order, W, pad, false);
+                double side = span + pad;
                 if (side < bestSide) { bestSide = side; bestW = W; }
+            }
+            // Also try the sum of the grid largest chart widths (both wider and narrower orientations): guarantees
+            // skyline can always form at most grid columns x grid rows when pad approaches 1 / (grid + 1).
+            if (grid > 1) {
+                int cols = Math.Min(grid, order.Count);
+                double gridWMax = 0;
+                for (int i = 0; i < cols; ++i)
+                    gridWMax += Math.Max(order[i].W, order[i].H) + pad;
+                double spanMax = skyline(order, gridWMax, pad, false);
+                if (spanMax + pad < bestSide) { bestSide = spanMax + pad; bestW = gridWMax; }
+
+                double[] widths = new double[order.Count];
+                for (int i = 0; i < order.Count; ++i)
+                    widths[i] = (AllowRotation ? Math.Min(order[i].W, order[i].H) : order[i].W) + pad;
+                Array.Sort(widths);
+                double gridWMin = 0;
+                for (int i = order.Count - cols; i < order.Count; ++i)
+                    gridWMin += widths[i];
+                if (gridWMin > 0 && gridWMin < gridWMax) {
+                    double spanMin = skyline(order, gridWMin, pad, false);
+                    if (spanMin + pad < bestSide) { bestSide = spanMin + pad; bestW = gridWMin; }
+                }
             }
             skyline(order, bestW, pad, true);
             return bestSide;
@@ -434,11 +574,11 @@ namespace g3
 
         struct Segment { public double X, Y, W; }
 
-        // skyline bottom-left: each rectangle goes where its top is lowest (then leftmost); returns the height
+        // skyline bottom-left: each rectangle goes where its top is lowest (then leftmost); returns max(used width, height)
         double skyline(List<Chart> order, double W, double pad, bool apply)
         {
             var sky = new List<Segment>() { new Segment() { X = 0, Y = 0, W = W } };
-            double height = 0;
+            double height = 0, usedW = 0;
             foreach (Chart c in order) {
                 double bestTop = double.PositiveInfinity, bestX = 0, bestY = 0;
                 int bestI = -1; bool bestRot = false;
@@ -461,6 +601,7 @@ namespace g3
                 double w = (bestRot ? c.H : c.W) + pad;
                 if (apply) { c.X = bestX; c.Y = bestY; c.Rotated = bestRot; }
                 height = Math.Max(height, bestTop);
+                usedW = Math.Max(usedW, bestX + w);
                 // update the skyline over [bestX, bestX + w]
                 double x0 = bestX, x1 = bestX + w;
                 var next = new List<Segment>(sky.Count + 2);
@@ -489,7 +630,7 @@ namespace g3
                         sky.Add(s);
                 }
             }
-            return height;
+            return Math.Max(usedW, height);
         }
     }
 }

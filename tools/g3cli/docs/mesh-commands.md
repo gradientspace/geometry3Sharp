@@ -171,9 +171,31 @@ Alpha wrap (`MeshAlphaWrap`) enclosing any mesh or soup in a closed, 2-manifold 
 g3cli wrap scan.obj wrapped.stl                                          # library defaults (diag/20, diag/600)
 g3cli wrap assembly.off wrapped.stl --relative-alpha 40 --relative-offset 1000
 g3cli wrap scan.obj wrapped.stl --alpha 0.5 --offset 0.02 --max-steiner-points 500000
+g3cli wrap part.stl snapped.stl --snap-to-input --pull-pinch-points
+g3cli wrap dense.stl budgeted.stl --relative-alpha 100 --max-estimated-triangles 50000 --max-alpha-coarsening 2.0
 ```
 
-`wrap_status: "point_limit_reached"` succeeds (`ok`) with a warning (valid wrap with less detail); other non-success statuses return `operation_failed` with `wrap_status`. Reports `used_alpha`, `used_offset`, counts, and phase timings.
+- **Opt-in options (library defaults off / `0`):**
+  - `--snap-to-input`: moves result vertices onto the nearest input triangles under exact validity checks, returning `snap_report` with vertex movement counts, refused-move counters, angle metrics, and a certified two-sided Hausdorff interval (`hausdorff_lower`, `hausdorff_upper`, `hausdorff_converged`). If `point_limit_reached` occurs, snapping does not run and an explicit warning is emitted.
+  - `--pull-pinch-points`: resolves pinch points by pulling projected circumcenters back to separation depth (at most `2 * offset`).
+  - `--max-estimated-triangles <n>` & `--max-alpha-coarsening <f>`: raw-size triangle budget coarsening `alpha` and `offset` together (`max_alpha_coarsening` is `0` or `>= 1`, requires `max_estimated_triangles > 0`).
+  - `--timeout-ms <ms>`: cooperative cancellation limit wired to `MeshAlphaWrap.CancelF` (`0` = no extra limit; over MCP the server's `--timeout-ms` also applies, shorter wins); expiry returns `cancelled` (exit `5`) without writing `output`.
+- `wrap_status: "point_limit_reached"` succeeds (`ok`) with a warning (valid wrap with less detail); other non-success statuses return `operation_failed` with `wrap_status`. Reports `used_alpha`, `used_offset`, `estimated_triangles`, `alpha_coarsening`, optional `snap_report`, counts, and phase timings.
+
+---
+
+## `passage_wrap`
+
+Clearance-certified alpha wrap (`PassageWrap`, `PassagePin`) that automatically picks the coarsest `alpha` keeping every test pin (polyline axis and radius) open outside the wrap, optionally simplifies, and certifies every pin a posteriori.
+
+```bash
+g3cli passage_wrap part.stl wrapped.stl --pins '[{"axis":[[0,0,-2],[0,0,2]],"radius":0.4}]'
+g3cli passage_wrap part.stl wrapped.stl --pins @pins.json --offset-ratio 30 --max-triangles 100000
+```
+
+- **`--pins` (required):** JSON array `[{"axis": [[x,y,z], ...], "radius": r}, ...]` or `@file.json` reading that JSON from a regular file (up to 4 MB, 1024 pins, 10k points/pin, 50k points total; finite coordinates in `[-1e100, 1e100]`, `radius > 0`; `@file.json` must not be the same path as `output`). Pins whose clearance cannot be certified above the CLI safety floor within the pre-check split budget are refused with `invalid_arguments`.
+- **Options:** `--offset-ratio` (`alpha / offset`, `[3, 100000]`, default `30`), `--max-triangles` (`0` = none; fails with `budget_exceeded` without wrapping rather than coarsening past the pins), `--max-alpha-limit`, `--no-simplify`, `--fallback-factor` (`[0.5, 1)`, default `0.8`), `--max-fallback-steps` (`0..10`, default `3`), `--pull-pinch-points`, `--deviation`, `--self-intersections`, `--binary`, `--timeout-ms` (`0` = no extra limit; cooperative cancellation wired to the pre-check and `PassageWrap.CancelF`, returning `cancelled` with exit `5` and no output).
+- **Outputs & failure handling:** Succeeds only when every pin passes the certified a posteriori check (`all_passed: true`), returning `passage_status`, `wrap_status`, `alpha`, `offset`, `bound_alpha`, `estimated_triangles`, `fallback_steps`, `simplified`, `bound_premises_held`, `first_attempt_failed_check`, `pin_results[]` (`input_clearance`, `clearance_low`, `clearance_high`, `axis_outside`, `passed`), `counts`, and mesh metrics. On `pin_blocked_by_input`, `budget_exceeded`, `wrap_failed`, `passage_not_kept`, or `invalid_input`, returns `operation_failed` with diagnostic fields and writes nothing to `output`.
 
 ---
 
@@ -227,7 +249,7 @@ g3cli convert part.3mf part.glb
 g3cli convert part.obj part.stl --binary=false
 ```
 
-`uv` reports `atlas_status` (`distortion_limit_exceeded` if `--max-charts` was exhausted; layout remains overlap-free).
+`uv` reports `atlas_status` (`distortion_limit_exceeded` if `--max-charts` was exhausted; layout remains overlap-free), and `achieved_padding`, the gap kept between the charts and to the border: when the packer finds no layout with `--padding` (many charts, or a padding near 0.25), it lowers the gap, `padding_lowered` is true and a warning says so.
 
 ---
 

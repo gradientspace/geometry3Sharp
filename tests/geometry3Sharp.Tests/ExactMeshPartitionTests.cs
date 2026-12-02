@@ -22,7 +22,7 @@ namespace geometry3Sharp.Tests
     /// - Mandatory CLAUDE.md contracts: defaults, Orientation modes, provenance, failure statuses, reuse, Similarity.All()
     ///   2^k bit-identity, serial vs parallel determinism, and cancellation.
     /// </summary>
-    public class ExactMeshPartitionTests : IClassFixture<ExactMeshPartitionTests.RawDefectFixture>
+    public partial class ExactMeshPartitionTests : IClassFixture<ExactMeshPartitionTests.RawDefectFixture>
     {
         public sealed class RawDefectFixture
         {
@@ -2207,6 +2207,793 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        static DMesh3 MakeExactBox2078(Vector3d min, Vector3d max)
+        {
+            var m = new DMesh3();
+            m.AppendVertex(new Vector3d(min.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, max.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, max.z));
+            m.AppendTriangle(0, 3, 2); m.AppendTriangle(0, 2, 1);
+            m.AppendTriangle(4, 5, 6); m.AppendTriangle(4, 6, 7);
+            m.AppendTriangle(0, 1, 5); m.AppendTriangle(0, 5, 4);
+            m.AppendTriangle(3, 7, 6); m.AppendTriangle(3, 6, 2);
+            m.AppendTriangle(0, 4, 7); m.AppendTriangle(0, 7, 3);
+            m.AppendTriangle(1, 2, 6); m.AppendTriangle(1, 6, 5);
+            return m;
+        }
+
+        static void RotateTranslate2078(DMesh3 m, Vector3d t, double rx, double ry)
+        {
+            double cx = Math.Cos(rx), sx = Math.Sin(rx), cy = Math.Cos(ry), sy = Math.Sin(ry);
+            foreach (int v in m.VertexIndices()) {
+                var p = m.GetVertex(v);
+                m.SetVertex(v, new Vector3d(
+                    cy * p.x + sy * sx * p.y + sy * cx * p.z + t.x,
+                    cx * p.y - sx * p.z + t.y,
+                    -sy * p.x + cy * sx * p.y + cy * cx * p.z + t.z));
+            }
+        }
+
+        static DMesh3[] BuildIssue2078SlabScene()
+        {
+            var g = new double[] {
+                0.84999410186428292, -0.036891726980401079, 0.77679026274792395,
+                0.010555114313287248, -0.0017164115336334405, -0.018904612119730848
+            };
+            var off = new Vector3d(500000.0, 5712043.5, 100.0);
+            var boxA = MakeExactBox2078(Vector3d.Zero, new Vector3d(1, 1, 1));
+            var boxB = MakeExactBox2078(new Vector3d(-0.2, -0.2, 0.0), new Vector3d(1.2, 1.2, 0.5));
+            var boxC = MakeExactBox2078(new Vector3d(-0.1, -0.1, 0.0), new Vector3d(1.1, 1.1, 0.5));
+            RotateTranslate2078(boxB, new Vector3d(0, 0, g[2]), g[3], g[4]);
+            RotateTranslate2078(boxC, new Vector3d(g[0] * 0.1, g[1] * 0.1, g[2] + g[5]), g[3] * 0.5, g[4] * 0.5);
+            foreach (var m in new[] { boxA, boxB, boxC })
+                foreach (int v in m.VertexIndices())
+                    m.SetVertex(v, m.GetVertex(v) + off);
+            return new[] { boxA, boxB, boxC };
+        }
+
+        static ulong HashComplex2078(NTMesh3 c)
+        {
+            ulong h = 14695981039346656037UL;
+            void Mix(long v)
+            {
+                h ^= (ulong)v;
+                h *= 1099511628211UL;
+            }
+            Mix(c.VertexCount);
+            Mix(c.TriangleCount);
+            for (int vid = 0; vid < c.MaxVertexID; ++vid) {
+                if (!c.IsVertex(vid)) continue;
+                var p = c.GetVertex(vid);
+                Mix(BitConverter.DoubleToInt64Bits(p.x));
+                Mix(BitConverter.DoubleToInt64Bits(p.y));
+                Mix(BitConverter.DoubleToInt64Bits(p.z));
+            }
+            for (int tid = 0; tid < c.MaxTriangleID; ++tid) {
+                if (!c.IsTriangle(tid)) continue;
+                var t = c.GetTriangle(tid);
+                Mix(t.a); Mix(t.b); Mix(t.c);
+            }
+            return h;
+        }
+
+        [Fact]
+        public void Issue2078_ThreeBoxUtmSlab_BoundedCandidatesPhaseTimingsAndBitIdenticalComplex()
+        {
+            var p = new ExactMeshPartition(BuildIssue2078SlabScene()) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(p.Compute(), p.Error);
+            Assert.Equal(PartitionStatus.Success, p.Status);
+            Assert.False(p.RoundingClean);
+            Assert.Single(p.SharedThreeWitnesses);
+            Assert.Empty(p.AbsorbedCells);
+            Assert.Equal(54, p.Complex.VertexCount);
+            Assert.Equal(156, p.Complex.TriangleCount);
+
+            // Rounding phases must be reported in PhaseMilliseconds.
+            Assert.True(p.PhaseMilliseconds.ContainsKey("stage1"));
+            Assert.True(p.PhaseMilliseconds.ContainsKey("audit"));
+            Assert.True(p.PhaseMilliseconds.ContainsKey("policy_r2"));
+            Assert.True(p.PhaseMilliseconds.ContainsKey("absorption"));
+            Assert.True(p.PhaseMilliseconds["stage1"] >= 0);
+            Assert.True(p.PhaseMilliseconds["audit"] >= 0);
+            Assert.True(p.PhaseMilliseconds["policy_r2"] >= 0);
+            Assert.True(p.PhaseMilliseconds["absorption"] >= 0);
+
+            // Policy R2 candidate work must be reported and bounded (down from 1,528 on master).
+            Assert.True(p.Counts.TryGetValue("partition_r2_candidates", out long cands));
+            Assert.True(cands > 0 && cands <= 26 * 5 * 4, $"Expected 0 < partition_r2_candidates <= 520, got {cands}");
+            Assert.True(p.Counts.TryGetValue("partition_r2_work_cap_hits", out long capHits));
+            Assert.Equal(0L, capHits);
+
+            // Result complex must stay bit-for-bit identical to origin/master (8199934c).
+            for (int vid = 0; vid < p.Complex.MaxVertexID; ++vid) {
+                if (!p.Complex.IsVertex(vid)) continue;
+                var v = p.Complex.GetVertex(vid);
+                Assert.True(!double.IsNaN(v.x) && !double.IsInfinity(v.x));
+                Assert.True(!double.IsNaN(v.y) && !double.IsInfinity(v.y));
+                Assert.True(!double.IsNaN(v.z) && !double.IsInfinity(v.z));
+            }
+            Assert.Equal(0xa593c76c24fe8217UL, HashComplex2078(p.Complex));
+
+            // SafeRounding = false must still report the rounding phase keys with 0 R2 candidates and 0 policy_r2 ms.
+            var pUnsafe = new ExactMeshPartition(BuildIssue2078SlabScene()) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = false,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(pUnsafe.Compute(), pUnsafe.Error);
+            Assert.Equal(0L, pUnsafe.PhaseMilliseconds["policy_r2"]);
+            Assert.True(pUnsafe.PhaseMilliseconds["stage1"] >= 0);
+            Assert.True(pUnsafe.PhaseMilliseconds["audit"] >= 0);
+            Assert.Equal(0L, pUnsafe.PhaseMilliseconds["absorption"]);
+            Assert.Equal(0L, pUnsafe.Counts["partition_r2_candidates"]);
+            Assert.Equal(0L, pUnsafe.Counts["partition_r2_work_cap_hits"]);
+        }
+
+        [Theory]
+        [MemberData(nameof(SimilarityNames))]
+        public void Issue2078_ThreeBoxUtmSlab_SimilarityAll_InvarianceAndPow2BitIdentical(string similarityName)
+        {
+            Similarity sim = Similarity.ByName(similarityName);
+            var baseInputs = BuildIssue2078SlabScene();
+            var xformed = baseInputs.Select(m => TransformMesh(m, sim)).ToArray();
+
+            var part = new ExactMeshPartition(xformed) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(part.Compute(), $"{similarityName}: {part.Error}");
+            Assert.Equal(PartitionStatus.Success, part.Status);
+            Assert.True(part.PhaseMilliseconds.ContainsKey("stage1"));
+            Assert.True(part.PhaseMilliseconds.ContainsKey("audit"));
+            Assert.True(part.PhaseMilliseconds.ContainsKey("policy_r2"));
+            Assert.True(part.PhaseMilliseconds.ContainsKey("absorption"));
+            Assert.True(part.Counts.ContainsKey("partition_r2_candidates"));
+            Assert.True(part.Counts.ContainsKey("partition_r2_work_cap_hits"));
+            for (int vid = 0; vid < part.Complex.MaxVertexID; ++vid) {
+                if (!part.Complex.IsVertex(vid)) continue;
+                var v = part.Complex.GetVertex(vid);
+                Assert.True(!double.IsNaN(v.x) && !double.IsInfinity(v.x));
+                Assert.True(!double.IsNaN(v.y) && !double.IsInfinity(v.y));
+                Assert.True(!double.IsNaN(v.z) && !double.IsInfinity(v.z));
+            }
+
+            if (sim.IsExact) {
+                var refPart = new ExactMeshPartition(baseInputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = false,
+                    AbsorbThinCells = true,
+                    SimplifyFlatRegions = true
+                };
+                Assert.True(refPart.Compute(), refPart.Error);
+                Assert.Equal(refPart.RoundingClean, part.RoundingClean);
+                Assert.Equal(refPart.SharedThreeWitnesses.Count, part.SharedThreeWitnesses.Count);
+                Assert.Equal(refPart.Counts["partition_r2_candidates"], part.Counts["partition_r2_candidates"]);
+                Assert.Equal(refPart.Counts["partition_r2_work_cap_hits"], part.Counts["partition_r2_work_cap_hits"]);
+                AssertBitIdenticalScaled(refPart, part, 1.0 / sim.Scale);
+            }
+        }
+
+        [Fact]
+        public void Issue2078_ThreeBoxUtmSlab_Reuse_ResetsCountsAndMatchesFreshBitForBit()
+        {
+            var inputs = BuildIssue2078SlabScene();
+            var reused = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(reused.Compute(), reused.Error);
+            long firstCands = reused.Counts["partition_r2_candidates"];
+            Assert.True(firstCands > 0 && firstCands <= 520);
+
+            // Second run with SafeRounding disabled, then third run back to true: no stale accumulation.
+            reused.SafeRounding = false;
+            Assert.True(reused.Compute(), reused.Error);
+            Assert.Equal(0L, reused.Counts["partition_r2_candidates"]);
+
+            reused.SafeRounding = true;
+            Assert.True(reused.Compute(), reused.Error);
+            Assert.Equal(firstCands, reused.Counts["partition_r2_candidates"]);
+            Assert.Equal(0L, reused.Counts["partition_r2_work_cap_hits"]);
+
+            var fresh = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(fresh.Compute(), fresh.Error);
+            Assert.Equal(fresh.Counts["partition_r2_candidates"], reused.Counts["partition_r2_candidates"]);
+            AssertBitIdenticalPartitions(fresh, reused);
+        }
+
+
+        static DMesh3 MakeExactBox(Vector3d min, Vector3d max)
+        {
+            var m = new DMesh3();
+            m.AppendVertex(new Vector3d(min.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, max.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, max.z));
+            m.AppendTriangle(0, 3, 2); m.AppendTriangle(0, 2, 1);
+            m.AppendTriangle(4, 5, 6); m.AppendTriangle(4, 6, 7);
+            m.AppendTriangle(0, 1, 5); m.AppendTriangle(0, 5, 4);
+            m.AppendTriangle(3, 7, 6); m.AppendTriangle(3, 6, 2);
+            m.AppendTriangle(0, 4, 7); m.AppendTriangle(0, 7, 3);
+            m.AppendTriangle(1, 2, 6); m.AppendTriangle(1, 6, 5);
+            return m;
+        }
+
+        static DMesh3[] BuildIssue2077SlabScene(double[] g)
+        {
+            var off = new Vector3d(500000.0, 5712043.5, 100.0); // ulp(y) = 9.3132e-10
+            var boxA = MakeExactBox(Vector3d.Zero, new Vector3d(1, 1, 1));
+            var boxB = MakeExactBox(new Vector3d(-0.2, -0.2, 0.0), new Vector3d(1.2, 1.2, 0.5));
+            var boxC = MakeExactBox(new Vector3d(-0.1, -0.1, 0.0), new Vector3d(1.1, 1.1, 0.5));
+            static void RotateTranslate(DMesh3 m, Vector3d t, double rx, double ry)
+            {
+                double cx = Math.Cos(rx), sx = Math.Sin(rx), cy = Math.Cos(ry), sy = Math.Sin(ry);
+                foreach (int v in m.VertexIndices()) {
+                    Vector3d p = m.GetVertex(v);
+                    m.SetVertex(v, new Vector3d(
+                        cy * p.x + sy * sx * p.y + sy * cx * p.z + t.x,
+                        cx * p.y - sx * p.z + t.y,
+                        -sy * p.x + cy * sx * p.y + cy * cx * p.z + t.z));
+                }
+            }
+            RotateTranslate(boxB, new Vector3d(0, 0, g[2]), g[3], g[4]);
+            RotateTranslate(boxC, new Vector3d(g[0] * 0.1, g[1] * 0.1, g[2] + g[5]), g[3] * 0.5, g[4] * 0.5);
+            foreach (var m in new[] { boxA, boxB, boxC })
+                foreach (int v in m.VertexIndices())
+                    m.SetVertex(v, m.GetVertex(v) + off);
+            return new[] { boxA, boxB, boxC };
+        }
+
+        static DMesh3[] BuildIssue2077DegenerateOnlyWafer(int thicknessUlps)
+        {
+            const double y0 = 5712043.5;
+            double ulp = ExactInterval.Up(y0) - y0;
+            double dy = thicknessUlps * ulp;
+            const double big = 100.0;
+            const double w = 1e-3;
+            var boxA = MakeExactBox(new Vector3d(500000.0, y0 - big, 100.0), new Vector3d(500000.0 + big, y0, 100.0 + big));
+            var boxB = MakeExactBox(new Vector3d(500001.0, y0 - dy, 101.0), new Vector3d(500001.0 + w, y0 + 1.0, 101.0 + w));
+            return new[] { boxA, boxB };
+        }
+
+        // Policy R2 on the 3-box UTM slab takes ~3.9 s solo until #2078 bounds R2 candidate work.
+        [Fact]
+        [Trait("Category", "Slow")]
+        public void Issue2077_SubUlpDegenerateSlab_ResolvesCleanly_AndConservesExactVolume()
+        {
+            var g = new double[] { 0, 0, 0.5, 1e-9, 0, 1e-9 };
+            DMesh3[] inputs = BuildIssue2077SlabScene(g);
+
+            // Reference pre-absorption exact volume sum via SafeRounding=false, AbsorbThinCells=false.
+            var pRaw = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = false,
+                StrictRounding = false,
+                AbsorbThinCells = false,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(pRaw.Compute(), pRaw.Error);
+            Assert.False(pRaw.RoundingClean);
+            Assert.Empty(pRaw.AbsorbedCells);
+            double preLo = 0, preHi = 0;
+            foreach (var kv in pRaw.ExactMaterialVolumes) {
+                preLo += kv.Value.Lo;
+                preHi += kv.Value.Hi;
+            }
+            Assert.True(preLo > 1.47 && preHi < 1.49);
+
+            // Narrowed SafeRounding gate (#2091 review #3): SafeRounding=false with AbsorbThinCells=true
+            // preserves pre-#2077 absorption on shared=3 / inverted-shell defects (only degen/crossing seeding requires SafeRounding).
+            var pRawInvertedAbsorb = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = false,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(pRawInvertedAbsorb.Compute(), pRawInvertedAbsorb.Error);
+            Assert.NotEmpty(pRawInvertedAbsorb.AbsorbedCells);
+
+            // With SafeRounding = true and AbsorbThinCells = true (default), StrictRounding = true must succeed
+            // with every extracted material closed, 2-manifold, and clean (fails on master: RoundingNotClean).
+            var pOn = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(pOn.Compute(), pOn.Error);
+            Assert.Equal(PartitionStatus.Success, pOn.Status);
+            Assert.True(pOn.RoundingClean);
+            Assert.Empty(pOn.SharedThreeWitnesses);
+            Assert.NotEmpty(pOn.AbsorbedCells);
+            Assert.Equal(pOn.AbsorbedCells.Count, pOn.AbsorbedCells.Distinct().Count());
+
+            double postLo = 0, postHi = 0;
+            foreach (int m in pOn.MaterialIds) {
+                DMesh3 ex = pOn.ExtractMaterial(m);
+                Assert.True(ex.TriangleCount > 0, $"Mat {m} must be non-empty");
+                Assert.True(ex.IsClosed(), $"Mat {m} must be closed");
+                Assert.Empty(MeshIterators.BowtieVertices(ex));
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(ex, checkSelfIntersections: true));
+                var iv = pOn.ExactMaterialVolumes[m];
+                Assert.True(iv.Lo > 0 && iv.Lo <= iv.Hi);
+                postLo += iv.Lo;
+                postHi += iv.Hi;
+            }
+            double slack = 1e-13 * Math.Max(1.0, Math.Max(preHi, postHi));
+            Assert.True(postLo <= preHi + slack && preLo <= postHi + slack,
+                $"Volume sum mismatch: pre=[{preLo:G17},{preHi:G17}], post=[{postLo:G17},{postHi:G17}]");
+        }
+
+        [Fact]
+        public void Issue2077_DegenerateOnlySubUlpWafer_AbsorbsViaDefectSheetGate_AndRefusesAbove4Ulp()
+        {
+            // Positive cases (1 ulp and 3 ulp <= 4 ulp): only degenerate sidewalls exist (zero shared=3, zero inverted shells).
+            // Directly kills removing Step 3 from try_absorb_thin_defect_cells or skipping degenerate defect boxes.
+            foreach (int k in new[] { 1, 3 }) {
+                DMesh3[] inputs = BuildIssue2077DegenerateOnlyWafer(k);
+
+                var pOff = new ExactMeshPartition(inputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = false,
+                    AbsorbThinCells = false,
+                    RoundingMaxDisplacement = 0.0
+                };
+                Assert.True(pOff.Compute(), pOff.Error);
+                Assert.False(pOff.RoundingClean);
+                Assert.Empty(pOff.SharedThreeWitnesses);
+                Assert.False(pOff.Counts.TryGetValue("partition_inverted_shells", out long invOff) && invOff > 0);
+                Assert.Empty(pOff.AbsorbedCells);
+                double preLo = 0, preHi = 0;
+                foreach (var kv in pOff.ExactMaterialVolumes) {
+                    preLo += kv.Value.Lo;
+                    preHi += kv.Value.Hi;
+                }
+
+                // With AbsorbThinCells = true and StrictRounding = true, the sub-4-ulp cell is absorbed cleanly.
+                var pOn = new ExactMeshPartition(inputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = true,
+                    AbsorbThinCells = true,
+                    RoundingMaxDisplacement = 0.0
+                };
+                Assert.True(pOn.Compute(), $"k={k} ulp wafer failed: {pOn.Error}");
+                Assert.Equal(PartitionStatus.Success, pOn.Status);
+                Assert.True(pOn.RoundingClean);
+                Assert.Empty(pOn.SharedThreeWitnesses);
+                Assert.NotEmpty(pOn.AbsorbedCells);
+                Assert.Equal(2, pOn.MaterialIds.Length);
+                double postLo = 0, postHi = 0;
+                foreach (int m in pOn.MaterialIds) {
+                    DMesh3 ex = pOn.ExtractMaterial(m);
+                    Assert.True(ex.IsClosed());
+                    Assert.Empty(MeshIterators.BowtieVertices(ex));
+                    Assert.Equal("", MeshRobustRepair.NotCleanReason(ex, checkSelfIntersections: true));
+                    postLo += pOn.ExactMaterialVolumes[m].Lo;
+                    postHi += pOn.ExactMaterialVolumes[m].Hi;
+                }
+                double slack = 1e-13 * Math.Max(1.0, Math.Max(preHi, postHi));
+                Assert.True(postLo <= preHi + slack && preLo <= postHi + slack);
+
+                // SafeRounding = false must skip degenerate/crossing defect-sheet absorption even when AbsorbThinCells = true.
+                var pRaw = new ExactMeshPartition(inputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = false,
+                    StrictRounding = false,
+                    AbsorbThinCells = true,
+                    RoundingMaxDisplacement = 0.0
+                };
+                Assert.True(pRaw.Compute(), pRaw.Error);
+                Assert.False(pRaw.RoundingClean);
+                Assert.Empty(pRaw.AbsorbedCells);
+            }
+
+            // Combined SafeRounding=false regression (#2091 review blocking #1): when a scene has BOTH inverted
+            // shells (which trigger absorption even with SafeRounding=false) AND a disjoint degenerate-only 1-ulp
+            // wafer, Step 3 must NOT run and the disjoint degenerate-only wafer must stay unabsorbed.
+            {
+                DMesh3[] invScene = BuildIssue2077SlabScene(new double[] { 0, 0, 0.5, 1e-9, 0, 1e-9 });
+                DMesh3[] degScene = BuildIssue2077DegenerateOnlyWafer(1);
+                for (int i = 0; i < degScene.Length; ++i)
+                    MeshTransforms.Translate(degScene[i], new Vector3d(500.0, 0.0, 0.0));
+                var invAlone = new ExactMeshPartition(invScene) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = false,
+                    StrictRounding = false,
+                    AbsorbThinCells = true,
+                    SimplifyFlatRegions = true
+                };
+                Assert.True(invAlone.Compute(), invAlone.Error);
+                Assert.NotEmpty(invAlone.AbsorbedCells);
+
+                var combined = new List<DMesh3>(invScene);
+                combined.AddRange(degScene);
+                var pCombinedRaw = new ExactMeshPartition(combined) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = false,
+                    StrictRounding = false,
+                    AbsorbThinCells = true,
+                    SimplifyFlatRegions = true
+                };
+                Assert.True(pCombinedRaw.Compute(), pCombinedRaw.Error);
+                Assert.Equal(invAlone.AbsorbedCells.Count, pCombinedRaw.AbsorbedCells.Count);
+                // The disjoint degenerate-only wafer (inputs[3] && inputs[4]) must still be present as a live material.
+                bool waferAlive = pCombinedRaw.MaterialIds.Any(m =>
+                    pCombinedRaw.OccupancyMaskOfMaterial[m][3] && pCombinedRaw.OccupancyMaskOfMaterial[m][4]);
+                Assert.True(waferAlive, "SafeRounding=false must not absorb a disjoint degenerate-only cell even when another component has inverted shells");
+            }
+
+            // Negative controls (5 ulp and 6 ulp > 4 ulp): degenerate-only cell above 4 ulp MUST NOT be absorbed.
+            foreach (int k in new[] { 5, 6 }) {
+                DMesh3[] inputs = BuildIssue2077DegenerateOnlyWafer(k);
+
+                var pNonStrict = new ExactMeshPartition(inputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = false,
+                    AbsorbThinCells = true,
+                    RoundingMaxDisplacement = 0.0
+                };
+                Assert.True(pNonStrict.Compute(), pNonStrict.Error);
+                Assert.False(pNonStrict.RoundingClean);
+                Assert.Empty(pNonStrict.SharedThreeWitnesses);
+                Assert.Empty(pNonStrict.AbsorbedCells);
+                Assert.Equal(3, pNonStrict.MaterialIds.Length);
+
+                var pStrict = new ExactMeshPartition(inputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = true,
+                    AbsorbThinCells = true,
+                    RoundingMaxDisplacement = 0.0
+                };
+                Assert.False(pStrict.Compute());
+                Assert.Equal(PartitionStatus.RoundingNotClean, pStrict.Status);
+                Assert.Null(pStrict.Complex);
+                Assert.Empty(pStrict.AbsorbedCells);
+            }
+        }
+
+        static DMesh3[] BuildIssue2077CrossingOnlyScene()
+        {
+            // Three 12-triangle rotated boxes at UTM coordinates (5712043.5) with a ~1.5-ulp gap and tiny relative
+            // tilt: after Stage 1 + Policy R2 with AbsorbThinCells=false, ZERO degenerate triangles, ZERO shared=3
+            // faces, and ZERO inverted shells remain — ONLY crossing pairs on a single <= 4 ulp cell (#2091 review #2).
+            const double x0 = 5712043.5;
+            const double rx = -22.49157671467009, ry = 0.020161033617405177, rz = -26.20690293433466;
+            const double gap = 1.373889028054646E-09, tilt = -7.686681373830273E-10;
+            var baseT = new Vector3d(x0, x0, x0);
+
+            void ApplyRotTrans(DMesh3 m, Vector3d t, double ax, double ay, double az)
+            {
+                var q = Quaterniond.AxisAngleD(Vector3d.AxisZ, az)
+                    * Quaterniond.AxisAngleD(Vector3d.AxisY, ay)
+                    * Quaterniond.AxisAngleD(Vector3d.AxisX, ax);
+                foreach (int v in m.VertexIndices())
+                    m.SetVertex(v, q * m.GetVertex(v) + t);
+            }
+
+            var a = MakeExactBox(new Vector3d(-1, -1, -1), new Vector3d(0, 1, 1));
+            var b = MakeExactBox(new Vector3d(-gap, -1, -1), new Vector3d(1, 1, 1));
+            var c = MakeExactBox(new Vector3d(-0.6, -0.5, -0.5), new Vector3d(0.6, 0.7, 0.7));
+            ApplyRotTrans(a, baseT, rx, ry, rz);
+            ApplyRotTrans(b, baseT, rx + tilt, ry - tilt, rz);
+            ApplyRotTrans(c, baseT + new Vector3d(0, 0.1, -0.1), rx + 25.0, ry + 17.0, rz + 11.0);
+            return new[] { a, b, c };
+        }
+
+        [Fact]
+        public void Issue2077_CrossingOnlySubUlpCell_AbsorbsViaCrossingSeed()
+        {
+            DMesh3[] inputs = BuildIssue2077CrossingOnlyScene();
+
+            // 1. AbsorbThinCells = false: verify ONLY crossing pairs remain (0 degenerate, 0 shared=3, 0 inverted).
+            var pOff = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.True(pOff.Compute(), pOff.Error);
+            Assert.False(pOff.RoundingClean);
+            Assert.Empty(pOff.SharedThreeWitnesses);
+            Assert.Empty(pOff.AbsorbedCells);
+            Assert.False(pOff.Counts.TryGetValue("partition_inverted_shells", out long invOff) && invOff > 0);
+            AuditComplexExactClean(pOff.Complex, out int degOff, out int crossOff, out int s3Off);
+            Assert.Equal(0, degOff);
+            Assert.Equal(0, s3Off);
+            Assert.True(crossOff > 0, "Expected crossing pairs on the unabsorbed <= 4 ulp cell");
+            double diag = pOff.Complex.CachedBounds.DiagonalLength;
+            foreach (int tid in pOff.Complex.TriangleIndices()) {
+                Index3i t = pOff.Complex.GetTriangle(tid);
+                var tri = new Triangle3d(pOff.Complex.GetVertex(t.a), pOff.Complex.GetVertex(t.b), pOff.Complex.GetVertex(t.c));
+                Assert.True(tri.Area >= 1e-12 * diag * diag, $"Expected zero area-degenerate triangles, found tid={tid} area={tri.Area}");
+            }
+            double preLo = 0, preHi = 0;
+            foreach (var kv in pOff.ExactMaterialVolumes) {
+                preLo += kv.Value.Lo;
+                preHi += kv.Value.Hi;
+            }
+
+            // 2. AbsorbThinCells = true + StrictRounding = true: crossing-pair seeding MUST absorb the <= 4 ulp cell cleanly
+            //    (directly kills deleting add_defect_tri_box(..., cp.a/cp.b) in ExactMeshPartition.cs).
+            var pOn = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.True(pOn.Compute(), $"Crossing-only <= 4 ulp cell failed: {pOn.Error}");
+            Assert.Equal(PartitionStatus.Success, pOn.Status);
+            Assert.True(pOn.RoundingClean);
+            Assert.Empty(pOn.SharedThreeWitnesses);
+            Assert.Single(pOn.AbsorbedCells);
+            AuditComplexExactClean(pOn, out int degOn, out int crossOn, out int s3On, "Issue2077_CrossingOnly");
+            Assert.Equal(0, degOn);
+            Assert.Equal(0, crossOn);
+            Assert.Equal(0, s3On);
+            double postLo = 0, postHi = 0;
+            foreach (int m in pOn.MaterialIds) {
+                DMesh3 ex = pOn.ExtractMaterial(m);
+                Assert.True(ex.IsClosed());
+                Assert.Empty(MeshIterators.BowtieVertices(ex));
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(ex, checkSelfIntersections: true));
+                postLo += pOn.ExactMaterialVolumes[m].Lo;
+                postHi += pOn.ExactMaterialVolumes[m].Hi;
+            }
+            double slack = 1e-13 * Math.Max(1.0, Math.Max(preHi, postHi));
+            Assert.True(postLo <= preHi + slack && preLo <= postHi + slack);
+
+            // 3. SafeRounding = false must skip crossing-pair defect-sheet seeding even when AbsorbThinCells = true.
+            var pRaw = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = false,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.True(pRaw.Compute(), pRaw.Error);
+            Assert.False(pRaw.RoundingClean);
+            Assert.Empty(pRaw.AbsorbedCells);
+        }
+
+        [Fact]
+        public void Issue2077_AdjacentSubUlpWafersInVoid_DoNotOscillateOrSwap()
+        {
+            // Two touching 1-ulp thin slabs in void (1000 x 1 ulp x 1e-3): endcap sidewalls are degenerate
+            // (area ~ 4.65e-13 << 1e-12 * 1000^2 = 1e-6), and each wafer's only non-void neighbor is the other wafer.
+            // Without the per-pass adjacent-group deferral guard, both cells swap materials 1 <-> 2 for maxAbsorbIter
+            // passes and fail RoundingNotClean; with it, pass 1 merges wafer 1 into wafer 2 (2 ulp) and pass 2 absorbs
+            // the merged 2-ulp cell cleanly into void.
+            const double y0 = 5712043.5;
+            double ulp = ExactInterval.Up(y0) - y0;
+            var wafer1 = MakeExactBox(new Vector3d(500000.0, y0, 100.0), new Vector3d(501000.0, y0 + ulp, 100.0 + 1e-3));
+            var wafer2 = MakeExactBox(new Vector3d(500000.0, y0 + ulp, 100.0), new Vector3d(501000.0, y0 + 2.0 * ulp, 100.0 + 1e-3));
+
+            var p = new ExactMeshPartition(new[] { wafer1, wafer2 }) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.True(p.Compute(), p.Error);
+            Assert.Equal(PartitionStatus.Success, p.Status);
+            Assert.True(p.RoundingClean);
+            Assert.Empty(p.SharedThreeWitnesses);
+            Assert.Equal(2, p.AbsorbedCells.Count);
+            Assert.Empty(p.MaterialIds);
+            Assert.Equal(0, p.Complex.TriangleCount);
+        }
+
+        [Fact]
+        public void Issue2077_DefectSheetSpatialLocality_DoesNotAbsorbCleanDisjointThinCellOnSameSheet()
+        {
+            // Two disjoint sub-4-ulp overlap cells sharing the EXACT same material (3) and sheets (3,1)/(3,2):
+            // - Tiny wafer (1e-3 x 1 ulp x 1e-3): degenerate sidewalls -> MUST be absorbed.
+            // - Wide slab (90 x 3 ulp x 90): clean, non-degenerate sidewalls -> MUST NOT be absorbed.
+            // Kills mutating boxes_intersect(cellBoxes[g], dsb.Box) to always true.
+            const double y0 = 5712043.5;
+            double ulp = ExactInterval.Up(y0) - y0;
+            var boxA = MakeExactBox(new Vector3d(500000.0, y0 - 100.0, 100.0), new Vector3d(500100.0, y0, 200.0));
+            var boxB = MakeExactBox(new Vector3d(500001.0, y0 - ulp, 101.0), new Vector3d(500001.0 + 1e-3, y0 + 1.0, 101.0 + 1e-3));
+            var boxB_wide = MakeExactBox(new Vector3d(500002.0, y0 - 3.0 * ulp, 102.0), new Vector3d(500092.0, y0 + 1.0, 192.0));
+            MeshEditor.Append(boxB, boxB_wide);
+
+            var p = new ExactMeshPartition(new[] { boxA, boxB }) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.True(p.Compute(), p.Error);
+            Assert.True(p.RoundingClean);
+            Assert.Single(p.AbsorbedCells);
+            // Overlap material (mask 1,1) survives because the clean 90x90 3-ulp slab was NOT absorbed.
+            Assert.Equal(3, p.MaterialIds.Length);
+            foreach (int m in p.MaterialIds) {
+                DMesh3 ex = p.ExtractMaterial(m);
+                Assert.True(ex.IsClosed());
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(ex, checkSelfIntersections: true));
+            }
+        }
+
+        [Fact]
+        public void Issue2077_DegenerateOnlyWafer_SimilarityInvariance()
+        {
+            static DMesh3[] TransformInputs(DMesh3[] src, Similarity s)
+            {
+                var dst = new DMesh3[src.Length];
+                for (int i = 0; i < src.Length; ++i) {
+                    var c = new DMesh3(src[i]);
+                    foreach (int vid in c.VertexIndices())
+                        c.SetVertex(vid, s.Apply(c.GetVertex(vid)));
+                    dst[i] = c;
+                }
+                return dst;
+            }
+
+            DMesh3[] waferBase = BuildIssue2077DegenerateOnlyWafer(1);
+            ExactMeshPartition waferRef = null;
+            foreach (Similarity s in Similarity.All()) {
+                DMesh3[] xf = TransformInputs(waferBase, s);
+                var p = new ExactMeshPartition(xf) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = true,
+                    AbsorbThinCells = true,
+                    RoundingMaxDisplacement = 0.0
+                };
+                Assert.True(p.Compute(), $"Wafer Similarity {s.Name} failed: {p.Error}");
+                Assert.Equal(PartitionStatus.Success, p.Status);
+                Assert.True(p.RoundingClean);
+                Assert.Empty(p.SharedThreeWitnesses);
+                foreach (int m in p.MaterialIds) {
+                    DMesh3 ex = p.ExtractMaterial(m);
+                    Assert.True(ex.IsClosed());
+                    Assert.Equal("", MeshRobustRepair.NotCleanReason(ex, checkSelfIntersections: true));
+                }
+                if (s == Similarity.Identity) {
+                    waferRef = p;
+                } else if (s.IsExact) {
+                    Assert.Equal(waferRef.AbsorbedCells, p.AbsorbedCells);
+                    Assert.Equal(waferRef.MaterialIds, p.MaterialIds);
+                    Assert.Equal(waferRef.Complex.VertexCount, p.Complex.VertexCount);
+                    Assert.Equal(waferRef.Complex.TriangleCount, p.Complex.TriangleCount);
+                    for (int v = 0; v < waferRef.Complex.MaxVertexID; ++v) {
+                        if (!waferRef.Complex.IsVertex(v)) continue;
+                        Vector3d expected = s.Apply(waferRef.Complex.GetVertex(v));
+                        Vector3d actual = p.Complex.GetVertex(v);
+                        Assert.Equal(BitConverter.DoubleToInt64Bits(expected.x), BitConverter.DoubleToInt64Bits(actual.x));
+                        Assert.Equal(BitConverter.DoubleToInt64Bits(expected.y), BitConverter.DoubleToInt64Bits(actual.y));
+                        Assert.Equal(BitConverter.DoubleToInt64Bits(expected.z), BitConverter.DoubleToInt64Bits(actual.z));
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void Issue2077_DegenerateOnlyWafer_Reuse()
+        {
+            DMesh3[] waferBase = BuildIssue2077DegenerateOnlyWafer(1);
+            var fresh = new ExactMeshPartition(waferBase) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.True(fresh.Compute(), fresh.Error);
+            Assert.True(fresh.RoundingClean);
+
+            // Reuse: failure -> success -> success on one instance matches fresh bit-for-bit.
+            var reuse = new ExactMeshPartition(waferBase) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 0.0
+            };
+            Assert.False(reuse.Compute());
+            Assert.Equal(PartitionStatus.RoundingNotClean, reuse.Status);
+            Assert.Empty(reuse.AbsorbedCells);
+
+            reuse.AbsorbThinCells = true;
+            Assert.True(reuse.Compute(), reuse.Error);
+            AssertBitIdenticalPartitions(fresh, reuse);
+
+            Assert.True(reuse.Compute(), reuse.Error);
+            AssertBitIdenticalPartitions(fresh, reuse);
+        }
+
+
+        static void AssertBitIdenticalPartitions(ExactMeshPartition a, ExactMeshPartition b)
+        {
+            Assert.Equal(a.Status, b.Status);
+            Assert.Equal(a.RoundingClean, b.RoundingClean);
+            Assert.Equal(a.MaterialIds, b.MaterialIds);
+            Assert.Equal(a.AbsorbedCells, b.AbsorbedCells);
+            Assert.Equal(a.SharedThreeWitnesses.Count, b.SharedThreeWitnesses.Count);
+            Assert.Equal(a.Complex.VertexCount, b.Complex.VertexCount);
+            Assert.Equal(a.Complex.TriangleCount, b.Complex.TriangleCount);
+            Assert.Equal(a.InterfaceMaterials.Length, b.InterfaceMaterials.Length);
+
+            for (int v = 0; v < a.Complex.MaxVertexID; ++v) {
+                Assert.Equal(a.Complex.IsVertex(v), b.Complex.IsVertex(v));
+                if (!a.Complex.IsVertex(v)) continue;
+                Vector3d va = a.Complex.GetVertex(v), vb = b.Complex.GetVertex(v);
+                Assert.Equal(BitConverter.DoubleToInt64Bits(va.x), BitConverter.DoubleToInt64Bits(vb.x));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(va.y), BitConverter.DoubleToInt64Bits(vb.y));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(va.z), BitConverter.DoubleToInt64Bits(vb.z));
+            }
+            for (int t = 0; t < a.Complex.MaxTriangleID; ++t) {
+                Assert.Equal(a.Complex.IsTriangle(t), b.Complex.IsTriangle(t));
+                if (!a.Complex.IsTriangle(t)) continue;
+                Assert.Equal(a.Complex.GetTriangle(t), b.Complex.GetTriangle(t));
+                Assert.Equal(a.Complex.GetTriangleGroup(t), b.Complex.GetTriangleGroup(t));
+                Assert.Equal(a.InterfaceMaterials[t], b.InterfaceMaterials[t]);
+                if (a.ResultProvenance != null) {
+                    Assert.Equal(a.ResultProvenance[t].MeshIndex, b.ResultProvenance[t].MeshIndex);
+                    Assert.Equal(a.ResultProvenance[t].SourceTriangle, b.ResultProvenance[t].SourceTriangle);
+                    Assert.Equal(a.ResultProvenance[t].Reversed, b.ResultProvenance[t].Reversed);
+                }
+            }
+            foreach (int m in a.MaterialIds) {
+                Assert.Equal(BitConverter.DoubleToInt64Bits(a.ExactMaterialVolumes[m].Lo),
+                             BitConverter.DoubleToInt64Bits(b.ExactMaterialVolumes[m].Lo));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(a.ExactMaterialVolumes[m].Hi),
+                             BitConverter.DoubleToInt64Bits(b.ExactMaterialVolumes[m].Hi));
+
+                DMesh3 ma = a.ExtractMaterial(m), mb = b.ExtractMaterial(m);
+                Assert.Equal(ma.VertexCount, mb.VertexCount);
+                Assert.Equal(ma.TriangleCount, mb.TriangleCount);
+                for (int v = 0; v < ma.MaxVertexID; ++v) {
+                    if (!ma.IsVertex(v)) continue;
+                    Vector3d va = ma.GetVertex(v), vb = mb.GetVertex(v);
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(va.x), BitConverter.DoubleToInt64Bits(vb.x));
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(va.y), BitConverter.DoubleToInt64Bits(vb.y));
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(va.z), BitConverter.DoubleToInt64Bits(vb.z));
+                }
+            }
+        }
+
         struct BitVec3 : IComparable<BitVec3>
         {
             public long X, Y, Z;
@@ -2588,6 +3375,11 @@ namespace geometry3Sharp.Tests
             };
             Assert.True(part.Compute(), $"{similarityName}: {part.Error}");
             Assert.True(part.RoundingClean);
+            foreach (int m in part.MaterialIds) {
+                DMesh3 mm = part.ExtractMaterial(m);
+                Assert.True(mm.TriangleCount > 0, $"{similarityName}: material {m} empty");
+                Assert.True(mm.IsClosed(), $"{similarityName}: material {m} not closed");
+            }
             for (int vid = 0; vid < part.Complex.MaxVertexID; ++vid) {
                 if (!part.Complex.IsVertex(vid)) continue;
                 var v = part.Complex.GetVertex(vid);
@@ -2595,6 +3387,15 @@ namespace geometry3Sharp.Tests
                 Assert.True(!double.IsNaN(v.y) && !double.IsInfinity(v.y));
                 Assert.True(!double.IsNaN(v.z) && !double.IsInfinity(v.z));
             }
+
+            var xAlone = BuildIssue2079ClusterA().Select(m => TransformMesh(m, sim)).ToArray();
+            var alonePart = new ExactMeshPartition(xAlone) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(alonePart.Compute(), $"{similarityName} alone: {alonePart.Error}");
+            AssertRegionBitIdentical(alonePart, part, p => sim.Inverse(p).x <= 50.0);
 
             if (sim.IsExact) {
                 var refPart = new ExactMeshPartition(baseCombined) {
@@ -2604,15 +3405,6 @@ namespace geometry3Sharp.Tests
                 };
                 Assert.True(refPart.Compute(), refPart.Error);
                 AssertBitIdenticalScaled(refPart, part, 1.0 / sim.Scale);
-
-                var xAlone = BuildIssue2079ClusterA().Select(m => TransformMesh(m, sim)).ToArray();
-                var alonePart = new ExactMeshPartition(xAlone) {
-                    Rule = PartitionMaterialRule.LowestIndexWins,
-                    SafeRounding = true,
-                    StrictRounding = true
-                };
-                Assert.True(alonePart.Compute(), alonePart.Error);
-                AssertRegionBitIdentical(alonePart, part, p => p.x <= 50.0 * sim.Scale);
             }
         }
 
@@ -2649,55 +3441,121 @@ namespace geometry3Sharp.Tests
             AssertRegionBitIdentical(alone, reused, p => p.x <= 50.0);
         }
 
-
-        static void AssertBitIdenticalPartitions(ExactMeshPartition a, ExactMeshPartition b)
+        [Fact]
+        public void Issue2079_DrainWorklist_ReEnqueuesRewrittenSliverInSamePass()
         {
-            Assert.Equal(a.Status, b.Status);
-            Assert.Equal(a.RoundingClean, b.RoundingClean);
-            Assert.Equal(a.MaterialIds, b.MaterialIds);
-            Assert.Equal(a.AbsorbedCells, b.AbsorbedCells);
-            Assert.Equal(a.SharedThreeWitnesses.Count, b.SharedThreeWitnesses.Count);
-            Assert.Equal(a.Complex.VertexCount, b.Complex.VertexCount);
-            Assert.Equal(a.Complex.TriangleCount, b.Complex.TriangleCount);
-            Assert.Equal(a.InterfaceMaterials.Length, b.InterfaceMaterials.Length);
+            // PR #2091 review follow-up + #2079 per-component compDiag isolation:
+            // Component 0 (compDiag = 1.0) has two initial slivers T_s1=(0,2,1) and T_s2=(0,3,2)
+            // plus an initially healthy neighbor T_new=(4,1,2) (area ~2.5e-11 > 1e-12).
+            // Collapsing edge (0,2) via 2->0 eliminates T_s1 and T_s2 and rewrites T_new to (4,1,0)
+            // (area ~5e-22 < 1e-12, still strictly CCW), which must be re-enqueued into workQueue
+            // and collapsed via 1->0 in the SAME try_coupled_edge_collapse pass.
+            // Component 1 (compDiag = 1e6) is a disjoint large triangle whose scale must not
+            // contaminate Component 0's sliver area floor or d2 bound.
+            var pos = new Vector3d[] {
+                new Vector3d(0.5,         1e-13, 0.0),   // 0: R  (keepV)
+                new Vector3d(0.5 - 1e-8,  1e-13, 0.0),   // 1: S1 (dropped in collapse 2)
+                new Vector3d(0.5 + 1e-11, 1e-10, 0.0),   // 2: Q  (dropped in collapse 1)
+                new Vector3d(0.5 + 1e-8,  1e-13, 0.0),   // 3: S2
+                new Vector3d(0.0,         2e-13, 0.0),   // 4: A  (keeps rewritten (4,1,0) strictly CCW)
+                new Vector3d(1.0,         0.5,   0.0),   // 5: B
+                new Vector3d(0.0,         1.0,   0.0),   // 6: TL
+                new Vector3d(1.0,         1.0,   0.0),   // 7: TR
+                new Vector3d(0.5,        -1.0,   0.0),   // 8: BL
+                new Vector3d(1e6,         0.0,   0.0),   // 9:  comp 1
+                new Vector3d(2e6,         0.0,   0.0),   // 10: comp 1
+                new Vector3d(1.5e6,       1e6,   0.0),   // 11: comp 1
+            };
+            var initTris = new Index3i[] {
+                new Index3i(0, 2, 1),   // 0: T_s1  (initial sliver, area ~5e-19)
+                new Index3i(0, 3, 2),   // 1: T_s2  (initial sliver, area ~5e-19)
+                new Index3i(4, 1, 2),   // 2: T_new (initially healthy ~2.5e-11; rewritten to sliver (4,1,0))
+                new Index3i(3, 5, 2),   // 3: T_right
+                new Index3i(4, 2, 6),   // 4: T_topL
+                new Index3i(6, 2, 7),   // 5: T_topM
+                new Index3i(7, 2, 5),   // 6: T_topR
+                new Index3i(4, 8, 1),   // 7: T_botL
+                new Index3i(1, 8, 0),   // 8: T_bot1 (area ~5e-9 > 1e-12; removed in collapse 2)
+                new Index3i(0, 8, 3),   // 9: T_bot2 (area ~5e-9 > 1e-12)
+                new Index3i(3, 8, 5),   // 10: T_botR
+                new Index3i(9, 10, 11), // 11: comp 1 large disjoint triangle
+            };
+            var initSheets = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+            var vComp = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1 };
+            var compMaxAbs = new double[] { 1.0, 2e6 };
+            var compDiag = new double[] { 1.0, 1e6 };
 
-            for (int v = 0; v < a.Complex.MaxVertexID; ++v) {
-                Assert.Equal(a.Complex.IsVertex(v), b.Complex.IsVertex(v));
-                if (!a.Complex.IsVertex(v)) continue;
-                Vector3d va = a.Complex.GetVertex(v), vb = b.Complex.GetVertex(v);
-                Assert.Equal(BitConverter.DoubleToInt64Bits(va.x), BitConverter.DoubleToInt64Bits(vb.x));
-                Assert.Equal(BitConverter.DoubleToInt64Bits(va.y), BitConverter.DoubleToInt64Bits(vb.y));
-                Assert.Equal(BitConverter.DoubleToInt64Bits(va.z), BitConverter.DoubleToInt64Bits(vb.z));
+            const System.Reflection.BindingFlags NPInst =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags NPStatic =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+
+            var tPart = typeof(ExactMeshPartition);
+            var miBuildVertTris = tPart.GetMethod("build_vert_tris", NPStatic);
+            var miBuildTree = tPart.GetMethod("build_padded_tri_tree", NPInst);
+            var miIsDegen = tPart.GetMethod("is_degenerate_tri", NPStatic);
+            var miDrain = tPart.GetMethod("try_coupled_edge_collapse", NPInst);
+            Assert.NotNull(miBuildVertTris);
+            Assert.NotNull(miBuildTree);
+            Assert.NotNull(miIsDegen);
+            Assert.NotNull(miDrain);
+
+            // Verify initial degeneracy classification under per-component compDiag:
+            // only T_s1 (0) and T_s2 (1) are degenerate initially; T_new (2) is healthy.
+            for (int ti = 0; ti < initTris.Length; ++ti) {
+                Index3i t = initTris[ti];
+                bool deg = (bool)miIsDegen.Invoke(null, new object[] {
+                    pos[t.a], pos[t.b], pos[t.c], compDiag[vComp[t.a]]
+                });
+                Assert.Equal(ti == 0 || ti == 1, deg);
             }
-            for (int t = 0; t < a.Complex.MaxTriangleID; ++t) {
-                Assert.Equal(a.Complex.IsTriangle(t), b.Complex.IsTriangle(t));
-                if (!a.Complex.IsTriangle(t)) continue;
-                Assert.Equal(a.Complex.GetTriangle(t), b.Complex.GetTriangle(t));
-                Assert.Equal(a.Complex.GetTriangleGroup(t), b.Complex.GetTriangleGroup(t));
-                Assert.Equal(a.InterfaceMaterials[t], b.InterfaceMaterials[t]);
-                if (a.ResultProvenance != null) {
-                    Assert.Equal(a.ResultProvenance[t].MeshIndex, b.ResultProvenance[t].MeshIndex);
-                    Assert.Equal(a.ResultProvenance[t].SourceTriangle, b.ResultProvenance[t].SourceTriangle);
-                    Assert.Equal(a.ResultProvenance[t].Reversed, b.ResultProvenance[t].Reversed);
+
+            // Run one single try_coupled_edge_collapse drain pass.
+            var part = new ExactMeshPartition(Array.Empty<DMesh3>());
+            var tris = (Index3i[])initTris.Clone();
+            var sheets = (int[])initSheets.Clone();
+            TriangleProvenance[] prov = null;
+            var mergedVerts = new List<int>[pos.Length];
+            var vertTris = (List<int>[])miBuildVertTris.Invoke(null, new object[] { pos.Length, tris });
+            object tree = miBuildTree.Invoke(part, new object[] { pos, pos, vComp, compMaxAbs, compDiag, tris });
+            var degenTris = new List<int> { 0, 1 };
+            var queryBuf = new List<int>(64);
+
+            object[] args = new object[] {
+                pos, pos, vComp, compMaxAbs, compDiag,
+                mergedVerts,
+                tris, sheets, prov,
+                degenTris, vertTris, tree, queryBuf
+            };
+            bool collapsed = (bool)miDrain.Invoke(part, args);
+            Assert.True(collapsed);
+
+            var outTris = (Index3i[])args[6];
+            var outSheets = (int[])args[7];
+
+            // Collapse 1 (2->0) removes T_s1 and T_s2 (12 -> 10 tris) and rewrites T_new=(4,1,2) to sliver (4,1,0).
+            // Re-enqueueing T_new in the same pass triggers Collapse 2 (1->0), removing T_new and T_bot1 (10 -> 8 tris).
+            Assert.Equal(8, outTris.Length);
+            Assert.Equal(8, outSheets.Length);
+
+            int comp1Count = 0;
+            for (int ti = 0; ti < outTris.Length; ++ti) {
+                Index3i t = outTris[ti];
+                Assert.NotEqual(1, t.a); Assert.NotEqual(1, t.b); Assert.NotEqual(1, t.c);
+                Assert.NotEqual(2, t.a); Assert.NotEqual(2, t.b); Assert.NotEqual(2, t.c);
+                bool deg = (bool)miIsDegen.Invoke(null, new object[] {
+                    pos[t.a], pos[t.b], pos[t.c], compDiag[vComp[t.a]]
+                });
+                Assert.False(deg, $"Remaining triangle {ti} ({t.a},{t.b},{t.c}) should not be degenerate");
+                if (outSheets[ti] == 1) {
+                    Assert.Equal(new Index3i(9, 10, 11), t);
+                    comp1Count++;
                 }
             }
-            foreach (int m in a.MaterialIds) {
-                Assert.Equal(BitConverter.DoubleToInt64Bits(a.ExactMaterialVolumes[m].Lo),
-                             BitConverter.DoubleToInt64Bits(b.ExactMaterialVolumes[m].Lo));
-                Assert.Equal(BitConverter.DoubleToInt64Bits(a.ExactMaterialVolumes[m].Hi),
-                             BitConverter.DoubleToInt64Bits(b.ExactMaterialVolumes[m].Hi));
-
-                DMesh3 ma = a.ExtractMaterial(m), mb = b.ExtractMaterial(m);
-                Assert.Equal(ma.VertexCount, mb.VertexCount);
-                Assert.Equal(ma.TriangleCount, mb.TriangleCount);
-                for (int v = 0; v < ma.MaxVertexID; ++v) {
-                    if (!ma.IsVertex(v)) continue;
-                    Vector3d va = ma.GetVertex(v), vb = mb.GetVertex(v);
-                    Assert.Equal(BitConverter.DoubleToInt64Bits(va.x), BitConverter.DoubleToInt64Bits(vb.x));
-                    Assert.Equal(BitConverter.DoubleToInt64Bits(va.y), BitConverter.DoubleToInt64Bits(vb.y));
-                    Assert.Equal(BitConverter.DoubleToInt64Bits(va.z), BitConverter.DoubleToInt64Bits(vb.z));
-                }
-            }
+            Assert.Equal(1, comp1Count);
+            Assert.NotNull(mergedVerts[0]);
+            Assert.Contains(2, mergedVerts[0]);
+            Assert.Contains(1, mergedVerts[0]);
         }
     }
 }

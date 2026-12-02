@@ -89,6 +89,8 @@ static class Bound
                         var kp = new AlphaWrapFeaturePass(new DMesh3(wrap.Result, true), v.StartsWith("KO") ? reference : input, alpha, delta);
                         kp.Compute();
                         r["k_input_creases"] = kp.InputCreases; r["k_crease_snaps"] = kp.CreaseSnaps; r["k_splits"] = kp.Splits; r["k_flips"] = kp.Flips; r["k_rejected"] = kp.Rejected;
+                        r["k_corner_snaps"] = kp.CornerSnaps; r["k_retry_corners"] = kp.RetryCorners;
+                        r["k_retry_ops"] = kp.RetryPlaneMoves + kp.RetryCreaseSnaps + kp.RetrySplits + kp.RetryCorners + kp.RetryFlips;
                         if (v.EndsWith("C") || v == "KCK") CornerStep(kp, net, alpha, delta, r);
                         if (v == "KCK") { kp.Compute(); r["k2_crease_snaps"] = kp.CreaseSnaps; r["k2_splits"] = kp.Splits; r["k2_flips"] = kp.Flips; }
                         r["k_ms"] = sw.ElapsedMilliseconds;
@@ -98,7 +100,7 @@ static class Bound
                     if (result != null) { r["ms"] = ms; Measure(input, oracle, net, result, alpha, delta, r); r["status"] = "ok"; }
                 } catch (Exception e) { r["status"] = "exception"; r["error"] = e.GetType().Name + ": " + e.Message; }
                 File.AppendAllText(outFile, JsonSerializer.Serialize(r, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }) + "\n");
-                Console.WriteLine(name + " " + v + " " + r["status"] + (r.ContainsKey("cov025") ? $" tris={r["tris"]} cov025={r["cov025"]:F3} fh_max={r["fh_max"]:F2} corner025={r["corner025"]:F2} clean={r["clean"]} cross={r["cross_input"]}" : ""));
+                Console.WriteLine(name + " " + v + " " + r["status"] + (r.ContainsKey("cov025") ? $" tris={r["tris"]} cov025={r["cov025"]:F3} fh_max={r["fh_max"]:F2} corner025={r["corner025"]:F2} corner1={r["corner1"]:F2} clean={r["clean"]} cross={r["cross_input"]}" : ""));
             }
         }
         return failed == 0 ? 0 : 1;
@@ -384,15 +386,17 @@ static class Bound
         }
         // corners: the nearest result vertex
         if (net.Corners.Count > 0) {
-            int near = 0; double worst = 0, sum = 0;
+            int near = 0, near1 = 0; double worst = 0, sum = 0;
             foreach (Vector3d c in net.Corners) {
                 double best = double.MaxValue;
                 foreach (int vid in result.VertexIndices()) best = Math.Min(best, result.GetVertex(vid).DistanceSquared(c));
                 double d = Math.Sqrt(best) / delta;
-                if (d <= 0.25) near++; worst = Math.Max(worst, d); sum += d;
+                if (d <= 0.25) near++;
+                if (d <= 1.0) near1++;
+                worst = Math.Max(worst, d); sum += d;
             }
-            r["corner025"] = near / (double)net.Corners.Count; r["corner_max"] = worst; r["corner_mean"] = sum / net.Corners.Count;
-        } else r["corner025"] = double.NaN;
+            r["corner025"] = near / (double)net.Corners.Count; r["corner1"] = near1 / (double)net.Corners.Count; r["corner_max"] = worst; r["corner_mean"] = sum / net.Corners.Count;
+        } else { r["corner025"] = double.NaN; r["corner1"] = double.NaN; }
         // the surfaces: the result's vertices against the oracle, and the oracle's against the result
         var oTree = new DMeshAABBTree3(oracle, true);
         double h1 = 0, h2 = 0;

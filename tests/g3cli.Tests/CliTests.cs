@@ -176,6 +176,9 @@ namespace g3cli.Tests
                 Assert.True(D(r["distortion"]["mean_area"]) < 0.25);
                 Assert.True(I(r["charts"]) >= 1);
                 Assert.True(D(r["seam_length"]) > 0);
+                // the default padding fits: kept (at least 0.005), not lowered
+                Assert.True(D(r["achieved_padding"]) >= 0.005, "achieved padding " + D(r["achieved_padding"]));
+                Assert.False(r["padding_lowered"].GetValue<bool>());
                 Assert.Empty(r["warnings"].AsArray());
                 // the written mesh has the UVs, and the input's triangles
                 g3.DMesh3 atlas = g3.StandardMeshReader.ReadMesh(output);
@@ -203,6 +206,15 @@ namespace g3cli.Tests
             Assert.Equal(1, I(r["charts_over_limit"]));
             Assert.Equal(0, I(r["overlapping_pairs"]));
             Assert.NotEmpty(r["warnings"].AsArray());
+
+            // many charts at a padding near its bound: the gap is lowered to fit, reported and warned about
+            (exit, r) = Run("uv", WriteTorus(m), m.Path_("padded.obj"), "--method", "charts", "--padding", "0.24");
+            AssertOk(exit, r);
+            Assert.True(I(r["charts"]) > 1, "charts " + I(r["charts"]));
+            Assert.True(r["padding_lowered"].GetValue<bool>());
+            Assert.True(D(r["achieved_padding"]) > 0 && D(r["achieved_padding"]) < 0.24, "achieved padding " + D(r["achieved_padding"]));
+            Assert.Equal(0, I(r["overlapping_pairs"]));
+            Assert.Contains(r["warnings"].AsArray(), w => S(w).Contains("the gap was lowered"));
 
             // STL does not store UVs
             (exit, r) = Run("uv", m.Cube, m.Path_("atlas.stl"));
@@ -786,7 +798,7 @@ namespace g3cli.Tests
             var (exit, r) = Run();
             AssertOk(exit, r);
             var names = r["commands"].AsArray().Select(c => S(c["name"])).ToArray();
-            Assert.Equal(new[] { "measure", "repair", "boolean", "resolve", "remesh", "simplify", "uv", "convert", "mesh2d", "query2d", "slope", "dgm", "dgm_tin", "cell_volumes", "fidelity", "quality", "deviation", "thickness", "fit", "wrap", "geodesic", "query3d", "polygon2d", "polygon_solids", "curvature", "offset", "hull2d", "tpms", "tetmesh", "quad", "solid_boolean", "solid_boolean_diagnose", "sheet_extend", "sheet_extend_diagnose", "mcp" }, names);
+            Assert.Equal(new[] { "measure", "repair", "boolean", "resolve", "remesh", "simplify", "uv", "convert", "mesh2d", "query2d", "slope", "dgm", "dgm_tin", "cell_volumes", "fidelity", "quality", "deviation", "thickness", "fit", "wrap", "geodesic", "query3d", "polygon2d", "polygon_solids", "curvature", "offset", "hull2d", "tpms", "tetmesh", "quad", "solid_boolean", "solid_boolean_diagnose", "sheet_extend", "sheet_extend_diagnose", "passage_wrap", "mcp" }, names);
             Assert.Equal(3, I(r["result_codes"]["read_error"]));
 
             (exit, r) = Run("help", "boolean");

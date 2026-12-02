@@ -143,6 +143,7 @@ namespace geometry3Sharp.Tests
             int T = free.RefinedTerrain.TriangleCount;
             var first = Safety(Similarity.Identity, 3, TerrainSafetyLines.Modes.Guaranteed, 0.1);
             first.MaxSteinerPoints = 3;
+            first.SkipRefinedTerrainFallbackForTests = true;      // (the relaxations of the pass on the certificate mesh alone)
             Assert.True(first.Compute());
             Assert.False(first.Certified);
             long r3 = first.CertifyRelaxations;
@@ -176,26 +177,28 @@ namespace geometry3Sharp.Tests
             Assert.Contains("work budget", below.Error);
         }
 
-        // a budget of 1e8 relaxations (about 6 s; no budget is the default): the ramp of slope 10 started at 9 points per edge with ExcessTolerance
-        // 0.02 is not certified there, and the next pass (18 points) could need 9 T 19^2 > 1e8: it is not made. With RequireCertified the status is
-        // NotCertified, the budget named in Error (the Success path of a stop: Budget_AtItsEdge_StopsTheDoubling_Uncertified); NaN and negative
-        // budgets are InvalidInput. One run at 9 points: about 2 s
+        // a budget of 1e8 relaxations (about 6 s; no budget is the default): the ramp of slope 30 started at 12 points per edge with ExcessTolerance
+        // 0.02 is not certified there, and the next pass (24 points) could need 9 T 25^2 > 1e8 (T: the triangles of the certificate mesh within
+        // reach, #2068): it is not made. With RequireCertified the status is NotCertified, the budget named in Error (the Success path of a stop:
+        // Budget_AtItsEdge_StopsTheDoubling_Uncertified); NaN and negative budgets are InvalidInput
+        // Slow: about 4.5 s alone; a stop at a budget of 1e8 needs a first pass of about a quarter of it (the next pass is about 4 times as much)
         [Fact]
+        [Trait("Category", "Slow")]
         public void Budget_1e8_StopsTheDoubling_StatusAndError()
         {
             Func<TerrainSafetyLines> make = () => {
-                var x = Safety(Similarity.Identity, 10, TerrainSafetyLines.Modes.Guaranteed, 0.02);
-                x.SteinerPoints = 9; x.MaxSteinerPoints = 18; x.MaxCertifyRelaxations = 1e8; x.RequireCertified = true;
+                var x = Safety(Similarity.Identity, 30, TerrainSafetyLines.Modes.Guaranteed, 0.02);
+                x.SteinerPoints = 12; x.MaxSteinerPoints = 24; x.MaxCertifyRelaxations = 1e8; x.RequireCertified = true;
                 return x;
             };
             var r = make();
             Assert.False(r.Compute());
             Assert.Equal(TerrainSafetyLines.Statuses.NotCertified, r.Status);
-            Assert.Contains("work budget ran out at SteinerPoints 9", r.Error);
+            Assert.Contains("work budget ran out at SteinerPoints 12", r.Error);
             Assert.False(r.Certified);
             Assert.True(r.CertifyBudgetExhausted);
-            Assert.Equal(9, r.UsedSteinerPoints);
-            Assert.True(r.CertifyRelaxations + r.relaxation_bound(18) > 1e8);
+            Assert.Equal(12, r.UsedSteinerPoints);
+            Assert.True(r.CertifyRelaxations + r.relaxation_bound(24) > 1e8);
             Assert.True(r.MinLineDistance >= r.SafetyDistance);
             foreach (double bad in new[] { double.NaN, -1.0 }) {
                 var v = make();

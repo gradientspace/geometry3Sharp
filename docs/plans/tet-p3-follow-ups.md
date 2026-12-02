@@ -12,7 +12,10 @@
   `InvalidSizeSamples`, `Counts["size_clamped_tets"]`; `g3cli tetmesh --target-edge-length --grading-factor`.
 - Default path bit-identical (`TetRefinementWorkBoundTests`, 16 pinned fingerprints).
 - P4(a) (`MaxSurfaceDeviation`, local alpha, TET_MESHING.md §17.13) is built: it refines the wrap locally where surface
-  deviation exceeds the threshold (fidelity of uniform /80 at about half the tets).
+  deviation exceeds the threshold (fidelity of uniform /80 at about half the tets). `#2089` accelerated `AlphaSizeField.At`
+  via BVH (bit-identical); resumable carving across `RefineAlpha` passes (Priority 3b) was measured **no-go** on 2026-12-02
+  ([ALPHA_WRAP_RESUMABLE_AND_CLUSTERS.md](../perf/ALPHA_WRAP_RESUMABLE_AND_CLUSTERS.md): non-bit-identical Tier L change,
+  re-insertion share shrinks to 4.1 % at 153k wrap vertices as Stage-1 tet refinement dominates, see #2120).
 - Open from §17.12 line 1238:
   1. **P3-A (boundary sizing):** today `TargetEdgeLength` / `SizeFunction` refine the interior only; surface tets stay at
      the wrap's resolution (`alpha`), so asking for `h < alpha` leaves `unrefined_bad_tets` at the surface (e.g. 2 281 of

@@ -8,7 +8,9 @@ using gs;
 
 // #2044: TerrainSafetyLines on a ramp of slope k (40 x 40 m grid of 1 m, a crest polyline on it, SafetyDistance 5) in Horizontal and
 // Guaranteed mode: the refinement in queue order (before) against longest-first (after), and the certificate's relaxation budget.
-// Usage: dotnet run -c Release -- [slopes, eg 1,3,10,30,100] [orders: queue,longest] [budgets: inf,1e8]
+// Orders: queue (before #2044: queue refinement, certificate on it), longestR (#2044: longest first, certificate on the refined terrain),
+// longest (#2068: longest first, certificate on the well-shaped certificate mesh).
+// Usage: dotnet run -c Release -- [slopes, eg 1,3,10,30,100] [orders: queue,longestR,longest] [budgets: inf,1e8] [ExcessTolerance, default 0.2]
 static class Program
 {
     static DMesh3 Ramp(int n, double k)
@@ -30,10 +32,11 @@ static class Program
     static void Main(string[] args)
     {
         double[] slopes = args.Length > 0 ? Parse(args[0]) : new[] { 1.0, 3, 10, 30 };
-        string[] orders = args.Length > 1 ? args[1].Split(',') : new[] { "queue", "longest" };
+        string[] orders = args.Length > 1 ? args[1].Split(',') : new[] { "queue", "longestR", "longest" };
         double[] budgets = args.Length > 2 ? Parse(args[2]) : new[] { double.PositiveInfinity, 1e8 };
-        Console.WriteLine("| slope | mode | order | budget | ms | refined triangles | min angle: min / p1 / p50 (deg) | S | relaxations | certified | line points |");
-        Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|");
+        double excessTolerance = args.Length > 3 ? double.Parse(args[3], CultureInfo.InvariantCulture) : 0.2;
+        Console.WriteLine("| slope | mode | order | budget | ms | refined triangles | certificate triangles | certificate mesh ms | min angle: min / p1 / p50 (deg) | S | relaxations | certified | MaxExcess | line points |");
+        Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (double k in slopes) {
             DMesh3 terrain = Ramp(40, k);
             var crest = new List<Vector3d> { new Vector3d(10, 10, 10 * k), new Vector3d(30, 25, 30 * k) };
@@ -42,15 +45,17 @@ static class Program
                     foreach (double budget in budgets) {
                         if (mode == TerrainSafetyLines.Modes.Horizontal && budget != budgets[0]) continue;      // (no certificate)
                         var s = new TerrainSafetyLines(terrain, new[] { crest }, 5) {
-                            Mode = mode, RefineInQueueOrder = order == "queue", MaxCertifyRelaxations = budget
+                            Mode = mode, RefineInQueueOrder = order == "queue", CertifyOnRefinedTerrainForTests = order != "longest", MaxCertifyRelaxations = budget,
+                            ExcessTolerance = excessTolerance
                         };
                         var sw = Stopwatch.StartNew();
                         bool ok = s.Compute();
                         long ms = sw.ElapsedMilliseconds;
-                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8:G3} | {9} | {10} |",
+                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "| {0} | {1} | {2} | {3} | {4} | {5} | {11} | {12:F0} | {6} | {7} | {8:G3} | {9} | {13:G3} | {10} |",
                             k, mode, order, mode == TerrainSafetyLines.Modes.Horizontal ? "-" : budget.ToString("G3", CultureInfo.InvariantCulture), ms,
                             s.RefinedTerrain?.TriangleCount, MinAngles(s.RefinedTerrain), s.UsedSteinerPoints, (double)s.CertifyRelaxations,
-                            ok ? s.Certified.ToString() : s.Status.ToString(), s.Lines.Sum(l => l.Count)));
+                            ok ? s.Certified.ToString() : s.Status.ToString(), s.Lines.Sum(l => l.Count),
+                            mode == TerrainSafetyLines.Modes.Guaranteed ? s.CertificateMesh?.TriangleCount.ToString() ?? "-" : "-", s.CertificateMeshMilliseconds, s.MaxExcess));
                     }
         }
     }
