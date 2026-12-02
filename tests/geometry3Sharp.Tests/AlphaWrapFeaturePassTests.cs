@@ -1193,8 +1193,45 @@ namespace geometry3Sharp.Tests
             Assert.True(on.Compute());
             int recovered = on.RetryPlaneMoves + on.RetryCreaseSnaps + on.RetrySplits + on.RetryCorners + on.RetryFlips;
             Assert.True(recovered > 0, "expected at least one refused operation recovered on the bounded retry round");
+            Assert.True(on.RetrySkippedUnchanged > 0, "expected unchanged-neighbourhood refused vertices to be skipped on retry");
+            Assert.Equal(0, off.RetrySkippedUnchanged);
             Assert.NotEqual(AlphaWrapManifoldStepTests.Hash(off.Mesh), AlphaWrapManifoldStepTests.Hash(on.Mesh));
             AssertGuarantees(on.Mesh, input, w.UsedOffset, "retry octant");
+        }
+
+        // Square pyramid whose apex is split into a tiny ridge shorter than the 0.5-offset corner dedupe radius:
+        // two distinct 3-plane corner targets lie within 0.5 offset of each other at the apex, so try_move/clear()
+        // alone would allow both vertices to snap; snappedCorners.ContainsNear deduplicates them to one corner snap.
+        static DMesh3 HippedPyramid(double halfRidge)
+        {
+            var m = new DMesh3();
+            int v0 = m.AppendVertex(new Vector3d(0, 0, 0));
+            int v1 = m.AppendVertex(new Vector3d(8, 0, 0));
+            int v2 = m.AppendVertex(new Vector3d(8, 8, 0));
+            int v3 = m.AppendVertex(new Vector3d(0, 8, 0));
+            int a0 = m.AppendVertex(new Vector3d(4 - halfRidge, 4, 6));
+            int a1 = m.AppendVertex(new Vector3d(4 + halfRidge, 4, 6));
+            m.AppendTriangle(v0, v2, v1);
+            m.AppendTriangle(v0, v3, v2);
+            m.AppendTriangle(v0, v1, a1);
+            m.AppendTriangle(v0, a1, a0);
+            m.AppendTriangle(v2, v3, a0);
+            m.AppendTriangle(v2, a0, a1);
+            m.AppendTriangle(v3, v0, a0);
+            m.AppendTriangle(v1, v2, a1);
+            return m;
+        }
+
+        [Fact]
+        public void Corners_NearbyCandidates_DeduplicatedToOneSnapPerCorner()
+        {
+            // Base diagonal ~12.8; at RelativeAlpha = 50, offset ~0.0256, so ridge length 0.01 is ~0.39 offset (< 0.5 offset).
+            DMesh3 input = HippedPyramid(0.005);
+            MeshAlphaWrap w = Wrap(input, 50);
+            var pass = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset);
+            Assert.True(pass.Compute());
+            Assert.Equal(5, pass.CornerSnaps + pass.RetryCorners);
+            AssertGuarantees(pass.Mesh, input, w.UsedOffset, "hipped pyramid corner dedupe");
         }
 
         // Invariance over Similarity.All() (2^k scales bit-for-bit), determinism across MaxThreads, and reuse (second Compute

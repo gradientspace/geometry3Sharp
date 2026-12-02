@@ -122,6 +122,7 @@ namespace geometry3Sharp.Tests
             var a = new AlphaWrapFeaturePass(new DMesh3(w.Result, true), input, w.UsedAlpha, w.UsedOffset);
             Assert.True(a.Compute());
             Assert.True(a.CornerSnaps > 0);
+            Assert.Equal("5860F68A9911F060", AlphaWrapManifoldStepTests.Hash(a.Mesh));
             var b = Pass(w, input, false);
             Assert.Equal(AlphaWrapManifoldStepTests.Hash(a.Mesh), AlphaWrapManifoldStepTests.Hash(b.Mesh));
             Assert.Equal(0, b.VarifoldQueries);

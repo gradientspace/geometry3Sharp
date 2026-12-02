@@ -124,6 +124,8 @@ namespace gs
         internal int PlaneRejected, PlaneSubRounds, CreaseSubRounds;
         internal int CornerSnaps, CornerRejected;
         internal int RetryPlaneMoves, RetryCreaseSnaps, RetrySplits, RetryCorners, RetryFlips;
+        internal int RetryPlanesSkippedUnchanged, RetryCreasesSkippedUnchanged;
+        internal int RetrySkippedUnchanged { get { return RetryPlanesSkippedUnchanged + RetryCreasesSkippedUnchanged; } }
         /// <summary> total accepted geometry/topology modifications across all passes including corners and retries </summary>
         internal int TotalChanges {
             get { return PlaneMoves + CreaseSnaps + Splits + Flips + CornerSnaps + RetryPlaneMoves + RetryCreaseSnaps + RetrySplits + RetryCorners + RetryFlips; }
@@ -302,6 +304,7 @@ namespace gs
             PlaneRejected = PlaneSubRounds = CreaseSubRounds = 0;
             CornerSnaps = CornerRejected = 0;
             RetryPlaneMoves = RetryCreaseSnaps = RetrySplits = RetryCorners = RetryFlips = 0;
+            RetryPlanesSkippedUnchanged = RetryCreasesSkippedUnchanged = 0;
             VarifoldBuildTicks = VarifoldQueryTicks = VarifoldPlaneTicks = 0;
             VarifoldPlanesUsed = false;
             VarifoldMedianTilt = VarifoldMedianNoise = 0;
@@ -1439,7 +1442,7 @@ namespace gs
                 if (!Mesh.IsVertex(vid)) continue;
                 Label l = label(vid);
                 if (l.Kind != 1) continue;
-                if (get_epoch(vid) == rv.Stamp) continue;
+                if (get_epoch(vid) == rv.Stamp) { RetryPlanesSkippedUnchanged++; continue; }
                 Vector3d v = Mesh.GetVertex(vid);
                 double off = l.D - l.N.Dot(v);
                 if (Math.Abs(off) < 0.02 * offset) continue;
@@ -1454,7 +1457,7 @@ namespace gs
                 if (!Mesh.IsVertex(vid)) continue;
                 Label la = label(vid);
                 if (la.Kind != 1) continue;
-                if (get_epoch(vid) == rv.Stamp) continue;
+                if (get_epoch(vid) == rv.Stamp) { RetryCreasesSkippedUnchanged++; continue; }
                 Vector3d a = Mesh.GetVertex(vid);
                 double bestD = double.PositiveInfinity;
                 bool hasBest = false;
