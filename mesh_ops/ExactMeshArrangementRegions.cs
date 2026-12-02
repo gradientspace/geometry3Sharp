@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace g3
 {
@@ -147,15 +148,6 @@ namespace g3
         // sets oj to the edge index of b->a in oi when flat
         bool flat_edge(int oi, int ti, int a, int b, int c, out int oj)
         {
-            oj = 0;
-            if (PreserveTriangleGroups) {
-                InputTriangle T = Triangles[ti], O = Triangles[oi];
-                DMesh3 gm = Meshes[T.Mesh];
-                if (gm.HasTriangleGroups && gm.GetTriangleGroup(T.Tid) != gm.GetTriangleGroup(O.Tid))
-                    return false;
-            }
-            // oi holds edge {a, b}; it traverses b->a iff the corner after b is a (so the opposite corner d != a;
-            // for a flipped neighbour traversing a->b, d == a so Orient(T, a, b, a) == 0 != -1 below)
             Index3i oc = triCorners[oi];
             oj = oc[0] == b ? 0 : oc[1] == b ? 1 : 2;
             int d = oc[(oj + 2) % 3];
@@ -163,7 +155,20 @@ namespace g3
             // (filtered double on non-coplanar edges, exact adaptive fallback; independent of plane_bucket / round_key / MaxPlaneCandidates
             // and does no BigInteger work in flat_edge on non-coplanar edges)
             if (ExactPredicates.Orient3d(inputCoords[a], inputCoords[b], inputCoords[c], inputCoords[d]) != 0) return false;
+            return flat_edge_coplanar(oi, ti, a, b, d);
+        }
+
+        // coplanar-already half of flat_edge: checks group preservation and opposite-side orientation for corner d of oi
+        bool flat_edge_coplanar(int oi, int ti, int a, int b, int d)
+        {
+            if (PreserveTriangleGroups) {
+                InputTriangle T = Triangles[ti], O = Triangles[oi];
+                DMesh3 gm = Meshes[T.Mesh];
+                if (gm.HasTriangleGroups && gm.GetTriangleGroup(T.Tid) != gm.GetTriangleGroup(O.Tid))
+                    return false;
+            }
             // (a, b, c) is a cyclic permutation of T's corners, so Orient(T, a, b, c) == +1; d lies strictly on the opposite side iff Orient == -1
+            // (for a flipped neighbour traversing a->b, d == a so Orient(T, a, b, a) == 0 != -1)
             return Orient(Triangles[ti], a, b, d) == -1;
         }
 
@@ -441,6 +446,86 @@ namespace g3
             return false;
         }
 
+        [MethodImpl(JitHints.Optimize)]
+        List<int> scan_edge_chunk(DMesh3 mesh, int[] vp, int triBase, int[] tidToTri, int start, int end)
+        {
+            List<int> hits = null;
+            int va = 0, vb = 0, et0 = 0, et1 = 0;
+            for (int eid = start; eid < end; ++eid) {
+                if (mesh.IsEdge(eid) == false)
+                    continue;
+                mesh.GetEdge(eid, ref va, ref vb, ref et0, ref et1);
+                if (et1 == DMesh3.InvalidID)
+                    continue;
+                int t0, t1;
+                if (tidToTri != null) {
+                    t0 = tidToTri[et0];
+                    t1 = tidToTri[et1];
+                    if (t0 < 0 || t1 < 0)
+                        continue;
+                } else {
+                    t0 = triBase + et0;
+                    t1 = triBase + et1;
+                    if (triDegenerate[t0] || triDegenerate[t1] || Culled[t0] || Culled[t1])
+                        continue;
+                }
+                Index3i c0 = triCorners[t0];
+                Index3i c1 = triCorners[t1];
+                int pa = vp[va], pb = vp[vb];
+                int pc = c0.a ^ c0.b ^ c0.c ^ pa ^ pb;
+                int pd = c1.a ^ c1.b ^ c1.c ^ pa ^ pb;
+                if (ExactPredicates.Orient3d(inputCoords[pa], inputCoords[pb], inputCoords[pc], inputCoords[pd]) != 0)
+                    continue;
+                if (hits == null)
+                    hits = new List<int>();
+                hits.Add(eid);
+            }
+            return hits;
+        }
+
+        void scan_mesh_flat_edges_manifold(int mi, int triBase, int[] tidToTri, ref int[] compParent)
+        {
+            DMesh3 mesh = Meshes[mi];
+            int[] vp = VertexPoints[mi];
+            int nT = Triangles.Count;
+            int maxEid = mesh.MaxEdgeID;
+            const int ChunkSize = 4096;
+            int nChunks = (maxEid + ChunkSize - 1) / ChunkSize;
+            var chunkHits = new List<int>[nChunks];
+            gParallel.ForRange(nChunks, (c) => {
+                int start = c * ChunkSize;
+                int end = start + ChunkSize;
+                if (end > maxEid) end = maxEid;
+                chunkHits[c] = scan_edge_chunk(mesh, vp, triBase, tidToTri, start, end);
+            });
+            int sva = 0, svb = 0, set0 = 0, set1 = 0;
+            for (int c = 0; c < nChunks; ++c) {
+                List<int> hits = chunkHits[c];
+                if (hits == null)
+                    continue;
+                for (int i = 0; i < hits.Count; ++i) {
+                    mesh.GetEdge(hits[i], ref sva, ref svb, ref set0, ref set1);
+                    int t0 = tidToTri != null ? tidToTri[set0] : triBase + set0;
+                    int t1 = tidToTri != null ? tidToTri[set1] : triBase + set1;
+                    int pa = vp[sva], pb = vp[svb];
+                    Index3i c1 = triCorners[t1];
+                    bool forward = (c1.a == pa && c1.b == pb) || (c1.b == pa && c1.c == pb) || (c1.c == pa && c1.a == pb);
+                    int ea = forward ? pa : pb;
+                    int eb = forward ? pb : pa;
+                    Index3i c0 = triCorners[t0];
+                    int oj = c0[0] == eb ? 0 : c0[1] == eb ? 1 : 2;
+                    int d = c0[(oj + 2) % 3];
+                    if (flat_edge_coplanar(t0, t1, ea, eb, d)) {
+                        if (compParent == null) {
+                            compParent = new int[nT];
+                            for (int j = 0; j < nT; ++j) compParent[j] = j;
+                        }
+                        join(compParent, t0, t1);
+                    }
+                }
+            }
+        }
+
         bool find_intersections_linear(
             List<AxisAlignedBox3d>[] boxes,
             TriangleBoxTree[] trees,
@@ -461,27 +546,91 @@ namespace g3
                 return false;
 
             // Step 2: coarse coplanar components per mesh over non-culled, non-degenerate triangles.
-            var compParent = new int[nT];
-            for (int ti = 0; ti < nT; ++ti) compParent[ti] = ti;
+            // Fast path: when mesh mi has no two distinct DMesh3 vertices welded to the same position, every
+            // geometric shared edge is a DMesh3 edge -> parallel chunked GetEdge scan with zero hash allocation.
+            // Unwelded/duplicate-vertex meshes fall back to a pre-sized Dictionary.
+            int[] compParent = null;
+            uint[] posBits = null;
             for (int mi = 0; mi < nM; ++mi) {
-                var first = new Dictionary<long, int>(EdgeKeyComparer.Instance);
                 List<int> mtris = MeshTriangles[mi];
-                for (int k = 0; k < mtris.Count; ++k) {
-                    int ti = mtris[k];
-                    if (triDegenerate[ti] || Culled[ti])
+                int mCount = mtris.Count;
+                if (mCount < LinearProxyMinSize)
+                    continue;
+                DMesh3 mesh = Meshes[mi];
+                if (posBits == null)
+                    posBits = new uint[(inputCoords.Count + 31) >> 5];
+                else
+                    Array.Clear(posBits, 0, posBits.Length);
+                int[] vp = VertexPoints[mi];
+                int maxVid = mesh.MaxVertexID;
+                bool hasUnweldedDuplicate = false;
+                for (int vid = 0; vid < maxVid; ++vid) {
+                    if (mesh.IsVertex(vid) == false)
                         continue;
-                    Index3i c = triCorners[ti];
-                    for (int e = 0; e < 3; ++e) {
-                        int a = c[e], b = c[(e + 1) % 3];
-                        long key = EdgeKey(a, b);
-                        int other, oj;
-                        if (first.TryGetValue(key, out other) == false)
-                            first[key] = ti;
-                        else if (flat_edge(other, ti, a, b, c[(e + 2) % 3], out oj))
-                            join(compParent, other, ti);
+                    int pid = vp[vid];
+                    uint mask = 1u << (pid & 31);
+                    int word = pid >> 5;
+                    if ((posBits[word] & mask) != 0) {
+                        hasUnweldedDuplicate = true;
+                        break;
+                    }
+                    posBits[word] |= mask;
+                }
+
+                if (hasUnweldedDuplicate == false) {
+                    int maxTid = mesh.MaxTriangleID;
+                    int[] tidToTri = null;
+                    int triBase = mtris[0];
+                    if (maxTid != mCount) {
+                        tidToTri = new int[maxTid];
+                        for (int t = 0; t < maxTid; ++t) tidToTri[t] = -1;
+                        int activeCount = 0;
+                        for (int k = 0; k < mCount; ++k) {
+                            int ti = mtris[k];
+                            if (triDegenerate[ti] || Culled[ti])
+                                continue;
+                            activeCount++;
+                            tidToTri[triTid[ti]] = ti;
+                        }
+                        if (activeCount < LinearProxyMinSize)
+                            continue;
+                    }
+                    scan_mesh_flat_edges_manifold(mi, triBase, tidToTri, ref compParent);
+                } else {
+                    int activeCount = 0;
+                    for (int k = 0; k < mCount; ++k) {
+                        int ti = mtris[k];
+                        if (triDegenerate[ti] == false && Culled[ti] == false)
+                            activeCount++;
+                    }
+                    if (activeCount < LinearProxyMinSize)
+                        continue;
+                    var first = new Dictionary<long, int>(activeCount * 2, EdgeKeyComparer.Instance);
+                    for (int k = 0; k < mCount; ++k) {
+                        int ti = mtris[k];
+                        if (triDegenerate[ti] || Culled[ti])
+                            continue;
+                        Index3i c = triCorners[ti];
+                        for (int e = 0; e < 3; ++e) {
+                            int a = c[e], b = c[(e + 1) % 3];
+                            long key = EdgeKey(a, b);
+                            int other, oj;
+                            if (first.TryGetValue(key, out other) == false)
+                                first[key] = ti;
+                            else if (flat_edge(other, ti, a, b, c[(e + 2) % 3], out oj)) {
+                                if (compParent == null) {
+                                    compParent = new int[nT];
+                                    for (int j = 0; j < nT; ++j) compParent[j] = j;
+                                }
+                                join(compParent, other, ti);
+                            }
+                        }
                     }
                 }
             }
+
+            if (compParent == null)
+                return false;
 
             var compSize = new int[nT];
             bool anyLarge = false;

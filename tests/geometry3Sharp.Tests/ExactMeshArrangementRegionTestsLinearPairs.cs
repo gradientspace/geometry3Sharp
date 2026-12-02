@@ -452,7 +452,17 @@ namespace geometry3Sharp.Tests
             string h2 = MeshHash(eb.Result);
             Assert.Equal(h1, h2);
 
-            // Determinism: SerialOnThisThread == parallel.
+            // Determinism: SerialOnThisThread == parallel (including a >4096-edge mesh so multiple chunks run in parallel).
+            DMesh3 bigA = GridBox(0, 0, 0, 2, 2, 2, 18, false); // 3888 tris, 5832 edges -> 2 chunks
+            DMesh3 bigB = GridBox(1, 0, 0, 3, 2, 2, 2, true);
+            Assert.True(bigA.MaxEdgeID > 4096);
+            var ebBigPar = new ExactMeshBoolean(bigA, bigB, ExactMeshBoolean.Operations.Union) {
+                ArrangementLinearCoplanarPairs = true
+            };
+            Assert.True(ebBigPar.Compute());
+            Assert.True(ebBigPar.Arrangement.UsedLinearCoplanarPairs);
+            string hBigPar = MeshHash(ebBigPar.Result);
+
             bool prevSerial = gParallel.SerialOnThisThread;
             try {
                 gParallel.SerialOnThisThread = true;
@@ -461,9 +471,108 @@ namespace geometry3Sharp.Tests
                 };
                 Assert.True(ebSerial.Compute());
                 Assert.Equal(h1, MeshHash(ebSerial.Result));
+
+                var ebBigSer = new ExactMeshBoolean(bigA, bigB, ExactMeshBoolean.Operations.Union) {
+                    ArrangementLinearCoplanarPairs = true
+                };
+                Assert.True(ebBigSer.Compute());
+                Assert.True(ebBigSer.Arrangement.UsedLinearCoplanarPairs);
+                Assert.Equal(hBigPar, MeshHash(ebBigSer.Result));
             } finally {
                 gParallel.SerialOnThisThread = prevSerial;
             }
+        }
+
+        [Fact]
+        public void Step2_UnweldedDuplicateVertices_DictionaryFallback_MatchesLegacy()
+        {
+            // Two 2x1 coplanar strips in ONE DMesh3 whose shared seam vertices have identical coordinates
+            // but distinct DMesh3 vertex IDs -> triggers hasUnweldedDuplicate == true (Dictionary fallback).
+            var m = new DMesh3();
+            void AddStrip(double x0, double x1)
+            {
+                int[,] v = new int[2, 3];
+                for (int y = 0; y <= 2; ++y) {
+                    v[0, y] = m.AppendVertex(new Vector3d(x0, y, 0));
+                    v[1, y] = m.AppendVertex(new Vector3d(x1, y, 0));
+                }
+                for (int y = 0; y < 2; ++y) {
+                    m.AppendTriangle(v[0, y], v[1, y], v[1, y + 1]);
+                    m.AppendTriangle(v[0, y], v[1, y + 1], v[0, y + 1]);
+                }
+            }
+            AddStrip(0, 1);
+            AddStrip(1, 2); // duplicate vertex positions along x = 1
+
+            DMesh3 cutter = GridBox(0.5, 0.5, -1, 1.5, 1.5, 1, 2, false);
+            AssertArrangementMatchesLegacy(new List<DMesh3> { m, cutter }, expectLinear: true, label: "unwelded duplicate vertices");
+        }
+
+        [Fact]
+        public void Step2_NonCompactMeshWithRemovedTriangleAndDegenerate_MatchesLegacy()
+        {
+            // Non-compact DMesh3 (removed triangle leaves holes in both MaxTriangleID and MaxEdgeID)
+            // plus a collinear degenerate triangle -> exercises tidToTri != null, IsEdge == false, and t0/t1 < 0.
+            DMesh3 a = GridBox(0, 0, 0, 2, 2, 2, 2, false);
+            int d0 = a.AppendVertex(new Vector3d(5, 0, 0));
+            int d1 = a.AppendVertex(new Vector3d(6, 0, 0));
+            int d2 = a.AppendVertex(new Vector3d(5, 1, 0));
+            int removedTid = a.AppendTriangle(d0, d1, d2);
+            // Collinear degenerate triangle attached to a fresh edge so tidToTri[et] == -1 on an existing edge.
+            int g0 = a.AppendVertex(new Vector3d(0, 0, 5));
+            int g1 = a.AppendVertex(new Vector3d(1, 0, 5));
+            int g2 = a.AppendVertex(new Vector3d(2, 0, 5));
+            int g3 = a.AppendVertex(new Vector3d(1, 1, 5));
+            a.AppendTriangle(g0, g1, g2); // degenerate
+            a.AppendTriangle(g1, g0, g3); // non-degenerate sharing edge (g0, g1) with degenerate
+            Assert.Equal(MeshResult.Ok, a.RemoveTriangle(removedTid, bRemoveIsolatedVertices: true));
+            Assert.NotEqual(a.TriangleCount, a.MaxTriangleID);
+
+            DMesh3 b = GridBox(1, 0, 0, 3, 2, 2, 2, true);
+            AssertArrangementMatchesLegacy(new List<DMesh3> { a, b }, expectLinear: true, label: "non-compact + degenerate");
+        }
+
+        [Fact]
+        public void Step2_CompactMeshWithDegenerateCulledAndGroups_MatchesLegacy()
+        {
+            // 1. Compact mesh with a degenerate triangle sharing an edge with a valid triangle on the fast path.
+            DMesh3 a = GridBox(0, 0, 0, 2, 2, 2, 2, false);
+            int g0 = a.AppendVertex(new Vector3d(0, 0, 5));
+            int g1 = a.AppendVertex(new Vector3d(1, 0, 5));
+            int g2 = a.AppendVertex(new Vector3d(2, 0, 5));
+            int g3 = a.AppendVertex(new Vector3d(1, 1, 5));
+            a.AppendTriangle(g0, g1, g2); // degenerate
+            a.AppendTriangle(g1, g0, g3);
+            Assert.Equal(a.TriangleCount, a.MaxTriangleID);
+            DMesh3 b = GridBox(1, 0, 0, 3, 2, 2, 2, true);
+            AssertArrangementMatchesLegacy(new List<DMesh3> { a, b }, expectLinear: true, label: "compact + degenerate");
+
+            // 2. PreserveTriangleGroups splits a coplanar grid along group boundary (manifold fast path).
+            DMesh3 ga = GridBox(0, 0, 0, 2, 2, 2, 2, false);
+            ga.EnableTriangleGroups(1);
+            int half = ga.TriangleCount / 2;
+            for (int tid = half; tid < ga.MaxTriangleID; ++tid)
+                if (ga.IsTriangle(tid)) ga.SetTriangleGroup(tid, 2);
+            DMesh3 gb = GridBox(1, 0, 0, 3, 2, 2, 2, true);
+            var ebLeg = new ExactMeshBoolean(ga, gb, ExactMeshBoolean.Operations.Difference) {
+                PreserveTriangleGroups = true,
+                ArrangementLinearCoplanarPairs = false
+            };
+            var ebLin = new ExactMeshBoolean(ga, gb, ExactMeshBoolean.Operations.Difference) {
+                PreserveTriangleGroups = true,
+                ArrangementLinearCoplanarPairs = true
+            };
+            Assert.True(ebLeg.Compute());
+            Assert.True(ebLin.Compute());
+            Assert.True(ebLin.Arrangement.UsedLinearCoplanarPairs);
+            Assert.Equal(MeshHash(ebLeg.Result), MeshHash(ebLin.Result));
+
+            // 3. Difference with far-away island exercises Culled[ti] on compact manifold fast path.
+            DMesh3 mainBox = GridBox(0, 0, 0, 2, 2, 2, 2, false);
+            DMesh3 cutter = GridBox(1, 0, 0, 3, 2, 2, 2, true);
+            DMesh3 farIsland = GridBox(20, 20, 20, 22, 22, 22, 2, false);
+            MeshEditor.Append(cutter, farIsland);
+            AssertBooleanBitIdentical(new List<DMesh3> { mainBox, cutter }, ExactMeshBoolean.Operations.Difference, label: "culled island compact");
         }
     }
 }
