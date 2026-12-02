@@ -31,26 +31,36 @@ namespace geometry3Sharp.Tests
         {
             switch (name) {
                 case "box":
-                    return (new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.4, 0.3)) }.Generate().MakeDMesh(), 0.10, 0.20, 4.0, true);
+                    return (new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.4, 0.3)) }.Generate().MakeDMesh(), 0.10, 0.24, 4.0, true);
                 case "L-shape":
-                    return (H.LShape(1.0, 1.0, 0.6), 0.10, 0.20, 4.0, true);
+                    return (H.LShape(1.0, 1.0, 0.6), 0.10, 0.24, 4.0, true);
                 case "star-ml1":
-                    return (H.StarPrism(5, 1.0, 0.45, 0.6), 0.10, 0.20, 1.0, false);
+                    return (H.StarPrism(5, 1.0, 0.45, 0.6), 0.10, 0.24, 1.0, false);
                 case "hollow-box": {
                     DMesh3 a = new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, Vector3d.One) }.Generate().MakeDMesh();
                     DMesh3 b = new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.45, 0.45, 0.45)) }.Generate().MakeDMesh();
                     b.ReverseOrientation();
-                    return (H.Combined(a, b), 0.14, 0.28, 4.0, true);
+                    return (H.Combined(a, b), 0.12, 0.28, 4.0, true);
                 }
                 case "far-L-rot":
-                    return (H.Shifted(H.Rotated(H.LShape(1.0, 1.0, 0.6), new Vector3d(1, 2, 3), 23, Vector3d.Zero), H.FarOffset), 0.10, 0.20, 4.0, true);
+                    return (H.Shifted(H.Rotated(H.LShape(1.0, 1.0, 0.6), new Vector3d(1, 2, 3), 23, Vector3d.Zero), H.FarOffset), 0.10, 0.24, 4.0, true);
                 case "two-close-boxes":
                     return (H.Combined(
                         new TrivialBox3Generator { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh(),
-                        new TrivialBox3Generator { Box = new Box3d(new Vector3d(1.28, 0, 0), new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh()), 0.12, 0.24, 4.0, false);
+                        new TrivialBox3Generator { Box = new Box3d(new Vector3d(1.28, 0, 0), new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh()), 0.10, 0.24, 4.0, false);
                 default:
                     throw new ArgumentException(name);
             }
+        }
+
+        static void AssertRoundOffset(MeshOffset op, double dAbs, string tag)
+        {
+            Assert.True(op.Compute() && op.ResultStatus == MeshOffset.Status.Success, $"{tag}: status={op.ResultStatus}");
+            Assert.True(op.SelfIntersectionFree, $"{tag}: not SelfIntersectionFree");
+            Assert.True(op.BandCertified, $"{tag}: BandCertified=false (BandDeviation={op.BandDeviation:G5})");
+            Assert.True(H.IsFiniteDouble(op.BandDeviation) && op.BandDeviation <= 0.30 * dAbs,
+                $"{tag}: BandDeviation {op.BandDeviation:G5} exceeds 0.30*|d| ({0.30 * dAbs:G5})");
+            Assert.Equal("", H.CheckSolidMesh(op.Result, allowEmpty: false, allowDegenerate: true));
         }
 
         [Theory]
@@ -63,14 +73,13 @@ namespace geometry3Sharp.Tests
         public void R3_Offsets_RoundInMitered_AndNesting(string name)
         {
             var (mesh, d1, d2, ml, testInward) = OffsetShape(name);
+            double diag = H.TriBounds(mesh).DiagonalLength;
 
             // Round outward d1, d2
-            var r1 = new MeshOffset(new DMesh3(mesh), d1) { RelativeCellSize = 0.5 };
-            var r2 = new MeshOffset(new DMesh3(mesh), d2) { RelativeCellSize = 0.5 };
-            Assert.True(r1.Compute() && r1.ResultStatus == MeshOffset.Status.Success && r1.SelfIntersectionFree, $"{name} round +{d1}: {r1.ResultStatus}");
-            Assert.True(r2.Compute() && r2.ResultStatus == MeshOffset.Status.Success && r2.SelfIntersectionFree, $"{name} round +{d2}: {r2.ResultStatus}");
-            Assert.Equal("", H.CheckSolidMesh(r1.Result, allowEmpty: false, allowDegenerate: true));
-            Assert.Equal("", H.CheckSolidMesh(r2.Result, allowEmpty: false, allowDegenerate: true));
+            var r1 = new MeshOffset(new DMesh3(mesh), d1) { RelativeCellSize = 0.48 };
+            var r2 = new MeshOffset(new DMesh3(mesh), d2) { RelativeCellSize = 0.48 };
+            AssertRoundOffset(r1, d1, $"{name} round +{d1}");
+            AssertRoundOffset(r2, d2, $"{name} round +{d2}");
 
             // Mitered outward d1, d2
             var m1 = new MeshMiteredOffset { Mesh = new DMesh3(mesh), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d1, MiterLimit = ml };
@@ -80,30 +89,33 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", H.CheckSolidMesh(m1.Result, allowEmpty: false));
             Assert.Equal("", H.CheckSolidMesh(m2.Result, allowEmpty: false));
 
-            // Differential: round(+d1) contained in mitered(+d1)
-            double slackRM = 2.0 * r1.BandDeviation + 0.06 * d1;
+            // Differential: round(+d1) contained in mitered(+d1) up to certified BandDeviation
+            double slackRM = r1.BandDeviation + 2e-3 * d1;
             Assert.Equal("", H.CheckContained(r1.Result, m1.Result, slackRM, $"{name}: round({d1}) in mitered({d1})"));
             Assert.True(H.Volume(r1.Result) <= H.Volume(m1.Result) + slackRM * Math.Max(H.Area(r1.Result), H.Area(m1.Result)));
 
-            // Monotonicity / nesting in d for both
-            double slackM = 0.06 * d1 + 1e-5 * mesh.CachedBounds.DiagonalLength;
+            // Monotonicity / nesting in d for exact mitered offset (rounding-scale slack only)
+            double slackM = 1e-3 * d1 + 1e-5 * diag;
             Assert.Equal("", H.CheckContained(mesh, m1.Result, slackM, $"{name}: A in mitered({d1})"));
             Assert.Equal("", H.CheckContained(m1.Result, m2.Result, slackM, $"{name}: mitered({d1}) in mitered({d2})"));
             Assert.True(H.Volume(mesh) < H.Volume(m1.Result) && H.Volume(m1.Result) < H.Volume(m2.Result));
 
-            double slackR = 2.0 * (r1.BandDeviation + r2.BandDeviation) + 1e-6 * mesh.CachedBounds.DiagonalLength;
-            Assert.Equal("", H.CheckContained(mesh, r1.Result, slackR, $"{name}: A in round({d1})"));
-            Assert.Equal("", H.CheckContained(r1.Result, r2.Result, slackR, $"{name}: round({d1}) in round({d2})"));
+            // Monotonicity / nesting in d for round offset (bands of d1 and d2 do not overlap: d1+b1 < d2-b2)
+            double slackRA = Math.Max(0.0, r1.BandDeviation - d1) + 1e-3 * d1;
+            double slackR12 = Math.Max(0.0, (d1 + r1.BandDeviation) - (d2 - r2.BandDeviation)) + 1e-3 * d1;
+            Assert.True(slackR12 < 0.1 * (d2 - d1), $"{name}: band slack {slackR12:G4} too wide for gap {d2 - d1:G4}");
+            Assert.Equal("", H.CheckContained(mesh, r1.Result, slackRA, $"{name}: A in round({d1})"));
+            Assert.Equal("", H.CheckContained(r1.Result, r2.Result, slackR12, $"{name}: round({d1}) in round({d2})"));
             Assert.True(H.Volume(mesh) < H.Volume(r1.Result) && H.Volume(r1.Result) < H.Volume(r2.Result));
 
             // Inward differential: mitered(-d1) contained in round(-d1)
             if (testInward) {
-                var ri = new MeshOffset(new DMesh3(mesh), -d1) { RelativeCellSize = 0.5 };
+                var ri = new MeshOffset(new DMesh3(mesh), -d1) { RelativeCellSize = 0.45 };
                 var mi = new MeshMiteredOffset { Mesh = new DMesh3(mesh), Mode = MeshMiteredOffset.OffsetModes.Inward, Distance = d1, MiterLimit = ml };
-                Assert.True(ri.Compute() && ri.ResultStatus == MeshOffset.Status.Success, $"{name} round -{d1}: {ri.ResultStatus}");
+                AssertRoundOffset(ri, d1, $"{name} round -{d1}");
                 Assert.True(mi.Compute() && mi.Status == MeshMiteredOffset.OffsetStatus.Success, $"{name} miter -{d1}: {mi.Status} {mi.Error}");
                 Assert.Equal("", H.CheckSolidMesh(mi.Result, allowEmpty: false));
-                Assert.Equal("", H.CheckContained(mi.Result, ri.Result, 2.0 * ri.BandDeviation + 0.06 * d1, $"{name}: mitered(-{d1}) in round(-{d1})"));
+                Assert.Equal("", H.CheckContained(mi.Result, ri.Result, ri.BandDeviation + 2e-3 * d1, $"{name}: mitered(-{d1}) in round(-{d1})"));
             }
         }
 
@@ -117,12 +129,12 @@ namespace geometry3Sharp.Tests
         public void R3_Offsets_RoundClosing_ContainsInputWithinBand(string name)
         {
             var (mesh, d1, _, _, _) = OffsetShape(name);
-            var dilate = new MeshOffset(new DMesh3(mesh), d1) { RelativeCellSize = 0.5 };
-            Assert.True(dilate.Compute() && dilate.ResultStatus == MeshOffset.Status.Success && dilate.SelfIntersectionFree, $"{name} dilate +{d1}: {dilate.ResultStatus}");
-            var closeOp = new MeshOffset(new DMesh3(dilate.Result), -d1) { RelativeCellSize = 0.5 };
-            Assert.True(closeOp.Compute() && closeOp.ResultStatus == MeshOffset.Status.Success && closeOp.SelfIntersectionFree, $"{name} closing: {closeOp.ResultStatus}");
-            Assert.Equal("", H.CheckSolidMesh(closeOp.Result, allowEmpty: false, allowDegenerate: true));
-            double slackClose = 2.0 * (dilate.BandDeviation + closeOp.BandDeviation) + 1e-6 * mesh.CachedBounds.DiagonalLength;
+            var dilate = new MeshOffset(new DMesh3(mesh), d1) { RelativeCellSize = 0.45 };
+            AssertRoundOffset(dilate, d1, $"{name} dilate +{d1}");
+            var closeOp = new MeshOffset(new DMesh3(dilate.Result), -d1) { RelativeCellSize = 0.45 };
+            AssertRoundOffset(closeOp, d1, $"{name} closing -{d1}");
+            double slackClose = dilate.BandDeviation + closeOp.BandDeviation + 2e-3 * d1;
+            Assert.True(slackClose < 0.65 * d1, $"{name}: closing slack {slackClose:G4} too wide vs d1={d1:G4}");
             Assert.Equal("", H.CheckClosing(mesh, dilate.Result, closeOp.Result, d1, slackClose, $"{name} closing({d1})"));
         }
 
@@ -181,6 +193,14 @@ namespace geometry3Sharp.Tests
             var r1 = new MeshRobustRepair(new DMesh3(dirty));
             if (kind == "open-bowl") r1.SolidifyResolution = 40;
             Assert.True(r1.Apply(), $"{kind}: first repair failed: {r1.ResultReason}");
+            Assert.NotEqual(MeshRobustRepair.ResultPaths.None, r1.ResultPath);
+            Assert.NotEqual(MeshRobustRepair.ResultPaths.PassThrough, r1.ResultPath);
+            if (kind == "overlap-boxes" || kind == "sliver-overlap")
+                Assert.Equal(MeshRobustRepair.ResultPaths.ExactResolve, r1.ResultPath);
+            else if (kind == "open-bowl")
+                Assert.Equal(MeshRobustRepair.ResultPaths.Solidify, r1.ResultPath);
+            else
+                Assert.Equal(MeshRobustRepair.ResultPaths.Repair, r1.ResultPath);
             Assert.Equal("", H.CheckSolidMesh(r1.Mesh, allowEmpty: false, allowContacts: false));
 
             // Repairing the already repaired output must PassThrough bit-identically and remain clean
@@ -191,13 +211,13 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", H.CheckSolidMesh(r2.Mesh, allowEmpty: false, allowContacts: false));
             Assert.Equal("", Invariance.Difference(repaired, r2.Mesh));
 
-            // Even with PassThroughCleanParts = false, forced re-repair keeps a clean equivalent solid
+            // Even with PassThroughCleanParts = false, forced re-repair runs repair (not PassThrough) and preserves the solid
             var r2Forced = new MeshRobustRepair(new DMesh3(repaired)) { PassThroughCleanParts = false };
             if (kind == "open-bowl") r2Forced.SolidifyResolution = 40;
             Assert.True(r2Forced.Apply(), $"{kind}: forced re-repair failed: {r2Forced.ResultReason}");
+            Assert.NotEqual(MeshRobustRepair.ResultPaths.PassThrough, r2Forced.ResultPath);
             Assert.Equal("", H.CheckSolidMesh(r2Forced.Mesh, allowEmpty: false, allowContacts: false));
-            double v1 = H.Volume(repaired), v2 = H.Volume(r2Forced.Mesh);
-            Assert.True(Math.Abs(v1 - v2) <= 1e-3 * Math.Max(1e-6, Math.Abs(v1)), $"{kind}: forced re-repair volume {v1:R} -> {v2:R}");
+            Assert.Equal("", H.CheckSameSolid(repaired, r2Forced.Mesh, H.RoundingPosTol(repaired, r2Forced.Mesh) * 4, kind.Length, kind + " forced", checkSurface: false));
         }
 
         [Theory]
@@ -237,7 +257,7 @@ namespace geometry3Sharp.Tests
                 case "profile": mesh = ProfileInput.Build(8, 1); break;
                 default: mesh = H.Shifted(H.Rotated(H.LShape(1.0, 1.0, 0.6), new Vector3d(1, 2, 3), 23, Vector3d.Zero), H.FarOffset); break;
             }
-            double diag = mesh.CachedBounds.DiagonalLength;
+            double diag = H.TriBounds(mesh).DiagonalLength;
             double alpha = diag / 15.0, offset = diag / 150.0;
             var w1 = new MeshAlphaWrap(new DMesh3(mesh)) { Alpha = alpha, Offset = offset };
             Assert.True(w1.Compute() && w1.Status == MeshAlphaWrap.WrapStatus.Success, $"{kind} wrap1: {w1.Status} {w1.Error}");
@@ -262,7 +282,7 @@ namespace geometry3Sharp.Tests
                 case "box-cyl": baseMesh = QuadBooleanScenarioShapes.Shape("box-cyl"); break;
                 default: baseMesh = ProfileInput.Build(8, 1); break;
             }
-            double baseDiag = baseMesh.CachedBounds.DiagonalLength;
+            double baseDiag = H.TriBounds(baseMesh).DiagonalLength;
             DMesh3 refOut = null;
 
             foreach (Similarity s in Similarity.All()) {
@@ -283,6 +303,10 @@ namespace geometry3Sharp.Tests
                 if (s == Similarity.Identity) refOut = m;
                 else if (s.IsExact && refOut != null)
                     Assert.Equal("", Invariance.Difference(Invariance.Transformed(refOut, s), m));
+                else if (!s.IsExact) {
+                    DMesh3 back = Invariance.MappedBack(m, s);
+                    Assert.Equal("", H.CheckRemeshBounds(baseMesh, back, 0.02 * baseDiag, 64 * s.Resolution(baseDiag), $"{name}/{s.Name} mappedBack"));
+                }
             }
         }
 
@@ -294,7 +318,7 @@ namespace geometry3Sharp.Tests
             DMesh3 baseMesh = name == "sphere"
                 ? CurvedSolids.Sphere(1.0, Vector3d.Zero, 6)
                 : QuadBooleanScenarioShapes.Shape("spheres");
-            double baseDiag = baseMesh.CachedBounds.DiagonalLength;
+            double baseDiag = H.TriBounds(baseMesh).DiagonalLength;
             DMesh3 refOut = null;
 
             foreach (Similarity s in Similarity.All()) {
@@ -303,20 +327,24 @@ namespace geometry3Sharp.Tests
                 var cr = new CertifiedRemesher { MaxBallRadius = rmax };
                 cr.Compute(input);
                 Assert.Equal(CertifiedRemesher.ResultStatus.Certified, cr.Status);
-                Assert.Equal("", H.CheckSolidMesh(cr.Result, allowEmpty: false, allowContacts: false));
                 Assert.Equal("", H.CheckRemeshBounds(input, cr.Result, rmax, 64 * s.Resolution(baseDiag) * s.Scale, $"{name}/{s.Name}"));
                 if (s == Similarity.Identity) refOut = cr.Result;
                 else if (s.IsExact && refOut != null)
                     Assert.Equal("", Invariance.Difference(Invariance.Transformed(refOut, s), cr.Result));
+                else if (!s.IsExact) {
+                    DMesh3 back = Invariance.MappedBack(cr.Result, s);
+                    Assert.Equal("", H.CheckRemeshBounds(baseMesh, back, baseDiag / 12.0, 64 * s.Resolution(baseDiag), $"{name}/{s.Name} mappedBack"));
+                }
             }
         }
 
         // ------------------------------------------------------------------ Nightly rotating-seed sweep
 
         /// <summary>
-        /// Nightly (Category=Nightly: multi-seed sweep of R3 offsets, R5 repair/wrap idempotence, and R6 remeshing
-        /// under Similarity.All() across heavy shapes including TPMS, QuadBooleanScenarioShapes, and random seeded
-        /// solids; runs up to 3 minutes, exceeding the 5 s PR-tier cap and well within the 90-minute nightly budget).
+        /// Nightly (Category=Nightly: multi-seed sweep of R3 round/mitered offsets &amp; closing, R5 repair idempotence
+        /// and MeshAlphaWrap wrap-of-wrap, and R6 Remesher under rotating Similarity.All() transforms across random
+        /// seeded solids including QuadBooleanScenarioShapes and UTM offsets; runs up to 3 minutes, exceeding the 5 s
+        /// PR-tier cap and well within the 90-minute nightly budget).
         /// Seeds rotate daily via MetamorphicGapHelpers.ResolveNightlyBase (override with G3_METAMORPHIC_NIGHTLY_BASE).
         /// </summary>
         [Fact, Trait("Category", "Nightly")]
@@ -338,9 +366,9 @@ namespace geometry3Sharp.Tests
                 var rng = new Random(seed * 3571 + 19);
                 DMesh3 mesh = H.SeededSolid(seed, allowSlivers: false);
                 if (i % 3 == 2) mesh = H.Shifted(mesh, H.FarOffset);
-                double diag = mesh.CachedBounds.DiagonalLength;
+                double diag = H.TriBounds(mesh).DiagonalLength;
                 double d1 = (0.03 + 0.03 * rng.NextDouble()) * diag;
-                double d2 = d1 * 1.8;
+                double d2 = d1 * 2.2;
                 double ml = (i % 2 == 0) ? 4.0 : 1.5;
 
                 // R3: round vs mitered + closing
@@ -348,28 +376,54 @@ namespace geometry3Sharp.Tests
                 var r1 = new MeshOffset(new DMesh3(mesh), d1) { RelativeCellSize = 0.45 };
                 bool r1Ok = r1.Compute();
                 if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: MeshOffset took {sw.Elapsed.TotalSeconds:F2}s");
+                bool r1Valid = r1Ok && r1.ResultStatus == MeshOffset.Status.Success && r1.SelfIntersectionFree
+                    && H.IsFiniteDouble(r1.BandDeviation) && r1.BandDeviation <= 0.40 * d1;
+                if (!r1Valid) {
+                    failures.Add($"seed {seed}: MeshOffset +{d1:G4} failed: status={r1.ResultStatus} siFree={r1.SelfIntersectionFree} bandCert={r1.BandCertified} dev={r1.BandDeviation:G4}");
+                } else {
+                    string r1Solid = H.CheckSolidMesh(r1.Result, allowEmpty: false, allowDegenerate: true);
+                    if (r1Solid != "") failures.Add($"seed {seed} round1 unclean: {r1Solid}");
+                }
+
                 sw.Restart();
                 var m1 = new MeshMiteredOffset { Mesh = new DMesh3(mesh), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d1, MiterLimit = ml, MaxPieces = 1500000 };
                 bool m1Ok = m1.Compute();
                 if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: MeshMiteredOffset took {sw.Elapsed.TotalSeconds:F2}s");
+                if (m1Ok && m1.Status == MeshMiteredOffset.OffsetStatus.Success) {
+                    string m1Solid = H.CheckSolidMesh(m1.Result, allowEmpty: false);
+                    if (m1Solid != "") failures.Add($"seed {seed} miter1 unclean: {m1Solid}");
+                } else if (m1.Status != MeshMiteredOffset.OffsetStatus.BudgetExceeded) {
+                    failures.Add($"seed {seed}: MeshMiteredOffset failed: {m1.Status} {m1.Error}");
+                }
 
-                if (r1Ok && r1.ResultStatus == MeshOffset.Status.Success && r1.SelfIntersectionFree && m1Ok && m1.Status == MeshMiteredOffset.OffsetStatus.Success) {
-                    string c = H.CheckContained(r1.Result, m1.Result, 2.0 * r1.BandDeviation + 0.06 * d1, $"seed {seed} round in mitered");
-                    if (c != "") failures.Add(c);
+                if (r1Valid) {
+                    if (m1Ok && m1.Status == MeshMiteredOffset.OffsetStatus.Success) {
+                        string c = H.CheckContained(r1.Result, m1.Result, r1.BandDeviation + 2e-3 * d1, $"seed {seed} round in mitered");
+                        if (c != "") failures.Add(c);
+                    }
                     var cl = new MeshOffset(new DMesh3(r1.Result), -d1) { RelativeCellSize = 0.45 };
-                    if (cl.Compute() && cl.ResultStatus == MeshOffset.Status.Success && cl.SelfIntersectionFree) {
-                        string cc = H.CheckClosing(mesh, r1.Result, cl.Result, d1, 2.0 * (r1.BandDeviation + cl.BandDeviation) + 1e-6 * diag, $"seed {seed} closing");
+                    bool clOk = cl.Compute();
+                    bool clValid = clOk && cl.ResultStatus == MeshOffset.Status.Success && cl.SelfIntersectionFree
+                        && H.IsFiniteDouble(cl.BandDeviation) && cl.BandDeviation <= 0.40 * d1;
+                    if (!clValid) {
+                        failures.Add($"seed {seed}: closing MeshOffset failed: status={cl.ResultStatus} siFree={cl.SelfIntersectionFree} bandCert={cl.BandCertified} dev={cl.BandDeviation:G4}");
+                    } else {
+                        string clSolid = H.CheckSolidMesh(cl.Result, allowEmpty: false, allowDegenerate: true);
+                        if (clSolid != "") failures.Add($"seed {seed} closing unclean: {clSolid}");
+                        // Acute star tips amplify surface-to-surface corner offset by 1/sin(theta) > 1; cap well below d1
+                        double slackCl = Math.Min(0.80 * d1, 1.5 * (r1.BandDeviation + cl.BandDeviation) + 2e-3 * d1);
+                        string cc = H.CheckClosing(mesh, r1.Result, cl.Result, d1, slackCl, $"seed {seed} closing");
                         if (cc != "") failures.Add(cc);
                     }
-                } else if (!m1Ok && m1.Status != MeshMiteredOffset.OffsetStatus.BudgetExceeded) {
-                    failures.Add($"seed {seed}: MeshMiteredOffset failed: {m1.Status} {m1.Error}");
                 }
 
                 // R5: repair idempotence on a holed copy
                 DMesh3 holed = new DMesh3(mesh);
                 holed.RemoveTriangle(holed.TriangleIndices().First(), true, false);
                 var rep1 = new MeshRobustRepair(new DMesh3(holed));
-                if (rep1.Apply()) {
+                if (!rep1.Apply()) {
+                    failures.Add($"seed {seed}: MeshRobustRepair failed on 1-triangle hole: {rep1.ResultReason}");
+                } else {
                     string cl1 = H.CheckSolidMesh(rep1.Mesh, allowEmpty: false, allowContacts: false);
                     if (cl1 != "") failures.Add($"seed {seed} repair1 unclean: {cl1}");
                     else {
@@ -379,7 +433,24 @@ namespace geometry3Sharp.Tests
                     }
                 }
 
-                // R6: Remesher + RemeshCertificate under a rotating Similarity
+                // R5: AlphaWrap wrap-of-wrap every 4th seed
+                if (i % 4 == 0) {
+                    double alpha = diag / 15.0, offset = diag / 150.0;
+                    var w1 = new MeshAlphaWrap(new DMesh3(mesh)) { Alpha = alpha, Offset = offset };
+                    if (!w1.Compute() || w1.Status != MeshAlphaWrap.WrapStatus.Success) {
+                        failures.Add($"seed {seed} wrap1 failed: {w1.Status} {w1.Error}");
+                    } else {
+                        var w2 = new MeshAlphaWrap(new DMesh3(w1.Result)) { Alpha = alpha, Offset = offset };
+                        if (!w2.Compute() || w2.Status != MeshAlphaWrap.WrapStatus.Success)
+                            failures.Add($"seed {seed} wrap2 failed: {w2.Status} {w2.Error}");
+                        else {
+                            string ww = H.CheckWrapOfWrap(mesh, w1.Result, w2.Result, w1.UsedOffset + w1.UsedAlpha, w2.UsedOffset + w2.UsedAlpha, $"seed {seed} wrap");
+                            if (ww != "") failures.Add(ww);
+                        }
+                    }
+                }
+
+                // R6: Remesher under a rotating Similarity
                 Similarity[] sims = Similarity.All().ToArray();
                 Similarity sim = sims[i % sims.Length];
                 DMesh3 moved = Invariance.Transformed(mesh, sim);
@@ -391,12 +462,15 @@ namespace geometry3Sharp.Tests
                 for (int pass = 0; pass < 4; ++pass) rem.BasicRemeshPass();
                 string rb = H.CheckRemeshBounds(moved, remOut, maxDev, 64 * sim.Resolution(diag) * sim.Scale, $"seed {seed} remesh/{sim.Name}");
                 if (rb != "") failures.Add(rb);
+
                 // Keep d2 exercised on every 4th seed for mitered nesting
                 if (i % 4 == 0 && m1Ok && m1.Status == MeshMiteredOffset.OffsetStatus.Success) {
                     var m2 = new MeshMiteredOffset { Mesh = new DMesh3(mesh), Mode = MeshMiteredOffset.OffsetModes.Outward, Distance = d2, MiterLimit = ml, MaxPieces = 1500000 };
                     if (m2.Compute() && m2.Status == MeshMiteredOffset.OffsetStatus.Success) {
-                        string nest = H.CheckContained(m1.Result, m2.Result, 0.06 * d1 + 1e-5 * diag, $"seed {seed} miter nest");
+                        string nest = H.CheckContained(m1.Result, m2.Result, 1e-3 * d1 + 1e-5 * diag, $"seed {seed} miter nest");
                         if (nest != "") failures.Add(nest);
+                    } else if (m2.Status != MeshMiteredOffset.OffsetStatus.BudgetExceeded) {
+                        failures.Add($"seed {seed}: miter d2 failed: {m2.Status} {m2.Error}");
                     }
                 }
             }

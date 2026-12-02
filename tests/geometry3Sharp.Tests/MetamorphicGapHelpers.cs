@@ -30,11 +30,12 @@ namespace geometry3Sharp.Tests
         /// </summary>
         internal static int ResolveNightlyBase(DateTime utcNow, string ownOverride = null, string sharedOverride = null)
         {
-            string raw = !string.IsNullOrWhiteSpace(ownOverride) ? ownOverride : sharedOverride;
+            bool useOwn = !string.IsNullOrWhiteSpace(ownOverride);
+            string raw = useOwn ? ownOverride : sharedOverride;
             if (!string.IsNullOrWhiteSpace(raw)) {
                 int b = int.Parse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture);
                 if (b < 0 || b > int.MaxValue - NightlySeeds.PerDay)
-                    throw new ArgumentOutOfRangeException(nameof(ownOverride), "Base seed must be in [0, int.MaxValue - PerDay]");
+                    throw new ArgumentOutOfRangeException(useOwn ? nameof(ownOverride) : nameof(sharedOverride), "Base seed must be in [0, int.MaxValue - PerDay]");
                 return b;
             }
             return NightlySeeds.BaseFor(utcNow);
@@ -53,7 +54,27 @@ namespace geometry3Sharp.Tests
             return true;
         }
 
-        internal static int Euler(DMesh3 m) => m.VertexCount - m.EdgeCount + m.TriangleCount;
+        internal static AxisAlignedBox3d TriBounds(DMesh3 m)
+        {
+            AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
+            if (m == null) return box;
+            foreach (int t in m.TriangleIndices()) {
+                Index3i tv = m.GetTriangle(t);
+                box.Contain(m.GetVertex(tv.a));
+                box.Contain(m.GetVertex(tv.b));
+                box.Contain(m.GetVertex(tv.c));
+            }
+            return box;
+        }
+
+        internal static int Euler(DMesh3 m)
+        {
+            int usedV = 0;
+            foreach (int v in m.VertexIndices())
+                if (m.GetVtxEdgeCount(v) > 0) usedV++;
+            return usedV - m.EdgeCount + m.TriangleCount;
+        }
+
         internal static double Volume(DMesh3 m) => (m == null || m.TriangleCount == 0) ? 0.0 : Invariance.Volume(m);
         internal static double Area(DMesh3 m) => (m == null || m.TriangleCount == 0) ? 0.0 : Invariance.Area(m);
 
@@ -62,9 +83,14 @@ namespace geometry3Sharp.Tests
         internal static DMesh3 Rotated(DMesh3 m, Vector3d axis, double deg, Vector3d center)
         {
             var c = new DMesh3(m);
-            Matrix3d r = Matrix3d.AxisAngleD(axis.Normalized, deg);
-            foreach (int v in c.VertexIndices())
-                c.SetVertex(v, center + r * (c.GetVertex(v) - center));
+            Vector3d k = axis.Normalized;
+            double rad = deg * Math.PI / 180.0;
+            double cs = PortableMath.Cos(rad), sn = PortableMath.Sin(rad);
+            foreach (int v in c.VertexIndices()) {
+                Vector3d p = c.GetVertex(v) - center;
+                Vector3d rp = p * cs + k.Cross(p) * sn + k * (k.Dot(p) * (1.0 - cs));
+                c.SetVertex(v, center + rp);
+            }
             return c;
         }
 
@@ -156,7 +182,7 @@ namespace geometry3Sharp.Tests
             return new DMesh3(l.Mesh);
         }
 
-        /// <summary>Procedural closed solid drawn from a seed (reuses PipelineFuzzer, QuadBooleanScenarioShapes, CurvedSolids, TPMS).</summary>
+        /// <summary>Procedural closed solid drawn from a seed (box, cylinder, torus, ProfileInput, L-shape, hollow box, star prism, QuadBooleanScenarioShapes, optional sliver split).</summary>
         internal static DMesh3 SeededSolid(int seed, bool allowSlivers = true)
         {
             var rng = new Random(seed * 7919 + 31);
@@ -195,7 +221,7 @@ namespace geometry3Sharp.Tests
             }
             if (rng.Next(3) == 0) {
                 Vector3d axis = new Vector3d(rng.NextDouble() + 0.1, rng.NextDouble() + 0.1, rng.NextDouble() + 0.1);
-                m = Rotated(m, axis, rng.NextDouble() * 90.0, m.CachedBounds.Center);
+                m = Rotated(m, axis, rng.NextDouble() * 90.0, TriBounds(m).Center);
             }
             return m;
         }
@@ -208,12 +234,12 @@ namespace geometry3Sharp.Tests
             if (!AllFinite(m)) return "non-finite vertex";
             if (m.TriangleCount == 0) return allowEmpty ? "" : "empty mesh";
             if (!m.IsClosed()) return "not closed";
-            if (!m.CheckValidity(true, FailMode.ReturnOnly)) return "CheckValidity failed";
+            if (!m.CheckValidity(false, FailMode.ReturnOnly)) return "CheckValidity failed";
             string clean = allowDegenerate
                 ? BooleanOracle.CleanReason(m, allowDegenerate: true)
                 : MeshRobustRepair.NotCleanReason(m, checkSelfIntersections: true);
             if (clean == "") return "";
-            if (allowContacts && clean == "self-intersections") {
+            if (allowContacts && clean.StartsWith("self-intersections", StringComparison.Ordinal)) {
                 var crossings = SolidBooleanPipeline.CrossingTrianglesOfAll(m);
                 if (crossings.Count == 0) return "";
                 return $"self-intersections with {crossings.Count} true crossing triangles";
@@ -221,7 +247,7 @@ namespace geometry3Sharp.Tests
             return clean;
         }
 
-        internal static double OneSidedMaxDist(DMesh3 from, DMesh3 to, int maxSamples = 400)
+        internal static double OneSidedMaxDist(DMesh3 from, DMesh3 to, int maxSamples = 2000)
         {
             if (from.TriangleCount == 0 && to.TriangleCount == 0) return 0;
             if (from.TriangleCount == 0 || to.TriangleCount == 0) return double.PositiveInfinity;
@@ -230,6 +256,7 @@ namespace geometry3Sharp.Tests
             int stepV = Math.Max(1, from.VertexCount / maxSamples);
             int idx = 0;
             foreach (int v in from.VertexIndices()) {
+                if (from.GetVtxEdgeCount(v) == 0) continue;
                 if (idx++ % stepV != 0) continue;
                 tree.FindNearestTriangle(from.GetVertex(v), out double dsq);
                 if (dsq > max) max = dsq;
@@ -247,8 +274,8 @@ namespace geometry3Sharp.Tests
         internal static double RoundingPosTol(DMesh3 a, DMesh3 b, double extraDrift = 0)
         {
             AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
-            if (a != null && a.TriangleCount > 0) box.Contain(a.CachedBounds);
-            if (b != null && b.TriangleCount > 0) box.Contain(b.CachedBounds);
+            if (a != null && a.TriangleCount > 0) box.Contain(TriBounds(a));
+            if (b != null && b.TriangleCount > 0) box.Contain(TriBounds(b));
             bool empty = box.Min.x > box.Max.x;
             double diag = empty ? 1.0 : box.DiagonalLength;
             double maxCoord = empty ? 1.0 : Math.Max(box.Min.Abs.MaxAbs, box.Max.Abs.MaxAbs);
@@ -256,37 +283,43 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// Checks that two closed solids represent the same point set: volume within rounding bound,
-        /// optional symmetric surface distance, and exact winding-number agreement at interior/exterior points.
+        /// Checks that two closed solids represent the same point set: both empty or both non-empty,
+        /// scale-invariant volume bound, optional symmetric surface distance, and exact winding-number
+        /// agreement at evaluated interior/exterior points.
         /// </summary>
         internal static string CheckSameSolid(DMesh3 a, DMesh3 b, double posTol, int seed, string label, bool checkSurface = true)
         {
+            if (!IsFiniteDouble(posTol) || posTol < 0)
+                return $"{label}: invalid posTol {posTol:R}";
             bool emptyA = a == null || a.TriangleCount == 0;
             bool emptyB = b == null || b.TriangleCount == 0;
             if (emptyA && emptyB) return "";
+            if (emptyA != emptyB)
+                return $"{label}: one empty ({a?.TriangleCount ?? 0} vs {b?.TriangleCount ?? 0} tris)";
             double va = Volume(a), vb = Volume(b);
             double aa = Area(a), ab = Area(b);
-            double volTol = 4.0 * posTol * Math.Max(aa, ab) + 1e-9 * Math.Max(1.0, Math.Max(Math.Abs(va), Math.Abs(vb)));
-            if (Math.Abs(va - vb) > volTol)
+            if (!IsFiniteDouble(va) || !IsFiniteDouble(vb) || !IsFiniteDouble(aa) || !IsFiniteDouble(ab))
+                return $"{label}: non-finite volume/area";
+            double volTol = 4.0 * posTol * Math.Max(aa, ab) + 1e-12 * Math.Max(Math.Abs(va), Math.Abs(vb));
+            if (!(Math.Abs(va - vb) <= volTol))
                 return $"{label}: volume mismatch {va:R} vs {vb:R} (diff {Math.Abs(va - vb):G4} > tol {volTol:G4})";
-            if (emptyA || emptyB) {
-                if (Math.Abs(va - vb) <= volTol) return "";
-                return $"{label}: one empty ({a?.TriangleCount ?? 0} vs {b?.TriangleCount ?? 0} tris)";
-            }
+
+            AxisAlignedBox3d boxA = TriBounds(a), boxB = TriBounds(b);
             if (checkSurface) {
                 double dAB = OneSidedMaxDist(a, b);
                 double dBA = OneSidedMaxDist(b, a);
-                double distTol = Math.Max(4.0 * posTol, 1e-6 * Math.Max(a.CachedBounds.DiagonalLength, b.CachedBounds.DiagonalLength));
-                if (dAB > distTol || dBA > distTol)
+                double distTol = Math.Max(4.0 * posTol, 1e-6 * Math.Max(boxA.DiagonalLength, boxB.DiagonalLength));
+                if (!(dAB <= distTol && dBA <= distTol))
                     return $"{label}: symmetric distance d(A,B)={dAB:G4}, d(B,A)={dBA:G4} > tol {distTol:G4}";
             }
 
-            AxisAlignedBox3d box = a.CachedBounds;
-            box.Contain(b.CachedBounds);
+            AxisAlignedBox3d box = boxA;
+            box.Contain(boxB);
             var treeA = new DMeshAABBTree3(a, true);
             var treeB = new DMeshAABBTree3(b, true);
             var rng = new Random(seed * 997 + 13);
             double margin = Math.Max(4.0 * posTol, 1e-4 * box.DiagonalLength);
+            int checkedWinding = 0;
             for (int i = 0; i < 64; ++i) {
                 Vector3d p = new Vector3d(
                     box.Min.x + rng.NextDouble() * box.Width,
@@ -297,27 +330,51 @@ namespace geometry3Sharp.Tests
                 if (Math.Sqrt(dsqA) < margin || Math.Sqrt(dsqB) < margin) continue;
                 bool inA = treeA.WindingNumber(p) > 0.5;
                 bool inB = treeB.WindingNumber(p) > 0.5;
+                checkedWinding++;
                 if (inA != inB)
                     return $"{label}: winding disagrees at ({p.x:R},{p.y:R},{p.z:R}): A={inA}, B={inB}";
             }
+            if (checkedWinding == 0) {
+                // Thin-slab fallback: probe exterior points around the bounding box and box center
+                double pad = Math.Max(2.0 * margin, 0.25 * box.DiagonalLength);
+                foreach (Vector3d p in new[] {
+                    box.Min - new Vector3d(pad, pad, pad),
+                    box.Max + new Vector3d(pad, pad, pad),
+                    box.Center
+                }) {
+                    treeA.FindNearestTriangle(p, out double dsqA);
+                    treeB.FindNearestTriangle(p, out double dsqB);
+                    if (Math.Sqrt(dsqA) < 1e-9 * box.DiagonalLength || Math.Sqrt(dsqB) < 1e-9 * box.DiagonalLength) continue;
+                    bool inA = treeA.WindingNumber(p) > 0.5;
+                    bool inB = treeB.WindingNumber(p) > 0.5;
+                    checkedWinding++;
+                    if (inA != inB)
+                        return $"{label}: fallback winding disagrees at ({p.x:R},{p.y:R},{p.z:R}): A={inA}, B={inB}";
+                }
+            }
+            if (checkedWinding == 0)
+                return $"{label}: no winding probe cleared surface margin";
             return "";
         }
 
         /// <summary>Checks that inner is contained in outer up to surface slack (exact winding + nearest-surface distance).</summary>
-        internal static string CheckContained(DMesh3 inner, DMesh3 outer, double slack, string label, int maxSamples = 400)
+        internal static string CheckContained(DMesh3 inner, DMesh3 outer, double slack, string label, int maxSamples = 2000)
         {
+            if (!IsFiniteDouble(slack) || slack < 0)
+                return $"{label}: invalid slack {slack:R}";
             if (inner == null || outer == null || inner.TriangleCount == 0 || outer.TriangleCount == 0)
                 return $"{label}: null or empty mesh";
             var tree = new DMeshAABBTree3(outer, true);
             int stepV = Math.Max(1, inner.VertexCount / maxSamples);
             int idx = 0;
             foreach (int v in inner.VertexIndices()) {
+                if (inner.GetVtxEdgeCount(v) == 0) continue;
                 if (idx++ % stepV != 0) continue;
                 Vector3d p = inner.GetVertex(v);
                 if (tree.WindingNumber(p) > 0.5) continue;
                 tree.FindNearestTriangle(p, out double dsq);
                 double d = Math.Sqrt(dsq);
-                if (d > slack)
+                if (!(d <= slack))
                     return $"{label}: inner vertex {v} outside outer by {d:G5} (slack {slack:G5})";
             }
             int stepT = Math.Max(1, inner.TriangleCount / maxSamples);
@@ -328,7 +385,7 @@ namespace geometry3Sharp.Tests
                 if (tree.WindingNumber(p) > 0.5) continue;
                 tree.FindNearestTriangle(p, out double dsq);
                 double d = Math.Sqrt(dsq);
-                if (d > slack)
+                if (!(d <= slack))
                     return $"{label}: inner tri {t} centroid outside outer by {d:G5} (slack {slack:G5})";
             }
             return "";
@@ -337,15 +394,17 @@ namespace geometry3Sharp.Tests
         /// <summary>Checks morphological closing C_d(A) = offset(offset(A, +d), -d): contains A, lies in dilated A, within d + slack of A.</summary>
         internal static string CheckClosing(DMesh3 input, DMesh3 dilated, DMesh3 closed, double d, double slack, string label)
         {
+            if (!IsFiniteDouble(d) || !(d > 0) || !IsFiniteDouble(slack) || slack < 0)
+                return $"{label}: invalid d={d:R} or slack={slack:R}";
             string cA = CheckContained(input, closed, slack, label + " (A in closing)");
             if (cA != "") return cA;
             string cD = CheckContained(closed, dilated, slack, label + " (closing in dilated)");
             if (cD != "") return cD;
             double maxToA = OneSidedMaxDist(closed, input);
-            if (maxToA > d + slack)
+            if (!(maxToA <= d + slack))
                 return $"{label}: closing vertex at {maxToA:G5} from A > d+slack ({d + slack:G5})";
             double vIn = Volume(input), vCl = Volume(closed);
-            if (vCl < vIn - slack * Area(input))
+            if (!(vCl >= vIn - slack * Area(input)))
                 return $"{label}: V(closing)={vCl:G6} < V(A)={vIn:G6} - slack";
             return "";
         }
@@ -376,47 +435,120 @@ namespace geometry3Sharp.Tests
             return "";
         }
 
-        /// <summary>Checks WindingNumberOctree node values against exact WindingNumber(p).</summary>
+        /// <summary>
+        /// Checks WindingNumberOctree SurfaceCells soundness (non-empty, every sampled cell brackets 0.5 or overlaps
+        /// the mesh surface, cached corners agree with exact winding), completeness (sampled triangle centroids lie
+        /// in SurfaceCells), and strided leaf-grid nodes against exact WindingNumber(p).
+        /// </summary>
         internal static string CheckWindingOctreeVsExact(WindingNumberOctree octree, DMeshAABBTree3 tree, double diag, bool isExactOctree, string label, int stride = 2)
         {
+            if (octree == null || octree.SurfaceCells == null || octree.SurfaceCells.Count == 0)
+                return $"{label}: octree produced zero SurfaceCells";
+
+            double h = octree.LeafCellSize;
+            double halfDiag = 0.5 * Math.Sqrt(3.0) * h * 1.002;
+            int cellStep = Math.Max(1, octree.SurfaceCells.Count / 64);
+            for (int ci = 0; ci < octree.SurfaceCells.Count; ci += cellStep) {
+                Vector3i cell = octree.SurfaceCells[ci];
+                bool anyIn = false, anyOut = false;
+                for (int dz = 0; dz <= 1; ++dz)
+                    for (int dy = 0; dy <= 1; ++dy)
+                        for (int dx = 0; dx <= 1; ++dx) {
+                            var node = new Vector3i(cell.x + dx, cell.y + dy, cell.z + dz);
+                            double wo = octree.NodeValue(node);
+                            if (!IsFiniteDouble(wo))
+                                return $"{label}: non-finite surface-cell corner {node}";
+                            if (wo > 0.5) anyIn = true; else anyOut = true;
+                            Vector3d p = octree.Origin + h * new Vector3d(node.x, node.y, node.z);
+                            double we = tree.WindingNumber(p);
+                            if (Math.Abs(we - 0.5) <= 0.02) continue;
+                            if (!isExactOctree) {
+                                tree.FindNearestTriangle(p, out double dsq);
+                                if (Math.Sqrt(dsq) <= 1e-3 * diag) continue;
+                            }
+                            if ((wo > 0.5) != (we > 0.5))
+                                return $"{label}: surface-cell corner {node} oct={wo:R} != exact={we:R}";
+                        }
+                if (!anyIn || !anyOut) {
+                    Vector3d center = octree.Origin + h * new Vector3d(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
+                    tree.FindNearestTriangle(center, out double dsq);
+                    if (!(Math.Sqrt(dsq) <= halfDiag))
+                        return $"{label}: SurfaceCell {cell} neither brackets 0.5 nor overlaps surface (dist={Math.Sqrt(dsq):G5} > {halfDiag:G5})";
+                }
+            }
+
+            // Completeness: every sampled triangle centroid must fall inside a SurfaceCell
+            if (tree.Mesh != null && tree.Mesh.TriangleCount > 0) {
+                var cellSet = new HashSet<Vector3i>(octree.SurfaceCells);
+                int triStep = Math.Max(1, tree.Mesh.TriangleCount / 48);
+                int idx = 0;
+                foreach (int t in tree.Mesh.TriangleIndices()) {
+                    if (idx++ % triStep != 0) continue;
+                    Vector3d c = tree.Mesh.GetTriCentroid(t);
+                    Vector3d u = (c - octree.Origin) / h;
+                    int ix = (int)Math.Floor(u.x), iy = (int)Math.Floor(u.y), iz = (int)Math.Floor(u.z);
+                    bool hit = cellSet.Contains(new Vector3i(ix, iy, iz));
+                    if (!hit) {
+                        for (int dz = -1; dz <= 1 && !hit; ++dz)
+                            for (int dy = -1; dy <= 1 && !hit; ++dy)
+                                for (int dx = -1; dx <= 1 && !hit; ++dx) {
+                                    if (dx != 0 && Math.Abs(u.x - Math.Round(u.x)) > 1e-5) continue;
+                                    if (dy != 0 && Math.Abs(u.y - Math.Round(u.y)) > 1e-5) continue;
+                                    if (dz != 0 && Math.Abs(u.z - Math.Round(u.z)) > 1e-5) continue;
+                                    if (cellSet.Contains(new Vector3i(ix + dx, iy + dy, iz + dz))) hit = true;
+                                }
+                    }
+                    if (!hit)
+                        return $"{label}: triangle {t} centroid cell ({ix},{iy},{iz}) missing from SurfaceCells";
+                }
+            }
+
             int n = octree.LeafCount;
+            int checkedNodes = 0;
             for (int k = 0; k <= n; k += stride)
                 for (int j = 0; j <= n; j += stride)
                     for (int i = 0; i <= n; i += stride) {
                         double wo = octree.NodeValue(new Vector3i(i, j, k));
                         if (!IsFiniteDouble(wo))
                             return $"{label}: non-finite octree node ({i},{j},{k})";
-                        Vector3d p = octree.Origin + octree.LeafCellSize * new Vector3d(i, j, k);
+                        Vector3d p = octree.Origin + h * new Vector3d(i, j, k);
                         double we = tree.WindingNumber(p);
                         if (Math.Abs(we - 0.5) <= 0.02) continue;
                         if (!isExactOctree) {
                             tree.FindNearestTriangle(p, out double dsq);
                             if (Math.Sqrt(dsq) <= 1e-3 * diag) continue;
                         }
+                        checkedNodes++;
                         if ((wo > 0.5) != (we > 0.5))
                             return $"{label}: octree != exact at ({i},{j},{k}): oct={wo:R}, exact={we:R}";
                     }
+            if (checkedNodes == 0)
+                return $"{label}: no octree grid nodes evaluated";
             return "";
         }
 
         /// <summary>Checks PolyhedralGeodesicDistance against 3D Euclidean chord and against approximate heat / VectorHeat distances.</summary>
         internal static string CheckGeodesicDifferential(DMesh3 mesh, int src, double[] exactDist, double[] approxDist, double maxMeanErrFrac, string label)
         {
-            double diag = mesh.CachedBounds.DiagonalLength;
+            if (!IsFiniteDouble(maxMeanErrFrac) || maxMeanErrFrac <= 0)
+                return $"{label}: invalid maxMeanErrFrac {maxMeanErrFrac:R}";
+            double diag = TriBounds(mesh).DiagonalLength;
             Vector3d pSrc = mesh.GetVertex(src);
             double tolChord = 1e-11 * diag + 64 * Math.Max(diag, pSrc.MaxAbs) * MathUtil.Epsilon;
+            if (!IsFiniteDouble(exactDist[src]) || !(Math.Abs(exactDist[src]) <= tolChord))
+                return $"{label}: exact distance at source {src} is {exactDist[src]:R} (expected 0)";
             double sumErr = 0;
             int count = 0;
             foreach (int v in mesh.VertexIndices()) {
                 double de = exactDist[v];
-                if (!IsFiniteDouble(de) || de < -1e-12)
+                if (!IsFiniteDouble(de) || !(de >= -tolChord))
                     return $"{label}: exact distance non-finite or negative at vertex {v}: {de:R}";
                 double chord = mesh.GetVertex(v).Distance(pSrc);
-                if (de < chord - tolChord)
+                if (!(de >= chord - tolChord))
                     return $"{label}: exact distance {de:R} below 3D chord {chord:R} at vertex {v}";
                 if (approxDist != null) {
                     double da = approxDist[v];
-                    if (!IsFiniteDouble(da) || da < -1e-12)
+                    if (!IsFiniteDouble(da) || !(da >= -tolChord))
                         return $"{label}: approx distance non-finite or negative at vertex {v}: {da:R}";
                     sumErr += Math.Abs(da - de);
                     count++;
@@ -424,28 +556,28 @@ namespace geometry3Sharp.Tests
             }
             if (approxDist != null && count > 0) {
                 double meanErr = sumErr / count;
-                if (meanErr > maxMeanErrFrac * diag)
+                if (!(meanErr <= maxMeanErrFrac * diag))
                     return $"{label}: mean error {meanErr:G4} ({meanErr / diag:P1} of diag) exceeds {maxMeanErrFrac:P0}";
             }
             return "";
         }
 
-        /// <summary>Checks Remesher / CertifiedRemesher result: closed, valid, finite, Euler characteristic, one-sided deviation, and volume within band.</summary>
-        internal static string CheckRemeshBounds(DMesh3 input, DMesh3 result, double maxDev, double resolutionSlack, string label)
+        /// <summary>Checks Remesher / CertifiedRemesher result: closed, manifold, intersection-free, finite, Euler characteristic, one-sided deviation, and scale-invariant volume bound.</summary>
+        internal static string CheckRemeshBounds(DMesh3 input, DMesh3 result, double maxDev, double resolutionSlack, string label, bool allowContacts = false)
         {
-            if (result == null || result.TriangleCount == 0) return $"{label}: null or empty result";
-            if (!AllFinite(result)) return $"{label}: non-finite vertex";
-            if (!result.IsClosed()) return $"{label}: not closed";
-            if (!result.CheckValidity(true, FailMode.ReturnOnly)) return $"{label}: CheckValidity failed";
+            if (!IsFiniteDouble(maxDev) || maxDev < 0 || !IsFiniteDouble(resolutionSlack) || resolutionSlack < 0)
+                return $"{label}: invalid maxDev/resolutionSlack";
+            string solidErr = CheckSolidMesh(result, allowEmpty: false, allowDegenerate: false, allowContacts: allowContacts);
+            if (solidErr != "") return $"{label}: {solidErr}";
             if (Euler(result) != Euler(input))
                 return $"{label}: Euler characteristic changed {Euler(input)} -> {Euler(result)}";
-            double worstD = OneSidedMaxDist(result, input, maxSamples: 800);
+            double worstD = OneSidedMaxDist(result, input, maxSamples: 2000);
             double devLimit = maxDev * (1.0 + 1e-4) + resolutionSlack;
-            if (worstD > devLimit)
+            if (!(worstD <= devLimit))
                 return $"{label}: max vertex/centroid distance {worstD:G5} > bound {devLimit:G5}";
             double v0 = Volume(input), v1 = Volume(result);
-            double volBound = maxDev * Math.Max(Area(input), Area(result)) + 1e-6 * Math.Max(1.0, Math.Abs(v0)) + resolutionSlack * Area(input);
-            if (Math.Abs(v1 - v0) > volBound)
+            double volBound = (maxDev + resolutionSlack) * Math.Max(Area(input), Area(result)) + 1e-10 * Math.Abs(v0);
+            if (!(Math.Abs(v1 - v0) <= volBound))
                 return $"{label}: volume {v1:G6} vs {v0:G6} (diff {Math.Abs(v1 - v0):G4} > bound {volBound:G4})";
             return "";
         }
@@ -453,15 +585,17 @@ namespace geometry3Sharp.Tests
         /// <summary>Checks wrap-of-wrap result: clean, encloses wrap1, volumes strictly grow, vertices stay within combined offset+alpha band.</summary>
         internal static string CheckWrapOfWrap(DMesh3 input, DMesh3 wrap1, DMesh3 wrap2, double band1, double band2, string label)
         {
+            if (!IsFiniteDouble(band1) || !(band1 > 0) || !IsFiniteDouble(band2) || !(band2 > 0))
+                return $"{label}: invalid wrap bands ({band1:R}, {band2:R})";
             string cl1 = CheckSolidMesh(wrap1, allowEmpty: false, allowContacts: false);
             if (cl1 != "") return $"{label}: wrap1 not clean: {cl1}";
             string cl2 = CheckSolidMesh(wrap2, allowEmpty: false, allowContacts: false);
             if (cl2 != "") return $"{label}: wrap2 not clean: {cl2}";
-            string enc = CheckContained(wrap1, wrap2, 0.0, label + " (wrap1 in wrap2)", maxSamples: 250);
+            string enc = CheckContained(wrap1, wrap2, 0.0, label + " (wrap1 in wrap2)", maxSamples: 500);
             if (enc != "") return enc;
-            double maxD = OneSidedMaxDist(wrap2, input, maxSamples: 400);
+            double maxD = OneSidedMaxDist(wrap2, input, maxSamples: 1000);
             double maxBand = 1.1 * (band1 + band2);
-            if (maxD > maxBand)
+            if (!(maxD <= maxBand))
                 return $"{label}: wrap2 point at {maxD:G5} from input > band {maxBand:G5}";
             double vIn = Volume(input), v1 = Volume(wrap1), v2 = Volume(wrap2);
             if (!(vIn < v1 && v1 < v2))
@@ -469,34 +603,58 @@ namespace geometry3Sharp.Tests
             return "";
         }
 
-        /// <summary>Checks QualityMesh2 triangulation area and boundary perimeter against the input polygon rings.</summary>
-        internal static string CheckQualityMesh2AreaBoundary(ConstrainedMesh2 mesh, double expectedArea, double expectedPerim, double areaTol, double perimTol, string label)
+        /// <summary>Checks QualityMesh2 triangulation area, boundary perimeter, manifold boundary, and optional Euler characteristic against input polygon rings.</summary>
+        internal static string CheckQualityMesh2AreaBoundary(ConstrainedMesh2 mesh, double expectedArea, double expectedPerim, double areaTol, double perimTol, string label, int expectedHoles = -1)
         {
-            if (mesh == null || mesh.Triangles.Count == 0) return $"{label}: empty triangulation";
+            if (mesh == null) return $"{label}: empty triangulation";
+            return CheckQualityMesh2AreaBoundary(mesh.Vertices, mesh.Triangles, expectedArea, expectedPerim, areaTol, perimTol, label, expectedHoles);
+        }
+
+        internal static string CheckQualityMesh2AreaBoundary(IReadOnlyList<Vector2d> vertices, IReadOnlyList<Index3i> triangles, double expectedArea, double expectedPerim, double areaTol, double perimTol, string label, int expectedHoles = -1)
+        {
+            if (!IsFiniteDouble(areaTol) || areaTol < 0 || !IsFiniteDouble(perimTol) || perimTol < 0)
+                return $"{label}: invalid tolerances";
+            if (vertices == null || triangles == null || triangles.Count == 0) return $"{label}: empty triangulation";
             double meshArea = 0;
             var dirEdges = new HashSet<(int, int)>();
-            for (int t = 0; t < mesh.Triangles.Count; ++t) {
-                Index3i tv = mesh.Triangles[t];
-                Vector2d a = mesh.Vertices[tv.a], b = mesh.Vertices[tv.b], c = mesh.Vertices[tv.c];
+            var usedVerts = new HashSet<int>();
+            var undirEdges = new HashSet<(int, int)>();
+            for (int t = 0; t < triangles.Count; ++t) {
+                Index3i tv = triangles[t];
+                Vector2d a = vertices[tv.a], b = vertices[tv.b], c = vertices[tv.c];
                 if (!a.IsFinite || !b.IsFinite || !c.IsFinite)
                     return $"{label}: non-finite vertex in triangle {t}";
                 double ar = 0.5 * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
                 if (!(ar > 0))
                     return $"{label}: non-positive triangle {t} area {ar:R}";
                 meshArea += ar;
+                usedVerts.Add(tv.a); usedVerts.Add(tv.b); usedVerts.Add(tv.c);
                 for (int k = 0; k < 3; ++k) {
-                    var e = (tv[k], tv[(k + 1) % 3]);
-                    if (!dirEdges.Add(e))
-                        return $"{label}: duplicate directed edge {e}";
+                    int u = tv[k], v = tv[(k + 1) % 3];
+                    if (!dirEdges.Add((u, v)))
+                        return $"{label}: duplicate directed edge ({u},{v})";
+                    undirEdges.Add(u < v ? (u, v) : (v, u));
                 }
             }
             double bndPerim = 0;
-            foreach (var e in dirEdges)
-                if (!dirEdges.Contains((e.Item2, e.Item1)))
-                    bndPerim += mesh.Vertices[e.Item1].Distance(mesh.Vertices[e.Item2]);
-            if (Math.Abs(meshArea - expectedArea) > areaTol)
+            var bndOutDegree = new Dictionary<int, int>();
+            foreach (var e in dirEdges) {
+                if (!dirEdges.Contains((e.Item2, e.Item1))) {
+                    bndPerim += vertices[e.Item1].Distance(vertices[e.Item2]);
+                    bndOutDegree[e.Item1] = bndOutDegree.TryGetValue(e.Item1, out int c) ? c + 1 : 1;
+                }
+            }
+            foreach (var kv in bndOutDegree)
+                if (kv.Value != 1)
+                    return $"{label}: non-manifold boundary vertex {kv.Key} (out-degree {kv.Value})";
+            if (expectedHoles >= 0) {
+                int euler = usedVerts.Count - undirEdges.Count + triangles.Count;
+                if (euler != 1 - expectedHoles)
+                    return $"{label}: Euler characteristic {euler} != {1 - expectedHoles} (V={usedVerts.Count}, E={undirEdges.Count}, F={triangles.Count})";
+            }
+            if (!(Math.Abs(meshArea - expectedArea) <= areaTol))
                 return $"{label}: area {meshArea:R} vs expected {expectedArea:R} (diff {Math.Abs(meshArea - expectedArea):E3} > tol {areaTol:E3})";
-            if (Math.Abs(bndPerim - expectedPerim) > perimTol)
+            if (!(Math.Abs(bndPerim - expectedPerim) <= perimTol))
                 return $"{label}: perimeter {bndPerim:R} vs expected {expectedPerim:R} (diff {Math.Abs(bndPerim - expectedPerim):E3} > tol {perimTol:E3})";
             return "";
         }

@@ -25,7 +25,7 @@ namespace geometry3Sharp.Tests
         readonly ITestOutputHelper output;
         public MetamorphicGapBooleanTests(ITestOutputHelper output) { this.output = output; }
 
-        static DMesh3 RunExact(DMesh3 a, DMesh3 b, Ops op, string tag, bool verifyCert, List<string> failures)
+        static DMesh3 RunExact(DMesh3 a, DMesh3 b, Ops op, string tag, bool verifyCert, bool allowRemovedParts, bool requireClean, List<string> failures)
         {
             var sw = Stopwatch.StartNew();
             ExactMeshBoolean eb;
@@ -45,17 +45,25 @@ namespace geometry3Sharp.Tests
             }
             if (cert != null) {
                 string cr = cert.Check();
-                if (cr != "" && !cr.StartsWith(BooleanFuzzCheck.RemovedPartsVerdict, StringComparison.Ordinal))
+                if (cr != "" && !(allowRemovedParts && cr.StartsWith(BooleanFuzzCheck.RemovedPartsVerdict, StringComparison.Ordinal)))
                     failures.Add($"{tag}: certificate failed: {cr}");
+                if (cert.Uncovered != 0)
+                    failures.Add($"{tag}: certificate has {cert.Uncovered} uncovered triangles");
             }
+            if (!H.AllFinite(eb.Result))
+                failures.Add($"{tag}: ExactMeshBoolean result has non-finite vertex");
+            else if (eb.Result.TriangleCount > 0 && (!eb.Result.IsClosed() || !eb.Result.CheckValidity(false, FailMode.ReturnOnly)))
+                failures.Add($"{tag}: ExactMeshBoolean result not closed/valid");
             if (eb.RoundingClean) {
                 string cl = H.CheckSolidMesh(eb.Result, allowEmpty: true, allowDegenerate: false, allowContacts: true);
                 if (cl != "") failures.Add($"{tag}: ExactMeshBoolean RoundingClean=true but {cl}");
+            } else if (requireClean) {
+                failures.Add($"{tag}: ExactMeshBoolean reported RoundingClean=false on clean input");
             }
             return eb.Result;
         }
 
-        static DMesh3 RunPipe(DMesh3 a, DMesh3 b, Ops op, string tag, List<string> failures)
+        static DMesh3 RunPipe(DMesh3 a, DMesh3 b, Ops op, string tag, bool allowDocumentedRefusal, List<string> failures)
         {
             var sw = Stopwatch.StartNew();
             var p = new SolidBooleanPipeline(new DMesh3(a), new DMesh3(b), op);
@@ -63,8 +71,8 @@ namespace geometry3Sharp.Tests
             if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds)
                 failures.Add($"{tag}: SolidBooleanPipeline took {sw.Elapsed.TotalSeconds:F2}s (> {H.SingleOpLimitSeconds}s)");
             if (!ok || p.Status != SolidBooleanPipeline.PipelineStatus.Success) {
-                if (!BooleanFuzzCheck.PipelineRefusalIsDocumented(p.Status, p.BooleanStatus))
-                    failures.Add($"{tag}: SolidBooleanPipeline unexpected failure: {p.Status}/{p.BooleanStatus} {p.Error}");
+                if (!allowDocumentedRefusal || !BooleanFuzzCheck.PipelineRefusalIsDocumented(p.Status, p.BooleanStatus))
+                    failures.Add($"{tag}: SolidBooleanPipeline failure: {p.Status}/{p.BooleanStatus} {p.Error}");
                 return null;
             }
             if (p.Result.TriangleCount > 0 && !p.Report.Clean && !p.Report.OnlyContacts)
@@ -74,7 +82,7 @@ namespace geometry3Sharp.Tests
             return p.Result;
         }
 
-        static (DMesh3 A, DMesh3 B, DMesh3 C, bool skipCert) BuildTriple(string name)
+        static (DMesh3 A, DMesh3 B, DMesh3 C, bool isSliver) BuildTriple(string name)
         {
             switch (name) {
                 case "coplanar-rot":
@@ -91,8 +99,8 @@ namespace geometry3Sharp.Tests
                         false);
                 case "cyl-torus-profile":
                     return (
-                        QuadBooleanScenarioShapes.Cylinder(new Vector3d(0, 0, -0.6), new Vector3d(0, 0, 0.6), 0.45, 10, 1),
-                        CurvedSolids.Torus(0.65, 0.22, new Vector3d(0.2, 0.1, 0), 10, 8),
+                        QuadBooleanScenarioShapes.Cylinder(new Vector3d(0, 0, -0.6), new Vector3d(0, 0, 0.6), 0.45, 8, 1),
+                        CurvedSolids.Torus(0.65, 0.22, new Vector3d(0.2, 0.1, 0), 8, 6),
                         H.Shifted(ProfileInput.Build(6, 1), new Vector3d(-0.3, -0.3, -0.3)),
                         false);
                 case "far-offset-hollow":
@@ -112,12 +120,13 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        static List<string> CheckTripleAssociativity(string name, DMesh3 A, DMesh3 B, DMesh3 C, bool usePipe, bool verifyCert, int seed)
+        static List<string> CheckTripleAssociativity(string name, DMesh3 A, DMesh3 B, DMesh3 C, bool usePipe, bool verifyCert, bool isSliver, bool allowRefusal, int seed, out int checkedCount)
         {
             var failures = new List<string>();
+            checkedCount = 0;
             string eng = usePipe ? "Pipe" : "Exact";
             Func<DMesh3, DMesh3, Ops, string, DMesh3> Op = (x, y, op, t) =>
-                (x == null || y == null) ? null : (usePipe ? RunPipe(x, y, op, t, failures) : RunExact(x, y, op, t, verifyCert, failures));
+                (x == null || y == null) ? null : (usePipe ? RunPipe(x, y, op, t, allowRefusal, failures) : RunExact(x, y, op, t, verifyCert, isSliver, requireClean: !isSliver && !allowRefusal, failures));
 
             // 1) Union associativity: (A u B) u C == A u (B u C)
             DMesh3 abU = Op(A, B, Ops.Union, $"{eng}/{name}/AuB");
@@ -125,6 +134,7 @@ namespace geometry3Sharp.Tests
             DMesh3 bcU = Op(B, C, Ops.Union, $"{eng}/{name}/BuC");
             DMesh3 rhsU = Op(A, bcU, Ops.Union, $"{eng}/{name}/Au(BuC)");
             if (lhsU != null && rhsU != null) {
+                checkedCount++;
                 string d = H.CheckSameSolid(lhsU, rhsU, H.RoundingPosTol(lhsU, rhsU) * 3, seed, $"{eng}/{name}/UnionAssoc", checkSurface: false);
                 if (d != "") failures.Add(d);
             }
@@ -135,18 +145,20 @@ namespace geometry3Sharp.Tests
             DMesh3 bcI = Op(B, C, Ops.Intersection, $"{eng}/{name}/BnC");
             DMesh3 rhsI = Op(A, bcI, Ops.Intersection, $"{eng}/{name}/An(BnC)");
             if (lhsI != null && rhsI != null) {
+                checkedCount++;
                 string d = H.CheckSameSolid(lhsI, rhsI, H.RoundingPosTol(lhsI, rhsI) * 3, seed + 100, $"{eng}/{name}/InterAssoc", checkSurface: false);
                 if (d != "") failures.Add(d);
             }
             return failures;
         }
 
-        static List<string> CheckPairIdentities(string name, DMesh3 A, DMesh3 B, bool usePipe, bool verifyCert, int seed)
+        static List<string> CheckPairIdentities(string name, DMesh3 A, DMesh3 B, bool usePipe, bool verifyCert, bool isSliver, bool allowRefusal, int seed, out int checkedCount)
         {
             var failures = new List<string>();
+            checkedCount = 0;
             string eng = usePipe ? "Pipe" : "Exact";
             Func<DMesh3, DMesh3, Ops, string, DMesh3> Op = (x, y, op, t) =>
-                (x == null || y == null) ? null : (usePipe ? RunPipe(x, y, op, t, failures) : RunExact(x, y, op, t, verifyCert, failures));
+                (x == null || y == null) ? null : (usePipe ? RunPipe(x, y, op, t, allowRefusal, failures) : RunExact(x, y, op, t, verifyCert, isSliver, requireClean: !isSliver && !allowRefusal, failures));
 
             DMesh3 abU = Op(A, B, Ops.Union, $"{eng}/{name}/AuB");
             DMesh3 abI = Op(A, B, Ops.Intersection, $"{eng}/{name}/AnB");
@@ -155,17 +167,19 @@ namespace geometry3Sharp.Tests
             // 3) Double difference A \ (A \ B) == A n B and partition (A \ B) u (A n B) == A
             DMesh3 doubleDiff = Op(A, aMinusB, Ops.Difference, $"{eng}/{name}/A-(A-B)");
             if (doubleDiff != null && abI != null) {
+                checkedCount++;
                 string d = H.CheckSameSolid(doubleDiff, abI, H.RoundingPosTol(doubleDiff, abI) * 3, seed + 200, $"{eng}/{name}/DoubleDiff", checkSurface: false);
                 if (d != "") failures.Add(d);
             }
             DMesh3 part = Op(aMinusB, abI, Ops.Union, $"{eng}/{name}/(A-B)u(AnB)");
             if (part != null) {
+                checkedCount++;
                 string d = H.CheckSameSolid(part, A, H.RoundingPosTol(part, A) * 3, seed + 300, $"{eng}/{name}/Partition", checkSurface: false);
                 if (d != "") failures.Add(d);
             }
 
             // 4) De Morgan in bounding box U: U \ (A u B) == (U \ A) n (U \ B)
-            AxisAlignedBox3d bb = A.CachedBounds; bb.Contain(B.CachedBounds);
+            AxisAlignedBox3d bb = H.TriBounds(A); bb.Contain(H.TriBounds(B));
             Vector3d pad = bb.Diagonal * 0.25 + Vector3d.One * (0.1 * bb.MaxDim);
             DMesh3 U = QuadBooleanScenarioShapes.Box(bb.Min - pad, bb.Max + pad, 2);
             DMesh3 lhsDM = Op(U, abU, Ops.Difference, $"{eng}/{name}/U-(AuB)");
@@ -173,16 +187,10 @@ namespace geometry3Sharp.Tests
             DMesh3 ub = Op(U, B, Ops.Difference, $"{eng}/{name}/U-B");
             DMesh3 rhsDM = Op(ua, ub, Ops.Intersection, $"{eng}/{name}/(U-A)n(U-B)");
             if (lhsDM != null && rhsDM != null) {
+                checkedCount++;
                 string d = H.CheckSameSolid(lhsDM, rhsDM, H.RoundingPosTol(lhsDM, rhsDM) * 3, seed + 400, $"{eng}/{name}/DeMorganUnion", checkSurface: false);
                 if (d != "") failures.Add(d);
             }
-            return failures;
-        }
-
-        static List<string> CheckTripleAlgebra(string name, DMesh3 A, DMesh3 B, DMesh3 C, bool usePipe, bool verifyCert, int seed)
-        {
-            List<string> failures = CheckTripleAssociativity(name, A, B, C, usePipe, verifyCert, seed);
-            failures.AddRange(CheckPairIdentities(name, A, B, usePipe, verifyCert, seed));
             return failures;
         }
 
@@ -198,9 +206,10 @@ namespace geometry3Sharp.Tests
         [InlineData("sliver-L-rot", false)]
         public void R1_BooleanAlgebra_Associativity_UnionAndIntersection(string name, bool usePipe)
         {
-            var (A, B, C, skipCert) = BuildTriple(name);
-            List<string> failures = CheckTripleAssociativity(name, A, B, C, usePipe, verifyCert: !skipCert, seed: name.Length * 17 + (usePipe ? 1 : 0));
+            var (A, B, C, isSliver) = BuildTriple(name);
+            List<string> failures = CheckTripleAssociativity(name, A, B, C, usePipe, verifyCert: !isSliver, isSliver: isSliver, allowRefusal: false, seed: name.Length * 17 + (usePipe ? 1 : 0), out int checkedCount);
             Assert.True(failures.Count == 0, string.Join("\n", failures));
+            Assert.Equal(2, checkedCount);
         }
 
         [Theory]
@@ -213,9 +222,10 @@ namespace geometry3Sharp.Tests
         [InlineData("sliver-L-rot", false)]
         public void R1_BooleanAlgebra_DoubleDiff_Partition_DeMorgan(string name, bool usePipe)
         {
-            var (A, B, _, skipCert) = BuildTriple(name);
-            List<string> failures = CheckPairIdentities(name, A, B, usePipe, verifyCert: !skipCert, seed: name.Length * 17 + (usePipe ? 1 : 0));
+            var (A, B, _, isSliver) = BuildTriple(name);
+            List<string> failures = CheckPairIdentities(name, A, B, usePipe, verifyCert: !isSliver, isSliver: isSliver, allowRefusal: false, seed: name.Length * 17 + (usePipe ? 1 : 0), out int checkedCount);
             Assert.True(failures.Count == 0, string.Join("\n", failures));
+            Assert.Equal(3, checkedCount);
         }
 
         [Theory]
@@ -262,16 +272,19 @@ namespace geometry3Sharp.Tests
             }
 
             var failures = new List<string>();
+            int compared = 0;
             foreach (Ops op in new[] { Ops.Union, Ops.Intersection, Ops.Difference }) {
                 string tag = $"{name}/{op}";
-                DMesh3 ex = RunExact(A, B, op, tag, verifyCert: name != "tpms-box", failures);
-                DMesh3 pi = RunPipe(A, B, op, tag, failures);
+                DMesh3 ex = RunExact(A, B, op, tag, verifyCert: name != "tpms-box", allowRemovedParts: false, requireClean: true, failures);
+                DMesh3 pi = RunPipe(A, B, op, tag, allowDocumentedRefusal: false, failures);
                 if (ex != null && pi != null) {
+                    compared++;
                     string same = H.CheckSameSolid(ex, pi, H.RoundingPosTol(ex, pi), name.Length + (int)op, tag, checkSurface: true);
                     if (same != "") failures.Add(same);
                 }
             }
             Assert.True(failures.Count == 0, string.Join("\n", failures));
+            Assert.Equal(3, compared);
         }
 
         [Theory]
@@ -323,6 +336,11 @@ namespace geometry3Sharp.Tests
                     Verification = SolidBooleanPipeline.VerificationModes.Standard
                 };
                 Assert.True(p.Compute() && p.Status == SolidBooleanPipeline.PipelineStatus.Success, $"{name}/{mode}: {p.Status} {p.Error}");
+                bool tookBatch = p.Report.Route.Any(s => s.Name == "BatchUnion");
+                if (mode == SolidBooleanPipeline.BatchUnionModes.Off)
+                    Assert.False(tookBatch, $"{name}/Off unexpectedly took BatchUnion route");
+                else if (mode == SolidBooleanPipeline.BatchUnionModes.ForceBatched || name == "dense-24-auto")
+                    Assert.True(tookBatch, $"{name}/{mode} did not take BatchUnion route");
                 Assert.Equal("", H.CheckSolidMesh(p.Result, allowEmpty: false, allowContacts: true));
                 Assert.Equal("", H.CheckSameSolid(seq, p.Result, H.RoundingPosTol(seq, p.Result) * meshes.Count, name.Length + (int)mode, $"{name}/{mode}", checkSurface: false));
             }
@@ -348,41 +366,78 @@ namespace geometry3Sharp.Tests
 
             var failures = new List<string>();
             var wall = Stopwatch.StartNew();
-            int ran = 0;
+            int ran = 0, completedAlgebra = 0, completedDiff = 0, completedBatch = 0;
             for (int i = 0; i < 40 && wall.Elapsed.TotalMinutes < 3.0; ++i, ++ran) {
                 int seed = baseSeed + i;
                 var rng = new Random(seed * 4099 + 7);
                 bool far = (i % 4 == 3);
+                bool isSliver = (i % 5 == 0);
                 Vector3d shift = far ? H.FarOffset : Vector3d.Zero;
 
-                DMesh3 a = H.SeededSolid(seed * 3 + 0, allowSlivers: i % 5 == 0);
+                DMesh3 a = H.SeededSolid(seed * 3 + 0, allowSlivers: isSliver);
                 DMesh3 b = H.SeededSolid(seed * 3 + 1, allowSlivers: false);
                 DMesh3 c = H.SeededSolid(seed * 3 + 2, allowSlivers: false);
-                // Place B and C overlapping or 2^-k touching A
-                Vector3d ca = a.CachedBounds.Center;
+                Vector3d ca = H.TriBounds(a).Center;
                 double kShift = (i % 3 == 0) ? Math.Pow(2, -(10 + rng.Next(25))) : (0.15 + 0.35 * rng.NextDouble());
-                b = H.Shifted(b, ca - b.CachedBounds.Center + new Vector3d(kShift, 0.1 * rng.NextDouble(), 0));
-                c = H.Shifted(c, ca - c.CachedBounds.Center + new Vector3d(0, 0.25 * rng.NextDouble(), 0.2 * rng.NextDouble()));
+                b = H.Shifted(b, ca - H.TriBounds(b).Center + new Vector3d(kShift, 0.1 * rng.NextDouble(), 0));
+                c = H.Shifted(c, ca - H.TriBounds(c).Center + new Vector3d(0, 0.25 * rng.NextDouble(), 0.2 * rng.NextDouble()));
                 if (far) { a = H.Shifted(a, shift); b = H.Shifted(b, shift); c = H.Shifted(c, shift); }
 
                 bool usePipe = (i % 2 == 1);
-                List<string> f = CheckTripleAlgebra("seed-" + seed, a, b, c, usePipe, verifyCert: false, seed);
+                List<string> f = CheckTripleAssociativity("seed-" + seed, a, b, c, usePipe, verifyCert: false, isSliver: isSliver, allowRefusal: true, seed, out int cAssoc);
+                f.AddRange(CheckPairIdentities("seed-" + seed, a, b, usePipe, verifyCert: false, isSliver: isSliver, allowRefusal: true, seed, out int cPair));
+                completedAlgebra += cAssoc + cPair;
                 if (f.Count > 0) failures.Add($"seed {seed}: " + string.Join("; ", f));
 
                 // Differential: pipeline vs exact on (A, B) for one operation
                 Ops op = (Ops)(i % 3);
                 var df = new List<string>();
-                DMesh3 ex = RunExact(a, b, op, $"diff-{seed}/{op}", verifyCert: false, df);
-                DMesh3 pi = RunPipe(a, b, op, $"diff-{seed}/{op}", df);
+                DMesh3 ex = RunExact(a, b, op, $"diff-{seed}/{op}", verifyCert: false, allowRemovedParts: isSliver, requireClean: false, df);
+                DMesh3 pi = RunPipe(a, b, op, $"diff-{seed}/{op}", allowDocumentedRefusal: true, df);
                 if (ex != null && pi != null) {
+                    completedDiff++;
                     string same = H.CheckSameSolid(ex, pi, H.RoundingPosTol(ex, pi), seed, $"diff-{seed}/{op}", checkSurface: false);
                     if (same != "") df.Add(same);
                 }
                 if (df.Count > 0) failures.Add($"seed {seed} diff: " + string.Join("; ", df));
+
+                // Multi-body BatchUnion (ForceBatched vs sequential) every 5th seed
+                if (i % 5 == 0) {
+                    var parts = new List<DMesh3> { new DMesh3(a), new DMesh3(b), new DMesh3(c), H.Shifted(new DMesh3(b), new Vector3d(0.2, -0.2, 0.15)) };
+                    DMesh3 seq = new DMesh3(parts[0]);
+                    bool seqOk = true;
+                    for (int k = 1; k < parts.Count && seqOk; ++k) {
+                        var step = new SolidBooleanPipeline(seq, new DMesh3(parts[k]), Ops.Union);
+                        if (!step.Compute() || step.Status != SolidBooleanPipeline.PipelineStatus.Success) {
+                            if (!BooleanFuzzCheck.PipelineRefusalIsDocumented(step.Status, step.BooleanStatus))
+                                failures.Add($"seed {seed} batch seq step {k}: {step.Status}/{step.BooleanStatus}");
+                            seqOk = false;
+                        } else {
+                            seq = step.Result;
+                        }
+                    }
+                    if (seqOk) {
+                        var bp = new SolidBooleanPipeline(parts.Select(m => new DMesh3(m)).ToList(), Ops.Union) {
+                            BatchUnion = SolidBooleanPipeline.BatchUnionModes.ForceBatched
+                        };
+                        if (bp.Compute() && bp.Status == SolidBooleanPipeline.PipelineStatus.Success) {
+                            completedBatch++;
+                            string cl = H.CheckSolidMesh(bp.Result, allowEmpty: false, allowContacts: true);
+                            if (cl != "") failures.Add($"seed {seed} batch unclean: {cl}");
+                            string same = H.CheckSameSolid(seq, bp.Result, H.RoundingPosTol(seq, bp.Result) * parts.Count, seed, $"seed {seed} batch", checkSurface: false);
+                            if (same != "") failures.Add(same);
+                        } else if (!BooleanFuzzCheck.PipelineRefusalIsDocumented(bp.Status, bp.BooleanStatus)) {
+                            failures.Add($"seed {seed} batch failed: {bp.Status}/{bp.BooleanStatus} {bp.Error}");
+                        }
+                    }
+                }
             }
-            output.WriteLine($"Ran {ran} R1/R2 seeds in {wall.Elapsed}");
+            output.WriteLine($"Ran {ran} R1/R2 seeds in {wall.Elapsed} (algebra={completedAlgebra}, diff={completedDiff}, batch={completedBatch})");
             Assert.True(failures.Count == 0, header + ":\n" + string.Join("\n", failures.Take(10)));
             Assert.True(ran >= 10, header + ": too few seeds ran (" + ran + ")");
+            Assert.True(completedAlgebra >= ran * 3, header + ": too many skipped algebraic checks (" + completedAlgebra + ")");
+            Assert.True(completedDiff >= ran / 2, header + ": too many skipped pipeline-vs-exact checks (" + completedDiff + ")");
+            Assert.True(completedBatch >= 1, header + ": no nightly BatchUnion check completed");
         }
     }
 }
