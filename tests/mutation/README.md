@@ -767,20 +767,22 @@ break of 58 and is open; the thresholds are unchanged and the first full run on 
 - the tolerance dedupes of `collect_violated_umbrella_planes`, the rim planes and `add_unique_dir` (3, above),
   `rim_cuts_umbrella` (2).
 
-Third round (1 December 2026; local, pre-merge, at d1646b08 before #2060, one shard at a time, additional-timeout 30 s):
+Third round (1 and 2 December 2026; local, one shard at a time, additional-timeout 30 s; shards 1, 2 and 6 at d1646b08 before
+#2060 and #2062, shards 3, 4 and 5 at 62b630f0 with them merged):
 - **Timeout 30 s instead of 10 s** for `mitered-offset-1` .. `-6`. With 10 s the shards' test runs had grown (143 tests in the
   filter after #1926 and #2022) so that a surviving mutant met the limit. Stryker used 71 s per run (1.5 x the 41 s initial run +
   10 s), and a survivor's run took 60 to 70 s under concurrency 2. A probe of line 2362 alone: `n.Dot(n1) >= CoplanarDotThreshold`
   ran 71.4 s and counted as a timeout, i.e. killed, while by hand it passes all 143 tests in 27 s like the original. So shard 5
   showed 77.45 % (185 / 76 / 40 / 36) with 10 s and 56.08 % (185 / 4 / 112 / 36) with 30 s. The 4 timeouts left are real loops
   (`B /= 2.0` in the box doubling, `--k`).
-- **Scores with 30 s:** `mitered-offset-1` 70.82 % (break 64), `-2` 73.04 % (break 63), `-5` 56.08 % (break 58) before the tests
-  below, `-6` 84.48 % (break 58). `-3` and `-4` were not run (stopped for the budget); the master run decides.
+- **Scores with 30 s:** `mitered-offset-1` 70.82 % (break 64), `-2` 73.04 % (break 63), `-3` 72.55 % (337 / 25 / 124 / 13, break 67),
+  `-4` 67.17 % (351 / 7 / 159 / 16, break 61), `-5` 56.08 % (break 58) before the tests below and **62.31 %** with them at 62b630f0
+  (206 / 4 / 108 / 19), `-6` 84.48 % (break 58). Every shard is above its break; the master run decides.
 - **New tests** (each from the documented construction; hand-checked kills):
   - `ClampedKnifeCorners_WithoutANormalAxis_AreCappedAcrossTheNegatedEdgeSum`: the negated edge sum axis (2 kills);
   - `ClampedKnifeEdgeEnd_CornerIsCutAcrossItsProtrudingVertex`: the final clamp of step 6 (6 kills);
   - `BoxWithSplitEdges_MidEdgeVertices_GetNoCornerPiece`: the corner refusal for two face planes (1 kill, was not covered).
-  With them, shard 5 is about 198 / 337 = 58.75 % (estimated from the hand-checked kills).
+  With them, and with the code of #2060 and #2062 merged, shard 5 measures 62.31 % at 62b630f0.
 - **Screening:** all 148 survivors and uncovered mutants of shard 5 were applied one at a time against 120 procedural inputs.
   48 change some result, most of them by less than 1e-6 d. The step 3b oblique caps and `is_true_outer_apex` change clamped
   polytopes by 3 to 8e-3 d. No exact expectation for them follows from the construction: the reach along the apex direction
