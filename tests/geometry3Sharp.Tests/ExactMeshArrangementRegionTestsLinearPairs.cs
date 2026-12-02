@@ -119,7 +119,7 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static void AssertArrangementMatchesLegacy(List<DMesh3> meshes, bool selfIntersections = true, bool selfJoin = true,
+        static bool AssertArrangementMatchesLegacy(List<DMesh3> meshes, bool selfIntersections = true, bool selfJoin = true,
             bool? expectLinear = null, string label = "")
         {
             var leg = new ExactMeshArrangement(meshes) {
@@ -145,9 +145,11 @@ namespace geometry3Sharp.Tests
                 $"{label}: IntersectingPairs legacy={leg.IntersectingPairs} linear={lin.IntersectingPairs}");
             Assert.True(leg.Output.Count == lin.Output.Count,
                 $"{label}: Output.Count legacy={leg.Output.Count} linear={lin.Output.Count}");
+            return lin.UsedLinearCoplanarPairs;
         }
 
-        static void AssertBooleanBitIdentical(List<DMesh3> meshes, ExactMeshBoolean.Operations op, bool allowOpen = false, string label = "")
+        static ExactMeshBoolean AssertBooleanBitIdentical(List<DMesh3> meshes, ExactMeshBoolean.Operations op,
+            bool allowOpen = false, bool? expectLinear = null, string label = "")
         {
             var leg = new ExactMeshBoolean(meshes, op) {
                 AllowOpenMeshes = allowOpen,
@@ -161,6 +163,9 @@ namespace geometry3Sharp.Tests
             bool okLin = lin.Compute();
             Assert.Equal(okLeg, okLin);
             Assert.Equal(leg.Status, lin.Status);
+            if (expectLinear.HasValue)
+                Assert.True(lin.Arrangement != null && lin.Arrangement.UsedLinearCoplanarPairs == expectLinear.Value,
+                    $"{label}: expected UsedLinearCoplanarPairs={expectLinear.Value}, got {lin.Arrangement?.UsedLinearCoplanarPairs}");
             Assert.Equal(leg.SelfIntersectingPairs, lin.SelfIntersectingPairs);
             Assert.Equal(leg.RoundingClean, lin.RoundingClean);
             Assert.Equal(leg.IntersectingPairs, lin.IntersectingPairs);
@@ -168,6 +173,7 @@ namespace geometry3Sharp.Tests
             if (okLin && lin.Result != null && allowOpen == false && lin.Result.TriangleCount > 0) {
                 Assert.True(lin.Result.IsClosed(), $"{label}: result not closed");
             }
+            return lin;
         }
 
         [Theory]
@@ -187,9 +193,9 @@ namespace geometry3Sharp.Tests
                 var inputs = new List<DMesh3> { a, b };
 
                 AssertArrangementMatchesLegacy(inputs, expectLinear: true, label: $"seed {seed}");
-                AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Union, label: $"seed {seed} Union");
-                AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Intersection, label: $"seed {seed} Intersection");
-                AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Difference, label: $"seed {seed} Difference");
+                AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Union, expectLinear: true, label: $"seed {seed} Union");
+                AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Intersection, expectLinear: true, label: $"seed {seed} Intersection");
+                AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Difference, expectLinear: true, label: $"seed {seed} Difference");
             }
         }
 
@@ -405,6 +411,33 @@ namespace geometry3Sharp.Tests
             AssertArrangementMatchesLegacy(new List<DMesh3> { box, other }, selfIntersections: true, selfJoin: false, expectLinear: true, label: "SelfJoin=false");
         }
 
+        static DMesh3 SubdivideTriangles(DMesh3 src)
+        {
+            var dst = new DMesh3();
+            var vmap = new Dictionary<int, int>();
+            foreach (int vid in src.VertexIndices())
+                vmap[vid] = dst.AppendVertex(src.GetVertex(vid));
+            var mid = new Dictionary<long, int>();
+            int Mid(int a, int b)
+            {
+                int lo = a < b ? a : b, hi = a < b ? b : a;
+                long k = ((long)lo << 32) | (uint)hi;
+                if (mid.TryGetValue(k, out int m)) return m;
+                Vector3d p = 0.5 * (dst.GetVertex(lo) + dst.GetVertex(hi));
+                return mid[k] = dst.AppendVertex(p);
+            }
+            foreach (int tid in src.TriangleIndices()) {
+                Index3i t = src.GetTriangle(tid);
+                int a = vmap[t.a], b = vmap[t.b], c = vmap[t.c];
+                int ab = Mid(a, b), bc = Mid(b, c), ca = Mid(c, a);
+                dst.AppendTriangle(a, ab, ca);
+                dst.AppendTriangle(ab, b, bc);
+                dst.AppendTriangle(ca, bc, c);
+                dst.AppendTriangle(ab, bc, ca);
+            }
+            return dst;
+        }
+
         [Fact]
         public void BooleanFuzzCases_AllFamilies_BitIdenticalHashAndCounts()
         {
@@ -413,6 +446,7 @@ namespace geometry3Sharp.Tests
                 .Append(BooleanFuzzCases.FlatEdgeFamily)
                 .ToList();
             int checkedCases = 0;
+            int linearSubdivArr = 0, linearSubdivBool = 0;
             foreach (string family in families) {
                 for (int seed = 0; seed < 3; ++seed) {
                     FuzzCase c = BooleanFuzzCases.Make(family, seed);
@@ -421,9 +455,24 @@ namespace geometry3Sharp.Tests
                     AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Union, allowOpen: c.Open, label: $"{family}#{seed} Union");
                     AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Difference, allowOpen: c.Open, label: $"{family}#{seed} Diff");
                     checkedCases++;
+
+                    // Raw box fuzz cases have 2 triangles per face (< LinearProxyMinSize = 4); midpoint-subdividing
+                    // turns axis-aligned faces into 8-triangle coplanar regions so the linear path actually runs.
+                    if (seed == 0 && family != "rotated" && family != "generic") {
+                        var subInputs = new List<DMesh3> { SubdivideTriangles(c.A), SubdivideTriangles(c.B) };
+                        bool expectLin = family == "coplanar" || family == "shared" || family == "slab" || family == BooleanFuzzCases.FlatEdgeFamily;
+                        if (AssertArrangementMatchesLegacy(subInputs, expectLinear: expectLin ? (bool?)true : null, label: $"{family}#0 subdiv"))
+                            linearSubdivArr++;
+                        ExactMeshBoolean subU = AssertBooleanBitIdentical(subInputs, ExactMeshBoolean.Operations.Union, allowOpen: c.Open,
+                            expectLinear: expectLin ? (bool?)true : null, label: $"{family}#0 subdiv Union");
+                        if (subU.Arrangement != null && subU.Arrangement.UsedLinearCoplanarPairs)
+                            linearSubdivBool++;
+                    }
                 }
             }
             Assert.True(checkedCases >= 15);
+            Assert.True(linearSubdivArr >= 4, $"expected >= 4 subdivided fuzz families to run linear path in arrangement, got {linearSubdivArr}");
+            Assert.True(linearSubdivBool >= 4, $"expected >= 4 subdivided fuzz families to run linear path in boolean, got {linearSubdivBool}");
         }
 
         [Fact]
@@ -432,23 +481,44 @@ namespace geometry3Sharp.Tests
             DMesh3 a0 = GridBox(0, 0, 0, 2, 2, 2, 3, false);
             DMesh3 b0 = GridBox(1, 0, 0, 3, 2, 2, 2, true);
 
-            // Similarity.All() frames: bit-identical to legacy in every frame!
-            int frames = 0;
-            foreach (Similarity s in Similarity.All()) {
+            // Similarity.All() plus RotatedZ / RotatedZUtmMillimetre (which preserve horizontal z-face coplanarity under rotation).
+            var framesToTest = Similarity.All()
+                .Append(Similarity.RotatedZ)
+                .Append(Similarity.RotatedZUtmMillimetre)
+                .ToList();
+            string identityHash = null;
+            int linearFrames = 0;
+            int exactScaledChecked = 0;
+            foreach (Similarity s in framesToTest) {
                 DMesh3 a = Invariance.Transformed(a0, s);
                 DMesh3 b = Invariance.Transformed(b0, s);
-                AssertBooleanBitIdentical(new List<DMesh3> { a, b }, ExactMeshBoolean.Operations.Difference, label: s.Name);
-                frames++;
+                bool mustUseLinear = !s.IsRotated || s == Similarity.RotatedZ || s == Similarity.RotatedZUtmMillimetre;
+                ExactMeshBoolean res = AssertBooleanBitIdentical(new List<DMesh3> { a, b }, ExactMeshBoolean.Operations.Difference,
+                    expectLinear: mustUseLinear ? (bool?)true : null, label: s.Name);
+                if (res.Arrangement != null && res.Arrangement.UsedLinearCoplanarPairs)
+                    linearFrames++;
+                if (s == Similarity.Identity) {
+                    identityHash = MeshHash(res.Result);
+                } else if (s.IsExact) {
+                    // CLAUDE.md 2^k bit-identity rule: Pow2Small and Pow2Large mapped back must match Identity bit for bit.
+                    DMesh3 mappedBack = Invariance.MappedBack(res.Result, s);
+                    Assert.Equal(identityHash, MeshHash(mappedBack));
+                    exactScaledChecked++;
+                }
             }
-            Assert.True(frames >= 4);
+            Assert.NotNull(identityHash);
+            Assert.True(linearFrames >= 8, $"expected >= 8 similarity frames to run linear path, got {linearFrames}");
+            Assert.True(exactScaledChecked >= 2, $"expected >= 2 non-identity 2^k scale frames, got {exactScaledChecked}");
 
             // Reuse: two Compute() calls on one ExactMeshBoolean instance produce identical hashes.
             var eb = new ExactMeshBoolean(a0, b0, ExactMeshBoolean.Operations.Union) {
                 ArrangementLinearCoplanarPairs = true
             };
             Assert.True(eb.Compute());
+            Assert.True(eb.Arrangement.UsedLinearCoplanarPairs);
             string h1 = MeshHash(eb.Result);
             Assert.True(eb.Compute());
+            Assert.True(eb.Arrangement.UsedLinearCoplanarPairs);
             string h2 = MeshHash(eb.Result);
             Assert.Equal(h1, h2);
 
@@ -470,6 +540,7 @@ namespace geometry3Sharp.Tests
                     ArrangementLinearCoplanarPairs = true
                 };
                 Assert.True(ebSerial.Compute());
+                Assert.True(ebSerial.Arrangement.UsedLinearCoplanarPairs);
                 Assert.Equal(h1, MeshHash(ebSerial.Result));
 
                 var ebBigSer = new ExactMeshBoolean(bigA, bigB, ExactMeshBoolean.Operations.Union) {
@@ -481,6 +552,39 @@ namespace geometry3Sharp.Tests
             } finally {
                 gParallel.SerialOnThisThread = prevSerial;
             }
+        }
+
+        [Fact]
+        public void NB5_CertifiedBoundaryTriangle_BoxOverlapWithoutIntersection_BitIdenticalBoolean()
+        {
+            // Direct Lemma B1(2) test: a certified 2x2 top face (z = 2) on GridBox A has a boundary triangle T_bd
+            // whose AABB overlaps a non-coplanar slanted wedge W (disjoint from A in 3D, !separated(T_bd, W)).
+            // A third box C is coplanar with A's top face on [0, 0.75] x [0, 0.75] (disjoint from T_bd).
+            // Even though legacy's false-positive AABB candidate (T_bd, W) marks T_bd needed (merging T_bd into
+            // RegionOf while linear leaves untouched T_bd unmerged), Lemma B1(2) guarantees identical Output,
+            // pair counts, and bit-identical ExactMeshBoolean.Result.
+            DMesh3 boxA = GridBox(0, 0, 0, 2, 2, 2, 2, false);
+
+            // Slanted thin closed tetrahedron W passing outside x > 2 at z = 2 (zero intersection with boxA),
+            // yet its AABB [1.5, 2.5] x [0.25, 1.75] x [1.75, 2.25] overlaps boxA's boundary column x in [1, 2].
+            var wedgeW = new DMesh3();
+            int w0 = wedgeW.AppendVertex(new Vector3d(2.5, 0.25, 1.75));
+            int w1 = wedgeW.AppendVertex(new Vector3d(2.5, 1.75, 1.75));
+            int w2 = wedgeW.AppendVertex(new Vector3d(2.25, 1.0, 2.25));
+            int w3 = wedgeW.AppendVertex(new Vector3d(1.75, 1.0, 2.25));
+            wedgeW.AppendTriangle(w0, w1, w2);
+            wedgeW.AppendTriangle(w0, w2, w3);
+            wedgeW.AppendTriangle(w1, w3, w2);
+            wedgeW.AppendTriangle(w0, w3, w1);
+            Assert.True(wedgeW.IsClosed());
+
+            // Coplanar partner C sharing z = 2 on [0, 0.75] x [0, 0.75].
+            DMesh3 boxC = GridBox(0, 0, 1, 0.75, 0.75, 2, 2, true);
+
+            var inputs = new List<DMesh3> { boxA, wedgeW, boxC };
+            AssertArrangementMatchesLegacy(inputs, expectLinear: true, label: "Lemma B1(2) arrangement");
+            AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Union, expectLinear: true, label: "Lemma B1(2) Union");
+            AssertBooleanBitIdentical(inputs, ExactMeshBoolean.Operations.Difference, expectLinear: true, label: "Lemma B1(2) Difference");
         }
 
         [Fact]
@@ -572,7 +676,8 @@ namespace geometry3Sharp.Tests
             DMesh3 cutter = GridBox(1, 0, 0, 3, 2, 2, 2, true);
             DMesh3 farIsland = GridBox(20, 20, 20, 22, 22, 22, 2, false);
             MeshEditor.Append(cutter, farIsland);
-            AssertBooleanBitIdentical(new List<DMesh3> { mainBox, cutter }, ExactMeshBoolean.Operations.Difference, label: "culled island compact");
+            AssertBooleanBitIdentical(new List<DMesh3> { mainBox, cutter }, ExactMeshBoolean.Operations.Difference,
+                expectLinear: true, label: "culled island compact");
         }
     }
 }

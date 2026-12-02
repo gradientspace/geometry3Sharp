@@ -63,7 +63,7 @@ static class Program
         PutInt(mesh.VertexCount); PutInt(mesh.TriangleCount);
         foreach (int vid in mesh.VertexIndices()) { PutInt(vid); var p = mesh.GetVertex(vid); PutDouble(p.x); PutDouble(p.y); PutDouble(p.z); }
         foreach (int tid in mesh.TriangleIndices()) { PutInt(tid); var t = mesh.GetTriangle(tid); PutInt(t.a); PutInt(t.b); PutInt(t.c); }
-        return BitConverter.ToString(sha.ComputeHash(buf.ToArray())).Replace("-", "").Substring(0, 12);
+        return BitConverter.ToString(sha.ComputeHash(buf.ToArray())).Replace("-", "");
     }
 
     struct RunResult
@@ -74,7 +74,8 @@ static class Program
         public long RoundAsmMs;
         public int CandidatePairs;
         public int IntersectingPairs;
-        public string Hash;
+        public bool UsedLinear;
+        public string Hash; // full 256-bit (64 hex char) SHA-256
     }
 
     static RunResult RunOnce(IList<DMesh3> meshes, bool linear)
@@ -105,6 +106,7 @@ static class Program
             RoundAsmMs = rnd,
             CandidatePairs = b.Arrangement.CandidatePairs,
             IntersectingPairs = b.Arrangement.IntersectingPairs,
+            UsedLinear = b.Arrangement.UsedLinearCoplanarPairs,
             Hash = MeshHash(b.Result)
         };
     }
@@ -156,13 +158,13 @@ static class Program
             if (args[i] == "--rings") rings = args[i + 1].Split(',').Select(int.Parse).ToArray();
         }
 
-        Console.WriteLine($"cores={Environment.ProcessorCount}, order-balanced A/B median of {reps} runs (+2 warmups each)");
+        Console.WriteLine($"cores={Environment.ProcessorCount}, order-balanced A/B (+2 warmups each; reps={reps}, capped to 1 at ring>=961; full 256-bit SHA-256 equality check, 12-hex prefix shown)");
 
         if (!spheresOnly) {
             foreach (double dx in new[] { 0.0, 0.25 }) {
                 Console.WriteLine(dx == 0 ? "\nCase S (shift of 2 ulps):" : "\nCase R (shift of 0.25):");
-                Console.WriteLine("| ring | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | hash |");
-                Console.WriteLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+                Console.WriteLine("| ring | reps | linear | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | sha256 |");
+                Console.WriteLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
                 double prevTot = 0;
                 foreach (int ring in rings) {
                     DMesh3 a = Cylinder((ring + 2) / 4), b = Shifted(a, dx);
@@ -176,22 +178,24 @@ static class Program
                     string pairsMsStr = runLeg ? $"{leg.PairsMs} -> {lin.PairsMs}" : $"- -> {lin.PairsMs}";
                     string candStr = runLeg ? $"{leg.CandidatePairs} -> {lin.CandidatePairs}" : $"- -> {lin.CandidatePairs}";
                     string interStr = runLeg ? $"{leg.IntersectingPairs} -> {lin.IntersectingPairs}" : $"- -> {lin.IntersectingPairs}";
-                    string hashStr = !runLeg ? lin.Hash : (leg.Hash == lin.Hash ? $"OK ({lin.Hash})" : $"MISMATCH {leg.Hash}!={lin.Hash}");
-                    Console.WriteLine($"| {ring} | {legStr} | {lin.TotalMs:F0} | {ratioStr} | {gTot} | {lin.ArrClassMs} | {pairsMsStr} | {lin.RoundAsmMs} | {candStr} | {interStr} | {hashStr} |");
+                    string shortLin = lin.Hash.Substring(0, 12);
+                    string hashStr = !runLeg ? shortLin : (leg.Hash == lin.Hash ? $"OK ({shortLin})" : $"MISMATCH {leg.Hash.Substring(0, 12)}!={shortLin}");
+                    Console.WriteLine($"| {ring} | {rUse} | {(lin.UsedLinear ? "yes" : "no")} | {legStr} | {lin.TotalMs:F0} | {ratioStr} | {gTot} | {lin.ArrClassMs} | {pairsMsStr} | {lin.RoundAsmMs} | {candStr} | {interStr} | {hashStr} |");
                     prevTot = lin.TotalMs;
                 }
             }
         }
 
-        Console.WriteLine("\nCrossing spheres (zero-regression check):");
-        Console.WriteLine("| n | triangles | legacy ms | stage5 ms | ratio | arr+cls (leg -> s5) | pairs ms (leg -> s5) | hash |");
-        Console.WriteLine("| --- | --- | --- | --- | --- | --- | --- | --- |");
+        Console.WriteLine("\nCrossing spheres (non-coplanar fallback overhead):");
+        Console.WriteLine("| n | triangles | reps | linear | legacy ms | stage5 ms | ratio | arr+cls (leg -> s5) | pairs ms (leg -> s5) | sha256 |");
+        Console.WriteLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
         foreach (int n in new[] { 30, 60, 120 }) {
             var meshes = new[] { Sphere(n, Vector3d.Zero), Sphere(n, new Vector3d(0.3, 0.1, 0.05)) };
             int tris = meshes[0].TriangleCount + meshes[1].TriangleCount;
             var (leg, lin) = MeasureAB(meshes, reps, true);
-            string hashStr = leg.Hash == lin.Hash ? $"OK ({lin.Hash})" : $"MISMATCH {leg.Hash}!={lin.Hash}";
-            Console.WriteLine($"| {n} | {tris} | {leg.TotalMs:F0} | {lin.TotalMs:F0} | x{lin.TotalMs / Math.Max(leg.TotalMs, 0.1):F2} | {leg.ArrClassMs} -> {lin.ArrClassMs} | {leg.PairsMs} -> {lin.PairsMs} | {hashStr} |");
+            string shortLin = lin.Hash.Substring(0, 12);
+            string hashStr = leg.Hash == lin.Hash ? $"OK ({shortLin})" : $"MISMATCH {leg.Hash.Substring(0, 12)}!={shortLin}";
+            Console.WriteLine($"| {n} | {tris} | {reps} | {(lin.UsedLinear ? "yes" : "no")} | {leg.TotalMs:F0} | {lin.TotalMs:F0} | x{lin.TotalMs / Math.Max(leg.TotalMs, 0.1):F2} | {leg.ArrClassMs} -> {lin.ArrClassMs} | {leg.PairsMs} -> {lin.PairsMs} | {hashStr} |");
         }
     }
 }

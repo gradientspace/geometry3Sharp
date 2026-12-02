@@ -5,9 +5,9 @@ Order-balanced A/B benchmark for Stage 5 (`4B-1`, [`docs/design/COPLANAR_REGION_
 Compares `ExactMeshBoolean` with `ArrangementLinearCoplanarPairs = false` (legacy) vs. `ArrangementLinearCoplanarPairs = true` (Stage 5, both with `RegionClipping = true`) across:
 
 - **Case S (2 ulp shift)** and **Case R (0.25 shift)**: unions of two procedural cylinders with coplanar circular caps (`ring = 61, 121, 241, 481, 961`, where each cap is a radial fan of `ring` triangles).
-- **Crossing spheres (`n = 30, 60, 120`)**: zero-regression check on curved meshes (`20,184` to `339,864` triangles) with no coplanar regions.
+- **Crossing spheres (`n = 30, 60, 120`)**: non-coplanar fallback overhead check on curved meshes (`20,184` to `339,864` triangles) with no coplanar regions (`UsedLinearCoplanarPairs = false`, exercising the Step 2 flat-edge scan before falling back to legacy pair search).
 
-Every pair checks SHA-256 bit-identity of the resulting `DMesh3` (vertex IDs, coordinates, triangle IDs, and corner indices) and reports median `TotalMs`, `ArrClassMs`, `PairsMs` (`intersections.pairs`), `RoundAsmMs`, `CandidatePairs`, and `IntersectingPairs` after 2 warmups each.
+Every pair compares the full 256-bit (64-hex) SHA-256 hash of the resulting `DMesh3` (vertex IDs, coordinates, triangle IDs, and corner indices; 12-hex prefix printed in the table), records `UsedLinearCoplanarPairs` (`linear` column), and reports median `TotalMs`, `ArrClassMs`, `PairsMs` (`intersections.pairs`), `RoundAsmMs`, `CandidatePairs`, and `IntersectingPairs` after 2 warmups each (with `--reps` capped to 1 at `ring >= 961`, logged per row in the `reps` column).
 
 ## Usage
 
@@ -30,30 +30,30 @@ dotnet run --project benchmarks/Stage5CoplanarBenchmark -c Release -- --rings 61
 
 ### Case S (shift of 2 ulps)
 
-| ring | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | hash |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 61 | 358 | 400 | x1.12 | - | 266 | 21 -> 52 | 148 | 6128 -> 5776 | 2470 -> 2470 | OK (77BF5C99573E) |
-| 121 | 542 | 532 | x0.98 | x1.33 | 474 | 36 -> 30 | 56 | 23048 -> 22336 | 8530 -> 8530 | OK (B4653D3BB31D) |
-| 241 | 1829 | 1764 | x0.96 | x3.31 | 1605 | 158 -> 86 | 127 | 89288 -> 87856 | 31450 -> 31450 | OK (283352E8DD8F) |
-| 481 | 6881 | 6344 | x0.92 | x3.60 | 5926 | 541 -> 131 | 410 | 351368 -> 348496 | 120490 -> 120490 | OK (CC1C01BF3502) |
-| 961 | 14832 | 12888 | x0.87 | x2.03 | 12122 | 1238 -> 273 | 835 | 1393928 -> 1388176 | 471370 -> 471370 | OK (AEF95B55A3CA) |
+| ring | reps | linear | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | sha256 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 61 | 3 | yes | 211 | 250 | x1.19 | - | 207 | 10 -> 23 | 46 | 6128 -> 5776 | 2470 -> 2470 | OK (77BF5C99573E) |
+| 121 | 3 | yes | 332 | 323 | x0.97 | x1.29 | 271 | 22 -> 31 | 52 | 23048 -> 22336 | 8530 -> 8530 | OK (B4653D3BB31D) |
+| 241 | 3 | yes | 1220 | 1262 | x1.03 | x3.91 | 1126 | 95 -> 90 | 135 | 89288 -> 87856 | 31450 -> 31450 | OK (283352E8DD8F) |
+| 481 | 3 | yes | 4046 | 3841 | x0.95 | x3.04 | 3521 | 331 -> 129 | 333 | 351368 -> 348496 | 120490 -> 120490 | OK (CC1C01BF3502) |
+| 961 | 1 | yes | 15634 | 14615 | x0.93 | x3.81 | 13832 | 1318 -> 291 | 854 | 1393928 -> 1388176 | 471370 -> 471370 | OK (AEF95B55A3CA) |
 
 ### Case R (shift of 0.25)
 
-| ring | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | hash |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 61 | 49 | 48 | x0.99 | - | 42 | 4 -> 8 | 5 | 5464 -> 4192 | 2018 -> 2018 | OK (4BD0FD7327D3) |
-| 121 | 149 | 156 | x1.05 | x3.24 | 145 | 17 -> 17 | 11 | 20376 -> 15920 | 6626 -> 6626 | OK (8189F8992529) |
-| 241 | 508 | 440 | x0.87 | x2.82 | 423 | 63 -> 35 | 24 | 77856 -> 61168 | 23614 -> 23614 | OK (E459090016F3) |
-| 481 | 1855 | 1602 | x0.86 | x3.64 | 1547 | 261 -> 84 | 94 | 306336 -> 241488 | 88870 -> 88870 | OK (8BA3094ADC3C) |
-| 961 | 6912 | 5772 | x0.84 | x3.60 | 5652 | 1061 -> 232 | 211 | 1210632 -> 955904 | 344354 -> 344354 | OK (73BBCE6B5297) |
+| ring | reps | linear | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | sha256 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 61 | 3 | yes | 58 | 56 | x0.97 | - | 48 | 4 -> 10 | 8 | 5464 -> 4192 | 2018 -> 2018 | OK (4BD0FD7327D3) |
+| 121 | 3 | yes | 208 | 189 | x0.91 | x3.37 | 181 | 20 -> 22 | 10 | 20376 -> 15920 | 6626 -> 6626 | OK (8189F8992529) |
+| 241 | 3 | yes | 564 | 489 | x0.87 | x2.59 | 471 | 69 -> 39 | 25 | 77856 -> 61168 | 23614 -> 23614 | OK (E459090016F3) |
+| 481 | 3 | yes | 1980 | 1744 | x0.88 | x3.57 | 1683 | 285 -> 85 | 107 | 306336 -> 241488 | 88870 -> 88870 | OK (8BA3094ADC3C) |
+| 961 | 1 | yes | 7872 | 6428 | x0.82 | x3.69 | 6284 | 1162 -> 251 | 245 | 1210632 -> 955904 | 344354 -> 344354 | OK (73BBCE6B5297) |
 
-### Crossing spheres (zero-regression check)
+### Crossing spheres (non-coplanar fallback overhead)
 
-| n | triangles | legacy ms | stage5 ms | ratio | arr+cls (leg -> s5) | pairs ms (leg -> s5) | hash |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 30 | 20184 | 83 | 89 | x1.07 | 39 -> 52 | 12 -> 16 | OK (84BA1A620BBB) |
-| 60 | 83544 | 285 | 292 | x1.02 | 152 -> 154 | 52 -> 59 | OK (71875AD8F93C) |
-| 120 | 339864 | 1135 | 1223 | x1.08 | 595 -> 673 | 222 -> 281 | OK (5ABE71657CFC) |
+| n | triangles | reps | linear | legacy ms | stage5 ms | ratio | arr+cls (leg -> s5) | pairs ms (leg -> s5) | sha256 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 30 | 20184 | 3 | no | 98 | 116 | x1.19 | 50 -> 59 | 15 -> 19 | OK (84BA1A620BBB) |
+| 60 | 83544 | 3 | no | 324 | 334 | x1.03 | 166 -> 181 | 59 -> 66 | OK (71875AD8F93C) |
+| 120 | 339864 | 3 | no | 1373 | 1415 | x1.03 | 693 -> 798 | 259 -> 321 | OK (5ABE71657CFC) |
 
-On 5-rep standalone `--spheres-only --reps 5` runs of the same build, `n = 60` measured `313 -> 309 ms` (`x0.99`, `pairs 56 -> 64 ms`) and `n = 120` measured `1182 -> 1214 ms` (`x1.03`, `pairs 235 -> 247 ms`), compared with the initial unsized-`Dictionary<long, int>` Step 2 implementation (`arr+cls 91 -> 126 ms`, `151 -> 201 ms`, and `567 -> 674 ms` (`+107 ms`) for `n = 30, 60, 120`).
+Because curved spheres have no coplanar components (`linear = no`), Step 2 scans the mesh edges before falling back to the legacy pair search (`+4 ms` in `pairs` at `n = 30`, `+7 ms` at `n = 60`, `+62 ms` at `n = 120` on 2 cores; total overhead `x1.03` at `n = 60` and `n = 120`). Compared with the initial unsized-`Dictionary<long, int>` Step 2 implementation (`arr+cls 91 -> 126 ms`, `151 -> 201 ms`, and `567 -> 674 ms` (`+107 ms`) for `n = 30, 60, 120`), the parallel chunked `GetEdge` scan cuts the `pairs` overhead substantially; further Step 2 optimization or early skip will be evaluated before flipping the default in Commit 4.
