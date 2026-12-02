@@ -22,7 +22,7 @@ namespace geometry3Sharp.Tests
     /// - Mandatory CLAUDE.md contracts: defaults, Orientation modes, provenance, failure statuses, reuse, Similarity.All()
     ///   2^k bit-identity, serial vs parallel determinism, and cancellation.
     /// </summary>
-    public class ExactMeshPartitionTests : IClassFixture<ExactMeshPartitionTests.RawDefectFixture>
+    public partial class ExactMeshPartitionTests : IClassFixture<ExactMeshPartitionTests.RawDefectFixture>
     {
         public sealed class RawDefectFixture
         {
@@ -2205,6 +2205,227 @@ namespace geometry3Sharp.Tests
                 Assert.Empty(MeshIterators.BowtieVertices(ex));
                 Assert.Equal("", MeshRobustRepair.NotCleanReason(ex, checkSelfIntersections: false));
             }
+        }
+
+        static DMesh3 MakeExactBox2078(Vector3d min, Vector3d max)
+        {
+            var m = new DMesh3();
+            m.AppendVertex(new Vector3d(min.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, max.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, max.z));
+            m.AppendTriangle(0, 3, 2); m.AppendTriangle(0, 2, 1);
+            m.AppendTriangle(4, 5, 6); m.AppendTriangle(4, 6, 7);
+            m.AppendTriangle(0, 1, 5); m.AppendTriangle(0, 5, 4);
+            m.AppendTriangle(3, 7, 6); m.AppendTriangle(3, 6, 2);
+            m.AppendTriangle(0, 4, 7); m.AppendTriangle(0, 7, 3);
+            m.AppendTriangle(1, 2, 6); m.AppendTriangle(1, 6, 5);
+            return m;
+        }
+
+        static void RotateTranslate2078(DMesh3 m, Vector3d t, double rx, double ry)
+        {
+            double cx = Math.Cos(rx), sx = Math.Sin(rx), cy = Math.Cos(ry), sy = Math.Sin(ry);
+            foreach (int v in m.VertexIndices()) {
+                var p = m.GetVertex(v);
+                m.SetVertex(v, new Vector3d(
+                    cy * p.x + sy * sx * p.y + sy * cx * p.z + t.x,
+                    cx * p.y - sx * p.z + t.y,
+                    -sy * p.x + cy * sx * p.y + cy * cx * p.z + t.z));
+            }
+        }
+
+        static DMesh3[] BuildIssue2078SlabScene()
+        {
+            var g = new double[] {
+                0.84999410186428292, -0.036891726980401079, 0.77679026274792395,
+                0.010555114313287248, -0.0017164115336334405, -0.018904612119730848
+            };
+            var off = new Vector3d(500000.0, 5712043.5, 100.0);
+            var boxA = MakeExactBox2078(Vector3d.Zero, new Vector3d(1, 1, 1));
+            var boxB = MakeExactBox2078(new Vector3d(-0.2, -0.2, 0.0), new Vector3d(1.2, 1.2, 0.5));
+            var boxC = MakeExactBox2078(new Vector3d(-0.1, -0.1, 0.0), new Vector3d(1.1, 1.1, 0.5));
+            RotateTranslate2078(boxB, new Vector3d(0, 0, g[2]), g[3], g[4]);
+            RotateTranslate2078(boxC, new Vector3d(g[0] * 0.1, g[1] * 0.1, g[2] + g[5]), g[3] * 0.5, g[4] * 0.5);
+            foreach (var m in new[] { boxA, boxB, boxC })
+                foreach (int v in m.VertexIndices())
+                    m.SetVertex(v, m.GetVertex(v) + off);
+            return new[] { boxA, boxB, boxC };
+        }
+
+        static ulong HashComplex2078(NTMesh3 c)
+        {
+            ulong h = 14695981039346656037UL;
+            void Mix(long v)
+            {
+                h ^= (ulong)v;
+                h *= 1099511628211UL;
+            }
+            Mix(c.VertexCount);
+            Mix(c.TriangleCount);
+            for (int vid = 0; vid < c.MaxVertexID; ++vid) {
+                if (!c.IsVertex(vid)) continue;
+                var p = c.GetVertex(vid);
+                Mix(BitConverter.DoubleToInt64Bits(p.x));
+                Mix(BitConverter.DoubleToInt64Bits(p.y));
+                Mix(BitConverter.DoubleToInt64Bits(p.z));
+            }
+            for (int tid = 0; tid < c.MaxTriangleID; ++tid) {
+                if (!c.IsTriangle(tid)) continue;
+                var t = c.GetTriangle(tid);
+                Mix(t.a); Mix(t.b); Mix(t.c);
+            }
+            return h;
+        }
+
+        [Fact]
+        public void Issue2078_ThreeBoxUtmSlab_BoundedCandidatesPhaseTimingsAndBitIdenticalComplex()
+        {
+            var p = new ExactMeshPartition(BuildIssue2078SlabScene()) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(p.Compute(), p.Error);
+            Assert.Equal(PartitionStatus.Success, p.Status);
+            Assert.False(p.RoundingClean);
+            Assert.Single(p.SharedThreeWitnesses);
+            Assert.Empty(p.AbsorbedCells);
+            Assert.Equal(54, p.Complex.VertexCount);
+            Assert.Equal(156, p.Complex.TriangleCount);
+
+            // Rounding phases must be reported in PhaseMilliseconds.
+            Assert.True(p.PhaseMilliseconds.ContainsKey("stage1"));
+            Assert.True(p.PhaseMilliseconds.ContainsKey("audit"));
+            Assert.True(p.PhaseMilliseconds.ContainsKey("policy_r2"));
+            Assert.True(p.PhaseMilliseconds.ContainsKey("absorption"));
+            Assert.True(p.PhaseMilliseconds["stage1"] >= 0);
+            Assert.True(p.PhaseMilliseconds["audit"] >= 0);
+            Assert.True(p.PhaseMilliseconds["policy_r2"] >= 0);
+            Assert.True(p.PhaseMilliseconds["absorption"] >= 0);
+
+            // Policy R2 candidate work must be reported and bounded (down from 1,528 on master).
+            Assert.True(p.Counts.TryGetValue("partition_r2_candidates", out long cands));
+            Assert.True(cands > 0 && cands <= 26 * 5 * 4, $"Expected 0 < partition_r2_candidates <= 520, got {cands}");
+            Assert.True(p.Counts.TryGetValue("partition_r2_work_cap_hits", out long capHits));
+            Assert.Equal(0L, capHits);
+
+            // Result complex must stay bit-for-bit identical to origin/master (8199934c).
+            for (int vid = 0; vid < p.Complex.MaxVertexID; ++vid) {
+                if (!p.Complex.IsVertex(vid)) continue;
+                var v = p.Complex.GetVertex(vid);
+                Assert.True(!double.IsNaN(v.x) && !double.IsInfinity(v.x));
+                Assert.True(!double.IsNaN(v.y) && !double.IsInfinity(v.y));
+                Assert.True(!double.IsNaN(v.z) && !double.IsInfinity(v.z));
+            }
+            Assert.Equal(0xa593c76c24fe8217UL, HashComplex2078(p.Complex));
+
+            // SafeRounding = false must still report the rounding phase keys with 0 R2 candidates and 0 policy_r2 ms.
+            var pUnsafe = new ExactMeshPartition(BuildIssue2078SlabScene()) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = false,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(pUnsafe.Compute(), pUnsafe.Error);
+            Assert.Equal(0L, pUnsafe.PhaseMilliseconds["policy_r2"]);
+            Assert.True(pUnsafe.PhaseMilliseconds["stage1"] >= 0);
+            Assert.True(pUnsafe.PhaseMilliseconds["audit"] >= 0);
+            Assert.Equal(0L, pUnsafe.PhaseMilliseconds["absorption"]);
+            Assert.Equal(0L, pUnsafe.Counts["partition_r2_candidates"]);
+            Assert.Equal(0L, pUnsafe.Counts["partition_r2_work_cap_hits"]);
+        }
+
+        [Theory]
+        [MemberData(nameof(SimilarityNames))]
+        public void Issue2078_ThreeBoxUtmSlab_SimilarityAll_InvarianceAndPow2BitIdentical(string similarityName)
+        {
+            Similarity sim = Similarity.ByName(similarityName);
+            var baseInputs = BuildIssue2078SlabScene();
+            var xformed = baseInputs.Select(m => TransformMesh(m, sim)).ToArray();
+
+            var part = new ExactMeshPartition(xformed) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(part.Compute(), $"{similarityName}: {part.Error}");
+            Assert.Equal(PartitionStatus.Success, part.Status);
+            Assert.True(part.PhaseMilliseconds.ContainsKey("stage1"));
+            Assert.True(part.PhaseMilliseconds.ContainsKey("audit"));
+            Assert.True(part.PhaseMilliseconds.ContainsKey("policy_r2"));
+            Assert.True(part.PhaseMilliseconds.ContainsKey("absorption"));
+            Assert.True(part.Counts.ContainsKey("partition_r2_candidates"));
+            Assert.True(part.Counts.ContainsKey("partition_r2_work_cap_hits"));
+            for (int vid = 0; vid < part.Complex.MaxVertexID; ++vid) {
+                if (!part.Complex.IsVertex(vid)) continue;
+                var v = part.Complex.GetVertex(vid);
+                Assert.True(!double.IsNaN(v.x) && !double.IsInfinity(v.x));
+                Assert.True(!double.IsNaN(v.y) && !double.IsInfinity(v.y));
+                Assert.True(!double.IsNaN(v.z) && !double.IsInfinity(v.z));
+            }
+
+            if (sim.IsExact) {
+                var refPart = new ExactMeshPartition(baseInputs) {
+                    Rule = PartitionMaterialRule.ExactOccupancyMask,
+                    SafeRounding = true,
+                    StrictRounding = false,
+                    AbsorbThinCells = true,
+                    SimplifyFlatRegions = true
+                };
+                Assert.True(refPart.Compute(), refPart.Error);
+                Assert.Equal(refPart.RoundingClean, part.RoundingClean);
+                Assert.Equal(refPart.SharedThreeWitnesses.Count, part.SharedThreeWitnesses.Count);
+                Assert.Equal(refPart.Counts["partition_r2_candidates"], part.Counts["partition_r2_candidates"]);
+                Assert.Equal(refPart.Counts["partition_r2_work_cap_hits"], part.Counts["partition_r2_work_cap_hits"]);
+                AssertBitIdenticalScaled(refPart, part, 1.0 / sim.Scale);
+            }
+        }
+
+        [Fact]
+        public void Issue2078_ThreeBoxUtmSlab_Reuse_ResetsCountsAndMatchesFreshBitForBit()
+        {
+            var inputs = BuildIssue2078SlabScene();
+            var reused = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(reused.Compute(), reused.Error);
+            long firstCands = reused.Counts["partition_r2_candidates"];
+            Assert.True(firstCands > 0 && firstCands <= 520);
+
+            // Second run with SafeRounding disabled, then third run back to true: no stale accumulation.
+            reused.SafeRounding = false;
+            Assert.True(reused.Compute(), reused.Error);
+            Assert.Equal(0L, reused.Counts["partition_r2_candidates"]);
+
+            reused.SafeRounding = true;
+            Assert.True(reused.Compute(), reused.Error);
+            Assert.Equal(firstCands, reused.Counts["partition_r2_candidates"]);
+            Assert.Equal(0L, reused.Counts["partition_r2_work_cap_hits"]);
+
+            var fresh = new ExactMeshPartition(inputs) {
+                Rule = PartitionMaterialRule.ExactOccupancyMask,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = true,
+                SimplifyFlatRegions = true
+            };
+            Assert.True(fresh.Compute(), fresh.Error);
+            Assert.Equal(fresh.Counts["partition_r2_candidates"], reused.Counts["partition_r2_candidates"]);
+            AssertBitIdenticalPartitions(fresh, reused);
         }
 
 

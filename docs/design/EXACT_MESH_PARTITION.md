@@ -246,6 +246,7 @@ public sealed class ExactMeshPartition
     public bool StrictRounding { get; set; } = false;
     public bool AbsorbThinCells { get; set; } = true;
     public double RoundingMaxDisplacement { get; set; } = 1e-5;   // fraction of largest connected component's diagonal (matches ExactMeshBoolean.RoundingMaxDisplacement)
+    public int MaxRoundingCandidatesPerVertex { get; set; } = 0;  // 0 = unlimited; optional counted Policy R2 cap per defect vertex per pass
     public bool TrackFaceProvenance { get; set; } = false;
     public CancellationToken Cancellation { get; set; }
 
@@ -263,8 +264,8 @@ public sealed class ExactMeshPartition
     public int[] MaterialIds { get; }                             // sorted distinct non-zero material IDs present
     public IReadOnlyList<int> AbsorbedCells { get; }              // cell IDs absorbed because shared=3 collapsed and exact thickness <= 4 ulp(cellMaxAbs)
     public IReadOnlyList<SharedThreeWitness> SharedThreeWitnesses { get; } // 3D rounded-coordinate witnesses for unresolvable shared=3 faces if !RoundingClean
-    public Dictionary<string, long> Counts { get; }
-    public Dictionary<string, long> PhaseMilliseconds { get; }
+    public Dictionary<string, long> Counts { get; }               // includes partition_r2_candidates, partition_r2_work_cap_hits
+    public Dictionary<string, long> PhaseMilliseconds { get; }    // includes arrangement/classification plus stage1, audit, policy_r2, absorption
 
     // Synchronized output views (valid when Compute() == true)
     public NTMesh3 Complex { get; }                               // conformal non-manifold complex (1 shared vertex per junction)
