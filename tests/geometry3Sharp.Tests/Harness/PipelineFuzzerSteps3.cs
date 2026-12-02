@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using g3;
@@ -23,31 +24,41 @@ namespace geometry3Sharp.Tests
             return max;
         }
 
+        // Matches MeshAlphaWrap.outside_range (#2097): no subnormal coordinate (< 2^-1022), largest magnitude in [2^-128, 2^128],
+        // and extent zero or at least 2^-40 of largest magnitude.
         internal static bool HasOutOfAlphaWrapRange(DMesh3 m)
         {
-            const double minCoord = 2.9387358770557188e-39; // 2^-128
-            const double maxCoord = 3.4028236692093846e38;  // 2^128
+            const double minNormal = 2.2250738585072014e-308; // 2^-1022
+            const double minCoord = 2.9387358770557188e-39;   // 2^-128
+            const double maxCoord = 3.4028236692093846e38;    // 2^128
             const double minRelExtent = 9.0949470177292824e-13; // 2^-40
             double maxAbs = 0;
             foreach (int v in m.VertexIndices()) {
                 Vector3d p = m.GetVertex(v);
-                foreach (double c in new[] { Math.Abs(p.x), Math.Abs(p.y), Math.Abs(p.z) }) {
-                    if (c > 0 && (c < minCoord || c > maxCoord)) return true;
-                    if (c > maxAbs) maxAbs = c;
-                }
+                double ax = Math.Abs(p.x), ay = Math.Abs(p.y), az = Math.Abs(p.z);
+                if ((ax > 0 && ax < minNormal) || (ay > 0 && ay < minNormal) || (az > 0 && az < minNormal))
+                    return true;
+                double a = Math.Max(ax, Math.Max(ay, az));
+                if (a > maxAbs) maxAbs = a;
             }
+            if (maxAbs > 0 && (maxAbs < minCoord || maxAbs > maxCoord)) return true;
             double ext = m.GetBounds().MaxDim;
             return ext > 0 && maxAbs > 0 && ext < minRelExtent * maxAbs;
         }
 
-        internal static bool AnyTriangleCollapsesInFloat32(DMesh3 m)
+        // True if any two distinct vertices used by triangles cast to the same float32 position (subsumes intra-triangle collapses,
+        // touching contacts where two manifold vertices share a position, and thin walls narrower than float32 spacing).
+        internal static bool AnyDistinctVerticesCollideInFloat32(DMesh3 m)
         {
+            var used = new HashSet<int>();
             foreach (int t in m.TriangleIndices()) {
                 Index3i tri = m.GetTriangle(t);
-                Vector3f a = (Vector3f)m.GetVertex(tri.a);
-                Vector3f b = (Vector3f)m.GetVertex(tri.b);
-                Vector3f c = (Vector3f)m.GetVertex(tri.c);
-                if (a == b || b == c || c == a) return true;
+                used.Add(tri.a); used.Add(tri.b); used.Add(tri.c);
+            }
+            var seen = new HashSet<Vector3f>();
+            foreach (int v in used) {
+                if (!seen.Add((Vector3f)m.GetVertex(v)))
+                    return true;
             }
             return false;
         }
@@ -87,10 +98,12 @@ namespace geometry3Sharp.Tests
             switch (o.Status) {
                 case MeshMiteredOffset.OffsetStatus.Success:
                     if (!ok) return FuzzStepResult.Fail(mode + ": Success but Compute() returned false");
+                    if (!o.RoundingClean) return FuzzStepResult.Fail(mode + ": Success with SafeRounding = true but RoundingClean = false");
                     if (o.Result == null || o.Result.TriangleCount == 0) return FuzzStepResult.Fail(mode + ": Success with empty result");
                     if (!o.Result.IsClosed()) return FuzzStepResult.Fail(mode + ": Success result is not closed");
-                    return new FuzzStepResult { Mesh = o.Result, Keeps = true, Solid = o.RoundingClean && o.Contacts == 0 };
+                    return new FuzzStepResult { Mesh = o.Result, Keeps = true, Solid = o.Contacts == 0 };
                 case MeshMiteredOffset.OffsetStatus.Empty:
+                    if (!ok) return FuzzStepResult.Fail(mode + ": Empty but Compute() returned false");
                     if (mode == MeshMiteredOffset.OffsetModes.Inward) return FuzzStepResult.Skip();
                     return FuzzStepResult.Fail("Empty for " + mode);
                 case MeshMiteredOffset.OffsetStatus.BudgetExceeded:
@@ -99,7 +112,8 @@ namespace geometry3Sharp.Tests
                     if (o.Error == MeshMiteredOffset.ThinBladeRefusal) return FuzzStepResult.Skip();
                     return FuzzStepResult.Fail(mode + ": Failed: " + o.Error);
                 case MeshMiteredOffset.OffsetStatus.InvalidInput:
-                    if (o.Error != null && (o.Error.Contains("sliver") || o.Error.Contains("degenerate"))) return FuzzStepResult.Skip();
+                    if (o.Error != null && (o.Error.Contains("sliver") || (!closed && o.Error.Contains("degenerate"))))
+                        return FuzzStepResult.Skip();
                     return FuzzStepResult.Fail(mode + ": InvalidInput: " + o.Error);
                 case MeshMiteredOffset.OffsetStatus.InvalidParameters:
                     if (o.Error != null && o.Error.Contains("resolution")) return FuzzStepResult.Skip();
@@ -112,7 +126,8 @@ namespace geometry3Sharp.Tests
 
     /// <summary>
     /// MeshAlphaWrap with relative alpha in [8, 20] and alpha/offset in [10, 30] (capped at MaxEstimatedTriangles = 8000): accepts any finite
-    /// mesh in the supported coordinate range and always produces a clean closed solid.
+    /// mesh in the supported coordinate range and always produces a clean closed solid. Uses 2 carving threads when not serial so the harness
+    /// exercises parallel-vs-serial determinism even on thread-pool runners.
     /// </summary>
     public sealed class AlphaWrapStep : PipelineStep
     {
@@ -126,7 +141,8 @@ namespace geometry3Sharp.Tests
                 RelativeAlpha = relAlpha,
                 RelativeOffset = relAlpha * ratio,
                 MaxEstimatedTriangles = 8000,
-                RefineNonManifold = refine
+                RefineNonManifold = refine,
+                MaxThreads = gParallel.SerialOnThisThread ? 1 : 2
             };
             bool ok = w.Compute();
             switch (w.Status) {
@@ -209,11 +225,12 @@ namespace geometry3Sharp.Tests
             double maxDim = Extent(m);
             double maxAbs = PipelineStepUtil.MaxAbsCoord(m);
             if (isBinaryStl) {
-                // float32 has 24 bits of mantissa: skip meshes far from origin, outside float range, or with triangles that collapse under float32 cast
-                if (maxDim <= 0 || maxAbs > 1e3 * maxDim || maxAbs > 1e30 || maxDim < 1e-30 || PipelineStepUtil.AnyTriangleCollapsesInFloat32(m))
+                // float32 has 24 bits of mantissa: skip meshes far from origin, outside float range, or where any two distinct used vertices collide in float32
+                if (maxDim <= 0 || maxAbs > 1e3 * maxDim || maxAbs > 1e30 || maxDim < 1e-30 || PipelineStepUtil.AnyDistinctVerticesCollideInFloat32(m))
                     return FuzzStepResult.Skip();
             } else if (ext == "off") {
-                if (maxDim < 1e-10) return FuzzStepResult.Skip();
+                // OFFWriter formats coordinates with fixed 15 decimal places (F15, error up to ~8.7e-16): skip tiny meshes below 1e-5 extent
+                if (maxDim < 1e-5) return FuzzStepResult.Skip();
             }
 
             string label = isBinaryStl ? "stl-bin" : (ext == "ply" && binaryPly ? "ply-bin" : ext);
@@ -225,7 +242,13 @@ namespace geometry3Sharp.Tests
                 IOWriteResult w = StandardMeshWriter.WriteMesh(f, m, wopt);
                 if (w.code != IOCode.Ok) return FuzzStepResult.Fail("write " + label + ": " + w.code + " " + w.message);
                 var builder = new DMesh3Builder();
-                IOReadResult r = StandardMeshReader.ReadFile(f, ReadOptions.Defaults, builder);
+                ReadOptions ropt = ReadOptions.Defaults;
+                if (isBinaryStl) {
+                    // Use IdenticalVertexWeld so BuildMesh_Auto's absolute 1e-6f crack weld is not triggered on small open meshes
+                    ropt = new ReadOptions();
+                    ropt.CustomFlags.Integers[STLReader.StrategyFlag] = (int)STLReader.Strategy.IdenticalVertexWeld;
+                }
+                IOReadResult r = StandardMeshReader.ReadFile(f, ropt, builder);
                 if (r.code != IOCode.Ok) return FuzzStepResult.Fail("read " + label + ": " + r.code + " " + r.message);
                 if (builder.Meshes.Count != 1) return FuzzStepResult.Fail(label + ": " + builder.Meshes.Count + " meshes read");
                 back = builder.Meshes[0];
@@ -238,6 +261,7 @@ namespace geometry3Sharp.Tests
             AxisAlignedBox3d a = m.GetBounds(), b = back.GetBounds();
             double relTol = isBinaryStl ? 1e-5 : 1e-9;
             double tol = relTol * Math.Max(a.MaxDim, Math.Max(Math.Abs(a.Center.x) + Math.Abs(a.Center.y) + Math.Abs(a.Center.z), 1e-300));
+            if (ext == "off") tol = Math.Max(tol, 2e-15);
             if (a.Min.Distance(b.Min) > tol || a.Max.Distance(b.Max) > tol)
                 return FuzzStepResult.Fail(label + ": bounds changed by " + Math.Max(a.Min.Distance(b.Min), a.Max.Distance(b.Max)) + " (tol " + tol + ")");
             return new FuzzStepResult { Mesh = new DMesh3(back, true), Keeps = true };

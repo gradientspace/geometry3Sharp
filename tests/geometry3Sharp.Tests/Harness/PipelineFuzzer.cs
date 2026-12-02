@@ -220,7 +220,7 @@ namespace geometry3Sharp.Tests
             return new PipelineChain(kind, size, variant, specs);
         }
 
-        /// <summary> a seeded chain over both step sets and every input kind (AllSteps, AllInputKinds) </summary>
+        /// <summary> a seeded chain over all step sets and every input kind (AllSteps, AllInputKinds) </summary>
         public static PipelineChain GenerateExtended(int seed, int minSteps = 3, int maxSteps = 6) =>
             Generate(seed, minSteps, maxSteps, AllSteps, AllInputKinds);
 
