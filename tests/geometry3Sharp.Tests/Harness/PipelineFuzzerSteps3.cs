@@ -222,8 +222,9 @@ namespace geometry3Sharp.Tests
                 case 2: ext = "off"; break;
                 default: ext = "ply"; wopt.bWriteBinary = binaryPly; wopt.RealPrecisionDigits = 15; break;
             }
-            double maxDim = Extent(m);
-            double maxAbs = PipelineStepUtil.MaxAbsCoord(m);
+            AxisAlignedBox3d a = MeshRepairMetrics.TriangleBounds(m);
+            double maxDim = a.MaxDim;
+            double maxAbs = Math.Max(a.Min.Abs.MaxAbs, a.Max.Abs.MaxAbs);
             if (isBinaryStl) {
                 // float32 has 24 bits of mantissa: skip meshes far from origin, outside float range, or where any two distinct used vertices collide in float32
                 if (maxDim <= 0 || maxAbs > 1e3 * maxDim || maxAbs > 1e30 || maxDim < 1e-30 || PipelineStepUtil.AnyDistinctVerticesCollideInFloat32(m))
@@ -258,7 +259,7 @@ namespace geometry3Sharp.Tests
 
             if (back.TriangleCount != m.TriangleCount)
                 return FuzzStepResult.Fail(label + ": " + back.TriangleCount + " triangles read, " + m.TriangleCount + " written");
-            AxisAlignedBox3d a = m.GetBounds(), b = back.GetBounds();
+            AxisAlignedBox3d b = MeshRepairMetrics.TriangleBounds(back);
             double relTol = isBinaryStl ? 1e-5 : 1e-9;
             double tol = relTol * Math.Max(a.MaxDim, Math.Max(Math.Abs(a.Center.x) + Math.Abs(a.Center.y) + Math.Abs(a.Center.z), 1e-300));
             if (ext == "off") tol = Math.Max(tol, 2e-15);

@@ -506,6 +506,19 @@ namespace geometry3Sharp.Tests
             // 3. Tiny mesh below 1e-5 extent skips OFF (F15 fixed-point rounding limit)
             DMesh3 tinyBox = ScenarioParts.Box(Vector3d.Zero, new Vector3d(1e-8, 1e-8, 1e-8));
             Assert.True(io.Run(tinyBox, new Random(offSeed)).Skipped);
+
+            // 4. Unreferenced vertex far from the mesh must not trigger a false bounds mismatch on STL (both SolidIoRoundTrip and IoRoundTrip)
+            DMesh3 withUnused = ScenarioParts.Box(Vector3d.Zero, new Vector3d(1, 1, 0.6));
+            withUnused.AppendVertex(new Vector3d(5, 5, 5));
+            FuzzStepResult rSolidStl = io.Run(withUnused, new Random(stlSeed));
+            Assert.False(rSolidStl.Skipped, "unused vertex should not skip stl-bin");
+            Assert.True(rSolidStl.Error == null, rSolidStl.Error);
+            Assert.Equal(withUnused.TriangleCount, rSolidStl.Mesh.TriangleCount);
+
+            int ioStlSeed = Enumerable.Range(0, 50).First(sd => new Random(sd).Next(3) == 1);
+            FuzzStepResult rLegacyStl = new IoRoundTripStep().Run(withUnused, new Random(ioStlSeed));
+            Assert.False(rLegacyStl.Skipped, "unused vertex should not skip legacy stl");
+            Assert.True(rLegacyStl.Error == null, rLegacyStl.Error);
         }
 
         [Fact]
