@@ -79,14 +79,15 @@ if (robust.Apply()) {
 
 ### Sharp Features on the Wrap (`AlphaWrapSharpFeatures`, `AlphaWrapSharpFeaturesOnSoups`)
 
-When the ladder ends in the alpha wrap, `AlphaWrapSharpFeatures = true` (off by default) runs the sharp-feature pass on the raw wrap before the simplification. The pass moves vertices onto the offset surface's planes and creases near the input's creases and keeps every wrap guarantee (closed, manifold, no self-intersection, no contact with the input; [ALPHA_WRAP_FEATURE_VALIDITY.md](../design/ALPHA_WRAP_FEATURE_VALIDITY.md)).
+When the ladder ends in the alpha wrap, `AlphaWrapSharpFeatures = true` (off by default) runs the sharp-feature pass on the raw wrap before the simplification. The pass moves vertices onto the offset surface's planes, creases, and 3+ plane corners near the input's creases (with one bounded retry round over operations refused before neighbours moved) and keeps every wrap guarantee (closed, manifold, no self-intersection, no contact with the input; [ALPHA_WRAP_FEATURE_VALIDITY.md](../design/ALPHA_WRAP_FEATURE_VALIDITY.md)).
 
 By default the pass finds the input's creases from the dihedral angles of its edges. A triangle soup (unwelded, duplicated, flipped, T-junctions between faces) has no edge with two triangles, so the pass finds nothing there. Set `AlphaWrapSharpFeaturesOnSoups = true` as well: the creases then come from the input's unoriented varifold, a measure on position x plane that needs no connectivity ([VARIFOLD_CREASE_INPUT.md](../design/VARIFOLD_CREASE_INPUT.md)). Example: `MeshRepairExample.RobustRepairKeepingCreases`.
 
 - **Gain:** on unwelded or flipped CAD soups at 100k triangles, the recall of the creases within one offset rises from 0.84-0.90 to the welded mesh's value (0.98-1.00).
 - **Cost:** a measure of the input at 1.75 alpha spacing, about 7-21 % of the wrap's time.
 - **Noisy soups:** on a jittered soup the vertices also take the varifold's denoised planes, which brings the result to what the exact creases give (recall 0.97-0.99 within one offset). A measured noise level decides this (it tells jitter from curvature), so clean flat or curved soups pay nothing.
-- **Limits:** creases closer than about 3.5 alpha to a corner or to a third plane are partly missed. Faces moved apart by gaps are found within three offsets, but not placed within one. Holes wider than alpha let the wrap inside (issue #1542); the pass does not change that.
+- **Limits:** corners where 3+ distinct planes meet with 3D-spanning creases are snapped onto the offset surface's mitered corner (within `CornerRadius` alphas); acute corners (below about 60°) or creases closer than about 3.5 alpha to a third plane can still be partly missed when no vertex lies within reach or the exact safety check refuses the move. Faces moved apart by gaps are found within three offsets, but not placed within one. Holes wider than alpha let the wrap inside (issue #1542); the pass does not change that.
+- **Output change (opt-in only):** corner snaps and the bounded retry round change the output of `MeshRobustRepair` when `AlphaWrapSharpFeatures = true` and of `MeshTetrahedralization` when `CreaseAngleDegrees > 0`. The defaults (`AlphaWrapSharpFeatures = false`, `CreaseAngleDegrees = 0`) are unchanged bit for bit.
 
 ### Important Behaviors & Diagnostics
 
