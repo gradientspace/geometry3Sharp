@@ -38,20 +38,20 @@ namespace geometry3Sharp.Tests
             Assert.True(options.StepsRun >= 1, "no step ran: " + chain);
         }
 
-        // the chains over both step sets and every input kind (GenerateExtended: the Booleans, MeshRobustRepair, QuadRemesher, RemeshQualityPass and
-        // the extruded 2D profile, #1786): seeds that run in 2 s or less each here; each names the second-set steps that run in its chain (not
-        // skipped), and together they run every step of the second set and start from the profile
+        // the chains over all step sets and every input kind (GenerateExtended: second and third sets plus the extruded 2D profile): seeds that run
+        // in 1.5 s or less each here; each names the second- and third-set steps that run in its chain (not skipped), and together they run every
+        // step of SecondSteps and ThirdSteps and start from the profile
         public static IEnumerable<object[]> ExtendedSmokeSeeds() => new[] {
-            new object[] { 200001, "RobustRepair,SolidBoolean" },
-            new object[] { 200003, "SolidBoolean,ExactBoolean" },
-            new object[] { 200006, "RemeshQuality,RobustRepair,profile" },
-            new object[] { 200011, "ExactBoolean" },
-            new object[] { 200014, "ExactBoolean" },
-            new object[] { 200041, "QuadRemesh,ExactBoolean" },
-            new object[] { 200045, "ExactBoolean,QuadRemesh,RobustRepair" },
-            new object[] { 200048, "SolidBoolean,profile" },
-            new object[] { 200050, "RemeshQuality,ExactBoolean,profile" },
-            new object[] { 200064, "QuadRemesh,RobustRepair" }
+            new object[] { 200003, "ExactBoolean,RemeshQuality,RobustRepair,SolidIoRoundTrip" },
+            new object[] { 200005, "ExactBoolean,QuadRemesh,SolidIoRoundTrip" },
+            new object[] { 200006, "AlphaWrap,SolidIoRoundTrip,profile" },
+            new object[] { 200008, "AlphaWrap,SimilarityTransform,profile" },
+            new object[] { 200011, "RemeshQuality,SolidBoolean" },
+            new object[] { 200016, "CertifiedRemesh,RobustRepair" },
+            new object[] { 300002, "AlphaWrap,SolidIoRoundTrip" },
+            new object[] { 300004, "ExactBoolean,MiteredOffset,RemeshQuality" },
+            new object[] { 300008, "ExactBoolean,SimilarityTransform,SolidBoolean" },
+            new object[] { 300011, "CertifiedRemesh,SolidBoolean,SolidIoRoundTrip" }
         };
 
         [Theory]
@@ -66,10 +66,10 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void ExtendedSmokeSeeds_RunEverySecondSetStepAndTheProfile()
+        public void ExtendedSmokeSeeds_RunEveryExtendedSetStepAndTheProfile()
         {
             var ran = new HashSet<string>(ExtendedSmokeSeeds().SelectMany(o => ((string)o[1]).Split(',')));
-            Assert.True(ran.SetEquals(PipelineFuzzer.SecondSteps.Select(s => s.Name).Concat(new[] { "profile" })), string.Join(", ", ran));
+            Assert.True(ran.SetEquals(PipelineFuzzer.SecondSteps.Concat(PipelineFuzzer.ThirdSteps).Select(s => s.Name).Concat(new[] { "profile" })), string.Join(", ", ran));
             foreach (object[] o in ExtendedSmokeSeeds()) {
                 PipelineChain c = PipelineFuzzer.GenerateExtended((int)o[0]);
                 foreach (string name in ((string)o[1]).Split(','))
@@ -94,8 +94,7 @@ namespace geometry3Sharp.Tests
         // to that base repeats the run, and every failure keeps its seed and chain text (a failing chain is also shrunk, 2 minutes at most each),
         // which reproduce it alone. Two parts within one cap of 40 minutes (the job allows 90): 1000 chains of the first set (Generate; 0.85 s
         // on average with the repeated runs and the frames, up to 13 s with MeshOffset on a large input: about 14 minutes, at most 25), then 500
-        // chains over both sets (GenerateExtended; 0.73 s on average over 300 chains, up to 13 s: about 6 minutes) until the 40 minutes
-        // (measured locally: both parts, 1500 chains, in 14.4 minutes). The fixed ranges of before (100000 to 100999, 200000 to 200499) are not
+        // chains over all sets (GenerateExtended; 1.91 s on average over 200 chains with all three sets) until the 40 minutes. The fixed ranges of before (100000 to 100999, 200000 to 200499) are not
         // run any more: they find nothing new after their first night, the PR-tier smoke sets keep fixed chains as the regression check, and on a
         // slower runner they would take the cap from the new seeds. Findings so far: #1975 (Reducer with PreventSelfIntersections, seed 100422:
         // skipped above MaxTriangles); #2063 (QuadRemesher on a coarse open mesh: fixed, QuadRemeshStep.JudgeOpenCoverage)
@@ -415,6 +414,170 @@ namespace geometry3Sharp.Tests
             Assert.Contains("PipelineFuzzer.Run(chain", report);
             Assert.Contains("step 1 (Big): status: too big", report);
             Assert.Contains("chain torus 8 3 | Smooth 1 | Big 2 | Smooth 3", report);
+        }
+
+        // ------------------------------------------------------------------ the third set (Brief B step 1)
+        [Theory]
+        [InlineData("box 1 0 | MiteredOffset 1")]
+        [InlineData("box 1 0 | MiteredOffset 2")]
+        [InlineData("patch 3 0 | MiteredOffset 1 | ExactBoolean 7")]
+        [InlineData("box 1 0 | AlphaWrap 3 | ExactBoolean 5")]
+        [InlineData("patch 4 1 | AlphaWrap 4 | SolidBoolean 9")]
+        [InlineData("sphere 5 0 | CertifiedRemesh 2 | ExactBoolean 6")]
+        public void ThirdSteps_MiteredOffset_AlphaWrap_CertifiedRemesh_KeepCleanSolidsAndFrames(string text)
+        {
+            // MiteredOffset (Outward & Inward on closed solid, DoubleSided closing an open patch), AlphaWrap (closed & open), CertifiedRemesh:
+            // each runs with full determinism, serial-vs-parallel, and a sampled Similarity.All() frame check (InvarianceRate = 1)
+            var chain = PipelineChain.Parse(text);
+            var opts = new PipelineOptions { InvarianceRate = 1 };
+            PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+            Assert.True(f == null, text + ": " + f);
+            Assert.Contains(chain.Steps[0].Name, opts.StepNamesRun);
+        }
+
+        [Fact]
+        public void ThirdSteps_MiteredOffset_IsBitExactAtPowerOfTwoScale()
+        {
+            // Explicit 2^k bit-exact invariance check for MiteredOffset in the PR tier
+            var chain = PipelineChain.Parse("box 1 0 | MiteredOffset 1");
+            var opts = new PipelineOptions { ForcedFrame = Similarity.Pow2Large.Name, ForcedStep = "MiteredOffset" };
+            PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+            Assert.True(f == null, f?.ToString());
+            Assert.Contains("MiteredOffset", opts.StepNamesRun);
+        }
+
+        [Fact]
+        public void ThirdSteps_SolidIoRoundTrip_CoversAllFiveVariantsAndFeedsForward()
+        {
+            // Cover all 5 format variants (stl-bin, obj, off, ply-ascii, ply-bin) and verify a downstream step receives the deserialized mesh:
+            // MarkNormals attaches vertex normals before SolidIoRoundTrip; WriteOptions.Defaults omits normals, so a read-only mutant fails CheckDeserialized.
+            var markNormals = new FaultStep("MarkNormals", (m, r) => {
+                var c = new DMesh3(m);
+                c.EnableVertexNormals(Vector3f.AxisZ);
+                return new FuzzStepResult { Mesh = c, Keeps = true };
+            });
+            var seenVariants = new HashSet<string>();
+            for (int seed = 0; seed < 100 && seenVariants.Count < 5; ++seed) {
+                var r = new Random(seed);
+                int fmt = r.Next(4);
+                bool binaryPly = r.Next(2) == 0;
+                string variant = fmt == 0 ? "stl-bin" : fmt == 1 ? "obj" : fmt == 2 ? "off" : (binaryPly ? "ply-bin" : "ply-ascii");
+                if (!seenVariants.Add(variant)) continue;
+
+                var checkDeserialized = new FaultStep("CheckDeserialized", (m, rng) => {
+                    if (m.HasVertexNormals) return FuzzStepResult.Fail(variant + ": downstream still sees pre-IO vertex normals");
+                    // box 1 0 has Max.z = 0.6 which is not exact in float32: binary STL round trip must quantize it
+                    if (variant == "stl-bin" && m.GetBounds().Max.z == 0.6)
+                        return FuzzStepResult.Fail("stl-bin: Max.z stayed double 0.6 instead of float32");
+                    return new FuzzStepResult();
+                });
+                var chain = PipelineChain.Parse("box 1 0 | MarkNormals 1 | SolidIoRoundTrip " + seed + " | CheckDeserialized 2 | Smooth 3");
+                var opts = new PipelineOptions {
+                    Steps = PipelineFuzzer.AllSteps.Concat(new[] { markNormals, checkDeserialized }).ToList(),
+                    InvarianceRate = 0
+                };
+                PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+                Assert.True(f == null, variant + " (seed " + seed + "): " + f);
+                Assert.Equal(new[] { "MarkNormals", "SolidIoRoundTrip", "CheckDeserialized", "Smooth" }, opts.StepNamesRun);
+            }
+            Assert.Equal(5, seenVariants.Count);
+        }
+
+        [Fact]
+        public void ThirdSteps_SolidIoRoundTrip_GuardsContactsSmallOpenAndTinyOff()
+        {
+            int stlSeed = Enumerable.Range(0, 50).First(sd => new Random(sd).Next(4) == 0);
+            int offSeed = Enumerable.Range(0, 50).First(sd => new Random(sd).Next(4) == 2);
+            var io = new SolidIoRoundTripStep();
+
+            // 1. Two touching closed boxes with duplicated contact vertices must skip binary STL instead of failing "closed"
+            DMesh3 touch = ScenarioParts.Box(Vector3d.Zero, Vector3d.One);
+            MeshEditor.Append(touch, ScenarioParts.Box(new Vector3d(1, 0, 0), new Vector3d(2, 1, 1)));
+            Assert.True(touch.IsClosed());
+            Assert.True(io.Run(touch, new Random(stlSeed)).Skipped);
+
+            // 2. Small open patch with boundary edges below STLReader.WeldTolerance (1e-6f) keeps all triangles via IdenticalVertexWeld
+            DMesh3 smallPatch = ScenarioInputs.HeightGridMesh(2, 1e-6, (x, y) => 0);
+            FuzzStepResult rSmall = io.Run(smallPatch, new Random(stlSeed));
+            Assert.False(rSmall.Skipped, "small open patch should not skip");
+            Assert.Null(rSmall.Error);
+            Assert.Equal(smallPatch.TriangleCount, rSmall.Mesh.TriangleCount);
+
+            // 3. Tiny mesh below 1e-5 extent skips OFF (F15 fixed-point rounding limit)
+            DMesh3 tinyBox = ScenarioParts.Box(Vector3d.Zero, new Vector3d(1e-8, 1e-8, 1e-8));
+            Assert.True(io.Run(tinyBox, new Random(offSeed)).Skipped);
+
+            // 4. Unreferenced vertex far from the mesh must not trigger a false bounds mismatch on STL (both SolidIoRoundTrip and IoRoundTrip)
+            DMesh3 withUnused = ScenarioParts.Box(Vector3d.Zero, new Vector3d(1, 1, 0.6));
+            withUnused.AppendVertex(new Vector3d(5, 5, 5));
+            FuzzStepResult rSolidStl = io.Run(withUnused, new Random(stlSeed));
+            Assert.False(rSolidStl.Skipped, "unused vertex should not skip stl-bin");
+            Assert.True(rSolidStl.Error == null, rSolidStl.Error);
+            Assert.Equal(withUnused.TriangleCount, rSolidStl.Mesh.TriangleCount);
+
+            int ioStlSeed = Enumerable.Range(0, 50).First(sd => new Random(sd).Next(3) == 1);
+            FuzzStepResult rLegacyStl = new IoRoundTripStep().Run(withUnused, new Random(ioStlSeed));
+            Assert.False(rLegacyStl.Skipped, "unused vertex should not skip legacy stl");
+            Assert.True(rLegacyStl.Error == null, rLegacyStl.Error);
+        }
+
+        [Fact]
+        public void ThirdSteps_SimilarityTransform_CoversAllModesAndFeedsForward()
+        {
+            // Cover all 5 modes (rotation, pow2 scale, decimal scale, translation/UTM, combined), verify each changes the mesh before AlphaWrap
+            DMesh3 orig = PipelineFuzzer.BuildInput(PipelineChain.Parse("box 1 0"));
+            var checkMoved = new FaultStep("CheckMoved", (m, rng) =>
+                Invariance.Difference(orig, m) == "" ? FuzzStepResult.Fail("SimilarityTransform left the mesh unchanged") : new FuzzStepResult());
+
+            var seenModes = new HashSet<int>();
+            for (int seed = 0; seed < 50 && seenModes.Count < 5; ++seed) {
+                int mode = new Random(seed).Next(5);
+                if (!seenModes.Add(mode)) continue;
+                var chain = PipelineChain.Parse("box 1 0 | SimilarityTransform " + seed + " | CheckMoved 1 | AlphaWrap 11");
+                var opts = new PipelineOptions {
+                    Steps = PipelineFuzzer.AllSteps.Concat(new[] { checkMoved }).ToList(),
+                    InvarianceRate = 0
+                };
+                PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+                Assert.True(f == null, "mode " + mode + " (seed " + seed + "): " + f);
+                Assert.Equal(new[] { "SimilarityTransform", "CheckMoved", "AlphaWrap" }, opts.StepNamesRun);
+            }
+            Assert.Equal(5, seenModes.Count);
+        }
+
+        [Fact]
+        public void Shrink_WorksWithThirdSetSteps()
+        {
+            // 1. Unneeded third-set steps before and after a faulty step are dropped
+            var alwaysFails = new FaultStep("AlwaysFails", (m, r) => FuzzStepResult.Fail("boom"));
+            var o1 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { alwaysFails }).ToList(), InvarianceRate = 0, Determinism = false };
+            var chain1 = PipelineChain.Parse("box 1 0 | SimilarityTransform 1 | SolidIoRoundTrip 2 | AlwaysFails 3 | AlphaWrap 4");
+            PipelineFailure f1 = PipelineFuzzer.Run(chain1, o1);
+            Assert.NotNull(f1);
+            PipelineChain small1 = PipelineFuzzer.Shrink(chain1, f1, o1);
+            Assert.Equal("AlwaysFails 3", string.Join(" | ", small1.Steps.Select(s => s.ToString())));
+
+            // 2. A needed third-set step (AlphaWrap closing an open patch) is kept while surrounding steps are dropped
+            var failsOnClosed = new FaultStep("FailsOnClosed", (m, r) => m.IsClosed() ? FuzzStepResult.Fail("closed input") : new FuzzStepResult());
+            var o2 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { failsOnClosed }).ToList(), InvarianceRate = 0, Determinism = false };
+            var chain2 = PipelineChain.Parse("patch 4 2 | Smooth 1 | AlphaWrap 3 | SolidIoRoundTrip 2 | FailsOnClosed 5 | Smooth 6");
+            PipelineFailure f2 = PipelineFuzzer.Run(chain2, o2);
+            Assert.NotNull(f2);
+            PipelineChain small2 = PipelineFuzzer.Shrink(chain2, f2, o2);
+            Assert.Equal("AlphaWrap 3 | FailsOnClosed 5", string.Join(" | ", small2.Steps.Select(s => s.ToString())));
+            Assert.Equal(2, small2.Size);
+            Assert.Equal(0, small2.Variant);
+            Assert.NotNull(PipelineFuzzer.Run(small2, o2));
+
+            // 3. A needed SimilarityTransform (shifting the bounds center away from the origin) is kept while surrounding steps are dropped
+            int shiftSeed = Enumerable.Range(0, 50).First(sd => new Random(sd).Next(5) == 3);
+            var failsWhenShifted = new FaultStep("FailsWhenShifted", (m, r) => m.GetBounds().Center.Length > 5 ? FuzzStepResult.Fail("shifted") : new FuzzStepResult());
+            var o3 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { failsWhenShifted }).ToList(), InvarianceRate = 0, Determinism = false };
+            var chain3 = PipelineChain.Parse("box 1 0 | Smooth 1 | SimilarityTransform " + shiftSeed + " | SolidIoRoundTrip 1 | FailsWhenShifted 4 | Smooth 5");
+            PipelineFailure f3 = PipelineFuzzer.Run(chain3, o3);
+            Assert.NotNull(f3);
+            PipelineChain small3 = PipelineFuzzer.Shrink(chain3, f3, o3);
+            Assert.Equal("SimilarityTransform " + shiftSeed + " | FailsWhenShifted 4", string.Join(" | ", small3.Steps.Select(s => s.ToString())));
         }
     }
 }
