@@ -429,3 +429,30 @@ with `BvhLeafSize = 8`, 2-core Linux x64, net10.0 Release; all 10/10 query check
 | `TwoBox d/150` | 164.2 → **57.9 (2.84x)** | 298.7 → **180.0 (1.66x)** | 894.5 → **784.2 (-12.3%)** | 1336.1 → **1107.1 (-17.1%)** |
 | `TwoBox d/250` | 189.0 → **58.8 (3.21x)** | 334.0 → **189.9 (1.76x)** | 1042.6 → **887.2 (-14.9%)** | 1443.5 → **1147.9 (-20.5%)** |
 
+## Mode `refinerscale`: Stage-1 Delaunay refinement scaling (#2120, 2026-12-02)
+
+`RefinerScalingProbe.cs` benchmarks `MeshTetrahedralization` on the procedural L-shape (`PolyCube 10x10x4` minus `5x5x4` corner,
+`LocalDev1`: `RelativeOffset = 15 * RA`, `MaxSurfaceDeviation = diag / (3.75 * RA)`, `LocalAlphaPasses = 1`, `Improve = true`) at
+`RelativeAlpha = 120, 200, 300, 400`, comparing the legacy `Insert` + `UndoLastInsert` path (`UseFastRefiner = false`) against
+the read-only DFS cavity preview + 2-pass branch-and-bound + `FloorVertexGrid` + `WorkerTeam` parallel ring/Pass-2 path
+(`MaxThreads = 1` and `MaxThreads = 0`), verifying exact bit-for-bit fingerprints across all three.
+
+```
+dotnet run -c Release --project benchmarks/TetMeshBenchmark -- refinerscale all 120 200 300 400
+```
+
+Same-process comparison (2-core Intel Xeon @ 2.30 GHz Linux x64, net10.0 Release; all 4 resolutions bit-for-bit identical across
+`Legacy(0)`, `Fast-1T(1)`, and `Fast-MT(0)`):
+
+| `RelativeAlpha` | `WrapV` | `Tets` | `Legacy(0)` | `Fast-1T(1)` | `Fast-MT(0)` | Speedup | `UndoCalls` (`Legacy` → `Fast`) | `avgCav` (`Legacy` → `Fast`) | `InSphere` (`Legacy` → `Fast`) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 120 | 14,047 | 62,445 | 7.22 s | 2.91 s | **3.48 s** | 2.07× | 38,880 → **0** | 119.4 → **44.7** | 10.33M → **3.88M** |
+| 200 | 38,860 | 174,909 | 26.65 s | 8.54 s | **6.65 s** | **4.01×** | 119,234 → **0** | 141.2 → **49.0** | 37.17M → **13.29M** |
+| 300 | 86,585 | 390,861 | 72.46 s | 20.87 s | **16.21 s** | **4.47×** | 272,811 → **0** | 165.0 → **54.1** | 98.74M → **33.99M** |
+| 400 | 152,939 | 697,364 | 147.20 s | 41.62 s | **30.74 s** | **4.79×** | 494,557 → **0** | 178.3 → **55.5** | 193.20M → **63.54M** |
+
+`RelativeAlpha = 300` drops from `72.46 s` to **`16.21 s`** (below the 20 s rule with ~19% margin; isolated Stage-1 `Refiner.Run()`
+drops from `~58.8 s` to `8.74 s` on 1 thread and `6.87 s` on 2 threads, ~8.6× faster). Across `RA = 200 → 400` (`WrapV` ratio `3.94×`),
+the total wall-time scaling exponent drops from `O(V^1.25)` (`5.52×`) to `O(V^1.12)` (`4.62×`).
+
+

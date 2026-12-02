@@ -29,6 +29,7 @@ static class Program
         if (mode == "featurefiles") { FeatureProbe.RunFiles(System.IO.Directory.GetFiles(args[1], "*.stl").OrderBy(x => x), 40, 600); return 0; }
         if (mode == "surfprobe") return SurfaceProbe.Run(args);   // surfprobe [relativeAlpha] [surfaceMinAngle] [improve 0|1] [slide] [inputs] [relH] [follow 0|1]: the bad tets at the surface (SurfaceProbe.cs)
         if (mode == "sizefield") return SizeFieldProbe.Run();     // sizefield: median-of-5 AlphaSizeField.At, W1 wrap, and MaxSurfaceDeviation tet mesh (SizeFieldProbe.cs)
+        if (mode == "refinerscale") return RefinerScalingProbe.Run(args); // refinerscale [all] [ra ...]: Stage-1 refinement scaling on L-shape (#2120, RefinerScalingProbe.cs)
         if (mode == "insert") {
             foreach (int n in args.Length > 1 ? args.Skip(1).Select(int.Parse) : new[] { 20000, 100000, 400000 })
                 Insert(n);
