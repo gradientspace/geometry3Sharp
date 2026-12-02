@@ -359,7 +359,7 @@ namespace geometry3Sharp.Tests
 
             var failures = new List<string>();
             var wall = Stopwatch.StartNew();
-            int ran = 0;
+            int ran = 0, completedMiter = 0;
 
             for (int i = 0; i < 24 && wall.Elapsed.TotalMinutes < 3.0; ++i, ++ran) {
                 int seed = baseSeed + 100 + i;
@@ -390,6 +390,7 @@ namespace geometry3Sharp.Tests
                 bool m1Ok = m1.Compute();
                 if (sw.Elapsed.TotalSeconds > H.SingleOpLimitSeconds) failures.Add($"seed {seed}: MeshMiteredOffset took {sw.Elapsed.TotalSeconds:F2}s");
                 if (m1Ok && m1.Status == MeshMiteredOffset.OffsetStatus.Success) {
+                    completedMiter++;
                     string m1Solid = H.CheckSolidMesh(m1.Result, allowEmpty: false);
                     if (m1Solid != "") failures.Add($"seed {seed} miter1 unclean: {m1Solid}");
                 } else if (m1.Status != MeshMiteredOffset.OffsetStatus.BudgetExceeded) {
@@ -475,9 +476,10 @@ namespace geometry3Sharp.Tests
                 }
             }
 
-            output.WriteLine($"Ran {ran} R3/R5/R6 seeds in {wall.Elapsed}");
+            output.WriteLine($"Ran {ran} R3/R5/R6 seeds in {wall.Elapsed} (miter={completedMiter})");
             Assert.True(failures.Count == 0, header + ":\n" + string.Join("\n", failures.Take(10)));
             Assert.True(ran >= 6, header + ": too few seeds ran (" + ran + ")");
+            Assert.True(completedMiter >= ran / 2, header + ": too many mitered offset BudgetExceeded skips (" + completedMiter + "/" + ran + ")");
         }
     }
 }

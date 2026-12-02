@@ -336,11 +336,11 @@ namespace geometry3Sharp.Tests
                     Verification = SolidBooleanPipeline.VerificationModes.Standard
                 };
                 Assert.True(p.Compute() && p.Status == SolidBooleanPipeline.PipelineStatus.Success, $"{name}/{mode}: {p.Status} {p.Error}");
-                bool tookBatch = p.Report.Route.Any(s => s.Name == "BatchUnion");
+                bool tookBatch = p.Report.Route.Any(s => s.Name == "BatchUnion" && s.Change != null && s.Change.IndexOf("Morton-ordered", StringComparison.Ordinal) >= 0);
                 if (mode == SolidBooleanPipeline.BatchUnionModes.Off)
                     Assert.False(tookBatch, $"{name}/Off unexpectedly took BatchUnion route");
                 else if (mode == SolidBooleanPipeline.BatchUnionModes.ForceBatched || name == "dense-24-auto")
-                    Assert.True(tookBatch, $"{name}/{mode} did not take BatchUnion route");
+                    Assert.True(tookBatch, $"{name}/{mode} did not take batched union route (route: {string.Join("; ", p.Report.Route.Select(s => s.Name + ":" + s.Change))})");
                 Assert.Equal("", H.CheckSolidMesh(p.Result, allowEmpty: false, allowContacts: true));
                 Assert.Equal("", H.CheckSameSolid(seq, p.Result, H.RoundingPosTol(seq, p.Result) * meshes.Count, name.Length + (int)mode, $"{name}/{mode}", checkSurface: false));
             }
