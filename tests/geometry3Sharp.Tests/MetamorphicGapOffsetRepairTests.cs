@@ -362,9 +362,8 @@ namespace geometry3Sharp.Tests
                     if (r1Solid != "") failures.Add($"seed {seed} round1 unclean: {r1Solid}");
                 }
 
-                // #2114: MeshMiteredOffset with MiterLimit < 2 on dense curved meshes (e.g. QuadBooleanScenarioShapes
-                // "spheres", nightly base 1030000 seeds 1030101/1030113) takes 27-28 s (> 20 s). Bound until #2114 is fixed.
-                bool runMiter = !(mesh.TriangleCount > 600 && ml < 2.0);
+                // #2114 / #2080: the offset's exact boolean costs about 9 ms per input triangle on a dense curved mesh whatever MiterLimit ("spheres", 2730 triangles: 25-28 s; all other shapes <= 2.4 s up to 1028): skipped above 1100 triangles until #2080 is fixed.
+                bool runMiter = mesh.TriangleCount <= 1100;
                 MeshMiteredOffset m1 = null;
                 bool m1Ok = false;
                 if (runMiter) {
