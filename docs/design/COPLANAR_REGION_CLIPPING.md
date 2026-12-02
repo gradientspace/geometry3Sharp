@@ -695,14 +695,12 @@ Derived from the closed-set walk text above; it fixes what 2a builds (`mesh_ops/
 - **Inputs.** A certified `CoplanarEmbeddingResult` of one `(m, Pi)` (all its triangles), its `CoplanarTrapMap`, and an optional predicate
   `IsProxied(T)`. A *set* `S` on `Pi` is a segment `[a, b]`, a single point (`a == b` by position), or the whole line through `a != b`;
   `a`, `b` are arbitrary exact point ids (input or implicit), and **`a`/`b` must lie on `Pi`**.
-- **`bdTree(m, Pi)` box layout.** One leaf per geometric boundary edge (`CoplanarEdge.IsBoundary`), box = 3D AABB of its two exact input
-  vertices (double coordinates of input points, read from the incident triangle; no rounding because input points are doubles). Leaves are
-  stored in an array in tree order; nodes are an array of `(Min, Max, Lo, Hi, Left, Right)` with `[Lo, Hi)` a range into the leaf array. A
-  node with `<= 4` leaves is a leaf node; otherwise the range is sorted along the longest axis of its box (ties: lowest axis) by the box
-  centre `Min + Max` and then by the edge index, and split at the median. Build is deterministic (pure function of the edge set, no hash
-  iteration, no randomness). `Query(box)` returns the indices of all boundary edges whose closed box meets the closed query `box`, in
-  ascending edge index. **The caller passes a box that contains `S ∩ E` (for a cut `W ∩ Pi` the box of `W`; for a line the box of the other
-  side's region)**: the tree never builds boxes of implicit points.
+- **`bdTree(m, Pi)` box layout.** `CoplanarBoundaryTree` wraps `TriangleBoxTree` over the geometric boundary edges
+  (`CoplanarEdge.IsBoundary`): one leaf box per boundary edge, built from the 3D AABB of its two exact double input vertices (read from an
+  incident triangle; no rounding because input points are doubles). Build is deterministic (pure function of the edge set, no hash
+  iteration, no randomness). `Query(box)` queries `TriangleBoxTree`, maps hit leaf indices to `CoplanarEmbeddingResult.Edges` indices, and
+  returns them sorted in ascending edge index. **The caller passes a box that contains `S ∩ E` (for a cut `W ∩ Pi` the box of `W`; for a
+  line the box of the other side's region)**: the tree never builds boxes of implicit points.
 - **Edge-vs-set classification (exact, only `CanonicalOrient` and `LexCompare`).** For an edge `e = (P, Q)` and `S`: `POn` / `QOn` = the
   endpoint lies on `S`; `Open` = `S ∩ e` is a single point in the open interior of `e`; `Overlap` = `S ∩ e` has positive length
   (collinear). Non-collinear case: `S ∩ e != ∅` iff no strict same-sign pair among `(o(a,b,P), o(a,b,Q))` and `(o(P,Q,a), o(P,Q,b))`
@@ -710,14 +708,17 @@ Derived from the closed-set walk text above; it fixes what 2a builds (`mesh_ops/
   `<_lex` (monotone along any line).
 - **Visit set `V(S)`** = all triangles `T` of `E` with `T ∩ S != ∅` **and** `T ∩ S` not the single point of a corner of `T`
   (corner-only touches are *not* visited, B3 / N-S1). **Vertex events** = every vertex `v` of `E` lying on `S`.
-- **Walk (the same procedure for segment, point and line).** Work lists of triangles and vertices, each processed once (hash sets, so
+- **Walk.** A single-point query (`a == b` by position in `WalkSegment`) takes a direct `O(log n)` path (`walk_point`) using only
+  `TrapMap.Locate(a)` (`Interior(T)` -> visit `T`; `Edge` -> visit both incident triangles; `Vertex(v)` -> single vertex event `v`, with no
+  `bdTree` query). Segments (`a != b`) and lines (`WalkLine`) use work lists of triangles and vertices, each processed once (hash sets, so
   the order of discovery never reaches the output):
   1. *Seeds.* `Locate(a)` and `Locate(b)` in the `TrapMap` (`Interior(T)` -> visit `T`; `Edge` -> visit **both** incident triangles, B3;
      `Vertex(v)` -> vertex event). Every boundary edge from `bdTree.Query(box)` is classified: `POn` / `QOn` -> vertex event; `Open` or
      `Overlap` -> visit its only triangle. (A line has no endpoints; every line that meets `E` crosses a boundary edge, so the boundary
      seeds are complete. A segment that meets `E` has an endpoint in `E` or crosses a boundary edge.)
-  2. *Triangle step.* For each edge of a visited triangle (each edge classified once): `POn` / `QOn` -> vertex event; `Open` or `Overlap` on a
-     2-triangle edge (flat **or** an interior `IsFlat == false` seam) -> visit the other triangle in O(1).
+  2. *Triangle step.* For each of the 3 edges of a visited triangle (classified per visited triangle, so a shared interior edge may be
+     classified up to twice): `POn` / `QOn` -> vertex event; `Open` or `Overlap` on a 2-triangle edge (flat **or** an interior
+     `IsFlat == false` seam) -> visit the other triangle in O(1).
   3. *Vertex step* (the vertex shortcut, O(log deg(v)) per ray, no scan of the fan): for a vertex event `v` on `S` locate in the sorted
      angular fan the rays along `S` leaving `v` (segment: toward `a` if `v != a` and toward `b` if `v != b`, both targets are point ids;
      line: the two directions `+(b - a)` and `-(b - a)`, compared with exact orientations against the line, which `v` lies on); visit the
