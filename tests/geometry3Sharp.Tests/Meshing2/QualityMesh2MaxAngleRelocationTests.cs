@@ -70,9 +70,11 @@ namespace geometry3Sharp.Tests
             var input = Cluster(degrees, Math.Pow(2, -20));
             input.MaxAngleDeg = maxAngle;
             if (constrained) input.ConstrainedQuality = true; else input.Conforming = true;
-            QualityMesh2.Refiner.RelocatedForTests = 0;
+            QualityMesh2.Refiner.RelocatedForTests = 0; QualityMesh2.Refiner.RelocationEvaluationsForTests = 0;
             var res = Run(input, new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = !constrained });
             Assert.True(QualityMesh2.Refiner.RelocatedForTests > 0, "no vertex was relocated");
+            // (every move is one of the evaluated candidates)
+            Assert.True(QualityMesh2.Refiner.RelocationEvaluationsForTests >= QualityMesh2.Refiner.RelocatedForTests, "evaluations " + QualityMesh2.Refiner.RelocationEvaluationsForTests);
             Assert.Empty(res.Mesh.BadTriangles);
             Assert.False(res.Mesh.SteinerLimitReached);
             Assert.True(LargestAngle(res.Mesh) <= maxAngle + 1e-9);
@@ -377,6 +379,87 @@ namespace geometry3Sharp.Tests
             Assert.False(res.Mesh.SteinerLimitReached);
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
             Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
+        /// <summary> Square16 without the ring: the hull is the domain, the first source is an input segment </summary>
+        static ConstrainedMesh2Input Square16NoRing(int seed, int segments)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0) }) input.Points.Add(new Vector2d(x, y));
+            var rnd = new Random(seed);
+            for (int i = 0; i < 12; ++i) input.Points.Add(new Vector2d(1 + rnd.NextDouble() * 14, 1 + rnd.NextDouble() * 14));
+            for (int i = 0; i < segments; ++i) { int a = 4 + rnd.Next(12), b = 4 + rnd.Next(12); if (a != b) input.Segments.Add(new Mesh2Segment(a, b)); }
+            return input;
+        }
+
+        /// <summary>
+        /// More pinned rows for the mutation shard quality-relocate (measured 2026-12-01; each count changes under the mutant named):
+        /// (a) on a hull with interior segments the Voronoi edges across a constraint give no candidate (the constraint test
+        /// of the edge loop removed: 8 of 160 probe meshes differ); (b) on the snap grid the refusals of the first
+        /// phase (the subsegments with no split point) are dropped at the phase switch, as at a re-sweep (without
+        /// `unsplittable.Clear()` 9 of 400 seeds differ); (c) the degree cap's comparisons: a cap of 5, 6, 7 and 8 triangles give
+        /// 532, 451, 532 and 558 triangles on the graded cluster (a star of exactly the cap moves; a star one above does not and is
+        /// not cut short)
+        /// </summary>
+        [Theory]
+        [InlineData(3, 20.0, 95.0, true, 687, 4)]
+        [InlineData(15, 20.0, 95.0, false, 159, 0)]
+        [InlineData(25, 20.0, 95.0, false, 84, 0)]
+        public void MutationShard_NoRing_Rows(int seed, double degrees, double maxAngle, bool conforming, int triangles, int bad)
+        {
+            var res = new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = conforming, SteinerLimit = 30000 }.Compute(Square16NoRing(seed, 3 + seed % 4));
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+            Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
+        [Theory]
+        [InlineData(23, 63, 12)]
+        [InlineData(58, 81, 28)]
+        [InlineData(109, 75, 17)]
+        [InlineData(136, 68, 29)]
+        public void MutationShard_SnapGrid_Rows(int seed, int triangles, int bad)
+        {
+            var res = new QualityMesh2 { MinAngle = 33, MaxAngle = 179.9, SnapTolerance = 1.0, Conforming = true, SteinerLimit = 20000 }.Compute(Square16(seed, 10, false));
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+            Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
+        [Theory]
+        [InlineData(5, 532, 27)]
+        [InlineData(6, 451, 59)]
+        [InlineData(7, 532, 66)]
+        [InlineData(8, 558, 70)]
+        public void DegreeCap_FiveToEight_Pinned(int cap, int triangles, int relocated)
+        {
+            var input = ClusterInput(20);
+            try {
+                QualityMesh2.Refiner.MaxRelocationDegreeForTests = cap; QualityMesh2.Refiner.RelocatedForTests = 0;
+                var res = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true, SteinerLimit = 30000 }.Compute(input);
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                Assert.Equal(triangles, res.Mesh.Triangles.Count);
+                Assert.Equal(relocated, QualityMesh2.Refiner.RelocatedForTests);
+            } finally { QualityMesh2.Refiner.MaxRelocationDegreeForTests = null; }
+        }
+
+        /// <summary>
+        /// Cancellation between the passes: the token is cancelled from the size function during the first candidate evaluation of the
+        /// relocation (the size function is asked by every move check). The run is two dozen triangles (the cluster 2^-3 apart), so the
+        /// refinement's own check (every 256 dequeues) cannot see the cancellation before the run ends: only the check at the start of
+        /// the next pass throws (the removed check returns a mesh of 23 triangles)
+        /// </summary>
+        [Fact]
+        public void Relocation_CancelledDuringTheFirstPass_ThrowsAtTheNextPass()
+        {
+            using (var cts = new System.Threading.CancellationTokenSource()) {
+                QualityMesh2.Refiner.RelocationEvaluationsForTests = 0;
+                var mesher = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, SteinerLimit = 30000,
+                    SizeFunction = (x, y) => { if (QualityMesh2.Refiner.RelocationEvaluationsForTests > 0) cts.Cancel(); return 1e9; } };
+                Assert.Throws<OperationCanceledException>(() => mesher.Compute(ClusterInput(3), cts.Token));
+                Assert.True(QualityMesh2.Refiner.RelocationEvaluationsForTests > 0);
+            }
         }
 
         /// <summary> the degree cap: with a cap below every star no vertex moves, and the result is that of no relocation </summary>
