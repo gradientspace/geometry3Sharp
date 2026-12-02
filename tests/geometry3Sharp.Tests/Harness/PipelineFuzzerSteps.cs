@@ -125,8 +125,8 @@ namespace geometry3Sharp.Tests
                 try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             if (back.TriangleCount != m.TriangleCount) return FuzzStepResult.Fail(ext + ": " + back.TriangleCount + " triangles read, " + m.TriangleCount + " written");
-            // (STL and PLY store floats by default: the extent agrees within their rounding, relative to the position of the mesh)
-            AxisAlignedBox3d a = m.GetBounds(), b = back.GetBounds();
+            // (STL only writes triangle vertices, so compare triangle bounds; STL and PLY store floats by default, so allow relative rounding)
+            AxisAlignedBox3d a = MeshRepairMetrics.TriangleBounds(m), b = MeshRepairMetrics.TriangleBounds(back);
             double tol = 1e-5 * Math.Max(a.MaxDim, Math.Max(Math.Abs(a.Center.x) + Math.Abs(a.Center.y) + Math.Abs(a.Center.z), 1e-300));
             if (a.Min.Distance(b.Min) > tol || a.Max.Distance(b.Max) > tol) return FuzzStepResult.Fail(ext + ": the bounds changed by " + Math.Max(a.Min.Distance(b.Min), a.Max.Distance(b.Max)) + " (tolerance " + tol + ")");
             return new FuzzStepResult();

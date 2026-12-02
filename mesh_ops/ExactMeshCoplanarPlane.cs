@@ -233,7 +233,7 @@ namespace g3
 
         public IReadOnlyList<VertexWedge> VertexFan(int vertexId)
         {
-            VertexWedge[] fan;
+            VertexWedge[] fan = null;
             if (vertexFans != null && vertexFans.TryGetValue(vertexId, out fan))
                 return fan;
             return EmptyWedges;
@@ -245,7 +245,7 @@ namespace g3
         /// </summary>
         public int VertexDegree(int vertexId)
         {
-            VertexWedge[] fan;
+            VertexWedge[] fan = null;
             if (vertexFans != null && vertexFans.TryGetValue(vertexId, out fan))
                 return fan.Length;
             return 0;
@@ -259,7 +259,7 @@ namespace g3
         {
             if (arr == null)
                 throw new ArgumentNullException(nameof(arr));
-            VertexWedge[] fan;
+            VertexWedge[] fan = null;
             if (vertexFans == null || vertexFans.TryGetValue(vertexId, out fan) == false || fan.Length == 0)
                 return new VertexRayHit(RayHitKind.Outside, -1, -1, -1);
             if (PlaneRef.LexCompare(arr, vertexId, targetPointId) == 0)
@@ -787,9 +787,6 @@ namespace g3
                             Tri0 = ti,
                             Third0 = third,
                             Dir0IsAtoB = dirIsMinToMax,
-                            Tri1 = -1,
-                            Third1 = -1,
-                            Dir1IsAtoB = false,
                             Count = 1
                         });
                     } else {
@@ -827,8 +824,8 @@ namespace g3
                     boundaryDirected.Add(new DirectedBoundaryEdge { From = from, To = to, EdgeIndex = e });
                 } else {
                     int o1 = planeRef.CanonicalOrient(arr, p, q, rec.Third1);
-                    // Both triangles on the same side of the shared edge => folded edge or identical-corner duplicate.
-                    if ((o0 > 0 && o1 > 0) || (o0 < 0 && o1 < 0))
+                    // Both triangles passed orient != 0 so o0, o1 are in {-1, +1}; equal signs => folded or duplicate edge.
+                    if (o0 == o1)
                         return CoplanarEmbeddingResult.Failed(planeRef, CoplanarEmbeddingFailure.FoldedOrDuplicateEdge);
 
                     int above = o0 > 0 ? rec.Tri0 : rec.Tri1;
@@ -1893,9 +1890,11 @@ namespace g3
                     int o = planeRef.CanonicalOrient(arr, p, q, v);
                     if (o > 0) {
                         // Wall vertex v is above s: close curTop at v, curBot continues uninterrupted.
+                        // Since s crosses below v, curId is the lower right neighbor of dPrev (never UpperRight)
+                        // and prevId is the lower left neighbor of dCur (never UpperLeft).
                         int nextTop = add_trapezoid(dCur.TopEdge, segIdx, v, -1);
-                        int prevUpperRight = (dPrev.UpperRight == curId) ? -1 : dPrev.UpperRight;
-                        int curUpperLeft = (dCur.UpperLeft == prevId) ? -1 : dCur.UpperLeft;
+                        int prevUpperRight = dPrev.UpperRight;
+                        int curUpperLeft = dCur.UpperLeft;
 
                         Trapezoid ct = traps[curTop];
                         ct.RightP = v;
@@ -1913,9 +1912,11 @@ namespace g3
                         curTop = nextTop;
                     } else {
                         // Wall vertex v is below s: close curBot at v, curTop continues uninterrupted.
+                        // Since s crosses above v, curId is the upper right neighbor of dPrev (never LowerRight)
+                        // and prevId is the upper left neighbor of dCur (never LowerLeft).
                         int nextBot = add_trapezoid(segIdx, dCur.BottomEdge, v, -1);
-                        int prevLowerRight = (dPrev.LowerRight == curId) ? -1 : dPrev.LowerRight;
-                        int curLowerLeft = (dCur.LowerLeft == prevId) ? -1 : dCur.LowerLeft;
+                        int prevLowerRight = dPrev.LowerRight;
+                        int curLowerLeft = dCur.LowerLeft;
 
                         Trapezoid cb = traps[curBot];
                         cb.RightP = v;

@@ -619,7 +619,7 @@ namespace gs
             var fp = new AlphaWrapFeaturePass(new DMesh3(wrap.Result, true), Mesh, wrap.UsedAlpha, wrap.UsedOffset) {
                 CancelF = CancelF, CreaseAngleDegrees = CreaseAngleDegrees, MaxThreads = MaxThreads };
             if (!fp.Compute() || CancelF()) return null;
-            if (fp.PlaneMoves + fp.CreaseSnaps + fp.Splits + fp.Flips == 0) return null;
+            if (fp.TotalChanges == 0) return null;
             double floor = MinFeatureFactor * Math.Min(wrap.UsedOffset, wrap.UsedAlpha - wrap.UsedOffset);
             TetFeatureSurface r = TetFeatureSurface.Recover(fp.Mesh, floor, CreaseSteinerLimit >= 0 ? CreaseSteinerLimit : 100 + (int)(CreaseSteinerPerVertex * fp.Mesh.VertexCount), CancelF, Mesh);
             if (r == null) { creaseCounts["crease_recovery_failed"] = 1; return null; }

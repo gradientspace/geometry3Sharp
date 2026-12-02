@@ -8,7 +8,7 @@
 
 Detailed flags, input schemas, additive JSON fields, and worked examples are organized by domain:
 
-- **[Mesh Commands](docs/mesh-commands.md)** — `repair`, `boolean`, `solid_boolean`, `solid_boolean_diagnose`, `sheet_extend`, `sheet_extend_diagnose`, `resolve`, `remesh`, `simplify`, `offset`, `wrap`, `quad`, `tetmesh`, `uv`, `convert`
+- **[Mesh Commands](docs/mesh-commands.md)** — `repair`, `boolean`, `solid_boolean`, `solid_boolean_diagnose`, `sheet_extend`, `sheet_extend_diagnose`, `resolve`, `remesh`, `simplify`, `offset`, `wrap`, `passage_wrap`, `quad`, `tetmesh`, `uv`, `convert`
 - **[Analysis & Query Commands](docs/analysis-commands.md)** — `measure`, `fidelity`, `quality`, `curvature`, `deviation`, `thickness`, `fit`, `geodesic`, `query3d`
 - **[2D, Terrain & Lattice Commands](docs/2d-and-terrain.md)** — `mesh2d`, `query2d`, `polygon2d`, `polygon_solids`, `hull2d`, `dgm`, `dgm_tin`, `slope`, `cell_volumes`, `tpms`
 - **[MCP Server Reference](docs/mcp-reference.md)** — `g3cli mcp` stdio setup, Claude Code & JSON config, tool schemas, raw JSON-RPC examples
@@ -26,7 +26,8 @@ Detailed flags, input schemas, additive JSON fields, and worked examples are org
 | `remesh` | Isotropic remeshing preserving boundaries, creases, sharp vertices (`--safe`) | `Remesher`, `MeshConstraintUtil` | [Mesh](docs/mesh-commands.md#remesh) |
 | `simplify` | QEM simplification by count, ratio, error, or edge length (`--partitioned`) | `Reducer`, `PartitionedReducer` | [Mesh](docs/mesh-commands.md#simplify) |
 | `offset` | Signed distance offset surface (`sdf_mc` or certified `--method mesh_offset`) | `MeshSignedDistanceGrid`, `MarchingCubes`, `MeshOffset` | [Mesh](docs/mesh-commands.md#offset) |
-| `wrap` | Closed, 2-manifold alpha wrap around any mesh or triangle soup | `MeshAlphaWrap` | [Mesh](docs/mesh-commands.md#wrap) |
+| `wrap` | Closed, 2-manifold alpha wrap around any mesh or triangle soup (opt-in `--snap-to-input`, `--pull-pinch-points`, `--max-estimated-triangles`) | `MeshAlphaWrap` | [Mesh](docs/mesh-commands.md#wrap) |
+| `passage_wrap` | Clearance-certified alpha wrap keeping specified test-pin bores/channels open | `PassageWrap`, `PassagePin` | [Mesh](docs/mesh-commands.md#passage_wrap) |
 | `quad` | Quad-dominant or opt-in `--pure-quads` remeshing (OBJ / PLY output) | `QuadRemesher`, `PolyMeshMetrics`, `PolyMeshIO` | [Mesh](docs/mesh-commands.md#quad) |
 | `tetmesh` | Tetrahedral meshing with markers & quality targets (Medit / Gmsh / VTK) | `MeshTetrahedralization`, `TetMeshMarkers`, `TetMeshWriter` | [Mesh](docs/mesh-commands.md#tetmesh) |
 | `uv` | UV atlas generation (cones/charts, BFF, packing, exact overlap check) | `UVAtlasGenerator`, `MeshDiscCut`, `ConeFlattening` | [Mesh](docs/mesh-commands.md#uv--convert) |
