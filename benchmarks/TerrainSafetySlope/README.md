@@ -141,3 +141,37 @@ or better than M's; the `longest` rows are after that rule of the review).
 - **Slopes 10 and 30:** neither mesh certifies at 12 points; M's result is the better one and stays (MaxExcess 0.066 against R's 0.0694,
   0.0627 against 0.102), at the cost of the second run on R: 5.8 -> 7.7 s and 35.9 -> 42.0 s against R alone. Slope 30 at 0.05 is above the
   20 s rule on either path (R alone took 35.9 s before this change); a budget, `MaxCertifyRelaxations`, bounds it.
+
+## After #2101 (faster `certify()` and early-stopping worse `RefinedTerrain` fallback; 2026-12-02)
+
+Where the time went on slope 30 at `ExcessTolerance` 0.05 (before #2101, 67.5 s median on this VM; 42.0 s on the #2088 machine):
+- `RefinedTerrain` (350,887 triangles) + iso-lines: ~1.5 s; building M (64,628 triangles): ~0.6 s; M's passes `S = 3, 6, 12`: ~4 s (`1.05E+08` relaxations, `MaxExcess = 0.0627`, 6 uncertified segments).
+- The remaining ~61 s (>90% of total wall time) was spent running `S = 3, 6, 12` on `RefinedTerrain`'s slivers (`6.95E+08` relaxations), which already had worse `MaxExcess` (0.294 vs 0.188) and more uncertified segments (4711 vs 2650) than M at `S = 3`, ended worse at `S = 12` (0.102 vs 0.0627), and was discarded.
+- Inside `certify()`, 98% of time was in Dijkstra (per-relaxation `DVector`/Lerp lookups, ~66% stale pops in the lazy-deletion binary heap, and relaxing the shared edge twice across twin triangles).
+
+Two changes:
+1. `certify()` caches vertex positions, lazily caches touched edges' Steiner positions and adjacency and touched triangles' vertex/edge triples, uses a packed 4-ary indexed min-heap (`IndexedMinHeap`, zero duplicate entries, bit-identical tie-breaking), precomputes the squared cutoff bound, and skips the already-relaxed shared edge on the twin triangle.
+2. When `M` ends uncertified and the fallback runs on `RefinedTerrain`, doubling stops if pass `S` on `RefinedTerrain` improves neither `MaxExcess` nor `UncertifiedSegments` over `M` at the same `S`.
+
+5 alternating runs on `dotnet run -c Release --project benchmarks/TerrainSafetySlope -- 30 longest inf 0.05` (this VM, `origin/master` `4ed043ba` vs after #2101):
+
+| version | runs (ms) | median ms | relaxations | certified | MaxExcess | line points |
+|---|---|---|---|---|---|---|
+| before (`origin/master`) | 69799, 66939, 65714, 68467, 67490 | 67490 | 8.00E+08 | False | 0.0627 | 6137 |
+| after (#2101) | 8523, 8427, 8391, 8488, 8820 | 8488 | 1.53E+08 | False | 0.0627 | 6137 |
+
+Median wall time on the default path (`longest`): **67.5 s -> 8.5 s (-87.4%, 7.95x faster)**, relaxations **8.00E+08 -> 1.53E+08 (-80.9%)**, with bit-identical output (`MaxExcess = 0.0627`, `S = 12`, 6137 line points).
+
+Full table at `ExcessTolerance` 0.05 (`dotnet run -c Release --project benchmarks/TerrainSafetySlope -- 0,1,10,30 longestR,longest inf 0.05`, one run after #2101):
+
+| slope | mode | order | budget | ms | refined triangles | certificate triangles | certificate mesh ms | min angle: min / p1 / p50 (deg) | S | relaxations | certified | MaxExcess | line points |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | Guaranteed | longestR | Infinity | 946 | 8394 | 8394 | 0 | 18.4 / 26.6 / 45.0 | 12 | 1.25E+07 | True | 0.0335 | 501 |
+| 0 | Guaranteed | longest | Infinity | 897 | 8394 | 8394 | 196 | 18.4 / 26.6 / 45.0 | 12 | 2.07E+07 | True | 0.0335 | 501 |
+| 1 | Guaranteed | longestR | Infinity | 425 | 10122 | 10122 | 0 | 8.0 / 25.2 / 35.3 | 12 | 1.58E+07 | True | 0.0321 | 577 |
+| 1 | Guaranteed | longest | Infinity | 309 | 10122 | 4956 | 92 | 8.0 / 25.2 / 35.3 | 12 | 8.4E+06 | True | 0.0375 | 577 |
+| 10 | Guaranteed | longestR | Infinity | 3181 | 69094 | 69094 | 0 | 5.6 / 5.7 / 20.8 | 12 | 1.34E+08 | False | 0.0694 | 2501 |
+| 10 | Guaranteed | longest | Infinity | 1800 | 69094 | 20536 | 235 | 5.6 / 5.7 / 20.8 | 12 | 4.36E+07 | False | 0.066 | 2501 |
+| 30 | Guaranteed | longestR | Infinity | 23499 | 350887 | 350887 | 0 | 1.9 / 1.9 / 7.6 | 12 | 6.95E+08 | False | 0.102 | 6137 |
+| 30 | Guaranteed | longest | Infinity | 7535 | 350887 | 64628 | 272 | 1.9 / 1.9 / 7.6 | 12 | 1.53E+08 | False | 0.0627 | 6137 |
+
