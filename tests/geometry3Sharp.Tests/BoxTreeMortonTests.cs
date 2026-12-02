@@ -170,5 +170,136 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(a, b);
             }
         }
+
+        // ---- #2125: isotropic Morton quantization & equal-code spatial fallback ----
+
+        static List<AxisAlignedBox3d> UniformAnisotropicBoxes(int n, double ex, double ey, double ez, double d, int seed)
+        {
+            var rand = new Random(seed);
+            var boxes = new List<AxisAlignedBox3d>(n);
+            double h = 0.5 * d;
+            for (int i = 0; i < n; ++i) {
+                double x = rand.NextDouble() * ex;
+                double y = rand.NextDouble() * ey;
+                double z = rand.NextDouble() * ez;
+                double hx = Math.Min(h, 0.5 * ex + 1e-15);
+                double hy = Math.Min(h, 0.5 * ey + 1e-15);
+                double hz = Math.Min(h, Math.Max(0.5 * ez, 1e-15));
+                boxes.Add(new AxisAlignedBox3d(x - hx, y - hy, z - hz, x + hx, y + hy, z + hz));
+            }
+            return boxes;
+        }
+
+        // 70% dense cluster in [0,10]^3 + 30% wide spread in [0,1e8]^3 -> distinct >= 0.25*n bypasses ranks() (#2125 Defect B).
+        static List<AxisAlignedBox3d> PartialCollapseBoxes(int n, int seed)
+        {
+            var rand = new Random(seed);
+            var boxes = new List<AxisAlignedBox3d>(n);
+            int dense = (n * 7) / 10;
+            for (int i = 0; i < n; ++i) {
+                if (i < dense) {
+                    double x = rand.NextDouble() * 10.0;
+                    double y = rand.NextDouble() * 10.0;
+                    double z = rand.NextDouble() * 10.0;
+                    boxes.Add(new AxisAlignedBox3d(x - 0.15, y - 0.15, z - 0.15, x + 0.15, y + 0.15, z + 0.15));
+                } else {
+                    double x = rand.NextDouble() * 1e8;
+                    double y = rand.NextDouble() * 1e8;
+                    double z = rand.NextDouble() * 1e8;
+                    boxes.Add(new AxisAlignedBox3d(x - 10, y - 10, z - 10, x + 10, y + 10, z + 10));
+                }
+            }
+            return boxes;
+        }
+
+        [Theory]
+        [InlineData("flat_plate", 65.0)]
+        [InlineData("planar_noise", 60.0)]
+        [InlineData("thin_rod", 260.0)]
+        [InlineData("partial_collapse", 150.0)]
+        public void AnisotropicAndPartialCollapse_VisitedNodesStayLocal(string kind, double maxAvgVisits)
+        {
+            const int n = 20000;
+            List<AxisAlignedBox3d> boxes;
+            if (kind == "flat_plate") boxes = UniformAnisotropicBoxes(n, 122, 122, 0.5, 1.5, 2);
+            else if (kind == "planar_noise") boxes = UniformAnisotropicBoxes(n, 100, 100, 1e-12, 1.0, 3);
+            else if (kind == "thin_rod") boxes = UniformAnisotropicBoxes(n, 170, 1, 1, 1.5, 4);
+            else boxes = PartialCollapseBoxes(n, 5);
+
+            var tree = new TriangleBoxTree(boxes);
+            Assert.True(tree.NodeCount <= n / 2 - 1 && tree.NodeCount <= tree.NodeCapacity);
+
+            int qCount = 400;
+            int span = kind == "partial_collapse" ? (n * 7) / 10 : n;
+            int step = span / qCount;
+            long totalVisits = 0;
+            var got = new List<int>(64);
+            for (int q = 0; q < qCount; ++q) {
+                AxisAlignedBox3d query = boxes[q * step];
+                totalVisits += tree.VisitedNodes(query);
+                if (q < 20) {
+                    got.Clear();
+                    tree.Query(query, got);
+                    var expected = Enumerable.Range(0, n).Where(i => closed_overlap(boxes[i], query)).ToList();
+                    Assert.Equal(expected, got.OrderBy(x => x).ToList());
+                }
+            }
+            double avgVisits = totalVisits / (double)qCount;
+            Assert.True(avgVisits <= maxAvgVisits, $"{kind}: avg visited nodes {avgVisits:F1} exceeded {maxAvgVisits:F1}");
+        }
+
+        [Fact]
+        public void AnisotropicAndPartialCollapse_ParallelMatchesSerialAndSimilarityInvariance()
+        {
+            List<AxisAlignedBox3d> flat = UniformAnisotropicBoxes(10000, 122, 122, 0.5, 1.5, 7);
+            List<AxisAlignedBox3d> collapsed = PartialCollapseBoxes(10000, 8);
+
+            // Serial == Parallel node-for-node on both regimes (including equal-code fallback at depth < TopDepth).
+            int saved = TriangleBoxTree.ParallelBuildFrom;
+            try {
+                foreach (var boxes in new[] { flat, collapsed }) {
+                    TriangleBoxTree.ParallelBuildFrom = int.MaxValue;
+                    var serial = new TriangleBoxTree(boxes);
+                    TriangleBoxTree.ParallelBuildFrom = 8192;
+                    var parallel = new TriangleBoxTree(boxes);
+                    Assert.True(serial.SameAs(parallel));
+                }
+            } finally {
+                TriangleBoxTree.ParallelBuildFrom = saved;
+            }
+
+            // Similarity.All(): exact query hits in every frame, and bit-identical tree topology/order under exact 2^k scaling.
+            var baseTree = new TriangleBoxTree(collapsed);
+            foreach (Similarity s in Similarity.All()) {
+                var xf = new List<AxisAlignedBox3d>(collapsed.Count);
+                for (int i = 0; i < collapsed.Count; ++i) {
+                    AxisAlignedBox3d b = collapsed[i];
+                    var tb = AxisAlignedBox3d.Empty;
+                    for (int c = 0; c < 8; ++c) {
+                        var corner = new Vector3d((c & 1) == 0 ? b.Min.x : b.Max.x, (c & 2) == 0 ? b.Min.y : b.Max.y, (c & 4) == 0 ? b.Min.z : b.Max.z);
+                        tb.Contain(s.Apply(corner));
+                    }
+                    xf.Add(tb);
+                }
+                var tree = new TriangleBoxTree(xf);
+                if (s.IsExact) {
+                    Assert.Equal(baseTree.NodeCount, tree.NodeCount);
+                    Assert.Equal(baseTree.Depth(), tree.Depth());
+                }
+                for (int q = 0; q < 20; ++q) {
+                    int idx = q * 100;
+                    var got = new List<int>();
+                    tree.Query(xf[idx], got);
+                    var expected = Enumerable.Range(0, xf.Count).Where(i => closed_overlap(xf[i], xf[idx])).ToList();
+                    Assert.Equal(expected, got.OrderBy(x => x).ToList());
+                    if (s.IsExact) {
+                        var baseGot = new List<int>();
+                        baseTree.Query(collapsed[idx], baseGot);
+                        Assert.Equal(baseGot, got);
+                        Assert.Equal(baseTree.VisitedNodes(collapsed[idx]), tree.VisitedNodes(xf[idx]));
+                    }
+                }
+            }
+        }
     }
 }
