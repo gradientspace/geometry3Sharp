@@ -437,9 +437,12 @@ namespace gs
         /// (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then stays uncertified
         /// (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified): at the points reached, or, without a first pass, with every
         /// line point uncertified and MaxExcess +infinity (UsedSteinerPoints 0). Where the certificate mesh ends uncertified and the budget did not
-        /// stop it, the certificate runs again on RefinedTerrain under the same budget (the work of both counts), stopping its doublings early
-        /// if a pass at S improves neither MaxExcess nor UncertifiedSegments over the certificate mesh at the same S (except on an uninformative
-        /// +infinity tie); its result is reported if it is certified or better, else the first one stays. Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
+        /// stop it, the certificate runs again on RefinedTerrain under the same budget (the work of both counts). As a heuristic, doubling on
+        /// RefinedTerrain stops early when M's MaxExcess at the same S is finite and RefinedTerrain at S improves neither MaxExcess nor
+        /// UncertifiedSegments over M (when M's MaxExcess at S is +infinity, doubling continues); where that heuristic fires, the result
+        /// remains on the safe side and keeps M's valid bound, though it may differ from a full unstopped fallback run if RefinedTerrain would
+        /// only have overtaken M at a later doubling. Otherwise its result is reported if it is certified or better, else the first one stays.
+        /// Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
         /// 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in 12.9 s (benchmarks/TerrainSafetySlope).
         /// NaN or negative is InvalidInput.
         /// </summary>
@@ -1167,12 +1170,13 @@ namespace gs
                     certify(mesh, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(mesh, true) : tree);
                     if (!second) { mMaxByS[S] = MaxExcess; mUncertByS[S] = UncertifiedSegments; }
                     if (Certified || 2L * S > MaxSteinerPoints || !fitsMesh(2 * S)) break;
-                    // On steep terrain RefinedTerrain has slivers and is already worse than M at the same Steiner
-                    // density (e.g. slope 30 at S=3: 0.294 vs 0.188, #2101); stop doubling the fallback instead of
-                    // spending S=6,12 on a coarser/sliver graph whose result will be discarded. Do not stop on an
-                    // uninformative (+Infinity, equal UncertifiedSegments) tie where both meshes saturated cutoff.
+                    // Heuristic (#2101): on steep terrain RefinedTerrain has slivers and is already worse than M at the
+                    // same Steiner density (e.g. slope 30 at S=3: 0.294 vs 0.188); stop doubling the fallback instead of
+                    // spending S=6,12 on a sliver graph whose result will be discarded. Do not stop while M's MaxExcess
+                    // at S is +Infinity (clamped at cutoff): the comparison says nothing there even if R has slightly
+                    // more uncertified segments at S.
                     if (second && mMaxByS.TryGetValue(S, out double mMaxAtS)
-                        && !(double.IsPositiveInfinity(MaxExcess) && double.IsPositiveInfinity(mMaxAtS) && UncertifiedSegments == mUncertByS[S])
+                        && MathUtil.IsFinite(mMaxAtS)
                         && !(MaxExcess < mMaxAtS) && UncertifiedSegments >= mUncertByS[S]) break;
                     if (!(CertifyRelaxations + relaxation_bound(2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
                 }

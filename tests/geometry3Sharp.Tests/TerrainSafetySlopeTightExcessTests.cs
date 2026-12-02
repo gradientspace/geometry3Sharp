@@ -180,6 +180,68 @@ namespace geometry3Sharp.Tests
             Assert.True(full.MinLineDistance >= full.SafetyDistance);
         }
 
+        // Coordinator review regression (#2116): 8 x 8 m ramp (slope 0.5) plus a sine bump (amplitude 0.8),
+        // SafetyDistance 2.5, ExcessTolerance 0.08, SteinerPoints 1, MaxSteinerPoints 8. At S0 = 1 both M and R have
+        // MaxExcess = +Infinity and R has MORE uncertified segments than M; yet after doubling to S = 8, R ends ahead
+        // of M (fewer uncertified segments) and must be reported bit-identically to the full RefinedTerrain run.
+        [Fact]
+        public void Fallback_ContinuesWhenMIsInfiniteAndRBehindAtS0_MatchesFullRefinedRun()
+        {
+            const int n = 8;
+            var terrain = new DMesh3();
+            var id = new int[n + 1, n + 1];
+            Func<double, double, double> zAt = (x, y) => 0.5 * x + 0.8 * Math.Sin(2.0 * x) * Math.Sin(2.0 * y);
+            for (int j = 0; j <= n; ++j)
+                for (int i = 0; i <= n; ++i) id[i, j] = terrain.AppendVertex(new Vector3d(i, j, zAt(i, j)));
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    terrain.AppendTriangle(id[i, j], id[i + 1, j], id[i + 1, j + 1]);
+                    terrain.AppendTriangle(id[i, j], id[i + 1, j + 1], id[i, j + 1]);
+                }
+            var crest = new List<Vector3d> {
+                new Vector3d(2.0, 2.0, zAt(2.0, 2.0)),
+                new Vector3d(6.0, 5.0, zAt(6.0, 5.0))
+            };
+            Func<int, bool, bool, TerrainSafetyLines> make = (maxS, onR, skipFallback) => new TerrainSafetyLines(terrain, new[] { crest }, 2.5) {
+                Mode = TerrainSafetyLines.Modes.Guaranteed,
+                Tolerance = 0.01,
+                ExcessTolerance = 0.08,
+                SteinerPoints = 1,
+                MaxSteinerPoints = maxS,
+                CertifyOnRefinedTerrainForTests = onR,
+                SkipRefinedTerrainFallbackForTests = skipFallback
+            };
+
+            // Precondition at S0 = 1: M's MaxExcess is +Infinity and R has strictly more uncertified segments than M.
+            var m1 = make(1, false, true);
+            Assert.True(m1.Compute(), m1.Error);
+            var r1 = make(1, true, true);
+            Assert.True(r1.Compute(), r1.Error);
+            Assert.NotSame(m1.RefinedTerrain, m1.CertificateMesh);
+            Assert.True(double.IsPositiveInfinity(m1.MaxExcess));
+            Assert.True(r1.UncertifiedSegments > m1.UncertifiedSegments,
+                $"Expected R behind M at S=1 (R={r1.UncertifiedSegments}, M={m1.UncertifiedSegments})");
+
+            // At MaxSteinerPoints = 8, R overtakes M; the default path must not stop at S = 1 and must match full R bit-for-bit.
+            var m8 = make(8, false, true);
+            Assert.True(m8.Compute(), m8.Error);
+            var r8 = make(8, true, true);
+            Assert.True(r8.Compute(), r8.Error);
+            Assert.True(r8.UncertifiedSegments < m8.UncertifiedSegments,
+                $"Expected R ahead of M at S=8 (R={r8.UncertifiedSegments}, M={m8.UncertifiedSegments})");
+
+            var full = make(8, false, false);
+            Assert.True(full.Compute(), full.Error);
+            Assert.Same(full.RefinedTerrain, full.CertificateMesh);
+            Assert.Equal(r8.UsedSteinerPoints, full.UsedSteinerPoints);
+            Assert.Equal(r8.UncertifiedSegments, full.UncertifiedSegments);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(r8.MaxExcess), BitConverter.DoubleToInt64Bits(full.MaxExcess));
+            Assert.Equal(r8.Excess.Count, full.Excess.Count);
+            for (int i = 0; i < r8.Excess.Count; ++i)
+                Assert.Equal(r8.Excess[i].Select(BitConverter.DoubleToInt64Bits), full.Excess[i].Select(BitConverter.DoubleToInt64Bits));
+            Assert.True(full.MinLineDistance >= full.SafetyDistance);
+        }
+
         static readonly Lazy<TerrainSafetyLines> InvarianceRef = new Lazy<TerrainSafetyLines>(() => {
             var one = SlopeSafety(Similarity.Identity, 10, 30, 3.5, 0.05, maxSteiner: 6);
             Assert.True(one.Compute(), one.Error);

@@ -151,7 +151,7 @@ Where the time went on slope 30 at `ExcessTolerance` 0.05 (before #2101, 67.5 s 
 
 Two changes:
 1. `certify()` caches vertex positions, lazily caches touched edges' Steiner positions and adjacency and touched triangles' vertex/edge triples, uses a packed 4-ary indexed min-heap (`IndexedMinHeap`, zero duplicate entries, bit-identical tie-breaking), precomputes the squared cutoff bound, and skips the already-relaxed shared edge on the twin triangle.
-2. When `M` ends uncertified and the fallback runs on `RefinedTerrain`, doubling stops if pass `S` on `RefinedTerrain` improves neither `MaxExcess` nor `UncertifiedSegments` over `M` at the same `S`.
+2. When `M` ends uncertified and the fallback runs on `RefinedTerrain`, as a heuristic doubling stops if `M`'s `MaxExcess` at `S` is finite and pass `S` on `RefinedTerrain` improves neither `MaxExcess` nor `UncertifiedSegments` over `M` at the same `S` (when `M`'s `MaxExcess` at `S` is `+Infinity`, doubling continues).
 
 5 alternating runs on `dotnet run -c Release --project benchmarks/TerrainSafetySlope -- 30 longest inf 0.05` (this VM, `origin/master` `4ed043ba` vs after #2101):
 
