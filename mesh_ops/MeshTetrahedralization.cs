@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using g3;
 
@@ -616,7 +617,12 @@ namespace gs
 
         /// <summary> (tests/diagnostics) fast read-only DFS preview + branch-and-bound + parallel ring evaluation; false runs the legacy Insert/UndoLastInsert path </summary>
         internal bool UseFastRefiner = true;
-        /// <summary> (tests/diagnostics) internal Stage-1 refinement work counters from the last Compute() </summary>
+        /// <summary>
+        /// (tests/diagnostics) internal Stage-1 refinement work counters from the last Compute().
+        /// Under parallel execution (MaxThreads != 1), Pass 2 CavityCalls / CavitySizeTotal / InSphereCallsTotal
+        /// can vary slightly with thread scheduling because lock-free sharedBestBits pruning is timing-dependent
+        /// (the resulting TetMesh3 and Counts remain bit-for-bit deterministic).
+        /// </summary>
         internal RefinerWorkStats LastWorkStats;
 
         internal struct RefinerWorkStats
@@ -772,13 +778,22 @@ namespace gs
                     nextVertex = new int[Math.Max(64, initialVertices * 2)];
                 }
 
+                static int Pow2Exp(double v)
+                {
+                    long bits = BitConverter.DoubleToInt64Bits(v);
+                    int biased = (int)((bits >> 52) & 0x7FFL);
+                    if (biased != 0) return biased - 1023;
+                    long sbits = BitConverter.DoubleToInt64Bits(v * 18014398509481984.0); // 2^54
+                    return (int)((sbits >> 52) & 0x7FFL) - 1023 - 54;
+                }
+
                 public static FloorVertexGrid TryCreate(Delaunay3 dt, double floor)
                 {
                     if (!(floor > 0) || double.IsInfinity(floor)) return null;
                     Vector3d origin = dt.Box.Min;
                     Vector3d span = dt.Box.Max - origin;
                     if (!span.IsFinite) return null;
-                    int exp = Delaunay3.Pow2Exp(floor) + 2;
+                    int exp = Pow2Exp(floor) + 2;
                     double maxCells = ExactPoint3.ScaleB(span.MaxAbs, -exp);
                     if (!(maxCells >= 0 && maxCells < 5e8)) return null;
                     int nv = dt.VertexCount;
@@ -1102,6 +1117,28 @@ namespace gs
                 bestCavity.AddRange(src);
             }
 
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal static bool Pass2CanSkipSerial(int best, double bestQ, int k, double ub)
+                => best >= 0 && (ub < bestQ || (ub == bestQ && k > best));
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal static bool Pass2SerialAbortStrictLess(int best, int k)
+                => best >= 0 && k < best;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal static bool Pass2CanSkipParallel(double curBest, double ub)
+                => ub < curBest;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal static bool Pass2BeatsBest(int best, double bestQ, int k, double q)
+                => best < 0 || q > bestQ || (q == bestQ && k < best);
+
+            internal static int Pass2SortCompare((int k, double ub, int c0) a, (int k, double ub, int c0) b)
+            {
+                int cmp = b.ub.CompareTo(a.ub);
+                return cmp != 0 ? cmp : a.k.CompareTo(b.k);
+            }
+
             void split_tet_fast(int c)
             {
                 sizeCause = SizeAt != null && !shape_bad(c);
@@ -1197,7 +1234,7 @@ namespace gs
                             accept(true);
                             return;
                         }
-                        if (q > bestQ || (q == bestQ && (best < 0 || k < best))) {
+                        if (Pass2BeatsBest(best, bestQ, k, q)) {
                             bestQ = q; best = k;
                             save_best_cavity(sc0.Cavity);
                         }
@@ -1293,7 +1330,7 @@ namespace gs
                                     accept(true);
                                     return;
                                 }
-                                if (r.MinDihedral > bestQ || (r.MinDihedral == bestQ && (best < 0 || k < best))) {
+                                if (Pass2BeatsBest(best, bestQ, k, r.MinDihedral)) {
                                     bestQ = r.MinDihedral; best = k;
                                     save_best_cavity(ringCavities[idx]);
                                 }
@@ -1308,25 +1345,22 @@ namespace gs
                 // Pass 2 (only reached when no candidate reached sliver): branch-and-bound over Pass-1 dihedral-aborted ring candidates
                 // in descending upper-bound order (tie-broken by ascending k), pruning any candidate whose UB cannot beat (bestQ, best).
                 if (pass2.Count > 0) {
-                    pass2.Sort((a, b) => {
-                        int cmp = b.ub.CompareTo(a.ub);
-                        return cmp != 0 ? cmp : a.k.CompareTo(b.k);
-                    });
+                    pass2.Sort(Pass2SortCompare);
                     // Count active prefix whose upper bound can still beat or tie (bestQ, best).
                     int active = 0;
                     for (int pi = 0; pi < pass2.Count; ++pi) {
                         var (k, ub, _) = pass2[pi];
-                        if (best >= 0 && (ub < bestQ || (ub == bestQ && k > best))) break;
+                        if (Pass2CanSkipSerial(best, bestQ, k, ub)) break;
                         active = pi + 1;
                     }
                     if (workerTeam == null || active < 2) {
                         for (int pi = 0; pi < active; ++pi) {
                             var (k, ub, hintC0) = pass2[pi];
-                            if (best >= 0 && (ub < bestQ || (ub == bestQ && k > best)))
+                            if (Pass2CanSkipSerial(best, bestQ, k, ub))
                                 continue;
                             Vector3d p = candidates[k];
                             bool canAbort = allow_early_abort(p);
-                            bool strictLess = best >= 0 && k < best;
+                            bool strictLess = Pass2SerialAbortStrictLess(best, k);
                             double abortThr = best >= 0 ? bestQ : -1.0;
                             // Pass 2 does not double-count trial_insertions (already counted in Pass 1) and never mutates dt.RngState.
                             Delaunay3.PreviewStatus res = dt.TryPreviewRefinementInsertReadOnly(
@@ -1341,7 +1375,7 @@ namespace gs
                                 anySurface = true;
                             } else if (res == Delaunay3.PreviewStatus.Ready) {
                                 double q = sc0.MinDihedral;
-                                if (best < 0 || q > bestQ || (q == bestQ && k < best)) {
+                                if (Pass2BeatsBest(best, bestQ, k, q)) {
                                     bestQ = q; best = k;
                                     save_best_cavity(sc0.Cavity);
                                 }
@@ -1355,7 +1389,7 @@ namespace gs
                         workerTeam.For(active, (pi, workerId) => {
                             var (k, ub, hintC0) = pass2[pi];
                             double curBest = BitConverter.Int64BitsToDouble(Volatile.Read(ref sharedBestBits));
-                            if (ub < curBest) {
+                            if (Pass2CanSkipParallel(curBest, ub)) {
                                 ringResults[pi] = new RingEvalResult { Status = Delaunay3.PreviewStatus.Aborted };
                                 return;
                             }
@@ -1399,7 +1433,7 @@ namespace gs
                                 anySurface = true;
                             } else if (r.Status == Delaunay3.PreviewStatus.Ready) {
                                 int k = pass2[pi].k;
-                                if (best < 0 || r.MinDihedral > bestQ || (r.MinDihedral == bestQ && k < best)) {
+                                if (Pass2BeatsBest(best, bestQ, k, r.MinDihedral)) {
                                     bestQ = r.MinDihedral; best = k;
                                     save_best_cavity(ringCavities[pi]);
                                 }

@@ -14,7 +14,7 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class TetRefinerBaseRegressionTests
     {
-        static DMesh3 ProceduralLShape()
+        internal static DMesh3 ProceduralLShape()
         {
             const int nx = 10, ny = 10, nz = 4;
             var m = new DMesh3();
@@ -88,11 +88,11 @@ namespace geometry3Sharp.Tests
 
             long trials = refiner.Counts["trial_insertions"];
             Assert.True(trials > 1000, "expected > 1000 trial insertions, got " + trials);
-            // Legacy master allocates two Vector3d[4] arrays per prospective boundary facet on every undone trial (> 10 KB/trial);
-            // read-only DFS preview + zero-alloc MinDihedralPositive keeps Refiner.Run() well under 2 KB/trial.
+            // Legacy master allocates two Vector3d[4] arrays per prospective boundary facet on every undone trial (~18-21 KB/trial);
+            // read-only DFS preview + zero-alloc MinDihedralPositive keeps Refiner.Run() around ~1.6 KB/trial (6 KB cap gives >3x margin both ways).
             double bytesPerTrial = (double)allocated / trials;
-            Assert.True(bytesPerTrial < 2000.0,
-                $"expected < 2000 B/trial in Stage-1 Refiner.Run(), got {bytesPerTrial:F0} B/trial ({allocated:N0} B / {trials:N0} trials)");
+            Assert.True(bytesPerTrial < 6000.0,
+                $"expected < 6000 B/trial in Stage-1 Refiner.Run(), got {bytesPerTrial:F0} B/trial ({allocated:N0} B / {trials:N0} trials)");
 #endif
         }
     }

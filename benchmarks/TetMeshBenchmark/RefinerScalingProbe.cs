@@ -118,8 +118,16 @@ static class RefinerScalingProbe
         if (ras.Count == 0) ras.AddRange(new[] { 200.0, 300.0, 400.0 });
         DMesh3 lshape = ProceduralLShape();
         Console.WriteLine("ProcessorCount=" + Environment.ProcessorCount);
-        // JIT warmup
-        new MeshTetrahedralization(lshape) { RelativeAlpha = 40, RelativeOffset = 600, Improve = true }.Compute();
+        // JIT + WorkerTeam warmup on the exact LocalDev1 path so the first timed row has no cold-start bias
+        double warmDiag = lshape.CachedBounds.DiagonalLength;
+        new MeshTetrahedralization(lshape) {
+            RelativeAlpha = 40,
+            RelativeOffset = 600,
+            MaxSurfaceDeviation = warmDiag / (3.75 * 40),
+            LocalAlphaPasses = 1,
+            Improve = true,
+            MaxThreads = 0
+        }.Compute();
 
         int exit = 0;
         foreach (double ra in ras) {

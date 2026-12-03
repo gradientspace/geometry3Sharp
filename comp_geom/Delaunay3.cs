@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 
@@ -189,7 +190,7 @@ namespace g3
         const double FastScaleMin = 6.223015277861142e-61; // 2^-200
         const double FastScaleMax = 1.6069380442589903e60; // 2^200
 
-        internal static int Pow2Exp(double v)
+        static int Pow2Exp(double v)
         {
             long bits = BitConverter.DoubleToInt64Bits(v);
             int biased = (int)((bits >> 52) & 0x7FFL);
@@ -199,7 +200,7 @@ namespace g3
             return (int)((sbits >> 52) & 0x7FFL) - 1023 - 54;
         }
 
-        internal static Vector3d ScaleVec(Vector3d v, int n)
+        static Vector3d ScaleVec(Vector3d v, int n)
         {
             return new Vector3d(ExactPoint3.ScaleB(v.x, n), ExactPoint3.ScaleB(v.y, n), ExactPoint3.ScaleB(v.z, n));
         }
@@ -658,12 +659,9 @@ namespace g3
                 int c = cavity[k];
                 for (int i = 0; i < 4; ++i) {
                     int n = cn[4 * c + i];
-                    if (n >= 0 && mark[n] != markValue) {
-                        LastInSphereCalls++;
-                        if (InCircumsphere(n, p, vertices.Count) > 0) {
-                            mark[n] = markValue;
-                            cavity.Add(n);
-                        }
+                    if (n >= 0 && mark[n] != markValue && InCircumsphere(n, p, vertices.Count) > 0) {
+                        mark[n] = markValue;
+                        cavity.Add(n);
                     }
                 }
             }
@@ -681,10 +679,8 @@ namespace g3
                         Vector3d a = vertices[cv[4 * c + FacetIndices[i, 0]]], b = vertices[cv[4 * c + FacetIndices[i, 1]]],
                             d = vertices[cv[4 * c + FacetIndices[i, 2]]];
                         if (ExactPredicates.Orient3d(a, b, d, p) >= 0) {
-                            if (n < 0) {
-                                LastCavitySize = cavity.Count;
+                            if (n < 0)
                                 return InsertResult.Outside;
-                            }
                             mark[n] = markValue;
                             cavity.Add(n);
                             grown = true;
@@ -694,11 +690,16 @@ namespace g3
                 }
                 if (!grown)
                     break;
-                LastStarGrows++;
             }
+            // every vertex of the cavity must stay (on its boundary)
             LastCavitySize = cavity.Count;
             LastBoundarySize = boundary.Count;
-            // every vertex of the cavity must stay (on its boundary)
+            int inSph = cavity.Count;
+            for (int k = 0; k < boundary.Count; ++k) {
+                var bf = boundary[k];
+                if (cn[4 * bf.cell + bf.facet] >= 0) inSph++;
+            }
+            LastInSphereCalls = inSph;
             if (vmark.Length < vertices.Count + 1)
                 Array.Resize(ref vmark, Math.Max(vertices.Count + 1, 2 * vmark.Length));
             if (++vmarkValue == int.MaxValue) {
@@ -713,12 +714,10 @@ namespace g3
                 }
             foreach (int c in cavity)
                 for (int i = 0; i < 4; ++i)
-                    if (vmark[cv[4 * c + i]] != vmarkValue)
-                        return InsertResult.Failed;
+                    if (vmark[cv[4 * c + i]] != vmarkValue) return InsertResult.Failed;
             // the nearest vertex of p is a vertex of its conflict region
             foreach (int v in boundaryVerts)
-                if (WithinSeparation(vertices[v], p, minSeparation))
-                    return InsertResult.TooClose;
+                if (WithinSeparation(vertices[v], p, minSeparation)) return InsertResult.TooClose;
 
             if (support) {
                 undoVertex = vertices.Count; undoMaxCell = maxCell; undoLastCell = lastCell; undoRng = insertRng;
@@ -975,8 +974,9 @@ namespace g3
                     }
                 }
                 // (c, i) has n < 0 or smark[n] == markOut: in an unperturbed exact Delaunay triangulation,
-                // Orient3d(fa, fb, fd, p) < 0 holds automatically (docs/design/ALPHA_WRAP_ROUNDS.md section 6),
-                // so ExactPredicates.Orient3d is only checked defensively when floating-point volume <= 0.
+                // Orient3d(fa, fb, fd, p) < 0 holds automatically (lemma_exact_delaunay_cavity_always_star_shaped in
+                // tools/Z3Pilot/delaunay3_cospherical.py), so ExactPredicates.Orient3d is only checked defensively
+                // when floating-point volume <= 0.
                 Vector3d fa = vertices[cv[c4 + FacetIndices[i, 0]]], fb = vertices[cv[c4 + FacetIndices[i, 1]]],
                     fd = vertices[cv[c4 + FacetIndices[i, 2]]];
                 if (checkDih && !needStarRepair) {
@@ -1121,6 +1121,7 @@ namespace g3
             int markBfs = ++markValue;
             for (int k = 0; k < cavityCells.Count; ++k)
                 mark[cavityCells[k]] = markIn;
+            Debug.Assert(mark[c0] == markIn, "c0 must be in cavityCells");
 
             cavity.Clear();
             boundary.Clear();

@@ -19,31 +19,7 @@ namespace geometry3Sharp.Tests
         readonly ReferenceRun fixture;
         public TetRefinerFastPreviewTests(ReferenceRun f) { fixture = f; }
 
-        internal static DMesh3 ProceduralLShape()
-        {
-            const int nx = 10, ny = 10, nz = 4;
-            var m = new DMesh3();
-            var vid = new Dictionary<(int, int, int), int>();
-            int V(int x, int y, int z)
-            {
-                if (!vid.TryGetValue((x, y, z), out int id)) { id = m.AppendVertex(new Vector3d(x, y, z)); vid[(x, y, z)] = id; }
-                return id;
-            }
-            void Quad(int a, int b, int c, int d) { m.AppendTriangle(a, b, c); m.AppendTriangle(a, c, d); }
-            bool S(int x, int y, int z) => x >= 0 && x < nx && y >= 0 && y < ny && z >= 0 && z < nz && !(x >= 5 && y >= 5);
-            for (int x = 0; x < nx; ++x)
-                for (int y = 0; y < ny; ++y)
-                    for (int z = 0; z < nz; ++z) {
-                        if (!S(x, y, z)) continue;
-                        if (!S(x - 1, y, z)) Quad(V(x, y, z), V(x, y, z + 1), V(x, y + 1, z + 1), V(x, y + 1, z));
-                        if (!S(x + 1, y, z)) Quad(V(x + 1, y, z), V(x + 1, y + 1, z), V(x + 1, y + 1, z + 1), V(x + 1, y, z + 1));
-                        if (!S(x, y - 1, z)) Quad(V(x, y, z), V(x + 1, y, z), V(x + 1, y, z + 1), V(x, y, z + 1));
-                        if (!S(x, y + 1, z)) Quad(V(x, y + 1, z), V(x, y + 1, z + 1), V(x + 1, y + 1, z + 1), V(x + 1, y + 1, z));
-                        if (!S(x, y, z - 1)) Quad(V(x, y, z), V(x, y + 1, z), V(x + 1, y + 1, z), V(x + 1, y, z));
-                        if (!S(x, y, z + 1)) Quad(V(x, y, z + 1), V(x + 1, y, z + 1), V(x + 1, y + 1, z + 1), V(x, y + 1, z + 1));
-                    }
-            return m;
-        }
+        internal static DMesh3 ProceduralLShape() => TetRefinerBaseRegressionTests.ProceduralLShape();
 
         static MeshTetrahedralization MakeLShape(DMesh3 mesh, double ra, bool localDev, bool improve, int maxThreads, bool fastRefiner)
         {
@@ -357,6 +333,195 @@ namespace geometry3Sharp.Tests
                     Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(got));
                 }
             }
+        }
+
+        static double NextUp(double x)
+        {
+            if (double.IsNaN(x) || double.IsPositiveInfinity(x)) return x;
+            if (x == 0.0) return double.Epsilon;
+            long bits = BitConverter.DoubleToInt64Bits(x);
+            return BitConverter.Int64BitsToDouble(x > 0 ? bits + 1 : bits - 1);
+        }
+
+        static double NextDown(double x)
+        {
+            if (double.IsNaN(x) || double.IsNegativeInfinity(x)) return x;
+            if (x == 0.0) return -double.Epsilon;
+            long bits = BitConverter.DoubleToInt64Bits(x);
+            return BitConverter.Int64BitsToDouble(x > 0 ? bits - 1 : bits + 1);
+        }
+
+        [Fact]
+        public void MinDihedralPositive_MatchesMeasureBitForBit_RandomTetsNearCapBoundary()
+        {
+            // Exercises TanCapSq cutoff right around exactMin (1 ULP, +/-1e-9, +/-1e-6, +1e-4, +1e-3) across 64 random tets
+            // including slivers, needles, and extreme power-of-two scales so any downward shift of TanCapSq fails immediately.
+            var rng = new Random(212003);
+            double[] scales = { 1.0, ExactPoint3.ScaleB(1.0, -100), ExactPoint3.ScaleB(1.0, 100) };
+            int tested = 0;
+            while (tested < 64) {
+                double s = scales[tested % scales.Length];
+                double zScale = (tested % 4 == 0) ? 1e-3 : (tested % 4 == 1 ? 0.05 : 1.0);
+                Vector3d RandPt(double zs) => s * new Vector3d(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, (rng.NextDouble() * 2 - 1) * zs);
+                Vector3d a = RandPt(1.0), b = RandPt(1.0), c = RandPt(1.0), d = RandPt(zScale);
+                int o = ExactPredicates.Orient3d(a, b, c, d);
+                if (o == 0) continue;
+                if (o < 0) (b, c) = (c, b);
+                if (!TetMeshQuality.Measure(a, b, c, d, out _, out double exactMin, out _)) continue;
+                if (!(exactMin > 0 && exactMin < 89.0)) continue;
+
+                double[] caps = {
+                    exactMin,
+                    NextUp(exactMin),
+                    NextDown(exactMin),
+                    exactMin + 1e-9,
+                    Math.Max(0.0, exactMin - 1e-9),
+                    exactMin + 1e-6,
+                    Math.Max(0.0, exactMin - 1e-6),
+                    exactMin + 1e-4,
+                    exactMin + 1e-3,
+                    exactMin + 1e-2,
+                    0.0, 10.0, 60.0, 89.0, 90.0, 180.0, double.PositiveInfinity
+                };
+                foreach (double cap in caps) {
+                    double got = TetMeshQuality.MinDihedralPositive(a, b, c, d, cap, TetMeshQuality.TanCapSq(cap), out _);
+                    double expected = exactMin < cap ? exactMin : cap;
+                    Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(got));
+                }
+                tested++;
+            }
+        }
+
+        [Fact]
+        public void Pass2SelectionAndPruning_TieBreakingMatchesBruteForce_SerialAndEveryParallelOrder()
+        {
+            // Synthetic (k, ub, q) cases with exact dihedral ties, covering both:
+            //   - serial Pass 2 strictLess (k < best must NOT abort on q == bestQ; k > best CAN abort on q <= bestQ)
+            //   - parallel Pass 2 pruning (ub < curBest must NOT skip ub == curBest so smaller tied k survives)
+            var cases = new List<(int initBest, double initBestQ, (int k, double ub, double q)[] items)> {
+                // Direct tie where larger k has higher ub, finishes first in parallel, and sets sharedBest = 8.0;
+                // smaller k has ub == q == 8.0 and must NOT be pruned by Pass2CanSkipParallel.
+                (-1, -1.0, new[] { (5, 9.0, 8.0), (2, 8.0, 8.0), (7, 8.0, 8.0) }),
+                // Initial best from Pass 1 at k=5, bestQ=8.0; Pass 2 has k=2 with ub=8.5, q=8.0 (strictLess MUST be true!).
+                (5, 8.0, new[] { (2, 8.5, 8.0), (8, 9.0, 7.5), (1, 8.0, 8.0) }),
+                // Multiple exact ties with identical ub == q == 6.5; smallest k (1) must always win.
+                (-1, -1.0, new[] { (9, 6.5, 6.5), (4, 6.5, 6.5), (1, 6.5, 6.5), (6, 6.5, 6.5) }),
+                // Pass-1 winner k=3 ties Pass-2 k=6 (k=3 keeps tie) and beats Pass-2 k=2 only if q is lower.
+                (3, 7.0, new[] { (6, 7.0, 7.0), (2, 7.0, 6.9), (1, 7.0, 7.0) }),
+                // Higher ub drops to a lower q, while lower ub ties a middle candidate with smaller k.
+                (-1, -1.0, new[] { (10, 12.0, 5.0), (8, 9.0, 7.5), (3, 7.5, 7.5), (6, 8.0, 7.5) })
+            };
+
+            // Add 40 seeded random tie-heavy synthetic cases (small discrete dihedral grid so exact ties happen constantly).
+            var rng = new Random(212002);
+            double[] grid = { 1.0, 2.5, 4.0, 5.5, 7.0, 8.5, 9.5 };
+            for (int c = 0; c < 40; ++c) {
+                int initBest = rng.Next(2) == 0 ? -1 : rng.Next(0, 12);
+                double initBestQ = initBest < 0 ? -1.0 : grid[rng.Next(grid.Length)];
+                int n = rng.Next(2, 10);
+                var usedK = new HashSet<int>();
+                if (initBest >= 0) usedK.Add(initBest);
+                var items = new (int k, double ub, double q)[n];
+                for (int i = 0; i < n; ++i) {
+                    int k;
+                    do { k = rng.Next(1, 29); } while (!usedK.Add(k));
+                    int qi = rng.Next(grid.Length);
+                    int ubi = rng.Next(qi, grid.Length); // valid upper bound: ub >= q
+                    items[i] = (k, grid[ubi], grid[qi]);
+                }
+                cases.Add((initBest, initBestQ, items));
+            }
+
+            foreach (var (initBest, initBestQ, items) in cases) {
+                // Brute-force reference: maximize q, break exact ties by smallest k.
+                int expBest = initBest;
+                double expQ = initBestQ;
+                foreach (var (k, ub, q) in items) {
+                    Assert.True(ub >= q);
+                    if (expBest < 0 || q > expQ || (q == expQ && k < expBest)) { expBest = k; expQ = q; }
+                }
+
+                // Build sorted pass2 list and active prefix exactly as split_tet_fast does.
+                var pass2 = items.Select(x => (x.k, x.ub, 0)).ToList();
+                var qByK = items.ToDictionary(x => x.k, x => x.q);
+                pass2.Sort(MeshTetrahedralization.Refiner.Pass2SortCompare);
+                int active = 0;
+                for (int pi = 0; pi < pass2.Count; ++pi) {
+                    if (MeshTetrahedralization.Refiner.Pass2CanSkipSerial(initBest, initBestQ, pass2[pi].k, pass2[pi].ub)) break;
+                    active = pi + 1;
+                }
+
+                // 1) Serial Pass 2 using the exact production predicates.
+                int serBest = initBest;
+                double serQ = initBestQ;
+                for (int pi = 0; pi < active; ++pi) {
+                    int k = pass2[pi].k;
+                    double ub = pass2[pi].ub;
+                    if (MeshTetrahedralization.Refiner.Pass2CanSkipSerial(serBest, serQ, k, ub)) continue;
+                    bool strictLess = MeshTetrahedralization.Refiner.Pass2SerialAbortStrictLess(serBest, k);
+                    double abortThr = serBest >= 0 ? serQ : -1.0;
+                    double q = qByK[k];
+                    bool aborted = strictLess ? (q < abortThr) : (q <= abortThr);
+                    if (!aborted && MeshTetrahedralization.Refiner.Pass2BeatsBest(serBest, serQ, k, q)) {
+                        serBest = k; serQ = q;
+                    }
+                }
+                Assert.Equal(expBest, serBest);
+                Assert.Equal(expQ, serQ);
+
+                // 2) Parallel Pass 2 under adversarial worker completion orders:
+                //    ascending pi, descending pi, and descending k (largest k finishes first and raises sharedBest!).
+                var schedules = new List<int[]> {
+                    Enumerable.Range(0, active).ToArray(),
+                    Enumerable.Range(0, active).Reverse().ToArray(),
+                    Enumerable.Range(0, active).OrderByDescending(pi => pass2[pi].k).ToArray()
+                };
+                foreach (int[] sched in schedules) {
+                    double sharedBest = initBest >= 0 ? initBestQ : -1.0;
+                    var ready = new bool[active];
+                    var readyQ = new double[active];
+                    foreach (int pi in sched) {
+                        int k = pass2[pi].k;
+                        double ub = pass2[pi].ub;
+                        double curBest = sharedBest;
+                        if (MeshTetrahedralization.Refiner.Pass2CanSkipParallel(curBest, ub)) continue;
+                        double q = qByK[k];
+                        // Parallel Pass 2 uses strict '<' abort in TryPreviewRefinementInsertReadOnly.
+                        if (q < curBest) continue;
+                        ready[pi] = true;
+                        readyQ[pi] = q;
+                        if (q > sharedBest) sharedBest = q;
+                    }
+                    int parBest = initBest;
+                    double parQ = initBestQ;
+                    for (int pi = 0; pi < active; ++pi) {
+                        if (!ready[pi]) continue;
+                        int k = pass2[pi].k;
+                        if (MeshTetrahedralization.Refiner.Pass2BeatsBest(parBest, parQ, k, readyQ[pi])) {
+                            parBest = k; parQ = readyQ[pi];
+                        }
+                    }
+                    Assert.Equal(expBest, parBest);
+                    Assert.Equal(expQ, parQ);
+                }
+            }
+
+            // 3) Direct Delaunay3.TryPreviewRefinementInsertReadOnly exact-tie check: abortStrictLess = true keeps tie, false aborts it.
+            var dt = new Delaunay3(new AxisAlignedBox3d(new Vector3d(-2, -2, -2), new Vector3d(2, 2, 2))) { RefinementSupport = true };
+            foreach (int c in dt.CellIndices()) dt.SetCellLabel(c, 1);
+            int hint = dt.CellIndices().First();
+            Vector3d pt = new Vector3d(0.1, 0.2, 0.3);
+            var sc = new Delaunay3.PreviewScratch();
+            int noStop = int.MaxValue;
+            long noShared = BitConverter.DoubleToInt64Bits(-1.0);
+            Assert.Equal(Delaunay3.PreviewStatus.Ready,
+                dt.TryPreviewRefinementInsertReadOnly(pt, hint, 0.0, 1, true, 90.0, -1.0, false, dt.RngState, sc, ref noStop, 0, ref noShared));
+            double exactDih = sc.MinDihedral;
+            Assert.True(exactDih > 0 && exactDih < 90.0);
+            Assert.Equal(Delaunay3.PreviewStatus.Ready,
+                dt.TryPreviewRefinementInsertReadOnly(pt, hint, 0.0, 1, true, 90.0, exactDih, true, dt.RngState, sc, ref noStop, 0, ref noShared));
+            Assert.Equal(Delaunay3.PreviewStatus.DihedralBelowAbort,
+                dt.TryPreviewRefinementInsertReadOnly(pt, hint, 0.0, 1, true, 90.0, exactDih, false, dt.RngState, sc, ref noStop, 0, ref noShared));
         }
 
         [Fact]
