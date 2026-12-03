@@ -2,7 +2,8 @@ name: Coverage
 
 # Changed-line coverage gate (docs/QA.md 2.6, tools/changed_line_coverage.py), run cyclically instead of on every PR (owner
 # decision 2026-11-10: coverlet makes the suites about 3x slower, a PR run would cost more than an hour of runner time).
-# Every night on master it checks the lines changed since the last evaluated run; it names the pull request that introduced
+# Once a week on master (owner 2026-12-03, it was nightly: a daily run was red every day on lines nobody cleared, docs/qa/ci-and-gates.md
+# 2.16) it checks the lines changed since the last evaluated run, so a week of changes; it names the pull request that introduced
 # each uncovered line and fails the run when there are any. It blocks no PR: the uncovered lines become follow-up work.
 # On demand (workflow_dispatch, optional `ref`) it checks a branch against the last evaluated master run.
 on:
@@ -14,7 +15,7 @@ on:
       - 'tools/changed_line_coverage.py'
       - 'tools/coverage/**'
   schedule:
-    - cron: '41 3 * * *'
+    - cron: '41 3 * * 1'     # Mondays 03:41 UTC (04:41 Berlin in winter): the week's changes, weekly since 2026-12-03
   workflow_dispatch:
     inputs:
       ref:
@@ -22,7 +23,7 @@ on:
         required: false
         default: ''
       force:
-        description: 'Run although a daily run of today already ran or is running (the schedule guard)'
+        description: 'Run although a plain run of today already ran or is running (the schedule guard)'
         type: boolean
         default: false
 
@@ -40,8 +41,8 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
-  # Runs once a day although two things start it (docs/QA.md, "Scheduled runs"): the external dispatcher at a fixed time and the
-  # cron line as the fallback. Skips when an earlier plain daily run of today is under way or green (tools/schedule_guard.py).
+  # Runs once per scheduled day although two things can start it (docs/QA.md, "Scheduled runs"): a dispatcher at a fixed time and
+  # the cron line as the fallback. Skips when an earlier plain run of the same day is under way or green (tools/schedule_guard.py).
   guard:
     # a draft PR runs nothing here (owner 2026-11-23, runner load); marking it ready starts the run
     if: github.event.pull_request.draft != true
@@ -134,7 +135,7 @@ jobs:
         id: base
         run: |
           # the HEAD of the last run on master that evaluated its lines (it uploaded gate-result) and is an ancestor of master (a
-          # manual run of another ref on master must not move the base), else 24 h of master
+          # manual run of another ref on master must not move the base), else the master of 7 days ago (the weekly cadence)
           git fetch -q origin master
           BASE=""
           for id in $(gh run list --workflow coverage.yml --branch master --limit 60 --json databaseId --jq '.[].databaseId'); do
@@ -146,9 +147,9 @@ jobs:
             fi
           done
           if [ -z "$BASE" ]; then
-            BASE=$(git rev-list -1 --before='24 hours ago' origin/master)
+            BASE=$(git rev-list -1 --before='7 days ago' origin/master)
             [ -n "$BASE" ] || BASE=$(git rev-list --max-parents=0 origin/master | tail -1)
-            echo "No earlier evaluated run: comparing with the master of 24 hours ago ($BASE)." >> "$GITHUB_STEP_SUMMARY"
+            echo "No earlier evaluated run: comparing with the master of 7 days ago ($BASE)." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "sha=$BASE" >> "$GITHUB_OUTPUT"
       - name: Changed-line coverage

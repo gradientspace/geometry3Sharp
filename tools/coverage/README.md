@@ -1,6 +1,6 @@
 # Changed-line coverage gate
 
-Tier M. Goal: report (nightly on master and on demand, `.github/workflows/coverage.yml`; it blocks no PR) the unexecuted changed production lines, each with the PR that introduced it. Scope: the three existing
+Tier M. Goal: report (weekly on master since 2026-12-03, Mondays, and on demand, `.github/workflows/coverage.yml`; it blocks no PR) the unexecuted changed production lines, each with the PR that introduced it. Scope: the three existing
 Linux test projects (the core one in four shards), collector settings, a standard-library Python gate and its tests, CI and QA docs. Non-goals:
 library/mesher/oracle logic, API changes, whole-library thresholds, assertion-quality claims, mutation tooling,
 FPTaylor and SharpFuzz. No clean-room restricted code was consulted.
