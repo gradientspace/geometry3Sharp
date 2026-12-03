@@ -214,12 +214,12 @@ namespace geometry3Sharp.Tests
         // the projection along axis k that TriangleTriangleFilter uses: the other two coordinates in cyclic order
         static Vector2d DropCyclic(Vector3d v, int k) => k == 0 ? new Vector2d(v.y, v.z) : k == 1 ? new Vector2d(v.z, v.x) : new Vector2d(v.x, v.y);
 
-        // (the scale 1e200, index 2, in two parts: the even and the odd levels, 4.3-4.6 s alone in one, #1928; part -1 = every level)
+        // The large scale exercises expensive exact arithmetic. Give each of its nine levels a row.
         public static IEnumerable<object[]> AxisPlaneCases()
         {
             for (int k = 0; k < 3; ++k)
                 for (int si = 0; si < 5; ++si)
-                    foreach (int part in si == 2 ? new[] { 0, 1 } : new[] { -1 })
+                    foreach (int part in si == 2 ? Enumerable.Range(0, 9) : new[] { -1 })
                         yield return new object[] { k, si, part };
         }
 
@@ -256,7 +256,7 @@ namespace geometry3Sharp.Tests
                         };
                         Vector3d x = scale(at(xk)); x[k] = xk;
                         // (a part makes every case, so that the random sequence is the whole one's, and checks those of its levels)
-                        if (part >= 0 && li % 2 != part)
+                        if (part >= 0 && li != part)
                             continue;
                         int o2 = ExactPredicates.Orient2d(DropCyclic(p0, k), DropCyclic(p1, k), DropCyclic(p2, k));
                         int expected = Math.Sign(xk.CompareTo(h)) * o2;
@@ -270,7 +270,9 @@ namespace geometry3Sharp.Tests
                         if (expected == 0) zero++;
                         if (o2 == 0) degenerate++;
                     }
-            Assert.True(zero > 0.2 * n && degenerate > 0.1 * n && n - zero > 0.4 * n, $"{n} cases: {zero} zero, {degenerate} degenerate");
+            // Partitions retain all the generated cases, but the degenerate share varies more in a smaller row.
+            double minDegenerateShare = part < 0 ? 0.1 : 0.05;
+            Assert.True(zero > 0.2 * n && degenerate > minDegenerateShare * n && n - zero > 0.4 * n, $"{n} cases: {zero} zero, {degenerate} degenerate");
         }
 
         [Fact]

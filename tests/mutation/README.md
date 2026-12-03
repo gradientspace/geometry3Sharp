@@ -102,6 +102,13 @@ arithmetic job and the selection job that is 8, which leaves 12 of the account's
 (1 to 5 hours) a full run needs about 17 hours of wall time. A concurrency group per slot does not work: a group keeps one running and
 one pending job and cancels every older pending one, so most shards would end as cancelled.
 
+### Milestone process (owner 2026-12-03)
+
+Replaces the PR gate and the scheduled runs of the 3.0 process below. Full runs on master only at milestones
+(`gh workflow run mutation.yml --ref master -f shards=all`, or a list): a release candidate, the end of a feature or speed track,
+a new exact file. Run `python3 resplit.py apply` (and commit it) before the dispatch. A PR runs nothing unless it has the label
+`mutation`; with it, the rules of the 3.0 process below apply. Reasons and numbers: [docs/qa/mutation-and-coverage.md](../../docs/qa/mutation-and-coverage.md) 2.2.
+
 ### Exact Boolean 3.0 process
 
 (Owner 2026-11-11; CLAUDE.md "Review before every merge", docs/roadmap/exact-boolean.md "3.0 process".) The per-PR full

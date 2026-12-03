@@ -30,8 +30,8 @@ Read both before you change anything. If anything below conflicts with them, the
 ## Restricted areas
 
 - **Exact arithmetic and `mesh_ops/ExactMesh*`** (`math/Exact*`, `math/AdaptivePredicates.cs`, implicit points,
-  error bounds) are tier L. They always need a bounds review, and the mutation workflow must stay above its
-  thresholds (incremental on the PR before the merge; full runs on master after it, see CLAUDE.md).
+  error bounds) are tier L. They always need a bounds review, and the review lists the mutants it applied by hand, each
+  with the input that kills it (Stryker runs at milestones on master only, owner 2026-12-03, see CLAUDE.md).
 - **Clean-room work.** The 2D spatial index ([docs/design/QUADTREE2D_SPEC.md](docs/design/QUADTREE2D_SPEC.md)) and
   2D meshing ([docs/design/MESHING2D_SPEC.md](docs/design/MESHING2D_SPEC.md)) may only be implemented from the
   spec and published papers.
@@ -40,10 +40,9 @@ Read both before you change anything. If anything below conflicts with them, the
 - **Company code** (C:\Projekte\Base) is never a source.
 - **Mutation tooling** (`.github/workflows/mutation.yml`, `tests/mutation/`): name new test classes and files so they
   match a shard's existing `test-case-filter` and workflow `paths`, and do not touch the tooling. An edit is not free:
-  a change to `mutation.yml` in a region that can change how a shard runs (the Stryker step, runner, setup, matrix,
-  workflow `env`) runs every shard in full (4-5 h of runners; an edit of the trigger, `max-parallel`, a reporting step or
-  a cache key runs nothing by itself, tests/mutation/README.md), and a change to a shard's `stryker-*.json` gives it a new cache
-  key, so that shard runs in full, and a change to `run_stryker.sh`, `incremental.py` or `baseline.py` runs the
-  `fixed` shard in full as a representative. If a test cannot
+  a PR runs mutation shards only under the label `mutation` (owner 2026-12-03), and there a change to `mutation.yml` in a
+  region that can change how a shard runs (the Stryker step, runner, setup, matrix, workflow `env`) runs every shard in full
+  (4-5 h of runners), a change to a shard's `stryker-*.json` runs that shard in full, and a change to `run_stryker.sh`,
+  `incremental.py` or `baseline.py` runs the `fixed` shard in full (tests/mutation/README.md). If a test cannot
   match, extending a filter or `paths` is allowed; say so and why in the PR. Other changes to the workflow or the
-  scripts go through the coordinator, as every PR's mutation gate depends on them.
+  scripts go through the coordinator, as the milestone runs depend on them.

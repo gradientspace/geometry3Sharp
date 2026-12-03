@@ -2644,6 +2644,42 @@ namespace g3
         {
             stack = null;
             var src = arr.Triangles[ot.Source];
+            if (arr.IsOnActiveCoplanarPlane(ot.Source)) {
+                double sx0, sy0, sz0, sx1, sy1, sz1;
+                piece_box(ot, out sx0, out sy0, out sz0, out sx1, out sy1, out sz1);
+                int sc = centroid(ot);
+                var cands = new List<int>(8);
+                arr.QueryActiveCoplanarPartners(ot.Source, sc, sx0, sy0, sz0, sx1, sy1, sz1, cands);
+                bool sFilter = CoplanarBoxFilter && boxes != null;
+                foreach (int ui in src.Coplanar) {
+                    if (sFilter && boxes_meet(boxes, ui, sx0, sy0, sz0, sx1, sy1, sz1) == false)
+                        continue;
+                    cands.Add(ui);
+                }
+                if (cands.Count == 0)
+                    return true;
+                if (cands.Count > 1)
+                    ExactMeshArrangement.MergeSortInts(cands, new int[cands.Count], 0, cands.Count);
+                bool sRep = true;
+                long sTests = 0;
+                int prev = -1;
+                for (int i = 0; i < cands.Count; ++i) {
+                    int ui = cands[i];
+                    if (ui == prev || ui == ot.Source)
+                        continue;
+                    prev = ui;
+                    ++sTests;
+                    if (inside_coplanar(src, arr.Triangles[ui], sc)) {
+                        if (stack == null)
+                            stack = new List<int>() { ot.Source };
+                        stack.Add(ui);
+                        if (ui < ot.Source)
+                            sRep = false;
+                    }
+                }
+                System.Threading.Interlocked.Add(ref coplanarTests, sTests);
+                return sRep;
+            }
             if (src.Coplanar.Count == 0)
                 return true;
             double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
@@ -3554,8 +3590,8 @@ namespace g3
                 foreach (int i in pcs) {
                     adj[loc[i]] = new List<int>(3);
                     var ot = output[i];
-                    long[] keys = { ExactMeshArrangement.EdgeKey(ot.A, ot.B), ExactMeshArrangement.EdgeKey(ot.B, ot.C), ExactMeshArrangement.EdgeKey(ot.C, ot.A) };
-                    foreach (long e in keys) {
+                    for (int k = 0; k < 3; ++k) {
+                        long e = k == 0 ? ExactMeshArrangement.EdgeKey(ot.A, ot.B) : k == 1 ? ExactMeshArrangement.EdgeKey(ot.B, ot.C) : ExactMeshArrangement.EdgeKey(ot.C, ot.A);
                         int o;
                         if (at.TryGetValue(e, out o)) {
                             adj[loc[i]].Add(o);
@@ -3607,9 +3643,12 @@ namespace g3
                     return c;
                 };
                 Func<int, int, bool> samePlane = (t, u) => interiorSide(t, u) == 0;
-                // (#1047: local_side's sides where its filter fails, per input triangle and piece: a step meets most of
-                // them again from its other end or the next step, and the side is a function of the two)
-                var exactSides = MemoTracedSides ? new Dictionary<long, int>(EdgeKeyComparer.Instance) : null;
+                // (#1047: local_side's sides where its filter fails, memoized per active BFS piece and recycled once
+                // the piece leaves both queue and crossQueue: same hit/miss behavior as a cluster-wide dictionary with
+                // L1-sized per-piece tables and O(frontier) memory instead of O(pieces * meshes))
+                var pieceMemo = MemoTracedSides ? new PieceSideCache[len] : null;
+                var memoPool = MemoTracedSides ? new Stack<PieceSideCache>() : null;
+                var pending = MemoTracedSides ? new int[len] : null;
                 var chi = new int[len];
                 var far = new int[len];
                 var thr = new int[len];         // the threshold of a piece where known (its own value, or carried)
@@ -3675,6 +3714,8 @@ namespace g3
                         seen[loc[r]] = true;
                         direct_reference(r, m, j, stack, segments, center(r), representative, po, tr, chi, far, thr, rem, loc, ref direct);
                         queue.Enqueue(r);
+                        if (pending != null)
+                            pending[loc[r]] = 1;
                         // (T5: the pieces of a block first, across its own edges, by its partners' grid; a step into another
                         // block only when the queue of the blocks entered so far is empty, in the order the steps were found)
                         while (queue.Count > 0 || crossQueue.Count > 0) {
@@ -3685,8 +3726,11 @@ namespace g3
                                 long e = crossQueue.Dequeue();
                                 p = (int)(e >> 32);
                                 only = (int)(e & 0xFFFFFFFFL);
-                                if (seen[loc[only]])
+                                if (seen[loc[only]]) {
+                                    if (pending != null && --pending[loc[p]] == 0)
+                                        release_side_memo(pieceMemo, memoPool, loc[p]);
                                     continue;
+                                }
                             }
                             List<int> neighbours = adj[loc[p]];
                             for (int ni = 0; ni < (only >= 0 ? 1 : neighbours.Count); ++ni) {
@@ -3696,12 +3740,17 @@ namespace g3
                                 if (only < 0 && output[q].Source != output[p].Source) {
                                     // (only into a block of few pieces: a larger one takes its own reference, whose ray
                                     // serves all its pieces, cheaper than a step's box-tree candidates in a dense region)
-                                    if (blockSize[output[q].Source] <= TraceCrossMaxPieces)
+                                    if (blockSize[output[q].Source] <= TraceCrossMaxPieces) {
                                         crossQueue.Enqueue(((long)p << 32) | (uint)q);
+                                        if (pending != null)
+                                            pending[loc[p]]++;
+                                    }
                                     continue;
                                 }
                                 seen[loc[q]] = true;
                                 queue.Enqueue(q);
+                                if (pending != null)
+                                    pending[loc[q]] = 1;
                                 bool wanted = representative[q] && decided_per_patch(po, q, j) == false;
                                 int f = far[loc[p]], delta = 0, crossed = 0;
                                 // (T5: a step into another input triangle, in p's frame with q's centroid from its corners there,
@@ -3710,8 +3759,14 @@ namespace g3
                                 if (cross && TraceShareFrames)
                                     shareFrame(p, q);
                                 Center cpq = cross && frameOf(q) != frameOf(p) ? new Center(this, output[q], frameOf(p), center(q)) : center(q);
+                                PieceSideCache mp = pieceMemo != null ? pieceMemo[loc[p]] : null;
+                                PieceSideCache mq = pieceMemo != null ? pieceMemo[loc[q]] : null;
                                 bool stepped = f >= 0 && carried_crossings(p, q, m, f, center(p), cpq, cross ? null : grid(p), candidates(p, q, f), frameOf(p),
-                                    cross == false || samePlane(output[p].Source, output[q].Source), interiorSide, exactSides, out delta, out crossed, ref crossCandidates);
+                                    cross == false || samePlane(output[p].Source, output[q].Source), interiorSide, ref mp, ref mq, memoPool, out delta, out crossed, ref crossCandidates);
+                                if (pieceMemo != null) {
+                                    pieceMemo[loc[p]] = mp;
+                                    pieceMemo[loc[q]] = mq;
+                                }
                                 if (cross) {
                                     System.Threading.Interlocked.Increment(ref crossSteps);
                                     if (stepped == false)
@@ -3815,6 +3870,8 @@ namespace g3
                                 // (a degenerate test, or no value within the bound with this ray: the piece's own ray)
                                 direct_reference(q, m, j, stack, segments, center(q), representative, po, tr, chi, far, thr, rem, loc, ref direct);
                             }
+                            if (pending != null && --pending[loc[p]] == 0)
+                                release_side_memo(pieceMemo, memoPool, loc[p]);
                         }
                     }
                 }
@@ -3828,6 +3885,19 @@ namespace g3
             TracedMismatches = mismatches;
             TracedMismatchMargins = margins;
             return tr;
+        }
+
+        // #1047: return a retired BFS piece's side memo to the cluster pool (dropping oversized tables so they are not pinned)
+        static void release_side_memo(PieceSideCache[] pieceMemo, Stack<PieceSideCache> memoPool, int lp)
+        {
+            PieceSideCache c = pieceMemo[lp];
+            if (c != null) {
+                pieceMemo[lp] = null;
+                if (c.Capacity <= 1024) {
+                    c.Clear();
+                    memoPool.Push(c);
+                }
+            }
         }
 
         // whether L1 decided open mesh j for piece i (or i is its patch's first piece, evaluated there)
@@ -4468,7 +4538,9 @@ namespace g3
         internal sealed class LocalFrame
         {
             readonly ExactMeshBoolean b;
-            readonly BigInteger ox, oy, oz;
+            BigInteger ox, oy, oz;
+            bool hasOriginBig;
+            readonly int originFixedRef;
             readonly Dictionary<int, Vector3d> corners = new Dictionary<int, Vector3d>();
             readonly Dictionary<long, Vector3d> others = new Dictionary<long, Vector3d>(EdgeKeyComparer.Instance);
             readonly Dictionary<long, bool> inPlane = new Dictionary<long, bool>(EdgeKeyComparer.Instance);
@@ -4483,14 +4555,35 @@ namespace g3
             {
                 this.b = b;
                 this.triangle = triangle;
-                ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
-                // (an input point: an integer grid point)
-                if (o.W.IsOne == false)
-                    throw new InvalidOperationException("ExactMeshBoolean: the origin of a local frame is not a grid point");
-                ox = o.X; oy = o.Y; oz = o.Z;
-                od = new Vector3d((double)ox, (double)oy, (double)oz);
-                Vector3d oe;
-                odIsExact = FixedPoint3.DoubleOf(o, out oe) && oe.x == od.x && oe.y == od.y && oe.z == od.z;
+                int r = b.arr.ExactRef(triangle.Corners[0]);
+                if (r > 0) {
+                    ref FixedPoint3 fo = ref b.arr.FixedPoint(r);
+                    // (an input point: an integer grid point)
+                    if (fo.WIsOne == false)
+                        throw new InvalidOperationException("ExactMeshBoolean: the origin of a local frame is not a grid point");
+                    originFixedRef = r;
+                    if (fo.IsDouble) {
+                        od = fo.D;
+                        odIsExact = true;
+                    } else {
+                        ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
+                        ox = o.X; oy = o.Y; oz = o.Z;
+                        hasOriginBig = true;
+                        od = new Vector3d((double)ox, (double)oy, (double)oz);
+                        odIsExact = false;
+                    }
+                } else {
+                    originFixedRef = 0;
+                    ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
+                    // (an input point: an integer grid point)
+                    if (o.W.IsOne == false)
+                        throw new InvalidOperationException("ExactMeshBoolean: the origin of a local frame is not a grid point");
+                    ox = o.X; oy = o.Y; oz = o.Z;
+                    hasOriginBig = true;
+                    od = new Vector3d((double)ox, (double)oy, (double)oz);
+                    Vector3d oe;
+                    odIsExact = FixedPoint3.DoubleOf(o, out oe) && oe.x == od.x && oe.y == od.y && oe.z == od.z;
+                }
                 odError = 0;
                 for (int k = 0; k < 3; ++k)
                     odError = MathUtil.MaxExact(odError, 2.3e-16 * Math.Abs(od[k]));
@@ -4520,6 +4613,11 @@ namespace g3
 
             public Vector3d Point(ExactPoint3 p)
             {
+                if (hasOriginBig == false) {
+                    ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
+                    ox = o.X; oy = o.Y; oz = o.Z;
+                    hasOriginBig = true;
+                }
                 return new Vector3d(grid_coord(p.X - ox * p.W, p.W), grid_coord(p.Y - oy * p.W, p.W), grid_coord(p.Z - oz * p.W, p.W));
             }
 
@@ -4532,16 +4630,31 @@ namespace g3
             }
 
             // Point(Exact(id)), without the exact point where the point and the origin are integers with double
-            // coordinates and each difference is a double (lever 4): then that double is Point's value, the exact
-            // difference, which ToDouble gives on every runtime (a value with at most 53 significant bits)
+            // coordinates and each difference is a double (lever 4), or on stack limbs via FixedArith.LocalCoord
+            // where both are fixed-width points (#1047, bit-identical to Point(Exact(id)) without BigInteger allocations)
             [MethodImpl(JitHints.Optimize)]
             internal Vector3d corner_point(int id)
             {
-                Vector3d d;
-                if (odIsExact && b.arr.TryExactDouble(id, out d)) {
-                    double x, y, z;
-                    if (exact_difference(d.x, od.x, out x) && exact_difference(d.y, od.y, out y) && exact_difference(d.z, od.z, out z))
+                int r = b.arr.ExactRef(id);
+                if (r > 0) {
+                    ref FixedPoint3 fp = ref b.arr.FixedPoint(r);
+                    if (odIsExact && fp.IsDouble) {
+                        double x, y, z;
+                        if (exact_difference(fp.D.x, od.x, out x) && exact_difference(fp.D.y, od.y, out y) && exact_difference(fp.D.z, od.z, out z))
+                            return new Vector3d(grid_coord_of(x), grid_coord_of(y), grid_coord_of(z));
+                    }
+                    if (originFixedRef > 0) {
+                        double x, y, z;
+                        FixedArith.LocalCoord(ref fp, ref b.arr.FixedPoint(originFixedRef), out x, out y, out z);
                         return new Vector3d(grid_coord_of(x), grid_coord_of(y), grid_coord_of(z));
+                    }
+                } else {
+                    Vector3d d;
+                    if (odIsExact && b.arr.TryExactDouble(id, out d)) {
+                        double x, y, z;
+                        if (exact_difference(d.x, od.x, out x) && exact_difference(d.y, od.y, out y) && exact_difference(d.z, od.z, out z))
+                            return new Vector3d(grid_coord_of(x), grid_coord_of(y), grid_coord_of(z));
+                    }
                 }
                 return Point(b.arr.Exact(id));
             }
@@ -4722,6 +4835,114 @@ namespace g3
             }
         }
 
+        /// <summary>
+        /// Compact open-addressed per-piece memo of exact plane sides (ui -&gt; -1 / 0 / +1) for trace_open_winding (#1047).
+        /// Each occupied slot packs ((ulong)(uint)(side + 2) &lt;&lt; 32) | (uint)ui; 0 denotes an empty slot (side + 2 is 1..3).
+        /// Starts at 16 slots (128 bytes, two L1 cache lines) and is pooled per cluster as BFS pieces retire.
+        /// </summary>
+        internal sealed class PieceSideCache
+        {
+            ulong[] entries = new ulong[16];
+            int count;
+
+            public int Capacity { get { return entries.Length; } }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static int hash(uint k, int mask)
+            {
+                unchecked {
+                    uint h = k * 0x9E3779B1u;
+                    return (int)(h ^ (h >> 16)) & mask;
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool TryGet(int ui, out int side, out int slot)
+            {
+                ulong[] e = entries;
+                int mask = e.Length - 1;
+                uint k = (uint)ui;
+                int s = hash(k, mask);
+                while (true) {
+                    ulong v = e[s];
+                    if (v == 0) {
+                        side = 0;
+                        slot = s;
+                        return false;
+                    }
+                    if ((uint)v == k) {
+                        side = (int)(v >> 32) - 2;
+                        slot = s;
+                        return true;
+                    }
+                    s = (s + 1) & mask;
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void PutAt(int ui, int side, int slot)
+            {
+                ulong[] e = entries;
+                if (count + 1 > e.Length - (e.Length >> 2)) {
+                    grow_and_insert(ui, side);
+                    return;
+                }
+                e[slot] = ((ulong)(uint)(side + 2) << 32) | (uint)ui;
+                count++;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Put(int ui, int side)
+            {
+                ulong[] e = entries;
+                if (count + 1 > e.Length - (e.Length >> 2)) {
+                    grow_and_insert(ui, side);
+                    return;
+                }
+                int mask = e.Length - 1;
+                uint k = (uint)ui;
+                int s = hash(k, mask);
+                while (e[s] != 0)
+                    s = (s + 1) & mask;
+                e[s] = ((ulong)(uint)(side + 2) << 32) | k;
+                count++;
+            }
+
+            [MethodImpl(JitHints.Optimize)]
+            void grow_and_insert(int ui, int side)
+            {
+                ulong[] old = entries;
+                int newCap = old.Length * 2;
+                ulong[] next = new ulong[newCap];
+                int mask = newCap - 1;
+                for (int i = 0; i < old.Length; ++i) {
+                    ulong v = old[i];
+                    if (v == 0)
+                        continue;
+                    int s = hash((uint)v, mask);
+                    while (next[s] != 0)
+                        s = (s + 1) & mask;
+                    next[s] = v;
+                }
+                uint k = (uint)ui;
+                int ins = hash(k, mask);
+                while (next[ins] != 0)
+                    ins = (ins + 1) & mask;
+                next[ins] = ((ulong)(uint)(side + 2) << 32) | k;
+                entries = next;
+                count++;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Clear()
+            {
+                if (count > 0) {
+                    Array.Clear(entries, 0, entries.Length);
+                    count = 0;
+                }
+            }
+        }
+
         // carried_crossings' test of one candidate triangle (lever 4: a struct, so that a call allocates no closure and no
         // delegates; the same tests in the same order as the lambda it replaces)
         struct CrossVisit : TriangleBoxTree.IIndexVisitor
@@ -4735,8 +4956,8 @@ namespace g3
             public double Ap, Aq, Lp, Lq;
             public LocalFrame Frame;
             public Center Cp, Cq;
-            public int P, Q;                // the pieces (output indices)
-            public Dictionary<long, int> Sides;     // local_side's memo (null: none)
+            public PieceSideCache CacheP, CacheQ;   // per-piece local_side memos (null until first filter miss)
+            public Stack<PieceSideCache> MemoPool;  // cluster pool (null when MemoTracedSides is false)
             public int Crossings;
             public bool Degenerate;
             // (the box tree's queries: k indexes Tris, degenerate triangles are skipped, Found counts the others)
@@ -4795,8 +5016,8 @@ namespace g3
                 int c0 = U.Corners[0], c1 = U.Corners[1], c2 = U.Corners[2];
                 Vector3d d0 = Frame.Corner(c0), d1 = Frame.Corner(c1), d2 = Frame.Corner(c2);
                 double e0 = LocalFrame.PointError(d0), e1 = LocalFrame.PointError(d1), e2 = LocalFrame.PointError(d2);
-                int a = B.local_side(U, ui, SrcP, InteriorSide, Cp, ref d0, ref d1, ref d2, ref Gp, e0, e1, e2, Lp, P, Sides),
-                    b = B.local_side(U, ui, SrcQ, InteriorSide, Cq, ref d0, ref d1, ref d2, ref Gq, e0, e1, e2, Lq, Q, Sides);
+                int a = B.local_side(U, ui, SrcP, InteriorSide, Cp, ref d0, ref d1, ref d2, ref Gp, e0, e1, e2, Lp, ref CacheP, MemoPool),
+                    b = B.local_side(U, ui, SrcQ, InteriorSide, Cq, ref d0, ref d1, ref d2, ref Gq, e0, e1, e2, Lq, ref CacheQ, MemoPool);
                 // (a centroid in the plane: the side its piece's front points to)
                 int ae = a != 0 ? a : ExactLimbSigns.Dot(Sp.NX, Sp.NY, Sp.NZ, U.NX, U.NY, U.NZ);
                 int be = b != 0 ? b : ExactLimbSigns.Dot(Sq.NX, Sq.NY, Sq.NZ, U.NX, U.NY, U.NZ);
@@ -4836,7 +5057,8 @@ namespace g3
         /// </summary>
         [MethodImpl(JitHints.Optimize)]
         bool carried_crossings(int p, int q, int m, int f, Center cp, Center cq, CrossingGrid grid, int[] pierceCandidates, LocalFrame frame,
-            bool inPlaneZero, Func<int, int, int> interiorSide, Dictionary<long, int> sides, out int delta, out int crossed, ref long treeCandidates)
+            bool inPlaneZero, Func<int, int, int> interiorSide, ref PieceSideCache cacheP, ref PieceSideCache cacheQ, Stack<PieceSideCache> memoPool,
+            out int delta, out int crossed, ref long treeCandidates)
         {
             delta = 0;
             crossed = 0;
@@ -4853,7 +5075,7 @@ namespace g3
             var v = new CrossVisit {
                 B = this, Sp = sp, Sq = sq, SrcP = srcP, SrcQ = srcQ, InteriorSide = interiorSide, Prefilter = grid == null,
                 Xp = xp, Xq = xq, Ap = ap, Aq = aq, Gp = gp, Gq = gq, Lp = lp, Lq = lq, Frame = frame, Cp = cp, Cq = cq,
-                P = p, Q = q, Sides = sides
+                CacheP = cacheP, CacheQ = cacheQ, MemoPool = memoPool
             };
             if (grid != null)
                 grid.Query(xp, xq, MathUtil.MaxExact(ap, aq), ref v);
@@ -4868,6 +5090,8 @@ namespace g3
                 arr.Trees[m].QuerySegment(ip, iq, pad, ref v);
                 System.Threading.Interlocked.Add(ref treeCandidates, v.Found);
             }
+            cacheP = v.CacheP;
+            cacheQ = v.CacheQ;
             int crossings = v.Crossings;
             bool degenerate = v.Degenerate;
             if (degenerate)
@@ -4935,35 +5159,39 @@ namespace g3
         }
 
         // the side of the piece centroid c of triangle U's plane: the filter of -orient3d(corners, c) on frame coordinates
-        // with their error bounds (orient3d's sign is that of -(b - a) x (c - a) . (d - a), the plane's normal), else 0 where
-        // U is the piece's input triangle (src) or lies exactly in its plane (the centroid lies in that plane; T5's steps
-        // meet the pieces' own triangles in the box tree), else exact
+        // with their error bounds (orient3d's sign is that of -(b - a) x (c - a) . (d - a), the plane's normal), else the
+        // exact side of src's relative interior where interiorSide decides it (0, +1, or -1: every piece centroid lies in
+        // src's strict relative interior), else exact PlaneSide on prepared limbs
         [MethodImpl(JitHints.Optimize)]
         int local_side(ExactMeshArrangement.InputTriangle U, int ui, int src, Func<int, int, int> interiorSide, Center c, ref Vector3d d0, ref Vector3d d1,
-            ref Vector3d d2, ref Vector3d g, double e0, double e1, double e2, double eg, int piece = -1, Dictionary<long, int> memo = null)
+            ref Vector3d d2, ref Vector3d g, double e0, double e1, double e2, double eg, ref PieceSideCache memo, Stack<PieceSideCache> memoPool)
         {
             int o = DisableFilters ? 2 : orient3d_filtered_err(ref d0, ref d1, ref d2, ref g, e0, e1, e2, eg);
             if (o != 2)
                 return -o;
             // (#1047: the side of the piece's exact centroid, which the filter certifies where it decides: one value per
             // triangle and piece, whatever frame the step evaluates it in)
-            long key = 0;
-            int r;
-            if (memo != null && piece >= 0) {
-                key = ((long)ui << 32) | (uint)piece;
-                if (memo.TryGetValue(key, out r))
-                    return r;
-            }
+            int r, slot = 0;
+            if (memo != null && memo.TryGet(ui, out r, out slot))
+                return r;
             System.Threading.Interlocked.Increment(ref tracedExactSides);
-            if (ui == src || interiorSide(ui, src) == 0)
+            int iside;
+            if (ui == src)
                 r = 0;
+            else if ((iside = interiorSide(ui, src)) != 2)
+                r = iside;
             else {
                 // (#1047: the operands' limbs of the plane and of the centroid are loaded once, not on each of the up to
                 // dozens of sides that share them; the same integers and FixedArith operations, so the same sign)
                 r = PreparedLimbs.PlaneSide(plane_limbs(U, ui), c.Prepared);
             }
-            if (memo != null && piece >= 0)
-                memo[key] = r;
+            if (memoPool != null) {
+                if (memo == null) {
+                    memo = memoPool.Count > 0 ? memoPool.Pop() : new PieceSideCache();
+                    memo.Put(ui, r);
+                } else
+                    memo.PutAt(ui, r, slot);
+            }
             return r;
         }
 
@@ -5229,6 +5457,14 @@ namespace g3
             readonly Center same;
             public Center(ExactMeshBoolean owner, ExactMeshArrangement.OutputTriangle piece, LocalFrame frame, Center same) : this(owner, piece, frame) { this.same = same; }
             PreparedLimbs prepared;
+            bool countedExact;
+            void count_exact()
+            {
+                if (frame != null && countedExact == false) {
+                    countedExact = true;
+                    System.Threading.Interlocked.Increment(ref owner.tracedExactCentroids);
+                }
+            }
             /// <summary> P's limbs, loaded once (#1047: a centroid meets the planes of many triangles) </summary>
             public PreparedLimbs Prepared
             {
@@ -5237,8 +5473,19 @@ namespace g3
                         return same.Prepared;
                     PreparedLimbs l = System.Threading.Volatile.Read(ref prepared);
                     if (l == null) {
-                        ExactPoint3 q = P;
-                        l = new PreparedLimbs(q.X, q.Y, q.Z, q.W);
+                        if (hasP == false && owner != null) {
+                            ExactMeshArrangement a = owner.arr;
+                            int ra = a.ExactRef(piece.A), rb = a.ExactRef(piece.B), rc = a.ExactRef(piece.C);
+                            if (ra > 0 && rb > 0 && rc > 0) {
+                                l = PreparedLimbs.FromCentroid(ref a.FixedPoint(ra), ref a.FixedPoint(rb), ref a.FixedPoint(rc));
+                                if (l != null)
+                                    count_exact();
+                            }
+                        }
+                        if (l == null) {
+                            ExactPoint3 q = P;
+                            l = new PreparedLimbs(q.X, q.Y, q.Z, q.W);
+                        }
                         System.Threading.Volatile.Write(ref prepared, l);
                     }
                     return l;
@@ -5251,8 +5498,7 @@ namespace g3
                         return same.P;
                     if (hasP == false) {
                         p = owner.centroid_point(piece, false);
-                        if (frame != null)
-                            System.Threading.Interlocked.Increment(ref owner.tracedExactCentroids);
+                        count_exact();
                         hasP = true;
                     }
                     return p;

@@ -42,7 +42,7 @@ setup (SDK install): [docs/QA.md#5-local-setup](docs/QA.md#5-local-setup).
 ## Cost controls
 
 Binding for every session: [AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md) section 8 (budget rules, messaging, runner
-sessions, combined mutation gates).
+sessions, milestone mutation runs).
 
 ## Before every push
 
@@ -53,8 +53,8 @@ other Markdown that a test or the tier rule reads (`tools/ci_scope.py` `CI_MARKD
 `docs/OPERATIONS.md`, and `docs/guides/**`). A change to existing library code, including code in `docs/examples`, runs
 the full list. A change to tools, tests or new files only runs the filtered tests of the changed areas, the builds of
 all targets (net10.0, netstandard2.0, the net48 test projects) and `dotnet pack` (API validation); GitHub CI runs the
-rest. One PR per feature, as clean commits, not stacked sub-step PRs; Stryker locally once per shard to set its
-threshold, then the CI run is the gate; an upper-bound check before any performance spike; and before designing an
+rest. One PR per feature, as clean commits, not stacked sub-step PRs; hand-applied mutants for exact
+code (Stryker only at milestones, below); an upper-bound check before any performance spike; and before designing an
 optimization or algorithm, a search of the library for existing building blocks and a literature check
 ([AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md) sections 2, 3 and 8); and a short prior-art check before options go to the owner
 or when a finding hits a fundamental limit (section 2).
@@ -99,7 +99,7 @@ Where documentation changes go (enforced by `tools/check_docs.py` — avoid grow
 - Open topics & status tracking: `docs/OPEN_TOPICS.md` and `docs/roadmap/<domain>.md`.
 
 A new mutated file or Stryker config also needs its entry in the `paths` of `.github/workflows/mutation.yml` (test files are
-not trigger paths: a change of tests only makes no PR mutation run); the `changes` job of that workflow checks it (run from
+not trigger paths; a PR runs it only under the label `mutation`, owner 2026-12-03); the `changes` job of that workflow checks it (run from
 `tests/mutation`):
 
 ```
@@ -138,16 +138,15 @@ the author's reasoning, so it is not anchored on it), with [docs/REVIEW_CHECKLIS
 (the fault classes earlier reviews found): the classes whose diff trigger matches the diff, found by reading it or with
 `python3 tools/review_triggers.py <base>...<head>`; the review names the classes it checked. Fix the findings in the same PR, or say in the PR why not. Changes
 to exact arithmetic (`math/Exact*`, `math/AdaptivePredicates.cs`, implicit points, error bounds) and to
-`mesh_ops/ExactMesh*` always get this review, including a check of every new error bound. Mutation runs gate a merge
-only for PRs that touch exact arithmetic (`math/Exact*`, `math/AdaptivePredicates.cs`, implicit points) or add or
-change an error bound: there the incremental mutation run (`tests/mutation`: the changed lines against the master
-baseline) must stay above its threshold before the merge. A PR runs it only for the shards of a changed exact-code file (the
-exact section of `.editorconfig`); for an error bound outside those files the coordinator sets the label `mutation`, which
-runs the shards of every changed mutated file (owner 2026-11-23). A PR never makes a full shard run. All other PRs merge on green CI and review; their shards run
-nightly on master, and survivors become tasks of the area's next PR (owner 2026-11-13). A PR that would need full shard runs (no master baseline for a shard, a
-changed config, an integration PR) merges on green CI and review; the full run of its shards then runs on master
-(workflow_dispatch), seeds the baselines and is the gate: a shard below its threshold gets a follow-up PR with tests,
-a revert only for a real defect (owner 2026-11-09).
+`mesh_ops/ExactMesh*` always get this review, including a check of every new error bound. Mutation runs gate no merge
+(owner 2026-12-03, from the 30-day analysis of the mutation runs: no defect found by them, most failures their own tooling).
+The review of a PR that touches exact arithmetic (`math/Exact*`, `math/AdaptivePredicates.cs`, implicit points),
+`mesh_ops/ExactMesh*` or an error bound lists the mutants it applied by hand, each with the input that kills it; a survivor
+gets a test in the same PR. Stryker runs in full on master only at milestones (a release candidate, the end of a feature or
+speed track, a new exact file: `workflow_dispatch` of `mutation.yml`); there is no scheduled run, and a PR runs it only under
+the label `mutation`, which the coordinator sets when a review asks for it. A shard below its threshold in a milestone run
+gets a follow-up PR with tests, a revert only for a real defect. Shard offsets (`resplit.py apply`) are brought up to date
+before a milestone run, not in every PR.
 
 Performance or quality claims are backed by a benchmark (`benchmarks/`), with before/after numbers in the
 benchmark README or the PR.

@@ -681,5 +681,196 @@ namespace geometry3Sharp.Tests
                     Assert.Equal(reference.Exact(ids[k]), got[k]);
             }
         }
+
+        [Fact]
+        public unsafe void Div128By64_MatchesBigIntegerDivRem()
+        {
+            var r = new Random(1047);
+            // Boundary cases exercising q1/q0 >= 2^32, q*d0 correction loops, and r+d1 >= 2^32 carry breaks
+            (ulong hi, ulong lo, ulong d)[] edgeCases = {
+                (0UL, 0UL, 1UL << 63),
+                (0UL, ulong.MaxValue, 1UL << 63),
+                ((1UL << 63) - 1, ulong.MaxValue, 1UL << 63),
+                (ulong.MaxValue - 1, ulong.MaxValue, ulong.MaxValue),
+                (0x80000000FFFFFFFFUL - 1, ulong.MaxValue, 0x80000000FFFFFFFFUL),
+                (0x8000000000000000UL, 0xFFFFFFFFFFFFFFFFUL, 0x80000000FFFFFFFFUL),
+                (0x8000000100000000UL, 0x0000000000000000UL, 0x80000001FFFFFFFFUL),
+                (0xFFFFFFFF00000000UL, 0xFFFFFFFFFFFFFFFFUL, 0xFFFFFFFFFFFFFFFFUL),
+                (0x7FFFFFFFFFFFFFFFUL, 0x8000000000000000UL, 0x8000000000000001UL),
+            };
+            foreach (var c in edgeCases) {
+                ulong rem;
+                ulong q = FixedArith.Div128By64(c.hi, c.lo, c.d, out rem);
+                BigInteger n = ((BigInteger)c.hi << 64) | c.lo;
+                BigInteger expRem;
+                BigInteger expQ = BigInteger.DivRem(n, c.d, out expRem);
+                Assert.Equal((ulong)expQ, q);
+                Assert.Equal((ulong)expRem, rem);
+            }
+            byte[] buf = new byte[24];
+            for (int i = 0; i < 10000; ++i) {
+                r.NextBytes(buf);
+                ulong d = BitConverter.ToUInt64(buf, 0) | (1UL << 63);
+                ulong hi = BitConverter.ToUInt64(buf, 8) % d;
+                ulong lo = BitConverter.ToUInt64(buf, 16);
+                ulong rem;
+                ulong q = FixedArith.Div128By64(hi, lo, d, out rem);
+                BigInteger n = ((BigInteger)hi << 64) | lo;
+                BigInteger expRem;
+                BigInteger expQ = BigInteger.DivRem(n, d, out expRem);
+                Assert.Equal((ulong)expQ, q);
+                Assert.Equal((ulong)expRem, rem);
+            }
+        }
+
+        [Fact]
+        public unsafe void ToDoubleRounded_BitIdenticalToExactPoint3()
+        {
+            var r = new Random(1048);
+            ulong* nBuf = stackalloc ulong[10];
+            ulong* dBuf = stackalloc ulong[6];
+            Action<BigInteger, BigInteger, int, string> check = (num, den, scaleExp, label) => {
+                int nLen, dLen;
+                bool nNeg, dNeg;
+                Assert.True(FixedPoint3.LoadN(num, nBuf, 9, out nLen, out nNeg), label);
+                Assert.True(FixedPoint3.LoadN(den, dBuf, 5, out dLen, out dNeg), label);
+                double got = FixedArith.ToDoubleRounded(new FixedInt(nBuf, nLen, nNeg), new FixedInt(dBuf, dLen, dNeg), scaleExp);
+                double exp = ExactPoint3.ToDoubleRounded(num, den, scaleExp);
+                Assert.Equal(BitConverter.DoubleToInt64Bits(exp), BitConverter.DoubleToInt64Bits(got));
+            };
+
+            // Zero, exact powers of 2, exact halfway ties (even & odd mantissas), 1-ulp above/below ties,
+            // subnormals, underflow to +/-0.0, overflow to +/-Infinity, 1-limb and multi-limb denominators
+            check(BigInteger.Zero, BigInteger.One, 0, "zero");
+            check(BigInteger.One, BigInteger.One, 0, "one");
+            check(-BigInteger.One, BigInteger.One, 0, "neg one");
+            // Exact halfway ties: (2^53 + 1) / 2 -> ties to even (2^53), (2^53 + 3) / 2 -> ties to even (2^53 + 4)
+            BigInteger baseM = BigInteger.One << 53;
+            for (int k = -4; k <= 4; ++k) {
+                BigInteger odd = baseM + 2 * k + 1;
+                check(odd, 2, 0, $"tie {k}");
+                check(-odd, 2, 0, $"neg tie {k}");
+                // Multi-limb denominator with exact tie vs +1 sticky bit
+                BigInteger d2 = (BigInteger.One << 130) + 17;
+                check(odd * d2, 2 * d2, 0, $"multi-limb exact tie {k}");
+                check(odd * d2 + 1, 2 * d2, 0, $"multi-limb sticky+1 {k}");
+                check(odd * d2 - 1, 2 * d2, 0, $"multi-limb sticky-1 {k}");
+                check(-(odd * d2 + 1), 2 * d2, 0, $"neg multi-limb sticky+1 {k}");
+            }
+            // Subnormal, underflow, and overflow via scaleExp
+            foreach (int se in new[] { -1200, -1076, -1075, -1074, -1073, -1022, 0, 1023, 1024, 1100 }) {
+                check(BigInteger.One, BigInteger.One, se, $"scale {se}");
+                check(-BigInteger.One, BigInteger.One, se, $"neg scale {se}");
+                check(BigInteger.One, 2, se, $"half scale {se}");
+                check(3, 2, se, $"3/2 scale {se}");
+                check((BigInteger.One << 130) + 1, BigInteger.One << 130, se, $"near 1 scale {se}");
+            }
+            // Force nb > 119 with 1-limb denominator (zero and non-zero dropped low bits, including limb 0 only)
+            check(BigInteger.One << 180, 3, 0, "1-limb den, nb>119 zero low");
+            check((BigInteger.One << 180) + 1, 3, 0, "1-limb den, nb>119 nonzero low");
+            check((BigInteger.One << 180) + (BigInteger.One << 61), (1UL << 63) - 1, 0, "1-limb den, large d");
+            // low_bits_zero off-by-one (limb 0 nonzero, higher dropped limbs zero, exact halfway tie otherwise):
+            // 3 * (2^53 + 1) * 2^200 + 1 / 3 must round up to (2^53 + 2) * 2^200 rather than tie-to-even 2^53 * 2^200
+            check(3 * ((BigInteger.One << 53) + 1) * (BigInteger.One << 200) + 1, 3, 0, "low_bits_zero limb-0 sticky");
+            check(3 * ((BigInteger.One << 53) + 1) * (BigInteger.One << 200) + (BigInteger.One << 63), 3, 0, "low_bits_zero limb-0 high bit");
+            // mul_limb carry propagation (dropped carry changes q * den comparison across the rounding boundary)
+            check(
+                BigInteger.Parse("00EC4CB726EDFF200365733793518275D10A1A0E200A748288B085F61362568000000000000", System.Globalization.NumberStyles.HexNumber),
+                BigInteger.Parse("0096891856E5A7319D1CD63D7064ACFB087D5E6CA711B40BD", System.Globalization.NumberStyles.HexNumber),
+                0, "mul_limb carry");
+            // Force q_est - 1 adjustment: dTop = 2^63, dLow = 2^s - 1, nTop just divisible by dTop
+            BigInteger dAdj = (BigInteger.One << 127) + ((BigInteger.One << 64) - 1);
+            BigInteger nAdj = ((BigInteger.One << 55) - 1) * (BigInteger.One << 127);
+            check(nAdj, dAdj, 0, "q_est adjustment");
+            check(nAdj - 1, dAdj, 0, "q_est adjustment - 1");
+
+            // Near-integer and halfway-tie quotients with multi-limb denominators: (T << sh) * den +- k and q * den +- 1
+            for (int i = 0; i < 600; ++i) {
+                int dBits = 65 + r.Next(190); // 2..4 limbs
+                BigInteger den = RandBig(r, dBits);
+                if (den.IsZero) den = BigInteger.One;
+                // (T << sh) * den +- k around ties (odd T near 2^53..2^55)
+                BigInteger tBase = (BigInteger.One << (53 + (i % 3))) + (2 * (r.Next(1 << 20)) + 1);
+                int sh = (i % 5 == 0) ? 0 : r.Next(1, 180);
+                BigInteger exactProd = (tBase << sh) * den;
+                if (ExactPoint3.BitLength(exactProd) <= 560) {
+                    foreach (int k in new[] { -2, -1, 0, 1, 2 }) {
+                        BigInteger n = exactProd + k;
+                        if (n.Sign > 0) check(n, den, 0, $"near-tie {i} k={k}");
+                    }
+                }
+                // q * den +- 1 with q near 2^54..2^55 (exercises q vs q-1 and mul_limb carries)
+                BigInteger qNear = (BigInteger.One << 54) + ((ulong)r.Next() << 22) + (ulong)r.Next();
+                BigInteger qProd = qNear * den;
+                if (ExactPoint3.BitLength(qProd) <= 560) {
+                    check(qProd - 1, den, 0, $"q*den-1 {i}");
+                    check(qProd, den, 0, $"q*den {i}");
+                    check(qProd + 1, den, 0, $"q*den+1 {i}");
+                }
+            }
+
+            // Random multi-limb stress across all limb counts (num 1..9 limbs, den 1..4 limbs)
+            for (int i = 0; i < 4000; ++i) {
+                int nBits = r.Next(1, 560);
+                int dBits = r.Next(1, 255);
+                BigInteger num = RandBig(r, nBits);
+                if (r.Next(2) == 0) num = -num;
+                BigInteger den = RandBig(r, dBits);
+                if (den.IsZero) den = BigInteger.One;
+                int se = (i % 10 == 0) ? r.Next(-1100, 1100) : 0;
+                check(num, den, se, $"rand {i}");
+            }
+
+            // Invalid denominator throws
+            Assert.Throws<ArgumentException>(() => {
+                ulong z = 0;
+                FixedArith.ToDoubleRounded(new FixedInt(&z, 0, false), new FixedInt(null, 0, false), 0);
+            });
+        }
+
+        static BigInteger RandBig(Random r, int bits)
+        {
+            int bytes = (bits + 7) / 8;
+            byte[] b = new byte[bytes + 1];
+            r.NextBytes(b);
+            b[bytes] = 0;
+            int topBits = bits - 8 * (bytes - 1);
+            if (topBits < 8)
+                b[bytes - 1] &= (byte)((1 << topBits) - 1);
+            return new BigInteger(b);
+        }
+
+        [Fact]
+        public void LocalCoord_BitIdenticalToExactPoint3()
+        {
+            var r = new Random(1049);
+            for (int i = 0; i < 1000; ++i) {
+                bool cancelX = (i % 7 == 0);
+                int obits = cancelX ? r.Next(1, 120) : (i % 10 == 0) ? 250 : r.Next(1, 120);
+                BigInteger ox = (r.Next(2) == 0 ? 1 : -1) * RandBig(r, obits);
+                BigInteger oy = (r.Next(2) == 0 ? 1 : -1) * RandBig(r, obits);
+                BigInteger oz = (r.Next(2) == 0 ? 1 : -1) * RandBig(r, obits);
+                ExactPoint3 o = ExactPoint3.FromInteger(ox, oy, oz);
+                FixedPoint3 fo;
+                Assert.True(FixedPoint3.TryCreate(o, out fo));
+
+                bool wOne = (i % 5 == 0);
+                int pbits = (i % 10 == 1) ? 250 : r.Next(1, 240);
+                int wbits = cancelX ? r.Next(2, 120) : r.Next(2, 240);
+                BigInteger pw = wOne ? BigInteger.One : RandBig(r, wbits) + 2;
+                BigInteger px = cancelX ? ox * pw : (r.Next(2) == 0 ? 1 : -1) * RandBig(r, pbits);
+                BigInteger py = (r.Next(2) == 0 ? 1 : -1) * RandBig(r, pbits);
+                BigInteger pz = (r.Next(2) == 0 ? 1 : -1) * RandBig(r, pbits);
+                ExactPoint3 p = ExactPoint3.Create(px, py, pz, pw);
+                FixedPoint3 fp;
+                Assert.True(FixedPoint3.TryCreate(p, out fp));
+
+                double lx, ly, lz;
+                FixedArith.LocalCoord(ref fp, ref fo, out lx, out ly, out lz);
+                Assert.Equal(BitConverter.DoubleToInt64Bits(ExactPoint3.ToDouble(p.X - ox * p.W, p.W, 0)), BitConverter.DoubleToInt64Bits(lx));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(ExactPoint3.ToDouble(p.Y - oy * p.W, p.W, 0)), BitConverter.DoubleToInt64Bits(ly));
+                Assert.Equal(BitConverter.DoubleToInt64Bits(ExactPoint3.ToDouble(p.Z - oz * p.W, p.W, 0)), BitConverter.DoubleToInt64Bits(lz));
+            }
+        }
     }
 }

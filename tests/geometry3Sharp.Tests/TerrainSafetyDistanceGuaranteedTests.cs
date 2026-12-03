@@ -72,18 +72,23 @@ namespace geometry3Sharp.Tests
             Assert.True(rl.MinLineDistance >= 5);
         }
 
-        [Fact]
-        public void AlongSurface_IsNeverGuaranteed_AlsoWithTheMeasurement()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void AlongSurface_IsNeverGuaranteed_AlsoWithTheMeasurement(bool measure)
         {
             DMesh3 rough = Rough(out int v0);
-            foreach (bool measure in new[] { false, true }) {
-                var sl = new TerrainSafetyLines(rough, new[] { new List<Vector3d> { rough.GetVertex(v0) } }, 12.0) { Mode = TerrainSafetyLines.Modes.AlongSurface, MeasureAlongSurface = measure };
-                Assert.True(sl.Compute());
-                Assert.Equal(TerrainSafetyLines.Statuses.Success, sl.Status);
-                Assert.NotEmpty(sl.Lines);
-                Assert.False(sl.DistanceGuaranteed);
-                if (measure) Assert.True(sl.AlongSurfaceMeasured && sl.LinePointsBelowSafetyDistance > 0);   // the #1833 repro: lines inside the distance
-            }
+            var sl = new TerrainSafetyLines(rough, new[] { new List<Vector3d> { rough.GetVertex(v0) } }, 12.0) { Mode = TerrainSafetyLines.Modes.AlongSurface, MeasureAlongSurface = measure };
+            Assert.True(sl.Compute());
+            Assert.Equal(TerrainSafetyLines.Statuses.Success, sl.Status);
+            Assert.NotEmpty(sl.Lines);
+            Assert.False(sl.DistanceGuaranteed);
+            if (measure) Assert.True(sl.AlongSurfaceMeasured && sl.LinePointsBelowSafetyDistance > 0);   // the #1833 repro: lines inside the distance
+        }
+
+        [Fact]
+        public void AlongSurface_OnAFlatMesh_IsNeverGuaranteed()
+        {
             // a flat plane, where the measurement finds the line a little inside the distance too: still false when it finds none
             DMesh3 flat = Flat(41, out int f0);
             var fl = new TerrainSafetyLines(flat, new[] { new List<Vector3d> { flat.GetVertex(f0) } }, 6.0) { Mode = TerrainSafetyLines.Modes.AlongSurface, MeasureAlongSurface = true, SafetyMargin = 3 };

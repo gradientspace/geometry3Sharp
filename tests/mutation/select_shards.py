@@ -450,8 +450,8 @@ def eligible(config, changed, labels=()):
 
 WHY = {
     "full": "its config, the workflow or the mutation tools changed: full run on master",
-    "tests": "only tests of this shard changed: scheduled run on master",
-    "source": "the PR changes no exact-code file of this shard (and has no label `mutation`): scheduled run on master",
+    "tests": "only tests of this shard changed: milestone run on master",
+    "source": "the PR changes no exact-code file of this shard (and has no label `mutation`): milestone run on master",
     "full-gated": "its config changed, and the PR changes exact code of this shard: no full run on a PR, "
                   "GATE ON MASTER: dispatch the full run of this shard on master after the merge (it is the gate)",
 }

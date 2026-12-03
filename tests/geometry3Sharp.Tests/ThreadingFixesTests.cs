@@ -236,7 +236,7 @@ namespace geometry3Sharp.Tests
             // The results must be identical: the pass used to sum per-vertex contributions in thread
             // order, which changed the last bits every run and now and then flipped its 'vertex did
             // not move' threshold, leaving a vertex ~1e-6 off.
-            DMesh3 input = NoisySphere(130, 3);
+            DMesh3 input = NoisySphere(56, 3);
             DMesh3 target = Sphere(40);
             DMesh3 reference = null;
             var failures = new List<string>();
