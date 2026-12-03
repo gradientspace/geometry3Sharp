@@ -2108,11 +2108,20 @@ namespace g3
         {
             if (hits == null)
                 throw new ArgumentNullException(nameof(hits));
+            if (hits.Count == 0) {
+                tree.Query(box, hits);
+                for (int i = 0; i < hits.Count; ++i)
+                    hits[i] = leafEdges[hits[i]];
+                if (hits.Count > 1)
+                    hits.Sort();
+                return;
+            }
             var raw = new List<int>();
             tree.Query(box, raw);
             for (int i = 0; i < raw.Count; ++i)
                 raw[i] = leafEdges[raw[i]];
-            raw.Sort();
+            if (raw.Count > 1)
+                raw.Sort();
             for (int i = 0; i < raw.Count; ++i)
                 hits.Add(raw[i]);
         }
@@ -2156,10 +2165,74 @@ namespace g3
     }
 
     /// <summary>
+    /// Reusable per-caller / per-worker scratch buffers for <see cref="CoplanarRegionIndex.WalkSegmentInto"/>.
+    /// Uses generation-stamped flat arrays indexed by local triangle/edge/vertex id (zero per-walk allocations,
+    /// zero shared static state; each thread or sequential caller owns its own instance).
+    /// </summary>
+    internal sealed class CoplanarWalkScratch
+    {
+        internal int[] TriStamp = new int[0];
+        internal int[] EdgeStamp = new int[0];
+        internal int[] VertStamp = new int[0];
+        internal int[] VertSeen = new int[0];
+        internal int[] VertSeenProxied = new int[0];
+        internal int Stamp;
+
+        internal readonly List<int> VisitedLocal = new List<int>();
+        internal readonly List<int> VisitedList = new List<int>();
+        internal readonly List<int> TriStack = new List<int>();
+        internal readonly List<int> VertexLocal = new List<int>();
+        internal readonly List<int> VertexList = new List<int>();
+        internal readonly List<int> VertexStack = new List<int>();
+        internal readonly List<int> Cands = new List<int>();
+        internal readonly List<CoplanarWalkVertexEvent> Events = new List<CoplanarWalkVertexEvent>();
+
+        internal int BeginWalk(int nTris, int nEdges, int nVerts)
+        {
+            VisitedLocal.Clear();
+            VisitedList.Clear();
+            TriStack.Clear();
+            VertexLocal.Clear();
+            VertexList.Clear();
+            VertexStack.Clear();
+            Cands.Clear();
+            Events.Clear();
+
+            if (TriStamp.Length < nTris) TriStamp = new int[grow(TriStamp.Length, nTris)];
+            if (EdgeStamp.Length < nEdges) EdgeStamp = new int[grow(EdgeStamp.Length, nEdges)];
+            if (VertStamp.Length < nVerts) {
+                int cap = grow(VertStamp.Length, nVerts);
+                VertStamp = new int[cap];
+                VertSeen = new int[cap];
+                VertSeenProxied = new int[cap];
+            }
+            if (Stamp == int.MaxValue) {
+                Array.Clear(TriStamp, 0, TriStamp.Length);
+                Array.Clear(EdgeStamp, 0, EdgeStamp.Length);
+                Array.Clear(VertStamp, 0, VertStamp.Length);
+                Stamp = 0;
+            }
+            return ++Stamp;
+        }
+
+        static int grow(int cur, int need)
+        {
+            int cap = cur < 16 ? 16 : cur;
+            while (cap < need) {
+                if (cap > (int.MaxValue >> 1))
+                    return need;
+                cap <<= 1;
+            }
+            return cap;
+        }
+    }
+
+    /// <summary>
     /// Closed-set walks of a segment, a point or a line through one certified (m, Pi) (spec: COPLANAR_REGION_CLIPPING.md 10.4,
     /// "Commit 2a addendum"): trapezoidal-map location of the endpoints, boundary-tree seeds, triangle steps across 2-triangle
-    /// edges and O(log deg(v)) vertex steps through the sorted angular fans. Read-only after construction (walks keep their state
-    /// local, so concurrent walks are safe). Uses only CanonicalOrient and LexCompare (no new predicate, no error bound).
+    /// edges (each edge classified at most once per walk) and O(log deg(v)) vertex steps through the sorted angular fans.
+    /// Read-only after construction (walks keep their state local, so concurrent walks are safe). Uses only CanonicalOrient
+    /// and LexCompare (no new predicate, no error bound).
     /// </summary>
     internal sealed class CoplanarRegionIndex
     {
@@ -2176,9 +2249,19 @@ namespace g3
         readonly CoplanarPlaneRef pr;
         readonly CoplanarTrapMap map;
         readonly CoplanarBoundaryTree bd;
-        readonly Dictionary<long, int> edgeByKey;
-        readonly bool[] isProxied;
-        readonly Dictionary<int, int> proxiedDegree;
+        readonly Dictionary<int, int> globalTriToLocal;
+        readonly Dictionary<int, int> globalVertToLocal;
+        readonly int[] localTriGlobal;
+        readonly Index3i[] localTriEdges;
+        readonly Index3i[] localTriVerts;
+        readonly bool[] localTriProxied;
+        readonly int[] edgeAboveLocal;
+        readonly int[] edgeBelowLocal;
+        readonly int[] edgePLocal;
+        readonly int[] edgeQLocal;
+        readonly int[] localVertGlobal;
+        readonly int[] localVertDeg;
+        readonly int[] localVertDegProxied;
 
         public CoplanarEmbeddingResult Embedding { get { return emb; } }
         public CoplanarBoundaryTree BoundaryTree { get { return bd; } }
@@ -2190,31 +2273,102 @@ namespace g3
             this.arr = arr;
             this.emb = emb;
             this.map = map;
-            this.isProxied = isProxied;
             pr = emb.PlaneRef;
             bd = CoplanarBoundaryTree.Build(arr, emb);
-            edgeByKey = new Dictionary<long, int>(emb.Edges.Count, EdgeKeyComparer.Instance);
-            for (int e = 0; e < emb.Edges.Count; ++e)
-                edgeByKey[ExactMeshArrangement.EdgeKey(emb.Edges[e].P, emb.Edges[e].Q)] = e;
-            if (isProxied != null) {
-                proxiedDegree = new Dictionary<int, int>();
-                for (int e = 0; e < emb.Edges.Count; ++e) {
-                    add_proxied_degree(emb.Edges[e].P);
-                    add_proxied_degree(emb.Edges[e].Q);
+
+            IReadOnlyList<CoplanarEdge> edges = emb.Edges;
+            int nE = edges.Count;
+            globalTriToLocal = new Dictionary<int, int>(nE);
+            globalVertToLocal = new Dictionary<int, int>(nE);
+            var triGlobals = new List<int>(nE);
+            var triEdgeList = new List<Index3i>(nE);
+            var vertGlobals = new List<int>(nE);
+
+            edgeAboveLocal = new int[nE];
+            edgeBelowLocal = new int[nE];
+            edgePLocal = new int[nE];
+            edgeQLocal = new int[nE];
+
+            int get_or_add_tri(int ti)
+            {
+                int lt;
+                if (globalTriToLocal.TryGetValue(ti, out lt) == false) {
+                    lt = triGlobals.Count;
+                    globalTriToLocal[ti] = lt;
+                    triGlobals.Add(ti);
+                    triEdgeList.Add(new Index3i(-1, -1, -1));
+                }
+                return lt;
+            }
+            int get_or_add_vert(int v)
+            {
+                int lv;
+                if (globalVertToLocal.TryGetValue(v, out lv) == false) {
+                    lv = vertGlobals.Count;
+                    globalVertToLocal[v] = lv;
+                    vertGlobals.Add(v);
+                }
+                return lv;
+            }
+            void attach_edge(int lt, int edgeIdx)
+            {
+                Index3i cur = triEdgeList[lt];
+                if (cur.a < 0) triEdgeList[lt] = new Index3i(edgeIdx, -1, -1);
+                else if (cur.b < 0) triEdgeList[lt] = new Index3i(cur.a, edgeIdx, -1);
+                else triEdgeList[lt] = new Index3i(cur.a, cur.b, edgeIdx);
+            }
+
+            for (int e = 0; e < nE; ++e) {
+                CoplanarEdge ce = edges[e];
+                edgePLocal[e] = get_or_add_vert(ce.P);
+                edgeQLocal[e] = get_or_add_vert(ce.Q);
+                if (ce.AboveTri >= 0) {
+                    int lt = get_or_add_tri(ce.AboveTri);
+                    edgeAboveLocal[e] = lt;
+                    attach_edge(lt, e);
+                } else {
+                    edgeAboveLocal[e] = -1;
+                }
+                if (ce.BelowTri >= 0) {
+                    int lt = get_or_add_tri(ce.BelowTri);
+                    edgeBelowLocal[e] = lt;
+                    attach_edge(lt, e);
+                } else {
+                    edgeBelowLocal[e] = -1;
                 }
             }
-        }
 
-        void add_proxied_degree(int v)
-        {
-            if (proxiedDegree.ContainsKey(v))
-                return;
-            int n = 0;
-            IReadOnlyList<VertexWedge> fan = emb.VertexFan(v);
-            for (int i = 0; i < fan.Count; ++i)
-                if (isProxied[fan[i].TriIndex])
-                    n++;
-            proxiedDegree[v] = n;
+            int nT = triGlobals.Count;
+            localTriGlobal = triGlobals.ToArray();
+            localTriEdges = triEdgeList.ToArray();
+            localTriVerts = new Index3i[nT];
+            localTriProxied = new bool[nT];
+            for (int lt = 0; lt < nT; ++lt) {
+                int ti = localTriGlobal[lt];
+                Index3i c = arr.Triangles[ti].Corners;
+                localTriVerts[lt] = new Index3i(globalVertToLocal[c.a], globalVertToLocal[c.b], globalVertToLocal[c.c]);
+                localTriProxied[lt] = isProxied == null || isProxied[ti];
+            }
+
+            int nV = vertGlobals.Count;
+            localVertGlobal = vertGlobals.ToArray();
+            localVertDeg = new int[nV];
+            localVertDegProxied = new int[nV];
+            for (int lv = 0; lv < nV; ++lv) {
+                int v = localVertGlobal[lv];
+                IReadOnlyList<VertexWedge> fan = emb.VertexFan(v);
+                int deg = fan.Count;
+                localVertDeg[lv] = deg;
+                if (isProxied == null) {
+                    localVertDegProxied[lv] = deg;
+                } else {
+                    int dp = 0;
+                    for (int i = 0; i < deg; ++i)
+                        if (isProxied[fan[i].TriIndex])
+                            dp++;
+                    localVertDegProxied[lv] = dp;
+                }
+            }
         }
 
         /// <summary>
@@ -2244,7 +2398,18 @@ namespace g3
         /// <summary>Walk of the closed segment [a, b] (a == b by position: the point a). queryBox must contain S ∩ E.</summary>
         public CoplanarWalkResult WalkSegment(int a, int b, in AxisAlignedBox3d queryBox)
         {
-            return walk(false, a, b, in queryBox);
+            var scratch = new CoplanarWalkScratch();
+            walk(false, a, b, in queryBox, scratch, true);
+            return new CoplanarWalkResult(scratch.VisitedList, scratch.Events);
+        }
+
+        /// <summary>
+        /// Walk of the closed segment [a, b] into caller-owned <paramref name="scratch"/> (results in
+        /// <c>scratch.VisitedList</c> and, when <paramref name="needVertexEvents"/> is true, <c>scratch.Events</c>).
+        /// </summary>
+        public void WalkSegmentInto(int a, int b, in AxisAlignedBox3d queryBox, CoplanarWalkScratch scratch, bool needVertexEvents)
+        {
+            walk(false, a, b, in queryBox, scratch, needVertexEvents);
         }
 
         /// <summary>Walk of the whole line through a != b. queryBox must contain L ∩ E.</summary>
@@ -2252,7 +2417,9 @@ namespace g3
         {
             if (pr.LexCompare(arr, a, b) == 0)
                 throw new ArgumentException("A line needs two distinct points.", nameof(b));
-            return walk(true, a, b, in queryBox);
+            var scratch = new CoplanarWalkScratch();
+            walk(true, a, b, in queryBox, scratch, true);
+            return new CoplanarWalkResult(scratch.VisitedList, scratch.Events);
         }
 
         int co(int p, int q, int r)
@@ -2368,65 +2535,80 @@ namespace g3
             return new VertexRayHit(RayHitKind.Outside, -1, -1, -1);
         }
 
-        CoplanarWalkResult walk_point(int a)
+        void walk_point(int a, CoplanarWalkScratch scratch, bool needVertexEvents)
         {
             TrapLocation loc = map.Locate(arr, a);
-            var visitedList = new List<int>();
-            var events = new List<CoplanarWalkVertexEvent>();
+            List<int> visitedList = scratch.VisitedList;
             if (loc.Kind == TrapLocationKind.Interior) {
                 visitedList.Add(loc.Triangle);
             } else if (loc.Kind == TrapLocationKind.Edge) {
                 if (loc.TriA >= 0) visitedList.Add(loc.TriA);
                 if (loc.TriB >= 0) visitedList.Add(loc.TriB);
-                visitedList.Sort();
-            } else if (loc.Kind == TrapLocationKind.Vertex) {
+                if (visitedList.Count > 1) visitedList.Sort();
+            } else if (loc.Kind == TrapLocationKind.Vertex && needVertexEvents) {
                 int v = loc.VertexId;
-                int deg = emb.VertexDegree(v);
-                int degP = proxiedDegree != null ? proxiedDegree[v] : deg;
-                events.Add(new CoplanarWalkVertexEvent(v, deg, degP, 0, 0));
+                int lv = globalVertToLocal[v];
+                scratch.Events.Add(new CoplanarWalkVertexEvent(v, localVertDeg[lv], localVertDegProxied[lv], 0, 0));
             }
-            return new CoplanarWalkResult(visitedList, events);
         }
 
-        CoplanarWalkResult walk(bool line, int a, int b, in AxisAlignedBox3d queryBox)
+        void walk(bool line, int a, int b, in AxisAlignedBox3d queryBox, CoplanarWalkScratch scratch, bool needVertexEvents)
         {
+            int st = scratch.BeginWalk(localTriGlobal.Length, edgeAboveLocal.Length, localVertGlobal.Length);
             int cmpAB = pr.LexCompare(arr, a, b);
-            if (line == false && cmpAB == 0)
-                return walk_point(a);
+            if (line == false && cmpAB == 0) {
+                walk_point(a, scratch, needVertexEvents);
+                return;
+            }
 
-            var visited = new HashSet<int>();
-            var visitedList = new List<int>();
-            var triStack = new Stack<int>();
-            var vertices = new HashSet<int>();
-            var vertexList = new List<int>();
-            var vertexStack = new Stack<int>();
+            int[] triStamp = scratch.TriStamp;
+            int[] edgeStamp = scratch.EdgeStamp;
+            int[] vertStamp = scratch.VertStamp;
+            List<int> visitedLocal = scratch.VisitedLocal;
+            List<int> visitedList = scratch.VisitedList;
+            List<int> triStack = scratch.TriStack;
+            List<int> vertexLocal = scratch.VertexLocal;
+            List<int> vertexList = scratch.VertexList;
+            List<int> vertexStack = scratch.VertexStack;
+            List<int> cands = scratch.Cands;
 
-            void visit(int t)
+            void visit_local(int lt)
             {
-                if (t >= 0 && visited.Add(t)) {
-                    visitedList.Add(t);
-                    triStack.Push(t);
+                if (lt >= 0 && triStamp[lt] != st) {
+                    triStamp[lt] = st;
+                    visitedLocal.Add(lt);
+                    visitedList.Add(localTriGlobal[lt]);
+                    triStack.Add(lt);
                 }
             }
-            void vertex(int v)
+            void visit_global(int t)
             {
-                if (vertices.Add(v)) {
-                    vertexList.Add(v);
-                    vertexStack.Push(v);
+                if (t >= 0)
+                    visit_local(globalTriToLocal[t]);
+            }
+            void vertex_local(int lv)
+            {
+                if (vertStamp[lv] != st) {
+                    vertStamp[lv] = st;
+                    scratch.VertSeen[lv] = 0;
+                    scratch.VertSeenProxied[lv] = 0;
+                    vertexLocal.Add(lv);
+                    vertexList.Add(localVertGlobal[lv]);
+                    vertexStack.Add(lv);
                 }
             }
             void seed(TrapLocation loc)
             {
                 switch (loc.Kind) {
                     case TrapLocationKind.Interior:
-                        visit(loc.Triangle);
+                        visit_global(loc.Triangle);
                         break;
                     case TrapLocationKind.Edge:
-                        visit(loc.TriA);
-                        visit(loc.TriB);
+                        visit_global(loc.TriA);
+                        visit_global(loc.TriB);
                         break;
                     case TrapLocationKind.Vertex:
-                        vertex(loc.VertexId);
+                        vertex_local(globalVertToLocal[loc.VertexId]);
                         break;
                 }
             }
@@ -2439,33 +2621,48 @@ namespace g3
                 seed(map.Locate(arr, a));
                 seed(map.Locate(arr, b));
             }
-            var cands = new List<int>();
             bd.Query(in queryBox, cands);
-            foreach (int e in cands) {
-                CoplanarEdge ce = emb.Edges[e];
+            IReadOnlyList<CoplanarEdge> allEdges = emb.Edges;
+            for (int ci = 0; ci < cands.Count; ++ci) {
+                int e = cands[ci];
+                if (edgeStamp[e] == st)
+                    continue;
+                edgeStamp[e] = st;
+                CoplanarEdge ce = allEdges[e];
                 EdgeHit h = classify(line, sLo, sHi, ce.P, ce.Q);
-                if (h.POn) vertex(ce.P);
-                if (h.QOn) vertex(ce.Q);
-                if (h.Open || h.Overlap)
-                    visit(ce.AboveTri >= 0 ? ce.AboveTri : ce.BelowTri);
+                if (h.POn) vertex_local(edgePLocal[e]);
+                if (h.QOn) vertex_local(edgeQLocal[e]);
+                if (h.Open || h.Overlap) {
+                    int lt = edgeAboveLocal[e] >= 0 ? edgeAboveLocal[e] : edgeBelowLocal[e];
+                    visit_local(lt);
+                }
             }
 
             while (triStack.Count > 0 || vertexStack.Count > 0) {
                 if (triStack.Count > 0) {
-                    int t = triStack.Pop();
-                    Index3i c = arr.Triangles[t].Corners;
+                    int last = triStack.Count - 1;
+                    int lt = triStack[last];
+                    triStack.RemoveAt(last);
+                    Index3i te = localTriEdges[lt];
                     for (int k = 0; k < 3; ++k) {
-                        CoplanarEdge ce = emb.Edges[edgeByKey[ExactMeshArrangement.EdgeKey(c[k], c[(k + 1) % 3])]];
+                        int e = te[k];
+                        if (e < 0 || edgeStamp[e] == st)
+                            continue;
+                        edgeStamp[e] = st;
+                        CoplanarEdge ce = allEdges[e];
                         EdgeHit h = classify(line, sLo, sHi, ce.P, ce.Q);
-                        if (h.POn) vertex(ce.P);
-                        if (h.QOn) vertex(ce.Q);
+                        if (h.POn) vertex_local(edgePLocal[e]);
+                        if (h.QOn) vertex_local(edgeQLocal[e]);
                         if (h.Open || h.Overlap) {
-                            visit(ce.AboveTri);
-                            visit(ce.BelowTri);
+                            visit_local(edgeAboveLocal[e]);
+                            visit_local(edgeBelowLocal[e]);
                         }
                     }
                 } else {
-                    int v = vertexStack.Pop();
+                    int last = vertexStack.Count - 1;
+                    int lv = vertexStack[last];
+                    vertexStack.RemoveAt(last);
+                    int v = localVertGlobal[lv];
                     VertexRayHit r1, r2;
                     if (line) {
                         r1 = locate_ray(v, 1, sLo, sHi);
@@ -2474,42 +2671,41 @@ namespace g3
                         r1 = pr.LexCompare(arr, v, sLo) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, sLo, -1);
                         r2 = pr.LexCompare(arr, v, sHi) == 0 ? new VertexRayHit(RayHitKind.Outside, -1, -1, -1) : locate_ray(v, 0, sHi, -1);
                     }
-                    visit(r1.TriA);
-                    visit(r1.TriB);
-                    visit(r2.TriA);
-                    visit(r2.TriB);
+                    visit_global(r1.TriA);
+                    visit_global(r1.TriB);
+                    visit_global(r2.TriA);
+                    visit_global(r2.TriB);
                 }
             }
 
-            visitedList.Sort();
-            vertexList.Sort();
-            var seen = new Dictionary<int, int>(vertexList.Count);
-            var seenProxied = new Dictionary<int, int>(vertexList.Count);
-            foreach (int t in visitedList) {
-                bool px = isProxied == null || isProxied[t];
-                Index3i c = arr.Triangles[t].Corners;
+            if (visitedList.Count > 1)
+                visitedList.Sort();
+            if (needVertexEvents == false || vertexLocal.Count == 0)
+                return;
+
+            int[] vertSeen = scratch.VertSeen;
+            int[] vertSeenProxied = scratch.VertSeenProxied;
+            for (int i = 0; i < visitedLocal.Count; ++i) {
+                int lt = visitedLocal[i];
+                bool px = localTriProxied[lt];
+                Index3i tv = localTriVerts[lt];
                 for (int k = 0; k < 3; ++k) {
-                    if (vertices.Contains(c[k]) == false)
+                    int lv = tv[k];
+                    if (vertStamp[lv] != st)
                         continue;
-                    int n;
-                    seen.TryGetValue(c[k], out n);
-                    seen[c[k]] = n + 1;
-                    if (px) {
-                        seenProxied.TryGetValue(c[k], out n);
-                        seenProxied[c[k]] = n + 1;
-                    }
+                    vertSeen[lv]++;
+                    if (px)
+                        vertSeenProxied[lv]++;
                 }
             }
-            var events = new List<CoplanarWalkVertexEvent>(vertexList.Count);
-            foreach (int v in vertexList) {
-                int deg = emb.VertexDegree(v), degP = deg, vis, visP;
-                if (proxiedDegree != null)
-                    degP = proxiedDegree[v];
-                seen.TryGetValue(v, out vis);
-                seenProxied.TryGetValue(v, out visP);
-                events.Add(new CoplanarWalkVertexEvent(v, deg, degP, vis, visP));
+            if (vertexList.Count > 1)
+                vertexList.Sort();
+            List<CoplanarWalkVertexEvent> events = scratch.Events;
+            for (int vi = 0; vi < vertexList.Count; ++vi) {
+                int v = vertexList[vi];
+                int lv = globalVertToLocal[v];
+                events.Add(new CoplanarWalkVertexEvent(v, localVertDeg[lv], localVertDegProxied[lv], vertSeen[lv], vertSeenProxied[lv]));
             }
-            return new CoplanarWalkResult(visitedList, events);
         }
     }
 }
