@@ -553,6 +553,21 @@ meshes the cases with `QualityMesh2` (default and constrained quality) and integ
 size) over the output; it prints the triangles per unit of I for ours and for the reference counts of MESHING2D_GRADING.md.
 Results and reading: [GEOGRAM_MEASUREMENTS_2026-11.md](../../docs/research/GEOGRAM_MEASUREMENTS_2026-11.md), item 2.
 
+## Quality statistics per angle bound (2026-11-30, grading step 0)
+
+`dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- angles [--cases f-11/a,...|all] [--angles case,20,30,33] [--repeats 3] [--no-oracle] [--mode constrained] [--reduce] [--smooth n]`
+meshes each case with `QualityMesh2` at its own minimum angle and at 20, 30 and 33 degrees (`AngleStats.cs`) and prints per run:
+triangles and vertices, the reference row where one is recorded (only the rows of
+[MESHING2D_REFERENCE_COMPARISON.md](../../docs/design/MESHING2D_REFERENCE_COMPARISON.md) section 3 and
+[MESHING2D_GRADING.md](../../docs/design/MESHING2D_GRADING.md) section 1) and the ratio to it, the smallest, median smallest and
+largest angle, the share of triangles with a smallest angle below 20 / 30 degrees and a largest angle above 90 / 120 / 150 degrees,
+for the cluster cases the vertices per octave of distance from the cluster (octaves from 4 eps to 1/4), the mesher time (median of
+`--repeats`) and the oracle's verdict. Cases: the catalogue rows named, and procedural inputs `p/cluster-k` (f-11's three points at
+2^-k), `p/pair-k` (two points 2^-k apart), `p/slit-k` (a hole 2^-k wide), `p/random-n` (n random integer points), `p/comb-n` (n
+teeth). `--coarsen-local` sets `CoarseningLocalSmoothing` with `--coarsen` (raw: `perf/angles-coarsen-local-2026-12-01-net10.txt`); `--max-angle d` sets a maximum angle on every case (raw before/after of the MaxAngle split point: `perf/angles-maxangle-*-2026-12-01-net10.txt`, of the two phases with relocation: `perf/angles-maxangle-relocate-2026-12-01-net10.txt`); `--reduce` and `--smooth` switch on the existing post-passes O14 and O15. Raw output:
+[perf/angles-2026-11-30-net10.txt](perf/angles-2026-11-30-net10.txt) (master cfdc5540; default mode, constrained mode, then
+`--reduce`). Every run is judged ok. The reading is in [MESHING2D_GRADING.md](../../docs/design/MESHING2D_GRADING.md) section 5.
+
 ## The planar-map stress measurement (2026-11-22)
 
 `dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 -- planarmap [--kinds soup,bundle,pencil-exact,pencil-near,junction-ulp,junction-tiny,overlap-exact,overlap-near,tchain] [--sizes small,large|<n>] [--tolerances 0,9.5367431640625e-07] [--repeats 3] [--judge [--judge-limit 40000]]`
@@ -586,4 +601,27 @@ Paired before (`origin/master` `2959dfaa`, `geometry3Sharp.dll` SHA-256 prefix `
 | `overlap-near` (1984) | 2^-10 | 1425.1 | 328.3 | 4.34x | 2393.1 | 1263.1 | 1002.0 | 337.4 |
 | `tchain` (10001) | 2^-20 | 250.0 | 138.9 | 1.80x | 455.4 | 328.4 | 154.4 | 95.3 |
 | `tchain` (10001) | 2^-10 | 248.0 | 123.2 | 2.01x | 353.4 | 228.9 | 138.4 | 66.1 |
+
+## M1 kernel speed: radix insertion order, deferred validation formatting, hot-path loops (2026-11-29)
+
+Paired before (`master` `cddd95f4`, after `#1824` and `#1853`) vs after on the same Linux container (.NET 10.0.15, 2 cores, x64, `Release`, `DOTNET_TieredPGO=0`), median of 5 runs after warm-up:
+
+```sh
+DOTNET_TieredPGO=0 dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 --no-build -- perf --sizes 1000000 --repeats 5
+DOTNET_TieredPGO=0 dotnet run --project benchmarks/Meshing2Benchmark -c Release -f net10.0 --no-build -- perf --m2 --kinds coastline --sizes 10000,100000 --repeats 5
+```
+
+`alloc MB` is `GC.GetAllocatedBytesForCurrentThread()` for one single-threaded `Compute()` run (`perf`'s `allocated_mb` column: cumulative managed allocations on the calling thread, not retained heap or peak memory). Peak RSS (`VmHWM` from `/proc/self/status`, single-case process per row) and full output SHA-256 (vertices, `InputToVertex`, triangles, neighbours, and for M2 also `TriangleLabels` and `Subsegments`) were measured on both `cddd95f4` and this branch:
+
+| Case | before median (min) ms | after median (min) ms | time delta | before alloc MB | after alloc MB | before peak RSS MB | after peak RSS MB | output |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| M1 `uniform` 1M | 2 010.9 (1 989.7) | 1 529.4 (1 482.3) | -23.9 % | 313.2 | 192.7 | 271.2 | 191.6 | bit-identical |
+| M1 `grid` 1M | 3 059.3 (3 007.5) | 2 529.8 (2 480.6) | -17.3 % | 351.2 | 230.7 | 309.6 | 203.7 | bit-identical |
+| M1 `utm` 1M | 1 980.3 (1 928.3) | 1 464.5 (1 441.7) | -26.0 % | 351.3 | 230.8 | 302.2 | 200.0 | bit-identical |
+| M1 `clustered` 1M | 1 933.7 (1 920.0) | 1 488.8 (1 470.4) | -23.0 % | 313.2 | 192.7 | 271.2 | 206.6 | bit-identical |
+| M2 `coastline` 10k | 44.7 (30.6) | 38.9 (37.3) | -13.0 % | 11.8 | 11.6 | — | — | — |
+| M2 `coastline` 100k | 491.0 (477.2) | 430.9 (427.4) | -12.2 % | 117.7 | 116.2 | 106.5 | 108.4 | bit-identical |
+
+Changes: linear-time 8-bit LSB radix `InsertionOrder` reusing one pair of ping-pong buffers and `ushort[]` `[0, 65535]` grid ranks (mapping `-0.0` to `+0.0` and preserving ascending index order on ties, verified element-for-element identical to `master`'s `Array.Sort` + `SortTies` order), 4-bit-per-axis 2 KB `HilbertLut`, direct `Vector2d[]` overload avoiding temporary `x`/`y` copies in `DelaunayMesh2.Compute`, deferred `"points[" + i + "]"` validation formatting (only on error), direct cavity boundary capture (`tmpU`/`tmpV`/`tmpOut`, no `boundary[]` or `% 3`), flattened union-find roots in `CanonicalizeTies`/`Fan`, and `% 3` removal in `Extract`. No changes to `ExactPredicates.cs`; `grid` remains limited by its exact cocircular `InCircle` fallbacks. All golden suites (`ci`: 28 M1, 33 M2, 60 M3, 60 M3-constrained rows) have 0 differences.
+
 

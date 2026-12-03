@@ -545,6 +545,9 @@ namespace g3
 
         // after the rebuild: every triangle has three distinct vertices and the three edges that reference it, and
         // each vertex pair has one edge
+        // work counter of the duplicate-edge check (one step per edge visited), per thread; read by tests instead of timing the read
+        [ThreadStatic] internal static long DuplicateEdgeCheckSteps;
+
         static void check_rebuilt(DMesh3 mesh)
         {
             foreach (int tid in mesh.TriangleIndices()) {
@@ -566,6 +569,7 @@ namespace g3
                 foreach (int eid in mesh.VtxEdgesItr(vid)) {
                     Index2i ev = mesh.GetEdgeV(eid);
                     int other = (ev.a == vid) ? ev.b : ev.a;
+                    ++DuplicateEdgeCheckSteps;
                     check(mark[other] != vid, "duplicate edge");
                     mark[other] = vid;
                 }

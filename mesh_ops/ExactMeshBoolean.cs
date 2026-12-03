@@ -369,7 +369,7 @@ namespace g3
         /// <summary> seed of the random ray directions (the result does not depend on it) </summary>
         public int Seed = 31337;
 
-        /// <summary> the result of Compute(): a new mesh (closed and manifold for closed inputs), or null if Compute() failed </summary>
+        /// <summary> the result of Compute(): a new mesh (closed and manifold for closed inputs), or null if Compute() failed or SkipMeshOutput is true </summary>
         public DMesh3 Result;
         /// <summary> why Compute() failed, otherwise null </summary>
         public string Error;
@@ -503,12 +503,24 @@ namespace g3
         /// pieces and is read after Compute() until the next one
         /// </summary>
         public bool RetainClassification = false;
+        /// <summary>
+        /// false (default): Compute() assembles and rounds Result as usual (Result is bit-identical to runs without SkipMeshOutput).
+        /// true: stops after exact classification (and CountInsideOutCells, if enabled), skipping planar simplification,
+        /// mesh assembly, SafeRounding, provenance/group re-derivation, and contact counting. Result stays null (and
+        /// Rounding, ResultExactVertices, ResultProvenance, RoundingProvenance, and CertificateAssembled stay null),
+        /// while Status is Success and the retained exact arrangement and classification are ready for
+        /// <see cref="BooleanVolumeGradient"/>. Requires <see cref="RetainClassification"/> = true (otherwise Compute()
+        /// fails immediately with Status InvalidInput).
+        /// </summary>
+        public bool SkipMeshOutput = false;
 
         /// <summary> for tests (issue 789): ExactMeshArrangement.HashSalt and SingleShard of the arrangement </summary>
         internal int ArrangementHashSalt;
         internal bool ArrangementSingleShard;
         /// <summary> for tests and the benchmark A/B: ExactMeshArrangement.PreDecideCoplanar (default true; the result is the same either way) </summary>
         internal bool ArrangementPreDecideCoplanar = true;
+        /// <summary> for tests and the benchmark A/B: ExactMeshArrangement.LinearCoplanarPairs (Stage 5 Commit 2, default false; bit-identical result) </summary>
+        internal bool ArrangementLinearCoplanarPairs = false;
         /// <summary> coplanar pairs the arrangement decided without clipping (ExactMeshArrangement.PreDecidedPairs) </summary>
         internal int ArrangementPreDecidedPairs;
         /// <summary>
@@ -734,6 +746,14 @@ namespace g3
         internal bool FixedWidthPoints = true;
         // for tests: the triangulation's local filter (ExactMeshArrangement.LocalFilters; the same results without it)
         internal bool LocalTriangulationFilters = true;
+        // 4A-1 (docs/design/EXACT_MESH_PARTITION.md §2): patch-level cell-graph DFS activation thresholds and diagnostics.
+        // Defaults to >= 3 closed meshes and >= 64 patches so binary booleans stay untouched (0% overhead); tests can lower
+        // both to exercise N >= 1 or set CellGraphMinMeshes = int.MaxValue to force per-patch ray casting.
+        internal int CellGraphMinMeshes = 3;
+        internal int CellGraphMinPatches = 64;
+        internal bool CellGraphChainDedup = true;
+        internal bool UsedCellGraph;
+        internal int CellGraphPatches, CellGraphCells, CellGraphAnchorRays, CellGraphChainReused, CellGraphFastCase1, CellGraphFastCase2, CellGraphRadialFallbacks;
         // for tests: the arrangement of the last Compute
         internal ExactMeshArrangement Arrangement { get { return arr; } }
         // for tests (the certifying checker, tests/geometry3Sharp.Tests/Harness/BooleanCertificate.cs): keep what the
@@ -834,6 +854,7 @@ namespace g3
                 try {
                     var b = new ExactMeshBoolean(a, bodies[i], op) { PreparedFirst = first };
                     configure?.Invoke(b);
+                    b.SkipMeshOutput = false;
                     b.Compute();
                     // (not kept on an instance that configure may have kept: a later Compute after a changed a must not
                     // use this preparation)
@@ -917,17 +938,20 @@ namespace g3
             return new ExactMeshArrangement(inputs) { SelfIntersections = true, DisableFilters = DisableFilters, CandidateBatchSize = CandidateBatchSize,
                 FixedWidthPoints = FixedWidthPoints, MaxPieces = MaxPieces, Cancellation = Cancellation, LocalFilters = LocalTriangulationFilters,
                 HashSalt = ArrangementHashSalt, SingleShard = ArrangementSingleShard, PreDecideCoplanar = ArrangementPreDecideCoplanar,
+                LinearCoplanarPairs = ArrangementLinearCoplanarPairs,
                 RecordEdgeLines = CoplanarWalk && RegionClipping == false, EdgeLinesMinCoplanar = CoplanarWalkMinCoplanar, RegionClipping = RegionClipping,
                 PreserveTriangleGroups = PreserveTriangleGroups };
         }
 
         /// <summary>
         /// Compute the boolean into Result. Returns false (and sets Error and Status) if there is no input, an
-        /// input is null, has non-finite coordinates, or is open while AllowOpenMeshes is false, or if the result is not
+        /// input is null, has non-finite coordinates, or is open while AllowOpenMeshes is false, if SkipMeshOutput is
+        /// true without RetainClassification (Status InvalidInput), if the result is not
         /// clean with StrictRounding (Status RoundingNotClean), if the arrangement would have more than MaxPieces pieces
         /// (Status BudgetExceeded), or if Cancellation was cancelled (Status Cancelled); otherwise true
         /// (Status Success). An empty result (for example the intersection of disjoint meshes) is a success with
-        /// an empty Result mesh.
+        /// an empty Result mesh. When SkipMeshOutput is true (with RetainClassification = true), Compute() stops after
+        /// classification with Status Success and Result null.
         /// </summary>
         [MethodImpl(JitHints.Optimize)]
         public bool Compute()
@@ -942,6 +966,8 @@ namespace g3
             currentPrepared = null;
             // (the meshes or the operation may have changed since the last call)
             IntersectingPairs = SelfIntersectingPairs = NonManifoldEdges = NonManifoldTriangles = DroppedTriangles = SplitNonManifoldEdges = ConflictEdges = Patches = RemovedVertices = 0;
+            UsedCellGraph = false;
+            CellGraphPatches = CellGraphCells = CellGraphAnchorRays = CellGraphChainReused = CellGraphFastCase1 = CellGraphFastCase2 = CellGraphRadialFallbacks = 0;
             fullVertexCopies = null;
             SplitBowtieVertices = 0;
             ReorientedTriangles = Contacts = InsideOutCells = InsideOutUndecided = 0;
@@ -970,6 +996,7 @@ namespace g3
             segmentProjections.Clear();
             segmentL1.Clear();
             OpenWindingPerPiece = null;
+            StacksPerPiece = null;
             CertificateFront = null;
             CertificateKeep = CertificateFlip = null;
             CertificateAssembled = null;
@@ -994,6 +1021,8 @@ namespace g3
             foreach (DMesh3 m in inputs)
                 if (m == null)
                     return fail(BooleanStatus.InvalidInput, "input mesh is null");
+            if (SkipMeshOutput && RetainClassification == false)
+                return fail(BooleanStatus.InvalidInput, "SkipMeshOutput requires RetainClassification = true");
             // the roles (a sheet is used as given: it is not reoriented or repaired, and its winding is a cell label)
             bool[] sheet = null;
             if (Roles != null) {
@@ -1181,6 +1210,20 @@ namespace g3
             // (lever 1: the evaluations decided by the hierarchical sum, and those it handed to the full sum)
             Counts["antipodal_hierarchical"] = hierUsed;
             Counts["antipodal_hierarchical_fallbacks"] = hierFallbacks;
+            if (UsedCellGraph) {
+                Counts["cell_graph_patches"] = CellGraphPatches;
+                Counts["cell_graph_cells"] = CellGraphCells;
+                Counts["cell_graph_anchors"] = CellGraphAnchorRays;
+                Counts["cell_graph_chain_reused"] = CellGraphChainReused;
+                Counts["cell_graph_fast1"] = CellGraphFastCase1;
+                Counts["cell_graph_fast2"] = CellGraphFastCase2;
+                Counts["cell_graph_radial_fallbacks"] = CellGraphRadialFallbacks;
+            }
+            if (SkipMeshOutput) {
+                openWithoutEffect = classifiedWithoutEffect;
+                Status = BooleanStatus.Success;
+                return true;
+            }
             currentPrepared = prepared;
             Result = assemble(keep, flip);
             if (RecordCertificate)
@@ -1249,9 +1292,12 @@ namespace g3
                     rederive_groups(beforeTris, beforeVerts, beforeGroup);
                 }
                 if (StrictRounding && Rounding.IsClean == false) {
+                    // (the head names a removed component that its coordinates resolve where nothing else remains, and the place of a defect is
+                    // given where one is located: #1805)
+                    Rounding.DescribeBlocker(out string head, out string at);
                     Error = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "rounding not clean within the bound {0:G3}: {1} intersecting pairs, {2} degenerate triangles, {7} contacts made by the rounding left, eg at {3:R} {4:R} {5:R}; the smallest edit rejected by the bound needed {6:G3}; {8} components kept that the bound took as thin (scale disparity); {10} components removed that their coordinates resolve (still defective, or changed by the repair){9}",
-                        new object[] { Rounding.MaxLength, Rounding.RemainingIntersections, Rounding.RemainingDegenerate, Rounding.RemainingDefectAt.x, Rounding.RemainingDefectAt.y, Rounding.RemainingDefectAt.z, Rounding.SmallestRejectedDrift, Rounding.RemainingFalseContacts, Rounding.ScaleDisparity, (Rounding.ScaleNotFinite ? "; the scale is not finite (a diagonal overflows), every edit rejected" : "") + (Rounding.OutsideRange ? "; the coordinates are outside the supported range (2^-200 .. 2^200), the rounding did not run" : "") + (Rounding.EvaluationLimitReached ? "; the repair stopped at its effort limit: the smallest rejected edit is the smallest of those proposed before it" : ""), Rounding.RemovedResolvable });
+                        "rounding not clean within the bound {0:G3}: {1}{2} intersecting pairs, {3} degenerate triangles, {4} contacts made by the rounding left{5}; the smallest edit rejected by the bound needed {6:G3}; {7} components kept that the bound took as thin (scale disparity); {8} components removed that their coordinates resolve (still defective, or changed by the repair){9}",
+                        new object[] { Rounding.MaxLength, head, Rounding.RemainingIntersections, Rounding.RemainingDegenerate, Rounding.RemainingFalseContacts, at, Rounding.SmallestRejectedDrift, Rounding.ScaleDisparity, Rounding.RemovedResolvable, (Rounding.ScaleNotFinite ? "; the scale is not finite (a diagonal overflows), every edit rejected" : "") + (Rounding.OutsideRange ? "; the coordinates are outside the supported range (2^-200 .. 2^200), the rounding did not run" : "") + (Rounding.EvaluationLimitReached ? "; the repair stopped at its effort limit: the smallest rejected edit is the smallest of those proposed before it" : "") });
                     Result = null;
                     ResultProvenance = null;
                     Status = BooleanStatus.RoundingNotClean;
@@ -1668,7 +1714,8 @@ namespace g3
                     Seed = owner.Seed, DisableFilters = owner.DisableFilters, CandidateBatchSize = owner.CandidateBatchSize,
                     FixedWidthPoints = owner.FixedWidthPoints, LocalTriangulationFilters = owner.LocalTriangulationFilters,
                     ArrangementHashSalt = owner.ArrangementHashSalt, ArrangementSingleShard = owner.ArrangementSingleShard,
-                    ArrangementPreDecideCoplanar = owner.ArrangementPreDecideCoplanar, Cancellation = owner.Cancellation };
+                    ArrangementPreDecideCoplanar = owner.ArrangementPreDecideCoplanar,
+                    ArrangementLinearCoplanarPairs = owner.ArrangementLinearCoplanarPairs, Cancellation = owner.Cancellation };
                 ExactMeshArrangement a = one.new_arrangement(one.Meshes);
                 a.TriangulateMeshes = new[] { false };
                 a.Compute();
@@ -2228,12 +2275,18 @@ namespace g3
             var noOpen = new List<int>();
             // (Cancellation: the loops skip their work, and classify returns before the winding numbers are read; Compute
             // then stops)
-            gParallel.ForRange(firsts.Count, () => new List<int>(), (k, candidates) => {
-                if (Cancellation.IsCancellationRequested)
-                    return;
-                int i = firsts[k];
-                patchWinding[find_const(parent, i)] = patch_winding(i, stack[i], closedTree, noOpen, candidates);
-            });
+            if (nm >= CellGraphMinMeshes && firsts.Count >= CellGraphMinPatches && firsts.Count > 0
+                && arr.CulledCount == 0 && openMeshes.Count == 0 && sheetRole == null) {
+                UsedCellGraph = true;
+                classify_cell_graph(output, stack, representative, edgeKeys, edgeTri, parent, firsts, patchWinding, closedTree, noOpen, nm);
+            } else {
+                gParallel.ForRange(firsts.Count, () => new List<int>(), (k, candidates) => {
+                    if (Cancellation.IsCancellationRequested)
+                        return;
+                    int i = firsts[k];
+                    patchWinding[find_const(parent, i)] = patch_winding(i, stack[i], closedTree, noOpen, candidates);
+                });
+            }
             steps.LapMicroseconds("classification.winding");
             if (Cancellation.IsCancellationRequested)
                 return;
@@ -2591,6 +2644,42 @@ namespace g3
         {
             stack = null;
             var src = arr.Triangles[ot.Source];
+            if (arr.IsOnActiveCoplanarPlane(ot.Source)) {
+                double sx0, sy0, sz0, sx1, sy1, sz1;
+                piece_box(ot, out sx0, out sy0, out sz0, out sx1, out sy1, out sz1);
+                int sc = centroid(ot);
+                var cands = new List<int>(8);
+                arr.QueryActiveCoplanarPartners(ot.Source, sc, sx0, sy0, sz0, sx1, sy1, sz1, cands);
+                bool sFilter = CoplanarBoxFilter && boxes != null;
+                foreach (int ui in src.Coplanar) {
+                    if (sFilter && boxes_meet(boxes, ui, sx0, sy0, sz0, sx1, sy1, sz1) == false)
+                        continue;
+                    cands.Add(ui);
+                }
+                if (cands.Count == 0)
+                    return true;
+                if (cands.Count > 1)
+                    ExactMeshArrangement.MergeSortInts(cands, new int[cands.Count], 0, cands.Count);
+                bool sRep = true;
+                long sTests = 0;
+                int prev = -1;
+                for (int i = 0; i < cands.Count; ++i) {
+                    int ui = cands[i];
+                    if (ui == prev || ui == ot.Source)
+                        continue;
+                    prev = ui;
+                    ++sTests;
+                    if (inside_coplanar(src, arr.Triangles[ui], sc)) {
+                        if (stack == null)
+                            stack = new List<int>() { ot.Source };
+                        stack.Add(ui);
+                        if (ui < ot.Source)
+                            sRep = false;
+                    }
+                }
+                System.Threading.Interlocked.Add(ref coplanarTests, sTests);
+                return sRep;
+            }
             if (src.Coplanar.Count == 0)
                 return true;
             double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
@@ -3501,8 +3590,8 @@ namespace g3
                 foreach (int i in pcs) {
                     adj[loc[i]] = new List<int>(3);
                     var ot = output[i];
-                    long[] keys = { ExactMeshArrangement.EdgeKey(ot.A, ot.B), ExactMeshArrangement.EdgeKey(ot.B, ot.C), ExactMeshArrangement.EdgeKey(ot.C, ot.A) };
-                    foreach (long e in keys) {
+                    for (int k = 0; k < 3; ++k) {
+                        long e = k == 0 ? ExactMeshArrangement.EdgeKey(ot.A, ot.B) : k == 1 ? ExactMeshArrangement.EdgeKey(ot.B, ot.C) : ExactMeshArrangement.EdgeKey(ot.C, ot.A);
                         int o;
                         if (at.TryGetValue(e, out o)) {
                             adj[loc[i]].Add(o);
@@ -3554,9 +3643,12 @@ namespace g3
                     return c;
                 };
                 Func<int, int, bool> samePlane = (t, u) => interiorSide(t, u) == 0;
-                // (#1047: local_side's sides where its filter fails, per input triangle and piece: a step meets most of
-                // them again from its other end or the next step, and the side is a function of the two)
-                var exactSides = MemoTracedSides ? new Dictionary<long, int>(EdgeKeyComparer.Instance) : null;
+                // (#1047: local_side's sides where its filter fails, memoized per active BFS piece and recycled once
+                // the piece leaves both queue and crossQueue: same hit/miss behavior as a cluster-wide dictionary with
+                // L1-sized per-piece tables and O(frontier) memory instead of O(pieces * meshes))
+                var pieceMemo = MemoTracedSides ? new PieceSideCache[len] : null;
+                var memoPool = MemoTracedSides ? new Stack<PieceSideCache>() : null;
+                var pending = MemoTracedSides ? new int[len] : null;
                 var chi = new int[len];
                 var far = new int[len];
                 var thr = new int[len];         // the threshold of a piece where known (its own value, or carried)
@@ -3622,6 +3714,8 @@ namespace g3
                         seen[loc[r]] = true;
                         direct_reference(r, m, j, stack, segments, center(r), representative, po, tr, chi, far, thr, rem, loc, ref direct);
                         queue.Enqueue(r);
+                        if (pending != null)
+                            pending[loc[r]] = 1;
                         // (T5: the pieces of a block first, across its own edges, by its partners' grid; a step into another
                         // block only when the queue of the blocks entered so far is empty, in the order the steps were found)
                         while (queue.Count > 0 || crossQueue.Count > 0) {
@@ -3632,8 +3726,11 @@ namespace g3
                                 long e = crossQueue.Dequeue();
                                 p = (int)(e >> 32);
                                 only = (int)(e & 0xFFFFFFFFL);
-                                if (seen[loc[only]])
+                                if (seen[loc[only]]) {
+                                    if (pending != null && --pending[loc[p]] == 0)
+                                        release_side_memo(pieceMemo, memoPool, loc[p]);
                                     continue;
+                                }
                             }
                             List<int> neighbours = adj[loc[p]];
                             for (int ni = 0; ni < (only >= 0 ? 1 : neighbours.Count); ++ni) {
@@ -3643,12 +3740,17 @@ namespace g3
                                 if (only < 0 && output[q].Source != output[p].Source) {
                                     // (only into a block of few pieces: a larger one takes its own reference, whose ray
                                     // serves all its pieces, cheaper than a step's box-tree candidates in a dense region)
-                                    if (blockSize[output[q].Source] <= TraceCrossMaxPieces)
+                                    if (blockSize[output[q].Source] <= TraceCrossMaxPieces) {
                                         crossQueue.Enqueue(((long)p << 32) | (uint)q);
+                                        if (pending != null)
+                                            pending[loc[p]]++;
+                                    }
                                     continue;
                                 }
                                 seen[loc[q]] = true;
                                 queue.Enqueue(q);
+                                if (pending != null)
+                                    pending[loc[q]] = 1;
                                 bool wanted = representative[q] && decided_per_patch(po, q, j) == false;
                                 int f = far[loc[p]], delta = 0, crossed = 0;
                                 // (T5: a step into another input triangle, in p's frame with q's centroid from its corners there,
@@ -3657,8 +3759,14 @@ namespace g3
                                 if (cross && TraceShareFrames)
                                     shareFrame(p, q);
                                 Center cpq = cross && frameOf(q) != frameOf(p) ? new Center(this, output[q], frameOf(p), center(q)) : center(q);
+                                PieceSideCache mp = pieceMemo != null ? pieceMemo[loc[p]] : null;
+                                PieceSideCache mq = pieceMemo != null ? pieceMemo[loc[q]] : null;
                                 bool stepped = f >= 0 && carried_crossings(p, q, m, f, center(p), cpq, cross ? null : grid(p), candidates(p, q, f), frameOf(p),
-                                    cross == false || samePlane(output[p].Source, output[q].Source), interiorSide, exactSides, out delta, out crossed, ref crossCandidates);
+                                    cross == false || samePlane(output[p].Source, output[q].Source), interiorSide, ref mp, ref mq, memoPool, out delta, out crossed, ref crossCandidates);
+                                if (pieceMemo != null) {
+                                    pieceMemo[loc[p]] = mp;
+                                    pieceMemo[loc[q]] = mq;
+                                }
                                 if (cross) {
                                     System.Threading.Interlocked.Increment(ref crossSteps);
                                     if (stepped == false)
@@ -3762,6 +3870,8 @@ namespace g3
                                 // (a degenerate test, or no value within the bound with this ray: the piece's own ray)
                                 direct_reference(q, m, j, stack, segments, center(q), representative, po, tr, chi, far, thr, rem, loc, ref direct);
                             }
+                            if (pending != null && --pending[loc[p]] == 0)
+                                release_side_memo(pieceMemo, memoPool, loc[p]);
                         }
                     }
                 }
@@ -3775,6 +3885,19 @@ namespace g3
             TracedMismatches = mismatches;
             TracedMismatchMargins = margins;
             return tr;
+        }
+
+        // #1047: return a retired BFS piece's side memo to the cluster pool (dropping oversized tables so they are not pinned)
+        static void release_side_memo(PieceSideCache[] pieceMemo, Stack<PieceSideCache> memoPool, int lp)
+        {
+            PieceSideCache c = pieceMemo[lp];
+            if (c != null) {
+                pieceMemo[lp] = null;
+                if (c.Capacity <= 1024) {
+                    c.Clear();
+                    memoPool.Push(c);
+                }
+            }
         }
 
         // whether L1 decided open mesh j for piece i (or i is its patch's first piece, evaluated there)
@@ -4415,7 +4538,9 @@ namespace g3
         internal sealed class LocalFrame
         {
             readonly ExactMeshBoolean b;
-            readonly BigInteger ox, oy, oz;
+            BigInteger ox, oy, oz;
+            bool hasOriginBig;
+            readonly int originFixedRef;
             readonly Dictionary<int, Vector3d> corners = new Dictionary<int, Vector3d>();
             readonly Dictionary<long, Vector3d> others = new Dictionary<long, Vector3d>(EdgeKeyComparer.Instance);
             readonly Dictionary<long, bool> inPlane = new Dictionary<long, bool>(EdgeKeyComparer.Instance);
@@ -4430,14 +4555,35 @@ namespace g3
             {
                 this.b = b;
                 this.triangle = triangle;
-                ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
-                // (an input point: an integer grid point)
-                if (o.W.IsOne == false)
-                    throw new InvalidOperationException("ExactMeshBoolean: the origin of a local frame is not a grid point");
-                ox = o.X; oy = o.Y; oz = o.Z;
-                od = new Vector3d((double)ox, (double)oy, (double)oz);
-                Vector3d oe;
-                odIsExact = FixedPoint3.DoubleOf(o, out oe) && oe.x == od.x && oe.y == od.y && oe.z == od.z;
+                int r = b.arr.ExactRef(triangle.Corners[0]);
+                if (r > 0) {
+                    ref FixedPoint3 fo = ref b.arr.FixedPoint(r);
+                    // (an input point: an integer grid point)
+                    if (fo.WIsOne == false)
+                        throw new InvalidOperationException("ExactMeshBoolean: the origin of a local frame is not a grid point");
+                    originFixedRef = r;
+                    if (fo.IsDouble) {
+                        od = fo.D;
+                        odIsExact = true;
+                    } else {
+                        ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
+                        ox = o.X; oy = o.Y; oz = o.Z;
+                        hasOriginBig = true;
+                        od = new Vector3d((double)ox, (double)oy, (double)oz);
+                        odIsExact = false;
+                    }
+                } else {
+                    originFixedRef = 0;
+                    ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
+                    // (an input point: an integer grid point)
+                    if (o.W.IsOne == false)
+                        throw new InvalidOperationException("ExactMeshBoolean: the origin of a local frame is not a grid point");
+                    ox = o.X; oy = o.Y; oz = o.Z;
+                    hasOriginBig = true;
+                    od = new Vector3d((double)ox, (double)oy, (double)oz);
+                    Vector3d oe;
+                    odIsExact = FixedPoint3.DoubleOf(o, out oe) && oe.x == od.x && oe.y == od.y && oe.z == od.z;
+                }
                 odError = 0;
                 for (int k = 0; k < 3; ++k)
                     odError = MathUtil.MaxExact(odError, 2.3e-16 * Math.Abs(od[k]));
@@ -4467,6 +4613,11 @@ namespace g3
 
             public Vector3d Point(ExactPoint3 p)
             {
+                if (hasOriginBig == false) {
+                    ExactPoint3 o = b.arr.Exact(triangle.Corners[0]);
+                    ox = o.X; oy = o.Y; oz = o.Z;
+                    hasOriginBig = true;
+                }
                 return new Vector3d(grid_coord(p.X - ox * p.W, p.W), grid_coord(p.Y - oy * p.W, p.W), grid_coord(p.Z - oz * p.W, p.W));
             }
 
@@ -4479,16 +4630,31 @@ namespace g3
             }
 
             // Point(Exact(id)), without the exact point where the point and the origin are integers with double
-            // coordinates and each difference is a double (lever 4): then that double is Point's value, the exact
-            // difference, which ToDouble gives on every runtime (a value with at most 53 significant bits)
+            // coordinates and each difference is a double (lever 4), or on stack limbs via FixedArith.LocalCoord
+            // where both are fixed-width points (#1047, bit-identical to Point(Exact(id)) without BigInteger allocations)
             [MethodImpl(JitHints.Optimize)]
             internal Vector3d corner_point(int id)
             {
-                Vector3d d;
-                if (odIsExact && b.arr.TryExactDouble(id, out d)) {
-                    double x, y, z;
-                    if (exact_difference(d.x, od.x, out x) && exact_difference(d.y, od.y, out y) && exact_difference(d.z, od.z, out z))
+                int r = b.arr.ExactRef(id);
+                if (r > 0) {
+                    ref FixedPoint3 fp = ref b.arr.FixedPoint(r);
+                    if (odIsExact && fp.IsDouble) {
+                        double x, y, z;
+                        if (exact_difference(fp.D.x, od.x, out x) && exact_difference(fp.D.y, od.y, out y) && exact_difference(fp.D.z, od.z, out z))
+                            return new Vector3d(grid_coord_of(x), grid_coord_of(y), grid_coord_of(z));
+                    }
+                    if (originFixedRef > 0) {
+                        double x, y, z;
+                        FixedArith.LocalCoord(ref fp, ref b.arr.FixedPoint(originFixedRef), out x, out y, out z);
                         return new Vector3d(grid_coord_of(x), grid_coord_of(y), grid_coord_of(z));
+                    }
+                } else {
+                    Vector3d d;
+                    if (odIsExact && b.arr.TryExactDouble(id, out d)) {
+                        double x, y, z;
+                        if (exact_difference(d.x, od.x, out x) && exact_difference(d.y, od.y, out y) && exact_difference(d.z, od.z, out z))
+                            return new Vector3d(grid_coord_of(x), grid_coord_of(y), grid_coord_of(z));
+                    }
                 }
                 return Point(b.arr.Exact(id));
             }
@@ -4669,6 +4835,114 @@ namespace g3
             }
         }
 
+        /// <summary>
+        /// Compact open-addressed per-piece memo of exact plane sides (ui -&gt; -1 / 0 / +1) for trace_open_winding (#1047).
+        /// Each occupied slot packs ((ulong)(uint)(side + 2) &lt;&lt; 32) | (uint)ui; 0 denotes an empty slot (side + 2 is 1..3).
+        /// Starts at 16 slots (128 bytes, two L1 cache lines) and is pooled per cluster as BFS pieces retire.
+        /// </summary>
+        internal sealed class PieceSideCache
+        {
+            ulong[] entries = new ulong[16];
+            int count;
+
+            public int Capacity { get { return entries.Length; } }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static int hash(uint k, int mask)
+            {
+                unchecked {
+                    uint h = k * 0x9E3779B1u;
+                    return (int)(h ^ (h >> 16)) & mask;
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool TryGet(int ui, out int side, out int slot)
+            {
+                ulong[] e = entries;
+                int mask = e.Length - 1;
+                uint k = (uint)ui;
+                int s = hash(k, mask);
+                while (true) {
+                    ulong v = e[s];
+                    if (v == 0) {
+                        side = 0;
+                        slot = s;
+                        return false;
+                    }
+                    if ((uint)v == k) {
+                        side = (int)(v >> 32) - 2;
+                        slot = s;
+                        return true;
+                    }
+                    s = (s + 1) & mask;
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void PutAt(int ui, int side, int slot)
+            {
+                ulong[] e = entries;
+                if (count + 1 > e.Length - (e.Length >> 2)) {
+                    grow_and_insert(ui, side);
+                    return;
+                }
+                e[slot] = ((ulong)(uint)(side + 2) << 32) | (uint)ui;
+                count++;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Put(int ui, int side)
+            {
+                ulong[] e = entries;
+                if (count + 1 > e.Length - (e.Length >> 2)) {
+                    grow_and_insert(ui, side);
+                    return;
+                }
+                int mask = e.Length - 1;
+                uint k = (uint)ui;
+                int s = hash(k, mask);
+                while (e[s] != 0)
+                    s = (s + 1) & mask;
+                e[s] = ((ulong)(uint)(side + 2) << 32) | k;
+                count++;
+            }
+
+            [MethodImpl(JitHints.Optimize)]
+            void grow_and_insert(int ui, int side)
+            {
+                ulong[] old = entries;
+                int newCap = old.Length * 2;
+                ulong[] next = new ulong[newCap];
+                int mask = newCap - 1;
+                for (int i = 0; i < old.Length; ++i) {
+                    ulong v = old[i];
+                    if (v == 0)
+                        continue;
+                    int s = hash((uint)v, mask);
+                    while (next[s] != 0)
+                        s = (s + 1) & mask;
+                    next[s] = v;
+                }
+                uint k = (uint)ui;
+                int ins = hash(k, mask);
+                while (next[ins] != 0)
+                    ins = (ins + 1) & mask;
+                next[ins] = ((ulong)(uint)(side + 2) << 32) | k;
+                entries = next;
+                count++;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Clear()
+            {
+                if (count > 0) {
+                    Array.Clear(entries, 0, entries.Length);
+                    count = 0;
+                }
+            }
+        }
+
         // carried_crossings' test of one candidate triangle (lever 4: a struct, so that a call allocates no closure and no
         // delegates; the same tests in the same order as the lambda it replaces)
         struct CrossVisit : TriangleBoxTree.IIndexVisitor
@@ -4682,8 +4956,8 @@ namespace g3
             public double Ap, Aq, Lp, Lq;
             public LocalFrame Frame;
             public Center Cp, Cq;
-            public int P, Q;                // the pieces (output indices)
-            public Dictionary<long, int> Sides;     // local_side's memo (null: none)
+            public PieceSideCache CacheP, CacheQ;   // per-piece local_side memos (null until first filter miss)
+            public Stack<PieceSideCache> MemoPool;  // cluster pool (null when MemoTracedSides is false)
             public int Crossings;
             public bool Degenerate;
             // (the box tree's queries: k indexes Tris, degenerate triangles are skipped, Found counts the others)
@@ -4742,8 +5016,8 @@ namespace g3
                 int c0 = U.Corners[0], c1 = U.Corners[1], c2 = U.Corners[2];
                 Vector3d d0 = Frame.Corner(c0), d1 = Frame.Corner(c1), d2 = Frame.Corner(c2);
                 double e0 = LocalFrame.PointError(d0), e1 = LocalFrame.PointError(d1), e2 = LocalFrame.PointError(d2);
-                int a = B.local_side(U, ui, SrcP, InteriorSide, Cp, ref d0, ref d1, ref d2, ref Gp, e0, e1, e2, Lp, P, Sides),
-                    b = B.local_side(U, ui, SrcQ, InteriorSide, Cq, ref d0, ref d1, ref d2, ref Gq, e0, e1, e2, Lq, Q, Sides);
+                int a = B.local_side(U, ui, SrcP, InteriorSide, Cp, ref d0, ref d1, ref d2, ref Gp, e0, e1, e2, Lp, ref CacheP, MemoPool),
+                    b = B.local_side(U, ui, SrcQ, InteriorSide, Cq, ref d0, ref d1, ref d2, ref Gq, e0, e1, e2, Lq, ref CacheQ, MemoPool);
                 // (a centroid in the plane: the side its piece's front points to)
                 int ae = a != 0 ? a : ExactLimbSigns.Dot(Sp.NX, Sp.NY, Sp.NZ, U.NX, U.NY, U.NZ);
                 int be = b != 0 ? b : ExactLimbSigns.Dot(Sq.NX, Sq.NY, Sq.NZ, U.NX, U.NY, U.NZ);
@@ -4783,7 +5057,8 @@ namespace g3
         /// </summary>
         [MethodImpl(JitHints.Optimize)]
         bool carried_crossings(int p, int q, int m, int f, Center cp, Center cq, CrossingGrid grid, int[] pierceCandidates, LocalFrame frame,
-            bool inPlaneZero, Func<int, int, int> interiorSide, Dictionary<long, int> sides, out int delta, out int crossed, ref long treeCandidates)
+            bool inPlaneZero, Func<int, int, int> interiorSide, ref PieceSideCache cacheP, ref PieceSideCache cacheQ, Stack<PieceSideCache> memoPool,
+            out int delta, out int crossed, ref long treeCandidates)
         {
             delta = 0;
             crossed = 0;
@@ -4800,7 +5075,7 @@ namespace g3
             var v = new CrossVisit {
                 B = this, Sp = sp, Sq = sq, SrcP = srcP, SrcQ = srcQ, InteriorSide = interiorSide, Prefilter = grid == null,
                 Xp = xp, Xq = xq, Ap = ap, Aq = aq, Gp = gp, Gq = gq, Lp = lp, Lq = lq, Frame = frame, Cp = cp, Cq = cq,
-                P = p, Q = q, Sides = sides
+                CacheP = cacheP, CacheQ = cacheQ, MemoPool = memoPool
             };
             if (grid != null)
                 grid.Query(xp, xq, MathUtil.MaxExact(ap, aq), ref v);
@@ -4815,6 +5090,8 @@ namespace g3
                 arr.Trees[m].QuerySegment(ip, iq, pad, ref v);
                 System.Threading.Interlocked.Add(ref treeCandidates, v.Found);
             }
+            cacheP = v.CacheP;
+            cacheQ = v.CacheQ;
             int crossings = v.Crossings;
             bool degenerate = v.Degenerate;
             if (degenerate)
@@ -4882,35 +5159,39 @@ namespace g3
         }
 
         // the side of the piece centroid c of triangle U's plane: the filter of -orient3d(corners, c) on frame coordinates
-        // with their error bounds (orient3d's sign is that of -(b - a) x (c - a) . (d - a), the plane's normal), else 0 where
-        // U is the piece's input triangle (src) or lies exactly in its plane (the centroid lies in that plane; T5's steps
-        // meet the pieces' own triangles in the box tree), else exact
+        // with their error bounds (orient3d's sign is that of -(b - a) x (c - a) . (d - a), the plane's normal), else the
+        // exact side of src's relative interior where interiorSide decides it (0, +1, or -1: every piece centroid lies in
+        // src's strict relative interior), else exact PlaneSide on prepared limbs
         [MethodImpl(JitHints.Optimize)]
         int local_side(ExactMeshArrangement.InputTriangle U, int ui, int src, Func<int, int, int> interiorSide, Center c, ref Vector3d d0, ref Vector3d d1,
-            ref Vector3d d2, ref Vector3d g, double e0, double e1, double e2, double eg, int piece = -1, Dictionary<long, int> memo = null)
+            ref Vector3d d2, ref Vector3d g, double e0, double e1, double e2, double eg, ref PieceSideCache memo, Stack<PieceSideCache> memoPool)
         {
             int o = DisableFilters ? 2 : orient3d_filtered_err(ref d0, ref d1, ref d2, ref g, e0, e1, e2, eg);
             if (o != 2)
                 return -o;
             // (#1047: the side of the piece's exact centroid, which the filter certifies where it decides: one value per
             // triangle and piece, whatever frame the step evaluates it in)
-            long key = 0;
-            int r;
-            if (memo != null && piece >= 0) {
-                key = ((long)ui << 32) | (uint)piece;
-                if (memo.TryGetValue(key, out r))
-                    return r;
-            }
+            int r, slot = 0;
+            if (memo != null && memo.TryGet(ui, out r, out slot))
+                return r;
             System.Threading.Interlocked.Increment(ref tracedExactSides);
-            if (ui == src || interiorSide(ui, src) == 0)
+            int iside;
+            if (ui == src)
                 r = 0;
+            else if ((iside = interiorSide(ui, src)) != 2)
+                r = iside;
             else {
                 // (#1047: the operands' limbs of the plane and of the centroid are loaded once, not on each of the up to
                 // dozens of sides that share them; the same integers and FixedArith operations, so the same sign)
                 r = PreparedLimbs.PlaneSide(plane_limbs(U, ui), c.Prepared);
             }
-            if (memo != null && piece >= 0)
-                memo[key] = r;
+            if (memoPool != null) {
+                if (memo == null) {
+                    memo = memoPool.Count > 0 ? memoPool.Pop() : new PieceSideCache();
+                    memo.Put(ui, r);
+                } else
+                    memo.PutAt(ui, r, slot);
+            }
             return r;
         }
 
@@ -5176,6 +5457,14 @@ namespace g3
             readonly Center same;
             public Center(ExactMeshBoolean owner, ExactMeshArrangement.OutputTriangle piece, LocalFrame frame, Center same) : this(owner, piece, frame) { this.same = same; }
             PreparedLimbs prepared;
+            bool countedExact;
+            void count_exact()
+            {
+                if (frame != null && countedExact == false) {
+                    countedExact = true;
+                    System.Threading.Interlocked.Increment(ref owner.tracedExactCentroids);
+                }
+            }
             /// <summary> P's limbs, loaded once (#1047: a centroid meets the planes of many triangles) </summary>
             public PreparedLimbs Prepared
             {
@@ -5184,8 +5473,19 @@ namespace g3
                         return same.Prepared;
                     PreparedLimbs l = System.Threading.Volatile.Read(ref prepared);
                     if (l == null) {
-                        ExactPoint3 q = P;
-                        l = new PreparedLimbs(q.X, q.Y, q.Z, q.W);
+                        if (hasP == false && owner != null) {
+                            ExactMeshArrangement a = owner.arr;
+                            int ra = a.ExactRef(piece.A), rb = a.ExactRef(piece.B), rc = a.ExactRef(piece.C);
+                            if (ra > 0 && rb > 0 && rc > 0) {
+                                l = PreparedLimbs.FromCentroid(ref a.FixedPoint(ra), ref a.FixedPoint(rb), ref a.FixedPoint(rc));
+                                if (l != null)
+                                    count_exact();
+                            }
+                        }
+                        if (l == null) {
+                            ExactPoint3 q = P;
+                            l = new PreparedLimbs(q.X, q.Y, q.Z, q.W);
+                        }
                         System.Threading.Volatile.Write(ref prepared, l);
                     }
                     return l;
@@ -5198,8 +5498,7 @@ namespace g3
                         return same.P;
                     if (hasP == false) {
                         p = owner.centroid_point(piece, false);
-                        if (frame != null)
-                            System.Threading.Interlocked.Increment(ref owner.tracedExactCentroids);
+                        count_exact();
                         hasP = true;
                     }
                     return p;
@@ -7167,7 +7466,27 @@ namespace g3
         // by an exact power of two, preferring consistently oriented candidates on near-coincident opposite-facing faces).
         internal void rederive_provenance(PreparedInput[] prepared, Index3i[] beforeTris, TriangleProvenance[] beforeProv)
         {
-            int maxT = Result.MaxTriangleID;
+            var sources = new DMesh3[prepared.Length];
+            for (int i = 0; i < prepared.Length; ++i)
+                sources[i] = prepared[i].Source;
+            ResultProvenance = RederiveProvenance(Result, sources, beforeTris, beforeProv,
+                Rounding != null ? Rounding.MaxLength : 0.0, PreserveTriangleGroups, GroupOffsets);
+        }
+
+        static int rederive_group_of(IReadOnlyList<DMesh3> sources, int[] groupOffsets, int meshIndex, int tid)
+        {
+            int offset = (groupOffsets != null && meshIndex < groupOffsets.Length) ? groupOffsets[meshIndex] : 0;
+            DMesh3 src = sources[meshIndex];
+            int raw = src.HasTriangleGroups ? src.GetTriangleGroup(tid) : 0;
+            return offset + raw;
+        }
+
+        // Shared static provenance re-derivation after rounding (used by ExactMeshBoolean and ExactMeshPartition).
+        internal static TriangleProvenance[] RederiveProvenance(DMesh3 mesh, IReadOnlyList<DMesh3> sources,
+            Index3i[] beforeTris, TriangleProvenance[] beforeProv, double roundingMaxLength,
+            bool preserveTriangleGroups = false, int[] groupOffsets = null)
+        {
+            int maxT = mesh.MaxTriangleID;
             int nBefore = beforeTris.Length < beforeProv.Length ? beforeTris.Length : beforeProv.Length;
             var prov = new TriangleProvenance[maxT];
             for (int i = 0; i < maxT; ++i)
@@ -7176,15 +7495,15 @@ namespace g3
             List<TriangleProvenance> allUniqueBefore = null;
             var cands = new List<TriangleProvenance>();
             for (int tid = 0; tid < maxT; ++tid) {
-                if (Result.IsTriangle(tid) == false)
+                if (mesh.IsTriangle(tid) == false)
                     continue;
-                Index3i tv = Result.GetTriangle(tid);
+                Index3i tv = mesh.GetTriangle(tid);
                 if (tid < nBefore && beforeProv[tid].IsValid) {
                     Index3i bt = beforeTris[tid];
                     if (bt.a == tv.a && bt.b == tv.b && bt.c == tv.c) {
                         prov[tid] = beforeProv[tid];
-                        if (PreserveTriangleGroups)
-                            Result.SetTriangleGroup(tid, output_group_of(prepared, beforeProv[tid].MeshIndex, beforeProv[tid].SourceTriangle));
+                        if (preserveTriangleGroups)
+                            mesh.SetTriangleGroup(tid, rederive_group_of(sources, groupOffsets, beforeProv[tid].MeshIndex, beforeProv[tid].SourceTriangle));
                         continue;
                     }
                 }
@@ -7226,7 +7545,7 @@ namespace g3
                 if (cands.Count == 0)
                     continue;
 
-                Vector3d p0 = Result.GetVertex(tv.a), p1 = Result.GetVertex(tv.b), p2 = Result.GetVertex(tv.c);
+                Vector3d p0 = mesh.GetVertex(tv.a), p1 = mesh.GetVertex(tv.b), p2 = mesh.GetVertex(tv.c);
                 Vector3d e1 = new Vector3d(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
                 Vector3d e2 = new Vector3d(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z);
                 Vector3d cRel = new Vector3d((e1.x + e2.x) / 3.0, (e1.y + e2.y) / 3.0, (e1.z + e2.z) / 3.0);
@@ -7240,7 +7559,7 @@ namespace g3
                 double minDist = double.PositiveInfinity;
                 for (int i = 0; i < cands.Count; ++i) {
                     Vector3d va = Vector3d.Zero, vb = Vector3d.Zero, vc = Vector3d.Zero;
-                    prepared[cands[i].MeshIndex].Source.GetTriVertices(cands[i].SourceTriangle, ref va, ref vb, ref vc);
+                    sources[cands[i].MeshIndex].GetTriVertices(cands[i].SourceTriangle, ref va, ref vb, ref vc);
                     Vector3d sa = new Vector3d(va.x - p0.x, va.y - p0.y, va.z - p0.z);
                     Vector3d sb = new Vector3d(vb.x - p0.x, vb.y - p0.y, vb.z - p0.z);
                     Vector3d sc = new Vector3d(vc.x - p0.x, vc.y - p0.y, vc.z - p0.z);
@@ -7255,7 +7574,7 @@ namespace g3
                 }
 
                 // Prefer candidates with matching orientation when near-coincident opposite-facing faces tie within rounding drift.
-                double orientTol = Rounding != null ? Rounding.MaxLength : 0.0;
+                double orientTol = roundingMaxLength;
                 double scaleTol = (triScale > 0 && double.IsInfinity(triScale) == false) ? ldexp_exact(triScale, -40) : 0.0;
                 if (scaleTol > orientTol) orientTol = scaleTol;
                 double alignCeiling = double.IsInfinity(minDist) ? double.PositiveInfinity : minDist + orientTol;
@@ -7282,10 +7601,10 @@ namespace g3
                 if (best.IsValid == false)
                     best = cands[0];
                 prov[tid] = best;
-                if (PreserveTriangleGroups)
-                    Result.SetTriangleGroup(tid, output_group_of(prepared, best.MeshIndex, best.SourceTriangle));
+                if (preserveTriangleGroups)
+                    mesh.SetTriangleGroup(tid, rederive_group_of(sources, groupOffsets, best.MeshIndex, best.SourceTriangle));
             }
-            ResultProvenance = prov;
+            return prov;
         }
 
         // TriangleGroups after SafeRounding when PreserveTriangleGroups is true and TrackFaceProvenance is false:
@@ -7686,6 +8005,872 @@ namespace g3
         static bool runs(Index3i t, int u, int v)
         {
             return (t.a == u && t.b == v) || (t.b == u && t.c == v) || (t.c == u && t.a == v);
+        }
+
+        // -----------------------------------------------------------------------------------------------------------------
+        // Stage 3A (4A-1, docs/design/EXACT_MESH_PARTITION.md §2): Patch-Level Cell-Graph DFS for dense closed-solid
+        // arrangements. Populates patchWinding[find_const(parent, r)] for every join_pieces root r in firsts with the exact
+        // same sparse [m0, w0, ...] contents as patch_winding(r, ...), using 1 exact anchor ray per connected cell-graph
+        // component instead of O(Patches) rays.
+        // -----------------------------------------------------------------------------------------------------------------
+
+        struct CellDfsFrame
+        {
+            public int AdjPos, AdjEnd, UndoPatch, UndoSign;
+        }
+
+        static bool runs_piece(ExactMeshArrangement.OutputTriangle ot, int u, int v)
+        {
+            return (ot.A == u && ot.B == v) || (ot.B == u && ot.C == v) || (ot.C == u && ot.A == v);
+        }
+
+        static int cg_find(int[] p, int x)
+        {
+            while (p[x] != x) {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            return x;
+        }
+
+        static void cg_union(int[] p, int a, int b)
+        {
+            a = cg_find(p, a);
+            b = cg_find(p, b);
+            if (a == b)
+                return;
+            if (a < b) p[b] = a; else p[a] = b;
+        }
+
+        static int cg_after(int pid, int dir) { return dir > 0 ? 2 * pid : 2 * pid + 1; }
+        static int cg_before(int pid, int dir) { return dir > 0 ? 2 * pid + 1 : 2 * pid; }
+
+        // Canonical sorted sparse wall delta for representative piece i:
+        // null represents the common single-entry [(output[i].Mesh, +1)];
+        // noWinding (length 0) represents an empty net delta (e.g. two opposite coplanar faces of one mesh cancelling);
+        // otherwise alternating [m0, d0, m1, d1, ...] in strictly ascending mesh order with d_k != 0.
+        [MethodImpl(JitHints.Optimize)]
+        int[] cg_canonical_delta(List<ExactMeshArrangement.OutputTriangle> output, List<int>[] stack, int i, List<int> scratchM, List<int> scratchD)
+        {
+            List<int> st = stack[i];
+            if (st == null)
+                return null;
+            scratchM.Clear();
+            scratchD.Clear();
+            var src = arr.Triangles[output[i].Source];
+            for (int k = 0; k < st.Count; ++k) {
+                int ti = st[k];
+                if (RegionClipping && region_listed_before(st, ti))
+                    continue;
+                var U = arr.Triangles[ti];
+                int s = ExactLimbSigns.Dot(src.NX, src.NY, src.NZ, U.NX, U.NY, U.NZ) > 0 ? 1 : -1;
+                int m = U.Mesh;
+                // Representative stacks list ot.Source followed by Coplanar in ascending triangle-index (hence non-decreasing Mesh) order.
+                int last = scratchM.Count - 1;
+                if (last >= 0 && scratchM[last] == m) {
+                    scratchD[last] += s;
+                } else {
+                    scratchM.Add(m);
+                    scratchD.Add(s);
+                }
+            }
+            int nz = 0;
+            for (int k = 0; k < scratchM.Count; ++k) {
+                if (scratchD[k] != 0) {
+                    scratchM[nz] = scratchM[k];
+                    scratchD[nz] = scratchD[k];
+                    nz++;
+                }
+            }
+            if (nz == 0)
+                return noWinding;
+            if (nz == 1 && scratchM[0] == output[i].Mesh && scratchD[0] == 1)
+                return null;
+            var res = new int[2 * nz];
+            for (int k = 0; k < nz; ++k) {
+                res[2 * k] = scratchM[k];
+                res[2 * k + 1] = scratchD[k];
+            }
+            return res;
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        static bool cg_same_delta(List<ExactMeshArrangement.OutputTriangle> output, int[][] deltas, int a, int b)
+        {
+            int[] da = deltas[a], db = deltas[b];
+            if (da == null && db == null)
+                return output[a].Mesh == output[b].Mesh;
+            if (da == null)
+                return db.Length == 2 && db[0] == output[a].Mesh && db[1] == 1;
+            if (db == null)
+                return da.Length == 2 && da[0] == output[b].Mesh && da[1] == 1;
+            if (da.Length != db.Length)
+                return false;
+            for (int k = 0; k < da.Length; ++k)
+                if (da[k] != db[k])
+                    return false;
+            return true;
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        bool cg_opposite_half_planes(List<ExactMeshArrangement.OutputTriangle> output, int ti, int di, int cpi, int tj, int dj, int cpj)
+        {
+            if (cpi != cpj)
+                return false;
+            var Ti = arr.Triangles[output[ti].Source];
+            var Tj = arr.Triangles[output[tj].Source];
+            int ndot = ExactLimbSigns.Dot(Ti.NX, Ti.NY, Ti.NZ, Tj.NX, Tj.NY, Tj.NZ);
+            return ndot * (di * dj) < 0;
+        }
+
+        // Seed comparison for Fast Case 2 (double arithmetic only — zero libm/trig/sqrt, purely a hint verified by 4 exact filtered Orient3d calls).
+        [MethodImpl(JitHints.Optimize)]
+        static int cg_seed_compare(int a, int b, int ha, int hb, ref Vector3d ax, ref Vector3d va, ref Vector3d vb)
+        {
+            int c = ha.CompareTo(hb);
+            if (c != 0)
+                return c;
+            if ((ha & 1) == 1) {
+                // cross(ax, va) . vb > 0 means vb is at a larger angle than va, so a comes before b (-1).
+                double cx = ax.y * va.z - ax.z * va.y;
+                double cy = ax.z * va.x - ax.x * va.z;
+                double cz = ax.x * va.y - ax.y * va.x;
+                double d = cx * vb.x + cy * vb.y + cz * vb.z;
+                if (d > 0) return -1;
+                if (d < 0) return 1;
+            }
+            return a.CompareTo(b);
+        }
+
+        // Filtered degree-4 Orient3d fast path (§2.4): Fast Case 1 (1 Orient3d on opposite half-plane pairs) and Fast Case 2
+        // (4 consecutive strict positive Orient3d turns). Returns false to fall back unconditionally to ExactMeshBoolean.radial_order.
+        [MethodImpl(JitHints.Optimize)]
+        bool cg_try_deg4_fast(List<ExactMeshArrangement.OutputTriangle> output, int u, int v,
+            int t0, int t1, int t2, int t3, out int o0, out int o1, out int o2, out int o3)
+        {
+            o0 = o1 = o2 = o3 = -1;
+            if (DisableFilters)
+                return false;
+
+            var ot0 = output[t0]; var ot1 = output[t1]; var ot2 = output[t2]; var ot3 = output[t3];
+            int p0 = ot0.A ^ ot0.B ^ ot0.C ^ u ^ v;
+            int p1 = ot1.A ^ ot1.B ^ ot1.C ^ u ^ v;
+            int p2 = ot2.A ^ ot2.B ^ ot2.C ^ u ^ v;
+            int p3 = ot3.A ^ ot3.B ^ ot3.C ^ u ^ v;
+
+            Vector3d uPos = arr.Approx(u), vPos = arr.Approx(v);
+            double eu = arr.ApproxError(u), ev = arr.ApproxError(v);
+            Vector3d q0 = arr.Approx(p0), q1 = arr.Approx(p1), q2 = arr.Approx(p2), q3 = arr.Approx(p3);
+            double e0 = arr.ApproxError(p0), e1 = arr.ApproxError(p1), e2 = arr.ApproxError(p2), e3 = arr.ApproxError(p3);
+
+            int d0 = runs_piece(ot0, u, v) ? 1 : -1;
+            int d1 = runs_piece(ot1, u, v) ? 1 : -1;
+            int d2 = runs_piece(ot2, u, v) ? 1 : -1;
+            int d3 = runs_piece(ot3, u, v) ? 1 : -1;
+            int cp0 = arr.CanonicalPlane(4 * ot0.Source);
+            int cp1 = arr.CanonicalPlane(4 * ot1.Source);
+            int cp2 = arr.CanonicalPlane(4 * ot2.Source);
+            int cp3 = arr.CanonicalPlane(4 * ot3.Source);
+
+            // Fast Case 1: two opposite half-plane pairs -> 1 certified Orient3d decides cyclic orientation.
+            int fc1A1 = -1, fc1A2 = -1, fc1A3 = -1;
+            if (cg_opposite_half_planes(output, t0, d0, cp0, t1, d1, cp1) && cg_opposite_half_planes(output, t2, d2, cp2, t3, d3, cp3)) {
+                fc1A1 = 2; fc1A2 = 1; fc1A3 = 3;
+            } else if (cg_opposite_half_planes(output, t0, d0, cp0, t2, d2, cp2) && cg_opposite_half_planes(output, t1, d1, cp1, t3, d3, cp3)) {
+                fc1A1 = 1; fc1A2 = 2; fc1A3 = 3;
+            } else if (cg_opposite_half_planes(output, t0, d0, cp0, t3, d3, cp3) && cg_opposite_half_planes(output, t1, d1, cp1, t2, d2, cp2)) {
+                fc1A1 = 1; fc1A2 = 3; fc1A3 = 2;
+            }
+            if (fc1A1 >= 0) {
+                Vector3d qa1 = fc1A1 == 1 ? q1 : q2;
+                double ea1 = fc1A1 == 1 ? e1 : e2;
+                int turn = -orient3d_filtered_err(ref uPos, ref vPos, ref q0, ref qa1, eu, ev, e0, ea1);
+                if (turn == 1 || turn == -1) {
+                    int ta1 = fc1A1 == 1 ? t1 : t2;
+                    int ta2 = fc1A2 == 1 ? t1 : (fc1A2 == 2 ? t2 : t3);
+                    int ta3 = fc1A3 == 2 ? t2 : t3;
+                    if (turn == 1) {
+                        o0 = t0; o1 = ta1; o2 = ta2; o3 = ta3;
+                    } else {
+                        o0 = t0; o1 = ta3; o2 = ta2; o3 = ta1;
+                    }
+                    CellGraphFastCase1++;
+                    return true;
+                }
+                return false;
+            }
+
+            // Fast Case 2: general convex transverse crease -> seed candidate cyclic order and verify all 4 strict turns.
+            Vector3d ax = new Vector3d(vPos.x - uPos.x, vPos.y - uPos.y, vPos.z - uPos.z);
+            Vector3d r0 = new Vector3d(q0.x - uPos.x, q0.y - uPos.y, q0.z - uPos.z);
+            Vector3d r1 = new Vector3d(q1.x - uPos.x, q1.y - uPos.y, q1.z - uPos.z);
+            Vector3d r2 = new Vector3d(q2.x - uPos.x, q2.y - uPos.y, q2.z - uPos.z);
+            Vector3d r3 = new Vector3d(q3.x - uPos.x, q3.y - uPos.y, q3.z - uPos.z);
+            Vector3d y = ax.Cross(r0);
+
+            int h1 = cg_half_class(ref ax, ref y, ref r1);
+            int h2 = cg_half_class(ref ax, ref y, ref r2);
+            int h3 = cg_half_class(ref ax, ref y, ref r3);
+
+            int i1 = 1, i2 = 2, i3 = 3;
+            int hi1 = h1, hi2 = h2, hi3 = h3;
+            Vector3d vi1 = r1, vi2 = r2, vi3 = r3;
+            if (cg_seed_compare(i1, i2, hi1, hi2, ref ax, ref vi1, ref vi2) > 0) {
+                int ti = i1; i1 = i2; i2 = ti;
+                int th = hi1; hi1 = hi2; hi2 = th;
+                Vector3d tv = vi1; vi1 = vi2; vi2 = tv;
+            }
+            if (cg_seed_compare(i2, i3, hi2, hi3, ref ax, ref vi2, ref vi3) > 0) {
+                int ti = i2; i2 = i3; i3 = ti;
+                int th = hi2; hi2 = hi3; hi3 = th;
+                Vector3d tv = vi2; vi2 = vi3; vi3 = tv;
+            }
+            if (cg_seed_compare(i1, i2, hi1, hi2, ref ax, ref vi1, ref vi2) > 0) {
+                int ti = i1; i1 = i2; i2 = ti;
+            }
+
+            Vector3d pA = i1 == 1 ? q1 : (i1 == 2 ? q2 : q3);
+            Vector3d pB = i2 == 1 ? q1 : (i2 == 2 ? q2 : q3);
+            Vector3d pC = i3 == 1 ? q1 : (i3 == 2 ? q2 : q3);
+            double eA = i1 == 1 ? e1 : (i1 == 2 ? e2 : e3);
+            double eB = i2 == 1 ? e1 : (i2 == 2 ? e2 : e3);
+            double eC = i3 == 1 ? e1 : (i3 == 2 ? e2 : e3);
+
+            if (-orient3d_filtered_err(ref uPos, ref vPos, ref q0, ref pA, eu, ev, e0, eA) == 1
+                && -orient3d_filtered_err(ref uPos, ref vPos, ref pA, ref pB, eu, ev, eA, eB) == 1
+                && -orient3d_filtered_err(ref uPos, ref vPos, ref pB, ref pC, eu, ev, eB, eC) == 1
+                && -orient3d_filtered_err(ref uPos, ref vPos, ref pC, ref q0, eu, ev, eC, e0) == 1) {
+                o0 = t0;
+                o1 = i1 == 1 ? t1 : (i1 == 2 ? t2 : t3);
+                o2 = i2 == 1 ? t1 : (i2 == 2 ? t2 : t3);
+                o3 = i3 == 1 ? t1 : (i3 == 2 ? t2 : t3);
+                CellGraphFastCase2++;
+                return true;
+            }
+            return false;
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        static int cg_half_class(ref Vector3d ax, ref Vector3d y, ref Vector3d d)
+        {
+            double s = y.x * d.x + y.y * d.y + y.z * d.z;
+            if (s > 0) return 1;
+            if (s < 0) return 3;
+            double cx = ax.y * d.z - ax.z * d.y;
+            double cy = ax.z * d.x - ax.x * d.z;
+            double cz = ax.x * d.y - ax.y * d.x;
+            return (cx * y.x + cy * y.y + cz * y.z > 0) ? 0 : 2;
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        void cg_order_deg4(List<ExactMeshArrangement.OutputTriangle> output, int u, int v,
+            int t0, int t1, int t2, int t3, List<Index3i> localTris, List<int> localIdx,
+            out int o0, out int o1, out int o2, out int o3)
+        {
+            if (cg_try_deg4_fast(output, u, v, t0, t1, t2, t3, out o0, out o1, out o2, out o3))
+                return;
+            CellGraphRadialFallbacks++;
+            localTris.Clear();
+            localIdx.Clear();
+            var a0 = output[t0]; localTris.Add(new Index3i(a0.A, a0.B, a0.C)); localIdx.Add(0);
+            var a1 = output[t1]; localTris.Add(new Index3i(a1.A, a1.B, a1.C)); localIdx.Add(1);
+            var a2 = output[t2]; localTris.Add(new Index3i(a2.A, a2.B, a2.C)); localIdx.Add(2);
+            var a3 = output[t3]; localTris.Add(new Index3i(a3.A, a3.B, a3.C)); localIdx.Add(3);
+            RadialOrder ro = radial_order(arr, localTris, localIdx, u, v, false);
+            int[] map = { t0, t1, t2, t3 };
+            o0 = map[ro.Pieces[0]];
+            o1 = map[ro.Pieces[1]];
+            o2 = map[ro.Pieces[2]];
+            o3 = map[ro.Pieces[3]];
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        static void cg_glue_deg4(List<ExactMeshArrangement.OutputTriangle> output, int[] cgPatch, int[] cellParent,
+            int u, int v, int o0, int o1, int o2, int o3)
+        {
+            int p0 = cgPatch[o0], p1 = cgPatch[o1], p2 = cgPatch[o2], p3 = cgPatch[o3];
+            int d0 = runs_piece(output[o0], u, v) ? 1 : -1;
+            int d1 = runs_piece(output[o1], u, v) ? 1 : -1;
+            int d2 = runs_piece(output[o2], u, v) ? 1 : -1;
+            int d3 = runs_piece(output[o3], u, v) ? 1 : -1;
+            cg_union(cellParent, cg_after(p0, d0), cg_before(p1, d1));
+            cg_union(cellParent, cg_after(p1, d1), cg_before(p2, d2));
+            cg_union(cellParent, cg_after(p2, d2), cg_before(p3, d3));
+            cg_union(cellParent, cg_after(p3, d3), cg_before(p0, d0));
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        static void cg_sort4(ref int a, ref int b, ref int c, ref int d)
+        {
+            int t;
+            if (a > b) { t = a; a = b; b = t; }
+            if (c > d) { t = c; c = d; d = t; }
+            if (a > c) { t = a; a = c; c = t; }
+            if (b > d) { t = b; b = d; d = t; }
+            if (b > c) { t = b; b = c; c = t; }
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        int cg_compare_edge(List<int> beU, List<int> beV, int eA, int eB)
+        {
+            int c = arr.ComparePoints(beU[eA], beU[eB]);
+            return c != 0 ? c : arr.ComparePoints(beV[eA], beV[eB]);
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        static void cg_apply_delta(List<ExactMeshArrangement.OutputTriangle> output, int[] firstPiece, int[][] deltas,
+            int[] w, ref int nonZeroCount, int pid, int sign)
+        {
+            int fp = firstPiece[pid];
+            int[] d = deltas[fp];
+            if (d == null) {
+                int m = output[fp].Mesh;
+                int oldV = w[m];
+                int newV = oldV + sign;
+                w[m] = newV;
+                if (oldV == 0 && newV != 0) nonZeroCount++;
+                else if (oldV != 0 && newV == 0) nonZeroCount--;
+                return;
+            }
+            for (int k = 0; k < d.Length; k += 2) {
+                int m = d[k];
+                int dv = d[k + 1] * sign;
+                int oldV = w[m];
+                int newV = oldV + dv;
+                w[m] = newV;
+                if (oldV == 0 && newV != 0) nonZeroCount++;
+                else if (oldV != 0 && newV == 0) nonZeroCount--;
+            }
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        static void cg_emit_cell(int cell, int[] w, int nonZeroCount, int nm,
+            int[] cellRootOff, int[] cellRootIds, int[][] patchWinding)
+        {
+            int r0 = cellRootOff[cell], r1 = cellRootOff[cell + 1];
+            if (r0 == r1)
+                return;
+            int[] sparse;
+            if (nonZeroCount == 0) {
+                sparse = noWinding;
+            } else {
+                sparse = new int[2 * nonZeroCount];
+                int pos = 0;
+                for (int m = 0; m < nm; ++m) {
+                    int val = w[m];
+                    if (val != 0) {
+                        sparse[pos++] = m;
+                        sparse[pos++] = val;
+                    }
+                }
+            }
+            for (int k = r0; k < r1; ++k)
+                patchWinding[cellRootIds[k]] = sparse;
+        }
+
+        [MethodImpl(JitHints.Optimize)]
+        void classify_cell_graph(List<ExactMeshArrangement.OutputTriangle> output, List<int>[] stack, bool[] representative,
+            long[] edgeKeys, int[] edgeTri, int[] parent, List<int> firsts, int[][] patchWinding,
+            TriangleBoxTree closedTree, List<int> noOpen, int nm)
+        {
+            int n = output.Count;
+            // 1. Canonical stack deltas for representative pieces (§2.3).
+            var deltas = new int[n][];
+            var scratchM = new List<int>();
+            var scratchD = new List<int>();
+            for (int i = 0; i < n; ++i)
+                if (representative[i] && stack[i] != null)
+                    deltas[i] = cg_canonical_delta(output, stack, i, scratchM, scratchD);
+
+            // 2. Build cell-graph patches (cgPatch) by merging across degree-2 representative-piece edges with
+            //    opposite half-edge directions and identical canonical stack deltas; record all remaining edges as
+            //    patch-boundary edges (§2.3).
+            var cgParent = new int[n];
+            for (int i = 0; i < n; ++i)
+                cgParent[i] = i;
+
+            int numPoints = arr.PointCount;
+            var bndVertDeg = new int[numPoints];
+            var bndVertEdge0 = new int[numPoints];
+            var bndVertEdge1 = new int[numPoints];
+            var beU = new List<int>();
+            var beV = new List<int>();
+            var beStart = new List<int>();
+            var beLen = new List<int>();
+            var bePieces = new List<int>();
+            var repAtEdge = new List<int>();
+
+            int mEdges = edgeKeys.Length;
+            for (int g0 = 0, g1; g0 < mEdges; g0 = g1) {
+                long key = edgeKeys[g0];
+                g1 = g0 + 1;
+                while (g1 < mEdges && edgeKeys[g1] == key) g1++;
+
+                repAtEdge.Clear();
+                int prev = -1;
+                for (int g = g0; g < g1; ++g) {
+                    int t = edgeTri[g];
+                    if (representative[t] && t != prev) {
+                        repAtEdge.Add(t);
+                        prev = t;
+                    }
+                }
+                int deg = repAtEdge.Count;
+                if (deg == 0)
+                    continue;
+                int u = (int)(key >> 32), v = (int)(key & 0xFFFFFFFFL);
+                if (deg == 2) {
+                    int a = repAtEdge[0], b = repAtEdge[1];
+                    // (the direction guard: a and b are the only walls at the edge, so a turn around it gives
+                    // d_a * delta(a) + d_b * delta(b) = 0 (d = +-1 the half-edge direction); with equal directions and equal
+                    // deltas both deltas are zero (two zero-net stacks, e.g. a zero-thickness input whose stacks have
+                    // representatives of opposite orientation). Merging them would change no winding number, but the merged
+                    // patch would have no consistent front side and would glue the cells on both sides of the wall into one;
+                    // the guard keeps every cell-graph patch oriented (EXACT_MESH_PARTITION.md section 2.3,
+                    // ExactBooleanCellGraphTests.DegreeTwoSameDirection_ZeroNetStacks_StayApartAndMatchPerPatch))
+                    if (runs_piece(output[a], u, v) != runs_piece(output[b], u, v) && cg_same_delta(output, deltas, a, b)) {
+                        cg_union(cgParent, a, b);
+                        continue;
+                    }
+                }
+                if (arr.ComparePoints(u, v) > 0) {
+                    int tmp = u; u = v; v = tmp;
+                }
+                int eIdx = beU.Count;
+                beU.Add(u);
+                beV.Add(v);
+                beStart.Add(bePieces.Count);
+                beLen.Add(deg);
+                for (int k = 0; k < deg; ++k)
+                    bePieces.Add(repAtEdge[k]);
+
+                int du = bndVertDeg[u];
+                if (du == 0) bndVertEdge0[u] = eIdx;
+                else if (du == 1) bndVertEdge1[u] = eIdx;
+                bndVertDeg[u] = du + 1;
+
+                int dv = bndVertDeg[v];
+                if (dv == 0) bndVertEdge0[v] = eIdx;
+                else if (dv == 1) bndVertEdge1[v] = eIdx;
+                bndVertDeg[v] = dv + 1;
+            }
+
+            // Compact cgPatch ids deterministically by lowest representative piece index.
+            var rootToPatch = new int[n];
+            var cgPatch = new int[n];
+            for (int i = 0; i < n; ++i) {
+                rootToPatch[i] = -1;
+                cgPatch[i] = -1;
+            }
+            var firstPieceList = new List<int>();
+            for (int i = 0; i < n; ++i) {
+                if (representative[i] == false)
+                    continue;
+                int r = cg_find(cgParent, i);
+                int pid = rootToPatch[r];
+                if (pid < 0) {
+                    pid = firstPieceList.Count;
+                    rootToPatch[r] = pid;
+                    firstPieceList.Add(i);
+                }
+                cgPatch[i] = pid;
+            }
+            int numCgPatches = firstPieceList.Count;
+            CellGraphPatches = numCgPatches;
+            int[] firstPiece = firstPieceList.ToArray();
+
+            // 3. Patch-boundary radial sort, connected-chain dedup, and cell union-find (§2.4, §2.6).
+            var cellParent = new int[2 * numCgPatches];
+            for (int s = 0; s < cellParent.Length; ++s)
+                cellParent[s] = s;
+
+            int numBnd = beU.Count;
+            var isChainable = new bool[numBnd];
+            var chainKey0 = new int[numBnd];
+            var chainKey1 = new int[numBnd];
+            var chainKey2 = new int[numBnd];
+            var chainKey3 = new int[numBnd];
+            if (CellGraphChainDedup) {
+                for (int eIdx = 0; eIdx < numBnd; ++eIdx) {
+                    if (beLen[eIdx] != 4)
+                        continue;
+                    int st = beStart[eIdx];
+                    int p0 = cgPatch[bePieces[st]], p1 = cgPatch[bePieces[st + 1]], p2 = cgPatch[bePieces[st + 2]], p3 = cgPatch[bePieces[st + 3]];
+                    cg_sort4(ref p0, ref p1, ref p2, ref p3);
+                    if (p0 != p1 && p1 != p2 && p2 != p3) {
+                        isChainable[eIdx] = true;
+                        chainKey0[eIdx] = p0; chainKey1[eIdx] = p1; chainKey2[eIdx] = p2; chainKey3[eIdx] = p3;
+                    }
+                }
+            }
+
+            var edgeHandled = new bool[numBnd];
+            var localTris = new List<Index3i>(8);
+            var localIdx = new List<int>(8);
+            var fwdEdges = new List<int>();
+            var fwdVerts = new List<int>();
+            var bwdEdges = new List<int>();
+            var bwdVerts = new List<int>();
+            var chainEdges = new List<int>();
+            var chainVerts = new List<int>();
+
+            for (int eIdx = 0; eIdx < numBnd; ++eIdx) {
+                if (edgeHandled[eIdx])
+                    continue;
+                if (Cancellation.IsCancellationRequested)
+                    return;
+                int deg = beLen[eIdx];
+                if (deg < 2) {
+                    edgeHandled[eIdx] = true;
+                    continue;
+                }
+                int u = beU[eIdx], v = beV[eIdx], st = beStart[eIdx];
+                if (deg == 2) {
+                    edgeHandled[eIdx] = true;
+                    int a = bePieces[st], b = bePieces[st + 1];
+                    int da = runs_piece(output[a], u, v) ? 1 : -1;
+                    int db = runs_piece(output[b], u, v) ? 1 : -1;
+                    int pa = cgPatch[a], pb = cgPatch[b];
+                    cg_union(cellParent, cg_after(pa, da), cg_before(pb, db));
+                    cg_union(cellParent, cg_after(pb, db), cg_before(pa, da));
+                    continue;
+                }
+                if (deg == 4) {
+                    if (isChainable[eIdx]) {
+                        int k0 = chainKey0[eIdx], k1 = chainKey1[eIdx], k2 = chainKey2[eIdx], k3 = chainKey3[eIdx];
+                        fwdEdges.Clear();
+                        fwdVerts.Clear();
+                        fwdEdges.Add(eIdx);
+                        fwdVerts.Add(u);
+                        fwdVerts.Add(v);
+                        bool isLoop = false;
+                        int curE = eIdx, curV = v;
+                        // (only through vertices of boundary degree 2: at a junction the edge with the same 4 patches
+                        // need not keep the cyclic order (section 2.4), and bndVertEdge0 / 1 hold only two of its edges;
+                        // ExactBooleanCellGraphTests.ChainWalk_StopsAtJunctions_SameKeyThroughDegreeFourVertex)
+                        while (bndVertDeg[curV] == 2) {
+                            int nextE = (bndVertEdge0[curV] == curE) ? bndVertEdge1[curV] : bndVertEdge0[curV];
+                            if (isChainable[nextE] == false
+                                || chainKey0[nextE] != k0 || chainKey1[nextE] != k1
+                                || chainKey2[nextE] != k2 || chainKey3[nextE] != k3)
+                                break;
+                            if (nextE == eIdx) {
+                                isLoop = true;
+                                break;
+                            }
+                            int nextV = (beU[nextE] == curV) ? beV[nextE] : beU[nextE];
+                            fwdEdges.Add(nextE);
+                            fwdVerts.Add(nextV);
+                            curE = nextE;
+                            curV = nextV;
+                        }
+
+                        chainEdges.Clear();
+                        chainVerts.Clear();
+                        if (isLoop) {
+                            int L = fwdEdges.Count;
+                            int bestIdx = 0;
+                            for (int k = 1; k < L; ++k)
+                                if (cg_compare_edge(beU, beV, fwdEdges[k], fwdEdges[bestIdx]) < 0)
+                                    bestIdx = k;
+                            int e0 = fwdEdges[bestIdx];
+                            bool fwdAtBest = (beU[e0] == fwdVerts[bestIdx] && beV[e0] == fwdVerts[bestIdx + 1]);
+                            if (fwdAtBest) {
+                                for (int s = 0; s < L; ++s) {
+                                    int idx = (bestIdx + s) % L;
+                                    chainEdges.Add(fwdEdges[idx]);
+                                    chainVerts.Add(fwdVerts[idx]);
+                                }
+                                chainVerts.Add(fwdVerts[bestIdx]);
+                            } else {
+                                for (int s = 0; s < L; ++s) {
+                                    int idx = (bestIdx - s + L) % L;
+                                    chainEdges.Add(fwdEdges[idx]);
+                                    chainVerts.Add(fwdVerts[idx + 1]);
+                                }
+                                chainVerts.Add(fwdVerts[bestIdx + 1]);
+                            }
+                        } else {
+                            bwdEdges.Clear();
+                            bwdVerts.Clear();
+                            curE = eIdx; curV = u;
+                            while (bndVertDeg[curV] == 2) {
+                                int prevE = (bndVertEdge0[curV] == curE) ? bndVertEdge1[curV] : bndVertEdge0[curV];
+                                if (isChainable[prevE] == false
+                                    || chainKey0[prevE] != k0 || chainKey1[prevE] != k1
+                                    || chainKey2[prevE] != k2 || chainKey3[prevE] != k3)
+                                    break;
+                                int prevV = (beU[prevE] == curV) ? beV[prevE] : beU[prevE];
+                                bwdEdges.Add(prevE);
+                                bwdVerts.Add(prevV);
+                                curE = prevE;
+                                curV = prevV;
+                            }
+                            for (int k = bwdEdges.Count - 1; k >= 0; --k)
+                                chainEdges.Add(bwdEdges[k]);
+                            for (int k = 0; k < fwdEdges.Count; ++k)
+                                chainEdges.Add(fwdEdges[k]);
+                            for (int k = bwdVerts.Count - 1; k >= 0; --k)
+                                chainVerts.Add(bwdVerts[k]);
+                            for (int k = 0; k < fwdVerts.Count; ++k)
+                                chainVerts.Add(fwdVerts[k]);
+
+                            int L = chainEdges.Count;
+                            if (L >= 2 && cg_compare_edge(beU, beV, chainEdges[L - 1], chainEdges[0]) < 0) {
+                                chainEdges.Reverse();
+                                chainVerts.Reverse();
+                            }
+                        }
+
+                        int chainLen = chainEdges.Count;
+                        for (int k = 0; k < chainLen; ++k)
+                            edgeHandled[chainEdges[k]] = true;
+
+                        int headE = chainEdges[0];
+                        int hu = beU[headE], hv = beV[headE], hst = beStart[headE];
+                        int o0, o1, o2, o3;
+                        cg_order_deg4(output, hu, hv,
+                            bePieces[hst], bePieces[hst + 1], bePieces[hst + 2], bePieces[hst + 3],
+                            localTris, localIdx, out o0, out o1, out o2, out o3);
+                        cg_glue_deg4(output, cgPatch, cellParent, hu, hv, o0, o1, o2, o3);
+
+                        if (chainLen > 1) {
+                            int c0 = cgPatch[o0], c1 = cgPatch[o1], c2 = cgPatch[o2], c3 = cgPatch[o3];
+                            bool headForward = (hu == chainVerts[0] && hv == chainVerts[1]);
+                            int dp0 = c0, dp1 = headForward ? c1 : c3, dp2 = c2, dp3 = headForward ? c3 : c1;
+                            for (int k = 1; k < chainLen; ++k) {
+                                int ek = chainEdges[k];
+                                int ku = beU[ek], kv = beV[ek], kst = beStart[ek];
+                                bool sameDir = (ku == chainVerts[k] && kv == chainVerts[k + 1]);
+                                int wp0 = dp0, wp1 = sameDir ? dp1 : dp3, wp2 = dp2, wp3 = sameDir ? dp3 : dp1;
+                                int tA = bePieces[kst], tB = bePieces[kst + 1], tC = bePieces[kst + 2], tD = bePieces[kst + 3];
+                                int pA = cgPatch[tA], pB = cgPatch[tB], pC = cgPatch[tC];
+                                int k0t = (pA == wp0) ? tA : (pB == wp0) ? tB : (pC == wp0) ? tC : tD;
+                                int k1t = (pA == wp1) ? tA : (pB == wp1) ? tB : (pC == wp1) ? tC : tD;
+                                int k2t = (pA == wp2) ? tA : (pB == wp2) ? tB : (pC == wp2) ? tC : tD;
+                                int k3t = (pA == wp3) ? tA : (pB == wp3) ? tB : (pC == wp3) ? tC : tD;
+                                cg_glue_deg4(output, cgPatch, cellParent, ku, kv, k0t, k1t, k2t, k3t);
+                                CellGraphChainReused++;
+                            }
+                        }
+                        continue;
+                    }
+
+                    edgeHandled[eIdx] = true;
+                    int u0, u1, u2, u3;
+                    cg_order_deg4(output, u, v,
+                        bePieces[st], bePieces[st + 1], bePieces[st + 2], bePieces[st + 3],
+                        localTris, localIdx, out u0, out u1, out u2, out u3);
+                    cg_glue_deg4(output, cgPatch, cellParent, u, v, u0, u1, u2, u3);
+                    continue;
+                }
+
+                // Degree 3 or >= 5: exact BigInteger radial_order fallback.
+                edgeHandled[eIdx] = true;
+                CellGraphRadialFallbacks++;
+                localTris.Clear();
+                localIdx.Clear();
+                for (int k = 0; k < deg; ++k) {
+                    var ot = output[bePieces[st + k]];
+                    localTris.Add(new Index3i(ot.A, ot.B, ot.C));
+                    localIdx.Add(k);
+                }
+                RadialOrder ro = radial_order(arr, localTris, localIdx, u, v, false);
+                int cLen = ro.Pieces.Length;
+                for (int j = 0; j < cLen; ++j) {
+                    int p = bePieces[st + ro.Pieces[j]];
+                    int q = bePieces[st + ro.Pieces[(j + 1) % cLen]];
+                    int dp = ro.Direction[j], dq = ro.Direction[(j + 1) % cLen];
+                    if (dp == 0 || dq == 0)
+                        continue;
+                    cg_union(cellParent, cg_after(cgPatch[p], dp), cg_before(cgPatch[q], dq));
+                }
+            }
+
+            // 4. Compact cells deterministically by lowest side index (§2.6).
+            var sideCell = new int[2 * numCgPatches];
+            var rootToCell = new int[2 * numCgPatches];
+            for (int s = 0; s < rootToCell.Length; ++s)
+                rootToCell[s] = -1;
+            int numCells = 0;
+            for (int s = 0; s < sideCell.Length; ++s) {
+                int r = cg_find(cellParent, s);
+                int cid = rootToCell[r];
+                if (cid < 0) {
+                    cid = numCells++;
+                    rootToCell[r] = cid;
+                }
+                sideCell[s] = cid;
+            }
+            CellGraphCells = numCells;
+
+            // 5. Build deterministic per-cell CSR adjacency sorted by (patchId, side) and lowest-index front anchor patch (§2.6).
+            // Because every patch pid connects its front side (2*pid) and back side (2*pid+1) in the same connected component
+            // and cells are numbered in ascending side order, the first unvisited cell startCell of any component always has an
+            // even minimum side 2*pid (so startCell is always on the front side of its lowest-indexed incident patch).
+            var anchorPatch = new int[numCells];
+            var adjDeg = new int[numCells];
+            for (int c = 0; c < numCells; ++c)
+                anchorPatch[c] = -1;
+            for (int pid = 0; pid < numCgPatches; ++pid) {
+                int cf = sideCell[2 * pid], cb = sideCell[2 * pid + 1];
+                if (anchorPatch[cf] < 0)
+                    anchorPatch[cf] = pid;
+                if (cf != cb) {
+                    adjDeg[cf]++;
+                    adjDeg[cb]++;
+                }
+            }
+            var adjOff = new int[numCells + 1];
+            for (int c = 0; c < numCells; ++c)
+                adjOff[c + 1] = adjOff[c] + adjDeg[c];
+            int totalAdj = adjOff[numCells];
+            var adjTo = new int[totalAdj];
+            var adjPatch = new int[totalAdj];
+            var adjSign = new int[totalAdj];
+            var adjWrite = new int[numCells];
+            for (int c = 0; c < numCells; ++c)
+                adjWrite[c] = adjOff[c];
+            for (int pid = 0; pid < numCgPatches; ++pid) {
+                int cf = sideCell[2 * pid], cb = sideCell[2 * pid + 1];
+                if (cf != cb) {
+                    int pf = adjWrite[cf]++;
+                    adjTo[pf] = cb; adjPatch[pf] = pid; adjSign[pf] = 1;
+                    int pb = adjWrite[cb]++;
+                    adjTo[pb] = cf; adjPatch[pb] = pid; adjSign[pb] = -1;
+                }
+            }
+
+            // Map every join_pieces root in firsts to the cell containing its front side (2 * cgPatch[r]).
+            var cellRootDeg = new int[numCells];
+            for (int k = 0; k < firsts.Count; ++k) {
+                int r = firsts[k];
+                cellRootDeg[sideCell[2 * cgPatch[r]]]++;
+            }
+            var cellRootOff = new int[numCells + 1];
+            for (int c = 0; c < numCells; ++c)
+                cellRootOff[c + 1] = cellRootOff[c] + cellRootDeg[c];
+            var cellRootIds = new int[firsts.Count];
+            var cellRootWrite = new int[numCells];
+            for (int c = 0; c < numCells; ++c)
+                cellRootWrite[c] = cellRootOff[c];
+            for (int k = 0; k < firsts.Count; ++k) {
+                int r = firsts[k];
+                int c = sideCell[2 * cgPatch[r]];
+                cellRootIds[cellRootWrite[c]++] = find_const(parent, r);
+            }
+
+            // 6. Exact per-component anchoring (1 patch_winding ray per connected cell-graph component) + iterative DFS (§2.6).
+            //    6a. The components and their start cells (the lowest cell of each), serially; integers only.
+            var visited = new bool[numCells];
+            var compStart = new List<int>();
+            var reach = new int[numCells];
+            for (int startCell = 0; startCell < numCells; ++startCell) {
+                if (visited[startCell])
+                    continue;
+                compStart.Add(startCell);
+                visited[startCell] = true;
+                int rp = 0;
+                reach[rp++] = startCell;
+                while (rp > 0) {
+                    int c = reach[--rp];
+                    for (int pos = adjOff[c]; pos < adjOff[c + 1]; ++pos) {
+                        int nc = adjTo[pos];
+                        if (visited[nc] == false) {
+                            visited[nc] = true;
+                            reach[rp++] = nc;
+                        }
+                    }
+                }
+            }
+            //    6b. One exact anchor ray per component, the components in parallel (as the per-patch path casts its rays).
+            int[][] anchorWinding = cg_anchor_rays(compStart, anchorPatch, firstPiece, stack, closedTree, noOpen);
+            if (Cancellation.IsCancellationRequested)
+                return;
+            CellGraphAnchorRays = compStart.Count;
+
+            //    6c. The DFS from each start cell in ascending order, serially.
+            Array.Clear(visited, 0, numCells);
+            var w = new int[nm];
+            int nonZeroCount = 0;
+            var dfsStack = new CellDfsFrame[numCells];
+
+            for (int comp = 0; comp < compStart.Count; ++comp) {
+                int startCell = compStart[comp];
+                if (Cancellation.IsCancellationRequested)
+                    return;
+                int[] anchorSparse = anchorWinding[comp];
+
+                for (int k = 0; k < anchorSparse.Length; k += 2) {
+                    int m = anchorSparse[k], val = anchorSparse[k + 1];
+                    if (val != 0) {
+                        w[m] = val;
+                        nonZeroCount++;
+                    }
+                }
+
+                visited[startCell] = true;
+                cg_emit_cell(startCell, w, nonZeroCount, nm, cellRootOff, cellRootIds, patchWinding);
+                int sp = 0;
+                dfsStack[sp++] = new CellDfsFrame {
+                    AdjPos = adjOff[startCell],
+                    AdjEnd = adjOff[startCell + 1],
+                    UndoPatch = -1,
+                    UndoSign = 0
+                };
+                while (sp > 0) {
+                    int idx = sp - 1;
+                    int pos = dfsStack[idx].AdjPos;
+                    if (pos < dfsStack[idx].AdjEnd) {
+                        dfsStack[idx].AdjPos = pos + 1;
+                        int nextCell = adjTo[pos];
+                        if (visited[nextCell])
+                            continue;
+                        int crossPatch = adjPatch[pos];
+                        int crossSign = adjSign[pos];
+                        cg_apply_delta(output, firstPiece, deltas, w, ref nonZeroCount, crossPatch, crossSign);
+                        visited[nextCell] = true;
+                        cg_emit_cell(nextCell, w, nonZeroCount, nm, cellRootOff, cellRootIds, patchWinding);
+                        dfsStack[sp++] = new CellDfsFrame {
+                            AdjPos = adjOff[nextCell],
+                            AdjEnd = adjOff[nextCell + 1],
+                            UndoPatch = crossPatch,
+                            UndoSign = -crossSign
+                        };
+                    } else {
+                        int undoP = dfsStack[idx].UndoPatch;
+                        if (undoP >= 0)
+                            cg_apply_delta(output, firstPiece, deltas, w, ref nonZeroCount, undoP, dfsStack[idx].UndoSign);
+                        sp--;
+                    }
+                }
+
+                for (int k = 0; k < anchorSparse.Length; k += 2) {
+                    int m = anchorSparse[k], val = anchorSparse[k + 1];
+                    if (val != 0) {
+                        w[m] = 0;
+                        nonZeroCount--;
+                    }
+                }
+            }
+        }
+
+        // The exact winding numbers in front of each component's anchor patch (the lowest patch on the front side of
+        // the component's start cell): one patch_winding ray per component, each independent of the others and written
+        // to its own slot (exact integers, no reduction across threads), with a candidate list per worker; the same
+        // evaluation the per-patch path runs in parallel, one per patch. Many disjoint components (one anchor each) would
+        // otherwise cast their rays serially.
+        int[][] cg_anchor_rays(List<int> compStart, int[] anchorPatch, int[] firstPiece, List<int>[] stack,
+            TriangleBoxTree closedTree, List<int> noOpen)
+        {
+            var anchorWinding = new int[compStart.Count][];
+            gParallel.ForRange(compStart.Count, () => new List<int>(), (k, candidates) => {
+                if (Cancellation.IsCancellationRequested)
+                    return;
+                int fp = firstPiece[anchorPatch[compStart[k]]];
+                anchorWinding[k] = patch_winding(fp, stack[fp], closedTree, noOpen, candidates);
+            });
+            return anchorWinding;
         }
     }
 }

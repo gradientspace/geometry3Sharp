@@ -87,11 +87,14 @@ namespace g3
 
         /// <summary>
         /// Read a .gltf or .glb file from stream (read to the end) and append one mesh per mesh instance to builder.
-        /// Of options only AllowNonFiniteCoordinates is used. Does not throw.
+        /// Of options only AllowNonFiniteCoordinates is used. Does not throw. On an error nothing is appended: every instance is read and
+        /// checked (mesh index, accessors, unsigned integer index types, finite positions) before the first mesh.
         /// </summary>
         public IOReadResult Read(Stream stream, ReadOptions options, IMeshBuilder builder)
         {
             readOptions = options;
+            if (stream == null) return new IOReadResult(IOCode.FileAccessError, "error reading glTF: the stream is null");
+            if (builder == null) return new IOReadResult(IOCode.GenericReaderError, "error reading glTF: the builder is null");
             try {
                 return read(stream, builder);
             } catch (Exception e) {
@@ -102,6 +105,8 @@ namespace g3
 
         IOReadResult read(Stream stream, IMeshBuilder builder)
         {
+            viewlessValues = 0;
+            viewlessAccessors.Clear();
             byte[] data = read_all(stream);
             byte[] glbBin = null;
             string json;
@@ -169,6 +174,8 @@ namespace g3
                     instances.Add(new KeyValuePair<int, Affine3d>(i, Affine3d.Identity));
             }
 
+            // every instance is read and checked before the first mesh is appended: a failure leaves nothing in the builder (it kept
+            // the meshes before the failing instance, and a half-built one for a non-finite position, #1786)
             Dictionary<int, List<Primitive>> cache = new Dictionary<int, List<Primitive>>();
             foreach (var instance in instances) {
                 int mi = instance.Key;
@@ -183,9 +190,17 @@ namespace g3
                     }
                     cache[mi] = prims;
                 }
-                append_mesh(prims, ApplyNodeTransforms ? instance.Value : Affine3d.Identity,
-                    get_string(meshes[mi] as Dictionary<string, object>, "name", null), builder);
+                Affine3d xform = ApplyNodeTransforms ? instance.Value : Affine3d.Identity;
+                foreach (Primitive p in prims)
+                    foreach (Vector3d q in p.Positions) {
+                        Vector3d pos = xform.TransformPoint(q);
+                        if (ReadOptions.RejectsPosition(readOptions, pos.x, pos.y, pos.z))
+                            return new IOReadResult(IOCode.FileParsingError, "error reading glTF: " + ReadOptions.NonFinitePosition(pos.x, pos.y, pos.z).message);
+                    }
             }
+            foreach (var instance in instances)
+                append_mesh(cache[instance.Key], ApplyNodeTransforms ? instance.Value : Affine3d.Identity,
+                    get_string(meshes[instance.Key] as Dictionary<string, object>, "name", null), builder);
             return IOReadResult.Ok;
         }
 
@@ -364,7 +379,12 @@ namespace g3
 
                 int[] indices;
                 if (p.ContainsKey("indices")) {
-                    double[] idx = read_accessor(to_int(p["indices"]), 1);
+                    // the indices must be unsigned integers (glTF 2.0 3.7.2.1): a float index was truncated (2.7 -> 2), NaN read as 0 (#1786)
+                    List<object> accs = get_list(root, "accessors");
+                    int ia = to_int(p["indices"]);
+                    if (ia >= 0 && ia < accs.Count && !is_index_type(get_int(accs[ia] as Dictionary<string, object>, "componentType", 5126)))
+                        throw new FormatException("index accessor " + ia + " has componentType " + get_int(accs[ia] as Dictionary<string, object>, "componentType", 5126) + ", not an unsigned integer type");
+                    double[] idx = read_accessor(ia, 1);
                     indices = new int[idx.Length];
                     for (int i = 0; i < idx.Length; ++i)
                         indices[i] = MathUtil.ToIntSaturating(idx[i]);
@@ -418,16 +438,47 @@ namespace g3
                 throw new FormatException(string.Format("accessor {0} has {1} components, expected {2}", index, nComponents, expectComponents));
             int compSize = component_size(componentType);
 
-            double[] values = new double[(long)count * nComponents];
-            if (acc.ContainsKey("bufferView"))
-                read_view(to_int(acc["bufferView"]), get_int(acc, "byteOffset", 0), count, nComponents, componentType, normalized, compSize, values, null);
+            // every size that the file states is checked against the data that is there BEFORE anything is allocated from it:
+            // a count of 1e8 in a 400 byte file must not cost gigabytes (the same class as PolygonFont2d, #1615, and #1872)
+            if (count < 0)
+                throw new FormatException("accessor " + index + " has a negative count");
+            long nValues = (long)count * nComponents;
+            bool hasView = acc.ContainsKey("bufferView");
+            byte[] dummyBuffer; long dummyStart; int dummyStride;       // (only the checks of locate_view are wanted here)
+            if (hasView)
+                locate_view(to_int(acc["bufferView"]), get_int(acc, "byteOffset", 0), count, nComponents, compSize, null, out dummyBuffer, out dummyStart, out dummyStride);
+            else if (viewlessAccessors.Add(index)) {
+                // (all accessors of one read together: a file of many accessors without data must not add up to gigabytes; an
+                // accessor that is read again, eg by two primitives, counts once)
+                viewlessValues += nValues;
+                if (viewlessValues > MaxValuesWithoutView)
+                    throw new FormatException("accessors without a bufferView have more than " + MaxValuesWithoutView + " values together (accessor " + index + ")");
+            }
 
             Dictionary<string, object> sparse = get_obj(acc, "sparse");
+            int sparseCount = 0;
+            Dictionary<string, object> sIdx = null, sVal = null;
+            int idxType = 0;
             if (sparse != null) {
-                int sparseCount = get_int(sparse, "count", 0);
-                Dictionary<string, object> sIdx = get_obj(sparse, "indices"), sVal = get_obj(sparse, "values");
+                sparseCount = get_int(sparse, "count", 0);
+                sIdx = get_obj(sparse, "indices"); sVal = get_obj(sparse, "values");
+                if (sIdx == null || sVal == null)
+                    throw new FormatException("sparse accessor " + index + " needs both indices and values");
+                if (sparseCount < 0 || sparseCount > count)
+                    throw new FormatException("sparse accessor count " + sparseCount + " is outside 0 .. " + count);
+                idxType = get_int(sIdx, "componentType", 5125);
+                if (!is_index_type(idxType))      // (a float index was truncated, NaN read as 0, #1786)
+                    throw new FormatException("sparse accessor indices have componentType " + idxType + ", not an unsigned integer type");
+                locate_view(get_int(sIdx, "bufferView", -1), get_int(sIdx, "byteOffset", 0), sparseCount, 1, component_size(idxType), -1, out dummyBuffer, out dummyStart, out dummyStride);
+                locate_view(get_int(sVal, "bufferView", -1), get_int(sVal, "byteOffset", 0), sparseCount, nComponents, compSize, -1, out dummyBuffer, out dummyStart, out dummyStride);
+            }
+
+            double[] values = new double[nValues];
+            if (hasView)
+                read_view(to_int(acc["bufferView"]), get_int(acc, "byteOffset", 0), count, nComponents, componentType, normalized, compSize, values, null);
+
+            if (sparse != null) {
                 double[] idx = new double[sparseCount];
-                int idxType = get_int(sIdx, "componentType", 5125);
                 read_view(get_int(sIdx, "bufferView", -1), get_int(sIdx, "byteOffset", 0), sparseCount, 1, idxType, false, component_size(idxType), idx, -1);
                 double[] val = new double[(long)sparseCount * nComponents];
                 read_view(get_int(sVal, "bufferView", -1), get_int(sVal, "byteOffset", 0), sparseCount, nComponents, componentType, normalized, compSize, val, -1);
@@ -443,8 +494,16 @@ namespace g3
         }
 
 
+        /// <summary> the most values of an accessor that has no bufferView (all zeros, or only its sparse values) </summary>
+        const long MaxValuesWithoutView = 1L << 24;
+        long viewlessValues;
+        HashSet<int> viewlessAccessors = new HashSet<int>();
+
+        // Finds the data of an accessor: the buffer, the offset of its first element and the distance between elements,
+        // after checking that count elements fit in the bufferView and the buffer (nothing is read or allocated here).
         // forceStride: null = use bufferView byteStride, -1 = tightly packed (sparse data)
-        void read_view(int viewIndex, int accessorOffset, int count, int nComponents, int componentType, bool normalized, int compSize, double[] values, int? forceStride)
+        void locate_view(int viewIndex, int accessorOffset, int count, int nComponents, int compSize, int? forceStride,
+            out byte[] buffer, out long start, out int stride)
         {
             List<object> views = get_list(root, "bufferViews");
             if (viewIndex < 0 || viewIndex >= views.Count)
@@ -453,21 +512,35 @@ namespace g3
             int bufferIndex = get_int(view, "buffer", 0);
             if (bufferIndex < 0 || bufferIndex >= buffers.Count)
                 throw new FormatException("invalid buffer index " + bufferIndex);
-            byte[] buffer = buffers[bufferIndex];
+            buffer = buffers[bufferIndex];
             long viewOffset = get_int(view, "byteOffset", 0);
             long viewLength = get_int(view, "byteLength", 0);
+            if (viewOffset < 0 || viewLength < 0)
+                throw new FormatException("bufferView " + viewIndex + " has a negative byteOffset or byteLength");
             int elemSize = compSize * nComponents;
-            int stride = (forceStride == null) ? get_int(view, "byteStride", 0) : 0;
+            stride = (forceStride == null) ? get_int(view, "byteStride", 0) : 0;
+            // (0 is packed; the stride of a bufferView is at least the size of an element)
+            if (stride < 0 || (stride != 0 && stride < elemSize))
+                throw new FormatException("bufferView " + viewIndex + " has a byteStride of " + stride + ", less than the " + elemSize + " bytes of an element");
             if (stride == 0)
                 stride = elemSize;
-
+            start = viewOffset + accessorOffset;
             if (count == 0)
                 return;
-            long start = viewOffset + accessorOffset;
             long end = start + (long)(count - 1) * stride + elemSize;
             if (accessorOffset < 0 || end > viewOffset + viewLength || viewOffset + viewLength > buffer.Length)
                 throw new FormatException("accessor data extends past its bufferView or buffer");
+        }
 
+        // forceStride: null = use bufferView byteStride, -1 = tightly packed (sparse data)
+        void read_view(int viewIndex, int accessorOffset, int count, int nComponents, int componentType, bool normalized, int compSize, double[] values, int? forceStride)
+        {
+            byte[] buffer;
+            long start;
+            int stride;
+            locate_view(viewIndex, accessorOffset, count, nComponents, compSize, forceStride, out buffer, out start, out stride);
+            if (count == 0)
+                return;
             for (int i = 0; i < count; ++i) {
                 long elemStart = start + (long)i * stride;
                 for (int j = 0; j < nComponents; ++j)
@@ -516,6 +589,8 @@ namespace g3
 
 
         ReadOptions readOptions;
+
+        static bool is_index_type(int componentType) { return componentType == 5121 || componentType == 5123 || componentType == 5125; }
 
         void append_mesh(List<Primitive> prims, Affine3d xform, string name, IMeshBuilder builder)
         {

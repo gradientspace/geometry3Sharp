@@ -94,6 +94,7 @@ namespace geometry3Sharp.Tests
         // result is the one at the origin translated, up to the roundings of the input translation, the recentring's way back and
         // the result's translation in this test. At t = 100 the x of 100 is below the limit and stays as it is (as before #1802):
         // its rounding moves crease vertices of the dual contouring by more than that, so only clean is checked there
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Theory]
         [MemberData(nameof(Shifts))]
         public void TranslationSweep_CleanAndTheOriginResultTranslated(double t)

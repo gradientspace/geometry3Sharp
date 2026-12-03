@@ -85,10 +85,13 @@ namespace g3
             //int nEdgeCount = int.Parse(counts[2], CultureInfo.InvariantCulture);
 
 
-            builder.AppendNewMesh(false, false, false, false);
+            // vertices and triangles are collected first and given to the builder once the whole file has been read, so that a read
+            // that fails leaves no partial mesh in the builder (the counts of the header are not used to allocate)
+            var vertices = new List<double>();
+            var triangles = new List<int>();
 
             int vi = 0;
-            while ( vi < nVertexCount && reader.Peek() > 0 ) {
+            while ( vi < nVertexCount && reader.Peek() >= 0 ) {
                 string line = reader.ReadLine();
                 nLines++;
                 string[] tokens = line.Split( (char[])null , StringSplitOptions.RemoveEmptyEntries);
@@ -107,7 +110,7 @@ namespace g3
                 double z = MeshIOUtil.ParseDouble(tokens[2]);
                 if (ReadOptions.RejectsPosition(options, x, y, z))
                     return ReadOptions.NonFinitePosition(x, y, z);
-                builder.AppendVertex(x, y, z);
+                vertices.Add(x); vertices.Add(y); vertices.Add(z);
                 vi++;
             }
             if (vi < nVertexCount)
@@ -116,7 +119,7 @@ namespace g3
 
 
             int ti = 0;
-            while ( ti < nTriangleCount && reader.Peek() > 0 ) {
+            while ( ti < nTriangleCount && reader.Peek() >= 0 ) {
                 string line = reader.ReadLine();
                 nLines++;
                 string[] tokens = line.Split( (char[])null , StringSplitOptions.RemoveEmptyEntries);
@@ -126,35 +129,36 @@ namespace g3
                 if (tokens[0].StartsWith("#"))
                     continue;
 
-                if ( tokens.Length < 4 )
-                    emit_warning("found invalid OFF triangle line: " + line);
+                // a face line that cannot be read, or names a vertex the file does not have, is an error: skipping it would
+                // return a mesh that lacks a face with status Ok
+                int nV;
+                if ( tokens.Length < 4 || int.TryParse(tokens[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out nV) == false
+                        || nV < 3 || nV > tokens.Length - 1 )      // (not nV + 1: overflows for nV = int.MaxValue)
+                    return new IOReadResult(IOCode.FileParsingError, "OFF line " + nLines + ": invalid face line: " + line);
 
-                int nV = int.Parse(tokens[0], CultureInfo.InvariantCulture);
-                if ( nV < 3 || nV > tokens.Length - 1 ) {      // (not nV + 1: overflows for nV = int.MaxValue)
-                    emit_warning("found invalid OFF polygon line: " + line);
-                    ti++;
-                    continue;
-                }
-
-                // polygons with more than 3 vertices are triangulated as a fan; a polygon with a vertex index outside
-                // the file's vertices is skipped
+                // polygons with more than 3 vertices are triangulated as a fan
                 int[] poly = new int[nV];
-                bool valid = true;
                 for (int j = 0; j < nV; ++j) {
-                    poly[j] = int.Parse(tokens[j + 1], CultureInfo.InvariantCulture);
-                    valid = valid && poly[j] >= 0 && poly[j] < nVertexCount;
+                    if (int.TryParse(tokens[j + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out poly[j]) == false)
+                        return new IOReadResult(IOCode.FileParsingError, "OFF line " + nLines + ": invalid vertex index in face line: " + line);
+                    if (poly[j] < 0 || poly[j] >= nVertexCount)
+                        return new IOReadResult(IOCode.FileParsingError, string.Format(
+                            "OFF line {0}: a face uses vertex {1}, the file has {2} vertices", nLines, poly[j], nVertexCount));
                 }
-                if (valid == false) {
-                    emit_warning("found OFF polygon with an invalid vertex index: " + line);
-                    ti++;
-                    continue;
+                for (int j = 1; j + 1 < nV; ++j) {
+                    triangles.Add(poly[0]); triangles.Add(poly[j]); triangles.Add(poly[j + 1]);
                 }
-                for (int j = 1; j + 1 < nV; ++j)
-                    builder.AppendTriangle(poly[0], poly[j], poly[j + 1]);
                 ti++;
             }
             if (ti < nTriangleCount)
-                emit_warning(string.Format("File specified {0} triangles but only found {1}", nTriangleCount, ti));
+                return new IOReadResult(IOCode.FileParsingError,
+                    string.Format("File specified {0} faces but only found {1}", nTriangleCount, ti));
+
+            builder.AppendNewMesh(false, false, false, false);
+            for (int k = 0; k < vertices.Count; k += 3)
+                builder.AppendVertex(vertices[k], vertices[k + 1], vertices[k + 2]);
+            for (int k = 0; k < triangles.Count; k += 3)
+                builder.AppendTriangle(triangles[k], triangles[k + 1], triangles[k + 2]);
             
             return new IOReadResult(IOCode.Ok, "");
         }

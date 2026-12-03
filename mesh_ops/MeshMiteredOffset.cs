@@ -37,6 +37,13 @@ namespace gs
     /// open boundary edges), and the returned world-coordinate mesh is verified closed, 2-manifold, positively oriented,
     /// and free of degenerate triangles and crossing self-intersections (exact touching contacts where offset shells meet
     /// are split into manifold pairs and counted in <see cref="Contacts"/>).
+    /// Cost: all offset polyhedra enter one exact arrangement. Where Distance exceeds the local thickness of a finely
+    /// tessellated sharp feature (eg Inward on a needle-like cone tip), all n polyhedra around it overlap and the time grows
+    /// as n^3 (#1806); <see cref="MaxPieces"/> refuses such inputs early with <see cref="OffsetStatus.BudgetExceeded"/>.
+    /// Exception: an Inward inset of a convex solid is computed directly, in linear time, as the intersection of its face
+    /// planes moved inward by Distance (see "The convex Inward inset" in the source for the proof and the tolerance): a needle cone of 32 slices
+    /// takes milliseconds instead of 50 s. The result is the same solid with another triangulation (one face per plane, a fan of triangles); a
+    /// non-convex needle stays n^3 (#1806, known general fix: exact intermediate results in the arrangement).
     /// Usage: set the fields, call <see cref="Compute"/>, and read <see cref="Result"/> and <see cref="Status"/>.
     /// <see cref="Compute"/> can be called repeatedly on the same instance after changing parameters.
     /// </summary>
@@ -67,14 +74,19 @@ namespace gs
             NotClosed = 2,
             /// <summary> Outward or Inward mode was requested on a closed mesh with an inside-out shell. </summary>
             InsideOut = 3,
-            /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, or MiterLimit outside [1, 1e4]. </summary>
+            /// <summary> Invalid Mode, Distance &lt;= 0 or below world floating-point resolution / outside [1e-12, 1e6/MiterLimit] of extent, MiterLimit outside [1, 1e4], or negative MaxPieces. </summary>
             InvalidParameters = 4,
-            /// <summary> Inward inset consumed the entire solid cleanly (empty result). </summary>
+            /// <summary> Inward inset consumed the entire solid cleanly (empty result); Compute() returns true for it (unlike MeshOffset.Status.Empty) </summary>
             Empty = 5,
-            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). </summary>
+            /// <summary> Exact arrangement / boolean, strict safe rounding, or world-coordinate cleanliness verification failed (see <see cref="Error"/>). The offset of a thin blade (at a rim vertex, not on a straight tip; Outward, and Inward and DoubleSided for a thin slit or cavity of that shape: two faces of an edge antiparallel within 1e-4, one of them a patch of nearly coplanar faces, a tip thinner than about 1.8e-6 of its length) fails with the message of <c>ThinBladeRefusal</c> (#2062) where its rim corners cannot be built and the offset has a notch there (the verification of the result finds it). </summary>
             Failed = 6,
             /// <summary> Cancelled via <see cref="Cancellation"/>. </summary>
-            Cancelled = 7
+            Cancelled = 7,
+            /// <summary>
+            /// <see cref="MaxPieces"/> is positive and the exact boolean of the offset polyhedra would have more pieces than
+            /// that (found before its triangulation; <see cref="Error"/> names the predicted count). <see cref="Result"/> is null.
+            /// </summary>
+            BudgetExceeded = 8
         }
 
         /// <summary> Input mesh (never modified). Isolated vertices are ignored; coincident vertices are welded by exact position. </summary>
@@ -90,8 +102,70 @@ namespace gs
         public double MiterLimit = 4.0;
         /// <summary> Strict safe rounding and world-coordinate cleanliness verification (default true). </summary>
         public bool SafeRounding = true;
+        /// <summary>
+        /// Optional budget of the exact boolean of the offset polyhedra: the largest number of arrangement pieces
+        /// (<see cref="ExactMeshBoolean.MaxPieces"/>) it takes on. With more, <see cref="Compute"/> stops before the
+        /// triangulation and returns <see cref="OffsetStatus.BudgetExceeded"/> (no partial result). 0 (the default): no limit,
+        /// the result is the same as without this option. Must not be negative.
+        /// The cost of the boolean grows with the pieces. For most inputs they grow about linearly with the triangle count, but
+        /// where <see cref="Distance"/> exceeds the local thickness of a finely tessellated sharp feature (an <see cref="OffsetModes.Inward"/>
+        /// inset of a needle-like cone tip), every face polyhedron around it overlaps every other and the pieces grow as n^3:
+        /// for a cone of radius 1 and tip radius 0.01, inset by 0.05, 8 / 16 / 24 / 32 slices give about 25 thousand / 190
+        /// thousand / 640 thousand / 1.5 million pieces and 0.75 / 6 / 21 / 50 s (#1806). A budget of a few hundred thousand
+        /// pieces refuses such inputs within about a second.
+        /// </summary>
+        public long MaxPieces = 0;
         /// <summary> Optional cancellation token propagated through polyhedron generation and <see cref="ExactMeshBoolean"/>, and checked around world-space rounding repair. </summary>
         public CancellationToken Cancellation = CancellationToken.None;
+
+        // (#1806) the convex fast path's constants. All are relative to Distance (d) or to the ulp of the world coordinates, so every one is 2^k invariant.
+        // Convexity tolerance tau, the depth by which a vertex may lie on the outer side of a face for the solid still to count as convex:
+        //   tau = min(1e-2 d, max(1e-6 d, 64 ulp)), ulp the ulp of the largest world coordinate in the work frame (the rounding of the input's own coordinates).
+        // 1e-6 d is the floor for an input at the origin (a rotated box: 1e-16 relative). The ulp term follows the input's precision: rounding to nearest moves a
+        // coordinate by at most half an ulp, a vertex by at most sqrt(3)/2 ulp; the plane of a face through three such corners moves at a vertex of the face's
+        // diameter L and smallest altitude w by at most (1 + 2 L / w) times that, so a face of L / w up to 36 (the cone of #1806 has 16, a measured 7.3 ulp in the
+        // rotated, scale 1e-3, UTM frame: 6.8e-9 at coordinates of 5.6e6) is covered by 64 ulp, a power of two; slenderer faces take the general path, which is never wrong.
+        // The convexity test checks every vertex against every face, so the length that matters is not the face's own diameter but the distance from the face to the tested
+        // vertex, up to the extent of the patch or the solid: the plane's error grows with that lever arm, and a large gridded patch far from the origin (a UTM terrain top) has
+        // an outer distance above 64 ulp and takes the general path, which is slow there but correct.
+        // The cap 1e-2 d: Compute accepts Distance down to 1024 ulp, where 64 ulp would be 6 % d, as large as the 5 % of d the rounding repair may move vertices.
+        internal const double ConvexInsetToleranceFactor = 1e-6;
+        internal const double ConvexInsetUlpMultiplier = 64;
+        internal const double ConvexInsetMaxToleranceFactor = 1e-2;
+        // vertices of the clipped polytope this close (1e-3 d) are one vertex: the points where n nearly concurrent planes meet scatter by the input's noise, up to 4e-8 of an extent
+        internal const double ConvexInsetWeldFactor = 1e-3;
+        // an inset is called empty only if it is empty with the planes moved by this much less, 1e-3 d or tau if that is larger (the vertices of the clipped polytope are only
+        // as exact as the input's planes are concurrent); between empty and not, the general path decides
+        internal const double ConvexInsetEmptyMarginFactor = 1e-3;
+        // (#2040) The patch-level cell-graph classification of the exact boolean (ExactMeshBoolean: one exact anchor ray per connected component of the cell graph instead of one
+        // winding ray per patch) is on from 2 meshes here (its own default is 3, chosen only so that binary booleans stay untouched at no cost, docs/design/EXACT_MESH_PARTITION.md 2.2:
+        // its results are the per-patch classification's bit for bit, 2.2 "bit-identity contract", and its tests run it on two meshes). The offset's boolean always has two meshes (the
+        // input and the union of the polyhedra) and tens of thousands of patches on a smooth non-convex solid, where the per-patch rays are half of the time. The patch gate stays at the
+        // boolean's own 64: below it the per-patch path is cheaper.
+        internal int CellGraphMinMeshes = 2;
+        internal int CellGraphMinPatches = 64;
+        /// <summary> (tests) set after <see cref="Compute"/>: the exact boolean classified with the cell graph (<see cref="CellGraphMinMeshes"/>), and its number of patches. </summary>
+        internal bool UsedCellGraph;
+        internal int BooleanPatches;
+        /// <summary> (tests) false: the convex fast path of <see cref="OffsetModes.Inward"/> (#1806) is not taken, the general path computes every input. </summary>
+        internal bool ConvexInsetEnabled = true;
+        /// <summary> (tests) the most face-by-vertex tests (faces times vertices) the convexity test of the fast path makes; a larger input takes the general path. </summary>
+        internal long ConvexInsetCheckBudget = 1L << 22;
+        /// <summary> (tests) how far, in units of Distance, a vertex may lie on the outer side of a face for the solid still to count as convex (default <see cref="ConvexInsetToleranceFactor"/>, the floor of the tolerance). </summary>
+        internal double ConvexInsetTolerance = ConvexInsetToleranceFactor;
+        /// <summary> (tests) the ulp multiplier of the convexity tolerance (default <see cref="ConvexInsetUlpMultiplier"/>; 0 with ConvexInsetTolerance 0: the exact test). </summary>
+        internal double ConvexInsetUlps = ConvexInsetUlpMultiplier;
+        /// <summary> (tests) true: every coplanar patch gets one plane even where it bulges (the flatness test of the fast path is skipped), so that the plane check of the result is what must catch the bulge. </summary>
+        internal bool ConvexInsetForcePatchPlanes;
+        double convexNoiseWork;      // the ulp of the largest world coordinate in the work frame (set by Compute)
+        /// <summary> (tests) set after <see cref="Compute"/>: the result came from the convex fast path. </summary>
+        internal bool UsedConvexInset;
+        /// <summary> (tests) set after <see cref="Compute"/>: the fast path was tried and its result failed the verification (the general path then ran). </summary>
+        internal bool ConvexInsetFellBack;
+        /// <summary> (tests) the number of the plane at which the clipping of the fast path reports a numerical failure (not an empty polytope); -1: never. </summary>
+        internal int ConvexInsetFailClipAt = -1;
+        /// <summary> (tests) called with the fast path's result before its verification; may return another mesh (eg a corrupted one) to exercise the fallback. </summary>
+        internal Func<DMesh3, DMesh3> ConvexInsetResultHook;
 
         /// <summary> Result mesh on <see cref="OffsetStatus.Success"/> (empty mesh on <see cref="OffsetStatus.Empty"/>, null on failure). </summary>
         public DMesh3 Result { get; private set; }
@@ -111,7 +185,7 @@ namespace gs
         const double MinRelativeDistance = 1e-12;
         const double MaxRelativeMiterDistance = 1e6;
         const double MaxMiterLimit = 1e4;
-        const double CoplanarDotThreshold = 1.0 - 1e-10;
+        internal const double CoplanarDotThreshold = 1.0 - 1e-10;
 
         bool is_cancelled()
         {
@@ -126,7 +200,10 @@ namespace gs
             return status;
         }
 
-        /// <summary> Computes the mitered offset or thickened shell. Returns true on Success (or Empty for Inward). </summary>
+        /// <summary>
+        /// Computes the mitered offset or thickened shell. Returns true on Success, and also on Empty (Inward only: the inset consumed the
+        /// whole solid, Result is an empty mesh), so Compute() is not Status == Success here. MeshOffset differs: its Empty returns false.
+        /// </summary>
         public bool Compute()
         {
             Result = null;
@@ -135,6 +212,10 @@ namespace gs
             PolyhedraCount = 0;
             Contacts = 0;
             RoundingClean = false;
+            UsedConvexInset = false;
+            UsedCellGraph = false;
+            BooleanPatches = 0;
+            ConvexInsetFellBack = false;
 
             if (is_cancelled()) {
                 fail(OffsetStatus.Cancelled, "cancelled");
@@ -154,6 +235,10 @@ namespace gs
             }
             if (!MathUtil.IsFinite(MiterLimit) || !(MiterLimit >= 1.0) || MiterLimit > MaxMiterLimit) {
                 fail(OffsetStatus.InvalidParameters, "MiterLimit must be finite and in [1, 1e4]");
+                return false;
+            }
+            if (MaxPieces < 0) {
+                fail(OffsetStatus.InvalidParameters, "MaxPieces must not be negative");
                 return false;
             }
 
@@ -201,6 +286,7 @@ namespace gs
 
             // Normalize by a power of two centered on box midpoint for exact 2^k scale invariance and UTM accuracy.
             int scaleExp = pow2_exp(extent);
+            convexNoiseWork = maxCoord > 0 && MathUtil.IsFinite(maxCoord) ? ExactPoint3.ScaleB(ExactPoint3.ScaleB(1.0, pow2_exp(maxCoord) - 52), -scaleExp) : 0;     // ulp(maxCoord) in the work frame
             Vector3d origin = new Vector3d(
                 0.5 * box.Min.x + 0.5 * box.Max.x,
                 0.5 * box.Min.y + 0.5 * box.Max.y,
@@ -321,7 +407,7 @@ namespace gs
                         if (Mode == OffsetModes.Inward && worldRepairOk) {
                             Result = new DMesh3();
                             Status = OffsetStatus.Empty;
-                            RoundingClean = true;
+                            RoundingClean = booleanRoundingClean;       // (as the other Empty path; it was true whatever the boolean's rounding, #1786)
                             return true;
                         }
                         fail(OffsetStatus.Failed, "rounding repair left an empty mesh");
@@ -462,6 +548,21 @@ namespace gs
             // Canonicalize face normals across coplanar consistently-oriented manifold patches so rotated flat quads
             // share bit-identical offset planes and exact diagonal walls (avoiding 1-ulp coplanar normal drift).
             var patchId = canonicalize_coplanar_normals(nt, workVerts, tris, faceValid, faceNormal, edgeKeys, edgeInc);
+            // the number of faces of the patch of each face (once, O(faces); #2062)
+            var patchFaces = patch_face_counts(patchId);
+
+            // #1806: the Inward inset of an exactly convex solid is a convex polytope, computed directly; the general path below would build n
+            // overlapping prisms and an arrangement that grows as n^3 at a needle tip.
+            if (Mode == OffsetModes.Inward && ConvexInsetEnabled && validFaces == nt
+                && try_convex_inset(workVerts, tris, faceNormal, patchId, edgeKeys, edgeInc, vertTris, workMesh, dWork, out DMesh3 convexRes, out bool convexEmpty)) {
+                UsedConvexInset = true;
+                PolyhedraCount = nt;
+                res = convexEmpty ? null : convexRes;
+                booleanRoundingClean = true;
+                refWorkMesh = workMesh;
+                refBoundaryEdges = null;
+                return true;
+            }
 
             // Pre-build vertex umbrella links & boundary rim edges BEFORE emitting edge wedges so asymmetric convex
             // edge wedges can clip against adjacent endpoint faces (preventing protrusions on hip roofs / asymmetric vertices).
@@ -580,13 +681,27 @@ namespace gs
                 }
             }
 
-            // 2b. Non-manifold convex edge sectors (> pi exterior on +n, > pi interior on -n).
+            // 2b. Non-manifold edge sectors: > pi interior on -n (Inward), > pi exterior on +n (DoubleSided), and in Outward mode the material sectors < pi, each the
+            // convex edge of its own solid (#1956: the union of the offsets of the solids; no wedge across a gap between two solids).
             for (int si = 0; si < nonManifoldSectors.Count; ++si) {
                 if (is_cancelled()) { fail(OffsetStatus.Cancelled, "cancelled"); return false; }
                 var s = nonManifoldSectors[si];
                 if (patchId[s.triA] == patchId[s.triB])
                     continue;
-                if (s.isExterior && doPos) {
+                if (s.ownConvex) {
+                    // Outward: the offset of the input is the union of the offsets of its solids (also where solids touch along an edge): each
+                    // material sector of less than pi has the miter wedge of its own two faces, as a manifold convex edge
+                    if (Mode == OffsetModes.Outward && doPos
+                        && emit_edge_wedge(combined, workVerts[s.uRef], workVerts[s.vRef], s.uRef, s.vRef, workVerts[s.oppA],
+                            faceNormal[s.triA], faceNormal[s.triB], dWork, MiterLimit, isNegSide: false, s.triA, s.triB,
+                            vertUmbrellas, vertTriToUmb, faceNormal, out var ownBevel)) {
+                        polyCount++;
+                        record_vertex_convex_edge(vertPosConvexEdges, s.uRef, s.vRef, s.triA, s.triB, ownBevel, partnerNormal: null);
+                    }
+                    continue;
+                }
+                // (Outward: no wedge across the gap between two solids, that is the offset of the solids merged, not their union)
+                if (s.isExterior && doPos && Mode != OffsetModes.Outward) {
                     if (emit_edge_wedge(combined, workVerts[s.uRef], workVerts[s.vRef], s.uRef, s.vRef, workVerts[s.oppA],
                         faceNormal[s.triA], faceNormal[s.triB], dWork, MiterLimit, isNegSide: false, s.triA, s.triB,
                         vertUmbrellas, vertTriToUmb, faceNormal, out var bevelPlane)) {
@@ -606,6 +721,7 @@ namespace gs
                 }
             }
 
+            thinRimCornerLost = false;
             // 3. Per-(vertex, umbrella) mitered convex corner polyhedra via exact indexed half-space clipping.
             for (int v = 0; v < nv; ++v) {
                 if (is_cancelled()) { fail(OffsetStatus.Cancelled, "cancelled"); return false; }
@@ -624,11 +740,15 @@ namespace gs
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, +1.0,
                             posExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
+                        else if (thin_rim_corner_lost(vertPosConvexEdges[v], v, umbSet, workVerts, faceNormal, patchFaces))
+                            thinRimCornerLost = true;
                     }
                     if (doNeg && collect_umbrella_convex_edges(vertNegConvexEdges[v], umbSet, out var negExtraPlanes) >= 2) {
                         if (emit_vertex_corner_clipped(combined, v, umb, umbSet, workVerts, tris, faceNormal, -1.0,
                             negExtraPlanes, bndAtV, dWork, MiterLimit))
                             polyCount++;
+                        else if (thin_rim_corner_lost(vertNegConvexEdges[v], v, umbSet, workVerts, faceNormal, patchFaces))
+                            thinRimCornerLost = true;
                     }
                 }
             }
@@ -656,6 +776,9 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
+                    MaxPieces = MaxPieces,
+                    CellGraphMinMeshes = CellGraphMinMeshes,
+                    CellGraphMinPatches = CellGraphMinPatches,
                     Cancellation = Cancellation
                 };
             } else if (Mode == OffsetModes.Inward) {
@@ -665,6 +788,9 @@ namespace gs
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
                     CountInsideOutCells = true,
+                    MaxPieces = MaxPieces,
+                    CellGraphMinMeshes = CellGraphMinMeshes,
+                    CellGraphMinPatches = CellGraphMinPatches,
                     Cancellation = Cancellation
                 };
             } else {
@@ -673,13 +799,24 @@ namespace gs
                     StrictRounding = SafeRounding,
                     RoundingMaxDisplacement = roundingMaxDisp,
                     AllowOpenMeshes = false,
+                    MaxPieces = MaxPieces,
+                    CellGraphMinMeshes = CellGraphMinMeshes,
+                    CellGraphMinPatches = CellGraphMinPatches,
                     Cancellation = Cancellation
                 };
             }
 
             bool booleanOk = booleanOp.Compute();
+            UsedCellGraph = booleanOp.UsedCellGraph;
+            BooleanPatches = booleanOp.Patches;
             if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.Cancelled) {
                 fail(OffsetStatus.Cancelled, "cancelled during exact boolean");
+                return false;
+            }
+            if (!booleanOk && booleanOp.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) {
+                fail(OffsetStatus.BudgetExceeded, "the exact boolean of the offset polyhedra would have "
+                    + (booleanOp.Counts.TryGetValue("predicted_pieces", out long predicted) ? predicted.ToString(System.Globalization.CultureInfo.InvariantCulture) : "more")
+                    + " pieces, more than MaxPieces = " + MaxPieces.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 return false;
             }
 
@@ -771,10 +908,311 @@ namespace gs
             return true;
         }
 
+        // ---- The convex Inward inset (#1806) ----
+        //
+        // For a closed solid S that is convex, the inward mitered offset by d is S intersected with the half-spaces of its face planes moved inward by d:
+        //   inset(S) = S  \  (union of the inward face prisms) = intersection over the faces f of { x : n_f . x <= c_f - d }.
+        // Proof. A point x of S has min_f dist(x, plane f) = dist(x, boundary of S): the ball of that radius around x lies inside every half-space of S, hence in S
+        // (a convex S is the intersection of its face half-spaces). Let f be the face with the least plane distance r. The ball touches plane f at the projection p of
+        // x, and p lies in S, so in S intersected with plane f, which is the (planar) face f, whose triangles' prisms cover p's column: x is in the prism of one
+        // triangle of f if its depth r is at most d. Conversely a point in a prism of f has plane distance at most d. So the shell, the union of the prisms, is exactly
+        // { x in S : min_f dist(x, plane f) <= d }, and S minus it is { x in S : n_f . x < c_f - d for all f }, the open polytope whose closure is the intersection above.
+        // A convex solid has no reflex edge and no wedge or corner polyhedron is emitted for it in Inward mode (only the reflex edges of S have them), so the prisms
+        // are all that the general path puts into its arrangement; the miter limit does not act. The fast path therefore computes the same solid.
+        //
+        // Convexity is decided by exact Orient3d with a tolerance tau (see the constants): the mesh is a closed connected manifold with V - E + F = 2 (a sphere) all of whose
+        // faces have every vertex on their inner side or on their plane, or on the outer side by at most tau (exact Orient3d first; the distance, with its own rounding
+        // added so that a true value above tau is never accepted, only for the outer-side hits). With tau = 0 every face lies in the boundary of P, the intersection of the
+        // face half-spaces, and a closed connected surface inside the sphere that is the boundary of P is all of it, so S = P is convex. The tolerance is there because a convex
+        // input from a generator is not exactly convex: the cone of #1806 (float radii) has quads that are planar only up to 1e-14, a rotated or UTM-shifted box up to the
+        // ulp of its coordinates, and an exact test would send every such input to the general path. A solid convex within tau has reflex edges of depth at most tau; the
+        // general path would add wedges of that size to an otherwise identical shell, so the inset differs by O(tau), far below the 5 % of d that the rounding repair may move
+        // vertices and the 10 % of d of the distance check that every fast result passes. The test costs faces times vertices exact predicates, bounded by
+        // ConvexInsetCheckBudget (about 4 million, 0.2 s); a larger solid takes the general path. Coplanar neighbouring faces are allowed.
+        //
+        // Soundness of the tolerance, in one place: the general path's shell for such an input is the fast path's plus wedges at the reflex edges (depth <= tau = 1e-3 d), so
+        // the exact insets differ by O(tau); the welds move a vertex by at most 1e-3 d; both are far below the 5 % of d that the rounding repair of the general path may
+        // move vertices and the 10 % of d of the distance window that the fast result must pass as well. A nearly convex input can therefore get another triangulation
+        // than the general path would give (one fan per plane against the arrangement's), the same solid within those bounds.
+        //
+        // The result is the polytope clipped from a box by the shifted planes (one per patch of coplanar faces), emitted as fans. It goes through the checks of the
+        // general path's result (closed, manifold, no self-intersection, the vertex distances to the input); if one fails, or the polytope is degenerate, the general
+        // path runs as if the fast path did not exist (ConvexInsetFellBack). An empty inset is decided with a margin: empty also with the planes moved by ConvexInsetEmptyMarginFactor d less;
+        // an empty inset only within that margin takes the general path. The polytope's vertices within 1e-3 d of each other are welded (ConvexInsetWeldFactor d) after every plane (where n shifted planes
+        // meet in an apex, as at a needle tip, the input's own noise scatters their rounded intersection points; as separate vertices they make slivers and failing cap loops).
+        bool try_convex_inset(Vector3d[] workVerts, List<Index3i> tris, Vector3d[] faceNormal, int[] patchId, List<long> edgeKeys,
+            Dictionary<long, List<HalfEdgeInc>> edgeInc, List<int>[] vertTris, DMesh3 workMesh, double dWork, out DMesh3 res, out bool empty)
+        {
+            res = null;
+            empty = false;
+            int nt = tris.Count;
+            // tau: see the constants
+            double tau = Math.Min(ConvexInsetMaxToleranceFactor * dWork, Math.Max(ConvexInsetTolerance * dWork, ConvexInsetUlps * convexNoiseWork));
+            if (!is_convex_sphere(workVerts, tris, edgeKeys, edgeInc, vertTris, ConvexInsetCheckBudget, tau))
+                return false;
+            if (anchored_signed_volume(workVerts, tris) <= 0)
+                return false;
+
+            // the planes: one per patch of coplanar faces (the canonical normal of the general path, through the least n . v of the patch's corners) where the patch is flat within
+            // tau, which is every patch of a generator's mesh or a rotated box: faces coplanar up to rounding give planes 1e-10 apart, whose clipping leaves slivers.
+            // A patch whose corners lie more than tau above that plane bulges (CoplanarDotThreshold merges faces whose normals differ by up to 1.4e-5 rad, a tent of
+            // that slope over a face of 2 is 1e-5 high): one plane for it would cut it at its deepest corner, up to the sag deeper than the true inset, so each of its
+            // faces gets its own plane, with its own unit normal through its own least corner, as the general path extrudes every triangle from its own position
+            var planeNormal = new List<Vector3d>();
+            var planeBase = new List<double>();
+            var planeSrc = new List<int[]>();      // the input vertices each plane stands for
+            var patchTris = new Dictionary<int, List<int>>();
+            var patchOrder = new List<int>();
+            double maxCoord = 0;
+            for (int t = 0; t < nt; ++t) {
+                if (!patchTris.TryGetValue(patchId[t], out List<int> list)) {
+                    patchTris[patchId[t]] = list = new List<int>();
+                    patchOrder.Add(patchId[t]);
+                }
+                list.Add(t);
+                Index3i f = tris[t];
+                maxCoord = Math.Max(maxCoord, Math.Max(max_abs(workVerts[f.a]), Math.Max(max_abs(workVerts[f.b]), max_abs(workVerts[f.c]))));
+            }
+            foreach (int pid in patchOrder) {
+                var list = patchTris[pid];
+                Vector3d n = faceNormal[list[0]];
+                double least = double.MaxValue, most = double.MinValue;
+                var srcVerts = new HashSet<int>();
+                foreach (int t in list) {
+                    Index3i f = tris[t];
+                    foreach (int v in new[] { f.a, f.b, f.c }) {
+                        srcVerts.Add(v);
+                        double h = n.Dot(workVerts[v]);
+                        least = Math.Min(least, h);
+                        most = Math.Max(most, h);
+                    }
+                }
+                if (ConvexInsetForcePatchPlanes || most - least <= tau) {
+                    planeNormal.Add(n);
+                    planeBase.Add(least);
+                    { var sa = new int[srcVerts.Count]; srcVerts.CopyTo(sa); planeSrc.Add(sa); }
+                    continue;
+                }
+                foreach (int t in list) {
+                    Index3i f = tris[t];
+                    Vector3d a = workVerts[f.a], b = workVerts[f.b], c = workVerts[f.c];
+                    Vector3d nt1 = (b - a).Cross(c - a).Normalized;
+                    planeNormal.Add(nt1);
+                    planeBase.Add(Math.Min(nt1.Dot(a), Math.Min(nt1.Dot(b), nt1.Dot(c))));
+                    planeSrc.Add(new[] { f.a, f.b, f.c });
+                }
+            }
+            var normals = planeNormal.ToArray();
+            var bases = planeBase.ToArray();
+            double eps = 1e-9 * dWork;
+            // the margin of the emptiness decision: 1e-3 d, or tau if that is larger (a polytope of a nearly convex input is only as exact as its planes)
+            double margin = Math.Max(ConvexInsetEmptyMarginFactor * dWork, tau);
+
+            DMesh3 candidate = clip_inset(normals, bases, dWork, maxCoord, eps, out bool clipEmpty);
+            if (clipEmpty) {
+                // empty: also with the planes moved by the margin less, else the boundary case is the general path's
+                clip_inset(normals, bases, dWork - margin, maxCoord, eps, out bool lessEmpty);
+                if (is_cancelled())
+                    return false;
+                if (lessEmpty) {
+                    empty = true;
+                    return true;
+                }
+                ConvexInsetFellBack = true;
+                return false;
+            }
+            if (candidate == null || candidate.TriangleCount == 0) {
+                ConvexInsetFellBack = true;
+                return false;
+            }
+            if (ConvexInsetResultHook != null)
+                candidate = ConvexInsetResultHook(candidate);
+            // the checks of the general path's result (also with SafeRounding off: the fast path has no other judge), and the one it promises besides: no vertex deeper than d
+            // by more than the tolerance and the weld (a vertex of the inset of a convex solid is at the distance d from the input; the lower bound 0.9 d is in the core check)
+            if (candidate == null || candidate.TriangleCount == 0
+                || MeshRobustRepair.NotCleanReason(candidate, checkSelfIntersections: true) != ""
+                || !verify_result_distances_core(candidate, workMesh, null, dWork, Mode, MiterLimit, Cancellation, out _, out _)
+                || !convex_result_distances_ok(candidate, workMesh, dWork, tau + ConvexInsetWeldFactor * dWork)
+                || !convex_planes_not_too_deep(workVerts, normals, bases, planeSrc, dWork, tau + ConvexInsetWeldFactor * dWork)) {
+                if (is_cancelled())
+                    return false;
+                ConvexInsetFellBack = true;
+                return false;
+            }
+            res = candidate;
+            return true;
+        }
+
+        // the vertices of the fast result are at the distance d from the input, within slack (tau and the weld) and the rounding of the distance (64 ulp of the coordinate size):
+        // not deeper than d + slack (nearest triangle) and not shallower than d - slack. The distance from a point of a convex solid to its boundary is concave, so its minimum
+        // over a facet is at the facet's vertices and this lower bound is sufficient; the maximum can lie inside a facet, which convex_planes_not_too_deep covers.
+        static bool convex_result_distances_ok(DMesh3 resWork, DMesh3 inputWork, double dWork, double slack)
+        {
+            var tree = new DMeshAABBTree3(inputWork, autoBuild: true);
+            foreach (int vid in resWork.VertexIndices()) {
+                Vector3d v = resWork.GetVertex(vid);
+                tree.FindNearestTriangleByClosestPoint(v, out double dist);
+                double ulpSlack = ExactPoint3.ScaleB(1.0, pow2_exp(Math.Max(1.0, max_abs(v))) - 46);
+                if (!(dist <= dWork + slack + ulpSlack) || !(dist >= dWork - slack - ulpSlack))
+                    return false;
+            }
+            return true;
+        }
+
+        // the facet of a plane is the inset of the faces it was made from, so every input vertex of those faces must lie within d + slack of the shifted plane (signed distance
+        // along the facet's normal): a patch that bulges above its plane by the sag s is cut s too deep, and only an interior point of the facet, not its vertices, sees it
+        static bool convex_planes_not_too_deep(Vector3d[] workVerts, Vector3d[] normals, double[] bases, List<int[]> planeSrc, double dWork, double slack)
+        {
+            for (int k = 0; k < normals.Length; ++k) {
+                foreach (int v in planeSrc[k]) {
+                    Vector3d p = workVerts[v];
+                    double ulpSlack = ExactPoint3.ScaleB(1.0, pow2_exp(Math.Max(1.0, max_abs(p))) - 46);
+                    // signed distance of p inside the shifted plane n . x = base - d
+                    if (!(normals[k].Dot(p) - (bases[k] - dWork) <= dWork + slack + ulpSlack))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        // the polytope of the shifted face planes inside a box, as a mesh; clipEmpty if a plane left nothing
+        DMesh3 clip_inset(Vector3d[] normals, double[] bases, double d, double maxCoord, double eps, out bool clipEmpty)
+        {
+            clipEmpty = false;
+            var poly = ConvexPolyhedron.CreateBox(2 * maxCoord + 4 * d + 1);
+            for (int step = 0; step < normals.Length; ++step) {
+                if (is_cancelled())
+                    return null;
+                bool ok = poly.Clip(normals[step], bases[step] - d, eps);
+                if (step == ConvexInsetFailClipAt) {
+                    // (tests: a numerical failure of the cap loops, as Clip reports it: false with the faces gone, but not because every vertex was outside)
+                    poly.Faces.Clear();
+                    poly.LastClipAllOutside = false;
+                    ok = false;
+                }
+                if (!ok) {
+                    clipEmpty = poly.LastClipAllOutside;      // (else the cap loops failed numerically: not an empty inset)
+                    return null;
+                }
+                // (welded after every plane: near an apex the rounded points of many planes differ by the noise of the input, and clipping them as distinct
+                // vertices makes the cap loops inconsistent)
+                weld_close_vertices(poly, ConvexInsetWeldFactor * d);
+            }
+            var dst = new DMesh3();
+            if (!poly.EmitScaled(dst, Vector3d.Zero, 1.0, 0.0))
+                return null;
+            return dst;
+        }
+
+        // merges the used vertices of poly that lie within rho of an earlier one (a grid of cells of size rho, first come first served in index order) and drops the
+        // faces that then have fewer than three distinct vertices
+        static void weld_close_vertices(ConvexPolyhedron poly, double rho)
+        {
+            var used = poly.CollectUsedVertexIndices();
+            var remap = new int[poly.Verts.Count];
+            for (int i = 0; i < remap.Length; ++i) remap[i] = i;
+            var grid = new Dictionary<(long, long, long), List<int>>();
+            foreach (int v in used) {
+                Vector3d p = poly.Verts[v];
+                long cx = (long)Math.Floor(p.x / rho), cy = (long)Math.Floor(p.y / rho), cz = (long)Math.Floor(p.z / rho);
+                int found = -1;
+                for (int dx = -1; dx <= 1 && found < 0; ++dx)
+                    for (int dy = -1; dy <= 1 && found < 0; ++dy)
+                        for (int dz = -1; dz <= 1 && found < 0; ++dz)
+                            if (grid.TryGetValue((cx + dx, cy + dy, cz + dz), out List<int> reps))
+                                foreach (int r in reps)
+                                    if ((poly.Verts[r] - p).LengthSquared <= rho * rho) { found = r; break; }
+                if (found >= 0) {
+                    remap[v] = found;
+                } else {
+                    if (!grid.TryGetValue((cx, cy, cz), out List<int> own))
+                        grid[(cx, cy, cz)] = own = new List<int>();
+                    own.Add(v);
+                }
+            }
+            var faces = new List<List<int>>(poly.Faces.Count);
+            foreach (var face in poly.Faces) {
+                var f = new List<int>(face.Count);
+                foreach (int v in face) {
+                    int r = remap[v];
+                    if (f.Count == 0 || f[f.Count - 1] != r)
+                        f.Add(r);
+                }
+                while (f.Count > 1 && f[f.Count - 1] == f[0])
+                    f.RemoveAt(f.Count - 1);
+                if (f.Count >= 3)
+                    faces.Add(f);
+            }
+            poly.Faces = faces;
+        }
+
+        // closed connected manifold sphere (V - E + F = 2) whose every face has all vertices on its inner side or its plane, by exact Orient3d; false if the test
+        // would need more than budget (faces times vertices) predicates
+        static bool is_convex_sphere(Vector3d[] workVerts, List<Index3i> tris, List<long> edgeKeys, Dictionary<long, List<HalfEdgeInc>> edgeInc,
+            List<int>[] vertTris, long budget, double tolerance)
+        {
+            int nt = tris.Count, nv = workVerts.Length;
+            int usedVerts = 0;
+            for (int v = 0; v < nv; ++v)
+                if (vertTris[v].Count > 0)
+                    usedVerts++;
+            if (usedVerts < 4 || (long)nt * usedVerts > budget)
+                return false;
+            // manifold: every edge has two faces that run opposite ways
+            foreach (long key in edgeKeys) {
+                var inc = edgeInc[key];
+                if (inc.Count != 2 || !(inc[0].u == inc[1].v && inc[0].v == inc[1].u))
+                    return false;
+            }
+            if (usedVerts - edgeKeys.Count + nt != 2)
+                return false;
+            // connected, over the edges
+            var parent = new int[nt];
+            for (int i = 0; i < nt; ++i) parent[i] = i;
+            foreach (long key in edgeKeys)
+                dsu_union(parent, edgeInc[key][0].tri, edgeInc[key][1].tri);
+            int root = dsu_find(parent, 0);
+            for (int i = 1; i < nt; ++i)
+                if (dsu_find(parent, i) != root)
+                    return false;
+            // exact convexity: no vertex on the outer side of any face
+            var used = new List<int>(usedVerts);
+            for (int v = 0; v < nv; ++v)
+                if (vertTris[v].Count > 0)
+                    used.Add(v);
+            for (int t = 0; t < nt; ++t) {
+                Index3i f = tris[t];
+                Vector3d a = workVerts[f.a], b = workVerts[f.b], c = workVerts[f.c];
+                foreach (int v in used) {
+                    if (v == f.a || v == f.b || v == f.c)
+                        continue;
+                    if (ExactPredicates.Orient3d(a, b, c, workVerts[v]) > 0) {
+                        if (!(tolerance > 0))
+                            return false;
+                        // the distance of the vertex outside the face plane, from the unit normal; its rounding is at most 8 u |v - a| (the cross product, the length and the
+                        // quotient, each a few ulps of the sizes involved, u = 2^-53), added to it so that a true distance above the tolerance is never accepted
+                        Vector3d nn = (b - a).Cross(c - a);
+                        double len = nn.Length;
+                        Vector3d va = workVerts[v] - a;
+                        if (!(len > 0) || nn.Dot(va) / len + 8 * 1.1102230246251565e-16 * va.Length > tolerance)
+                            return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // (#2062) set while the corner polyhedra are built: a rim vertex of a thin blade lost its corner (thin_rim_corner_lost). It does not refuse by itself (the neighbouring wedges
+        // can cover the dropped corner, a slightly bent tip gives a clean result); it names the cause when the verification of the result fails
+        bool thinRimCornerLost;
+
         bool verify_result_distances(DMesh3 resWork, DMesh3 inputWork, List<(Vector3d a, Vector3d b)> boundaryEdges, double dWork)
         {
             if (verify_result_distances_core(resWork, inputWork, boundaryEdges, dWork, Mode, MiterLimit, Cancellation, out OffsetStatus errStatus, out string errMsg))
                 return true;
+            // a result vertex too near to or too far from the input, after a rim corner was lost: the notch of a thin blade, refused with the documented reason instead of the opaque one
+            if (thinRimCornerLost && errStatus == OffsetStatus.Failed && errMsg.StartsWith("result vertex distance", StringComparison.Ordinal))
+                errMsg = ThinBladeRefusal;
             fail(errStatus, errMsg);
             return false;
         }
@@ -851,11 +1289,14 @@ namespace gs
         {
             public int uRef, vRef, triA, triB, oppA;
             public bool isExterior;
+            // a material sector of less than pi between two faces of one solid (Outward mode): the convex edge of that solid alone
+            public bool ownConvex;
         }
 
-        struct ConvexEdgeInfo
+        internal struct ConvexEdgeInfo
         {
             public int triA, triB;
+            public int endU, endV;       // (the two vertices of the edge)
             public (Vector3d n, double rhs)? bevel;
             public (Vector3d nA, Vector3d nB)? partnerNormals;
         }
@@ -1511,11 +1952,67 @@ namespace gs
         static void record_vertex_convex_edge(List<ConvexEdgeInfo>[] perVert, int u, int v, int t0, int t1,
             (Vector3d n, double rhs)? bevelPlane, (Vector3d nA, Vector3d nB)? partnerNormal)
         {
-            var info = new ConvexEdgeInfo { triA = t0, triB = t1, bevel = bevelPlane, partnerNormals = partnerNormal };
+            var info = new ConvexEdgeInfo { triA = t0, triB = t1, endU = u, endV = v, bevel = bevelPlane, partnerNormals = partnerNormal };
             if (perVert[u] == null) perVert[u] = new List<ConvexEdgeInfo>(4);
             if (perVert[v] == null) perVert[v] = new List<ConvexEdgeInfo>(4);
             perVert[u].Add(info);
             perVert[v].Add(info);
+        }
+
+        /// <summary> (#2062) the tip of a thin blade is refused: see <see cref="thin_rim_corner_lost"/> </summary>
+        internal const string ThinBladeRefusal = "the offset of a thin blade is not supported: two faces that meet at an edge are antiparallel within 1e-4 (a tip dihedral below 1e-4 rad) and one of them is a patch of nearly coplanar faces (within CoplanarDotThreshold, 1.4e-5 rad), so the rim corner of the blade (at a vertex that is not in the middle of a straight tip) has no polyhedron and the offset would have a notch at its vertex; give the tip faces whose normals differ by more than 1.4e-5 rad (a tip thicker than about 1.8e-6 of its length), or merge the nearly coplanar faces of the tip into one beforehand";
+
+        /// <summary> (#2062) |n1 + n2| up to which two face normals count as antiparallel (a blade tip): 2 / this exceeds every allowed MiterLimit (1e4 at most), so the wedge between them is a bevel </summary>
+        const double NearRazorSumLength = 1e-4;
+
+        /// <summary> (#2062) per face, the number of faces of its patch (the faces with the same patch id; -1, the patch id of an invalid face, counts its own group) </summary>
+        internal static int[] patch_face_counts(int[] patchId)
+        {
+            var count = new Dictionary<int, int>();
+            foreach (int pid in patchId) { count.TryGetValue(pid, out int c); count[pid] = c + 1; }
+            var result = new int[patchId.Length];
+            for (int t = 0; t < patchId.Length; ++t) result[t] = count[patchId[t]];
+            return result;
+        }
+
+        /// <summary>
+        /// (#2062) True where the corner polyhedron of a vertex could not be built (emit_vertex_corner_clipped returned false) and the vertex is a rim vertex of a thin blade:
+        /// among its convex edges at least two join faces whose normals are antiparallel within <see cref="NearRazorSumLength"/>, and one of the two faces belongs to a patch of
+        /// several coplanar faces. Derivation: the normal of such a patch is the mean of its faces' normals, up to acos(CoplanarDotThreshold) = 1.4e-5 rad off the crease planes of the
+        /// faces; for a pair of normals with |n1 + n2| of the same order, the bevel direction u = (n1 + n2) / |n1 + n2| of the wedge is set by that tilt, not by the rim, the corners of the
+        /// rim vertices have fewer than three distinct normals (or no strict cone axis) and are dropped, and the offset has a notch at each of them, a result vertex on the input surface.
+        /// A vertex in the middle of a straight tip (the two near-antiparallel edges are collinear, a subdivided knife edge) is not a rim vertex: its missing corner is correct, the two collinear wedges share their cap (#2051).
+        /// </summary>
+        internal static bool thin_rim_corner_lost(List<ConvexEdgeInfo> edgesAtV, int v, HashSet<int> umbSet, Vector3d[] workVerts, Vector3d[] faceNormal, int[] patchFaces)
+        {
+            if (edgesAtV == null)
+                return false;
+            var nearDirs = new List<Vector3d>(2);
+            bool merged = false;
+            for (int i = 0; i < edgesAtV.Count; ++i) {
+                var e = edgesAtV[i];
+                if (!umbSet.Contains(e.triA) && !umbSet.Contains(e.triB))
+                    continue;
+                if ((faceNormal[e.triA] + faceNormal[e.triB]).Length > NearRazorSumLength)
+                    continue;
+                // (the direction of the edge away from the vertex)
+                Vector3d d = workVerts[e.endU == v ? e.endV : e.endU] - workVerts[v];
+                double len = d.Length;
+                if (!(len > 0))
+                    continue;
+                nearDirs.Add(d / len);
+                // (a merged patch: the canonical normal was written over the normals of its faces, so it differs from the face's own normal by rounding or more)
+                merged |= patchFaces[e.triA] > 1 || patchFaces[e.triB] > 1;
+            }
+            if (!merged)
+                return false;
+            // a rim vertex has two such edges that are not the two halves of one straight tip: their directions away from the vertex are not opposite (the vertex of a straight tip, a
+            // subdivided knife edge, needs no corner: the two collinear wedges share their cap, #2051)
+            for (int i = 0; i < nearDirs.Count; ++i)
+                for (int j = i + 1; j < nearDirs.Count; ++j)
+                    if (-nearDirs[i].Dot(nearDirs[j]) <= CoplanarDotThreshold)
+                        return true;
+            return false;
         }
 
         static int collect_umbrella_convex_edges(List<ConvexEdgeInfo> edgesAtV, HashSet<int> umbSet,
@@ -1550,7 +2047,7 @@ namespace gs
         /// <summary>
         /// Sorts an even-valence non-manifold edge cyclically using exact Orient3d radial order, arranges same-ray
         /// coplanar opposite-winding ties to alternate cleanly with their cyclic neighbors (handling both touching
-        /// exterior solids and cavity-touching-wall edges), links interior umbrella pairs, and collects &gt; pi sectors.
+        /// exterior solids and cavity-touching-wall edges), links interior umbrella pairs, and collects the &gt; pi sectors and the material sectors &lt; pi (own convex edges, #1956).
         /// </summary>
         static void collect_nonmanifold_sectors(Vector3d[] workVerts, Vector3d[] faceNormals, int uRef, int vRef,
             List<HalfEdgeInc> inc, Dictionary<long, List<int>> vertTriAdj, List<NonManifoldSector> sectorsOut)
@@ -1639,6 +2136,11 @@ namespace gs
                     if (sectorOverPi) {
                         sectorsOut.Add(new NonManifoldSector {
                             uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false
+                        });
+                    } else if (sectorOrient > 0) {
+                        // (#1956) a material sector of less than pi: a convex edge of its own solid, as a manifold edge of two faces
+                        sectorsOut.Add(new NonManifoldSector {
+                            uRef = uRef, vRef = vRef, triA = nxt.tri, triB = cur.tri, oppA = nxt.opp, isExterior = false, ownConvex = true
                         });
                     }
                 } else if (curFwd && !nxtFwd) {
@@ -1800,19 +2302,28 @@ namespace gs
             double sumLen = sum.Length;
             if (sumLen > 1e-12) {
                 Vector3d u = sum / sumLen;
-                double cosAlpha = MathUtil.Clamp(u.Dot(n1), 1e-15, 1.0);
+                // (#2051) the miter and bevel points are computed from the two normals in a fixed order (the lexicographically smaller one first), whichever of them the caller
+                // lists first: the wedges of two collinear edges that meet at a vertex (a straight crease of two coplanar patches with a vertex in its middle) list the faces in
+                // either order, and u . n1 and u . n2 differ in the last bit; the cap they share at that vertex then differed by an ulp, and the exact union kept the
+                // hair-thin membrane between the two caps, a result vertex on the input surface
+                bool swapped = n2.x < n1.x || (n2.x == n1.x && (n2.y < n1.y || (n2.y == n1.y && n2.z < n1.z)));
+                Vector3d m1 = swapped ? n2 : n1;
+                double cosAlpha = MathUtil.Clamp(u.Dot(m1), 1e-15, 1.0);
                 double miterRatio = 1.0 / cosAlpha;
                 if (miterRatio <= miterLimit) {
                     profile.Add((d * miterRatio) * u);
                 } else {
                     double sinAlpha = Math.Sqrt(Math.Max(0.0, 1.0 - cosAlpha * cosAlpha));
-                    Vector3d w = n1 - cosAlpha * u;
+                    Vector3d w = m1 - cosAlpha * u;
                     double wLen = w.Length;
                     double s = sinAlpha > 1e-12 ? (1.0 - miterLimit * cosAlpha) / sinAlpha : 0.0;
                     if (sinAlpha > 1e-12 && wLen > 1e-12 && s > Math.Min(1e-7 * miterLimit, 1e-6)) {
                         w /= wLen;
-                        Vector3d b1 = d * (miterLimit * u + s * w);
-                        Vector3d b2 = d * (miterLimit * u - s * w);
+                        // (b1 is near the smaller normal, b2 near the other: the profile lists the one near n1 first)
+                        Vector3d bSmall = d * (miterLimit * u + s * w);
+                        Vector3d bLarge = d * (miterLimit * u - s * w);
+                        Vector3d b1 = swapped ? bLarge : bSmall;
+                        Vector3d b2 = swapped ? bSmall : bLarge;
                         // Guard against double-precision rounding collapse at either endpoint (pa or pb) when d is near
                         // MinRelativeDistance: check all three fan triangles at both pa and pb symmetrically, falling back
                         // to the single-vertex bevel apex (d * miterLimit) * u instead of dropping the edge wedge.
@@ -1839,7 +2350,8 @@ namespace gs
                 // Exact or near-180-degree razor fold (n1 ~ -n2): emit orthogonal bevel cap at MiterLimit * d.
                 if (!safe_normalize(pb - pa, out Vector3d edgeUnit, out _))
                     return false;
-                Vector3d outDir = n1.Cross(edgeUnit);
+                // (the same normal whichever of the two the caller lists first, #2051: two collinear wedges share their cap at the vertex between them)
+                Vector3d outDir = (n2.x < n1.x || (n2.x == n1.x && (n2.y < n1.y || (n2.y == n1.y && n2.z < n1.z))) ? n2 : n1).Cross(edgeUnit);
                 double oLen = outDir.Length;
                 if (!(oLen > 1e-12))
                     return false;
@@ -1956,6 +2468,7 @@ namespace gs
                 for (int p = 1; p < profile.Count; ++p) {
                     if (n.Dot(profile[p]) > tol) {
                         violated = true;
+                        // Stryker disable once Statement: violated is already true, so the remaining profile points cannot change it
                         break;
                     }
                 }
@@ -1966,6 +2479,7 @@ namespace gs
                         if (clipPlanes[c].n.Dot(n) > CoplanarDotThreshold
                             && Math.Abs(n.Dot(vPos - clipPlanes[c].origin) + (d - clipPlanes[c].offset)) <= 1e-9 * d) {
                             dup = true;
+                            // Stryker disable once Statement: dup is already true; the remaining planes cannot unset it
                             break;
                         }
                     }
@@ -1986,6 +2500,7 @@ namespace gs
         {
             // 1. Collect deduplicated face normals and extra bevel/partner planes for this umbrella.
             var normals = new List<Vector3d>(umbrella.Count);
+            // Stryker disable once Arithmetic: initial capacity only
             var planes = new List<(Vector3d n, double rhs)>(umbrella.Count * 2 + 4);
             Vector3d vPos = workVerts[v];
             Vector3d normalSum = Vector3d.Zero;
@@ -2007,6 +2522,7 @@ namespace gs
                 return false;
 
             // Collect incident edge directions first so they can also supply a strict supporting axis for acute corners.
+            // Stryker disable once Arithmetic: initial capacity only
             var rawEdgePlanes = new List<(Vector3d dir, double rhs, double maxLenNorm)>(umbrella.Count + 2);
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
@@ -2120,6 +2636,7 @@ namespace gs
                     Vector3d p = poly.Verts[preUsed[i]];
                     if (nAvg.Dot(p) > miterLimit * (1.0 + 1e-5)) {
                         exceedsAlongAxis = true;
+                        // Stryker disable once Statement: exceedsAlongAxis is already true; the remaining vertices cannot unset it
                         break;
                     }
                 }
@@ -2222,7 +2739,8 @@ namespace gs
             for (int i = 0; i < umbrella.Count; ++i) {
                 Index3i f = tris[umbrella[i]];
                 for (int k = 0; k < 3; ++k) {
-                    int w = k == 0 ? f.a : (k == 1 ? f.b : f.c);
+                    int w = f[k];
+                    // Stryker disable once Statement: for w == v the difference is zero, safe_normalize fails and the condition below is false
                     if (w == v) continue;
                     if (safe_normalize(workVerts[w] - vPos, out Vector3d diffUnit, out _) && rimOut.Dot(diffUnit) > 1e-6)
                         return true;
@@ -2299,6 +2817,8 @@ namespace gs
         {
             public readonly List<Vector3d> Verts;
             public List<List<int>> Faces;
+            /// <summary> after a Clip that returned false: every vertex was outside the plane (the polyhedron is empty), not a numerical failure of the cap loops </summary>
+            public bool LastClipAllOutside;
 
             ConvexPolyhedron(List<Vector3d> verts, List<List<int>> faces)
             {
@@ -2402,10 +2922,12 @@ namespace gs
                     else { side[i] = 0; }
                 }
 
+                LastClipAllOutside = false;
                 if (!anyOutside)
                     return true;
                 if (!anyInside) {
                     Faces.Clear();
+                    LastClipAllOutside = true;
                     return false;
                 }
 

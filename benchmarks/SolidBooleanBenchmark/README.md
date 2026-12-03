@@ -274,3 +274,22 @@ eps E^2 for a triangle of size E, which is noise for the big faces).
 
 Before the bounded search (a sample is looked up with a distance bound of the tolerance, which prunes the tree for a point on an input) the same checks
 took 5.7 s on the largest sphere case, 30 times the boolean.
+
+## Pre-flight diagnosis (`SolidBooleanPipeline.Diagnose()`, the `diagnose` mode)
+
+```
+dotnet run --project benchmarks/SolidBooleanBenchmark/SolidBooleanBenchmark.csproj -c Release -- diagnose
+```
+
+Median of 5 runs after warm-up (`net10.0`, Release, single-process on a Windows machine with 12 logical cores, shared and loaded; timings are noisy) on welded closed spheres (fast direct edge path + `ExactPredicates.VolumeSign` certified filter + `DropThinInsideOut` pass) and unwelded triangle soups (open-addressing welded-vertex and welded-edge scan + `ExactPredicates.VolumeSign` + `DropThinInsideOut` pass). Unit tests assert deterministic $O(V + T)$ work-step scaling via `SolidBooleanInputDiagnosis.WorkSteps` instead of wall-clock thresholds.
+
+| case | triangles | vertices | closed | median ms (5 runs) |
+|---|---:|---:|---|---:|
+| welded sphere (n=25) | 6912 | 3458 | True | 4.00 |
+| welded sphere (n=49) | 27648 | 13826 | True | 8.59 |
+| welded sphere (n=93) | 101568 | 50786 | True | 34.06 |
+| unwelded soup sphere (n=17) | 3072 | 9216 | True | 5.08 |
+| unwelded soup sphere (n=33) | 12288 | 36864 | True | 13.93 |
+| unwelded soup sphere (n=65) | 49152 | 147456 | True | 40.79 |
+
+The table is the unedited output of one run of the command above (2026-11-30, Windows, 12 logical cores, a shared and loaded machine).

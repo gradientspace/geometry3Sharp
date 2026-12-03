@@ -46,6 +46,7 @@ namespace geometry3Sharp.Tests
             Assert.True(MeshRobustRepair.NotCleanReason(o.Result) == "", label + ": " + MeshRobustRepair.NotCleanReason(o.Result));
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void OverlappingSolids_AreRefused()
         {

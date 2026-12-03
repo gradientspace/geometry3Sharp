@@ -76,6 +76,7 @@ namespace geometry3Sharp.Tests
             Assert.True(r.NearContactTime >= r.TimeOfImpact && r.NearContactTime <= r.TimeOfImpact + 2e-6, $"near {r.NearContactTime:R}");
         }
 
+        // Guide claim: analysis-and-queries#ccd
         [Fact]
         public void VertexTriangle_ConstructedContacts()
         {

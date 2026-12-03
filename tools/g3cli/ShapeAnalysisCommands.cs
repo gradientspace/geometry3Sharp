@@ -54,6 +54,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "deviation",
+                ReadOnly = true,
                 Description = "Deviation map of a mesh against a reference (MeshDeviation): the distance of every vertex of 'mesh' to the " +
                     "surface of 'reference', signed (positive outside the reference's solid; sign = pseudo_normal or winding_number) or " +
                     "unsigned, as statistics (count, min, max, mean, std_dev, rms, median, absolute percentiles; vertex_statistics are " +
@@ -97,6 +98,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "thickness",
+                ReadOnly = true,
                 Description = "Wall thickness of a closed mesh (MeshWallThickness) by method: ray (distance along the inward normal), " +
                     "shape_diameter (median over a cone of rays, robust, the default) or inscribed_sphere (diameter of the ball that " +
                     "touches the surface, medial axis). Statistics over the triangles (area weighted; thickness at the centroid), and with " +
@@ -177,6 +179,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "fit",
+                ReadOnly = true,
                 Description = "Fit a plane, sphere, cylinder or cone to the vertices of a mesh (PrimitiveFit3: RANSAC with local optimization, " +
                     "then least squares on the inliers; deterministic for a seed). Reports the parameters, the inliers and the RMS and maximum " +
                     "distance of the inliers to the surface. With 'all', every primitive is fitted and reported in 'fits'. " +

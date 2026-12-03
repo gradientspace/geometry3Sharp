@@ -1354,6 +1354,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2 * 100 / (edge * edge), small.expected_refined_triangles(D, edge), 6);
         }
 
+        // (five tests, #1928: the groups are independent and took 6 s together in the full run)
         [Fact]
         public void Safety_ValuesOfSensibleUse_AreNotRefused()
         {
@@ -1363,20 +1364,40 @@ namespace geometry3Sharp.Tests
             fine.Tolerance = 2e-3;
             Assert.True(Compute(fine));
             Assert.NotEmpty(fine.Lines);
+        }
+
+        [Fact]
+        public void Safety_FineHorizontalTolerance_IsNotRefused()
+        {
             var horizontal = Safety(Horizontal);
             horizontal.Tolerance = 1e-4;
             Assert.True(Compute(horizontal));
             Assert.NotEmpty(horizontal.Lines);
+        }
+
+        [Fact]
+        public void Safety_FineEdgeLength_IsNotRefused()
+        {
             var surface = Safety(AlongSurface);
             surface.EdgeLength = 0.2;
             Assert.True(Compute(surface));
             Assert.NotEmpty(surface.Lines);
+        }
 
+        [Fact]
+        public void Safety_ManyPoints_AreNotRefused()
+        {
             // many points, many short polylines, a large terrain: at most one disc each would be 1.6e8 triangles
             List<Vector3d> cluster = ClusterOfPoints(20000);
             var manyPoints = new TerrainSafetyLines(CoarsePlate(400), new int[0], 1) { Tolerance = 1e-4 };
             manyPoints.SourcePoints.AddRange(cluster);
             Assert.True(Compute(manyPoints));
+        }
+
+        [Fact]
+        public void Safety_ManyShortLines_AreNotRefused()
+        {
+            List<Vector3d> cluster = ClusterOfPoints(20000);
             var lines = new List<List<Vector3d>>();
             for (int i = 0; i + 1 < cluster.Count; ++i)
                 lines.Add(new List<Vector3d> { cluster[i], cluster[i + 1] });
@@ -1387,15 +1408,25 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Safety_UpperBound_PinnedBits()
         {
-            // the samples along a segment, without storing them: the same bound as with the array they were in before
-            var sl = Safety(Guaranteed);
-            sl.ExcessTolerance = 0.05;
-            sl.SteinerPoints = 3;
-            sl.MaxSteinerPoints = 3;
-            Assert.True(Compute(sl));
-            Assert.Equal(4593529488071912896, BitConverter.DoubleToInt64Bits(sl.MaxExcess));
-            Assert.Equal(4579305932377577984, BitConverter.DoubleToInt64Bits(sl.Excess[0][sl.Excess[0].Count - 1]));
-            Assert.Equal(70, sl.UncertifiedSegments);
+            // the samples along a segment, without storing them: the same bound as with the array they were in before. Those bits are of
+            // the refinement in queue order (RefineInQueueOrder) with the certificate on the refined terrain (CertifyOnRefinedTerrainForTests);
+            // the longest-first refinement of #2044 gives its own bits. The certificate mesh of #2068 (M) leaves 164 segments uncertified at a fixed
+            // S of 3 here (its bits pinned with SkipRefinedTerrainFallbackForTests); by default an uncertified M is followed by the certificate on the
+            // refined terrain, whose result is reported: the bits of the refined terrain path, 38 segments uncertified
+            foreach (var (queueOrder, onRefined, skipFallback) in new[] { (true, true, false), (false, true, false), (false, false, false), (false, false, true) }) {
+                var sl = Safety(Guaranteed);
+                sl.ExcessTolerance = 0.05;
+                sl.SteinerPoints = 3;
+                sl.MaxSteinerPoints = 3;
+                sl.RefineInQueueOrder = queueOrder;
+                sl.CertifyOnRefinedTerrainForTests = onRefined;
+                sl.SkipRefinedTerrainFallbackForTests = skipFallback;
+                Assert.True(Compute(sl));
+                Assert.Equal(queueOrder ? 4593529488071912896 : skipFallback ? 4591798253074661312 : 4588032233255884672, BitConverter.DoubleToInt64Bits(sl.MaxExcess));
+                Assert.Equal(4579305932377577984, BitConverter.DoubleToInt64Bits(sl.Excess[0][sl.Excess[0].Count - 1]));
+                Assert.Equal(queueOrder ? 70 : skipFallback ? 164 : 38, sl.UncertifiedSegments);
+                Assert.Equal(skipFallback, !ReferenceEquals(sl.CertificateMesh, sl.RefinedTerrain));
+            }
         }
 
         [Fact]
@@ -1415,6 +1446,8 @@ namespace geometry3Sharp.Tests
             Assert.False(sl.Certified);
         }
 
+        // Slow: two computes on one instance: 2.6 s alone, 5.4 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Safety_SmallExcessTolerance_NotCertified_WithoutAnException()
         {

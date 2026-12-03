@@ -1,0 +1,28 @@
+{
+  "stryker-config": {
+    "project": "geometry3Sharp_netstandard.csproj",
+    "test-projects": [
+      "../geometry3Sharp.Tests/geometry3Sharp.Tests.csproj"
+    ],
+    "target-framework": "net10.0",
+    "mutate": [
+      "**/mesh_ops/MeshMiteredOffset.cs{138215..155759}"
+    ],
+    "test-case-filter": "FullyQualifiedName~MeshMiteredOffsetTests|FullyQualifiedName~MeshMiteredOffsetConvexInsetTests|FullyQualifiedName~MeshMiteredOffsetCellGraphTests|FullyQualifiedName~MeshMiteredOffsetCreaseVertexTests|FullyQualifiedName~MeshMiteredOffsetThinBladeTests|FullyQualifiedName~MeshMiteredOffsetThinBladeRuleTests|FullyQualifiedName~SolidBooleanPipelineTests.ThickenOpenSheet|FullyQualifiedName~DocExamplesTests.MiteredOffsetExample",
+    "coverage-analysis": "perTest",
+    "configuration": "Release",
+    "additional-timeout": 30000,
+    "reporters": [
+      "progress",
+      "html",
+      "json",
+      "markdown"
+    ],
+    "thresholds": {
+      "high": 83,
+      "low": 82,
+      "break": 80
+    },
+    "concurrency": 2
+  }
+}

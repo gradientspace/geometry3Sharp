@@ -49,8 +49,10 @@ namespace geometry3Sharp.Tests
         {
             // 11 x 11, amplitude 0.3, sources 39 and 120: a new window of two pieces merges with a pending window that only one of them touches
             var g = RunAgainstOracle(Terrain(87, 22, 4, 11, 0.3), new[] { 39, 120 });
-            // the run is deterministic: the counts pin the pieces (the untouched piece becomes its own window; dropping it gives 695 windows)
-            Assert.Equal(15, g.Merges); Assert.Equal(697, g.Windows);
+            // the run is deterministic: the counts pin the run. Before #1792 they also pinned the partial merge (the untouched piece became its own
+            // window: 697; dropping it gave 695). Since #1792 xi stays small and the untouched piece no longer arises here: the mutant that drops it
+            // changes nothing in this run, nor in 720 runs of this family (8 to 16 a side, amplitude 0.3 to 2, random sources)
+            Assert.Equal(15, g.Merges); Assert.Equal(695, g.Windows);
         }
 
         [Fact]

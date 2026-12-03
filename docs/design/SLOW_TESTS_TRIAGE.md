@@ -164,7 +164,7 @@ Counts per class (as written in the table): T: 72, F: 24, K: 5, T (F?): 4, F?: 4
 | P3 | `PolyhedralEnvelopeTests.Guarantee_AcceptedSegmentsWithinEpsilon` | 1 | 5.5 | 5 | T | PolyhedralEnvelope guarantee | brute-force nearest triangle O(T) per sample | AABB tree or fewer segments |
 | P3 | `RemesherDeterminismTests.RemesherPro_ParallelSmoothing_MatchesSequential` | 1 | 5.4 | 5 | T | RemesherPro | NoisySphere 120 ~170k tris, 4 runs | EdgeVertices ~50; clone |
 | P3 | `MeshFidelityMetricsTests.Cancel_AtAnyPoint_ClearsAllOutputs` | 1 | 5.1 | 5 | T | MeshFidelityMetrics | one Compute per cancel point at 50k samples | 5k / 1k samples |
-| P4 | `TerrainGridTinTests.Compute_Twice_AndRepeated_GiveTheSameResult` | 1 | 9.9 | 10 | K/T | terrain TIN | 65x65 grid, 5 Computes (alone: 4 s total, <1 s each) | Not a library problem (4 s alone); 2 new instances instead of 3 |
+| P4 | `TerrainGridTinTests.Compute_Twice_AndRepeated_GiveTheSameResult` (split into `Compute_Twice_OnOneInstance_GivesTheSameResult` and `Compute_OnNewInstances_RepeatedlyGivesTheSameResult`, #1773) | 1 | 9.9 | 10 | K/T | terrain TIN | 65x65 grid, 5 Computes (alone: 4 s total, <1 s each) | Not a library problem (4 s alone); 2 new instances instead of 3 |
 | P4 | `MeshFidelityMetricsTests.Determinism_ParallelEqualsSerial_RepeatedRuns` | 1 | 7.1 | 7 | K (T) | MeshFidelityMetrics | Pair ~1k tris, 6 Computes at default samples | Fewer samples (10k/20k), 2 repeats; keep serial-vs-parallel |
 | P4 | `SafeRoundingDegenerateInputTests.DegenerateInput_InBooleans_CleanWithinTheBound` | 1 | 6.3 | 6 | K | ExactMeshBoolean + SafeRounding | 198 cases x 2 booleans | Keep; split by family |
 

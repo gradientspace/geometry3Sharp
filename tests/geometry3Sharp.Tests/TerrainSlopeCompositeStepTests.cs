@@ -12,6 +12,7 @@ namespace geometry3Sharp.Tests
     {
         // the step of both moves (nudge off the slope side, crossings and catch points onto it): from 0 and -0 the scale's
         // ulp, both ways, scaled by 2^k with the scale; elsewhere the next double
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Fact]
         public void Step_FromZeroIsTheScalesUlp()
         {

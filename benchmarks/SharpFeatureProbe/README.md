@@ -194,3 +194,64 @@ Result at 100k ([design/VARIFOLD_CREASE_INPUT.md](../../docs/design/VARIFOLD_CRE
 - jittered soups with the fitted vertex planes (section 10) reach the oracle;
 - the varifold costs 0.20-0.65 s, 7-21 % of the wrap;
 - every result is clean.
+
+## Mode `postpasses`: parallel independent-set rounds for snap and feature post-passes (2026-12-01, PR #2053)
+
+`PostPassRounds.cs` benchmarks `AlphaWrapSnapPass` and `AlphaWrapFeaturePass` on procedural solids (`Gear24`, `BumpySphere`,
+`ThinPlate`) at normal and large wrap resolutions, reporting median wall time over 5 measured iterations (1 warm-up) and
+process-wide managed allocations (`GC.GetTotalAllocatedBytes(true)` across all threads).
+
+```
+dotnet run -c Release --project benchmarks/SharpFeatureProbe -- postpasses
+```
+
+Back-to-back comparison of clean `master` (`6188c1ff`, serial vid-order passes) vs PR #2053 (`f9b22457`, independent-set rounds
+with `RoundWindow = 256` at `T=1` and `T=all`, 2-core Linux x64, Release, median of 5):
+
+| Pass / Case (verts/tris) | `master` ms (MB) | PR `T=1` ms (vs `master`) | PR `T=all` (2 cores) ms (speedup) | PR alloc MB (delta) |
+|---|---:|---:|---:|---:|
+| Snap `Gear24` normal (13.2k/26.5k) | 530.1 (29.7) | 536.5 (+1.2%) | **309.5 (1.71x)** | 11.0 (-63%) |
+| Snap `BumpySphere` normal (7.1k/14.2k) | 216.4 (16.4) | 218.0 (+0.7%) | **136.2 (1.59x)** | 6.4 (-61%) |
+| Snap `ThinPlate` large (33.8k/67.5k) | 1411.4 (80.3) | **1317.0 (-6.7%)** | **821.2 (1.72x)** | 32.8 (-59%) |
+| Snap `Gear24` large (54.1k/108.1k) | 2255.9 (121.1) | **2147.7 (-4.8%)** | **1341.7 (1.68x)** | 44.6 (-63%) |
+| Feature `Gear24` dihedral normal | 524.8 (36.1) | **475.1 (-9.5%)** | **319.5 (1.64x)** | 22.2 (-39%) |
+| Feature `Gear24` varifold soup normal | 668.4 (68.3) | **623.0 (-6.8%)** | **408.5 (1.64x)** | 54.3 (-21%) |
+| Feature `ThinPlate` dihedral large | 396.8 (52.0) | **355.7 (-10.4%)** | **267.2 (1.49x)** | 47.7 (-8%) |
+| Feature `Gear24` dihedral large | 1287.3 (105.6) | **1263.2 (-1.9%)** | **860.0 (1.50x)** | 77.3 (-27%) |
+
+Note: the `W=0` column printed by `postpasses` runs `RoundWindow = 0` on the PR branch (pre-PR serial vertex order with the
+shared `ClearReadOnly` and in-place `TriangleHashGrid.Update` helpers, producing the bit-identical result as `master`), not the
+unmodified `master` binary.
+
+## Feature pass K follow-ups: corners and bounded retries (2026-12-01)
+
+All benchmark geometries below are generated procedurally (`Procedural.cs` and `Bound.cs`; no mesh files committed).
+
+```
+dotnet run -c Release --project benchmarks/SharpFeatureProbe -- bound out.jsonl box lshape octant slot vnotch chamfer gear fillet twobox fslot wedge:45 ridge:60 -- K
+dotnet run -c Release --project benchmarks/SharpFeatureProbe -- proc_kr.jsonl proc:all -- KR
+dotnet run -c Release --project benchmarks/SharpFeatureProbe -- postpasses
+```
+
+Back-to-back `bound -- K` comparison of `origin/master` (`b8ca5512`) vs corners + bounded retries (`Corners = true, RetryRefused = true`), 2-core Linux x64, Release, 300 / 3000:
+
+| Case (`net_corners`) | `corner025` before -> after | `corner1` after | `corner_max` (offsets) before -> after | `cov025` before -> after | `clean` / `cross_input` |
+|---|---:|---:|---:|---:|---|
+| `box` (8) | 0.00 -> **1.00** | **1.00** | 0.69 -> **0.00** | 0.953 -> 0.955 | True / 0 |
+| `lshape` (12) | 0.00 -> **0.92** | **0.92** | 6.83 -> 6.83 | 0.963 -> 0.970 | True / 0 |
+| `octant` (14) | 0.00 -> **0.86** | **0.86** | 10.03 -> **6.06** | 0.940 -> 0.946 | True / 0 |
+| `slot` (16) | 0.00 -> **0.81** | **0.81** | 10.33 -> **8.26** | 0.960 -> 0.967 | True / 0 |
+| `vnotch` (14) | 0.00 -> **0.86** | **0.86** | 7.80 -> 7.80 | 0.928 -> 0.936 | True / 0 |
+| `chamfer` (16) | 0.38 -> **1.00** | **1.00** | 0.70 -> **0.00** | 0.951 -> 0.959 | True / 0 |
+| `gear` (96) | 0.01 -> **0.77** | **0.77** | 10.51 -> 10.51 | 0.920 -> **0.956** | True / 0 |
+| `fillet` (0) | NaN -> NaN | NaN | — (0 false corners) | 0.963 -> 0.963 | True / 0 |
+| `twobox` (20) | 0.00 -> **0.65** | **0.85** | 5.83 -> 5.83 | 0.818 -> 0.825 | True / 0 |
+| `fslot` (12) | 0.00 -> **1.00** | **1.00** | 1.28 -> **0.00** | 0.952 -> 0.959 | True / 0 |
+| `wedge:45` (14) | 0.00 -> **1.00** | **1.00** | 12.90 -> **0.16** | 0.942 -> 0.949 | True / 0 |
+| `ridge:60` (6) | 0.00 -> **1.00** | **1.00** | 1.99 -> **0.00** | 0.888 -> 0.893 | True / 0 |
+
+- **6 procedural CAD solids combined:** **72/80 = 90.0%** of corners within 0.25 offset (and 1.0 offset) after simplification (77/80 = 96.3% before simplification, matching the oracle corner step `KC` on `lshape`, `octant`, `slot`, and `vnotch`); 12/12 clean, 0 input crossings, 0 false corners on `fillet`.
+- **`proc:all -- KR` (6 procedural CAD solids):** 6/6 clean, 0 crossings, median edge F 0.1% `0.9972`, median crease normal at 2 offsets `0.035°`, median concave within 1 offset `0.991`, `angle_min >= 10.02°`.
+- **Pass time (`postpasses`, `W=256, T=all`, median of 5 vs PR #2053 baseline):** `Gear24` dihedral normal `319.5 -> 319.2 ms` (-0.1%), `Gear24` varifold soup `408.5 -> 444.8 ms` (+8.9%), `ThinPlate` large `267.2 -> 235.4 ms` (-11.9%), `Gear24` large `860.0 -> 781.8 ms` (-9.1%).
+
+

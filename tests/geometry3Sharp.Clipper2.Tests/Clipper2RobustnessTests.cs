@@ -46,6 +46,7 @@ namespace geometry3Sharp.Clipper2.Tests
             Assert.Equal(grid, frame.ToPoint64(frame.ToVector2d(grid)));
         }
 
+        // Guide claim: meshing-2d-and-tet#clipper2
         [Fact]
         public void Frame_PowerOfTwoScaling_GivesSameIntegers()
         {
@@ -171,6 +172,7 @@ namespace geometry3Sharp.Clipper2.Tests
 
         // ---- determinism ----
 
+        // Guide claim: meshing-2d-and-tet#clipper2
         [Fact]
         public void RepeatedRuns_AreBitIdentical_AndOrderIndependentInArea()
         {
@@ -285,6 +287,7 @@ namespace geometry3Sharp.Clipper2.Tests
                 Assert.True(BoundaryDistance(r0.Polygons, v - utm) < 1e-8);
         }
 
+        // Guide claim: meshing-2d-and-tet#clipper2
         [Fact]
         public void NonFiniteAndInvalid_AreReported()
         {

@@ -147,6 +147,12 @@ namespace Meshing2Acceptance
         /// </summary>
         [ThreadStatic] public static bool CheckFastPathForTests;
 
+        /// <summary>
+        /// Tests only (per thread): the reference path's independent exact tests (the global Delaunay pass, the conformity sweeps)
+        /// one after another instead of in parallel; the reports must be the same either way
+        /// </summary>
+        [ThreadStatic] public static bool SerialReferenceForTests;
+
         internal static void FastPathDiffers(string what) => throw new InvalidOperationException("fast path differs: " + what);
 
         // Binary64 outputs use certified geometric pruning by default. Keep the sweep for A/B diagnosis;
@@ -243,11 +249,20 @@ namespace Meshing2Acceptance
             static int KeyB(long k) => (int)(uint)k;
 
             System.Diagnostics.Stopwatch watch;
+            bool serialReference;
+
+            /// <summary> body(0 .. n-1): in parallel (independent calls; the caller keeps their results by index), serially in the test mode </summary>
+            void ForEachIndex(int n, Action<int> body)
+            {
+                if (serialReference) { for (int i = 0; i < n; ++i) body(i); return; }
+                System.Threading.Tasks.Parallel.For(0, n, body);
+            }
             void Lap(string name) { if (watch != null) { Console.Error.WriteLine("ORACLE " + name + " " + watch.Elapsed.TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " ms"); watch.Restart(); } }
 
             public OracleReport Execute()
             {
                 watch = Environment.GetEnvironmentVariable("G3_ORACLE_TIMING") != null ? System.Diagnostics.Stopwatch.StartNew() : null;
+                serialReference = SerialReferenceForTests;
                 if (!CheckInput()) return r;
                 Lap("input");
                 if (o == null) { r.Add(Violation.StatusInconsistent, "no result"); return r; }
@@ -1048,11 +1063,44 @@ namespace Meshing2Acceptance
             (int endA, int endB) StretchEnds(int ia, int ib)
             {
                 EnsureSubsegmentNeighbours();
+                // (memo, after Snap: snapHot is fixed. A walk that stops at a hot pixel or where the chain does not go on depends only on
+                // its start and direction, so every step of it gets that end; a walk stopped by coming back (a cycle without a hot
+                // pixel) depends on ia and ib and is not kept. The memo is read only where a walk starts: read in the middle it could
+                // differ from the plain walk on a ring whose one hot vertex is this walk's ib, where the plain walk stops one step
+                // before. The hot test per vertex is kept too. On #729 the walks took 2.2 s; now 3290 of 3372 walks start in the memo)
+                stretchEndMemo ??= new Dictionary<long, int>();
+                stretchHot ??= new Dictionary<int, bool>();
+                bool Hot(int x)
+                {
+                    if (!stretchHot.TryGetValue(x, out bool h)) stretchHot[x] = h = snapHot.Contains(PixelOf(v[x], snapPixel));
+                    return h;
+                }
+                var path = stretchPath;
                 int Walk(int start, int from)
+                {
+                    if (stretchEndMemo.TryGetValue(SubKeyDirected(start, from), out int memo)) return memo;
+                    int prev = from, x = start;
+                    var seen = new HashSet<int> { ia, ib };
+                    path.Clear();
+                    bool cycled = false;
+                    while (!Hot(x) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
+                        if (nb[0] != prev && nb[1] != prev) break;
+                        int next = nb[0] == prev ? nb[1] : nb[0];
+                        if (!seen.Add(next)) { cycled = true; break; }
+                        path.Add(SubKeyDirected(x, prev));
+                        prev = x; x = next;
+                    }
+                    if (!cycled) {
+                        stretchEndMemo[SubKeyDirected(start, from)] = x;
+                        foreach (long key in path) stretchEndMemo[key] = x;
+                    }
+                    return x;
+                }
+                int WalkPlain(int start, int from)
                 {
                     int prev = from, x = start;
                     var seen = new HashSet<int> { ia, ib };
-                    while (!snapHot.Contains(PixelOf(v[x], snapPixel)) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
+                    while (!Hot(x) && subsegmentNeighbours.TryGetValue(x, out var nb) && nb.Count == 2) {
                         if (nb[0] != prev && nb[1] != prev) break;
                         int next = nb[0] == prev ? nb[1] : nb[0];
                         if (!seen.Add(next)) break;
@@ -1060,8 +1108,16 @@ namespace Meshing2Acceptance
                     }
                     return x;
                 }
-                return (Walk(ia, ib), Walk(ib, ia));
+                var ends = (Walk(ia, ib), Walk(ib, ia));
+                if (CheckFastPathForTests && !ends.Equals((WalkPlain(ia, ib), WalkPlain(ib, ia))))
+                    FastPathDiffers("the memoised stretch ends of subsegment " + ia + "-" + ib);
+                return ends;
             }
+
+            Dictionary<long, int> stretchEndMemo;
+            Dictionary<int, bool> stretchHot;
+            readonly List<long> stretchPath = new List<long>();
+            static long SubKeyDirected(int x, int from) => ((long)x << 32) | (uint)from;
 
             HashSet<long> OwnStretch(int ia, int ib)
             {
@@ -2232,13 +2288,22 @@ namespace Meshing2Acceptance
                     }
                     var vertexBoxes = new int[used.Length][];
                     for (int i = 0; i < used.Length; ++i) { int id = used[i]; vertexBoxes[i] = new[] { rx[id], rx[id], ry[id], ry[id] }; }
-                    var swept = new List<(int ti, int id)>();
+                    // (the box pairs first, then their exact tests in parallel: independent, and the list is sorted after)
+                    var pairs = new List<(int ti, int id)>();
                     OverlapPairs(triBoxes, vertexBoxes, false, (ti, vi) => {
                         var t = o.Triangles[ti];
                         int id = used[vi];
                         if (id == t[0] || id == t[1] || id == t[2]) return;
-                        if (OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0) swept.Add((ti, id));
+                        pairs.Add((ti, id));
                     });
+                    var hit = new bool[pairs.Count];
+                    ForEachIndex(pairs.Count, i => {
+                        var (ti, id) = pairs[i];
+                        var t = o.Triangles[ti];
+                        hit[i] = OrientV(t[0], t[1], id) >= 0 && OrientV(t[1], t[2], id) >= 0 && OrientV(t[2], t[0], id) >= 0;
+                    });
+                    var swept = new List<(int ti, int id)>();
+                    for (int i = 0; i < pairs.Count; ++i) if (hit[i]) swept.Add(pairs[i]);
                     swept.Sort();
                     return swept;
                 }
@@ -2264,12 +2329,21 @@ namespace Meshing2Acceptance
                         int a = KeyA(keys[i]), b = KeyB(keys[i]);
                         edgeBoxes[i] = new[] { Math.Min(rx[a], rx[b]), Math.Max(rx[a], rx[b]), Math.Min(ry[a], ry[b]), Math.Max(ry[a], ry[b]) };
                     }
-                    var swept = new List<(long, long)>();
+                    // (the box pairs first, then their exact tests in parallel: independent, and the list is sorted after)
+                    var pairs = new List<(int i, int j)>();
                     OverlapPairs(edgeBoxes, edgeBoxes, true, (i, j) => {
                         int a = KeyA(keys[i]), b = KeyB(keys[i]), c = KeyA(keys[j]), d = KeyB(keys[j]);
                         if (a == c || a == d || b == c || b == d) return;
-                        if (ProperCrossV(a, b, c, d)) swept.Add((Math.Min(keys[i], keys[j]), Math.Max(keys[i], keys[j])));
+                        pairs.Add((i, j));
                     });
+                    var hit = new bool[pairs.Count];
+                    ForEachIndex(pairs.Count, n => {
+                        var (i, j) = pairs[n];
+                        hit[n] = ProperCrossV(KeyA(keys[i]), KeyB(keys[i]), KeyA(keys[j]), KeyB(keys[j]));
+                    });
+                    var swept = new List<(long, long)>();
+                    for (int n = 0; n < pairs.Count; ++n)
+                        if (hit[n]) { var (i, j) = pairs[n]; swept.Add((Math.Min(keys[i], keys[j]), Math.Max(keys[i], keys[j]))); }
                     swept.Sort();
                     return swept;
                 }
@@ -3981,20 +4055,41 @@ namespace Meshing2Acceptance
                         }
                         GlobalDelaunayIndexed(ids, conforming, outside);
                     }
-                    else
-                        foreach (var t in o.Triangles) {
+                    else {
+                        // (every triangle against every vertex, exactly, with the determinant expanded along the vertex's row: the
+                        // triangle's cofactors once, each vertex's lifted row once; the same exact sign as Exact.InCircle,
+                        // Meshing2OracleExactTests; owner 2026-12-01. The signs per triangle in parallel, independent of each other, then
+                        // the excusals and the reports in the order of the serial pass: the same report)
+                        var usedIds = used.ToArray();
+                        var rows = new System.Numerics.BigInteger[usedIds.Length][];
+                        for (int i = 0; i < usedIds.Length; ++i) rows[i] = Exact.Row(v[usedIds[i]]);
+                        var inside = new List<int>[o.Triangles.Length];
+                        ForEachIndex(o.Triangles.Length, ti => {
+                            var tt = o.Triangles[ti];
+                            var cof = Exact.InCircleCofactors(v[tt[0]], v[tt[1]], v[tt[2]]);
+                            List<int> list = null;
+                            for (int i = 0; i < usedIds.Length; ++i) {
+                                int id = usedIds[i];
+                                if (id == tt[0] || id == tt[1] || id == tt[2]) continue;
+                                if (Exact.InCircleWith(cof, rows[i]) > 0) (list ??= new List<int>()).Add(id);
+                            }
+                            inside[ti] = list;
+                        });
+                        for (int ti = 0; ti < o.Triangles.Length; ++ti) {
+                            var t = o.Triangles[ti];
                             o11Pending = 0;
                             bool flagged = false;
-                            foreach (int id in used) {
-                                if (id == t[0] || id == t[1] || id == t[2]) continue;
-                                if (InCircle(t[0], t[1], t[2], id) > 0 && !(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
-                                    r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
-                                    flagged = true;
-                                    break;
+                            if (inside[ti] != null)
+                                foreach (int id in inside[ti]) {
+                                    if (!(conforming && (ExcusedOffSegment(t[0], t[1], t[2], id) || Zone(t, Q.One) || HiddenByGridUnsplittable(t, id) || HiddenByO11Unsplittable(t, id)))) {
+                                        r.Add(Violation.NotDelaunayGlobal, "vertex " + id + " inside the circumcircle of " + t[0] + " " + t[1] + " " + t[2]);
+                                        flagged = true;
+                                        break;
+                                    }
                                 }
-                            }
                             if (!flagged) r.O11GlobalExcused += o11Pending;
                         }
+                    }
                 }
             }
 
@@ -4181,9 +4276,10 @@ namespace Meshing2Acceptance
                 if (o.BadTriangles != null) {
                     // a list is a set of existing triangles; without a bound nothing can be below it (second review, finding 7)
                     if (o.BadTriangles.Distinct().Count() != o.BadTriangles.Length) r.Add(Violation.BadListWrong, "a triangle is listed twice");
-                    if (input.MinAngleDeg == null && o.BadTriangles.Length > 0) r.Add(Violation.BadListWrong, o.BadTriangles.Length + " triangles listed below no minimum angle");
+                    if (input.MinAngleDeg == null && input.MaxAngleDeg == null && o.BadTriangles.Length > 0) r.Add(Violation.BadListWrong, o.BadTriangles.Length + " triangles listed below no minimum angle");
                 }
                 if (input.MinAngleDeg != null && !e.InvalidAngle) AngleBound(input.MinAngleDeg.Value);
+                if (input.MaxAngleDeg != null && !e.InvalidAngle) MaxAngleCheck(input.MaxAngleDeg.Value);
                 if (e.MinTriangles != null && o.Triangles.Length < e.MinTriangles.Value) r.Add(Violation.CountOutOfRange, o.Triangles.Length + " triangles, at least " + e.MinTriangles.Value + " required");
                 // merged input slots stay in the list as aliases (Q8) but are no vertices of the mesh, so they do not count
                 if (e.MaxVertices != null && v.Length - aliases > e.MaxVertices.Value) r.Add(Violation.CountOutOfRange, (v.Length - aliases) + " vertices, at most " + e.MaxVertices.Value + " allowed");
@@ -4205,6 +4301,8 @@ namespace Meshing2Acceptance
                     }
                     if (triAreas.Count == 0) triAreas = null;
                 }
+                double jointFloor = input.MaxAngleDeg != null && !e.InvalidAngle ? JointAreaFloor(input.MinAngleDeg ?? 0, input.MaxAngleDeg.Value) : 0;
+                Q jointFloorQ = jointFloor > 0 ? Q.FromDouble(jointFloor * (1 + 1e-9)) : Q.Zero;
                 Q? angleFloorSin2 = null;
                 if (input.MinAngleDeg != null && input.MinAngleDeg.Value > 0 && input.MinAngleDeg.Value < 60 && !e.InvalidAngle) {
                     double s = Math.Sin(input.MinAngleDeg.Value * Math.PI / 180);
@@ -4232,6 +4330,9 @@ namespace Meshing2Acceptance
                     // no area floor (F-25). Exact: 16 * area^2 * (1 - sin^2 theta) < locked2^2 * sin^2 theta.
                     bool areaExempt = locked2.Sign > 0 && angleFloorSin2 != null
                         && area * area * new Q(16, 1) * (Q.One - angleFloorSin2.Value) < locked2 * locked2 * angleFloorSin2.Value;
+                    // with a maximum angle too: the joint floor of the Q3 theorem (docs/design/Q3_MAX_ANGLE.md, section 3), in doubles with a
+                    // relative 1e-9 in the mesher's disfavour, ie the exemption is a hair wider here than there
+                    if (!areaExempt && locked2.Sign > 0 && jointFloor > 0) areaExempt = area < locked2 * jointFloorQ;
                     if (bound != null && area > bound.Value && !areaExempt) r.Add(Violation.AreaAboveBound, "triangle " + t[0] + " " + t[1] + " " + t[2] + " has area " + area);
                     if (input.SizeFunction != null) {
                         Pt centroid = centroidCache ?? Centroid(t);
@@ -4304,6 +4405,79 @@ namespace Meshing2Acceptance
             }
             List<(Pt a, Pt b, int marker, int sourceId, bool locked)> lockedSources;
 
+            /// <summary>
+            /// A_min / L^2 for a triangle on a locked edge of length L under both angle bounds (the theorem of Q3 section 3: the base angles
+            /// are at least alpha = max(theta_min, 180 - 2 theta_max), and the area grows with both): 0 when there is no floor
+            /// </summary>
+            static double JointAreaFloor(double minDeg, double maxDeg)
+            {
+                if (double.IsNaN(maxDeg) || maxDeg <= 60 || maxDeg > 180) return 0;
+                double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
+                double eff = Math.Max(tmin, Math.PI - 2 * tmax);
+                if (!(eff > 0)) return 0;
+                if (tmax >= Math.PI - 2 * tmin) return 0.25 * Math.Tan(tmin);
+                return 0.5 * Math.Sin(eff) * Math.Sin(tmax + eff) / Math.Sin(tmax);
+            }
+
+            /// <summary> listed triangles that the minimum angle does not explain (listed, clearly above its upper threshold): the maximum angle must </summary>
+            readonly HashSet<int> listedNotBelowMin = new HashSet<int>();
+
+            /// <summary>
+            /// The maximum angle (Q3): per corner the signed squared cosine r = sign(u.v) (u.v)^2 / (|u|^2 |v|^2) in exact rationals; the angle
+            /// there is above theta when r is below t = sign(cos theta) cos^2 theta. t is exact for 90, 120, 135 and 150 degrees, otherwise
+            /// the double of cos^2 with a slack of 2^-30 (the mesher's refinement bound lies 2^-45 inside it). A triangle clearly above (by
+            /// the slack) must be listed in BadTriangles and, from 90 degrees up, is a violation unless something the mesher cannot
+            /// split excuses it (as for the minimum angle); below 90 degrees the bound is best effort and only the list is judged. A
+            /// listed triangle must be below the minimum angle or possibly above the maximum.
+            /// </summary>
+            void MaxAngleCheck(double degrees)
+            {
+                if (double.IsNaN(degrees) || degrees <= 60 || degrees > 180) return;
+                Q t = Q.Zero, slack = Q.Zero;
+                bool none = degrees >= 180;
+                if (degrees == 120) t = new Q(-1, 4);
+                else if (degrees == 135) t = new Q(-1, 2);
+                else if (degrees == 150) t = new Q(-3, 4);
+                else if (degrees != 90 && !none) {
+                    double c = Math.Cos(degrees * Math.PI / 180);
+                    Q c2 = Q.FromDouble(c * c);
+                    t = degrees > 90 ? Q.Zero - c2 : c2;
+                    slack = new Q(1, BigInteger.One << 30);
+                }
+                var listed = o.BadTriangles == null ? null : new HashSet<int>(o.BadTriangles);
+                if (listed == null && o.IdentityRules && !none && input.MinAngleDeg == null) r.Add(Violation.MissingReport, "no list of triangles beyond the maximum angle (Q3)");
+                if (listed != null && input.MinAngleDeg == null)
+                    foreach (int id in listed) if (id < 0 || id >= o.Triangles.Length) r.Add(Violation.BadListWrong, "listed triangle " + id + " does not exist");
+                for (int i = 0; i < o.Triangles.Length; ++i) {
+                    var tri = o.Triangles[i];
+                    bool definitely = false, possibly = false;
+                    if (!none) {
+                        Q minR = Q.One;
+                        for (int j = 0; j < 3; ++j) {
+                            Pt p = v[tri[j]], p1 = v[tri[(j + 1) % 3]], p2 = v[tri[(j + 2) % 3]];
+                            Q ux = p1.Qx - p.Qx, uy = p1.Qy - p.Qy, vx = p2.Qx - p.Qx, vy = p2.Qy - p.Qy;
+                            Q d = ux * vx + uy * vy, lu = ux * ux + uy * uy, lv = vx * vx + vy * vy;
+                            if (lu.Sign == 0 || lv.Sign == 0) continue;
+                            Q rr = d * d / (lu * lv);
+                            if (d.Sign < 0) rr = Q.Zero - rr;
+                            if (rr < minR) minR = rr;
+                        }
+                        definitely = minR < t - slack;
+                        possibly = minR < t + slack;
+                    }
+                    if (definitely) r.AboveMaxAngle++;
+                    if (listed != null) {
+                        if (definitely && !listed.Contains(i)) r.Add(Violation.BadListWrong, "triangle " + i + " is above the maximum angle but not listed");
+                        bool unexplained = input.MinAngleDeg == null || listedNotBelowMin.Contains(i);
+                        if (listed.Contains(i) && unexplained && !possibly) r.Add(Violation.BadListWrong, "triangle " + i + " is listed but neither below the minimum angle nor above the maximum");
+                    }
+                    if (!definitely || degrees < 90 || o.SteinerLimitReached || !e.AngleGuaranteed) continue;
+                    if (CircumcentreBehindLocked(tri) || AtPrecisionLimit(tri)) { r.MaxAngleExcused++; continue; }
+                    if (BelowGridFloor(tri) || GridBlocked(tri) || CircumcentreBehindGridUnsplittable(tri) || CircumcentreBehindO11Unsplittable(tri)) { r.MaxAngleExcused++; continue; }
+                    r.Add(Violation.MaxAngleAboveBound, "triangle " + tri[0] + " " + tri[1] + " " + tri[2] + " has an angle above " + degrees + " degrees");
+                }
+            }
+
             void AngleBound(double degrees)
             {
                 // the threshold is the sine of an angle in double; the slack is far above the runtime differences of Math.Sin
@@ -4336,7 +4510,7 @@ namespace Meshing2Acceptance
                     if (below) r.BelowAngle++;
                     if (listed != null) {
                         if (below && !listed.Contains(i)) r.Add(Violation.BadListWrong, "triangle " + i + " is below the angle but not listed");
-                        if (!below && atHigh && listed.Contains(i)) r.Add(Violation.BadListWrong, "triangle " + i + " is listed but not below the angle");
+                        if (!below && atHigh && listed.Contains(i)) { if (input.MaxAngleDeg == null) r.Add(Violation.BadListWrong, "triangle " + i + " is listed but not below the angle"); else listedNotBelowMin.Add(i); }
                     }
                     if (!below || o.SteinerLimitReached || !e.AngleGuaranteed) continue;
                     if (ForcedByInputAngle(t, low, thresholds, lowLo, lowHi, around) || CircumcentreBehindLocked(t)

@@ -82,12 +82,18 @@ namespace g3
         public DMesh3 Result { get; private set; }
         /// <summary> the violations left by the last Compute </summary>
         public ViolationCounts Violations { get; private set; }
+        /// <summary>
+        /// the cause of InvalidInput (null otherwise): the first setting out of range, an empty mesh, a non-finite coordinate, the
+        /// defect of an unclean mesh (MeshRobustRepair.NotCleanReason), or a value that the scaling by the power of two of the largest
+        /// coordinate cannot keep (eg a MinSeparation below 2^-100 of it, at coordinates far from the origin)
+        /// </summary>
+        public string Error { get; private set; }
 
         /// <summary> remeshes input (which is not modified); sets Status, Result and Violations (reset first, so an
         /// exception leaves NotComputed) </summary>
         public void Compute(DMesh3 input)
         {
-            Status = ResultStatus.NotComputed; Result = null; Violations = default;
+            Status = ResultStatus.NotComputed; Result = null; Violations = default; Error = null;
             if (input == null) throw new ArgumentNullException(nameof(input));
             var rdr = new RestrictedDelaunayRefinement {
                 RMax = MaxBallRadius,
@@ -105,6 +111,26 @@ namespace g3
                 CornerClause = rdr.CornerCells,
                 FarClause = rdr.FarBalls + rdr.FarCells
             };
+            if (Status == ResultStatus.InvalidInput)
+                Error = InvalidReason(input);
+        }
+
+        // the cause of an InvalidInput, for Error: the checks of the refinement's gate in its order (a description only, the decision is
+        // the refinement's; InvalidInput had no reason, #1786)
+        string InvalidReason(DMesh3 input)
+        {
+            if (!(MaxBallRadius > 0) || double.IsInfinity(MaxBallRadius)) return "MaxBallRadius must be positive and finite";
+            if (!(RadiusEdgeBound > 0) || !(RadiusEdgeBound * RadiusEdgeBound <= double.MaxValue) || !(RadiusEdgeBound * RadiusEdgeBound >= 2.2250738585072014e-308))
+                return "RadiusEdgeBound must be positive with a finite, normal square";
+            if (!(MinSeparation >= 0) || double.IsInfinity(MinSeparation)) return "MinSeparation must be finite and not negative";
+            if (MaxSamples <= 8) return "MaxSamples must be more than 8";
+            if (input.TriangleCount == 0) return "the mesh has no triangles";
+            foreach (int v in input.VertexIndices())
+                if (!input.GetVertex(v).IsFinite) return "vertex " + v + " is not finite";
+            string unclean = gs.MeshRobustRepair.NotCleanReason(input, true);
+            if (unclean != "") return "the mesh is not clean: " + unclean;
+            return "a coordinate, MaxBallRadius or MinSeparation does not survive the scaling by the power of two of the largest coordinate"
+                + " (MinSeparation, or MaxBallRadius / 16, must be at least 2^-100 of it; coordinates below 2^1020)";
         }
 
         static ResultStatus map(RestrictedDelaunayRefinement.ResultStatus s)

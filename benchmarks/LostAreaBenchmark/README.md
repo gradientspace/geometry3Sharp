@@ -18,6 +18,24 @@ Inputs: the unit box with a slab through it from wall to wall (24 triangles, two
 | two overlapping spheres | 23064 | ExactResolve | 440.6 | 955.3 | 483.8 | 109.8 | 0.200 |
 | sphere with a hole | 99110 | Repair | 753.5 | 1052.1 | 299.8 | 39.8 | 0 |
 
+## The lost-outside share (#1479, 2026-11-30)
+
+`LostOutsideShare` adds one winding number query of the result per lost sample. Same benchmark, net10.0, cloud container (4 cores, other
+sessions idle), 9 repetitions; "before" is the same build with the winding number queries switched off (every lost sample counted outside), so
+the difference is the queries alone, "after" two runs of the shipped code. The box with a sheet through its top is new (22.6k triangles,
+exact resolve, half of the sheet above the box).
+
+| input | lost share | lost outside share | extra ms before | extra ms after (two runs) |
+|---|---:|---:|---:|---:|
+| box with an interior wall, 24 triangles | 0.238 | 0 | 3.2 | 1.5, 3.2 |
+| sphere with a hole, 1.4k triangles | 0 | 0 | 12.9 | 11.6, 14.7 |
+| two overlapping spheres, 23k triangles | 0.200 | 0 | 353.5 | 364.2, 342.2 |
+| sphere with a hole, 99k triangles | 0 | 0 | 309.3 | 308.5, 321.2 |
+| box with a sheet through its top, 22.6k triangles | 0.111 | 0.0556 | 218.7 | 234.0, 191.6 |
+
+Within the run-to-run noise of the report itself (the overlapping spheres lose about 100k samples, each with a winding number query of a
+closed 23k-triangle result): the share needs no option of its own.
+
 The report costs a copy of the input, a tree of the result and about 8 to 16 nearest-triangle queries per input triangle (at most 500k
 queries in all, more only for triangles of more than the mean area): 25 to 110 % of the repair's time on these inputs, so it is opt-in. The
 exact resolve of a clean-ish input is fast, which makes the same report relatively dearer there. Timings are noisy on a shared machine

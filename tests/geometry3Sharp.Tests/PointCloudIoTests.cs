@@ -61,6 +61,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: file-formats#precision
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

@@ -48,6 +48,7 @@ namespace geometry3Sharp.Tests
                 case "xyz-points": return new XYZFormatReader();       // positions only
                 case "3mf": return new ThreeMFFormatReader();
                 case "glb": return new GLTFFormatReader();
+                case "gltf": return new GLTFFormatReader();       // the text container, buffers embedded as data URIs
                 case "g3mesh": return new BinaryG3FormatReader();
             }
             throw new ArgumentException(extension);
@@ -130,6 +131,7 @@ namespace geometry3Sharp.Tests
             yield return new object[] { "stl", true };
             yield return new object[] { "3mf", true };
             yield return new object[] { "glb", true };
+            yield return new object[] { "gltf", false };
             yield return new object[] { "obj", false };
             yield return new object[] { "off", false };
             yield return new object[] { "ply", false };

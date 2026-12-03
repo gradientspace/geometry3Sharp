@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
+using g3.CoreMathPort;
 
 namespace g3
 {
@@ -45,6 +46,20 @@ namespace g3
     {
         /// <summary> Minimum angle in degrees, at least 0 and below 60 (0: no angle bound). Default 20 (spec O3). </summary>
         public double MinAngle = 20;
+        /// <summary>
+        /// Maximum triangle angle in degrees, in (60, 180], or null (the default: no bound; 180 is a valid bound that nothing can
+        /// violate, so it changes nothing). Combined with <see cref="MinAngle"/>, <see cref="MaxArea"/> and <see cref="SizeFunction"/>
+        /// (spec Q3, O4). Best effort: the minimum-angle termination proofs do not cover splitting for the maximum angle, so the
+        /// run is bounded by <see cref="SteinerLimit"/> and the refinement work cap, and every triangle that still violates the bound
+        /// is listed in <see cref="ConstrainedMesh2.BadTriangles"/>, which with this option is the union of the triangles below
+        /// <see cref="MinAngle"/> and those above this angle. Below 90 degrees (every angle of every triangle acute) there is no
+        /// guarantee at all. Near 90 degrees with small input angles (about 3 degrees) the run goes on to the Steiner limit and ends
+        /// with <see cref="ConstrainedMesh2.SteinerLimitReached"/>. A triangle is left above the bound when its split fails (a locked
+        /// edge or a blocked or unsplittable position, oracle exemptions), when the snap grid is below its two-pixel floor, or when the
+        /// Steiner limit or the work cap stops the run.
+        /// </summary>
+        public double? MaxAngle;
+        bool HasMaxAngle => MaxAngle.HasValue && MaxAngle.Value < 180;
         /// <summary> Maximum triangle area, or null. </summary>
         public double? MaxArea;
         /// <summary>
@@ -112,8 +127,31 @@ namespace g3
         /// </summary>
         public int SmoothingPasses;
 
+        /// <summary>
+        /// Coarsening after refinement (opt-in, default 0: off): at most this many rounds, each a pass of the vertex removal of
+        /// <see cref="ReduceSteiner"/>, a pass of the (2,1) move that replaces two adjacent free Steiner vertices by one point
+        /// (M. A. Abdelkader, S. A. Mitchell, M. S. Ebeida, CG:YRF 2014; not on the snap grid) and one optimal-Delaunay-triangulation
+        /// smoothing pass (L. Chen, J. Xu 2004). Every step is checked exactly as in <see cref="ReduceSteiner"/> and
+        /// <see cref="SmoothingPasses"/> (a move need only keep the smallest angle above <see cref="MinAngle"/>), so the result meets
+        /// every bound refinement met, with fewer triangles. The rounds stop when one neither removes nor moves a vertex, or after two
+        /// idle rounds in a row (fewer removals than one in a thousand of the live Steiner vertices, at least one). Disabled like
+        /// <see cref="ReduceSteiner"/>, with a diagnostic; serial and deterministic. Each round visits every vertex: about 8 to 10 s
+        /// for 200k triangles with 100 rounds (docs/design/MESHING2D_GRADED_SEEDING.md).
+        /// </summary>
+        public int CoarseningRounds;
+
+        /// <summary>
+        /// Opt-in for <see cref="CoarseningRounds"/> (default false: every round visits every vertex): after the first round, the
+        /// smoothing moves only vertices near the removals and (2,1) moves of the rounds, and each pass tries only the vertices whose
+        /// neighbourhood changed since that pass last tried them. The later rounds then cost in proportion to what changes, not to
+        /// the mesh (#1990); the result has somewhat more triangles than with the global smoothing (on 200k triangles about 0.7 to
+        /// 0.8 % more for about 30 to 40 % less time; on small meshes about 2 % more and no gain; docs/design/MESHING2D_GRADED_SEEDING.md). Every bound is kept
+        /// as with the default; deterministic. Ignored on the snap grid (its pixel checks reach beyond a vertex's neighbourhood).
+        /// </summary>
+        public bool CoarseningLocalSmoothing;
+
         /// <exception cref="ArgumentException">An option or the input is invalid (an angle outside [0, 60), a non-positive area, an invalid WedgeTolerance, or conflicting SnapTolerance / OutputDecimalPlaces).</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Compute(ConstrainedMesh2Input input, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
@@ -154,7 +192,7 @@ namespace g3
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="mesh"/> is null.</exception>
         /// <exception cref="ArgumentException">An option is invalid, or <paramref name="triangleMaxAreas"/> has the wrong length or a non-positive/non-finite entry.</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Refine(TriangulationMesh2 mesh, IReadOnlyList<double?> triangleMaxAreas = null, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
@@ -179,7 +217,7 @@ namespace g3
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="mesh"/> is null.</exception>
         /// <exception cref="ArgumentException">An option is invalid, or <paramref name="triangleMaxAreas"/> has the wrong length or a non-positive/non-finite entry.</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> is negative.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="OutputDecimalPlaces"/> is outside <c>[0, 15]</c>, or <see cref="SmoothingPasses"/> or <see cref="CoarseningRounds"/> is negative.</exception>
         public ConstrainedTriangulation2Result Refine(ConstrainedMesh2 mesh, IReadOnlyList<double?> triangleMaxAreas = null, CancellationToken cancellationToken = default(CancellationToken))
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
@@ -190,7 +228,7 @@ namespace g3
                 return RefineEmptyMesh(mesh.Vertices, mesh.InputCount, mesh.InputToVertex, mesh.Heights, snapTolerance, decimalPlaces, cancellationToken);
 
             bool hasTriangleAreas = areas != null;
-            bool willRefine = MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas;
+            bool willRefine = MinAngle > 0 || HasMaxAngle || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas;
             bool useSavedSources = snapTolerance == 0 && mesh.SavedSources != null && mesh.SubsegmentSourceIds != null
                 && mesh.SubsegmentSourceIds.Length == mesh.Subsegments.Count;
 
@@ -371,6 +409,7 @@ namespace g3
         void ValidateOptions(out double snapTolerance, out int decimalPlaces)
         {
             if (double.IsNaN(MinAngle) || MinAngle < 0 || MinAngle >= 60) throw new ArgumentException("MinAngle must be at least 0 and below 60 degrees (decision D12)");
+            if (MaxAngle != null && (double.IsNaN(MaxAngle.Value) || MaxAngle.Value <= 60 || MaxAngle.Value > 180)) throw new ArgumentException("MaxAngle must be above 60 and at most 180 degrees, or null (spec Q3)");
             if (MaxArea != null && !(MaxArea.Value > 0) || MaxArea != null && double.IsInfinity(MaxArea.Value)) throw new ArgumentException("MaxArea must be positive and finite");
             if (SteinerLimit != null && SteinerLimit.Value < 0) throw new ArgumentException("SteinerLimit must not be negative");
             if (WedgeTolerance != 0 && (double.IsNaN(WedgeTolerance) || !(WedgeTolerance > 0) || double.IsInfinity(WedgeTolerance)))
@@ -378,6 +417,7 @@ namespace g3
             ConstrainedDelaunayMesh2.ResolveSnapGrid(SnapTolerance, OutputDecimalPlaces, out snapTolerance, out decimalPlaces);
             if (snapTolerance != 0 && (!(snapTolerance > 0) || double.IsInfinity(snapTolerance))) throw new ArgumentException("SnapTolerance must be zero or positive and finite (spec O11)");
             if (SmoothingPasses < 0) throw new ArgumentOutOfRangeException(nameof(SmoothingPasses), "SmoothingPasses must not be negative (spec O15)");
+            if (CoarseningRounds < 0) throw new ArgumentOutOfRangeException(nameof(CoarseningRounds), "CoarseningRounds must not be negative");
         }
 
         static double?[] ValidateTriangleAreas(IReadOnlyList<double?> triangleMaxAreas, int triangleCount)
@@ -448,7 +488,7 @@ namespace g3
         /// <summary> refinement runs: an angle, an area, a size, a region area, per-triangle areas, or conforming (as Refiner.Run decides) </summary>
         bool Refines(ConstrainedMesh2Input input, bool hasTriangleAreas = false)
         {
-            if (MinAngle > 0 || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas) return true;
+            if (MinAngle > 0 || HasMaxAngle || MaxArea != null || SizeFunction != null || Conforming || hasTriangleAreas) return true;
             foreach (var r in input.Regions ?? new List<Mesh2Region>()) if (r != null && r.MaxArea != null) return true;
             return false;
         }
@@ -620,6 +660,11 @@ namespace g3
                 this.options = options; b = builder; this.snap = snap; grid = snap?.Grid; this.triangleAreas = triangleAreas;
                 double s = Math.Sin(options.MinAngle * Math.PI / 180);
                 sin2Min = s * s;
+                hasMax = options.MaxAngle.HasValue && options.MaxAngle.Value < 180;
+                if (hasMax) {
+                    maxRefine = MaxAngleBound.ForRefine(options.MaxAngle.Value); maxReport = MaxAngleBound.ForReport(options.MaxAngle.Value);
+                    areaFloor4 = 4 * JointAreaFloor(options.MinAngle, options.MaxAngle.Value);
+                }
                 tanMin = sin2Min > 0 ? Math.Sqrt(sin2Min / (1 - sin2Min)) : 0;
                 halfCot = HalfCot(sin2Min);
                 offCentres = OffCentresForBenchmarks ?? true;
@@ -633,8 +678,30 @@ namespace g3
                 // lenses only for constrained Delaunay and up to the bound proven for them, arcsin(sqrt 3 / 4) = 25.65 degrees, ie
                 // sin^2 <= 3/16 (exact in doubles); above it the diametral circle (owner decision 2026-11-02, rule 3i)
                 lenses = LensesForBenchmarks ?? (!options.Conforming && options.MinAngle > 0 && sin2Min <= 3.0 / 16);
+                checkVertexSources = CheckVertexSourcesForTests;
             }
+            readonly bool checkVertexSources;
             bool hasSizeBound, anyLocked;
+            /// <summary> MaxAngle is set (below 180); the bound refinement splits against, and the nominal one BadTriangles reports (MaxAngleBound) </summary>
+            readonly bool hasMax;
+            readonly MaxAngleBound maxRefine, maxReport;
+            /// <summary> 4 A_min / L^2: the joint area floor of a triangle on a locked edge of length L under both angle bounds, 0 for none (with MaxAngle only) </summary>
+            readonly double areaFloor4;
+
+            /// <summary>
+            /// A_min / L^2 for a triangle on a locked edge of length L with all angles in [theta_min, theta_max] (docs/design/Q3_MAX_ANGLE.md,
+            /// section 3): the base angles are at least alpha = max(theta_min, 180 - 2 theta_max) and the area grows with both of them, so the
+            /// least area is that of the isosceles triangle with base angles theta_min when theta_max >= 180 - 2 theta_min, otherwise that of
+            /// the triangle with base angles alpha and 180 - theta_max - alpha. 0 when alpha is 0 (no floor)
+            /// </summary>
+            internal static double JointAreaFloor(double minDeg, double maxDeg)
+            {
+                double tmin = minDeg * Math.PI / 180, tmax = maxDeg * Math.PI / 180;
+                double eff = Math.Max(tmin, Math.PI - 2 * tmax);
+                if (!(eff > 0)) return 0;
+                if (tmax >= Math.PI - 2 * tmin) return 0.25 * CoreMath.Tan(tmin);
+                return 0.5 * CoreMath.Sin(eff) * CoreMath.Sin(tmax + eff) / CoreMath.Sin(tmax);
+            }
 
             static int Next(int e) => e % 3 == 2 ? e - 2 : e + 1;
             static long Key(int a, int c) => a < c ? ((long)a << 32) | (uint)c : ((long)c << 32) | (uint)a;
@@ -760,6 +827,7 @@ namespace g3
 
             internal ConstrainedTriangulation2Result Run(ConstrainedDelaunayMesh2.Builder builder)
             {
+                CoarseningRoundsRunForTests = 0;
                 k = b.k;
                 anyLocked = false;
                 for (int si = 0; si < b.sources.Count; ++si) if (b.sources[si].Locked) { anyLocked = true; break; }
@@ -769,7 +837,7 @@ namespace g3
                 limit = options.SteinerLimit ?? 10L * (b.n + segmentCount) + 100000;
                 // (hull chains appended for refinement on the grid: refinement runs, also where the snapped input lost the region area
                 // that asked for it, so that the hull is constrained and flooded as on every grid path; review)
-                bool any = options.MinAngle > 0 || hasSizeBound || options.Conforming || b.HullFromSegments;
+                bool any = options.MinAngle > 0 || hasMax || hasSizeBound || options.Conforming || b.HullFromSegments;
                 if (!any) return null;
                 // (what is in the domain before refinement: an input point or segment that refinement leaves in no triangle is reported)
                 var domainBefore = grid == null ? DomainVertices() : null;
@@ -788,6 +856,22 @@ namespace g3
                 int sweepStart = k.VertexCount;
                 while (true) {
                     if (segments.Count == 0 && triangles.Count == 0) {
+                        // the second phase: relocation, then every triangle again, now also judged by the maximum angle
+                        if (hasMax && !maxPhase) {
+                            maxPhase = true;
+                            // (the relocation judges again the triangles it changes that the first phase gave up: their exemptions
+                            // are dropped there; the others stay, so a bound no triangle reaches changes nothing)
+                            RelocateForMaxAngle();
+                            // on the grid the switch takes the place of the re-sweep below: after a sweep that inserted vertices the
+                            // refusals are dropped and the counts start again, as there
+                            if (grid != null && k.VertexCount != sweepStart) {
+                                unsplittable.Clear(); exempt.Clear();
+                                GridBlocked = 0; GridUnsplittable = 0;
+                            }
+                            sweepStart = k.VertexCount;
+                            QueueAll();
+                            continue;
+                        }
                         // On the grid a refusal is not final: a split point or circumcentre refused because a constraint crossed its pixel
                         // becomes valid when that constraint is split and its pieces bend away (found by the grid fuzz test). When the
                         // queues drain after a sweep that inserted vertices, the refusals are dropped and everything is looked at again;
@@ -861,11 +945,57 @@ namespace g3
                 var bad = k.NonDelaunayEdges();
                 if (bad.Count > 0) k.RestoreDelaunay(bad);
                 if (options.ReduceSteiner && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) ReduceSteiner();
+                if (options.CoarseningRounds > 0 && (options.SizeFunction != null || triangleAreas != null || b.SteinerLimitReached))
+                    b.diagnostics.Add("coarsening skipped: CoarseningRounds is ignored " + (b.SteinerLimitReached ? "when the Steiner limit was reached" : "with a size function or per-triangle areas"));
+                if (options.CoarseningRounds > 0 && options.SizeFunction == null && triangleAreas == null && !b.SteinerLimitReached) {
+                    siftAborted = false;
+                    // (bounded: at most CoarseningRounds rounds, each one removal pass (O(V) frontier work) and one smoothing pass)
+                    // (stops when a round changes nothing, or after two idle rounds in a row: the smoothing alone keeps drifting by small
+                    // steps that free nothing, measured 2026-11-30. A round is idle when it removes fewer than ceil(S / IdleRemovalRatio) of
+                    // the S live Steiner vertices, at least one: the rounds stop on small relative progress (#1990: on 200 000 triangles
+                    // the rounds 10 to 30 removed 220 triangles in 18 s). Integers only: the same rounds at every 2^k scale)
+                    if ((options.CoarseningLocalSmoothing || FrontierOnlyForTests) && grid == null) {
+                        coarseDirty = new byte[k.VertexCount + 16];
+                        for (int v = 0; v < coarseDirty.Length; ++v) coarseDirty[v] = DirtyAll;
+                        k.Dirty = new List<int>();
+                    }
+                    for (int round = 0, idle = 0; round < options.CoarseningRounds; ++round) {
+                        CoarseningRoundsRunForTests = round + 1;
+                        int removed = ReduceSteiner();
+                        removed += SiftPass();
+                        // (a (2,1) move whose made fan is not the checked one stops the coarsening: reported, never silent)
+                        if (siftAborted) { b.diagnostics.Add("coarsening stopped: " + siftAbortReason); break; }
+                        int moved = OdtSmooth();
+                        idle = IdleRound(removed, LiveSteinerCount()) ? idle + 1 : 0;
+                        if ((moved == 0 && removed == 0) || idle >= 2) break;
+                    }
+                    coarseDirty = null; k.Dirty = null;
+                }
                 if (options.SmoothingPasses > 0) SmoothSteiner();
                 return null;
             }
 
             static int Prev(int e) => e % 3 == 0 ? e + 2 : e - 1;
+
+            /// <summary> a coarsening round is idle when it removes fewer than ceil(steiner / this) live Steiner vertices (#1990) </summary>
+            internal const int IdleRemovalRatio = 1000;
+
+            /// <summary> tests only (per thread): the coarsening rounds the last run started (0 when it did not coarsen) </summary>
+            [ThreadStatic] internal static int CoarseningRoundsRunForTests;
+
+            /// <summary> removed &lt; max(1, ceil(steiner / IdleRemovalRatio)), in integers </summary>
+            internal static bool IdleRound(int removed, int steiner) => removed == 0 || (long)removed * IdleRemovalRatio < steiner;
+
+            /// <summary> the Steiner vertices still in the mesh (a deleted vertex keeps its index with an empty star) </summary>
+            int LiveSteinerCount()
+            {
+                int n = 0;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if (v == k.Infinite) continue;
+                    foreach (int e in k.Star(v)) { ++n; break; }
+                }
+                return n;
+            }
 
             bool LockedSeg(int segId)
             {
@@ -876,16 +1006,88 @@ namespace g3
             }
 
             /// <summary>
+            /// The frontier of <see cref="QualityMesh2.CoarseningLocalSmoothing"/>: per vertex, one bit per pass (removal, (2,1) move,
+            /// smoothing), set while the vertex's neighbourhood changed since that pass last tried it. Every decision of the three passes
+            /// reads only the triangles at the vertex and those sharing an edge with them (the (2,1) move: also those of its neighbours),
+            /// so a vertex whose bit is clear would be refused again: skipping it changes nothing. The smoothing bit is set only by
+            /// removals and (2,1) moves, not by the smoothing's own moves: that is the local smoothing (after the first round, which tries
+            /// every vertex). Null when the option is off and on the snap grid (every vertex is tried).
+            /// </summary>
+            byte[] coarseDirty;
+            const byte DirtyReduce = 1, DirtySift = 2, DirtyOdt = 4, DirtyAll = 7;
+
+            /// <summary> v is to be tried by the pass of <paramref name="bit"/> (clears the bit: it is tried now) </summary>
+            bool TakeDirty(int v, byte bit)
+            {
+                if (coarseDirty == null || v >= coarseDirty.Length) return true;
+                if ((coarseDirty[v] & bit) == 0) return false;
+                coarseDirty[v] &= (byte)~bit;
+                return true;
+            }
+
+            void MarkDirty(int v, byte bits)
+            {
+                if (v < 0 || v == k.Infinite) return;
+                if (v >= coarseDirty.Length) {
+                    int old = coarseDirty.Length;
+                    Array.Resize(ref coarseDirty, Math.Max(v + 1, 2 * old));
+                    for (int i = old; i < coarseDirty.Length; ++i) coarseDirty[i] = DirtyAll;
+                }
+                coarseDirty[v] |= bits;
+            }
+
+            /// <summary>
+            /// Marks the neighbourhood of every triangle slot the kernel wrote since the last call (k.Dirty) and of the star of
+            /// <paramref name="moved"/> (a vertex the smoothing moved, or -1): the vertices of those triangles and of the triangles sharing
+            /// an edge with them, and their neighbours for the (2,1) move (a pair is tried from its smaller vertex). A smoothing move marks
+            /// the removal and the (2,1) move only
+            /// </summary>
+            void FlushChanges(int moved)
+            {
+                if (coarseDirty == null) return;
+                var touched = coarseTouched; touched.Clear();
+                void Around(int t)
+                {
+                    if (t < 0 || t >= k.TriangleSlots) return;
+                    for (int j = 0; j < 3; ++j) {
+                        int e = 3 * t + j;
+                        touched.Add(k.V[e]);
+                        int f = k.H[e];
+                        if (f >= 0) touched.Add(k.V[Prev(f)]);
+                    }
+                }
+                foreach (int t in k.Dirty) Around(t);
+                k.Dirty.Clear();
+                if (moved >= 0) foreach (int e in k.Star(moved)) Around(e / 3);
+                byte bits = moved >= 0 && !FrontierOnlyForTests ? (byte)(DirtyReduce | DirtySift) : DirtyAll;
+                for (int i = 0; i < touched.Count; ++i) {
+                    int v = touched[i];
+                    if (v < 0 || v == k.Infinite || v >= k.VertexCount) continue;
+                    MarkDirty(v, bits);
+                    foreach (int e in k.Star(v)) MarkDirty(k.V[Next(e)], DirtySift);
+                }
+            }
+
+            readonly List<int> coarseTouched = new List<int>(64);
+
+            /// <summary> tests only (per thread): the frontier with the global smoothing (a smoothing move marks every pass); the result
+            /// must be the default's bit for bit </summary>
+            [ThreadStatic] internal static bool FrontierOnlyForTests;
+            /// <summary> tests only (per thread): the vertices the three passes tried, summed over the runs (also those of
+            /// <see cref="QualityMesh2.ReduceSteiner"/> outside the coarsening) </summary>
+            [ThreadStatic] internal static long CoarseningTriesForTests;
+
+            /// <summary>
             /// Post-refinement Steiner-point reduction (spec O14): deterministically removes redundant free interior
             /// Steiner vertices when the exact Delaunay retriangulation of their star polygon satisfies every active
             /// minimum-angle, area, non-encroachment, and Delaunay constraint. Disabled when SizeFunction is set.
             /// Uses a deterministic dirty-neighbor frontier after the first pass so total work stays O(V).
             /// </summary>
-            void ReduceSteiner()
+            int ReduceSteiner()
             {
                 const int maxStarDegree = 64;
                 int vc = k.VertexCount;
-                if (firstSteiner >= vc) return;
+                if (firstSteiner >= vc) return 0;
 
                 var frontier = new List<int>(vc - firstSteiner);
                 for (int v = firstSteiner; v < vc; ++v)
@@ -894,12 +1096,17 @@ namespace g3
                 var inNext = new bool[vc];
                 var neighbors = new List<int>(32);
 
-                int checkedCount = 0;
+                int checkedCount = 0, removed = 0;
                 while (frontier.Count > 0) {
                     nextFrontier.Clear();
                     for (int fi = 0; fi < frontier.Count; ++fi) {
                         if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
                         int v = frontier[fi];
+                        // (with the local smoothing, only the vertices whose neighbourhood changed since their last try, read when they are
+                        // reached: a removal before them in this sweep marks them, so the neighbours a removal collects for the next sweep
+                        // are marked too, unless a try after the removal cleared the mark with nothing changed since)
+                        if (!TakeDirty(v, DirtyReduce)) continue;
+                        ++CoarseningTriesForTests;
                         neighbors.Clear();
 
                         bool deleted = k.DeleteVertexIf(v, (tV, tH, outer, outerSeg, m, tag) => {
@@ -912,9 +1119,7 @@ namespace g3
                             for (int i = 0; i < m; ++i) {
                                 int a = tV[3 * i], c = tV[3 * i + 1], d = tV[3 * i + 2];
                                 var pa = k.Point(a); var pc = k.Point(c); var pd = k.Point(d);
-                                if (ExactPredicates.Orient2d(pa, pc, pd) <= 0) return false;
-                                if (options.MinAngle > 0 && TriMinSin2(pa, pc, pd) < sin2Min) return false;
-                                if (regionMaxArea != null && ExceedsScaledArea(pa, pc, pd, regionMaxArea.Value)) return false;
+                                if (!NewTriangleWithinBounds(pa, pc, pd, regionMaxArea, out _)) return false;
 
                                 for (int j = 0; j < 3; ++j) {
                                     int lh = tH[3 * i + j];
@@ -957,6 +1162,8 @@ namespace g3
                         }, maxStarDegree);
 
                         if (deleted) {
+                            FlushChanges(-1);
+                            ++removed;
                             for (int ni = 0; ni < neighbors.Count; ++ni) {
                                 int u = neighbors[ni];
                                 if (!inNext[u]) {
@@ -971,6 +1178,7 @@ namespace g3
                     for (int i = 0; i < nextFrontier.Count; ++i) inNext[nextFrontier[i]] = false;
                     var tmp = frontier; frontier = nextFrontier; nextFrontier = tmp;
                 }
+                return removed;
             }
 
             /// <summary>
@@ -1103,6 +1311,419 @@ namespace g3
                 }
             }
 
+            /// <summary> at most this many passes of <see cref="RelocateForMaxAngle"/> (a work bound: each pass visits every free Steiner vertex
+            /// once; the passes stop earlier when one moves nothing) </summary>
+            internal const int MaxAngleRelocationPasses = 16;
+            /// <summary> tests only (per thread): the passes of <see cref="RelocateForMaxAngle"/> to run, instead of the constant </summary>
+            [ThreadStatic] internal static int? RelocationPassesForTests;
+            /// <summary> tests only (per thread): vertices moved by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
+            [ThreadStatic] internal static int RelocatedForTests;
+            /// <summary> tests only (per thread): candidate positions evaluated by <see cref="RelocateForMaxAngle"/>, summed over the runs </summary>
+            [ThreadStatic] internal static long RelocationEvaluationsForTests;
+            /// <summary>
+            /// The relocation leaves stars of more triangles than this alone: a candidate's evaluation costs O(degree) and a star has
+            /// O(degree) candidates, so the cap keeps a pass linear in the mesh (review of PR 2: a fan of 1897 triangles at a Steiner-limited
+            /// run took 72 s). Refinement with an angle bound makes stars of about 6 triangles; 32 leaves room for the graded ones
+            /// </summary>
+            internal const int MaxRelocationDegree = 32;
+            /// <summary> tests only (per thread): the degree cap to use instead of <see cref="MaxRelocationDegree"/> </summary>
+            [ThreadStatic] internal static int? MaxRelocationDegreeForTests;
+            readonly List<int> relocStar = new List<int>(16);
+            readonly List<int> relocAbove = new List<int>(16);
+            readonly List<Vector2d> relocCandidates = new List<Vector2d>(24);
+
+            /// <summary>
+            /// Between the two phases of the maximum angle (<see cref="maxPhase"/>): every free Steiner vertex (<see cref="FreeSteiner"/>:
+            /// made by refinement, no constraint and no hull edge at it; input vertices and vertices on constraints never move) whose star
+            /// has a triangle above the maximum angle moves, in vertex-index order, to the candidate that lowers the largest angle of its star most: the
+            /// centroid of its link, the area-weighted mean of its triangles' circumcentres (the ODT point, L. Chen, J. Xu 2004; over the triangles whose circumcentre
+            /// lies within 4 times the triangle's own scale (a power of two), so the flattest ones may be left out) and, for each
+            /// star triangle, the apex of the equilateral triangle over its link edge, each at the steps 1, 1/2, 1/4 towards it (ties to
+            /// the earlier). A move is made only if it lowers that largest angle (judged by rounded cosines: a guide, not a proof) and <see cref="CanMoveSteiner"/> accepts it (orientation,
+            /// the minimum angle kept or not lowered, no triangle newly above the maximum angle, area, encroachment, Delaunay: the exact
+            /// checks of every move). The moves need not settle by themselves (a neighbour's move can raise a star's angle again):
+            /// the passes stop when one moves nothing, or after <see cref="MaxAngleRelocationPasses"/> (cut there, more obtuse triangles are
+            /// left to the second phase: the result stays correct). The offsets are taken in a frame scaled by a power of two per star: an
+            /// input scaled by 2^k moves by 2^k times the same offsets. Not on the snap grid (the moves would need rounding), not after the
+            /// Steiner limit stopped the first phase, not in stars of more than <see cref="MaxRelocationDegree"/> triangles: a candidate's
+            /// test costs O(degree) and a star has O(degree) candidates, so a pass costs at most a constant per vertex.
+            /// The idea of moving vertices to lower the largest angle: H. Erten, A. Ungor, ISVD 2009 (paper only).
+            /// </summary>
+            void RelocateForMaxAngle()
+            {
+                // (not on the snap grid: the moves would need rounding; not after the Steiner limit stopped the first phase: its stars
+                // can have thousands of triangles, and the second phase stops at once anyway)
+                if (grid != null || b.SteinerLimitReached) return;
+                int passes = RelocationPassesForTests ?? MaxAngleRelocationPasses;
+                for (int pass = 0; pass < passes; ++pass) {
+                    b.cancel.ThrowIfCancellationRequested();
+                    if (RelocationPass() == 0) break;
+                }
+            }
+
+            /// <summary> the smallest cosine of the corners of v's star with v at p (the cosine of its largest angle), in the frame
+            /// scaled by 2^-ex around p </summary>
+            double StarLargestAngleCos(Vector2d p, List<int> star, int ex)
+            {
+                double minCos = 1;
+                for (int i = 0; i < star.Count; ++i) {
+                    int e = star[i];
+                    var u = ScaleB(k.Point(k.V[Next(e)]) - p, -ex); var w = ScaleB(k.Point(k.V[Prev(e)]) - p, -ex);
+                    var o = Vector2d.Zero;
+                    minCos = Math.Min(minCos, CornerCos(o, u, w));
+                    minCos = Math.Min(minCos, CornerCos(u, w, o));
+                    minCos = Math.Min(minCos, CornerCos(w, o, u));
+                }
+                return minCos;
+            }
+
+            static double CornerCos(Vector2d a, Vector2d b, Vector2d c)
+            {
+                var d1 = b - a; var d2 = c - a;
+                double l = Math.Sqrt(d1.LengthSquared * d2.LengthSquared);
+                return l > 0 ? d1.Dot(d2) / l : -1;
+            }
+
+            int RelocationPass()
+            {
+                var star = relocStar; var cands = relocCandidates;
+                int moved = 0, checkedCount = 0, degreeCap = MaxRelocationDegreeForTests ?? MaxRelocationDegree;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (v == k.Infinite || !FreeSteiner(v)) continue;
+                    star.Clear();
+                    foreach (int e in k.Star(v)) { star.Add(e); if (star.Count > degreeCap) break; }
+                    if (star.Count < 3 || star.Count > degreeCap) continue;
+                    var p0 = k.Point(v);
+                    int ex = int.MinValue;
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = k.Point(k.V[Next(star[i])]) - p0;
+                        ex = Math.Max(ex, ScaleOf(u.x, u.y, 0, 0));
+                    }
+                    // only stars with a triangle above the maximum angle (a bound no triangle reaches changes nothing)
+                    var aboveTri = relocAbove; aboveTri.Clear();
+                    for (int i = 0; i < star.Count; ++i) {
+                        int e = star[i];
+                        if (maxRefine.AnyCornerAbove(p0, k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]))) aboveTri.Add(i);
+                    }
+                    if (aboveTri.Count == 0) continue;
+                    double old = StarLargestAngleCos(p0, star, ex);
+                    double oldMinSin2 = double.MaxValue; int oldBelow = 0;
+                    for (int i = 0; i < star.Count; ++i) {
+                        double s2 = TriMinSin2ForTriangle(star[i] / 3, v, p0);
+                        oldMinSin2 = Math.Min(oldMinSin2, s2);
+                        if (options.MinAngle > 0 && s2 < sin2Min) ++oldBelow;
+                    }
+                    // the candidates as offsets from p0 in the frame scaled by 2^-ex
+                    cands.Clear();
+                    Vector2d cen = Vector2d.Zero, sc = Vector2d.Zero; double sa = 0;
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
+                        cen += u;
+                        if (TryLocalCircumcentreOffset(u.x, u.y, w.x, w.y, out double cx, out double cy)) {
+                            double a = Math.Abs(u.x * w.y - u.y * w.x);
+                            sa += a; sc += new Vector2d(cx, cy) * a;
+                        }
+                    }
+                    cands.Add(cen / star.Count);
+                    if (sa > 0) cands.Add(sc / sa);
+                    // (the apexes over every link edge: taking only those of the triangles above the bound cost 25 to 38 % more
+                    // triangles on the pinned graded inputs; the degree cap bounds the work instead)
+                    for (int i = 0; i < star.Count; ++i) {
+                        var u = ScaleB(k.Point(k.V[Next(star[i])]) - p0, -ex); var w = ScaleB(k.Point(k.V[Prev(star[i])]) - p0, -ex);
+                        var m = (u + w) * 0.5; var d = w - u; var n = new Vector2d(-d.y, d.x);
+                        // (towards p0's side of uw: the apex of the equilateral triangle on that side)
+                        if (n.Dot(-m) < 0) n = -n;
+                        double nl = n.Length;
+                        if (nl > 0) cands.Add(m + n * (0.8660254037844386 * d.Length / nl));
+                    }
+                    double best = old; Vector2d bestPos = p0;
+                    double required = options.MinAngle > 0 ? Math.Min(oldMinSin2, sin2Min) : oldMinSin2;
+                    for (int ci = 0; ci < cands.Count; ++ci)
+                        for (double step = 1; step >= 0.25; step *= 0.5) {
+                            var off = cands[ci] * step;
+                            var c = new Vector2d(p0.x + ExactPoint3.ScaleB(off.x, ex), p0.y + ExactPoint3.ScaleB(off.y, ex));
+                            if (!Usable(c) || c == p0) continue;
+                            ++RelocationEvaluationsForTests;
+                            double nc = StarLargestAngleCos(c, star, ex);
+                            if (!(nc > best)) continue;
+                            if (!CanMoveSteiner(v, p0, c, star, oldBelow, required, out _)) continue;
+                            best = nc; bestPos = c;
+                        }
+                    if (bestPos == p0) continue;
+                    k.X[v] = bestPos.x; k.Y[v] = bestPos.y;
+                    if (b.heights != null) b.SetHeightOnReference(v);
+                    // (the star's triangles changed shape, same vertex sets: a refusal of the first phase is no longer final)
+                    for (int i = 0; i < star.Count; ++i) exempt.Remove(TriangleKey(star[i] / 3));
+                    ++moved; ++RelocatedForTests;
+                }
+                return moved;
+            }
+
+            /// <summary>
+            /// One optimal-Delaunay-triangulation smoothing pass (<see cref="QualityMesh2.CoarseningRounds"/>; L. Chen, J. Xu 2004): every
+            /// free Steiner vertex, in vertex-index order, moves towards the area-weighted mean of its triangles' circumcentres, by the
+            /// first of the steps 1, 1/2, 1/4 that <see cref="CanMoveSteiner"/> accepts with the star's smallest angle kept above the
+            /// minimum-angle bound (or not lowered where it is already below it). The offsets are taken in a frame scaled by a power of
+            /// two (the star's largest offset to unit size), so an input scaled by 2^k moves by 2^k times the same offset. Returns the
+            /// number of vertices moved.
+            /// </summary>
+            int OdtSmooth()
+            {
+                var star = odtStar; star.Clear();
+                var off = odtOffsets;
+                int moved = 0, checkedCount = 0;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (v == k.Infinite || !TakeDirty(v, DirtyOdt)) continue;
+                    ++CoarseningTriesForTests;
+                    star.Clear();
+                    bool free = true;
+                    foreach (int e in k.Star(v)) {
+                        int t = e / 3;
+                        if (k.IsGhost(t) || !InDomain(t) || k.Seg[e] >= 0 || k.Seg[Prev(e)] >= 0) { free = false; break; }
+                        star.Add(e);
+                    }
+                    if (!free || star.Count < 3) continue;
+                    var oldPos = k.Point(v);
+                    int deg = star.Count, ex = int.MinValue, oldBelow = 0;
+                    double oldMinSin2 = double.MaxValue;
+                    off.Clear();
+                    for (int i = 0; i < deg; ++i) {
+                        int e = star[i];
+                        var pu = k.Point(k.V[Next(e)]); var pw = k.Point(k.V[Prev(e)]);
+                        off.Add((pu.x - oldPos.x, pu.y - oldPos.y, pw.x - oldPos.x, pw.y - oldPos.y));
+                        ex = Math.Max(ex, ScaleOf(pu.x - oldPos.x, pu.y - oldPos.y, pw.x - oldPos.x, pw.y - oldPos.y));
+                        double s2 = TriMinSin2ForTriangle(e / 3, v, oldPos);
+                        if (s2 < oldMinSin2) oldMinSin2 = s2;
+                        if (options.MinAngle > 0 && s2 < sin2Min) ++oldBelow;
+                    }
+                    double sumA = 0, sumX = 0, sumY = 0;
+                    bool ok = true;
+                    for (int i = 0; i < deg && ok; ++i) {
+                        var (ux, uy, wx, wy) = off[i];
+                        ux = ExactPoint3.ScaleB(ux, -ex); uy = ExactPoint3.ScaleB(uy, -ex); wx = ExactPoint3.ScaleB(wx, -ex); wy = ExactPoint3.ScaleB(wy, -ex);
+                        if (!TryLocalCircumcentreOffset(ux, uy, wx, wy, out double cx, out double cy)) { ok = false; break; }
+                        double a = Math.Abs(ux * wy - uy * wx);
+                        sumA += a; sumX += a * cx; sumY += a * cy;
+                    }
+                    if (!ok || !(sumA > 0)) continue;
+                    double tx = ExactPoint3.ScaleB(sumX / sumA, ex), ty = ExactPoint3.ScaleB(sumY / sumA, ex);
+                    // (the threshold of CanMoveSteiner is strict: a star above the bound stays above it, one below it gets no worse)
+                    double required = options.MinAngle > 0 ? Math.Min(oldMinSin2, sin2Min) : oldMinSin2;
+                    for (double step = 1; step >= 0.25; step *= 0.5) {
+                        var cand = new Vector2d(oldPos.x + step * tx, oldPos.y + step * ty);
+                        if (!Usable(cand)) continue;
+                        if (grid != null) {
+                            if (!RoundableOnGrid(grid, cand)) continue;
+                            cand = grid.Round(cand);
+                        }
+                        cand = new Vector2d(cand.x == 0 ? 0.0 : cand.x, cand.y == 0 ? 0.0 : cand.y);
+                        if (cand == oldPos) continue;
+                        if (!CanMoveSteiner(v, oldPos, cand, star, oldBelow, required, out _)) continue;
+                        k.X[v] = cand.x; k.Y[v] = cand.y;
+                        if (grid != null) {
+                            while (pixels.Count <= v) pixels.Add((long.MinValue, long.MinValue));
+                            pixels[v] = (grid.Pixel(cand.x), grid.Pixel(cand.y));
+                        }
+                        if (b.heights != null) b.SetHeightOnReference(v);
+                        FlushChanges(v);
+                        ++moved;
+                        break;
+                    }
+                }
+                return moved;
+            }
+
+            /// <summary>
+            /// A triangle (a, b, c) that a removal (O14) or a (2,1) move of the coarsening would create keeps every per-triangle bound:
+            /// positively oriented, its smallest angle not below <see cref="QualityMesh2.MinAngle"/> (sin2: its sin^2), no corner above
+            /// <see cref="QualityMesh2.MaxAngle"/>, within the area bound
+            /// </summary>
+            bool NewTriangleWithinBounds(Vector2d a, Vector2d b, Vector2d c, double? maxArea, out double sin2)
+            {
+                sin2 = 0;
+                if (ExactPredicates.Orient2d(a, b, c) <= 0) return false;
+                sin2 = TriMinSin2(a, b, c);
+                if (options.MinAngle > 0 && sin2 < sin2Min) return false;
+                if (hasMax && maxRefine.AnyCornerAbove(a, b, c)) return false;
+                return maxArea == null || !ExceedsScaledArea(a, b, c, maxArea.Value);
+            }
+
+            /// <summary> the (2,1) move skips cavities with more boundary vertices than this (as the removal caps the star degree) </summary>
+            const int MaxSiftDegree = 64;
+            bool siftAborted;
+            string siftAbortReason;
+
+            void Abort(string reason) { siftAborted = true; siftAbortReason = reason; ++SiftMismatchForTests; }
+
+            /// <summary> tests only (per thread): sifts whose fan was not reproduced exactly by the deletions and the insertion (expected 0) </summary>
+            [ThreadStatic] internal static int SiftMismatchForTests;
+
+            readonly HashSet<int> siftCavity = new HashSet<int>();
+            readonly Dictionary<int, int> siftNext = new Dictionary<int, int>(), siftOuter = new Dictionary<int, int>();
+            readonly List<int> siftRing = new List<int>(), siftNeighbours = new List<int>();
+            readonly List<Vector2d> siftCandidates = new List<Vector2d>();
+
+            /// <summary>
+            /// The (2,1) move of <see cref="QualityMesh2.CoarseningRounds"/> ("Delaunay sifting": M. A. Abdelkader, S. A. Mitchell,
+            /// M. S. Ebeida, <i>Steiner point reduction in planar Delaunay meshes</i>, CG:YRF 2014): two adjacent free Steiner vertices v
+            /// and w are replaced by one point q of their cavity (the triangles at v or w) when the fan from q to the cavity's boundary meets
+            /// every active bound: q in the kernel of the cavity (every fan triangle positively oriented), every fan triangle at least
+            /// <see cref="QualityMesh2.MinAngle"/> and at most <see cref="QualityMesh2.MaxAngle"/>, within the area bound, no subsegment of
+            /// the boundary encroached (unless locked), and the fan's inner edges strictly and the boundary edges locally Delaunay against the triangles
+            /// outside (across segments only in the conforming mode). The candidates, in this order, are the centroid of the boundary
+            /// vertices, the midpoint of vw, the optimal-Delaunay point of the cavity (L. Chen, J. Xu 2004) and the halfway points between
+            /// the centroid and the other two; the one with the largest smallest fan angle wins, ties to the earlier. The fan is then made by
+            /// deleting v and w and inserting q (with the fan's inner edges strictly Delaunay, the insertion's flips reproduce the fan). Pairs are taken in vertex-index order. The
+            /// candidates are computed in a frame at v scaled by a power of two: an input scaled by 2^k gives the same moves scaled by 2^k.
+            /// Not on the snap grid; cavities of more than 64 boundary vertices are skipped. A (2,1) move whose made fan is not the checked one
+            /// stops the coarsening for the run, with a diagnostic. Returns the number of vertices removed (one per sift).
+            /// </summary>
+            int SiftPass()
+            {
+                if (grid != null) return 0;
+                int sifted = 0, checkedCount = 0;
+                var cav = siftCavity; var next = siftNext; var outerOf = siftOuter; var ring = siftRing; var cands = siftCandidates; var nbrs = siftNeighbours;
+                for (int v = firstSteiner; v < k.VertexCount; ++v) {
+                    if ((++checkedCount & 255) == 0) b.cancel.ThrowIfCancellationRequested();
+                    if (siftAborted) return sifted;
+                    if (v == k.Infinite || !TakeDirty(v, DirtySift)) continue;
+                    ++CoarseningTriesForTests;
+                    if (!FreeSteiner(v)) continue;
+                    nbrs.Clear();
+                    foreach (int e in k.Star(v)) nbrs.Add(k.V[Next(e)]);
+                    for (int ni = 0; ni < nbrs.Count; ++ni) {
+                        int w = nbrs[ni];
+                        if (w <= v || !FreeSteiner(w)) continue;
+                        if (TrySift(v, w, cav, next, outerOf, ring, cands)) { FlushChanges(-1); ++sifted; break; }
+                        if (siftAborted) return sifted;
+                    }
+                }
+                return sifted;
+            }
+
+            bool TrySift(int v, int w, HashSet<int> cav, Dictionary<int, int> next, Dictionary<int, int> outerOf, List<int> ring, List<Vector2d> cands)
+            {
+                cav.Clear(); next.Clear(); outerOf.Clear(); ring.Clear();
+                int tag = int.MinValue;
+                foreach (int e in k.Star(v)) { tag = k.Tag[e / 3]; break; }
+                foreach (int e in k.Star(v)) {
+                    int t = e / 3;
+                    // Stryker disable once Statement: v is free (FreeSteiner: no constrained edge at v), so its star's triangles are joined
+                    // across unconstrained edges, and tags change only across constrained edges: one tag on v's star; a guard only
+                    if (k.Tag[t] != tag) return false;
+                    cav.Add(t);
+                }
+                foreach (int e in k.Star(w)) { int t = e / 3; if (k.Tag[t] != tag) return false; cav.Add(t); }
+                // the cavity's boundary: the edges of its triangles with neither end v nor w, counter-clockwise
+                foreach (int t in cav)
+                    for (int e = 3 * t; e < 3 * t + 3; ++e) {
+                        int a = k.V[e], c = k.V[Next(e)];
+                        if (a == v || a == w || c == v || c == w) continue;
+                        // Stryker disable once Statement: covered by the ring checks below: if the boundary touches itself at a, two of its edges
+                        // leave a and the overwrite drops one, a -> b; b is the end of no other boundary edge, so the walk from start never
+                        // reaches b: it closes with fewer than next.Count vertices, or never closes (ring.Count > next.Count): refused
+                        if (next.ContainsKey(a)) return false;   // (the boundary touches itself: not a simple polygon)
+                        next[a] = c; outerOf[a] = e;
+                    }
+                if (next.Count < 3 || next.Count > MaxSiftDegree) return false;
+                int start = int.MaxValue;
+                foreach (int a in next.Keys) if (a < start) start = a;
+                for (int cur = start; ;) {
+                    ring.Add(cur);
+                    if (!next.TryGetValue(cur, out cur) || ring.Count > next.Count) return false;
+                    if (cur == start) break;
+                }
+                if (ring.Count != next.Count) return false;
+                double? regionMaxArea = options.MaxArea;
+                if (tag > 0) { var ra = b.input.Regions[tag - 1].MaxArea; if (ra != null) regionMaxArea = regionMaxArea == null ? ra : Math.Min(regionMaxArea.Value, ra.Value); }
+                // the candidates in the frame at v scaled by 2^-ex (ex: the cavity's largest offset)
+                var pv = k.Point(v);
+                int ex = int.MinValue;
+                foreach (int a in ring) { var d = k.Point(a) - pv; ex = Math.Max(ex, ScaleOf(d.x, d.y, 0, 0)); }
+                Vector2d Loc(Vector2d p) => ScaleB(p - pv, -ex);
+                Vector2d cen = Vector2d.Zero;
+                foreach (int a in ring) cen += Loc(k.Point(a));
+                cen /= ring.Count;
+                var mid = Loc(k.Point(w)) * 0.5;
+                cands.Clear();
+                cands.Add(cen); cands.Add(mid);
+                double sa = 0; Vector2d sc = Vector2d.Zero;
+                foreach (int t in cav) {
+                    var A = Loc(k.Point(k.V[3 * t])); var B = Loc(k.Point(k.V[3 * t + 1])); var C = Loc(k.Point(k.V[3 * t + 2]));
+                    if (!TryLocalCircumcentreOffset(B.x - A.x, B.y - A.y, C.x - A.x, C.y - A.y, out double cx, out double cy)) continue;
+                    double ar = Math.Abs((B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x));
+                    sa += ar; sc += (A + new Vector2d(cx, cy)) * ar;
+                }
+                if (sa > 0) { var odt = sc / sa; cands.Add(odt); cands.Add((odt + cen) * 0.5); }
+                cands.Add((cen + mid) * 0.5);
+                Vector2d best = default; double bestS2 = -1;
+                for (int ci = 0; ci < cands.Count; ++ci) {
+                    var q = new Vector2d(pv.x + ExactPoint3.ScaleB(cands[ci].x, ex), pv.y + ExactPoint3.ScaleB(cands[ci].y, ex));
+                    if (!Usable(q)) continue;
+                    double minS2 = double.MaxValue; bool good = true;
+                    for (int i = 0; i < ring.Count && good; ++i) {
+                        int a = ring[i], c = ring[(i + 1) % ring.Count], pr = ring[(i + ring.Count - 1) % ring.Count];
+                        var pa = k.Point(a); var pc = k.Point(c);
+                        // (the same test as for each new triangle of the O14 removal. Its orientation part keeps q in the cavity's kernel, the
+                        // condition for the fan to be a triangulation at all. Here it is measured, not proven, never to decide alone: of 7740
+                        // candidates it refused on the angles benchmark, and in 13.7 million random and 1.2 million collinear probes of the
+                        // review, every one also failed another test; kept. For the O14 removal it is provably redundant: the star's
+                        // retriangulation by ear clipping and Lawson flips is positively oriented by construction)
+                        if (!NewTriangleWithinBounds(pa, pc, q, regionMaxArea, out double s2)) { good = false; break; }
+                        // the fan's inner edge q-a between the fan triangles (pr, a, q) and (a, c, q), strictly Delaunay: with a tie
+                        // (cocircular) the cavity's triangulation after the deletions may keep the other diagonal, which insertion
+                        // does not flip (review of #1989: 134 mismatches in 216 runs with >)
+                        if (ExactPredicates.InCircle(k.Point(pr), pa, q, pc) >= 0) { good = false; break; }
+                        // the boundary edge a-c against the triangle outside it
+                        int oe = k.H[outerOf[a]], ot = oe / 3, segId = k.Seg[outerOf[a]];
+                        bool outsideIn = !k.IsGhost(ot) && ExactPredicates.InCircle(pa, pc, q, k.Point(k.V[Prev(oe)])) > 0;
+                        if (segId >= 0) {
+                            if (!LockedSeg(segId) && EncroachesOn(pa, pc, q)) { good = false; break; }
+                            // (across a subsegment, conforming mode: for an unlocked subsegment without lenses, when neither q nor the vertex o
+                            // opposite encroaches it, o lies outside the circle through its ends and q; but a locked subsegment skips q's
+                            // encroachment test, and there this test decides: review of #1989, locked random segments)
+                            if (options.Conforming && outsideIn) { good = false; break; }
+                        } else if (outsideIn) { good = false; break; }
+                        minS2 = Math.Min(minS2, s2);
+                    }
+                    if (good && minS2 > bestS2) { bestS2 = minS2; best = q; }
+                }
+                if (bestS2 < 0) return false;
+                // (both are free: the deletions cannot refuse; the fan is the unique constrained Delaunay triangulation of the cavity with q)
+                // (both are free and inside the domain: the deletions are not expected to refuse; if one does, or the made fan is not the
+                // checked one, the coarsening stops for this run with a diagnostic: never going on silently after a broken invariant)
+                if (!k.DeleteVertex(v)) { Abort("a free Steiner vertex could not be deleted"); return false; }
+                if (!k.DeleteVertex(w)) { Abort("the second vertex of a (2,1) move could not be deleted"); return true; }
+                { int fe = k.FindEdge(ring[0], ring[1]); if (fe >= 0) k.LocateHint(fe / 3); }
+                int qv = k.InsertPoint(best.x, best.y);
+                if (b.heights != null) b.SetHeightOnReference(qv);
+                int deg = 0;
+                foreach (int e in k.Star(qv)) {
+                    ++deg;
+                    // the made fan, checked again with every per-triangle bound (angles, maximum angle, area)
+                    if (!NewTriangleWithinBounds(k.Point(k.V[e]), k.Point(k.V[Next(e)]), k.Point(k.V[Prev(e)]), regionMaxArea, out _)) { Abort("a triangle of a (2,1) move broke a bound"); return true; }
+                }
+                if (deg != ring.Count) { Abort("a (2,1) move made another fan than the checked one"); return true; }
+                return true;
+            }
+
+            bool FreeSteiner(int v)
+            {
+                bool any = false;
+                foreach (int e in k.Star(v)) {
+                    int t = e / 3;
+                    if (k.IsGhost(t) || !InDomain(t) || k.Seg[e] >= 0 || k.Seg[Prev(e)] >= 0) return false;
+                    any = true;
+                }
+                return any;
+            }
+
+
+            readonly List<int> odtStar = new List<int>(16);
+            readonly List<(double ux, double uy, double wx, double wy)> odtOffsets = new List<(double, double, double, double)>(16);
+
             double TriMinSin2ForTriangle(int t, int v, Vector2d pos)
             {
                 int v0 = k.V[3 * t], v1 = k.V[3 * t + 1], v2 = k.V[3 * t + 2];
@@ -1139,6 +1760,8 @@ namespace g3
                     var pw = k.Point(w);
 
                     if (ExactPredicates.Orient2d(cand, pu, pw) <= 0) return false;
+                    // a move may not make a triangle exceed MaxAngle that did not
+                    if (hasMax && maxRefine.AnyCornerAbove(cand, pu, pw) && !maxRefine.AnyCornerAbove(oldPos, pu, pw)) return false;
                     double s2 = TriMinSin2ForTriangle(t, v, cand);
                     if (s2 <= minRequiredSin2) return false;
                     if (s2 < minS2) minS2 = s2;
@@ -1867,7 +2490,25 @@ namespace g3
             }
 
             /// <summary> for the output's list of bad triangles: below the minimum angle </summary>
-            internal bool BelowAngle(int t) => options.MinAngle > 0 && MinSin2(t) < sin2Min;
+            internal bool BelowAngle(int t) => options.MinAngle > 0 && MinSin2(t) < sin2Min || hasMax && AboveMaxReport(t);
+
+            bool AboveMaxReport(int t) => maxReport.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+
+            /// <summary>
+            /// The maximum angle is refined for in a second phase (Q3_MAX_ANGLE.md 4.2): the first phase refines for every other bound and
+            /// leaves the triangles above the maximum angle alone; when its queues drain, the free Steiner vertices are moved to lower the
+            /// largest angles of their stars (<see cref="RelocateForMaxAngle"/>), every triangle is queued again, and those still above the
+            /// maximum angle are split. Neither part gains alone; together they need about a third fewer triangles at 100 degrees and a quarter fewer at 95
+            /// (measured 2026-12-01, Q3_MAX_ANGLE.md 4.2)
+            /// </summary>
+            bool maxPhase;
+
+            /// <summary> t has an angle above MaxAngle (the refinement bound, a hair stricter than the reported one; MaxAngleBound.ForRefine),
+            /// counted only in the second phase </summary>
+            bool BadByMaxAngle(int t) => hasMax && maxPhase && maxRefine.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
+
+            /// <summary> t is bad by either angle bound (the angle part of Bad, and what a candidate point's score counts) </summary>
+            bool BadByAnyAngle(int t) => BadByAngle(t) || BadByMaxAngle(t);
 
             /// <summary> the squared length of the longest locked edge of t, in the scale of <see cref="Local"/> </summary>
             double LongestLocked2(int t, Vector2d q, Vector2d r)
@@ -1917,6 +2558,8 @@ namespace g3
                 // (2 * (q0.x * r0.y - q0.y * r0.x)) guarantees areaExempt is never true when the oracle's exact rational test is false.
                 double areaErr = (Math.Abs(q0.x * r0.y) + Math.Abs(q0.y * r0.x)) * (1.0 / (1L << 40));
                 bool areaExempt = tanMin > 0 && localLocked2 * tanMin * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
+                // with MaxAngle too the floor is the joint one (never below the one above)
+                if (!areaExempt && hasMax && areaFloor4 > 0) areaExempt = localLocked2 * areaFloor4 * (1 - 1.0 / (1L << 40)) > 4 * localArea + areaErr;
                 double? maxArea = options.MaxArea;
                 if (k.Tag[t] > 0) {
                     var ra = b.input.Regions[k.Tag[t] - 1].MaxArea;
@@ -1953,7 +2596,7 @@ namespace g3
                 if (exempt.Contains(TriangleKey(t))) return false;
                 // on the grid: at two pixels or less no better point can be placed, so neither angle nor size is refined (section 3g)
                 if (grid != null && BelowFloor(t)) return false;
-                return BadBySize(t) || BadByAngle(t);
+                return BadBySize(t) || BadByAngle(t) || BadByMaxAngle(t);
             }
 
             /// <summary> t is below the angle bound and that is not forced by the input (the angle part of <see cref="Bad"/>) </summary>
@@ -1973,8 +2616,9 @@ namespace g3
             }
 
             /// <summary>
-            /// benchmarks only (Meshing2Benchmark gridcounts): the floor in pixels instead of two, 0 for none, to measure what the floor
-            /// saves (MESHING2D_SNAP.md section 3g, item 6). Per thread, like the tag check switch
+            /// benchmarks and tests only (Meshing2Benchmark gridcounts, and QualityMesh2OptimizationTests to read the stale empty (-1)
+            /// vertex-source cache state below the 2-pixel grid angle floor): the floor in pixels instead of two, 0 for none, to measure
+            /// what the floor saves (MESHING2D_SNAP.md section 3g, item 6). Per thread, like the tag check switch
             /// </summary>
             [ThreadStatic] internal static double? FloorPixelsForBenchmarks;
 
@@ -2320,9 +2964,44 @@ namespace g3
                 return cachedOrigins[si];
             }
 
+            /// <summary> tests only: on every vertex-source cache hit, recompute from k.Star(v) and throw on mismatch (modeled on CheckTagsForTests) </summary>
+            [ThreadStatic] internal static bool CheckVertexSourcesForTests;
+
             void InvalidateVertexSources(int v)
             {
                 if ((uint)v < (uint)vertSrcState.Length) vertSrcState[v] = 0;
+            }
+
+            void VerifyVertSrcCache(int v, int cachedState)
+            {
+                var actual = new List<int>();
+                foreach (int e in k.Star(v)) {
+                    int c = k.Seg[e];
+                    if (c < 0) continue;
+                    var cs = k.Sources[c];
+                    for (int i = 0; i < cs.Count; ++i) {
+                        int src = cs[i];
+                        if (!actual.Contains(src)) actual.Add(src);
+                    }
+                }
+                if (cachedState == -1) {
+                    if (actual.Count != 0)
+                        throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached empty (-1), actual count " + actual.Count);
+                    return;
+                }
+                if (cachedState >= 1) {
+                    int expected = cachedState - 1;
+                    if (actual.Count != 1 || actual[0] != expected)
+                        throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached single [" + expected + "], actual [" + string.Join(",", actual) + "]");
+                    return;
+                }
+                var list = vertSrcLists[v];
+                if (cachedState != -2 || actual.Count < 2 || list == null || list.Count != actual.Count)
+                    throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached state " + cachedState + " count " + (list?.Count ?? -1) + ", actual [" + string.Join(",", actual) + "]");
+                for (int i = 0; i < actual.Count; ++i) {
+                    if (!list.Contains(actual[i]))
+                        throw new InvalidOperationException("stale vertex-source cache for vertex " + v + ": cached [" + string.Join(",", list) + "], actual [" + string.Join(",", actual) + "]");
+                }
             }
 
             int EnsureVertSrc(int v)
@@ -2333,7 +3012,10 @@ namespace g3
                     Array.Resize(ref vertSrcLists, cap);
                 }
                 int state = vertSrcState[v];
-                if (state != 0) return state;
+                if (state != 0) {
+                    if (checkVertexSources) VerifyVertSrcCache(v, state);
+                    return state;
+                }
                 var tmp = sourcesBufA;
                 tmp.Clear();
                 foreach (int e in k.Star(v)) {
@@ -2836,8 +3518,8 @@ namespace g3
                     int u = cavity[ci];
                     if (!InDomain(u)) continue;
                     // (the candidates' cavities overlap: each triangle judged once per choice; the mesh does not change during it)
-                    if (badMark[u] != badGen) { badValue[u] = BadByAngle(u); badMark[u] = badGen; }
-                    else if (CheckScoresForTests && badValue[u] != BadByAngle(u)) throw new InvalidOperationException("stale angle test of triangle " + u + " in a choice");
+                    if (badMark[u] != badGen) { badValue[u] = BadByAnyAngle(u); badMark[u] = badGen; }
+                    else if (CheckScoresForTests && badValue[u] != BadByAnyAngle(u)) throw new InvalidOperationException("stale angle test of triangle " + u + " in a choice");
                     if (badValue[u]) ++destroyed;
                 }
                 // (a bound: the score is at most the triangles removed, so a candidate that removes fewer than the best score so far
@@ -2988,8 +3670,16 @@ namespace g3
                 bool verified = false;
                 int bestAt = -1;
                 Vector2d picked = default(Vector2d);
-                if (bestCandidate && tryOffCentre && BestCandidate(t, c, off, oc, out picked, out bestAt, out verified)) { off = true; oc = picked; chosen = true; }
-                if (chosen) c = picked;
+                if (bestCandidate && tryOffCentre && (!hasMax || BadByAngle(t)) && BestCandidate(t, c, off, oc, out picked, out bestAt, out verified)) { off = true; oc = picked; chosen = true; }
+                // a triangle bad by its largest angle only: a point on the Voronoi edges near it whose whole cavity meets both angle
+                // bounds, if there is one (MaxAngleCandidate); refused later, the triangle is tried again with the circumcentre
+                bool voronoi = false;
+                // (!BadBySize: a triangle too big keeps its point, which the insertion-radius argument covers. Without a size function
+                // the size refinement ends before the maximum angle counts and the relocation grows no triangle over the bounds; with
+                // one, the fan triangles of a second-phase insertion can be too big and too obtuse at once (review of PR 2,
+                // SizeFunction_SizeBadObtuseTriangles_KeepTheCircumcentre))
+                if (!chosen && tryOffCentre && hasMax && grid == null && !BadByAngle(t) && !BadBySize(t) && BadByMaxAngle(t) && MaxAngleCandidate(t, cc, out var vx)) { c = vx; off = false; voronoi = true; }
+                else if (chosen) c = picked;
                 else if (off) c = grid != null ? grid.Round(oc) : oc;
                 else if (grid != null && !CircumcentrePixel(t, out c)) { exempt.Add(TriangleKey(t)); Note(10); return null; }
                 // walk from t towards c; a constrained edge on the way is split instead (it is encroached, or c is outside)
@@ -3052,12 +3742,107 @@ namespace g3
                 long walked = k.WalkSteps;
                 k.InsertPoint(c.x, c.y);
                 WalkStepsForTests += k.WalkSteps - walked; ++LocationsForTests;
+                // Stryker disable once Statement: a fit MaxAngleCandidate point is no existing vertex (its fan would have a degenerate
+                // triangle, which the fit test refuses), so the kernel does not refuse it; the retry with the circumcentre is a guard only
+                if (k.VertexCount == before && voronoi) { k.Dirty.Clear(); return SplitTriangle(t, false); }
                 if (k.VertexCount == before) { k.Dirty.Clear(); if (off) return SplitTriangle(t, false); exempt.Add(TriangleKey(t)); if (grid != null) ++GridBlocked; else Note(12); return null; }
                 ++inserted;
                 if (CountsForBenchmarks != null) { int slot = chosen ? 7 : off ? 4 : 3; if (slot < CountsForBenchmarks.Length) ++CountsForBenchmarks[slot]; }
                 if (b.heights != null) b.SetHeightOnReference(k.VertexCount - 1);
                 Collect();
                 return null;
+            }
+
+            /// <summary> at most this many triangles near t are searched for the Voronoi edges of <see cref="MaxAngleCandidate"/> </summary>
+            const int MaxAngleSearch = 64;
+            /// <summary> points on each Voronoi edge of <see cref="MaxAngleCandidate"/> besides its ends </summary>
+            const int MaxAngleEdgeSamples = 7;
+            int[] maxAngleMark = new int[0];
+            int maxAngleGen;
+            readonly List<int> maxAngleTriangles = new List<int>();
+            readonly List<Vector2d> maxAngleCentres = new List<Vector2d>(), maxAngleCandidates = new List<Vector2d>();
+
+            /// <summary>
+            /// The split point of a triangle t bad by its largest angle only (<see cref="QualityMesh2.MaxAngle"/>; not by its smallest angle,
+            /// not by its size: those keep their points, whose insertion radius the termination argument covers), after H. Erten, A.
+            /// Ungor, <i>Computing triangulations without small and large angles</i>, ISVD 2009: a point on the Voronoi edges near t whose
+            /// whole cavity is fit, instead of the circumcentre, whose cavity often makes new obtuse triangles that need splitting in turn.
+            /// The candidates, in a fixed order: the circumcentres of the triangles reached from t across unconstrained edges (breadth first,
+            /// at most <see cref="MaxAngleSearch"/>, through triangles whose circumcentres lie within twice t's circumradius of t's
+            /// circumcentre) that lie inside t's circumcircle, then <see cref="MaxAngleEdgeSamples"/> evenly spaced points of each Voronoi
+            /// edge between two of them (in the order the triangles were reached, each edge once) that lie inside it. A candidate is fit when
+            /// it can be reached from t without crossing a constraint, t lies in its cavity, every new triangle of its cavity is positively
+            /// oriented (exact), at least <see cref="QualityMesh2.MinAngle"/> (refinement's test, but stricter than refinement: without the
+            /// exemptions for small angles the input forces) and at most <see cref="QualityMesh2.MaxAngle"/> (the exact predicate),
+            /// and it encroaches no subsegment (<see cref="Insertable"/>). Of the fit candidates the one farthest from the vertices of its
+            /// fan wins (Score's insertion radius, in t's frame scaled by a power of two), ties to the earlier. False if none is fit: the
+            /// circumcentre then. Lists and mark arrays only (no hash iteration): deterministic; the distance tests in t's frame scaled by a
+            /// power of two, so an input scaled by 2^k gives the same candidates scaled by 2^k. Not on the snap grid. Termination stays measured (Q3: the corollary bound only).
+            /// </summary>
+            bool MaxAngleCandidate(int t, Vector2d cc, out Vector2d best)
+            {
+                best = default(Vector2d);
+                // the distance tests in t's frame of Local (scaled by 2^-ex around cc): squared world lengths would underflow on a
+                // small input and change the result with the scale (review of #1999)
+                Local(t, out _, out _, out int ex);
+                double r2 = ScaleB(k.Point(k.V[3 * t]) - cc, -ex).LengthSquared;
+                if (!(r2 > 0) || double.IsInfinity(r2)) return false;
+                bool Within(Vector2d p, double bound) => ScaleB(p - cc, -ex).LengthSquared < bound;
+                if (maxAngleMark.Length < k.TriangleSlots) Array.Resize(ref maxAngleMark, Math.Max(k.TriangleSlots, 2 * maxAngleMark.Length));
+                // (the mark holds the generation; a triangle's index among the reached ones is found by a scan of at most 64)
+                int gen = NextGeneration(ref maxAngleGen, maxAngleMark);
+                var tris = maxAngleTriangles; var centres = maxAngleCentres; var cands = maxAngleCandidates;
+                tris.Clear(); centres.Clear(); cands.Clear();
+                tris.Add(t); centres.Add(cc); maxAngleMark[t] = gen;
+                for (int qi = 0; qi < tris.Count && tris.Count < MaxAngleSearch; ++qi) {
+                    int u = tris[qi];
+                    for (int e = 3 * u; e < 3 * u + 3 && tris.Count < MaxAngleSearch; ++e) {
+                        int w = k.H[e] / 3;
+                        if (k.Seg[e] >= 0 || maxAngleMark[w] == gen || k.IsGhost(w) || !InDomain(w)) continue;
+                        maxAngleMark[w] = gen;
+                        if (!Circumcentre(w, out var cw) || !Within(cw, 4 * r2)) continue;
+                        tris.Add(w); centres.Add(cw);
+                    }
+                }
+                for (int i = 0; i < tris.Count; ++i) if (Within(centres[i], r2)) cands.Add(centres[i]);
+                for (int i = 0; i < tris.Count; ++i) {
+                    int u = tris[i];
+                    for (int e = 3 * u; e < 3 * u + 3; ++e) {
+                        if (k.Seg[e] >= 0) continue;
+                        int w = k.H[e] / 3, j = tris.IndexOf(w);
+                        if (j <= i) continue;   // (each Voronoi edge once, from the earlier reached of its two triangles)
+                        var cu = centres[i]; var cw = centres[j];
+                        for (int s = 1; s <= MaxAngleEdgeSamples; ++s) {
+                            var x = cu + (cw - cu) * (s / (MaxAngleEdgeSamples + 1.0));
+                            if (Within(x, r2)) cands.Add(x);
+                        }
+                    }
+                }
+                EnsureMarks();
+                NextGeneration(ref badGen, badMark);
+                double bestRadius = -1;
+                for (int i = 0; i < cands.Count; ++i) {
+                    var x = cands[i];
+                    if (!Usable(x)) continue;
+                    if (!Score(t, x, ex, int.MinValue, out int at, out _, out double radius) || !(radius > bestRadius)) continue;
+                    bool fit = true;
+                    for (int bi = 0; bi < boundaryBuffer.Count && fit; ++bi) {
+                        int e = boundaryBuffer[bi];
+                        var pu = k.Point(k.V[e]); var pw = k.Point(k.V[Next(e)]);
+                        // (the orientation holds for every candidate Score reached: the cavity of a point is star-shaped from it; a guard,
+                        // measured never to decide alone on 360 random inputs and the benchmark, 2026-12-01.) The suppression covers
+                        // mutants of two kinds: Statement (the test removed) and Equality "<" for "<=": both equivalent, because x on a
+                        // boundary edge (0) makes a triangle with a 180 degree corner, which the MaxAngle test refuses. Stryker cannot
+                        // exclude one replacement only: Equality ">" is not equivalent, and the tests of QualityMesh2MaxAngleCandidateTests
+                        // kill it (7 fail by hand, gate review of #1999), not this run
+                        // Stryker disable once Equality,Statement: see above
+                        if (ExactPredicates.Orient2d(pu, pw, x) <= 0) { fit = false; break; }
+                        fit = !(options.MinAngle > 0 && TriMinSin2(pu, pw, x) < sin2Min) && !maxRefine.AnyCornerAbove(pu, pw, x);
+                    }
+                    if (!fit || !Insertable(at, x)) continue;
+                    bestRadius = radius; best = x;
+                }
+                return bestRadius >= 0;
             }
 
             /// <summary> visibility walk from t to the triangle containing c; blocked is the first constrained edge crossed, or -1 </summary>

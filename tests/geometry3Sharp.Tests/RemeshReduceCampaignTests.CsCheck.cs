@@ -325,6 +325,8 @@ namespace geometry3Sharp.Tests
 
         static readonly int[] Shifts = { -9, 11 };
 
+        // Slow: a campaign of 12 random scenes, each reduced and re-checked at several scales (3 s alone, 6.2 s in the full run); fewer scenes would be a weaker campaign (#1773)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Reducer()
         {

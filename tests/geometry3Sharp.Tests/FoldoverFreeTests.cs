@@ -59,6 +59,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: geodesics-and-uv#foldover
         [Fact]
         public void FoldedDisc_UntanglesWithoutMovingBoundary()
         {
@@ -94,6 +95,7 @@ namespace geometry3Sharp.Tests
             Valid(m, uv, new FoldoverFreeParameterization(m, uv).Compute());
         }
 
+        // Guide claim: geodesics-and-uv#foldover
         [Fact]
         public void Similarities_AndUnusedOutlier_DoNotChangeSolution()
         {

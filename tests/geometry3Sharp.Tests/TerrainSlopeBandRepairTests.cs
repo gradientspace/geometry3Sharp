@@ -128,7 +128,12 @@ namespace geometry3Sharp.Tests
             if (s.IsRotated) s = new Similarity(s.Name + " (about z)", s.Scale, Matrix3d.AxisAngleD(Vector3d.AxisZ, 31), s.Translation);
             var d = WavyOnWaves(s, new Vector3d(0, 0, -340), n: 32, r: 100, amp: 30);
             if (name == Similarity.RotatedUtmMillimetre.Name) {
-                if (d.Compute() == false) Assert.Equal(TerrainSlopeDesign.Statuses.CompositeFailed, d.Status);
+                if (d.Compute() == false) {
+                    Assert.Equal(TerrainSlopeDesign.Statuses.CompositeFailed, d.Status);
+                    // Guide claim: terrain-and-pointclouds#status-reference (CompositeFailed keeps SlopeSurface and CatchLines)
+                    Assert.NotNull(d.SlopeSurface);
+                    Assert.NotEmpty(d.CatchLines);
+                }
                 d = WavyOnWaves(s, new Vector3d(0, 0, -340), n: 32, r: 100, amp: 30);
                 d.LocalFrame = true;
             }

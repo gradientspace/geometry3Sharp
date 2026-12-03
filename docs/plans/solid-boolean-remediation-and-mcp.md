@@ -3,7 +3,7 @@
 - **Umbrella study:** [EXACT_BOOLEAN_NEXT_PHASE_2026-11.md](../research/EXACT_BOOLEAN_NEXT_PHASE_2026-11.md) (Area 5)
 - **Kind:** Phase 1 — ready to start (no pre-implementation spike needed)
 - **Tier:** M (pure C# pipeline diagnostics/contracts + `tools/g3cli` CLI/MCP adapter; zero exact-kernel changes)
-- **Plan status:** draft, 2026-11-28 (Berlin); updated 2026-11-29 (Berlin): MCP gap corrected, `SheetExtension` (#1753) added, owner-decision flags set.
+- **Plan status:** Stage 5A + 5B merged (#1923: `SolidBooleanPipeline` hygiene, `Diagnose()`, typed `SolidBooleanRemediation` contract); Stage 5C (`g3cli` / MCP `solid_boolean`, `solid_boolean_diagnose`, `sheet_extend`, `sheet_extend_diagnose`, MCP `2025-06-18` tool annotations, `strict_agent` default on MCP, `--timeout-ms` / `timeout_ms`) PR open (2026-11-30, Berlin).
 
 ## Current state
 

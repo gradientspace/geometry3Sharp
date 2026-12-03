@@ -9,7 +9,7 @@ Welcome to the documentation for **geometry3Sharp** (`HarmenGrosseDeters/geometr
 | Document | Purpose |
 |---|---|
 | [../README.md](../README.md) | Overview, quickstart, build targets, file formats, and feature summary |
-| [OPERATIONS.md](OPERATIONS.md) | Master task-to-class index linking all 10 topic guides and all compiled examples |
+| [OPERATIONS.md](OPERATIONS.md) | Master task-to-class index linking all topic guides and compiled examples |
 | [guides/getting-started.md](guides/getting-started.md) | Project file (`geometry3Sharp_netstandard.csproj`), targets, `g3` vs. `gs`, `DMesh3` conventions |
 | [examples/](examples/) | Compiled, test-verified C# examples (`DocExamplesTests.cs`) for the main operations |
 | [UPSTREAM_CHANGES.md](UPSTREAM_CHANGES.md) | Categorized behavioral changes and bug fixes compared to upstream `geometry3Sharp 1.0.324` |
@@ -41,7 +41,7 @@ Welcome to the documentation for **geometry3Sharp** (`HarmenGrosseDeters/geometr
 
 | Directory / Document | Purpose |
 |---|---|
-| [design/README.md](design/README.md) | Categorized catalog of all 110 algorithm specifications, error-bound derivations, and design studies |
+| [design/README.md](design/README.md) | Categorized catalog of algorithm specifications, error-bound derivations, and design studies |
 | [perf/README.md](perf/README.md) | Measured performance analyses, profiling reports, and scaling studies |
 | [research/README.md](research/README.md) | Prior-art surveys, comparative studies (e.g. Geogram, plane-based kernels), and research reports |
 | [ISSUE_CASE_FINDINGS.md](ISSUE_CASE_FINDINGS.md) | Hard cases reproduced from external geometry-library issue trackers |

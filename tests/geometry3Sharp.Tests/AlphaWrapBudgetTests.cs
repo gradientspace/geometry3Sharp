@@ -429,12 +429,15 @@ namespace geometry3Sharp.Tests
         public void RobustRepair_Cap_ReachesTheWrap()
         {
             Assert.Equal(0.0, new MeshRobustRepair(Flat()).WrapMaxAlphaCoarsening);
-            var r = new MeshRobustRepair(Flat()) { WrapMaxEstimatedTriangles = 1000, WrapMaxAlphaCoarsening = 1.5, SolidifyResolution = 16 };
+            // (WrapRelativeAlpha 40, not the default 300: the estimate, 5600 triangles, is still above the budget by more than the cap, and
+            // the default's wrap of 264,000 estimated triangles took 7-8 s of the test, #1928)
+            var r = new MeshRobustRepair(Flat()) { WrapMaxEstimatedTriangles = 1000, WrapMaxAlphaCoarsening = 1.5, SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400 };
             Assert.True(r.Apply(), r.ResultReason);
             Assert.True(r.UsedAlphaWrap, r.ResultReason);
             Assert.Equal(1.5, r.AlphaWrapCoarsening);
             Assert.Equal(1.5, r.AlphaWrap.MaxAlphaCoarsening);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(r.Mesh));
+            Assert.True(r.AlphaWrap.EstimatedTriangles > 1.5 * 1.5 * 1000, "the budget needs more than the cap");
         }
     }
 }

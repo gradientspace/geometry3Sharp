@@ -25,12 +25,15 @@ permissions:
   contents: read
   pull-requests: read
 
+# Only the label `gate-change` changes the verdict, so a label event for any other label (full-ci, bugfix, mutation, ...)
+# skips the job (no runner) and runs in a group of its own: it must not cancel a judgement that is under way for the PR.
 concurrency:
-  group: gate-change-${{ github.event.pull_request.number }}
+  group: gate-change-${{ github.event.pull_request.number }}-${{ (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && github.event.label.name != 'gate-change') && github.run_id || 'judge' }}
   cancel-in-progress: true
 
 jobs:
   gate-change:
+    if: ${{ !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || github.event.label.name == 'gate-change' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

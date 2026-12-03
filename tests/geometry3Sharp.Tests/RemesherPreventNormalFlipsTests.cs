@@ -82,6 +82,7 @@ namespace geometry3Sharp.Tests
         }
 
         // 4 % target: the passes 3 to 7 held up to 11 inverted triangles (and self-intersections) before; 14 passes reach the target
+        // Guide claim: remeshing-and-deformation#remesher
         [Theory]
         [InlineData(Stage.Full)]
         [InlineData(Stage.EdgeOpsOnly)]       // flat triangles from collapses (1 to 3 inverted at passes 6 to 8)
@@ -144,6 +145,7 @@ namespace geometry3Sharp.Tests
         }
 
         // scaling by 2^k is exact, so every decision of the guards (signs of cross products, comparisons) and every position scales with it: the mesh mapped back is the same bit for bit
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void Result_IsTheSameBitForBit_AtScales2ToTheK()
         {

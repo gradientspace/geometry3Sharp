@@ -149,6 +149,8 @@ namespace geometry3Sharp.Tests
         // utm and rotated + 1e-3 + utm: #1802 (the inset has degenerate triangles there)
         public static IEnumerable<object[]> Frames() => ScenarioParts.NamesExcept(Similarity.Utm.Name, Similarity.RotatedUtmMillimetre.Name);
 
+        // Slow: each row runs the whole chain in its frame (union, repair, two insets, two Booleans, lattice), 2.5-3.8 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Frames))]
         public void Chain_MeetsTheContract_UnderSimilarity(string name)
@@ -208,20 +210,33 @@ namespace geometry3Sharp.Tests
             Assert.Equal("", Invariance.Difference(c.Inset, Inset(c.Repaired, Similarity.Identity, parallel: false)));
         }
 
+        // the lattice step with the scenario's settings, serial and parallel, on a box domain of 2 x 2 x 2 cells (#1928: on the chain's own
+        // domain the serial run took about 5 s alone, and the test also built the shared chain when it ran alone, 9 s in all)
         [Fact]
         public void Lattice_SerialEqualsParallel()
         {
-            Chain c = Identity.Value;
-            Assert.Equal("", Invariance.Difference(c.Lattice, Lattice(c.LatticeDomain, Similarity.Identity, parallel: false)));
+            DMesh3 domain = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(6, 6, 6)), NoSharedVertices = false }.Generate().MakeDMesh();
+            DMesh3 parallel = Lattice(domain, Similarity.Identity);
+            Assert.True(parallel.TriangleCount > 1000, parallel.TriangleCount + " triangles");
+            Assert.Equal("", Invariance.Difference(parallel, Lattice(domain, Similarity.Identity, parallel: false)));
         }
 
-        [Fact]
-        public void Booleans_SerialEqualsParallel()
+        // one row per Boolean of the chain (the three serial runs in one test took 5.2 s alone, #1928)
+        [Theory]
+        [InlineData("shell")]
+        [InlineData("part")]
+        [InlineData("union")]
+        public void Booleans_SerialEqualsParallel(string step)
         {
             Chain c = Identity.Value;
-            Assert.Equal("", Invariance.GeometricDifference(c.Shell, ScenarioParts.Serial(() => Shell(c.Repaired, c.Inset))));
-            Assert.Equal("", Invariance.GeometricDifference(c.Part, ScenarioParts.Serial(() => Part(c.Shell, c.Lattice))));
-            Assert.Equal("", Invariance.GeometricDifference(c.Union, ScenarioParts.Serial(() => Union(Parts()))));
+            switch (step) {
+                case "shell": Assert.Equal("", Invariance.GeometricDifference(c.Shell, ScenarioParts.Serial(() => Shell(c.Repaired, c.Inset)))); break;
+                case "part": Assert.Equal("", Invariance.GeometricDifference(c.Part, ScenarioParts.Serial(() => Part(c.Shell, c.Lattice)))); break;
+                default:
+                    Assert.Equal("union", step);
+                    Assert.Equal("", Invariance.GeometricDifference(c.Union, ScenarioParts.Serial(() => Union(Parts()))));
+                    break;
+            }
         }
     }
 }

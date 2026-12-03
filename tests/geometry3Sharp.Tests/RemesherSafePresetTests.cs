@@ -74,6 +74,7 @@ namespace geometry3Sharp.Tests
 
         static DMesh3 Input() => Gear(24, 0.2, 3);
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Fact]
         public void Preset_SetsExactlyTheMeasuredOptions()
         {
@@ -188,6 +189,7 @@ namespace geometry3Sharp.Tests
             Assert.True(mesh.Vertices().All(v => v.IsFinite));
         }
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void SameResultUnderSimilarity(string name)

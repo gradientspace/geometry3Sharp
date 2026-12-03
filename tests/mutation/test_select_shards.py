@@ -17,9 +17,10 @@ CONFIGS = load_configs()
 RO = sorted("rounding-%d" % i for i in range(1, 16))  # (in the order of the config file names)
 BO = ["boolean-%d" % i for i in range(1, 10)]
 ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3", "arrangement-4", "planar", "fixed", "generated", "envelope-1", "envelope-2", "envelope-3", "envelope-4",
-                                                "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2",
-                                                "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells",
-                                                "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "snaprounding", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2"}
+                                                "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2", "geodesic-polyhedral-1", "geodesic-polyhedral-2", "geodesic-polyhedral-3", "geodesic-polyhedral-4", "geodesic-polyhedral-5",
+                                                "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells", "partition-1", "partition-2", "partition-3", "partition-4", "partition-5", "partition-6", "partition-7", "coplanar-plane",
+                                                "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "ray-triangle-float", "snaprounding", "quality-maxangle", "quality-relocate", "quality-coarsen", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
+                                                "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5", "mitered-offset-6"}
 
 
 def run(*changed):
@@ -57,6 +58,15 @@ class SelectShards(unittest.TestCase):
         self.assertFalse(eligible(configs["mesh-box3"], ["intersection/IntrRay3Box3.cs"]))        # (not an exact-code file: its decision is the shared one)
         self.assertTrue(eligible(configs["mesh-ray-triangle"], ["math/ExactRayTriangle.cs"]))
         self.assertFalse(eligible(configs["mesh-ray-triangle"], ["intersection/IntrRay3Triangle3.cs"]))        # (not an exact-code file: a caller of the exact decision)
+        # the double route of IntrRay3Triangle3 (its error bounds, #1705): not exact code, so a PR runs it only with the label `mutation`
+        self.assertFalse(eligible(configs["mesh-ray-triangle-float"], ["intersection/IntrRay3Triangle3.cs"]))
+        self.assertTrue(eligible(configs["mesh-ray-triangle-float"], ["intersection/IntrRay3Triangle3.cs"], ["mutation"]))
+        self.assertFalse(eligible(configs["mesh-ray-triangle-float"], ["math/ExactRayTriangle.cs"], ["mutation"]))      # (not mutated by this shard)
+        # the polyhedral geodesic distance (#1965): not exact code, so only under the label `mutation`; its five shards split the file
+        for i in (1, 2, 3, 4, 5):
+            self.assertFalse(eligible(configs["mesh-geodesic-polyhedral-%d" % i], ["mesh_ops/PolyhedralGeodesicDistance.cs"]))
+            self.assertTrue(eligible(configs["mesh-geodesic-polyhedral-%d" % i], ["mesh_ops/PolyhedralGeodesicDistance.cs"], ["mutation"]))
+            self.assertFalse(eligible(configs["mesh-geodesic-polyhedral-%d" % i], ["mesh_ops/ExactMeshGeodesicDistance.cs"], ["mutation"]))
         self.assertFalse(eligible(configs["config"], ["math/ExactPredicates.cs"]))        # (moved to the predicates shards)
         self.assertTrue(eligible(configs["mesh-fixed"], ["math/FixedPoint3.cs"]))
         self.assertTrue(eligible(configs["mesh-generated"], ["math/Generated/IndirectPredicates.cs"]))
@@ -69,6 +79,8 @@ class SelectShards(unittest.TestCase):
         self.assertFalse(eligible(configs["mesh-fixed"], ["math/ExactPredicates.cs"]))        # (not mutated by this shard)
         self.assertTrue(eligible(configs["mesh-boolean-1"], ["mesh_ops/ExactMeshBoolean.cs"]))    # (mesh_ops/ExactMesh*: exact code)
         self.assertTrue(eligible(configs["mesh-arrangement-2"], ["mesh_ops/ExactMeshArrangement.cs"]))
+        self.assertTrue(eligible(configs["mesh-partition-1"], ["mesh_ops/ExactMeshPartition.cs"]))
+        self.assertTrue(eligible(configs["mesh-coplanar-plane"], ["mesh_ops/ExactMeshCoplanarPlane.cs"]))
         self.assertFalse(eligible(configs["mesh-boolean-1"], ["mesh_ops/ExactMeshArrangement.cs"]))   # (not mutated by this shard)
         self.assertTrue(eligible(configs["mesh-envelope-1"], ["mesh_ops/PolyhedralEnvelope.cs"]))   # (exact in .editorconfig)
         # non-exact code: only with the label `mutation` (an error bound outside the exact files, set by the coordinator)
@@ -89,7 +101,7 @@ class SelectShards(unittest.TestCase):
         # GitHub starts the workflow only for these paths: one missing would skip its shard without a word
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        block = workflow[workflow.index("paths:"):workflow.index("schedule:")]
+        block = workflow[workflow.index("paths:"):workflow.index("workflow_dispatch:")]
         patterns = re.findall(r"- '([^']+)'", block)
         for name, (config, sources, tests) in CONFIGS.items():
             for path in {config} | sources:
@@ -108,6 +120,10 @@ class SelectShards(unittest.TestCase):
         self.assertEqual(("none", {b: "source" for b in BO}), run("mesh_ops/ExactMeshBoolean.cs"))
         self.assertEqual(("none", {"arrangement-1": "source", "arrangement-2": "source", "arrangement-3": "source", "arrangement-4": "source"}),
                          run("mesh_ops/ExactMeshArrangement.cs"))
+        self.assertEqual(("none", {"partition-%d" % i: "source" for i in range(1, 8)}), run("mesh_ops/ExactMeshPartition.cs"))
+        self.assertEqual(("none", {"partition-%d" % i: "tests" for i in range(1, 8)}), run(TESTS + "ExactMeshPartitionTests.cs"))
+        self.assertEqual(("none", {"coplanar-plane": "source"}), run("mesh_ops/ExactMeshCoplanarPlane.cs"))
+        self.assertEqual(("none", {"coplanar-plane": "tests"}), run(TESTS + "ExactMeshCoplanarPlaneTests.cs"))
         self.assertEqual(("source", {"predicates-1": "source", "predicates-2": "source", "adaptive": "source"}),
                          run("math/ExactPoint3.cs", "math/ExactPredicates.cs", "math/AdaptivePredicates.cs"))
 
@@ -527,9 +543,13 @@ class SelectShards(unittest.TestCase):
         # 3.0 process (README): scheduled full runs on master in two groups, no full run on a PR, runs on master never cancel
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             wf = f.read()
-        self.assertEqual(2, wf.count("cron:"))
-        self.assertIn("cron: '17 19 * * 1-6'", wf)                  # nightly group, Monday to Saturday
-        self.assertIn("cron: '17 19 * * 0'", wf)                    # weekly group, Sunday
+        # (owner 2026-12-03: milestone runs on master by dispatch only; no scheduled run, no PR run without the label `mutation`)
+        self.assertEqual(0, wf.count("cron:"))
+        self.assertNotIn("\n  schedule:\n", wf)
+        self.assertIn("id: prgate", wf)
+        self.assertIn("grep -qx mutation", wf)
+        self.assertIn("if: steps.prgate.outputs.run == 'true'", wf)
+        self.assertIn('if [ "$PRGATE" = false ]; then', wf)
         self.assertIn('if [ "$SCHEDULE" = "17 19 * * 0" ]; then SHARDS=weekly; else SHARDS=nightly; fi', wf)
         # a group per kind of run on master (a pending dispatch must not be replaced by a scheduled run), cancel only for PRs
         self.assertIn("group: mutation-${{ github.event_name == 'pull_request' && github.ref || github.event_name }}", wf)
@@ -561,7 +581,7 @@ class SelectShards(unittest.TestCase):
         self.assertEqual(15, len({n for n in nightly if n.startswith("rounding-")}))
         self.assertEqual(28, len(nightly))
         self.assertIn("arithmetic", weekly)
-        self.assertTrue({"geodesic-1", "geodesic-2", "hausdorff", "planar", "fixed", "generated"} <= weekly)
+        self.assertTrue({"geodesic-1", "geodesic-2", "geodesic-polyhedral-1", "geodesic-polyhedral-2", "geodesic-polyhedral-3", "geodesic-polyhedral-4", "geodesic-polyhedral-5", "hausdorff", "planar", "fixed", "generated"} <= weekly)
         self.assertEqual(set(BO), expand_only("boolean-*", names))
         self.assertEqual({"planar", "boolean-2"}, expand_only("planar, boolean-2", names))
         with self.assertRaises(ValueError):
@@ -595,7 +615,7 @@ class SelectShards(unittest.TestCase):
         self.assertRegex(on, r"types: \[[^\]]*\bconverted_to_draft\b")
         self.assertNotIn("branches:", on)                       # no branch filter: every PR is checked
         self.assertNotIn("paths-ignore", on)
-        self.assertIn("schedule:", on)
+        self.assertNotIn("schedule:", on)                       # (owner 2026-12-03: milestone runs by dispatch only)
         self.assertIn("workflow_dispatch:", on)
         # (a scheduled or dispatched run is never cancelled by another one: the late cron would cancel the dispatched full run)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", wf)
@@ -651,7 +671,7 @@ class SelectShards(unittest.TestCase):
         # removing the tooling from the trigger paths is a harmless edit for the selection, so it must be caught here (review of #278)
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        block = workflow[workflow.index("paths:"):workflow.index("schedule:")]
+        block = workflow[workflow.index("paths:"):workflow.index("workflow_dispatch:")]
         patterns = re.findall(r"- '([^']+)'", block)
         for path in ALWAYS | {"tests/mutation/select_shards.py"}:
             self.assertTrue(any(fnmatch.fnmatch(path, p) for p in patterns), path)
@@ -954,7 +974,7 @@ class PullRequestSelection(unittest.TestCase):
         # (so a PR that changes an exact file without a shard still starts the `changes` job and gets the notice)
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        block = workflow[workflow.index("paths:"):workflow.index("schedule:")]
+        block = workflow[workflow.index("paths:"):workflow.index("workflow_dispatch:")]
         patterns = re.findall(r"- '([^']+)'", block)
         from select_shards import exact_globs
         for g in exact_globs():

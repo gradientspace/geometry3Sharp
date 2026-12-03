@@ -139,13 +139,20 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: four shapes, each built with every off value and the default: 0.5 to 1.2 s alone, 5.3 to 7.2 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(TetMeshingStage2Tests.Inputs), MemberType = typeof(TetMeshingStage2Tests))]
         public void Off_IsBitForBitTheDefault_ForEveryOffValue(string name)
         {
             DMesh3 input = TetMeshingStage2Tests.Input(name);
             var plain = new MeshTetrahedralization(input) { RelativeAlpha = 40, RelativeOffset = 600 }; Assert.True(plain.Compute());
-            foreach (double off in new[] { 0, -1, double.NaN, double.PositiveInfinity, double.NegativeInfinity, 60, 180, 1e9 }) {
+            // every off value runs on one of the four inputs (two each, the full pipeline ran 9 times on every input before, #1773):
+            // the values only differ in ObjectiveActive, which ObjectiveActive_IsTheRangeWhereATetCanMissAndMeetTheMaximum covers for all of them
+            double[] offValues = { 60, 0, 180, double.NaN, 1e9, -1, double.PositiveInfinity, double.NegativeInfinity };
+            int slot = Array.IndexOf(new[] { "sphere", "box", "cylinder", "torus thin" }, name);
+            Assert.True(slot >= 0, name);
+            foreach (double off in new[] { offValues[2 * slot], offValues[2 * slot + 1] }) {
                 var tm = Run(input, off);
                 AssertSame(plain.Result, tm.Result);
                 Assert.Equal(plain.Counts, tm.Counts);

@@ -55,6 +55,7 @@ namespace Meshing2Acceptance
                 if (input.Conforming) throw new InvalidOperationException("the constrained quality mode contradicts conforming");
                 sb.Append("mode constrained\n");
             }
+            if (input.MaxAngleDeg != null) sb.Append("max_angle_deg ").Append(Token(input.MaxAngleDeg.Value)).Append('\n');
             if (input.WedgeTolerance != 0) {
                 if (double.IsNaN(input.WedgeTolerance) || !(input.WedgeTolerance > 0) || double.IsInfinity(input.WedgeTolerance))
                     throw new InvalidOperationException("wedge_tolerance must be non-negative and finite");
@@ -173,6 +174,10 @@ namespace Meshing2Acceptance
                 if (mode.Length != 2 || mode[1] != "constrained") throw new FormatException("mode: expected \"mode constrained\", got: " + string.Join(" ", mode));
                 if (input.Conforming) throw new FormatException("mode constrained contradicts conforming 1");
                 input.ConstrainedQuality = true;
+            }
+            if (r.TryOptional("max_angle_deg", out var mx)) {
+                if (mx.Length != 2) throw new FormatException("max_angle_deg: expected 1 value, got: " + string.Join(" ", mx));
+                input.MaxAngleDeg = ParseCoordinate(mx[1]);
             }
             if (r.TryOptional("wedge_tolerance", out var wt)) {
                 if (wt.Length != 2) throw new FormatException("wedge_tolerance: expected 1 value, got: " + string.Join(" ", wt));

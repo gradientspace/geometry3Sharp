@@ -90,6 +90,7 @@ namespace geometry3Sharp.Tests
             return inBand;
         }
 
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Fact]
         public void FlatTerrain_TheBandIsToleranceOverTheSlope()
         {

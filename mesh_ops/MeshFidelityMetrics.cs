@@ -170,7 +170,10 @@ namespace gs
         /// cavity; orient the reference first if that is wanted, eg WindingContouring.OrientedCopy) and of the mesh,
         /// and the parts of the reference's solid missing in the mesh and the mesh's solid not in the reference, relative
         /// to the reference's solid. NaN (all three) if the reference encloses no volume (eg an open sheet); 0 (missing and
-        /// extra NaN) if its solid is too small to be hit by the samples
+        /// extra NaN) if its solid is too small to be hit by the samples. If the reference so reversed has no solid although it
+        /// has closed components of nonzero volume that no open body encloses (far open parts can decide the sign of the whole and turn the
+        /// closed solids inside out, #1932), the IoUs stay NaN (the mesh's extra volume is not judged against the closed components alone) but
+        /// VolumeMissing is the share of the closed components' solid (MeshRepairMetrics.ClosedReference, from the reference itself, not its reversed copy) that the mesh lacks
         /// </summary>
         public double VolumeIoU = double.NaN, VolumeMissing = double.NaN, VolumeExtra = double.NaN;
         /// <summary>
@@ -420,14 +423,12 @@ namespace gs
         }
 
         // VolumeIoU (solid of the whole reference) and OuterVolumeIoU (solid of its outer faces) against the mesh's solid;
-        // the reference reversed as a whole if its signed volume is negative (relative to the center of its triangles' bounds,
-        // as WindingContouring.OrientedCopy decides it for a mesh without unused vertices: for an open reference the sign
-        // depends on that point, and near zero it can change with rounding)
+        // the reference reversed as a whole if WindingContouring.InsideOutAsAWhole says so, as OrientedCopy decides it (#1994): by the signed volume with the open
+        // boundary loops capped by a fan, which does not depend on the origin; a volume within the rounding of its sum (a flat sheet) leaves the orientation as given
         void volume_ious(DMesh3 reference, DMesh3 mesh, Surface meshSurface, double size, double degenerateArea)
         {
             DMesh3 oriented = reference;
-            Vector3d bc = MeshRepairMetrics.TriangleBounds(reference).Center;
-            if (MeshMeasurements.VolumeArea(reference, reference.TriangleIndices(), (vid) => reference.GetVertex(vid) - bc).x < 0) {
+            if (WindingContouring.InsideOutAsAWhole(reference)) {
                 oriented = new DMesh3(reference, false, MeshComponents.None);
                 oriented.ReverseOrientation(false);
             }
@@ -441,6 +442,20 @@ namespace gs
             // answers are taken from the first)
             var meshInside = new MeshRepairMetrics.InsideCache();
             VolumeIoU = iou(oriented, inRef, mesh, inMesh, serial, meshInside, out VolumeMissing, out VolumeExtra);
+            if (double.IsNaN(VolumeIoU)) {
+                // no solid in the oriented reference, but closed parts that no open body encloses (turned inside out by the reversal of the
+                // whole, #1932): VolumeMissing is what the mesh lacks of their solid (the reference itself, not its reversed copy, MeshRepairMetrics.ClosedReference).
+                // The IoUs stay NaN: extra volume of the mesh is not judged against those parts alone (open parts of the reference may be closed in it)
+                DMesh3 closed = MeshRepairMetrics.ClosedReference(reference);
+                if (closed != null) {
+                    var closedTree = new DMeshAABBTree3(closed, true);
+                    closedTree.FastWindingNumber(Vector3d.Zero);
+                    Func<Vector3d, bool> inClosed = (p) => closedTree.FastWindingNumber(p) > 0.5;
+                    double share = MeshRepairMetrics.missing_share(inClosed, MeshRepairMetrics.closed_region(closed), inMesh, VolumeSamples, Seed, serial, double.NaN, 0);
+                    if (double.IsNaN(share) == false)
+                        VolumeMissing = share;
+                }
+            }
             if (OuterSurface == false)
                 return;
             double outerArea;

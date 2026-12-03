@@ -612,6 +612,18 @@ class Program
         r["wrap_alpha"] = wrap.UsedAlpha;
         r["wrap_offset"] = wrap.UsedOffset;
         r["wrap_counts"] = wrap.Counts;
+        if (wrap.SnapReport != null) {
+            var sr = wrap.SnapReport;
+            r["snap_vertices"] = sr.Vertices; r["snap_moved_fully"] = sr.MovedFully; r["snap_moved_partly"] = sr.MovedPartly;
+            r["snap_not_moved"] = sr.NotMoved; r["snap_refused_intersection"] = sr.RefusedIntersection;
+            r["snap_refused_flip"] = sr.RefusedFlip; r["snap_refused_degenerate"] = sr.RefusedDegenerate;
+            double diag = MeshRepairMetrics.TriangleBounds(input).DiagonalLength;
+            r["snap_hd_lower_rel"] = sr.HausdorffLower / diag; r["snap_hd_upper_rel"] = sr.HausdorffUpper / diag;
+            r["snap_hd_converged"] = sr.HausdorffConverged;
+            r["snap_min_angle"] = sr.MinAngleDegrees; r["snap_max_angle"] = sr.MaxAngleDegrees;
+            r["snap_below5"] = sr.ShareBelow5Degrees; r["snap_above170"] = sr.ShareAbove170Degrees;
+            r["snap_not_clean"] = MeshRobustRepair.NotCleanReason(wrap.Result);
+        }
         r["wrap_phases"] = wrap.PhaseMilliseconds;
         return wrap.Result ?? new DMesh3();
     }
@@ -659,6 +671,9 @@ class Program
         if (coarsenCap != null) wrap.MaxAlphaCoarsening = double.Parse(coarsenCap, inv);
         // BENCH_WRAP_PULL=1: MeshAlphaWrap.PullPinchPoints (the quality-aware manifold step, docs/design/ALPHA_WRAP_MANIFOLD_QUALITY.md)
         if (Environment.GetEnvironmentVariable("BENCH_WRAP_PULL") == "1") wrap.PullPinchPoints = true;
+        // BENCH_WRAP_SNAP=1: MeshAlphaWrap.SnapToInput (#1478, the opt-in snap back onto the input, with its certified Hausdorff report)
+        bool snap = Environment.GetEnvironmentVariable("BENCH_WRAP_SNAP") == "1";
+        if (snap) wrap.SnapToInput = true;
         wrap.Compute();
         long wrapMs = sw.ElapsedMilliseconds;
         r["wrap_ms"] = wrapMs;
@@ -671,6 +686,18 @@ class Program
         r["wrap_estimate"] = wrap.EstimatedTriangles;
         r["wrap_coarsening"] = wrap.AlphaCoarsening;
         r["wrap_counts"] = wrap.Counts;
+        if (wrap.SnapReport != null) {
+            var sr = wrap.SnapReport;
+            r["snap_vertices"] = sr.Vertices; r["snap_moved_fully"] = sr.MovedFully; r["snap_moved_partly"] = sr.MovedPartly;
+            r["snap_not_moved"] = sr.NotMoved; r["snap_refused_intersection"] = sr.RefusedIntersection;
+            r["snap_refused_flip"] = sr.RefusedFlip; r["snap_refused_degenerate"] = sr.RefusedDegenerate;
+            double diag = MeshRepairMetrics.TriangleBounds(input).DiagonalLength;
+            r["snap_hd_lower_rel"] = sr.HausdorffLower / diag; r["snap_hd_upper_rel"] = sr.HausdorffUpper / diag;
+            r["snap_hd_converged"] = sr.HausdorffConverged;
+            r["snap_min_angle"] = sr.MinAngleDegrees; r["snap_max_angle"] = sr.MaxAngleDegrees;
+            r["snap_below5"] = sr.ShareBelow5Degrees; r["snap_above170"] = sr.ShareAbove170Degrees;
+            r["snap_not_clean"] = MeshRobustRepair.NotCleanReason(wrap.Result);
+        }
         foreach (var kv in wrap.PhaseMilliseconds) phases[kv.Key.StartsWith("wrap") ? kv.Key : "wrap." + kv.Key] = kv.Value;
         DMesh3 raw = wrap.Result;
         if (raw == null || raw.TriangleCount == 0 || (wrap.Status != MeshAlphaWrap.WrapStatus.Success && wrap.Status != MeshAlphaWrap.WrapStatus.PointLimitReached)) {
@@ -688,7 +715,9 @@ class Program
             raw = new DMesh3(fp.Mesh, true);
         }
         DMesh3 result = raw;
-        if (Environment.GetEnvironmentVariable("BENCH_WRAP_SIMPLIFY") != "0") {
+        // (not the snapped wrap: the simplification keeps clear of the input, which the snapped result touches at every moved vertex; the
+        // snap's result is the pipeline's result, measured as it is)
+        if (Environment.GetEnvironmentVariable("BENCH_WRAP_SIMPLIFY") != "0" && !snap) {
             var sp = new System.Collections.Generic.Dictionary<string, long>();
             long t0 = sw.ElapsedMilliseconds;
             // (with the wrap's input as KeepClearOf, as MeshRobustRepair.simplify_wrap does since the contact fix; BENCH_WRAP_THREADS:

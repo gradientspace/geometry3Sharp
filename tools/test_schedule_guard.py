@@ -180,7 +180,11 @@ class Wiring(unittest.TestCase):
             self.assertIn("python3 tools/schedule_guard.py --workflow " + name, text, name)
             self.assertIn("--branch \"$BRANCH\" --default-branch \"$DEFAULT_BRANCH\"", text, name)
             self.assertIn("github.event.repository.default_branch || 'master'", text, name + ": a schedule payload has no repository")
-            self.assertIn("cron:", text, name + ": the cron line stays as the fallback")
+            if name == "mutation.yml":
+                # (owner 2026-12-03: milestone runs by dispatch only; the guard still keeps two dispatches of a day apart)
+                self.assertNotIn("cron:", text, name)
+            else:
+                self.assertIn("cron:", text, name + ": the cron line stays as the fallback")
             self.assertIn("workflow_dispatch:", text, name)
             self.assertRegex(text, r"force:\n\s+description:", name + ": force input")
             self.assertNotIn("run-name:", text, name + ": custom runs are marked by the guard step name, not by a run-name")

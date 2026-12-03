@@ -51,6 +51,7 @@ namespace g3cli.Tests
 
         // ---- mesh2d ----
 
+        // Guide claim: meshing-2d-and-tet#quality-meshing
         [Fact]
         public void Mesh2d_SquareWithHole_MeetsTheQualityBounds()
         {

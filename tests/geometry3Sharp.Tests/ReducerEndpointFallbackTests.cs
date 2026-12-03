@@ -109,6 +109,7 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> off (the default): the old pass bit for bit (digests of the pass before the option existed), and an explicit false is the default </summary>
+        // Guide claim: remeshing-and-deformation#reducer
         [Fact]
         public void Off_IsTheOldPass_BitForBit()
         {

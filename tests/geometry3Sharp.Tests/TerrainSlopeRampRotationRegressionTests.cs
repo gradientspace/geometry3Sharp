@@ -82,7 +82,6 @@ namespace geometry3Sharp.Tests
         [InlineData(177, false)]
         [InlineData(234, false)]
         [InlineData(238, false)]
-        [InlineData(278, false)]
         public void AroundCorner_RotatedWithSliverStrips_Succeeds(int degrees, bool tinyTriangles) { SliverStripsSucceed(degrees, tinyTriangles); }
 
         // (Slow: these four run three or four realizations each, 2.5-4.5 s alone, 5-8 s on a loaded runner; under 10 s)
@@ -91,6 +90,7 @@ namespace geometry3Sharp.Tests
         [InlineData(236, false)]
         [InlineData(244, false)]
         [InlineData(291, false)]
+        [InlineData(278, false)]      // (2.7 s alone, 5.7 s in the full run, #1928)
         public void AroundCorner_RotatedWithSliverStrips_SlowSucceeds(int degrees, bool tinyTriangles) { SliverStripsSucceed(degrees, tinyTriangles); }
 
         static void SliverStripsSucceed(int degrees, bool tinyTriangles)
@@ -253,6 +253,8 @@ namespace geometry3Sharp.Tests
         }
 
         // the strict realization with its sliver bound and strips (119 degrees): the 2^k frames give the identity's result, scaled, bit for bit
+        // Slow: each row one design in its frame against the shared identity design, 1.9 s alone, 3.5 s for the row that makes the shared one (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.NamesExceptExtremeFrame), MemberType = typeof(Similarity))]
         public void SliverStrips_Similarities(string name)
@@ -261,10 +263,15 @@ namespace geometry3Sharp.Tests
             if (s.IsExact == false) return;       // (only the 2^k frames repeat the identity's result bit for bit; the others are covered by the identity frame's tests above)
             var d = Make(119, s);
             Assert.True(d.Compute(), d.Status + " " + d.Message);
+            Assert.Equal("", Invariance.Difference(SliverReference.Value.SlopeSurface, Invariance.MappedBack(d.SlopeSurface, s)));
+        }
+
+        // the identity's result of the rows above, made once (each row made it again: two designs a row, 3.2-4.1 s alone, #1928)
+        static readonly Lazy<TerrainSlopeDesign> SliverReference = new Lazy<TerrainSlopeDesign>(() => {
             var r = Make(119);
             Assert.True(r.Compute(), r.Message);
-            Assert.Equal("", Invariance.Difference(r.SlopeSurface, Invariance.MappedBack(d.SlopeSurface, s)));
-        }
+            return r;
+        });
 
         static readonly Lazy<TerrainSlopeDesign> Reference = new Lazy<TerrainSlopeDesign>(() => {
             var d = Make(127);
@@ -272,6 +279,8 @@ namespace geometry3Sharp.Tests
             return d;
         });
 
+        // Slow: three designs of 271 degrees (fresh, again on the instance, fresh), 3.9 s alone; nothing to share (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Reuse_AndDeterminism()
         {

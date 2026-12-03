@@ -370,8 +370,9 @@ namespace geometry3Sharp.Tests
             input.AppendVertex(new Vector3d(100, 100, 100));
             DMesh3 result = Box(Vector3d.Zero, Vector3d.One);
             double missing, extra, iou;
-            Assert.True(MeshRepairMetrics.VolumeIoU(input, result, out missing, out extra) > 0.999);
-            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.99, out iou));
+            // (20,000 samples, not the default 100,000: the sampling in the bounds of the unused vertex would still miss both solids, 5 times cheaper, #1773)
+            Assert.True(MeshRepairMetrics.VolumeIoU(input, result, out missing, out extra, 20000) > 0.999);
+            Assert.True(MeshRepairMetrics.VolumeIoUAtLeast(input, result, 0.99, out iou, 20000));
             Assert.True(iou > 0.99);
             // shifted by a tenth: detected
             DMesh3 shifted = Box(new Vector3d(0.1, 0, 0), new Vector3d(1.1, 1, 1));

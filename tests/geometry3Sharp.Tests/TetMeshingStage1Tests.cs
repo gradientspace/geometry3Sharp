@@ -52,6 +52,7 @@ namespace geometry3Sharp.Tests
             return n;
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Theory]
         [MemberData(nameof(Inputs))]
         public void Result_IsValid_BoundedByTheWrap_AndMeetsTheBoundsOutsideTheCountedTets(string name)

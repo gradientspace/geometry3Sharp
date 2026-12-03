@@ -262,6 +262,11 @@ clean in 283 of 283 configurations here), (b) the angle floors can be kept (not 
 at bridged concavities (Hausdorff unchanged on the 31 Thingi10K meshes at the median, 8.9e-3 -> 8.4e-3 on the L-shape), so for the owner's observation (never equal to a clean input) the answer is: the typical surface yes
 (p50 reaches 1e-9), the worst point no.
 
+**Decision and build (2026-11-26 / 2026-11-30, #1478):** A1 go; criterion (b) was measured on the 66 procedural configurations (`snaplib` mode of the probe): per-triangle angle floors as in the
+feature pass move a median of 86 % of the vertices fully (19 of 66 at 95 % or more), global floors 96.8 % (45 of 66), no floors 98.4 % (58 of 66), so (b) fails for floors; the owner chose
+A1 without angle floors, the angle quality reported as a measurement (`MeshAlphaWrap.SnapToInput`, guide "Snap back onto the input"). The cause is geometric: the wrap's rounding strip at a sharp
+convex edge must collapse onto the edge. Criterion (a) on an 800-mesh run was not repeated.
+
 B1: **no-go now.** Go criterion for a later look: a corpus in which `MeshRobustRepair` loses more than 5 % of the area on at least 5 % of the open meshes with holes that a cap could fix (here 5 of 21 meshes lose it, but those are
 `ExactResolve` / `Solidify` cases, not caps; B2 first decides whether they are a hole problem at all). A prototype of B was not built: the measurement does not support it.
 

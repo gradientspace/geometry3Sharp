@@ -354,6 +354,7 @@ namespace geometry3Sharp.Tests
         /// Every zip entry of a written package carries 1980-01-01 00:00:00 (DOS date 0x0021, time 0), not the time of the write: the
         /// time stamp fields are read from the raw headers, so the test does not depend on the clock, and through ZipArchive.
         /// </summary>
+        // Guide claim: file-formats#precision
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

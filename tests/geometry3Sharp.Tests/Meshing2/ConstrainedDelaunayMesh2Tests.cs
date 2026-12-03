@@ -183,6 +183,7 @@ namespace geometry3Sharp.Tests
             return m.IsZero ? BigInteger.Zero : m << (e - emin);
         }
 
+        // Guide claim: meshing-2d-and-tet#delaunay
         [Fact]
         public void Intersection_IsTheExactCrossingRounded()
         {

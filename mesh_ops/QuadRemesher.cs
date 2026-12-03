@@ -11,17 +11,25 @@ namespace gs
     public enum QuadRemeshStatus
     {
         Success = 0,
-        /// <summary> no mesh, a TargetEdgeLength that is not positive and finite, invalid CreaseAngleDegrees, or incompatible options </summary>
+        /// <summary>
+        /// no mesh, a TargetEdgeLength that is not positive and finite, invalid CreaseAngleDegrees, an invalid option (MaxFaceSides below 3,
+        /// Sweeps negative, MiddleRegularization below 1e-6 or NaN, MismatchLimit or CollapseLength negative or NaN, SizeAdaptationMinGain NaN),
+        /// a Field of a mesh with other vertex ids or triangles, or incompatible options; Error names the cause
+        /// </summary>
         InvalidInput = 1,
-        /// <summary> the cross field failed (see FieldStatus: InvalidMesh, NotManifold, SolverFailed) </summary>
+        /// <summary> the cross field failed (see FieldStatus: InvalidMesh, NotManifold, SolverFailed, InvalidInput), or a given Field was not computed successfully (FieldStatus is its Status, NotComputed if Compute() was not called) </summary>
         FieldFailed = 2,
         /// <summary> the position field failed </summary>
         PositionFieldFailed = 3,
         /// <summary>
         /// the extraction found no face (the target edge length is far above or far below the size of the mesh edges), or the input is
-        /// closed and the extracted faces do not close up (a face was dropped; Result is then the open mesh, for diagnosis, and Error says so)
+        /// closed and the extracted faces do not close up (a face was dropped; Result is then the open mesh, for diagnosis, and Error says so), or
+        /// the input is open and the extracted faces cover less than QuadRemesher.MinOpenCoverage of its total area (#2063; Result is then those faces,
+        /// for diagnosis, and Error says so)
         /// </summary>
-        NoFaces = 4
+        NoFaces = 4,
+        /// <summary> Compute() has not run (the initial value; also left by a Compute() that threw) </summary>
+        NotComputed = 5
     }
 
     /// <summary> QuadRemesher.SizeAdaptation: what the position field may vary to close up the lattice on a curved surface (IntegrableFrames). </summary>
@@ -64,10 +72,15 @@ namespace gs
     /// mesh), neighbours with lattice points one step apart become an edge of the polygon graph, and the faces are traced in the
     /// tangent planes. See Cleanup for the repairs that follow.
     ///
-    /// Coarse input (#1797): the extraction needs mesh edges well below TargetEdgeLength. A closed input whose run gives no face or a result
-    /// with a boundary (eg the long triangles of a cap fan or of a Boolean result) is run once more on a copy refined by midpoint splits to
-    /// edges of at most half the target; a closed input whose result still has a boundary reports NoFaces. So Success on a closed input means a
-    /// closed result. An input whose first run is closed, and an open input, are not refined (the same result bit for bit as before).
+    /// Coarse input (#1797): the extraction needs mesh edges well below TargetEdgeLength. When Field and Frames are both null, a closed input
+    /// whose run gives no face or a result with a boundary (eg the long triangles of a cap fan or of a Boolean result) is run once more on a copy
+    /// refined by midpoint splits to edges of at most half the target. A supplied Field or Frames belongs to the input mesh and prevents the retry.
+    /// If that run reports NoFaces on a closed input, use a finer mesh or leave both Field and Frames null to allow the retry. A closed input
+    /// whose result still has a boundary reports NoFaces. So Success on a closed input means a closed result.
+    /// An open input (#2063) whose run gives no face, or faces that cover less than 0.9 of a component of it, is run once more
+    /// the same way (the run that covers more is kept); if the faces cover less than MinOpenCoverage of its total area, the status is NoFaces.
+    /// So Success on an open input means faces over at least half of it (a small component may stay uncovered). An
+    /// input whose first run is closed, and an open input whose first run covers it, are not refined (the same result bit for bit as before).
     ///
     /// Input: a manifold triangle mesh (open boundaries — and, when PreserveCreases is true, sharp interior creases above
     /// CreaseAngleDegrees — are lattice constraints, see PositionField) and TargetEdgeLength, the edge length of the quads.
@@ -87,7 +100,11 @@ namespace gs
     public class QuadRemesher
     {
         public DMesh3 Mesh;
-        /// <summary> optional: a computed cross field of Mesh </summary>
+        /// <summary>
+        /// optional: a computed cross field of Mesh or of a copy of it. One that was not computed successfully is FieldFailed; one whose mesh
+        /// has other vertex ids or other triangles (ids and vertex indices), or no mesh, is InvalidInput. The positions are not compared: a
+        /// copy with moved vertices carries the field. A supplied field disables the refined-copy retry for coarse inputs (#1797).
+        /// </summary>
         public CrossField Field;
         /// <summary> the edge length of the quads </summary>
         public double TargetEdgeLength = 0;
@@ -151,7 +168,7 @@ namespace gs
         /// <summary>
         /// optional: an IntegrableFrames for its solver settings (Iterations, Damping, BoundarySpacingWeight, SizeWeight, ...); the remesher sets
         /// its Mesh, Field, TargetEdgeLength, UseRotation (from SizeAdaptation) and SizeFunction and computes it, so after Compute() it holds
-        /// the spacing, the rotation and the curl
+        /// the spacing, the rotation and the curl. A supplied Frames instance disables the refined-copy retry for coarse inputs (#1797).
         /// </summary>
         public IntegrableFrames Frames;
         /// <summary> the size field is applied only if the curl (IntegrableFrames.CurlAfter) is at most (1 - this) times CurlBefore </summary>
@@ -163,8 +180,8 @@ namespace gs
         internal int ChunkSize = 512;
 
         /// <summary>
-        /// test hook: false gives the behaviour before #1797 (no second run on a refined copy, and a closed input whose result has a boundary
-        /// reports Success; see Compute()), for the tests that compare the extraction with and without its other repairs. Of the last Compute():
+        /// test hook: false gives the behaviour before #1797 and #2063 (no second run on a refined copy, a closed input whose result has a
+        /// boundary and an open input whose faces cover little of it report Success; see Compute()), for the tests that compare the extraction with and without its other repairs. Of the last Compute():
         /// the number of midpoint splits of the refined copy (0: the result is the run on the input as it is)
         /// </summary>
         internal bool ClosedOutputGuard = true;
@@ -208,9 +225,11 @@ namespace gs
         internal PureQuadStatus PureQuadFirstStatus = PureQuadStatus.NotRequested;
         internal bool PureQuadRetried;
 
-        public QuadRemeshStatus Status = QuadRemeshStatus.Success;
+        /// <summary> the status of the last Compute(); NotComputed before the first (it started as Success, #1786) </summary>
+        public QuadRemeshStatus Status = QuadRemeshStatus.NotComputed;
         public string Error;
-        public CrossFieldStatus FieldStatus = CrossFieldStatus.Success;
+        /// <summary> the status of the cross field of the last Compute(); NotComputed if no field was computed or given (a run refused before it) </summary>
+        public CrossFieldStatus FieldStatus = CrossFieldStatus.NotComputed;
         public DPolyMesh Result;
         /// <summary> seconds of the last Compute(): the cross field (0 if given), the position field, the extraction with its cleanup </summary>
         public double FieldSeconds, PositionSeconds, ExtractSeconds;
@@ -238,8 +257,14 @@ namespace gs
         /// a target far below the mesh size stays the NoFaces of the first run). The second run is used if it is a success with a closed result
         /// (or the first run had none); then Positions and the pure-quad repair refer to that copy, and the stage times are those of both runs.
         /// If the result of a closed input still has a boundary, Status is NoFaces with the open mesh in Result. "Closed" means every edge of the
-        /// input has two triangles (a mesh with one open component is not closed, and is not guarded) and the result has no boundary edge (its
-        /// manifoldness is not judged). The caller's Mesh is never modified.
+        /// input has two triangles (a mesh with one open component is not closed) and the result has no boundary edge (its manifoldness is not
+        /// judged).
+        /// An open input (#2063) is guarded by the area its faces cover (Coverage: per connected component of the input, the area of the faces
+        /// nearest to it over its area, the least over the components; a ratio, so the same at every scale): a run that gives NoFaces or a
+        /// coverage below OpenRetryCoverage (0.9) is run once more on the refined copy, under the same conditions (RefinedCopy makes no copy
+        /// without an edge above half the target or above its size budget: then there is no second run), and the second run is used if it is a
+        /// success that covers more (or the first run had no result). If the total coverage of an open input (area-weighted over its components)
+        /// is below MinOpenCoverage (0.5), Status is NoFaces with those faces in Result. The caller's Mesh is never modified.
         /// </summary>
         public QuadRemeshStatus Compute()
         {
@@ -288,7 +313,7 @@ namespace gs
         // the state of a run that has not started (every result field of the last Compute)
         void ResetResults()
         {
-            Status = QuadRemeshStatus.Success; Error = null; FieldStatus = CrossFieldStatus.Success; Result = null; Positions = null;
+            Status = QuadRemeshStatus.NotComputed; Error = null; FieldStatus = CrossFieldStatus.NotComputed; Result = null; Positions = null;
             FieldSeconds = PositionSeconds = ExtractSeconds = 0;
             CollapsedEdges = RemovedValence2 = DroppedFaces = 0;
             SizeAdaptationApplied = false; CurlBefore = CurlAfter = SizeSeconds = 0; MinSpacing = MaxSpacing = 1;
@@ -304,6 +329,13 @@ namespace gs
             if (!(CornerAngleDegrees >= 0 && CornerAngleDegrees <= 180)) return Fail(QuadRemeshStatus.InvalidInput, "CornerAngleDegrees must be in [0, 180]");
             if (!(CurvatureAlignment >= 0) || double.IsInfinity(CurvatureAlignment)) return Fail(QuadRemeshStatus.InvalidInput, "CurvatureAlignment must be non-negative and finite");
             if (!(CreaseAngleDegrees >= 0 && CreaseAngleDegrees <= 180)) return Fail(QuadRemeshStatus.InvalidInput, "CreaseAngleDegrees must be in [0, 180]");
+            // the options that otherwise fail later with another cause or change the result silently (#1786)
+            if (MaxFaceSides < 3) return Fail(QuadRemeshStatus.InvalidInput, "MaxFaceSides must be at least 3");
+            if (Sweeps < 0) return Fail(QuadRemeshStatus.InvalidInput, "Sweeps must not be negative");
+            if (!(MiddleRegularization >= 1e-6)) return Fail(QuadRemeshStatus.InvalidInput, "MiddleRegularization must be at least 1e-6");
+            if (!(MismatchLimit >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "MismatchLimit must be non-negative (NaN turned the filter off)");
+            if (!(CollapseLength >= 0)) return Fail(QuadRemeshStatus.InvalidInput, "CollapseLength must be non-negative");
+            if (double.IsNaN(SizeAdaptationMinGain)) return Fail(QuadRemeshStatus.InvalidInput, "SizeAdaptationMinGain is NaN (it never applied the size field)");
             if (PreserveCreases && PureQuads) return Fail(QuadRemeshStatus.InvalidInput, "PreserveCreases and PureQuads cannot be combined (the pure-quad repair does not keep the feature curves)");
             if (SizeAdaptation != SizeAdaptationMode.Off) {
                 if (SizeAdaptation != SizeAdaptationMode.Scale && SizeAdaptation != SizeAdaptationMode.ScaleAndRotation) return Fail(QuadRemeshStatus.InvalidInput, "unknown SizeAdaptation");
@@ -316,7 +348,19 @@ namespace gs
             DMesh3 caller = Mesh;
             bool closed = caller.IsClosed();
             ComputeStages();
-            if (ClosedOutputGuard && closed && Field == null && Frames == null && (Status == QuadRemeshStatus.NoFaces || (Status == QuadRemeshStatus.Success && HasBoundary(Result)))) {
+            // (#2063: an open input whose faces do not cover it, the same cause, is run once more the same way)
+            bool suppliedFieldOrFrames = Field != null || Frames != null;
+            bool guarded = ClosedOutputGuard && !suppliedFieldOrFrames;
+            // (the first run's coverage: the least over the components, the retry's trigger, and the total, the status's)
+            double firstLeast = 0, firstTotal = 0;
+            if (guarded && !closed && Status == QuadRemeshStatus.Success) firstLeast = Coverage(Result, caller, out firstTotal);
+            bool openShort = !closed && (Status == QuadRemeshStatus.NoFaces || (Status == QuadRemeshStatus.Success && !(firstLeast >= OpenRetryCoverage)));
+            double keptTotal = firstTotal;
+            if (guarded && (closed ? (Status == QuadRemeshStatus.NoFaces || (Status == QuadRemeshStatus.Success && HasBoundary(Result))) : openShort)) {
+                // (a throw in the refinement or the second run leaves NotComputed and no Result, not the first run's status, #1786)
+                QuadRemeshStatus firstStatus = Status; DPolyMesh firstResult = Result;
+                Status = QuadRemeshStatus.NotComputed; Result = null;
+                bool taken = false;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 int splits;
                 DMesh3 fine = RefinedCopy(caller, 0.5 * TargetEdgeLength, out splits);
@@ -327,26 +371,136 @@ namespace gs
                     second.Mesh = fine;
                     second.ResetResults();
                     second.ComputeStages();
-                    // taken if it succeeds and is closed, or if the first run had no result at all (then the backstop judges it)
-                    if (second.Status == QuadRemeshStatus.Success && (!HasBoundary(second.Result) || Result == null)) {
+                    // taken if it succeeds and is closed (an open input: covers more of it than the first run, by the least over the components and
+                    // then by the total, both measured on the caller's mesh as the first run's), or if the first run had no result at all (then the
+                    // backstop judges it)
+                    bool better;
+                    double secondTotal = 0;
+                    if (closed) better = !HasBoundary(second.Result);
+                    else {
+                        double secondLeast = second.Status == QuadRemeshStatus.Success ? Coverage(second.Result, caller, out secondTotal) : 0;
+                        better = secondLeast > firstLeast || (secondLeast == firstLeast && secondTotal > firstTotal);
+                    }
+                    if (second.Status == QuadRemeshStatus.Success && (better || firstResult == null)) {
                         double f = FieldSeconds, ps = PositionSeconds, e = ExtractSeconds;
                         foreach (System.Reflection.FieldInfo fi in typeof(QuadRemesher).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
                             fi.SetValue(this, fi.GetValue(second));
                         Mesh = caller;
                         RefinementSplits = splits;
+                        keptTotal = secondTotal;
                         // the times of both runs (and the refinement) are counted
                         FieldSeconds += f; PositionSeconds += ps; ExtractSeconds += e; RefinementSeconds = refineSeconds;
+                        taken = true;
                     }
                 }
+                if (!taken) { Status = firstStatus; Result = firstResult; }
             }
             // the backstop: a closed input whose result has a boundary (a dropped face or another hole) is not a success
             if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && closed && HasBoundary(Result))
-                return Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up ("
+                Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up ("
                     + PolyMeshMetrics.Compute(Result).BoundaryVertices + " boundary vertices, DroppedFaces " + DroppedFaces + "); Result is the open mesh");
+            if (ClosedOutputGuard && closed && Status == QuadRemeshStatus.NoFaces && suppliedFieldOrFrames)
+                Error += ". The input may be too coarse, and a supplied Field or Frames prevents refinement because it belongs to the input mesh. "
+                    + "Use a finer mesh, or set Field and Frames to null so the remesher can refine a copy (#1797).";
+            // and an open input whose faces cover less than MinOpenCoverage of its total area (#2063; not per component: a small component, eg
+            // a scan's debris island or a narrow strip below the lattice size, may stay uncovered while the rest is remeshed)
+            if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && !closed) {
+                // (the first run's total where it was measured and kept; with a given Field or Frames it was not)
+                double cover = guarded ? keptTotal : 0;
+                if (!guarded) Coverage(Result, caller, out cover);
+                if (!CoversEnough(cover))
+                    return Fail(QuadRemeshStatus.NoFaces, "the input is open and the extracted faces cover " + cover.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)
+                        + " of its area, below MinOpenCoverage " + MinOpenCoverage.ToString(System.Globalization.CultureInfo.InvariantCulture) + " (" + Result.FaceCount + " faces); Result is those faces");
+            }
             return Status;
         }
 
+        // the same vertex ids and the same triangles (ids and vertex indices): a field is indexed by them, so a copy of the mesh (moved
+        // vertices included) can carry it and a mesh with other topology cannot. O(T)
+        static bool SameIndexing(DMesh3 a, DMesh3 b)
+        {
+            if (a.MaxVertexID != b.MaxVertexID || a.VertexCount != b.VertexCount || a.MaxTriangleID != b.MaxTriangleID || a.TriangleCount != b.TriangleCount)
+                return false;
+            for (int v = 0; v < a.MaxVertexID; ++v)
+                if (a.IsVertex(v) != b.IsVertex(v)) return false;
+            for (int t = 0; t < a.MaxTriangleID; ++t) {
+                if (a.IsTriangle(t) != b.IsTriangle(t)) return false;
+                if (a.IsTriangle(t) && a.GetTriangle(t) != b.GetTriangle(t)) return false;
+            }
+            return true;
+        }
+
         static bool HasBoundary(DPolyMesh r) { return r != null && PolyMeshMetrics.Compute(r).BoundaryVertices > 0; }
+
+        /// <summary>
+        /// The least share of an open input's total area that the faces of a Success cover (#2063): one half (area-weighted over the components,
+        /// so a small component below the lattice size may stay uncovered while the rest passes; the retry is triggered per component).
+        /// Derivation: the boundary of an open input is a lattice constraint (PositionField), so a run whose mesh edges are well below the target
+        /// covers the input except for the cells that the boundary cuts, a strip along it; on height grids (flat and curved, 4 to 32 cells
+        /// across) at targets of 0.03 to 0.4 of the side, the run on the refined copy covers 0.99 to 1.0 at every one. A run whose mesh edges
+        /// exceed the target skips lattice lines: 0.004 to 0.77 there (the 8 x 8 grid of #2063: 1 face, 0.4 % of it). Coverage is not a
+        /// separator of the two: a coarse run can cover 0.5 to 0.77, so such a run is retried (below OpenRetryCoverage) and the better run kept.
+        /// The threshold of the status is the bound a result must meet whatever its cause: below half of the surface, the faces are not a
+        /// remeshing of the input, and the failures of #2063 (a few faces where a hundred belong) are far below it.
+        /// </summary>
+        public const double MinOpenCoverage = 0.5;
+
+        /// <summary> the status test of an open input's total coverage: at least MinOpenCoverage; false for NaN </summary>
+        internal static bool CoversEnough(double totalCoverage) { return totalCoverage >= MinOpenCoverage; }
+
+        /// <summary>
+        /// An open input whose first run covers less than this share (of a component, see Compute) is run once more on the refined copy (#2063):
+        /// 0.9, below the 0.97 to 1.0 of the runs whose mesh edges are well below the target (where RefinedCopy makes no copy anyway: no edge
+        /// above half the target) and above the 0.5 to 0.77 of the coarse runs that the refined copy covers (0.99 to 1.0)
+        /// </summary>
+        internal const double OpenRetryCoverage = 0.9;
+
+        /// <summary>
+        /// The share of the mesh's area that the faces cover, the least over the mesh's connected components: per component, the area of the
+        /// faces (each fanned from its first vertex) whose centroid is nearest to a triangle of that component, over the component's area (so a
+        /// component without faces is not hidden by a large one that has them; a component of zero area is not counted). total: the area of
+        /// those faces over the area of the mesh (area-weighted). 0 without a result or area. Ratios of sums of products: the same bits at every
+        /// power-of-two scale
+        /// </summary>
+        internal static double Coverage(DPolyMesh r, DMesh3 mesh, out double total)
+        {
+            total = 0;
+            if (r == null) return 0;
+            var mcc = new MeshConnectedComponents(mesh);
+            mcc.FindConnectedT();
+            int nc = mcc.Count;
+            if (nc == 0) return 0;
+            var compOf = new int[mesh.MaxTriangleID];
+            var meshArea = new double[nc];
+            for (int c = 0; c < nc; ++c)
+                foreach (int t in mcc[c].Indices) { compOf[t] = c; meshArea[c] += mesh.GetTriArea(t); }
+            DMeshAABBTree3 tree = nc > 1 ? new DMeshAABBTree3(mesh, true) : null;
+            var faceArea = new double[nc];
+            for (int f = 0; f < r.FaceCount; ++f) {
+                int n = r.FaceVertexCount(f);
+                Vector3d p0 = r.GetVertex(r.GetFaceVertex(f, 0)), centroid = p0;
+                double a = 0;
+                for (int k = 1; k < n; ++k) {
+                    Vector3d pk = r.GetVertex(r.GetFaceVertex(f, k));
+                    centroid += pk;
+                    if (k + 1 < n) a += 0.5 * (pk - p0).Cross(r.GetVertex(r.GetFaceVertex(f, k + 1)) - p0).Length;
+                }
+                int comp = 0;
+                if (tree != null) {
+                    int t = tree.FindNearestTriangle(centroid / n);
+                    if (t == DMesh3.InvalidID) continue;
+                    comp = compOf[t];
+                }
+                faceArea[comp] += a;
+            }
+            double least = double.MaxValue, faces = 0, all = 0;
+            for (int c = 0; c < nc; ++c) {
+                faces += faceArea[c]; all += meshArea[c];
+                if (meshArea[c] > 0) least = Math.Min(least, faceArea[c] / meshArea[c]);
+            }
+            total = all > 0 ? faces / all : 0;
+            return least == double.MaxValue ? 0 : least;
+        }
 
         /// <summary>
         /// A copy of the mesh whose edges are at most maxEdge long, by midpoint splits (the longest edge first, ties by edge id), or null if
@@ -425,7 +579,12 @@ namespace gs
                 cf.Compute();
                 FieldSeconds = sw.Elapsed.TotalSeconds;
             }
-            if (!cf.Success) { FieldStatus = cf.Status; return Fail(QuadRemeshStatus.FieldFailed, cf.Error); }
+            FieldStatus = cf.Status;
+            if (!cf.Success)
+                return Fail(QuadRemeshStatus.FieldFailed, cf.Status == CrossFieldStatus.NotComputed ? "the given Field was not computed (call its Compute() first)" : cf.Error);
+            // the field is indexed by the vertex ids of its mesh: one of a mesh with other ids or triangles is refused (a copy of Mesh is fine)
+            if (cf.Mesh == null || cf.Mesh != Mesh && !SameIndexing(cf.Mesh, Mesh))
+                return Fail(QuadRemeshStatus.InvalidInput, "Field is a cross field of another mesh (other vertex ids or triangles)");
             var pf = new PositionField(Mesh, cf) {
                 TargetEdgeLength = TargetEdgeLength, Sweeps = Sweeps, Parallel = Parallel, CornerAngleDegrees = CornerAngleDegrees,
                 MiddleRegularization = MiddleRegularization, PreserveCreases = PreserveCreases,
@@ -472,6 +631,7 @@ namespace gs
                 PureQuadAreaRatio = rep.AreaRatio; PureQuadAreaRatioAfterFlow = rep.AreaRatioAfterFlow;
                 if (PureQuadStatus == PureQuadStatus.Success) Result = rep.Result;
             }
+            Status = QuadRemeshStatus.Success;
             return Status;
         }
 

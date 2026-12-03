@@ -242,7 +242,31 @@ namespace Meshing2Acceptance
             return Det4(Row(a), Row(b), Row(c), Row(d)).Sign;
         }
 
-        static BigInteger[] Row(Pt p) => new[] { p.X * p.W, p.Y * p.W, p.X * p.X + p.Y * p.Y, p.W * p.W };
+        /// <summary>The lifted row of p for <see cref="InCircle"/>: (x w, y w, x^2 + y^2, w^2).</summary>
+        public static BigInteger[] Row(Pt p) => new[] { p.X * p.W, p.Y * p.W, p.X * p.X + p.Y * p.Y, p.W * p.W };
+
+        /// <summary>
+        /// The cofactors of the fourth row of the <see cref="InCircle"/> determinant of the counter-clockwise a, b, c: the determinant
+        /// is linear in that row, so with these <c>InCircle(a, b, c, d) == InCircleWith(cof, Row(d))</c> exactly (the same integer
+        /// determinant, expanded along d's row: the terms of <see cref="Det4"/> collected by d's entries). For a pass of one triangle
+        /// against many vertices: 4 products per vertex instead of the whole determinant.
+        /// </summary>
+        public static BigInteger[] InCircleCofactors(Pt a, Pt b, Pt c)
+        {
+            BigInteger[] ra = Row(a), rb = Row(b), rc = Row(c);
+            BigInteger s01 = ra[0] * rb[1] - ra[1] * rb[0], s02 = ra[0] * rb[2] - ra[2] * rb[0], s03 = ra[0] * rb[3] - ra[3] * rb[0];
+            BigInteger s12 = ra[1] * rb[2] - ra[2] * rb[1], s13 = ra[1] * rb[3] - ra[3] * rb[1], s23 = ra[2] * rb[3] - ra[3] * rb[2];
+            return new[] {
+                -s12 * rc[3] + s13 * rc[2] - s23 * rc[1],
+                s02 * rc[3] - s03 * rc[2] + s23 * rc[0],
+                -s01 * rc[3] + s03 * rc[1] - s13 * rc[0],
+                s01 * rc[2] - s02 * rc[1] + s12 * rc[0],
+            };
+        }
+
+        /// <summary>The sign of <see cref="InCircle"/> from the triangle's <see cref="InCircleCofactors"/> and the vertex's <see cref="Row"/>.</summary>
+        public static int InCircleWith(BigInteger[] cofactors, BigInteger[] row) =>
+            (cofactors[0] * row[0] + cofactors[1] * row[1] + cofactors[2] * row[2] + cofactors[3] * row[3]).Sign;
 
         static BigInteger Det4(BigInteger[] a, BigInteger[] b, BigInteger[] c, BigInteger[] d)
         {

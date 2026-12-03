@@ -36,6 +36,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: remeshing-and-deformation#deform
         [Fact]
         public void Translation_WithThreeHandles_PreservesRigidShape()
         {
@@ -135,6 +136,7 @@ namespace geometry3Sharp.Tests
             foreach (int v in mesh.VertexIndices()) Assert.Equal(fresh.Mesh.GetVertex(v), reused.Mesh.GetVertex(v));
         }
 
+        // Guide claim: remeshing-and-deformation#deform
         [Fact]
         public void InvalidHandleAndUnanchoredComponent_AreReported()
         {

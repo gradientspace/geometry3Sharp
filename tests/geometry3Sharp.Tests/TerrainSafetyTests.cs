@@ -281,6 +281,7 @@ namespace geometry3Sharp.Tests
                 }
         }
 
+        // Guide claim: terrain-and-pointclouds#safety-lines
         [Fact]
         public void SafetyLine_Horizontal_NeverInsideTheDistanceByMoreThanTheTolerance()
         {
@@ -334,6 +335,7 @@ namespace geometry3Sharp.Tests
             return best;
         }
 
+        // Guide claim: terrain-and-pointclouds#safety-lines
         [Trait("Category", "Slow")]
         [Fact]
         public void SafetyLine_Guaranteed_OutsideTheDistanceAndCertified()
@@ -363,6 +365,7 @@ namespace geometry3Sharp.Tests
             Assert.True(safety.UsedSteinerPoints > 3);
         }
 
+        // Guide claim: terrain-and-pointclouds#safety-lines
         [Trait("Category", "Slow")]
         [Fact]
         public void SafetyLine_Guaranteed_GapNotCertified()

@@ -20,6 +20,7 @@ namespace g3
         sealed class Loop
         {
             public Action<int> Body;
+            public Action<int, int> Body2;
             public int Count, Chunk;
             public int Next;        // next index to take
             public int Done;        // indices done (or skipped after an exception)
@@ -41,7 +42,8 @@ namespace g3
             Threads = Math.Max(1, threads);
             workers = new Thread[Threads - 1];
             for (int k = 0; k < workers.Length; ++k) {
-                workers[k] = new Thread(work) { IsBackground = true, Name = "g3 WorkerTeam" };
+                int workerId = k + 1;
+                workers[k] = new Thread(() => work(workerId)) { IsBackground = true, Name = "g3 WorkerTeam" };
                 workers[k].Start();
             }
         }
@@ -65,16 +67,34 @@ namespace g3
                 for (int i = 0; i < n; ++i) body(i);
                 return;
             }
-            var loop = new Loop() { Body = body, Count = n, Chunk = Math.Max(1, n / (8 * Threads)) };
+            dispatch(new Loop() { Body = body, Count = n, Chunk = Math.Max(1, n / (8 * Threads)) });
+        }
+
+        /// <summary>
+        /// Like For(n, body), passing the calling thread's stable worker index in [0, Threads) (0 for caller, 1..Threads-1 for workers)
+        /// so callers can index a per-worker scratch array without ThreadLocal or locking.
+        /// </summary>
+        public void For(int n, Action<int, int> body)
+        {
+            if (disposed) throw new ObjectDisposedException(nameof(WorkerTeam));
+            if (workers.Length == 0 || n <= 1) {
+                for (int i = 0; i < n; ++i) body(i, 0);
+                return;
+            }
+            dispatch(new Loop() { Body2 = body, Count = n, Chunk = Math.Max(1, n / (8 * Threads)) });
+        }
+
+        void dispatch(Loop loop)
+        {
             // (a full fence between publishing the loop and reading the sleepers: with a volatile store and load the two could
             // be reordered, and a worker that registered as a sleeper after reading the old loop would miss the pulse. The
             // worker's side is ordered by its Interlocked.Increment before it reads the loop again)
             Interlocked.Exchange(ref current, loop);
             if (Volatile.Read(ref sleepers) > 0)
                 lock (gate) Monitor.PulseAll(gate);
-            run(loop);
+            run(loop, 0);
             int spins = 0;
-            while (Volatile.Read(ref loop.Done) < n) {
+            while (Volatile.Read(ref loop.Done) < loop.Count) {
                 // (a chunk taken by a worker that is still running it; yield the core if that takes long)
                 if (++spins < SpinLimit) Thread.SpinWait(8);
                 else Thread.Yield();
@@ -84,16 +104,23 @@ namespace g3
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e).Throw();
         }
 
-        static void run(Loop loop)
+        static void run(Loop loop, int workerId)
         {
             int n = loop.Count, chunk = loop.Chunk;
+            Action<int> b1 = loop.Body;
+            Action<int, int> b2 = loop.Body2;
             while (true) {
                 int i0 = Interlocked.Add(ref loop.Next, chunk) - chunk;
                 if (i0 >= n) return;
                 int i1 = Math.Min(n, i0 + chunk);
                 try {
-                    if (Volatile.Read(ref loop.Error) == null)
-                        for (int i = i0; i < i1; ++i) loop.Body(i);
+                    if (Volatile.Read(ref loop.Error) == null) {
+                        if (b1 != null) {
+                            for (int i = i0; i < i1; ++i) b1(i);
+                        } else {
+                            for (int i = i0; i < i1; ++i) b2(i, workerId);
+                        }
+                    }
                 } catch (Exception e) {
                     Interlocked.CompareExchange(ref loop.Error, e, null);
                 }
@@ -101,7 +128,7 @@ namespace g3
             }
         }
 
-        void work()
+        void work(int workerId)
         {
             Loop seen = null;
             while (true) {
@@ -125,7 +152,7 @@ namespace g3
                 }
                 if (disposed) return;
                 seen = loop;
-                run(loop);
+                run(loop, workerId);
             }
         }
 

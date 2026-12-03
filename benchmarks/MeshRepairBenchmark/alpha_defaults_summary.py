@@ -17,9 +17,9 @@ import sys
 D = sys.argv[1]
 LIST = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases", "alpha_defaults_list800.txt")
 LABEL = {"A": "A (defaults)", "B": "B (features)", "C": "C (budget 300k)", "D": "D (budget 300k, coarsening <= 1.5)",
-         "E": "E (budget 300k, coarsening <= 1.2)", "F": "F (PullPinchPoints)"}
-# the configurations that were run (B to F may be missing; A is the reference)
-CFG = [c for c in "ABCDEF" if c == "A" or (os.path.exists(os.path.join(D, "raw", c + ".jsonl")) and os.path.getsize(os.path.join(D, "raw", c + ".jsonl")) > 0)]
+         "E": "E (budget 300k, coarsening <= 1.2)", "F": "F (PullPinchPoints)", "G": "G (SnapToInput)"}
+# the configurations that were run (B to G may be missing; A is the reference)
+CFG = [c for c in "ABCDEFG" if c == "A" or (os.path.exists(os.path.join(D, "raw", c + ".jsonl")) and os.path.getsize(os.path.join(D, "raw", c + ".jsonl")) > 0)]
 LIMIT_S = 20.0
 TIMEOUT_S = float(os.environ.get("TIMEOUT_S", "400"))
 
@@ -86,6 +86,46 @@ METRICS = {  # name: (extractor, better direction: +1 higher is better, -1 lower
 
 def fmt(x, nd=3):
     return "-" if x is None else f"{x:.{nd}f}"
+
+
+def snap_section(c, pairs):
+    """G (SnapToInput, #1478): criterion (a) of the accuracy note (the snapped wrap clean on at least 99 % of the meshes), the snap
+    report (MeshAlphaWrap.SnapReport: vertices moved fully / partly, refused intersections, the certified two-sided Hausdorff interval
+    relative to the diagonal and whether it converged) and the angle quality, against A (whose wrap is also simplified)."""
+    snapped = [f for f in pairs if "snap_vertices" in res[c][f]]
+    w(f"Snap report present on {len(snapped)} of {len(pairs)} meshes (absent: the wrap was not Success, so it was not snapped).")
+    w("")
+    if not snapped:
+        return
+    clean = [f for f in snapped if res[c][f].get("snap_not_clean") == ""]
+    share = len(clean) / len(snapped)
+    w(f"Criterion (a), the snapped wrap clean (`NotCleanReason` empty): **{len(clean)} of {len(snapped)} ({100 * share:.1f} %)**, "
+      + ("met" if share >= 0.99 else "not met") + " (at least 99 %). Clean A results on the same meshes: "
+      + f"{sum(1 for f in snapped if all(guarantees(res['A'][f]).values()))}.")
+    w("")
+    moved = [num(res[c][f], "snap_moved_fully") / num(res[c][f], "snap_vertices") for f in snapped if num(res[c][f], "snap_vertices")]
+    partly = [num(res[c][f], "snap_moved_partly") for f in snapped]
+    refused = [num(res[c][f], "snap_refused_intersection") for f in snapped]
+    up = [num(res[c][f], "snap_hd_upper_rel") for f in snapped]
+    up = [x for x in up if x is not None]
+    conv = sum(1 for f in snapped if res[c][f].get("snap_hd_converged") is True)
+    below5 = [num(res[c][f], "snap_below5") for f in snapped]
+    below5 = [x for x in below5 if x is not None]
+    ma = [num(res[c][f], "snap_min_angle") for f in snapped]
+    ma = [x for x in ma if x is not None]
+    med = lambda v: st.median(v) if v else None
+    w("| snap report | median | min | max |")
+    w("|---|---:|---:|---:|")
+    w(f"| moved fully (share of the vertices) | {fmt(med(moved), 4)} | {fmt(min(moved) if moved else None, 4)} | {fmt(max(moved) if moved else None, 4)} |")
+    w(f"| moved partly (vertices) | {fmt(med(partly), 0)} | {fmt(min(partly), 0)} | {fmt(max(partly), 0)} |")
+    w(f"| refused intersections (trial moves) | {fmt(med(refused), 0)} | {fmt(min(refused), 0)} | {fmt(max(refused), 0)} |")
+    w(f"| Hausdorff upper bound / diagonal | {fmt(med(up), 6)} | {fmt(min(up) if up else None, 6)} | {fmt(max(up) if up else None, 6)} |")
+    w(f"| triangles with a min angle below 5 degrees (share) | {fmt(med(below5), 4)} | {fmt(min(below5) if below5 else None, 4)} | {fmt(max(below5) if below5 else None, 4)} |")
+    w(f"| min angle (degrees) | {fmt(med(ma), 3)} | {fmt(min(ma) if ma else None, 3)} | {fmt(max(ma) if ma else None, 3)} |")
+    w("")
+    w(f"Moved fully on at least 95 % of the vertices: {sum(1 for x in moved if x >= 0.95)} of {len(moved)}. Hausdorff interval converged"
+      f" (tolerance 0.1 offset): {conv} of {len(snapped)}.")
+    w("")
 
 
 out = []
@@ -186,6 +226,8 @@ for c in CFG[1:]:
         w(f"Budget active (coarsening > 1): {len(coarse)} meshes"
           + (f", median factor {st.median(coarse):.3f}, max {max(coarse):.3f}" if coarse else "") + ".")
         w("")
+    if c == "G":
+        snap_section(c, pairs)
     if c == "B":
         feat = [res[c][f].get("features") for f in pairs]
         nz = [x for x in feat if x and x != "0/0/0/0/0"]

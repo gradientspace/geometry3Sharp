@@ -517,6 +517,10 @@ namespace g3
         internal bool TryExactDouble(int id, out Vector3d d) { return exact_double(id, exact_ref(id), out d); }
         /// <summary> for tests: the exact point is stored in fixed width </summary>
         internal bool IsExactFixed(int id) { return exact_ref(id) > 0; }
+        /// <summary> exact storage reference of id (&gt; 0: 1-based index into FixedPoint, -1: BigInteger exactPoints) </summary>
+        internal int ExactRef(int id) { return exact_ref(id); }
+        /// <summary> fixed-width exact point by positive reference r from ExactRef </summary>
+        internal ref FixedPoint3 FixedPoint(int r) { return ref fixedPoints[r - 1]; }
         internal double ApproxError(int id) { return approxErr[id]; }
         internal Vector3d Approx(int id) { return approx[id]; }
 
@@ -1319,7 +1323,7 @@ namespace g3
             nextPoint = 0;
             canonical = null;
             triangleCount = 0;
-            triMesh = null; triTid = null; triCorners = null; triDegenerate = null; triPlanes = null; triTouch = null; RegionOf = null; flatMask = null; regionClipped = null;
+            triMesh = null; triTid = null; triCorners = null; triDegenerate = null; triPlanes = null; triTouch = null; RegionOf = null; flatMask = null; regionClipped = null; activeCoplanar = null;
             touchedPoints = null;
             planeRep = null;
             Culled = null;
@@ -2186,10 +2190,21 @@ namespace g3
         /// <summary> per mesh: box tree of its triangles (in the order of MeshTriangles), after Compute() (ExactMeshBoolean releases them after its classification) </summary>
         public TriangleBoxTree[] Trees;
 
+        /// <summary>
+        /// Stage 5 (4B-1, docs/design/COPLANAR_REGION_CLIPPING.md section 10): Region-Proxy 3D BVH + exact 2D coplanar walks
+        /// for non-coplanar proxy pair discovery (Commit 2; default false until verified). Requires RegionClipping and
+        /// SelfIntersections; falls back to the legacy path otherwise or when no certified proxy component exists.
+        /// </summary>
+        internal bool LinearCoplanarPairs = false;
+        /// <summary>True if the last Compute() used the Stage 5 proxy-BVH pair path (diagnostic for tests).</summary>
+        internal bool UsedLinearCoplanarPairs;
+
         [MethodImpl(JitHints.Optimize)]
         void find_intersections(PhaseClock clock)
         {
             checkPrefilter = CheckPrefilterOnThisThread;
+            UsedLinearCoplanarPairs = false;
+            activeCoplanar = null;
             // boxes of the exact input coordinates
             var boxes = new List<AxisAlignedBox3d>[Meshes.Count];
             var trees = Trees = new TriangleBoxTree[Meshes.Count];
@@ -2202,70 +2217,82 @@ namespace g3
             clock.Lap("intersections.trees");
             cull(boxes, trees);
             clock.Lap("intersections.cull");
-            // the pairs of meshes to intersect (their boxes overlap; with many meshes most pairs are far apart),
-            // in the order (ma, mb), mb >= ma (> ma without self-intersections)
-            var meshBoxes = new List<AxisAlignedBox3d>();
-            for (int mi = 0; mi < Meshes.Count; ++mi) {
-                AxisAlignedBox3d mb = AxisAlignedBox3d.Empty;
-                foreach (AxisAlignedBox3d b in boxes[mi])
-                    mb.Contain(b);
-                meshBoxes.Add(mb);
-            }
-            var meshTree = new TriangleBoxTree(meshBoxes);
-            var meshPairs = new List<Index2i>();
-            var near = new List<int>();
-            for (int ma = 0; ma < Meshes.Count; ++ma) {
-                if (boxes[ma].Count == 0)
-                    continue;
-                near.Clear();
-                meshTree.Query(meshBoxes[ma], (mb) => {
-                    if (mb > ma || (mb == ma && SelfIntersections && SelfJoin == false))
-                        near.Add(mb);
-                });
-                near.Sort();
-                foreach (int mb in near)
-                    meshPairs.Add(new Index2i(ma, mb));
-            }
-            // candidate pairs (boxes overlap, not separated by a plane, not only touching), in parallel per
-            // triangle of the first mesh of each pair of meshes; in batches of consecutive pairs, so that the
-            // per-triangle lists stay bounded with many overlapping meshes (the order is that of the pairs)
             var pairs = new List<long>();
             int self = 0;
-            for (int p0 = 0, p1 = 0; p0 < meshPairs.Count; p0 = p1) {
-                long size = 0;
-                p1 = p0;
-                while (p1 < meshPairs.Count && (p1 == p0 || size + MeshTriangles[meshPairs[p1].a].Count <= CandidateBatchSize))
-                    size += MeshTriangles[meshPairs[p1++].a].Count;
-                var offsets = new int[p1 - p0 + 1];
-                for (int p = p0; p < p1; ++p)
-                    offsets[p - p0 + 1] = offsets[p - p0] + MeshTriangles[meshPairs[p].a].Count;
-                var found = new List<long>[offsets[p1 - p0]];
-                gParallel.ForRange(found.Length, () => new List<int>(), (j, hits) => {
-                    int p = Array.BinarySearch(offsets, j);
-                    if (p < 0)      // (the offsets increase strictly: every pair has triangles of its first mesh)
-                        p = ~p - 1;
-                    int ma = meshPairs[p0 + p].a, mb = meshPairs[p0 + p].b, ka = j - offsets[p];
-                    int s = candidates(ma, ka, mb, boxes[ma][ka], trees[mb], hits, ref found[j]);
-                    if (s > 0)
-                        System.Threading.Interlocked.Add(ref self, s);
-                });
-                foreach (var list in found)
-                    if (list != null)
-                        pairs.AddRange(list);
+            bool[] extraNeeded = null;
+            List<Index2i> extraPoints = null;
+            int extraIntersecting = 0;
+            LinearCoplanarState linearState = null;
+            bool usedLinear = LinearCoplanarPairs && RegionClipping && SelfIntersections
+                && find_intersections_linear(boxes, trees, pairs, out self, out extraNeeded, out extraPoints, out extraIntersecting, out linearState);
+            UsedLinearCoplanarPairs = usedLinear;
+            if (usedLinear == false) {
+                // the pairs of meshes to intersect (their boxes overlap; with many meshes most pairs are far apart),
+                // in the order (ma, mb), mb >= ma (> ma without self-intersections)
+                var meshBoxes = new List<AxisAlignedBox3d>();
+                for (int mi = 0; mi < Meshes.Count; ++mi) {
+                    AxisAlignedBox3d mb = AxisAlignedBox3d.Empty;
+                    foreach (AxisAlignedBox3d b in boxes[mi])
+                        mb.Contain(b);
+                    meshBoxes.Add(mb);
+                }
+                var meshTree = new TriangleBoxTree(meshBoxes);
+                var meshPairs = new List<Index2i>();
+                var near = new List<int>();
+                for (int ma = 0; ma < Meshes.Count; ++ma) {
+                    if (boxes[ma].Count == 0)
+                        continue;
+                    near.Clear();
+                    meshTree.Query(meshBoxes[ma], (mb) => {
+                        if (mb > ma || (mb == ma && SelfIntersections && SelfJoin == false))
+                            near.Add(mb);
+                    });
+                    near.Sort();
+                    foreach (int mb in near)
+                        meshPairs.Add(new Index2i(ma, mb));
+                }
+                // candidate pairs (boxes overlap, not separated by a plane, not only touching), in parallel per
+                // triangle of the first mesh of each pair of meshes; in batches of consecutive pairs, so that the
+                // per-triangle lists stay bounded with many overlapping meshes (the order is that of the pairs)
+                for (int p0 = 0, p1 = 0; p0 < meshPairs.Count; p0 = p1) {
+                    long size = 0;
+                    p1 = p0;
+                    while (p1 < meshPairs.Count && (p1 == p0 || size + MeshTriangles[meshPairs[p1].a].Count <= CandidateBatchSize))
+                        size += MeshTriangles[meshPairs[p1++].a].Count;
+                    var offsets = new int[p1 - p0 + 1];
+                    for (int p = p0; p < p1; ++p)
+                        offsets[p - p0 + 1] = offsets[p - p0] + MeshTriangles[meshPairs[p].a].Count;
+                    var found = new List<long>[offsets[p1 - p0]];
+                    gParallel.ForRange(found.Length, () => new List<int>(), (j, hits) => {
+                        int p = Array.BinarySearch(offsets, j);
+                        if (p < 0)      // (the offsets increase strictly: every pair has triangles of its first mesh)
+                            p = ~p - 1;
+                        int ma = meshPairs[p0 + p].a, mb = meshPairs[p0 + p].b, ka = j - offsets[p];
+                        int s = candidates(ma, ka, mb, boxes[ma][ka], trees[mb], hits, ref found[j]);
+                        if (s > 0)
+                            System.Threading.Interlocked.Add(ref self, s);
+                    });
+                    foreach (var list in found)
+                        if (list != null)
+                            pairs.AddRange(list);
+                }
+                if (SelfIntersections && SelfJoin)
+                    self += self_pairs(boxes, trees, pairs);
             }
-            if (SelfIntersections && SelfJoin)
-                self += self_pairs(boxes, trees, pairs);
             SelfIntersectingPairs += self;
             clock.Lap("intersections.pairs");
             // (cancelled: Compute stops after this phase, with no intersections)
             if (Cancellation.IsCancellationRequested)
                 return;
             // planes of the triangles involved (computed once, before the parallel use)
-            var needed = new bool[Triangles.Count];
+            var needed = extraNeeded ?? new bool[Triangles.Count];
             foreach (long pr in pairs) {
                 needed[(int)(pr >> 32)] = true;
                 needed[(int)(pr & 0xFFFFFFFF)] = true;
             }
+            if (extraPoints != null)
+                foreach (Index2i ep in extraPoints)
+                    needed[ep.a] = true;
             // and the same plane for triangles in one plane: candidates by a key from the plane's double
             // approximation (normalized by its largest normal component, rounded), then compared exactly with at most
             // MaxPlaneCandidates planes of the bucket. Equal planes whose keys round apart, or that are not among those
@@ -2293,10 +2320,14 @@ namespace g3
                 else if (reps.Count < MaxPlaneCandidates)
                     reps.Add(ti);
             }
+            if (linearState != null)
+                apply_active_plane_reps(linearState, rep);
             planeRep = rep;
-            if (RegionClipping)
+            if (RegionClipping) {
                 build_regions(needed);
-            else if (BuildRegions)
+                if (linearState != null)
+                    apply_certified_regions(linearState);
+            } else if (BuildRegions)
                 build_regions();
             clock.Lap("intersections.planes");
             // (cancelled: the pairs left are skipped; Compute stops after this phase)
@@ -2304,6 +2335,15 @@ namespace g3
                 if (Cancellation.IsCancellationRequested == false)
                     intersect((int)(pairs[k] >> 32), (int)(pairs[k] & 0xFFFFFFFF));
             });
+            if (Cancellation.IsCancellationRequested == false) {
+                if (extraPoints != null)
+                    foreach (Index2i ep in extraPoints)
+                        Triangles[ep.a].AddPoint(ep.b);
+                if (extraIntersecting != 0)
+                    IntersectingPairs += extraIntersecting;
+                if (linearState != null)
+                    run_active_coplanar_passes(linearState);
+            }
             clock.Lap("intersections.intersect");
             CandidatePairs = pairs.Count;
             if (KeepCandidatePairs)

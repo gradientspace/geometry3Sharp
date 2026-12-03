@@ -491,3 +491,57 @@ The cq runs at 30° are the default runs: lenses apply only up to 25.65°.
   unless those triangles lie close to the bound; measure how the wins spread over the smallest angle before building (C).
 - **The cq churn is small after step 1.** Deletions are 7–9 % of the insertions on Herne, against 48 % on f-11/a cq before step 1.
   Section 4.4 is therefore low priority for Herne. f-11/a cq is to be measured again.
+
+## 5. Grading work 2026-11-30: step 0, the measurement
+
+The owner made the grading gap a priority again (2026-11-30): at most 1.25× the reference's triangles on f-11/a, f-11/b and f-40 at
+33.75°, and on a corpus sample at the same angle bound, with no verdict worse. Step 0 is the benchmark `angles`
+(`benchmarks/Meshing2Benchmark/AngleStats.cs`, README "Quality statistics per angle bound"); raw output in
+`benchmarks/Meshing2Benchmark/perf/angles-2026-11-30-net10.txt` (master cfdc5540). Every run below is judged ok.
+
+### 5.1 Against the reference rows (default mode, the case's own angle)
+
+| case | angle | ours T / V | reference T / V | ratio T | median smallest ∠ | % largest ∠ > 120° | V per octave |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| f-11/a | 20 | 215 / 115 | 108 / – | 1.99 | 31.3 | 5.6 | 5.7 |
+| f-11/b | 20 | 363 / 187 | 205 / – | 1.77 | 31.1 | 7.7 | 5.9 |
+| f-40 | 33.75 | 184 / 111 | 130 / 80 | 1.42 | 45.0 | 0 | |
+| f-23/angle-20 | 20 | 311 / 181 | 312 / 173 | 1.00 | 45.0 | 0 | |
+| f-44 | 20 | 24 / 28 | 12 / 12 | 2.00 | 33.7 | 0 | |
+| f-48/a, b, c | 25 | 16 / 15 | 12 / 11 | 1.33 | 45.0 | 0 | |
+
+f-44 and f-48 are the segment points of MESHING2D_REFERENCE_COMPARISON.md section 3 (diametral circles, not lenses: owner decision
+2026-11-02), not grading. The reference's 2.7 vertices per octave on f-11/a is from section 4.5.
+
+### 5.2 How the gap grows with the angle bound (no reference rows above 20° for f-11)
+
+| case | T at 20° / 30° / 33° | V per octave at 20° / 30° / 33° |
+|---|---|---|
+| f-11/a | 215 / 697 / 1673 | 5.7 / 19.4 / 47.6 |
+| f-11/b | 363 / 1464 / 3183 | 5.9 / 23.7 / 51.8 |
+| p/cluster-30 | 340 / 1314 / 3040 | 6.1 / 23.7 / 56.0 |
+| p/pair-24 | 294 / 990 / 1965 | 6.5 / 23.0 / 44.8 |
+| p/slit-16 | 297 / 1106 / 2302 | |
+| p/random-64 | 227 / 452 / 643 | |
+| f-40 | 80 / 153 / 160 (33.75°: 184) | |
+
+The point-cluster cases grow 8× in triangles from 20° to 33°, the inputs without a deep grading (random points, f-40) 2-3×. So the
+loss is in the grading itself, and it is largest at the angle bound the target names. At 20° the meshes are better than asked: the
+median smallest angle is 31°, 46 % of the triangles are below 30° and 5-8 % have an angle above 120° (f-11).
+
+### 5.3 Upper bound of what the existing levers reach (probe, not committed)
+
+`benchmarks/Meshing2Benchmark/perf/angles-probe-queue-2026-11-30.txt`: the key of the worst-first queue replaced (smallest area,
+largest area, shortest edge, longest edge first), each with and without the existing post-pass O14 (`ReduceSteiner`, `--reduce`).
+Ratios to the reference:
+
+| variant | f-11/a | f-11/b | f-40 33.75° |
+|---|---:|---:|---:|
+| master | 1.99 | 1.77 | 1.42 |
+| master + O14 | 1.71 | 1.34 | 1.40 |
+| smallest area first | 1.69 | 1.51 | 1.55 |
+| smallest area first + O14 | 1.49 | 1.28 | 1.52 |
+| shortest edge first + O14 | 1.44 | 1.39 | 1.64 |
+
+No combination of the order and the existing coarsening reaches 1.25× on all three; the best per case are 1.44, 1.28 and 1.40, and
+each order that helps f-11 hurts f-40. This confirms section 4.5: the lever is the placement, not the order or a post-pass.

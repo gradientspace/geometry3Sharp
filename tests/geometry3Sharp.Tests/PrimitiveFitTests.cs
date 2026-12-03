@@ -72,6 +72,7 @@ namespace geometry3Sharp.Tests
             Assert.True(fit.RMSError < 2 * Noise);
         }
 
+        // Guide claim: analysis-and-queries#quality
         [Fact]
         public void Plane_WithNoiseAndOutliers()
         {
@@ -315,6 +316,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(f1.Iterations, f2.Iterations);
         }
 
+        // Slow: 200,000 points: the first model's inlier rate must be below 1e-4 for the bug (w^4 rounding to 0), 2.2 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Ransac_LargeCloud_DoesNotStopAtTheFirstPoorModel()
         {

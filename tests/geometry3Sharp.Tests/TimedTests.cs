@@ -9,58 +9,68 @@ namespace geometry3Sharp.Tests
     public class TimedTests
     {
         [Fact]
-        public void SlowButSteadyRun_MakesProgress_WhateverItsTotalTime()
+        public void SleepingBetweenBeats_DoesNotSpendTheCpuBudget()
         {
-            // units of 300 ms until the run is 1.3 times the stall limit of 1 s long: the total is longer than the limit,
-            // no unit is (and a unit is long enough that a watchdog with a far shorter limit would trip). A loaded machine can hold a sleeping thread back for longer than the limit (a net48 CI runner
-            // did: 12 sleeps of 100 ms took 4 s, #755), and then the watchdog is right to report a stall. So the run
-            // measures its own waits between two beats (from the call to the first beat, and from the last beat to the
-            // watchdog's answer, too): an attempt in which one of them reached 0.7 of the limit says nothing about the
-            // watchdog and is repeated; an attempt without one must be reported as progress
-            TimeSpan stall = TimeSpan.FromSeconds(1);
-            long tooLong = (long)(0.7 * stall.TotalSeconds * Stopwatch.Frequency);
-            for (int attempt = 0; attempt < 5; ++attempt) {
-                long start = Stopwatch.GetTimestamp(), lastBeat = start, longest = 0;
-                bool ok = Timed.MakesProgress(beat => {
-                    while (true) {
-                        long now = Stopwatch.GetTimestamp();
-                        long wait = now - Interlocked.Read(ref lastBeat);
-                        if (wait > Interlocked.Read(ref longest))
-                            Interlocked.Exchange(ref longest, wait);
-                        Interlocked.Exchange(ref lastBeat, now);
+            if (!CpuTimeIsReadable) return;
+            Assert.True(Timed.MakesProgress(beat => {
+                beat();
+                Thread.Sleep(450);
+                beat();
+            }, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(30), out string tripped), tripped);
+        }
+
+        [Fact]
+        public void BusyWorkerWithoutABeat_TripsTheCpuBudget()
+        {
+            if (!CpuTimeIsReadable) return;
+            var stop = new ManualResetEventSlim();
+            try {
+                Assert.False(Timed.MakesProgress(beat => {
+                    while (!stop.IsSet) Thread.SpinWait(200);
+                }, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(30), out string tripped));
+                Assert.Equal("no progress for 0.2 s of CPU time", tripped);
+            } finally { stop.Set(); }
+        }
+
+        [Fact]
+        public void Beats_ResetTheCpuBudget()
+        {
+            if (!CpuTimeIsReadable) return;
+            int stop = 0;
+            try {
+                Assert.True(Timed.MakesProgress(beat => {
+                    int id = ThreadCpu.CurrentOsThreadId();
+                    Assert.True(ThreadCpu.TryGetCurrent(id, out TimeSpan cpu));
+                    for (int i = 0; i < 6; ++i) {
+                        TimeSpan target = cpu + TimeSpan.FromMilliseconds(50);
+                        while (cpu < target) {
+                            if (Volatile.Read(ref stop) != 0) return;
+                            Thread.SpinWait(2000);
+                            Assert.True(ThreadCpu.TryGetCurrent(id, out cpu));
+                        }
                         beat();
-                        if (now - start > 1.3 * stall.TotalSeconds * Stopwatch.Frequency)
-                            break;
-                        Thread.Sleep(300);
                     }
-                }, stall);
-                long end = Stopwatch.GetTimestamp();
-                long waited = Math.Max(Interlocked.Read(ref longest), end - Interlocked.Read(ref lastBeat));
-                if (waited >= tooLong)
-                    continue;
-                // (a finished run was longer than the limit: its last beat came after 1.3 times the limit)
-                Assert.True(ok, $"a run whose longest wait was {(double)waited / Stopwatch.Frequency:F3} s was reported as stalled at a limit of {stall.TotalSeconds} s");
-                Assert.True(Interlocked.Read(ref lastBeat) - start > stall.TotalSeconds * Stopwatch.Frequency);
-                return;
-            }
-            Assert.True(false, "the machine held the run back for 0.7 of the stall limit or more in each of 5 attempts");
+
+                    // Give the watchdog time to sample after the cumulative CPU time exceeds one interval's budget.
+                    Thread.Sleep(500);
+                }, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(30), out string tripped), tripped);
+            } finally { Volatile.Write(ref stop, 1); }
         }
 
-        [Fact]
-        public void HangingUnit_IsDetected()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void BlockedWorker_TripsTheWallCeiling(bool beatsFirst)
         {
             var release = new ManualResetEventSlim();
             try {
-                Assert.False(Timed.MakesProgress(beat => { beat(); release.Wait(); }, TimeSpan.FromSeconds(0.3)));
-            } finally { release.Set(); }
-        }
-
-        [Fact]
-        public void RunThatNeverBeats_IsDetectedFromItsStart()
-        {
-            var release = new ManualResetEventSlim();
-            try {
-                Assert.False(Timed.MakesProgress(beat => release.Wait(), TimeSpan.FromSeconds(0.3)));
+                var sw = Stopwatch.StartNew();
+                Assert.False(Timed.MakesProgress(beat => {
+                    if (beatsFirst) beat();
+                    release.Wait();
+                }, TimeSpan.FromSeconds(1), null, out string tripped, wallCeiling: TimeSpan.FromMilliseconds(400)));
+                Assert.Equal("no progress for 0.4 s of wall time (ceiling)", tripped);
+                Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(400));
             } finally { release.Set(); }
         }
 
@@ -70,18 +80,64 @@ namespace geometry3Sharp.Tests
             var release = new ManualResetEventSlim();
             try {
                 Assert.False(Timed.MakesProgress(beat => { while (!release.IsSet) { Thread.Sleep(20); beat(); } }, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(0.5), out string tripped));
-                Assert.Equal("total of 0.5 s exceeded", tripped);
+                Assert.Equal("wall total of 0.5 s exceeded", tripped);
             } finally { release.Set(); }
         }
 
+        // #2146: a sample that sees a CPU stall names it, even when the sample itself ran past the total ceiling (a slow read
+        // of the worker's CPU time under load); before, the total was judged first and hid the stall
         [Fact]
-        public void TheLimitThatTripped_IsReported()
+        public void Verdict_NamesAMeasuredStallBeforeTheTotal()
         {
-            var release = new ManualResetEventSlim();
+            Assert.Equal("no progress for 0.2 s of CPU time", Timed.Verdict(false, true, 31, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(0.3), TimeSpan.FromSeconds(0.2), 31, TimeSpan.FromSeconds(30)));
+            Assert.Equal("wall total of 30 s exceeded", Timed.Verdict(false, true, 31, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(0.1), TimeSpan.FromSeconds(0.2), 31, TimeSpan.FromSeconds(30)));
+            Assert.Equal("", Timed.Verdict(false, true, 1, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(0.1), TimeSpan.FromSeconds(0.2), 1, TimeSpan.FromSeconds(30)));
+        }
+
+        // a raced sample (a new beat came, or the worker ended) judges no stall, only the total
+        [Fact]
+        public void Verdict_RacedSampleJudgesOnlyTheTotal()
+        {
+            Assert.Equal("", Timed.Verdict(true, true, 200, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(0.2), 5, TimeSpan.FromSeconds(30)));
+            Assert.Equal("wall total of 30 s exceeded", Timed.Verdict(true, true, 200, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(0.2), 30, TimeSpan.FromSeconds(30)));
+        }
+
+        // the watchdog's reading of another thread and that thread's own reading come from one clock (#2146): read later, it is
+        // not smaller, and it is not far ahead
+        [Fact]
+        public void TryGet_OfAnotherThread_MatchesItsOwnReading()
+        {
+            if (!CpuTimeIsReadable) return;
+            int id = 0;
+            TimeSpan own = default;
+            var published = new ManualResetEventSlim();
+            var stop = new ManualResetEventSlim();
+            var t = new Thread(() => {
+                int me = ThreadCpu.CurrentOsThreadId();
+                Spin(60);
+                Assert.True(ThreadCpu.TryGetCurrent(me, out TimeSpan r));
+                own = r;
+                Volatile.Write(ref id, me);
+                published.Set();
+                stop.Wait();
+            }) { IsBackground = true };
+            t.Start();
             try {
-                Assert.False(Timed.MakesProgress(beat => { beat(); release.Wait(); }, TimeSpan.FromSeconds(0.3), null, out string tripped));
-                Assert.Equal("no progress for 0.3 s", tripped);
-            } finally { release.Set(); }
+                Assert.True(published.Wait(TimeSpan.FromSeconds(30)));
+                Assert.True(ThreadCpu.TryGet(Volatile.Read(ref id), out TimeSpan seen));
+                Assert.True(seen >= own, $"watchdog reading {seen} is behind the thread's own {own}");
+                Assert.True(seen - own < TimeSpan.FromSeconds(1), $"watchdog reading {seen} is far ahead of the thread's own {own}");
+            } finally { stop.Set(); t.Join(); }
+        }
+
+        [Fact]
+        public void SuccessfulRun_HasNoTrippedLimit()
+        {
             Assert.True(Timed.MakesProgress(beat => beat(), TimeSpan.FromSeconds(5), null, out string none));
             Assert.Equal("", none);
         }

@@ -59,7 +59,7 @@ namespace g3
 
         public bool IsValid { get { return factored; } }
 
-        /// <summary> add re + i im to A[r,c] and its conjugate to A[c,r] (r == c: the imaginary part must be 0) </summary>
+        /// <summary> add re + i im to A[r,c] and its conjugate to A[c,r] (r == c: the imaginary parts must sum to 0, else Factorize fails with Error) </summary>
         public void Add(int r, int c, double re, double im)
         {
             if (r < c) { int t = r; r = c; c = t; im = -im; }
@@ -77,8 +77,15 @@ namespace g3
             Error = null;
             factored = false;
             colCopyBuilt = false; colOff = null; colRe = colIm = null;
+            // a non-finite entry was reported as a pivot that is not positive (#1786)
+            for (int e = 0; e < tRow.Count; ++e)
+                if (!MathUtil.IsFinite(tRe[e]) || !MathUtil.IsFinite(tIm[e])) { Error = "entry (" + tRow[e] + "," + tCol[e] + ") is not finite"; return false; }
             compress();
             if (Error != null) return false;
+            // the matrix is Hermitian only with a real diagonal; the factorization read the real part and dropped the rest (#1786)
+            for (int c = 0; c < N; ++c)
+                for (int q = aColPtr[c]; q < aColPtr[c + 1]; ++q)
+                    if (aRow[q] == c && aIm[q] != 0) { Error = "diagonal entry (" + c + "," + c + ") has the imaginary part " + aIm[q].ToString("R", System.Globalization.CultureInfo.InvariantCulture) + " (it must be 0)"; return false; }
             analyze();
             factored = numeric();
             return factored;

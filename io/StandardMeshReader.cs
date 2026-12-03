@@ -392,6 +392,15 @@ namespace g3
             //        bIsBinary = true;
             //}
 
+            // a file whose length is exactly 84 + 50 x the triangle count of bytes 80..83 is binary, whatever its first 500 bytes hold
+            // (a text header "solid ..." and bytes that are all printable: #1897)
+            if (bIsBinary == false && stream.CanSeek && stream.Length >= 84) {
+                stream.Seek(80, SeekOrigin.Begin);
+                byte[] countBytes = new byte[4];
+                if (stream.Read(countBytes, 0, 4) == 4 && stream.Length == 84 + 50L * (uint)(countBytes[0] | (countBytes[1] << 8) | (countBytes[2] << 16) | (countBytes[3] << 24)))
+                    bIsBinary = true;
+            }
+
             stream.Seek(0, SeekOrigin.Begin); // reset stream
 
             STLReader reader = new STLReader();

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <Version>1.1.0</Version>
@@ -77,10 +77,14 @@
     <InternalsVisibleTo Include="SelfIntersectionBenchmark" />
     <!-- the exact bisector predicates and the restricted Delaunay refinement (benchmarks/RestrictedDelaunaySpike) -->
     <InternalsVisibleTo Include="RestrictedDelaunaySpike" />
+    <!-- the refinement order and the certificate budget of TerrainSafetyLines (benchmarks/TerrainSafetySlope, #2044) -->
+    <InternalsVisibleTo Include="TerrainSafetySlope" />
     <!-- the internal variants and diagnostics of RemeshQualityPass (benchmarks/RemeshQualityBenchmark post=) -->
     <InternalsVisibleTo Include="RemeshQualityBenchmark" />
     <!-- the doubling series of coplanar fans with RegionClipping (benchmarks/CoplanarRegionClipping, #1630) -->
     <InternalsVisibleTo Include="CoplanarRegionClipping" />
+    <!-- Stage 5 (4B-1) A/B benchmark: ArrangementLinearCoplanarPairs on Case S, Case R, and crossing spheres (#1630) -->
+    <InternalsVisibleTo Include="Stage5CoplanarBenchmark" />
     <!-- the floor switch of refinement on the grid (benchmarks/Meshing2Benchmark gridcounts) -->
     <InternalsVisibleTo Include="Meshing2Benchmark" />
     <!-- the statistics and the A/B switch of the volume check (benchmarks/MeshRepairBenchmark, BENCH_IOU_CELLS) -->

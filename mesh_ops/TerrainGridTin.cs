@@ -258,8 +258,11 @@ namespace gs
 
                 int nt = kept.Count;
                 var reqs = new List<Req>[nt];
-                double nodeMax = 0, surfMax = 0, loopMax = 0, devMax = 0; object mx = new object();
-                Parallel.For(0, nt, () => new double[4], (k, st, loc) => {
+                double nodeMax = 0, surfMax = 0, loopMax = 0, devMax = 0;
+                // (gParallel.ForRange, so that SerialOnThisThread gives the tests a serial run; the per-worker maxima are combined
+                // after the loop: a maximum does not depend on the order)
+                var locals = new List<double[]>();
+                gParallel.ForRange(nt, () => { var l = new double[4]; lock (locals) locals.Add(l); return l; }, (k, loc) => {
                     Index3i tr = m.Triangles[kept[k]];
                     double[] zs = null;
                     if (vz != null && (!double.IsNaN(vz[tr.a]) || !double.IsNaN(vz[tr.b]) || !double.IsNaN(vz[tr.c]))) {
@@ -271,8 +274,8 @@ namespace gs
                     }
                     reqs[k] = ScanTriangle(g, m.Vertices[tr.a], m.Vertices[tr.b], m.Vertices[tr.c], new[] { tr.a, tr.b, tr.c }, sel, edgeSeg, lockedCreases, chainCreases, act, out double wn, out double ws, out double wl, out double wd, zs, round < SingleRequestRounds ? 1 : MaxRequestsPerTriangle, fixedEdges);
                     loc[0] = Math.Max(loc[0], wn); loc[1] = Math.Max(loc[1], ws); loc[2] = Math.Max(loc[2], wl); loc[3] = Math.Max(loc[3], wd);
-                    return loc;
-                }, loc => { lock (mx) { nodeMax = Math.Max(nodeMax, loc[0]); surfMax = Math.Max(surfMax, loc[1]); loopMax = Math.Max(loopMax, loc[2]); devMax = Math.Max(devMax, loc[3]); } });
+                });
+                foreach (double[] loc in locals) { nodeMax = Math.Max(nodeMax, loc[0]); surfMax = Math.Max(surfMax, loc[1]); loopMax = Math.Max(loopMax, loc[2]); devMax = Math.Max(devMax, loc[3]); }
                 Rounds = round + 1;
                 lastMesh = m; keptTris = kept; lastSurf = surfMax + margin; lastNode = nodeMax + margin; lastVz = vz; lastDev = devMax + margin;
                 lastKinds = segKind.ToList();
@@ -594,16 +597,17 @@ namespace gs
                         throw new ArgumentException("vertex " + tv[c] + " is not finite or lies outside the grid", nameof(tin));
                 }
             }
-            double nm = 0, sm = 0; object mx = new object();
+            double nm = 0, sm = 0;
+            var locals = new List<double[]>();
             var none = new Dictionary<long, int>(); var empty = new HashSet<int>(); var sel = new bool[(long)grid.NX * grid.NY];
-            Parallel.For(0, tris.Length, () => new double[2], (k, st, loc) => {
+            gParallel.ForRange(tris.Length, () => { var l = new double[2]; lock (locals) locals.Add(l); return l; }, (k, loc) => {
                 Index3i tv = tin.GetTriangle(tris[k]);
                 Vector3d p0 = tin.GetVertex(tv.a), p1 = tin.GetVertex(tv.b), p2 = tin.GetVertex(tv.c);
                 Vector2d a = ToIndex(grid, p0), b = ToIndex(grid, p1), c = ToIndex(grid, p2);
                 ScanTriangle(grid, a, b, c, new[] { tv.a, tv.b, tv.c }, sel, none, empty, empty, double.PositiveInfinity, out double wn, out double ws, out _, out _, new[] { p0.z, p1.z, p2.z });
                 loc[0] = Math.Max(loc[0], wn); loc[1] = Math.Max(loc[1], ws);
-                return loc;
-            }, loc => { lock (mx) { nm = Math.Max(nm, loc[0]); sm = Math.Max(sm, loc[1]); } });
+            });
+            foreach (double[] loc in locals) { nm = Math.Max(nm, loc[0]); sm = Math.Max(sm, loc[1]); }
             nodeError = nm; surfaceError = sm;
         }
 

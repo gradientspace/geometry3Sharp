@@ -24,6 +24,10 @@ that tests check against generators, the rules (`CLAUDE.md`, `AGENTS.md`, `docs/
 `docs/REVIEW_CHECKLIST.md`) and the list and script themselves. A new gate input (a threshold, allow list or baseline
 file) is added to the list in the PR that introduces it.
 
+The check runs on `opened`, `synchronize`, `reopened` and `ready_for_review`, and on `labeled` / `unlabeled` only for the label
+`gate-change` (the only label its verdict reads); other label events skip the job without a runner and run in their own
+concurrency group, so they cannot cancel a judgement under way.
+
 Who sets the label (owner 2026-11-17): the coordinator, after reviewing the gate-file diff, for a change that keeps or
 tightens the checks (tests added to filters or projects, a `#pragma` for the obsolete warning CS0618 in a tool or test, a new
 CI test, a threshold raised), and logs it with the PR and the gate file; the owner for a change that loosens a check (a

@@ -60,6 +60,7 @@ namespace geometry3Sharp.Tests
             return seq;
         }
 
+        // Guide claim: analysis-and-queries#spatial
         [Theory]
         [InlineData(DMeshAABBTree3.BuildStrategy.TopDownMidpoint)]
         [InlineData(DMeshAABBTree3.BuildStrategy.TopDownMedian)]

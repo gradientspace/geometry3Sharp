@@ -61,6 +61,7 @@ namespace geometry3Sharp.Tests
 
         // every frame succeeds with local outputs; the 2^k frames give the identity's result scaled, origin included,
         // bit for bit. The other frames pick another origin, so another local input
+        // Guide claim: terrain-and-pointclouds#slope-design
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Pit_Similarities(string name)
@@ -106,6 +107,8 @@ namespace geometry3Sharp.Tests
             Assert.True(d.UsedOrigin.Length > 1e6);
             var here = Pit(Similarity.Utm, false);
             here.Compute();
+            // Guide claim: terrain-and-pointclouds#key-options (UsedMinFeatureSize about 1.5 cm at UTM with the default SlopeMargin: 1.49 cm here)
+            Assert.InRange(here.UsedMinFeatureSize, 0.01, 0.02);
             Assert.True(d.UsedMinFeatureSize < 1e-3 * here.UsedMinFeatureSize, $"{d.UsedMinFeatureSize} {here.UsedMinFeatureSize}");
 
             var plain = Pit(Similarity.Utm, false);

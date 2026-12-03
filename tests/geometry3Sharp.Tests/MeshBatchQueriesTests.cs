@@ -111,6 +111,7 @@ namespace geometry3Sharp.Tests
 
         // ---- bit identity with the single calls ----
 
+        // Guide claim: analysis-and-queries#spatial
         [Theory, MemberData(nameof(OptionCases))]
         public void IntersectBatch_EqualsSingleCalls(bool parallel, bool sort)
         {

@@ -14,9 +14,9 @@ namespace geometry3Sharp.Tests
     public class DefectFreeReduceTests
     {
         // a thin wavy slab, finely tessellated: aggressive reduction pushes the two sides through each other
-        internal static DMesh3 ThinSlab()
+        internal static DMesh3 ThinSlab(int edgeVertices = 40)
         {
-            DMesh3 slab = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(5, 5, 0.02)), EdgeVertices = 40 }.Generate().MakeDMesh();
+            DMesh3 slab = new GridBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(5, 5, 0.02)), EdgeVertices = edgeVertices }.Generate().MakeDMesh();
             foreach (int vid in slab.VertexIndices().ToArray()) {
                 Vector3d v = slab.GetVertex(vid);
                 slab.SetVertex(vid, new Vector3d(v.x, v.y, v.z + 0.3 * Math.Sin(1.3 * v.x) * Math.Cos(1.1 * v.y)));
@@ -337,18 +337,21 @@ namespace geometry3Sharp.Tests
             Assert.NotEqual("", Invariance.Difference(unchecked_, union));
         }
 
-        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void UnionQuery_SameReductionAsAQueryPerTriangle_UnderSimilarity(string name)
         {
+            // a coarser slab than ThinSlab() (28 instead of 40 vertices per edge, 60 triangles left): the run of the 8 frames took 3 s each
             Similarity sim = Similarity.ByName(name);
-            DMesh3 input = Invariance.Transformed(ThinSlab(), sim);
-            DMesh3 perTriangle = new DMesh3(input), union = new DMesh3(input);
-            new Reducer(perTriangle) { PreventSelfIntersections = true, SelfIntersectionUnionQuery = false }.ReduceToTriangleCount(120);
-            new Reducer(union) { PreventSelfIntersections = true }.ReduceToTriangleCount(120);
+            DMesh3 input = Invariance.Transformed(ThinSlab(28), sim);
+            DMesh3 perTriangle = new DMesh3(input), union = new DMesh3(input), unchecked_ = new DMesh3(input);
+            new Reducer(perTriangle) { PreventSelfIntersections = true, SelfIntersectionUnionQuery = false }.ReduceToTriangleCount(60);
+            new Reducer(union) { PreventSelfIntersections = true }.ReduceToTriangleCount(60);
             Assert.Equal("", Invariance.Difference(perTriangle, union));
             Assert.Equal(0, MeshRepairMetrics.SelfIntersections(union));
+            // (the check refuses collapses here, so the comparison is not an empty one)
+            new Reducer(unchecked_).ReduceToTriangleCount(60);
+            Assert.True(MeshRepairMetrics.SelfIntersections(unchecked_) > 0, "test does not exercise the check");
         }
     }
 }

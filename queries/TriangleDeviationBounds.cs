@@ -757,6 +757,119 @@ namespace g3
             return !(upper > lower + tol);
         }
 
+        /// <summary>
+        /// MaxDistance with a certified upper bound (#1814): upper is never below the exact largest distance to Target over the exact
+        /// triangle (a, b, c), rounding included. The scheme of MeshHausdorffDistance.OneSided, on one triangle: the corner bounds
+        /// ua, ub, uc are certified upper bounds of the corners' distances to their triangles na, nb, nc
+        /// (CertifiedTriangleBounds.PointTriangleUpper), a subdivision point is the rounded midpoint of its parents
+        /// (gs.HausdorffRounding.Midpoint) and carries the bound off of how far it may be from the exact triangle (MidOff), each piece's
+        /// bound is the certified cascade (Certified) plus its largest off (gs.HausdorffRounding.TriangleUpper), and upper is the
+        /// largest of lower, the bounds of the pieces not refined further and of the stuck ones; a piece dropped because its bound is
+        /// at most lower is covered by lower. lower stays the largest computed (floating-point) distance of a corner or subdivision
+        /// point, da, db, dc being the corners' computed distances. Needs Certified and PointDistance. Sequential and deterministic.
+        /// </summary>
+        internal bool MaxDistanceCertified(DMeshAABBTree3 spatial, Vector3d a, Vector3d b, Vector3d c, double da, double db, double dc,
+            double ua, double ub, double uc, int na, int nb, int nc, double tol, int maxSubdivisions,
+            out double lower, out double upper, out Vector3d worst)
+        {
+            if (spatial.Mesh != Target)
+                throw new ArgumentException("TriangleDeviationBounds.MaxDistanceCertified: spatial is not built on Target");
+            if (!Certified || !PointDistance)
+                throw new InvalidOperationException("TriangleDeviationBounds.MaxDistanceCertified needs Certified and PointDistance");
+            worst = a;
+            lower = upper = double.NaN;
+            if (!(a.IsFinite && b.IsFinite && c.IsFinite) || !(MathUtil.IsFinite(da) && MathUtil.IsFinite(db) && MathUtil.IsFinite(dc)))
+                return false;
+            lower = da;
+            if (db > lower) { lower = db; worst = b; }
+            if (dc > lower) { lower = dc; worst = c; }
+            // a corner bound that is not finite (an overflow in PointTriangleUpper): unresolved, counted as far (+infinity), not as non-finite input
+            if (!(MathUtil.IsFinite(ua) && MathUtil.IsFinite(ub) && MathUtil.IsFinite(uc))) {
+                upper = double.PositiveInfinity;
+                return false;
+            }
+
+            var heap = new DeviationMaxHeap<Item>();
+            double stuck = 0;
+            push_certified(heap, new Item() { P0 = a, P1 = b, P2 = c, D0 = ua, D1 = ub, D2 = uc, N0 = na, N1 = nb, N2 = nc }, lower);
+            int splits = 0;
+            while (heap.Count > 0 && heap.TopKey > lower + tol && splits < maxSubdivisions) {
+                Item t = heap.Pop();
+                splits++;
+                double e01, e12, e20;
+                Vector3d m01 = gs.HausdorffRounding.Midpoint(t.P0, t.P1, out e01), m12 = gs.HausdorffRounding.Midpoint(t.P1, t.P2, out e12), m20 = gs.HausdorffRounding.Midpoint(t.P2, t.P0, out e20);
+                double o01 = gs.HausdorffRounding.MidOff(t.O0, t.O1, e01), o12 = gs.HausdorffRounding.MidOff(t.O1, t.O2, e12), o20 = gs.HausdorffRounding.MidOff(t.O2, t.O0, e20);
+                double d01, d12, d20, u01, u12, u20; int n01, n12, n20;
+                certified_query(spatial, m01, out d01, out n01, out u01);
+                certified_query(spatial, m12, out d12, out n12, out u12);
+                certified_query(spatial, m20, out d20, out n20, out u20);
+                if (d01 > lower) { lower = d01; worst = m01; }
+                if (d12 > lower) { lower = d12; worst = m12; }
+                if (d20 > lower) { lower = d20; worst = m20; }
+                Item[] children = {
+                    new Item() { P0 = t.P0, P1 = m01, P2 = m20, D0 = t.D0, D1 = u01, D2 = u20, N0 = t.N0, N1 = n01, N2 = n20, O0 = t.O0, O1 = o01, O2 = o20 },
+                    new Item() { P0 = m01, P1 = t.P1, P2 = m12, D0 = u01, D1 = t.D1, D2 = u12, N0 = n01, N1 = t.N1, N2 = n12, O0 = o01, O1 = t.O1, O2 = o12 },
+                    new Item() { P0 = m20, P1 = m12, P2 = t.P2, D0 = u20, D1 = u12, D2 = t.D2, N0 = n20, N1 = n12, N2 = t.N2, O0 = o20, O1 = o12, O2 = t.O2 },
+                    new Item() { P0 = m01, P1 = m12, P2 = m20, D0 = u01, D1 = u12, D2 = u20, N0 = n01, N1 = n12, N2 = n20, O0 = o01, O1 = o12, O2 = o20 } };
+                foreach (Item ch in children) {
+                    double ub2 = CertifiedPieceUpper(ch.P0, ch.P1, ch.P2, ch.D0, ch.D1, ch.D2, ch.N0, ch.N1, ch.N2, ch.O0, ch.O1, ch.O2, lower);
+                    if (ub2 <= lower)
+                        continue;
+                    // (a piece that cannot be split in doubles, or whose corners may be off by more than the tolerance: its gap cannot
+                    // close, as in MeshHausdorffDistance.OneSided; its bound is kept in upper)
+                    bool same = (ch.P0 == t.P0 && ch.P1 == t.P1 && ch.P2 == t.P2) || (ch.P0 == t.P1 && ch.P1 == t.P2 && ch.P2 == t.P0) || (ch.P0 == t.P2 && ch.P1 == t.P0 && ch.P2 == t.P1);
+                    if (same || Math.Max(ch.O0, Math.Max(ch.O1, ch.O2)) > tol)
+                        stuck = Math.Max(stuck, double.IsNaN(ub2) ? double.MaxValue : ub2);
+                    else
+                        heap.Push(double.IsNaN(ub2) ? double.PositiveInfinity : ub2, ch);
+                }
+            }
+            // pieces dropped or still in the heap below lower cannot exceed it (lower only grows)
+            upper = Math.Max(Math.Max(lower, stuck), (heap.Count > 0) ? heap.TopKey : 0);
+            return !(upper > lower + tol);
+        }
+
+        /// <summary>
+        /// gs.HausdorffRounding.TriangleUpper for the certified cascade, with a shortcut that only skips work: the cascade's value is the
+        /// smallest of u0 (the witness pieces), u1 and u2, each a certified bound by itself. If the smaller of the cheap u1, u2 plus the
+        /// off already reaches threshold, the piece is not refined or kept either way (the full minimum is at most as large), so that
+        /// valid bound is returned without computing u0; otherwise the value is exactly TriangleUpper's.
+        /// </summary>
+        internal double CertifiedPieceUpper(Vector3d p0, Vector3d p1, Vector3d p2, double d0, double d1, double d2, int n0, int n1, int n2,
+            double o0, double o1, double o2, double threshold)
+        {
+            double o = Math.Max(o0, Math.Max(o1, o2));
+            if (!(n0 == n1 && n1 == n2)) {
+                double dmax = CertifiedTriangleBounds.max(d0, CertifiedTriangleBounds.max(d1, d2));
+                double e01 = CertifiedTriangleBounds.LengthUpper(p0, p1), e12 = CertifiedTriangleBounds.LengthUpper(p1, p2),
+                    e20 = CertifiedTriangleBounds.LengthUpper(p2, p0);
+                double u1 = Math.Min(CertifiedTriangleBounds.up(d0 + CertifiedTriangleBounds.max(e01, e20)),
+                    Math.Min(CertifiedTriangleBounds.up(d1 + CertifiedTriangleBounds.max(e01, e12)), CertifiedTriangleBounds.up(d2 + CertifiedTriangleBounds.max(e12, e20))));
+                double u2 = CertifiedTriangleBounds.up(dmax + CertifiedTriangleBounds.CoveringUpper(p0, p1, p2, e01, e12, e20));
+                double uq = Math.Min(u1, u2);
+                double bq = (o > 0) ? gs.HausdorffRounding.Up(uq + o) : uq;
+                if (bq <= threshold)
+                    return bq;
+            }
+            double u = UpperBound(p0, p1, p2, d0, d1, d2, n0, n1, n2, threshold);
+            return (o > 0) ? gs.HausdorffRounding.Up(u + o) : u;
+        }
+
+        void push_certified(DeviationMaxHeap<Item> heap, Item t, double lower)
+        {
+            double ub = CertifiedPieceUpper(t.P0, t.P1, t.P2, t.D0, t.D1, t.D2, t.N0, t.N1, t.N2, t.O0, t.O1, t.O2, lower);
+            if (!(ub <= lower))
+                heap.Push(double.IsNaN(ub) ? double.PositiveInfinity : ub, t);
+        }
+
+        // as MeshHausdorffDistance.OneSided.query: the computed distance (the length to the closest point) and a certified upper bound of it
+        void certified_query(DMeshAABBTree3 spatial, Vector3d p, out double d, out int tid, out double u)
+        {
+            tid = spatial.FindNearestTriangleByClosestPoint(p, out d);
+            DistPoint3Triangle3 q = MeshQueries.TriangleDistance(Target, tid, p);
+            u = CertifiedTriangleBounds.PointTriangleUpper(p, q.Triangle.V0, q.Triangle.V1, q.Triangle.V2, q.TriangleBaryCoords.y, q.TriangleBaryCoords.z);
+        }
+
         // push a piece unless its upper bound shows that it cannot exceed lower
         void push(DeviationMaxHeap<Item> heap, Item t, double lower)
         {
@@ -909,6 +1022,8 @@ namespace g3
             public Vector3d P0, P1, P2;
             public double D0, D1, D2;
             public int N0, N1, N2;
+            // (MaxDistanceCertified) how far the rounded corners may be from the exact triangle's points they stand for
+            public double O0, O1, O2;
             public int Depth;
             // (IsWithin with a cache) which edges lie on the original triangle's edges: 1 = P0P1, 2 = P1P2, 4 = P2P0.
             // Only points there can be shared with another triangle; interior points skip the cache

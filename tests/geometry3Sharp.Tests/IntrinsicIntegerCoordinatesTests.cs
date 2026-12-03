@@ -351,6 +351,7 @@ namespace geometry3Sharp.Tests
 
         // ------------------------------------------------------------------ tests
 
+        // Guide claim: geodesics-and-uv#integer-coords
         [Theory]
         [MemberData(nameof(MeshNames))]
         public void Extraction_IsTheCommonSubdivision_AndAgreesWithTracing(string name)
@@ -647,6 +648,7 @@ namespace geometry3Sharp.Tests
         }
 
         // (kind, expected part of the error)
+        // Guide claim: geodesics-and-uv#refinement
         [Theory]
         [InlineData(0, null)]                        // one crossing more on an edge
         [InlineData(6, "odd corner count")]         // counts on a triangle that do not add up to whole arcs
@@ -718,6 +720,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.0, IntrinsicTriangulation.clamp_to_order(double.NegativeInfinity, 0));
         }
 
+        // Guide claim: geodesics-and-uv#integer-coords
         [Fact]
         public void Enable_OnlyBeforeTheFirstChange()
         {

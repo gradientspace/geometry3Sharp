@@ -118,6 +118,8 @@ namespace geometry3Sharp.Tests
             Assert.True(r.MaxDrift < 0.5 * r.MaxLength, $"drift {r.MaxDrift / r.MaxLength} of the bound");
         }
 
+        // Slow: one repair of the dense patch and its measured distance, 3.4 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void DensePatch_WiderBound_CleanWithinTheOriginalBound()
         {

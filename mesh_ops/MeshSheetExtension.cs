@@ -613,11 +613,18 @@ namespace gs
             // the ray from p along d to its exit: g, alpha, delta and the gap to the next surface; false if the ray leaves the workpiece nowhere
             bool RayCore(Vector3d p, Vector3d d, double kappa, out double g, out double alpha, out double delta, out double gap)
             {
-                g = alpha = delta = 0; gap = double.PositiveInfinity;
+                return RayCore(p, d, kappa, out g, out alpha, out delta, out gap, out List<int> exitTris);
+            }
+
+            // (also the triangles of the exit group)
+            bool RayCore(Vector3d p, Vector3d d, double kappa, out double g, out double alpha, out double delta, out double gap, out List<int> exitTris)
+            {
+                g = alpha = delta = 0; gap = double.PositiveInfinity; exitTris = null;
                 var groups = RayGroups(p, d);
                 if (groups.Count == 0)
                     return false;
                 int gi = O.UseLastExit ? groups.Count - 1 : 0;
+                exitTris = groups[gi].Value;
                 g = groups[gi].Key;
                 gap = gi + 1 < groups.Count ? groups[gi + 1].Key - g : double.PositiveInfinity;
                 alpha = double.PositiveInfinity;
@@ -629,12 +636,133 @@ namespace gs
                 return true;
             }
 
+            // the gap with a tolerance (#1704): an edge of the workpiece that the ray passes within tolOn beyond the exit, without hitting a
+            // triangle there, counts as reaching the surface where the ray first comes within tolOn of it. Without it the gap depended on the side the
+            // rounding put the ray on: a ray in the plane of a wall through the wall's edge hits that edge (the closed triangles), the same ray in
+            // a rotated frame, tilted by the rotation's rounding, passes it 1e-16 outside and reached the next surface much later, so its new
+            // point landed beside the obstacle (tolerant modelling: an entity within the tolerance of another touches it, Jackson 1995). Only
+            // the stretch the overshoot can use, up to min(gap, 2 oMax) beyond the exit (g and gap are ray parameters, oMax a length: the same
+            // while d is a unit vector, as every caller's is). A near point counts only where it lies more than 2 tolOn off the plane of every exit
+            // triangle: the exit face's own edges (a ray leaving the face at a small angle near its convex edge passes that edge within
+            // h sin(alpha), which is no surface ahead; counting it refused an ordinary exit beside a box edge as GapBelowResolution) and an edge
+            // out of the face through a corner at the exit (closest to the ray at the exit point itself) are no surface ahead; an edge that
+            // leaves the face, also one welded to it, counts from where it is 2 tolOn off the face: an obstacle edge running along the ray from
+            // the exit gives a gap of about 2 tolOn / sin(alpha), whether the ray is on it, an ulp beside it or half the tolerance beside it, and
+            // whether it runs parallel to the ray or leaves it at a small angle. The parameter is that of the first point within tolOn that
+            // counts. The distances are linear in the coordinates relative to p (cross and dot products), so accurate to a few ulps of the
+            // local size, far below tolOn
+            double NearPassGap(Vector3d p, Vector3d d, double g, double gap, List<int> exitTris)
+            {
+                double hi = Math.Min(gap, 2 * oMax);
+                if (!(hi > tolT) || !(d.Length > 0))
+                    return gap;
+                Vector3d u = d.Normalized;
+                double dl = d.Length;
+                double t0 = g * dl, t1 = (g + hi) * dl;                            // the stretch, in lengths along u
+                var box = new AxisAlignedBox3d(p + u * (g * dl));
+                box.Contain(p + u * t1);
+                box.Expand(tolOn);
+                var planes = new List<KeyValuePair<Vector3d, Vector3d>>();      // (a point relative to p, the unit normal) of each exit triangle
+                if (exitTris != null)
+                    foreach (int t in exitTris) {
+                        Vector3d n = TriNormal(W, t);
+                        if (n != Vector3d.Zero) planes.Add(new KeyValuePair<Vector3d, Vector3d>(W.GetVertex(W.GetTriangle(t).a) - p, n));
+                    }
+                double best = t1;
+                tree.DoTraversal(new DMeshAABBTree3.TreeTraversal {
+                    NextBoxDF = (bx, depth) => bx.Intersects(box),
+                    NextTriangleF = tid => {
+                        Index3i tv = W.GetTriangle(tid);
+                        for (int i = 0; i < 3; ++i) {
+                            Vector3d ea = W.GetVertex(tv[i]) - p, eb = W.GetVertex(tv[(i + 1) % 3]) - p;
+                            double tn = NearPassOfEdge(u, t0, best, ea, eb, planes);
+                            if (tn < best) best = tn;
+                        }
+                    }
+                });
+                return best < t1 ? Math.Min(gap, best / dl - g) : gap;
+            }
+
+            // the first length t >= t0 along the unit u at which the ray comes within tolOn of the segment ea-eb (relative to the ray's origin)
+            // at a point of the segment more than 2 tolOn off the plane of every exit triangle (a point relative to p, a unit normal), or tMax
+            // if there is none before it. One rule for every edge: the segment E(s) = ea + s e, s in [0, 1], is clipped to the tube of radius
+            // tolOn around the ray, then to the parts more than 2 tolOn off each exit plane (at most two pieces per plane); t(s) = E(s) . u is
+            // linear in s, so its least value on what is left is at an end of a piece (each edge of the closed workpiece is visited from both its
+            // triangles, once in each direction, so a clip or a piece is also found from the other end). Every distance is taken from Ec, the edge's point
+            // closest to the ray's line (not from ea, which can be far: a difference of the squares of such distances cancelled for a long edge)
+            double NearPassOfEdge(Vector3d u, double t0, double tMax, Vector3d ea, Vector3d eb, List<KeyValuePair<Vector3d, Vector3d>> planes)
+            {
+                Vector3d e = eb - ea;
+                if (!(e.LengthSquared > 0))
+                    return tMax;
+                // the tube: |E(s) x u| <= tolOn, with E(s) x u = Ec x u + (s - sc) (e x u)
+                Vector3d w1 = e.Cross(u);
+                double A = w1.Dot(w1), sc, lo, hi;
+                if (A > 0) {
+                    // (also for an edge nearly along the ray: where e x u is only rounding, sc is arbitrary on the edge's line, but every point
+                    // of the line is at the same distance from the ray, so wc and the tube are right; an edge turned away by 1e-9 has its own sc)
+                    sc = -ea.Cross(u).Dot(w1) / A;
+                    Vector3d wc = (ea + e * sc).Cross(u);
+                    double r2 = tolOn * tolOn - wc.Dot(wc);
+                    if (!(r2 >= 0))
+                        return tMax;
+                    double half = Math.Sqrt(r2 / A);
+                    lo = sc - half; hi = sc + half;
+                } else {
+                    // (exactly along the ray: the same distance everywhere)
+                    sc = 0;
+                    if (ea.Cross(u).Length > tolOn)
+                        return tMax;
+                    lo = 0; hi = 1;
+                }
+                lo = Math.Max(lo, 0); hi = Math.Min(hi, 1);
+                Vector3d Ec = ea + e * sc;
+                // ahead of the exit: t(s) = tc + (s - sc) dt >= t0
+                double tc = Ec.Dot(u), dt = e.Dot(u);
+                if (dt > 0) lo = Math.Max(lo, sc + (t0 - tc) / dt);
+                else if (dt < 0) hi = Math.Min(hi, sc + (t0 - tc) / dt);
+                else if (tc < t0) return tMax;
+                if (!(lo <= hi))
+                    return tMax;
+                // off the exit planes: remove from [lo, hi] each band |hc + (s - sc) h1| <= 2 tolOn
+                var pieces = new List<KeyValuePair<double, double>> { new KeyValuePair<double, double>(lo, hi) };
+                foreach (var pl in planes) {
+                    double hc = (Ec - pl.Key).Dot(pl.Value), h1 = e.Dot(pl.Value), m = 2 * tolOn;
+                    double bl, bh;      // the band in s
+                    if (h1 != 0) {
+                        double s1 = sc + (-m - hc) / h1, s2 = sc + (m - hc) / h1;
+                        bl = Math.Min(s1, s2); bh = Math.Max(s1, s2);
+                    } else if (Math.Abs(hc) <= m) {
+                        bl = double.NegativeInfinity; bh = double.PositiveInfinity;
+                    } else
+                        continue;
+                    var next = new List<KeyValuePair<double, double>>();
+                    foreach (var pc in pieces) {
+                        if (pc.Key < bl) next.Add(new KeyValuePair<double, double>(pc.Key, Math.Min(pc.Value, bl)));
+                        if (pc.Value > bh) next.Add(new KeyValuePair<double, double>(Math.Max(pc.Key, bh), pc.Value));
+                    }
+                    pieces = next;
+                    if (pieces.Count == 0)
+                        return tMax;
+                }
+                double best = tMax;
+                foreach (var pc in pieces)
+                    foreach (double sv in new[] { pc.Key, pc.Value }) {
+                        double t = tc + (sv - sc) * dt;
+                        if (t >= t0 && t < best)
+                            best = t;
+                    }
+                return best;
+            }
+
             // the ray from p along d to its exit, with the limits and the exit test; fills g, alpha, delta, the new point P; false with a refusal
             bool Ray(Vector3d p, Vector3d d, double kappa, out double g, out double alpha, out double delta, out Vector3d P)
             {
                 P = p;
-                if (!RayCore(p, d, kappa, out g, out alpha, out delta, out double gap))
+                if (!RayCore(p, d, kappa, out g, out alpha, out delta, out double gap, out List<int> exitTris))
                     return Fail(ExtensionStatus.NoExit, "the ray leaves the workpiece nowhere", p);
+                if (!O.FixedOvershoot)
+                    gap = NearPassGap(p, d, g, gap, exitTris);
                 if ((O.Verify & Rules.Depth) != 0 && g > maxDepthAbs) {
                     if (!quiet) {
                         Rep.MaxDepth = Math.Max(Rep.MaxDepth, g);

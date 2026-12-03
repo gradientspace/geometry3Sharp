@@ -222,6 +222,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1, q.MinDihedralBelow1);
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void ValidityChecks_AcceptACubeAndRejectMutants()
         {

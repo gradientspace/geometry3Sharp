@@ -740,6 +740,8 @@ namespace geometry3Sharp.Tests
         // queries of all meshes come from one Random: a test generates the queries of the meshes before its own without judging them, so
         // that each mesh sees exactly the queries it saw in the loop over all of them (QueryMeshes_AreCoveredByTheOracleTests).
         /// <summary> the pre-filter of the oracles drops polyhedra whose box misses the query: the verdicts are those of the unfiltered oracle </summary>
+        // Slow: the unfiltered exact oracle on the sphere: 2.0 s alone, 5.8 s in the loaded full run; every 12th query already (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void QueryOracle_PreFilterChangesNoVerdict()
         {
@@ -753,15 +755,16 @@ namespace geometry3Sharp.Tests
                 pi++;
             }
             Assert.Equal(env.PolyhedronCount, pi);
+            // every 12th query (every 6th before: the unfiltered oracle is most of the 3 s, #1773)
             int n = 0, yes = 0;
-            foreach (var (a, b, c) in QueryTriangles(env, new Random(13)).Where((q, i) => i % 6 == 0)) {
+            foreach (var (a, b, c) in QueryTriangles(env, new Random(13)).Where((q, i) => i % 12 == 0)) {
                 bool r = OracleTriangle(env, a, b, c, true);
                 Assert.True(r == OracleTriangle(env, a, b, c, false), $"triangle {a} {b} {c}");
                 if (r) yes++;
                 n++;
             }
             Assert.True(yes > n / 5 && yes < n, $"{yes} of {n}");
-            foreach (var (a, b) in QuerySegments(env, new Random(5)).Where((q, i) => i % 6 == 0))
+            foreach (var (a, b) in QuerySegments(env, new Random(5)).Where((q, i) => i % 12 == 0))
                 Assert.True(OracleSegment(env, a, b, true) == OracleSegment(env, a, b, false), $"segment {a} {b}");
         }
 
@@ -928,23 +931,34 @@ namespace geometry3Sharp.Tests
                 }
         }
 
-        public class ContainsTriangleMesh0 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(0); }
+        // (two shards, as Mesh1's four: 3.0 s alone in one test, #1928)
+        public class ContainsTriangleMesh0 {
+            [Theory] [InlineData(0)] [InlineData(1)]
+            public void ContainsTriangle_MatchesOracle(int shard) => TriangleOracle(0, shard, 2);
+        }
 
-        // Slow: ~1200 exact BigInteger oracle verdicts on the 300-triangle sphere (7 s; 110 s before the box pre-filter of the oracle)
-        [Trait("Category", "Slow")]
-        public class ContainsTriangleMesh1 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(1); }
+        // ~1200 exact BigInteger oracle verdicts on the 300-triangle sphere (7 s in one test; 110 s before the box pre-filter of the oracle):
+        // four shards, each takes a quarter of the query triangles and of the mesh triangles
+        public class ContainsTriangleMesh1 {
+            [Theory] [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+            public void ContainsTriangle_MatchesOracle(int shard) => TriangleOracle(1, shard, 4);
+        }
 
         public class ContainsTriangleMesh2 { [Fact] public void ContainsTriangle_MatchesOracle() => TriangleOracle(2); }
 
-        static void TriangleOracle(int meshIndex)
+        // a hash of the index (the query triangles come in periodic groups: every fourth one is a different kind)
+        static int ShardOf(int i, int shards) => (int)((((uint)i * 2654435761u) >> 16) % (uint)shards);
+
+        static void TriangleOracle(int meshIndex, int shard = 0, int shards = 1)
         {
             var rand = new Random(13);
             int k = 0;
             foreach ((DMesh3 mesh, double eps) in QueryMeshes()) {
                 var env = new PolyhedralEnvelope(mesh, eps);
                 if (k++ != meshIndex) { foreach (var skipped in QueryTriangles(env, rand)) { } continue; }
-                int yes = 0, n = 0, edgesOnly = 0;
+                int yes = 0, n = 0, edgesOnly = 0, qi = 0;
                 foreach ((Vector3d a, Vector3d b, Vector3d c) in QueryTriangles(env, rand)) {
+                    if (ShardOf(qi++, shards) != shard) continue;
                     bool r = env.ContainsTriangle(a, b, c);
                     Assert.True(OracleTriangle(env, a, b, c) == r, $"triangle {a} {b} {c}: {r}");
                     if (r) yes++;
@@ -953,6 +967,7 @@ namespace geometry3Sharp.Tests
                 }
                 Assert.True(yes > n / 5 && yes < n, $"{yes} of {n} contained");
                 foreach (int t in mesh.TriangleIndices()) {
+                    if (ShardOf(t, shards) != shard) continue;
                     Index3i tv = mesh.GetTriangle(t);
                     Assert.True(env.ContainsTriangle(mesh.GetVertex(tv.a), mesh.GetVertex(tv.b), mesh.GetVertex(tv.c)));
                 }
@@ -1047,10 +1062,12 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary> the triangle oracle at scales 1e-150, 1e150 and at UTM coordinates (no exceptions, same answers) </summary>
-        [Fact]
-        public void ContainsTriangle_MatchesOracle_ExtremeScales()
+        // (one row per scale: the three in one test took 2.4 s alone, 3.1 before #2012's runs, #1773)
+        [Theory]
+        [InlineData(0)] [InlineData(1)] [InlineData(2)]
+        public void ContainsTriangle_MatchesOracle_ExtremeScales(int row)
         {
-            foreach ((double sc, Vector3d off) in new[] { (1e-150, Vector3d.Zero), (1e150, Vector3d.Zero), (1.0, new Vector3d(632117.25, 5712043.5, 113.75)) }) {
+            foreach ((double sc, Vector3d off) in new[] { (1e-150, Vector3d.Zero), (1e150, Vector3d.Zero), (1.0, new Vector3d(632117.25, 5712043.5, 113.75)) }.Skip(row).Take(1)) {
                 DMesh3 mesh = Sphere(4);
                 foreach (int v in mesh.VertexIndices()) mesh.SetVertex(v, sc * mesh.GetVertex(v) + off);
                 var env = new PolyhedralEnvelope(mesh, sc * 0.05);

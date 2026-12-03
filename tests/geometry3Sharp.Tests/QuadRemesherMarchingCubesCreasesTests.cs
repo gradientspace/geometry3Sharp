@@ -8,8 +8,8 @@ namespace geometry3Sharp.Tests
     /// <summary>
     /// #1798: PreserveCreases on a closed, smooth marching-cubes surface (the union of two spheres) dropped a face at the default
     /// CreaseAngleDegrees = 30: its slivers (area about 2e-15) read as creases. With #1797 a closed input gives a closed result or a non-Success
-    /// status in every frame of Similarity.All(): 7 frames close; in "rotated, scale 1e-3, utm" 14 slivers round to exactly zero area and the
-    /// cross field refuses the mesh (FieldFailed, #1799), which is a non-Success status, not a hole.
+    /// status in every frame of Similarity.All(). In "rotated, scale 1e-3, utm" 14 slivers round to exactly zero area: the cross field gives
+    /// their vertices a field from their neighbours (#1799, it refused the whole mesh before).
     /// </summary>
     public class QuadRemesherMarchingCubesCreasesTests
     {
@@ -41,12 +41,6 @@ namespace geometry3Sharp.Tests
             Assert.True(m.IsClosed());
             var qr = new QuadRemesher(Invariance.Transformed(m, sim)) { TargetEdgeLength = sim.Scale * 0.1, PreserveCreases = true };
             qr.Compute();
-            if (sim == Similarity.RotatedUtmMillimetre) {
-                // the slivers round to zero area in this frame: the cross field refuses the mesh (#1799)
-                Assert.Equal(QuadRemeshStatus.FieldFailed, qr.Status);
-                Assert.Equal(CrossFieldStatus.InvalidMesh, qr.FieldStatus);
-                return;
-            }
             Assert.True(qr.Status == QuadRemeshStatus.Success, frame + ": " + qr.Status + " " + qr.Error);
             PolyMeshMetrics pm = PolyMeshMetrics.Compute(qr.Result);
             Assert.True(pm.IsManifold, frame + ": not manifold");

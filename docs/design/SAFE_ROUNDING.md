@@ -469,6 +469,10 @@ a vertex of valence 3 instead of the weld.
   - if the result is not clean, Compute fails with `BooleanStatus.RoundingNotClean` and Result null;
   - Error gives the defects left, where (`RemainingDefectAt`), and the drift that the smallest edit rejected by the
     bound needed (`SmallestRejectedDrift`).
+  - Where nothing but removed components that their coordinates resolve (`RemovedResolvable`) blocks the rounding, the
+    head of the Error names the first of them (reason, triangles, thickness, the centre of its box), and
+    `RemainingDefectAt` is that centre. `RemainingDefectAt` is also the centre of the first component kept for
+    `ScaleDisparity`; where no defect is located, the Error gives no place (#1805).
 - **Effort budget** (`MaxPairTests`; `RoundingMaxPairTests` on `ExactMeshBoolean` and `MeshRobustRepair`,
   `--rounding-max-pair-tests` in g3cli): once the exact triangle pair tests of the evaluations exceed it (the last
   evaluation may pass it by its own tests), the repair applies no more edits (`EvaluationLimitReached`); the result is
@@ -1400,3 +1404,18 @@ what the oracle's 41st triangle needs (the state `wave,2,2,0.002,2.44e-9`, trian
 `tools/Z3Pilot/drift_reference.py` does not depend on which corners move; `FixedVertexF` only orders the proposals), termination by the number of defects, no randomness, the directions constants and the sizes room times powers of two (2^k scales: the same
 result bit for bit). `FixedHard` keeps its meaning: `try_move_pair` refuses a pair with a hard-fixed corner, and `search_pairs` does not propose it. Results change where a fixed corner now moves: an input vertex of a Boolean can be moved by at most the
 displacement bound (`RoundingMaxDisplacement`) where no other edit repaired a degenerate triangle (before: the result stayed unclean, `RoundingNotClean` with `StrictRounding`).
+
+### 9.1.2 Limit: a degenerate triangle in the neck of a handle (#1465, owner 2026-11-30)
+
+**What is left.** A degenerate triangle that lies in the neck of a handle narrower than the bound is left, and the result is not clean (`RoundingNotClean` with `StrictRounding`). The rounding does not close a handle: every contraction passes the link condition (`DMesh3.CollapseEdge`), and no edit that would close one is proposed. The topology changes only where a tiny or thin closed component is removed (`RemoveTinyComponents`, #1216).
+- **Where it was found.** In the three states the joint stage leaves (`wave,2,2,...,D`, `search --count 4000 --seed 3 --tiny` of `benchmarks/BooleanInputOrder`), the exact result has a component of genus 1. Its handle narrows to a cluster of five vertices within 2.3e-9 to 2.4e-9 (one case 2.3e-8) of each other, against a bound of 1.4e-5. The triangles at the cluster form a genus-1 surface with one border, so no contraction of an edge or of a part of the cluster keeps the topology. Lifting the triangle by moves needs its corners about 2e-6 apart, which crosses the walls of the neck.
+- **What was rejected.** The contraction of the whole cluster into its fixed vertex removes the triangle within the drift bound, but it closes the handle. The owner decided against a change of topology (option C of [ROUNDING_DEGENERATE_LEFT_2026-11.md](../research/ROUNDING_DEGENERATE_LEFT_2026-11.md) section 11.4).
+- **The fallback** is the `Grid` retry of `SolidBooleanPipeline` (`AutomaticSteps`, default). It snaps the inputs to a cell and runs again:
+
+| case | grid | outcome |
+|---|---|---|
+| `wave,2,2,0.2,1.8692150461303523E-09,0.3,0,D` | 2^-40 | Success, clean |
+| `wave,2,2,0.02,8.780489247846238E-09,0.3,10000,D` | 2^-27 | Success with contacts only (`Report.OnlyContacts`; `NotCleanReason` names them self-intersections) |
+| `wave,2,2,0.2,2.8027567423689835E-09,0.3,100,D` | 2^-34 | fails again, `RoundingNotClean` |
+
+Pinned by `MeshRoundingRepairTestsHandleNeck` (the cluster, the genus, the Euler characteristic -1 of its star, no edge passing the link condition, no part contracting to a disk).

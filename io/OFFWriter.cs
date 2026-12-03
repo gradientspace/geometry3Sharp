@@ -12,7 +12,10 @@ namespace g3
 	/// <summary>
 	/// Write ascii OFF mesh format https://en.wikipedia.org/wiki/OFF_(file_format)
 	/// OFF only stores one mesh, so all input meshes are combined. Coordinates are written with
-	/// options.RealPrecisionDigits decimals. Only positions and triangles are written.
+	/// options.RealPrecisionDigits decimals (the exact decimal value rounded to the nearest, ties to even, as "F" on .NET 10: the same text
+	/// on every framework; a coordinate reads back exactly where the decimals give 17 significant digits, eg |x| &gt;= 10 with the
+	/// default 15).
+	/// Only positions and triangles are written.
 	/// The BinaryWriter overload returns FormatNotSupportedError.
 	/// </summary>
     public class OFFWriter : IMeshWriter
@@ -28,11 +31,17 @@ namespace g3
 
         public IOWriteResult Write(TextWriter writer, List<WriteMesh> vMeshes, WriteOptions options)
         {
+            IOWriteResult nonFinite;
+            if (MeshIOUtil.CheckFinite(vMeshes, options, false, false, false, out nonFinite) == false)
+                return nonFinite;      // a coordinate that is not finite: the file would be unusable (#1873)
             int N = vMeshes.Count;
 
             writer.WriteLine("OFF");
 
-            string three_floats = Util.MakeVec3FormatString(0, 1, 2, options.RealPrecisionDigits);
+            // the fixed format of every framework (.NET Framework's "F" keeps only 15 significant digits, #1826)
+            int digits = options.RealPrecisionDigits;
+            string three_floats(Vector3d p) =>
+                MeshIOUtil.FormatFixed(p.x, digits) + " " + MeshIOUtil.FormatFixed(p.y, digits) + " " + MeshIOUtil.FormatFixed(p.z, digits);
 
             int nTotalV = 0, nTotalT = 0, nTotalE = 0;
 
@@ -57,7 +66,7 @@ namespace g3
                     options.ProgressFunc(mi, 2*(N - 1));
                 foreach (int vid in mesh.VertexIndices()) {
                     Vector3d v = mesh.GetVertex(vid);
-                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture, three_floats, v.x, v.y, v.z));
+                    writer.WriteLine(three_floats(v));
                     mapV[mi][vid] = vi;
                     vi++;
                 }

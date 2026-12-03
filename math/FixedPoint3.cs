@@ -649,6 +649,199 @@ namespace g3
             }
             return v.Neg ? -r : r;
         }
+
+        // ---- correctly rounded rational-to-double and local-frame coordinates on stack limbs (#1047) ----
+        // Scratch for LocalCoord: three axes, each Mul(ok, pw) (<= 8 limbs) + Sub(pk, prod) (<= 9 limbs) = 51 limbs; 64 with margin.
+        const int LocalCoordScratch = 64;
+
+        /// <summary>
+        /// Unsigned 128-by-64 division (hi * 2^64 + lo) / d with remainder, requiring d &gt;= 2^63 (normalized) and hi &lt; d.
+        /// Pure ulong arithmetic (Knuth Algorithm D / Hacker's Delight divlu, 32-bit half steps): identical on every runtime.
+        /// </summary>
+        [MethodImpl(JitHints.Optimize)]
+        internal static ulong Div128By64(ulong hi, ulong lo, ulong d, out ulong rem)
+        {
+            unchecked {
+                ulong d1 = d >> 32, d0 = (uint)d;
+                ulong lo1 = lo >> 32, lo0 = (uint)lo;
+
+                ulong q1 = hi / d1;
+                ulong r1 = hi - q1 * d1;
+                while (q1 >= (1UL << 32) || q1 * d0 > (r1 << 32) + lo1) {
+                    q1--;
+                    r1 += d1;
+                    if (r1 >= (1UL << 32))
+                        break;
+                }
+                ulong un21 = ((hi << 32) | lo1) - q1 * d;
+
+                ulong q0 = un21 / d1;
+                ulong r0 = un21 - q0 * d1;
+                while (q0 >= (1UL << 32) || q0 * d0 > (r0 << 32) + lo0) {
+                    q0--;
+                    r0 += d1;
+                    if (r0 >= (1UL << 32))
+                        break;
+                }
+                rem = ((un21 << 32) | lo0) - q0 * d;
+                return (q1 << 32) | q0;
+            }
+        }
+
+        // top 119 bits of |num|: floor(|num| * 2^(119 - nb)), returned as 128-bit (hi, lo) with 2^54 <= hi < 2^55
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void extract_top_119(FixedInt num, int nlz, out ulong hi, out ulong lo)
+        {
+            int n = num.Len;
+            ulong w0 = num.P[n - 1];
+            ulong w1 = n >= 2 ? num.P[n - 2] : 0UL;
+            ulong w2 = n >= 3 ? num.P[n - 3] : 0UL;
+            ulong t0 = (w0 << nlz) | (nlz > 0 ? (w1 >> (64 - nlz)) : 0UL);
+            ulong t1 = (w1 << nlz) | (nlz > 0 ? (w2 >> (64 - nlz)) : 0UL);
+            hi = t0 >> 9;
+            lo = (t0 << 55) | (t1 >> 9);
+        }
+
+        // true iff the lowest `bits` bits (bits > 0, bits < nb) of |num| are all zero
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool low_bits_zero(FixedInt num, int bits)
+        {
+            int full = bits >> 6, rem = bits & 63;
+            for (int k = 0; k < full; ++k)
+                if (num.P[k] != 0)
+                    return false;
+            return rem == 0 || (num.P[full] & ((1UL << rem) - 1)) == 0;
+        }
+
+        // |a| * b into dst (a.Len + 1 limbs); returns trimmed limb length
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static int mul_limb(FixedInt a, ulong b, ulong* dst)
+        {
+            ulong carry = 0;
+            for (int k = 0; k < a.Len; ++k) {
+                ulong lo, hi = MulHigh(a.P[k], b, out lo);
+                ulong s = lo + carry;
+                hi += (s < lo) ? 1UL : 0UL;
+                dst[k] = s;
+                carry = hi;
+            }
+            dst[a.Len] = carry;
+            int len = a.Len + (carry != 0 ? 1 : 0);
+            while (len > 0 && dst[len - 1] == 0) len--;
+            return len;
+        }
+
+        // sign of X - (Y << s) for trimmed positive unsigned integers X, Y and s >= 0
+        [MethodImpl(JitHints.Optimize)]
+        static int cmp_with_shifted(ulong* x, int xLen, ulong* y, int yLen, int s)
+        {
+            int ws = s >> 6, bs = s & 63;
+            int yShiftLen = yLen + ws + (bs > 0 && (y[yLen - 1] >> (64 - bs)) != 0 ? 1 : 0);
+            if (xLen != yShiftLen)
+                return (xLen > yShiftLen) ? 1 : -1;
+            for (int i = xLen - 1; i >= ws; --i) {
+                int j = i - ws;
+                ulong yi;
+                if (bs == 0)
+                    yi = y[j];
+                else {
+                    ulong hi = (j < yLen) ? (y[j] << bs) : 0UL;
+                    ulong lo = (j > 0) ? (y[j - 1] >> (64 - bs)) : 0UL;
+                    yi = hi | lo;
+                }
+                if (x[i] != yi)
+                    return (x[i] > yi) ? 1 : -1;
+            }
+            for (int i = ws - 1; i >= 0; --i)
+                if (x[i] != 0)
+                    return 1;
+            return 0;
+        }
+
+        /// <summary>
+        /// num / den * 2^scaleExp as a correctly rounded double (den &gt; 0), bit-identical to ExactPoint3.ToDoubleRounded,
+        /// evaluated on stack limbs with zero allocations. Requires den.Len &gt; 0 and !den.Neg.
+        /// </summary>
+        [MethodImpl(JitHints.Optimize)]
+        public static double ToDoubleRounded(FixedInt num, FixedInt den, int scaleExp = 0)
+        {
+            if (den.Len == 0 || den.Neg)
+                throw new ArgumentException("FixedArith.ToDoubleRounded: denominator must be positive");
+            if (num.Len == 0)
+                return 0;
+            bool negative = num.Neg;
+            int nlz = leading_zeros(num.P[num.Len - 1]);
+            int dlz = leading_zeros(den.P[den.Len - 1]);
+            int nb = 64 * num.Len - nlz;
+            int db = 64 * den.Len - dlz;
+            int shift = 55 - (nb - db);
+            long top = (long)scaleExp - shift + 56;
+            if (top <= -1076)
+                return negative ? -0.0 : 0.0;
+            ulong dTop = den.P[den.Len - 1] << dlz;
+            if (dlz > 0 && den.Len > 1)
+                dTop |= den.P[den.Len - 2] >> (64 - dlz);
+            ulong nHi, nLo;
+            extract_top_119(num, nlz, out nHi, out nLo);
+            ulong rem;
+            ulong q = Div128By64(nHi, nLo, dTop, out rem);
+            bool exact;
+            if (den.Len == 1) {
+                exact = rem == 0 && (nb <= 119 || low_bits_zero(num, nb - 119));
+            } else {
+                // With normalized dTop >= 2^63 and q < 2^56, (q - 1) * den < |num| * 2^shift < (q + 1) * den,
+                // so the true quotient is q (if q * den <= |num| * 2^shift) or q - 1 (with nonzero remainder).
+                ulong* prod = stackalloc ulong[den.Len + 1];
+                int pLen = mul_limb(den, q, prod);
+                int cmp = (shift >= 0)
+                    ? cmp_with_shifted(prod, pLen, num.P, num.Len, shift)
+                    : -cmp_with_shifted(num.P, num.Len, prod, pLen, -shift);
+                if (cmp > 0) {
+                    q -= 1;
+                    exact = false;
+                } else
+                    exact = cmp == 0;
+            }
+            long extra = ((q >> 55) != 0 ? 56 : 55) - 53;
+            long unit = (long)scaleExp - shift + extra;
+            if (unit < -1074)
+                extra += -1074 - unit;
+            if (extra >= 57)
+                return negative ? -0.0 : 0.0;
+            int g = (int)extra;
+            ulong mant = q >> g, half = 1UL << (g - 1), low = q & ((1UL << g) - 1);
+            if (low > half || (low == half && ((mant & 1) != 0 || exact == false)))
+                mant += 1;
+            if (mant == 0)
+                return negative ? -0.0 : 0.0;
+            long e2 = (long)scaleExp - shift + g;
+            double r = ExactPoint3.ScaleB((double)mant, (int)Math.Max(-3000L, Math.Min(3000L, e2)));
+            return negative ? -r : r;
+        }
+
+        /// <summary>
+        /// Correctly rounded local coordinates (p.X - origin.X * p.W) / p.W (and Y, Z) for a fixed-width point p and an
+        /// integer grid origin (origin.W = 1): bit-identical to ExactPoint3.ToDouble(p.X - ox * p.W, p.W, 0) with zero
+        /// allocations.
+        /// </summary>
+        [MethodImpl(JitHints.Optimize)]
+        public static void LocalCoord(ref FixedPoint3 p, ref FixedPoint3 origin, out double x, out double y, out double z)
+        {
+            ulong* v = stackalloc ulong[28];
+            ulong* s = stackalloc ulong[LocalCoordScratch];
+            var ar = new FixedArena(s, LocalCoordScratch);
+            FixedInt pw = p.Get(3, v + 12);
+            bool wOne = p.WIsOne;
+            FixedInt px = p.Get(0, v), ox = origin.Get(0, v + 16);
+            FixedInt dx = wOne ? Sub(px, ox, ref ar) : Sub(px, Mul(ox, pw, ref ar), ref ar);
+            x = ToDoubleRounded(dx, pw, 0);
+            FixedInt py = p.Get(1, v + 4), oy = origin.Get(1, v + 20);
+            FixedInt dy = wOne ? Sub(py, oy, ref ar) : Sub(py, Mul(oy, pw, ref ar), ref ar);
+            y = ToDoubleRounded(dy, pw, 0);
+            FixedInt pz = p.Get(2, v + 8), oz = origin.Get(2, v + 24);
+            FixedInt dz = wOne ? Sub(pz, oz, ref ar) : Sub(pz, Mul(oz, pw, ref ar), ref ar);
+            z = ToDoubleRounded(dz, pw, 0);
+        }
     }
 
 

@@ -682,6 +682,8 @@ namespace geometry3Sharp.Tests
             return d;
         });
 
+        // Slow: each row one design in its frame against the shared reference, up to 3.4 s alone (the "scale 1e-3" row) (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void Similarities_InALocalFrame(string name)
@@ -713,6 +715,8 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: five computes of the ramp design on one instance: 3.1 s alone, 5.1 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Reuse_ComputeTwice_AndAfterAnotherInput()
         {

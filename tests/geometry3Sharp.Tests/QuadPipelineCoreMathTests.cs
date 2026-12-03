@@ -122,6 +122,7 @@ namespace geometry3Sharp.Tests
             return pf;
         }
 
+        // Guide claim: remeshing-and-deformation#quad
         [Fact]
         public void Gear18_FieldPositionsAndExtraction_ArePinned()
         {

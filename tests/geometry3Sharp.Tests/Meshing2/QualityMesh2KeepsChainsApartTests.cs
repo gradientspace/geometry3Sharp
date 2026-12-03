@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using g3;
 using Meshing2Acceptance;
 using Xunit;
 
@@ -30,10 +31,16 @@ namespace geometry3Sharp.Tests
         {
             var input = new Mesh2Input { X = Doubles(xs), Y = Doubles(ys), SnapTolerance = 1, MinAngleDeg = 20, SteinerLimit = 5000 };
             input.Rings.Add(new RingInput(new[] { 0, 1, 2 }, false));
-            var o = new QualityMesh2Candidate().Run(input);
-            Assert.Equal(Mesh2Status.Success, o.Status);
-            var report = Oracle.Check(input, o, new OracleExpect { Milestone = Milestone.M3 });
-            Assert.True(report.Ok, "seed " + seed + ": " + report);
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                var o = new QualityMesh2Candidate().Run(input);
+                Assert.Equal(Mesh2Status.Success, o.Status);
+                var report = Oracle.Check(input, o, new OracleExpect { Milestone = Milestone.M3 });
+                Assert.True(report.Ok, "seed " + seed + ": " + report);
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         static double[] Doubles(string list) => list.Split(',').Select(t => double.Parse(t, System.Globalization.CultureInfo.InvariantCulture)).ToArray();

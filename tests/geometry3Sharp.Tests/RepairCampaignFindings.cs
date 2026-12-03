@@ -62,7 +62,7 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public class RepairCampaignFindings
     {
-        static DMesh3 BoxAndFarSphere(double far)
+        internal static DMesh3 BoxAndFarSphere(double far)
         {
             DMesh3 m = new TrivialBox3Generator() { Box = new Box3d(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)) }.Generate().MakeDMesh();
             DMesh3 s = DegenerateFamilies.Sphere(4);
@@ -115,7 +115,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void FarSphere_LostBox_FinalCheck_IsNotReportedAsRepaired()
         {
-            var r = new MeshRobustRepair(BoxAndFarSphere(2.2e6)) { BypassEarlyLostPartChecks = true, PassThroughCleanParts = false };
+            // (the final check of the repair as a whole: without the per-cluster repair of #1930, which repairs the two parts one by one)
+            var r = new MeshRobustRepair(BoxAndFarSphere(2.2e6)) { BypassEarlyLostPartChecks = true, PassThroughCleanParts = false, NoClusterRepair = true };
             bool ok = r.Apply();
             Assert.True(r.UsedExactResolve);
             Assert.False(ok);
@@ -123,25 +124,29 @@ namespace geometry3Sharp.Tests
             Assert.Equal(1, Components(r.Mesh));
         }
 
-        // the three scales of the far part scene over Similarity.All(): the parts stay (two components), the 2^k scales give the same
-        // result bit for bit
-        [Fact]
-        public void FarSphere_Similarities_PartsKept_Pow2BitIdentical()
+        static readonly Lazy<(bool Ok, string Reason, DMesh3 Mesh)> farSphereIdentity = new Lazy<(bool, string, DMesh3)>(() => {
+            var repair = new MeshRobustRepair(BoxAndFarSphere(2.2e6));
+            bool ok = repair.Apply();
+            return (ok, repair.ResultReason, repair.Mesh);
+        });
+
+        // Check each frame separately and share the identity result among the exact frames.
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void FarSphere_Similarities_PartsKept_Pow2BitIdentical(string frame)
         {
+            Similarity sim = Similarity.ByName(frame);
             DMesh3 scene = BoxAndFarSphere(2.2e6);
-            var r0 = new MeshRobustRepair(new DMesh3(scene));
-            bool ok0 = r0.Apply();
-            Assert.Equal(2, Components(r0.Mesh));
-            foreach (Similarity sim in Similarity.All()) {
-                var r = new MeshRobustRepair(Invariance.Transformed(scene, sim));
-                bool ok = r.Apply();
-                Assert.True(Components(r.Mesh) == 2, sim.ToString());
-                Assert.True(ok || r.ResultReason.StartsWith("scale disparity"), sim.ToString());
-                if (sim.IsExact) {
-                    Assert.Equal(ok0, ok);
-                    Assert.Equal(r0.ResultReason, r.ResultReason);
-                    Assert.Equal("", Invariance.Difference(r0.Mesh, Invariance.MappedBack(r.Mesh, sim)));
-                }
+            var r = new MeshRobustRepair(Invariance.Transformed(scene, sim));
+            bool ok = r.Apply();
+            Assert.Equal(2, Components(r.Mesh));
+            Assert.True(ok || r.ResultReason.StartsWith("scale disparity"), frame);
+            if (sim.IsExact) {
+                var identity = farSphereIdentity.Value;
+                Assert.Equal(2, Components(identity.Mesh));
+                Assert.Equal(identity.Ok, ok);
+                Assert.Equal(identity.Reason, r.ResultReason);
+                Assert.Equal("", Invariance.Difference(identity.Mesh, Invariance.MappedBack(r.Mesh, sim)));
             }
         }
 

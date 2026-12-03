@@ -68,8 +68,7 @@ namespace gs
                 boundaryVertex[f.a] = boundaryVertex[f.b] = boundaryVertex[f.c] = true;
             }
             foreach (Index4i t in m.Tets) add_tet(t);
-            foreach (string k in new[] { "edge_removals", "face_removals", "smooth_moves", "boundary_moves", "boundary_refused_input", "boundary_refused_self", "passes", "contractions", "insertions", "split_refused_input" })
-                Counts[k] = 0;
+            reset_counts();
             orig = new List<Vector3d>(pos);
             bfaces = new List<Index3i>(m.BoundaryTriangles);
             vfaces = new List<List<int>>(pos.Count);
@@ -237,8 +236,20 @@ namespace gs
         /// </summary>
         internal bool MaxDihedralStaged = false;
 
+        // the counts and the visit budget of one Run (a second Run on the same instance counted on top of the first, and after a spent
+        // visit cap did nothing, #1786)
+        void reset_counts()
+        {
+            Counts.Clear();
+            foreach (string k in new[] { "edge_removals", "face_removals", "smooth_moves", "boundary_moves", "boundary_refused_input", "boundary_refused_self", "passes", "contractions", "insertions", "split_refused_input" })
+                Counts[k] = 0;
+            visits = 0; visitCapSpent = false;
+        }
+
+        /// <summary> improves the mesh; Counts and the visit budget (MaxVisits) are those of this Run (a second Run continues on the improved mesh) </summary>
         internal void Run()
         {
+            reset_counts();
             if (objective_on() && MaxDihedralStaged) {
                 double g = MaxDihedralDegrees;
                 MaxDihedralDegrees = 0;

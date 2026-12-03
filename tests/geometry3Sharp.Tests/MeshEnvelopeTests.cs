@@ -156,6 +156,7 @@ namespace geometry3Sharp.Tests
             Assert.True(env.ContainsTriangle(a, b, new Vector3d(0.2, 0.45, 0)), "collinear, left of the hole");
         }
 
+        // Guide claim: remeshing-and-deformation#envelope
         [Trait("Category", "Slow")]
         [Fact]
         public void Fuzz_ContainedMeansWithinEpsilon_NotContainedHasAWitness()
@@ -264,6 +265,7 @@ namespace geometry3Sharp.Tests
             Assert.False(exact.Contains(mid + 1.1 * lat * outward));
         }
 
+        // Guide claim: remeshing-and-deformation#envelope
         [Fact]
         public void ParallelQueries_SameAnswersAsSerial()
         {
@@ -403,6 +405,7 @@ namespace geometry3Sharp.Tests
             Assert.False(env.Contains(p + new Vector3d(0, 0, 1.0e-162)));
         }
 
+        // Guide claim: remeshing-and-deformation#envelope
         [Fact]
         public void Overflow_GivesAStatus_NoException()
         {

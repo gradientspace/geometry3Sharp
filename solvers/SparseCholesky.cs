@@ -128,7 +128,7 @@ namespace g3
         }
 
         /// <summary>
-        /// Factorize the accumulated matrix. Returns false (and sets Error) if a pivot is not positive; see IsValid
+        /// Factorize the accumulated matrix. Returns false (and sets Error) if an entry is not finite or a pivot is not positive; see IsValid
         /// for why a singular matrix can still be accepted.
         /// </summary>
         public bool Factorize()
@@ -136,6 +136,9 @@ namespace g3
             Error = null;
             factored = false;
             colCopyBuilt = false; colOff = null; colVal = null;
+            // a non-finite entry was reported as a pivot that is not positive (#1786)
+            for (int e = 0; e < tRow.Count; ++e)
+                if (!MathUtil.IsFinite(tVal[e])) { Error = "entry (" + tRow[e] + "," + tCol[e] + ") is not finite"; return false; }
             int[] colPtr, row; double[] val;
             compress(out colPtr, out row, out val);
             if (Error != null)

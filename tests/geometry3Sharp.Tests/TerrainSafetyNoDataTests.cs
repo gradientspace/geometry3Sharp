@@ -126,10 +126,14 @@ namespace geometry3Sharp.Tests
             var sl = new TerrainSafetyLines(m, new List<List<Vector3d>> { new List<Vector3d> { new Vector3d(5, 2, 0), new Vector3d(5, 8, 0) } }, 2) { Mode = TerrainSafetyLines.Modes.Guaranteed };
             Assert.True(sl.Compute());
             Assert.Equal(TerrainSafetyLines.Statuses.Success, sl.Status);
+            // (this threw before #1786: the int node count of the certificate's graph overflowed; it is refused as TooLarge now, with
+            // nothing of the run before left)
             sl.SteinerPoints = int.MaxValue / 2; sl.MaxSteinerPoints = int.MaxValue / 2;
-            Assert.ThrowsAny<Exception>(() => sl.Compute());
-            Assert.NotEqual(TerrainSafetyLines.Statuses.Success, sl.Status);
+            Assert.False(sl.Compute());
+            Assert.Equal(TerrainSafetyLines.Statuses.TooLarge, sl.Status);
             Assert.False(sl.Certified);
+            Assert.Empty(sl.Lines);
+            Assert.Null(sl.RefinedTerrain);
         }
     }
 }

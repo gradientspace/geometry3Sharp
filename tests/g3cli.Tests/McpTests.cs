@@ -54,12 +54,20 @@ namespace g3cli.Tests
 
             r = Handle(server, Request(3, "tools/list"));
             var tools = r["result"]["tools"].AsArray();
-            Assert.Equal(new[] { "measure", "repair", "boolean", "resolve", "remesh", "simplify", "uv", "convert", "mesh2d", "query2d", "slope", "dgm", "dgm_tin", "cell_volumes", "fidelity", "quality", "deviation", "thickness", "fit", "wrap", "geodesic", "query3d", "polygon2d", "polygon_solids", "curvature", "offset", "hull2d", "tpms", "tetmesh", "quad" },
+            Assert.Equal(new[] { "measure", "repair", "boolean", "resolve", "remesh", "simplify", "uv", "convert", "mesh2d", "query2d", "slope", "dgm", "dgm_tin", "cell_volumes", "fidelity", "quality", "deviation", "thickness", "fit", "wrap", "geodesic", "query3d", "polygon2d", "polygon_solids", "curvature", "offset", "hull2d", "tpms", "tetmesh", "quad", "solid_boolean", "solid_boolean_diagnose", "sheet_extend", "sheet_extend_diagnose", "passage_wrap" },
                 tools.Select(t => S(t["name"])).ToArray());
             foreach (JsonNode t in tools) {
                 Assert.False(string.IsNullOrEmpty(S(t["description"])));
                 Assert.Equal("object", S(t["inputSchema"]["type"]));
+                Assert.NotNull(t["annotations"]);
             }
+            JsonNode wrapTool = tools.First(t => S(t["name"]) == "wrap");
+            Assert.Equal("boolean", S(wrapTool["inputSchema"]["properties"]["snap_to_input"]["type"]));
+            Assert.Equal("boolean", S(wrapTool["inputSchema"]["properties"]["pull_pinch_points"]["type"]));
+            Assert.Equal("integer", S(wrapTool["inputSchema"]["properties"]["max_estimated_triangles"]["type"]));
+            Assert.Equal("number", S(wrapTool["inputSchema"]["properties"]["max_alpha_coarsening"]["type"]));
+            JsonNode pwTool = tools.First(t => S(t["name"]) == "passage_wrap");
+            Assert.Equal(new[] { "input", "output", "pins" }, pwTool["inputSchema"]["required"].AsArray().Select(S).ToArray());
             JsonNode boolean = tools.First(t => S(t["name"]) == "boolean");
             Assert.Equal(new[] { "a", "b", "output", "op" }, boolean["inputSchema"]["required"].AsArray().Select(S).ToArray());
             Assert.Equal(new[] { "union", "intersection", "difference", "at_least", "xor" },
@@ -125,6 +133,22 @@ namespace g3cli.Tests
             Assert.True(D(sc["largest_area"]) <= 0.5);
             Assert.Equal(16, D(sc["area"]), 9);
             Assert.Equal(I(sc["triangles"]), g3.StandardMeshReader.ReadMesh(terrain).TriangleCount);
+            // the maximum angle: refined to it, reported, and the argument checked
+            r = Handle(server, Call(41, "mesh2d", new JsonObject() {
+                ["geometry"] = "{\"points\": [[0,0],[10,0],[10,10],[0,10],[5,1]]}", ["output"] = m.Path_("mcp_mesh2d_max.obj"), ["min_angle"] = 20, ["max_angle"] = 100 }));
+            Assert.False(B(r["result"]["isError"]), r.ToJsonString());
+            sc = r["result"]["structuredContent"];
+            Assert.Equal(100, D(sc["max_angle"]));
+            Assert.True(D(sc["largest_angle"]) <= 100 + 1e-6, "largest " + D(sc["largest_angle"]));
+            Assert.Equal(0, I(sc["bad_triangles"]));
+            foreach (var bad in new object[] { 60.0, 181.0 }) {
+                r = Handle(server, Call(42, "mesh2d", new JsonObject() {
+                    ["geometry"] = "{\"points\": [[0,0],[4,0],[4,4],[0,4]]}", ["output"] = m.Path_("mcp_mesh2d_bad.obj"), ["max_angle"] = (double)bad }));
+                Assert.True(B(r["result"]["isError"]), "max_angle " + bad);
+            }
+            r = Handle(server, Call(43, "mesh2d", new JsonObject() {
+                ["geometry"] = "{\"points\": [[0,0],[4,0],[4,4],[0,4]]}", ["output"] = m.Path_("mcp_mesh2d_bad.obj"), ["quality"] = false, ["max_angle"] = 100.0 }));
+            Assert.True(B(r["result"]["isError"]), "max_angle needs quality");
             r = Handle(server, Call(5, "query2d", new JsonObject() { ["input"] = terrain, ["points"] = "1,1;3,2.5", ["rect"] = "0,0,4,4" }));
             Assert.False(B(r["result"]["isError"]), r.ToJsonString());
             sc = r["result"]["structuredContent"];
@@ -209,6 +233,38 @@ namespace g3cli.Tests
             r = Handle(server, Call(2, "repair", new JsonObject() { ["input"] = m.Overlapping, ["output"] = m.Path_("mcp_rep2.stl"), ["exact_resolve_rounds"] = 0 }));
             Assert.True(B(r["result"]["isError"]));
             Assert.Equal("invalid_arguments", S(r["result"]["structuredContent"]["code"]));
+        }
+
+        [Fact]
+        public void Wrap_AndPassageWrap_AreToolArguments()
+        {
+            var server = Server();
+            JsonObject r = Handle(server, Call(1, "wrap", new JsonObject() {
+                ["input"] = m.Cube, ["output"] = m.Path_("mcp_wrap_snap.stl"),
+                ["relative_alpha"] = 10.0, ["relative_offset"] = 100.0, ["snap_to_input"] = true, ["pull_pinch_points"] = true,
+                ["max_estimated_triangles"] = 10000, ["max_alpha_coarsening"] = 2.0 }));
+            Assert.False(B(r["result"]["isError"]), r.ToJsonString());
+            JsonNode sc = r["result"]["structuredContent"];
+            Assert.Equal("success", S(sc["wrap_status"]));
+            Assert.NotNull(sc["snap_report"]);
+            Assert.True(I(sc["snap_report"]["moved_fully"]) > 0);
+
+            string pwOut = m.Path_("mcp_pw.stl");
+            r = Handle(server, Call(2, "passage_wrap", new JsonObject() {
+                ["input"] = m.Cube, ["output"] = pwOut,
+                ["pins"] = "[{\"axis\":[[3,0,-1],[3,0,1]],\"radius\":0.5}]" }));
+            Assert.False(B(r["result"]["isError"]), r.ToJsonString());
+            sc = r["result"]["structuredContent"];
+            Assert.Equal("success", S(sc["passage_status"]));
+            Assert.True(B(sc["all_passed"]));
+            Assert.True(File.Exists(pwOut));
+
+            r = Handle(server, Call(3, "passage_wrap", new JsonObject() {
+                ["input"] = m.Cube, ["output"] = m.Path_("mcp_pw_blocked.stl"),
+                ["pins"] = "[{\"axis\":[[0,0,-1],[0,0,1]],\"radius\":0.5}]" }));
+            Assert.True(B(r["result"]["isError"]));
+            Assert.Equal("operation_failed", S(r["result"]["structuredContent"]["code"]));
+            Assert.Equal("pin_blocked_by_input", S(r["result"]["structuredContent"]["passage_status"]));
         }
 
         [Fact]

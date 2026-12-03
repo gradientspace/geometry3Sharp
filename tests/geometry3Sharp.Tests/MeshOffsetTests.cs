@@ -89,6 +89,7 @@ namespace geometry3Sharp.Tests
 
         static int Components(DMesh3 m) { var c = new MeshConnectedComponents(m); c.FindConnectedT(); return c.Count; }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Theory]
         [InlineData(0.5)]
         [InlineData(0.3)]
@@ -121,6 +122,7 @@ namespace geometry3Sharp.Tests
             Assert.True(b.Min.Distance(new Vector3d(r, r, r)) < 1e-6 && b.Max.Distance(new Vector3d(2 - r, 3 - r, 1.5 - r)) < 1e-6, b.ToString());
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void Offset_VerticesHaveTheSignedDistance_WithinTheProvenBound()
         {
@@ -209,6 +211,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(components, Components(o.Result));
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void Offset_Similarities_Pow2BitIdentical_OthersWithinTheBand()
         {
@@ -251,6 +254,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void Offset_Reuse_ComputeTwice_AndAfterChangingTheDistance()
         {
@@ -299,6 +303,7 @@ namespace geometry3Sharp.Tests
             Assert.False(MeshOffset.CertifyBand(m, o.Result, -0.6, tol, out dev, out unc));
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void CertifyBand_OfAnOtherSurface_TheSphereOfRadiusRPlusD()
         {
@@ -401,6 +406,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: contouring-and-offsets#mesh-offset
         [Fact]
         public void InvalidInputs_AreRefused()
         {

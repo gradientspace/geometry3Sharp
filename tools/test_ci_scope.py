@@ -43,7 +43,7 @@ class CiWorkflow(unittest.TestCase):
         for name in set(names) - {"scope"}:
             self.assertRegex(self.job(name).split("steps:")[0], r"needs: (scope|\[scope)", name)
 
-    def gate(self, event_name, draft=False, action="synchronize", label=None):
+    def gate(self, event_name, draft=False, action="synchronize", label=None, labels=()):
         header = self.job("scope").split("steps:")[0]
         expr = re.search(r"^    if: (.*)$", header, re.M).group(1)
 
@@ -58,8 +58,10 @@ class CiWorkflow(unittest.TestCase):
         g.event.action = action
         g.event.label = Ns()
         g.event.label.name = label
-        py = expr.replace("&&", " and ").replace("||", " or ").replace("false", "False")
-        return bool(eval(py, {"github": g}))
+        g.event.pull_request.labels = list(labels) + ([label] if label else [])
+        py = expr.replace("&&", " and ").replace("||", " or ").replace("false", "False").replace("!(", " not (")
+        py = py.replace("github.event.pull_request.labels.*.name", "github.event.pull_request.labels")
+        return bool(eval(py, {"github": g, "contains": lambda seq, x: x in seq}))
 
     def test_gate_event_matrix(self):
         for ev in ("push", "workflow_dispatch"):
@@ -68,15 +70,17 @@ class CiWorkflow(unittest.TestCase):
         self.assertFalse(self.gate("pull_request", draft=True))
         # (review of #1469) label events: full-ci starts the full stage, bugfix re-runs it; any other label runs nothing
         self.assertTrue(self.gate("pull_request", action="labeled", label="full-ci"))
-        self.assertTrue(self.gate("pull_request", action="labeled", label="bugfix"))
+        self.assertTrue(self.gate("pull_request", action="labeled", label="bugfix", labels=["full-ci"]))
+        # bugfix without full-ci starts nothing: the later full-ci event runs the full stage with it (one run, not two)
+        self.assertFalse(self.gate("pull_request", action="labeled", label="bugfix"))
         for other in ("mutation", "gate-change", "documentation"):
             self.assertFalse(self.gate("pull_request", action="labeled", label=other), other)
 
     def test_other_label_runs_do_not_cancel(self):
         # their run gets a group of its own (with its run id), so it cannot cancel the full matrix under way
         group = re.search(r"\n  group: (.*)\n", self.text).group(1)
-        self.assertIn("github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.event.label.name != 'bugfix' "
-                      "&& format('-label-{0}', github.run_id)", group)
+        self.assertIn("github.event.action == 'labeled' && github.event.label.name != 'full-ci' && !(github.event.label.name == 'bugfix' "
+                      "&& contains(github.event.pull_request.labels.*.name, 'full-ci')) && format('-label-{0}', github.run_id)", group)
 
     def test_skipped_runs_have_their_own_group(self):
         # the only skipped run is one of a draft; it must not cancel a real run of the PR (a ready PR run under way, then a draft push)
@@ -91,6 +95,33 @@ class CiWorkflow(unittest.TestCase):
         self.assertRegex(header, r"\n    if: needs\.scope\.outputs\.full == 'true' && \(" + re.escape(condition) + r"\)\n")
         # its two shards (netstandard, netstandard-b) are the matrix of that one job
         self.assertIn("name: netstandard-b", header)
+
+
+class NetstandardShards(unittest.TestCase):
+    """The two net48 shards of the netstandard job: b is the exact complement of a (every test runs once)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            text = f.read()
+        cls.a = re.search(r"shard: a\r?\n\s+filter: (.*?)\r?\n", text).group(1)
+        cls.b = re.search(r"shard: b\r?\n\s+filter: (.*?)\r?\n", text).group(1)
+
+    def test_b_is_the_complement_of_a(self):
+        self.assertRegex(self.a, r"^\(FullyQualifiedName~\w+(\|FullyQualifiedName~\w+)*\)$")
+        self.assertRegex(self.b, r"^\(FullyQualifiedName!~\w+(&FullyQualifiedName!~\w+)*\)$")
+        in_a = re.findall(r"FullyQualifiedName~(\w+)", self.a)
+        in_b = re.findall(r"FullyQualifiedName!~(\w+)", self.b)
+        self.assertEqual(in_a, in_b)
+        self.assertEqual(len(in_a), len(set(in_a)), "a substring is listed twice")
+
+    def test_every_test_name_is_in_exactly_one_shard(self):
+        subs_a = re.findall(r"FullyQualifiedName~(\w+)", self.a)
+        subs_b = re.findall(r"FullyQualifiedName!~(\w+)", self.b)
+        for name in ("g3.Tests.QualityMesh2Tests.A", "g3.Tests.ScenarioS2BooleanChainTests.A", "g3.Tests.OtherTests.A"):
+            in_a = any(s in name for s in subs_a)
+            in_b = all(s not in name for s in subs_b)
+            self.assertNotEqual(in_a, in_b, name)
 
 
 class TwoStageWorkflow(unittest.TestCase):

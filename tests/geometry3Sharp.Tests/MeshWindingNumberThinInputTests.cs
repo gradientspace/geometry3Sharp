@@ -9,9 +9,9 @@ namespace geometry3Sharp.Tests
     /// <summary>#1831: an input with volume that gives an empty result (thinner than the cell size) is not a success.</summary>
     public class MeshWindingNumberThinInputTests
     {
-        static DMesh3 Foil(double thickness)
+        static DMesh3 Foil(double thickness, double half = 50)
         {
-            var g = new TrivialBox3Generator { Box = new Box3d(new Vector3d(50, 50, thickness / 2), new Vector3d(50, 50, thickness / 2)) };
+            var g = new TrivialBox3Generator { Box = new Box3d(new Vector3d(half, half, thickness / 2), new Vector3d(half, half, thickness / 2)) };
             g.Generate();
             return g.MakeDMesh();
         }
@@ -60,7 +60,8 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ThinFoil_WithAFinerCell_IsASuccess()
         {
-            var solid = new MeshWindingNumberSolidify(Foil(0.5)) { CellSize = 0.1 };
+            // (a 4 x 4 foil: the thickness to cell ratio of 5 is what the test is about; the 100 x 100 one of the first version took 89 s in the full run, #1954)
+            var solid = new MeshWindingNumberSolidify(Foil(0.5, 2)) { CellSize = 0.1 };
             Assert.True(solid.Compute());
             Assert.True(solid.Result.TriangleCount > 0);
         }

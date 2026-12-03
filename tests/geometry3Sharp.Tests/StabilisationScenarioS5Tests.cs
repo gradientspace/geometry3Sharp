@@ -54,7 +54,11 @@ namespace geometry3Sharp.Tests
             DMesh3 patch = RemeshedPatch();
             Assert.True(ScenarioInputs.Finite(patch));
             DMesh3 disc = ScenarioInputs.Reduce(patch, triangles, fixBoundary: true);
-            Assert.True(disc.TriangleCount <= triangles + 2, $"reduced to {disc.TriangleCount}");
+            // the disc has 160 fixed boundary vertices: 158 triangles is the polygon without interior vertices, reached only by stars around a few vertices (before
+            // the valence limit of PreventSelfIntersections, #1975: 160 triangles with a star of 142). The limit ends the stars at 64 and the reduction at 164 (a star of 61):
+            // the target is reached, or the stars stopped it (the limit's reach, within 8 triangles)
+            int maxValence = disc.VertexIndices().Max(v => disc.GetVtxTriangleCount(v));
+            Assert.True(disc.TriangleCount <= triangles + 2 || (maxValence >= 48 && disc.TriangleCount <= triangles + 8), $"reduced to {disc.TriangleCount}, max valence {maxValence}");
             Assert.True(MeshDiscCut.IsDiscs(disc, out string why), why);
             foreach (var (name, run) in Parameterizers)
                 AssertParameterization(name, disc, run(disc));

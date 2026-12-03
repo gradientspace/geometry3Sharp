@@ -62,6 +62,7 @@ namespace geometry3Sharp.Tests
 
         // ---- the effect: fewer tets above the radius-edge bound, a boundary at the wanted size
         // (measured at alpha 12: sphere h = diagonal / 32 312 -> 3 of 39k tets, box h = diagonal / 24 992 -> 95 of 14-17k)
+        // Guide claim: meshing-2d-and-tet#tet
         [Theory]
         [InlineData("sphere", 32), InlineData("box", 24)]
         public void SizeFinerThanTheWrap_FollowingTheSize_RemovesMostTetsAboveTheRadiusEdgeBound(string shape, double hPerDiagonal)

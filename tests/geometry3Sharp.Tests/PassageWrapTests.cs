@@ -694,7 +694,11 @@ namespace geometry3Sharp.Tests
             int budget = (int)Math.Ceiling(first.EstimatedTriangles) + 1;
             PassageWrap w = Run(mesh, Axis("cross"), 0.05 * BoreR, x => { x.MaxTriangles = budget; x.FirstAlphaScale = 1.1; });
             Assert.Equal(PassageWrap.PassageStatus.BudgetExceeded, w.Status);
-            Assert.NotNull(w.Result);       // the last wrap, which failed the check
+            // as documented, no Result (it kept the last wrap, which failed the check, #1786); EstimatedTriangles stays the estimate at
+            // BoundAlpha, within the budget, and the fallback's estimate is in Error
+            Assert.Null(w.Result);
+            Assert.True(w.EstimatedTriangles <= budget, w.EstimatedTriangles + " > " + budget);
+            Assert.Contains("fallback", w.Error);
             Assert.False(w.PinResults[0].Passed);
         }
 

@@ -84,8 +84,15 @@ namespace geometry3Sharp.Tests
         [InlineData("slivers 16 7")]
         [InlineData("utm Cluster 0 4 0")]
         [InlineData("Cluster")]
-        [InlineData("FoldedCluster")]
-        public void FullSearch_SameResultAsTestingEveryBoxPair(string name)
+        public void FullSearch_SameResultAsTestingEveryBoxPair(string name) => FullSearch(name);
+
+        // Slow: FoldedCluster is the unclean case, two Booleans of about 2.4 s alone each (with the axes and without), and the comparison
+        // needs both (#1928: 7.0 s in the full run as a row of the theory above)
+        [Trait("Category", "Slow")]
+        [Fact]
+        public void FullSearch_SameResultAsTestingEveryBoxPair_FoldedCluster() => FullSearch("FoldedCluster");
+
+        static void FullSearch(string name)
         {
             Func<ExactMeshBoolean> make = Case(name);
             ExactMeshBoolean with = Run(make), reference = Run(make, axes: false);

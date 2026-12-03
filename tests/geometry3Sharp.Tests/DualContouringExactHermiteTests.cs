@@ -114,6 +114,7 @@ namespace geometry3Sharp.Tests
                 return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).Replace("-", "");
         }
 
+        // Guide claim: contouring-and-offsets#dual-contouring
         [Fact]
         public void Defaults_AreExactHermiteAndLowTolerance()
         {

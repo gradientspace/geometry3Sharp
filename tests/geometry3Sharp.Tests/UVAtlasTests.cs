@@ -121,7 +121,7 @@ namespace geometry3Sharp.Tests
             return cube;
         }
 
-        static DMesh3 Append(params DMesh3[] meshes)
+        internal static DMesh3 Append(params DMesh3[] meshes)
         {
             var all = new DMesh3();
             double x = 0;
@@ -391,6 +391,7 @@ namespace geometry3Sharp.Tests
             return mesh;
         }
 
+        // Guide claim: geodesics-and-uv#atlas
         [Fact]
         public void UVOverlap_ExactCases()
         {
@@ -883,6 +884,7 @@ namespace geometry3Sharp.Tests
                 Assert.True(atlas.FloatRoundingDefects == 0 && atlas.StoredOverlap.OverlappingPairs == 0 && atlas.StoredOverlap.InvertedTriangles == 0);
         }
 
+        // Guide claim: geodesics-and-uv#atlas
         [Fact]
         public void Atlas_Auto_UsesConesWhereTheyWork()
         {

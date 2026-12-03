@@ -60,6 +60,7 @@ namespace g3cli
         {
             var c = new Command() {
                 Name = "geodesic",
+                ReadOnly = true,
                 Description = "Geodesics on a triangle mesh. Two modes. Distance (give 'sources'): geodesic distance from the nearest of the " +
                     "source vertices to every vertex by the heat method (MeshGeodesicDistance, about 2 % plus half an edge length accurate), as " +
                     "statistics, and at the vertices in 'targets'. Path (give 'from' and 'to', or 'through' for waypoints, optionally 'closed'): the " +

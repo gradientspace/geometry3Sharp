@@ -56,6 +56,9 @@ namespace geometry3Sharp.Tests
             new object[] { "noise+hole+non-uniform", 0.08, true, true },
         };
 
+        // Slow: a quality gate of 5 scenes on a 2500-point torus: 3.7 to 4.9 s alone per row; 1500 points fail the gate (tried), so the size stays (#1928)
+        // Guide claim: terrain-and-pointclouds#point-clouds
+        [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Scenes))]
         public void Gate_MeanBetterThanTheWrap_MaxWithinOneCube(string name, double sigma, bool hole, bool nonUniform)
@@ -177,22 +180,25 @@ namespace geometry3Sharp.Tests
             Assert.Equal(removed, surface.ComponentsRemoved);
         }
 
+        // Slow: four computes of a 1000-point torus: 1.9 s alone, 5.6 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Determinism_ParallelEqualsSerial()
         {
-            var pts = PointClouds.Torus(1600, 5, out _, 0.03, true, true);
-            var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.2 };
+            // (a 1000-point torus at a cube of 0.25: the four Compute() calls took 3.9 s with 1600 points at 0.2, #1773)
+            var pts = PointClouds.Torus(1000, 5, out _, 0.03, true, true);
+            var parallel = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.25 };
             Assert.True(parallel.Compute(), parallel.Status + parallel.Error);
-            var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.2 };
+            var serial = new PointCloudSurface(pts) { Parallel = false, CubeSize = 0.25 };
             Assert.True(serial.Compute());
             AssertSameMesh(parallel.Result, serial.Result);
             gParallel.SerialOnThisThread = true;
             try {
-                var forced = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.2 };
+                var forced = new PointCloudSurface(pts) { Parallel = true, CubeSize = 0.25 };
                 Assert.True(forced.Compute());
                 AssertSameMesh(parallel.Result, forced.Result);
             } finally { gParallel.SerialOnThisThread = false; }
-            var again = new PointCloudSurface(pts) { CubeSize = 0.2 };
+            var again = new PointCloudSurface(pts) { CubeSize = 0.25 };
             Assert.True(again.Compute());
             AssertSameMesh(parallel.Result, again.Result);
         }

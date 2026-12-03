@@ -56,7 +56,10 @@ namespace g3
             Vector3d PmC = point - circle.Center;
             Vector3d QmC = PmC - circle.Normal.Dot(PmC) * circle.Normal;
             double lengthQmC = QmC.Length;
-            if (lengthQmC > MathUtil.Epsilon) {
+            // (#1823) the projection onto the plane cancels: its rounding is a few units of |P - C|, so a radial part below 8 rounding units of
+            // |P - C| is the axis (noise of any direction, also along the normal). Relative, not the absolute MathUtil.Epsilon, which took a
+            // point on a circle of radius below 2e-16 for a point of the axis
+            if (lengthQmC > 8 * MathUtil.Epsilon * PmC.Length) {
                 CircleClosest = circle.Center + circle.Radius * QmC / lengthQmC;
                 AllCirclePointsEquidistant = false;
             } else {

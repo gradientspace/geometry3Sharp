@@ -96,8 +96,15 @@ namespace geometry3Sharp.Tests
         // determinism of the chain: repeated runs, serial equals parallel in the quad step, and reuse of the remesher instance
         [Theory]
         [InlineData("tee")]
-        [InlineData("plate")]
-        public void Chain_IsDeterministic(string name)
+        public void Chain_IsDeterministic(string name) => ChainIsDeterministic(name);
+
+        // Slow: on the plate the serial quad remesh alone takes about 5 s, and the test needs it (5.6 s alone; split into rows the serial row
+        // was 4.9 s, #1928)
+        [Trait("Category", "Slow")]
+        [Fact]
+        public void Chain_IsDeterministic_Plate() => ChainIsDeterministic("plate");
+
+        static void ChainIsDeterministic(string name)
         {
             double t = QuadBooleanScenarioShapes.TargetOf(name);
             DMesh3 r1 = SafeRemesh(QuadBooleanScenarioShapes.Shape(name), 0.5 * t), r2 = SafeRemesh(QuadBooleanScenarioShapes.Shape(name), 0.5 * t);

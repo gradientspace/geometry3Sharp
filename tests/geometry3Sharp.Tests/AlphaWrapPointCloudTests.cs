@@ -42,6 +42,7 @@ namespace geometry3Sharp.Tests
             new object[] { "noise+hole+non-uniform", 0.08, true, true },
         };
 
+        // Guide claim: terrain-and-pointclouds#point-clouds
         [Theory]
         [MemberData(nameof(Samplings))]
         public void PointCloudWrap_Torus_ClosedManifoldAndEnclosing(string name, double sigma, bool hole, bool nonUniform)

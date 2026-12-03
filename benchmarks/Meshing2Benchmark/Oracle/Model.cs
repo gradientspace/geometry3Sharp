@@ -47,6 +47,8 @@ namespace Meshing2Acceptance
         public List<RegionInput> Regions = new List<RegionInput>();
         public List<TriangleAreaInput> TriangleAreas = new List<TriangleAreaInput>();
         public double? MinAngleDeg, MaxArea;
+        /// <summary> the maximum angle in degrees, in (60, 180] (spec Q3); null: none. Written to the text only when set, so the input_sha256 of every other input is unchanged </summary>
+        public double? MaxAngleDeg;
         public int? SteinerLimit;
         public double SnapTolerance;     // 0 = automatic
         public double WedgeTolerance;    // O13: 0 = off; written to text format only when positive
@@ -133,7 +135,7 @@ namespace Meshing2Acceptance
         SubsegmentMarker, LockedSplit, BoundaryNotConstrained, TriangleOutsideDomain, RemovedPointCovered, KeptPointMissing,
         RegionLabelWrong, AngleBelowBound, BadListWrong, AreaAboveBound, SizeAboveBound, SteinerLimitExceeded, SteinerFlagWrong,
         LocateWrong, SnapTooFar, MissingReport, InputInvalid, CountOutOfRange, DoublesNotRounded, CannotJudge, OffGrid,
-        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube, WedgeNotOnHost
+        ChainPassesHotPixel, ChainSkipsHotPixel, RefinementCoincidence, RefinementPinch, BoundaryOutsideTube, WedgeNotOnHost, MaxAngleAboveBound
     }
 
     public sealed class ViolationRecord
@@ -226,6 +228,8 @@ namespace Meshing2Acceptance
         public int TubeTests, TubeTestsExact;
         public bool GlobalDelaunayChecked;
         public int BelowAngle;
+        /// <summary> triangles above the maximum angle (beyond the 2^-30 band of its squared cosine), and those of them excused (locked, grid, limit, ...) </summary>
+        public int AboveMaxAngle, MaxAngleExcused;
         /// <summary>
         /// Excused by the merge zone of a small input angle (O11): triangles below the angle, and in-circle cases of the conforming
         /// check. Not violations, but findings to look at: they stay visible in every report.

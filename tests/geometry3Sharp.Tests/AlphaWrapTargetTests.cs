@@ -22,13 +22,44 @@ namespace geometry3Sharp.Tests
             return m;
         }
 
-        static MeshRobustRepair Repair(DMesh3 input, Action<MeshRobustRepair> set = null)
+        // volumeCheck false (#1928): MinVolumeIoU = 0. The volume checks take about 1 s of a repair's 1.5 s on this input and decide nothing
+        // these tests read: the result is the same mesh bit for bit with them and without (Default_Off_BitIdenticalToMaster runs the
+        // repair with them and asserts the same hash), and the target reduction runs after the wrap either way
+        static MeshRobustRepair Repair(DMesh3 input, Action<MeshRobustRepair> set = null, bool volumeCheck = false)
         {
             var r = new MeshRobustRepair(input) { SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400 };
+            if (!volumeCheck) r.MinVolumeIoU = 0;
             set?.Invoke(r);
             Assert.True(r.Apply(), r.ResultReason);
             Assert.True(r.UsedAlphaWrap, r.ResultReason);
             return r;
+        }
+
+        // the repairs and reductions that several tests read, run once per test run (#1928: each repair of Flat() takes 1.5-2 s alone, the
+        // most of it the volume check of the zero-volume input; the runs are deterministic, so a shared one is the one each test made)
+        static readonly Dictionary<string, MeshRobustRepair> repairs = new Dictionary<string, MeshRobustRepair>();
+        static readonly Dictionary<string, Run> reductions = new Dictionary<string, Run>();
+
+        static MeshRobustRepair Shared(string key, Action<MeshRobustRepair> set)
+        {
+            lock (repairs) {
+                if (!repairs.TryGetValue(key, out MeshRobustRepair r))
+                    repairs[key] = r = Repair(Flat(), set);
+                return r;
+            }
+        }
+        // the default repair, and the one at the input's count (WrapTargetFactor 1)
+        static MeshRobustRepair Default() => Shared("default", null);
+        static MeshRobustRepair AtInputCount() => Shared("factor 1", x => x.WrapTargetFactor = 1);
+
+        static Run SharedReduce(string shape, double factor, double distance, int relativeAlpha = 40)
+        {
+            string key = shape + " " + factor + " " + distance + " " + relativeAlpha;
+            lock (reductions) {
+                if (!reductions.TryGetValue(key, out Run r))
+                    reductions[key] = r = Reduce(Shape(shape), factor, distance, relativeAlpha);
+                return r;
+            }
         }
 
         // shapes: a closed solid, a thin plate, the zero-volume surface, an open sheet, a closed shell around a closed ball (the cavity
@@ -112,8 +143,8 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, d.WrapTargetTriangles);
             Assert.Equal(0.0, d.WrapTargetFactor);
             Assert.Equal(0.5, d.WrapTargetMaxDistance);
-            foreach (var set in new Action<MeshRobustRepair>[] { null, r => { r.WrapTargetTriangles = -5; r.WrapTargetFactor = -1; r.WrapTargetMaxDistance = 3; } }) {
-                MeshRobustRepair r = Repair(Flat(), set);
+            // (the first with the volume checks of the default, the same mesh as without them)
+            foreach (MeshRobustRepair r in new[] { Repair(Flat(), null, true), Default(), Repair(Flat(), x => { x.WrapTargetTriangles = -5; x.WrapTargetFactor = -1; x.WrapTargetMaxDistance = 3; }) }) {
                 Assert.Equal(856, r.Mesh.TriangleCount);
                 Assert.Equal("FEE932283B9EF9AD", AlphaWrapManifoldStepTests.Hash(r.Mesh));
                 Assert.Equal(0, r.AlphaWrapTarget);
@@ -140,7 +171,7 @@ namespace geometry3Sharp.Tests
         [MemberData(nameof(Shapes))]
         public void Reduces_TowardTheInputsCount_GuaranteesKept(string shape)
         {
-            Run run = Reduce(Shape(shape), 1.0, 0.5);
+            Run run = SharedReduce(shape, 1.0, 0.5);
             Assert.NotNull(run.Reduced);
             AssertGuarantees(run.Reduced, run, 0.5);
             Assert.True(run.Reduced.TriangleCount <= Math.Max(run.Target, run.Simplified.TriangleCount));
@@ -154,7 +185,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ClosedSolid_ReachesTheInputsCount()
         {
-            Run run = Reduce(Shape("sphere"), 1.0, 0.5);
+            Run run = SharedReduce("sphere", 1.0, 0.5);
             Assert.True(run.Simplified.TriangleCount > run.Target, $"{run.Simplified.TriangleCount} vs {run.Target}");
             Assert.True(run.Reduced.TriangleCount <= run.Target, $"{run.Reduced.TriangleCount} vs {run.Target}");
             AssertGuarantees(run.Reduced, run, 0.5);
@@ -178,7 +209,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void RobustRepair_ReportsTargetReachedAndLimit()
         {
-            MeshRobustRepair near = Repair(Flat(), x => x.WrapTargetFactor = 1);
+            MeshRobustRepair near = AtInputCount();
             Assert.Equal(Flat().TriangleCount, near.AlphaWrapTarget);
             Assert.Equal(near.Mesh.TriangleCount, near.AlphaWrapTargetReached);
             Assert.True(near.AlphaWrapTargetReached < 856 && near.AlphaWrapTargetReached > near.AlphaWrapTarget, $"{near.AlphaWrapTargetReached}");
@@ -195,7 +226,7 @@ namespace geometry3Sharp.Tests
         public void AbsoluteTarget_WinsOverTheFactor_FactorIsOfTheInputCount()
         {
             int n = Flat().TriangleCount;
-            Assert.Equal(n, Repair(Flat(), x => x.WrapTargetFactor = 1).AlphaWrapTarget);
+            Assert.Equal(n, AtInputCount().AlphaWrapTarget);
             Assert.Equal(n / 2 + 1, Repair(Flat(), x => x.WrapTargetFactor = 0.5 + 1e-9).AlphaWrapTarget);
             Assert.Equal(700, Repair(Flat(), x => { x.WrapTargetTriangles = 700; x.WrapTargetFactor = 1; }).AlphaWrapTarget);
         }
@@ -205,7 +236,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void ReduceToTarget_NotCertified_GivesNull()
         {
-            Run run = Reduce(Shape("sphere"), 1.0, 0.5);
+            Run run = SharedReduce("sphere", 1.0, 0.5);
             Assert.NotNull(run.Reduced);
             Assert.Null(MeshRobustRepair.ReduceToTarget(run.Simplified, run.Raw, run.Target, 0.01 * run.Offset, true, () => false, run.Input));
             Assert.Null(MeshRobustRepair.ReduceToTarget(run.Simplified, run.Raw, run.Target, 0.5 * run.Offset, true, () => true, run.Input));
@@ -215,7 +246,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void DistanceBelowHalfAnOffset_CountsAsHalfAnOffset()
         {
-            string h = AlphaWrapManifoldStepTests.Hash(Repair(Flat(), x => x.WrapTargetFactor = 1).Mesh);
+            string h = AlphaWrapManifoldStepTests.Hash(AtInputCount().Mesh);
             Assert.Equal(h, AlphaWrapManifoldStepTests.Hash(Repair(Flat(), x => { x.WrapTargetFactor = 1; x.WrapTargetMaxDistance = 0.1; }).Mesh));
             Assert.Equal(h, AlphaWrapManifoldStepTests.Hash(Repair(Flat(), x => { x.WrapTargetFactor = 1; x.WrapTargetMaxDistance = -2; }).Mesh));
         }
@@ -251,7 +282,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void NaNDistance_CountsAsHalfAnOffset()
         {
-            string h = AlphaWrapManifoldStepTests.Hash(Repair(Flat(), x => x.WrapTargetFactor = 1).Mesh);
+            string h = AlphaWrapManifoldStepTests.Hash(AtInputCount().Mesh);
             Assert.Equal(h, AlphaWrapManifoldStepTests.Hash(Repair(Flat(), x => { x.WrapTargetFactor = 1; x.WrapTargetMaxDistance = double.NaN; }).Mesh));
         }
 
@@ -265,18 +296,21 @@ namespace geometry3Sharp.Tests
             Assert.Equal(r.Mesh.TriangleCount, r.AlphaWrapTargetReached);
         }
 
-        // reuse: Apply() twice on one instance gives the same result, and the target fields follow the options of each call
+        // reuse: Apply() three times on one instance gives the result of a fresh instance each time, and the target fields follow the options
+        // of each call (the fresh results are the shared ones: a target at the input's count twice, then none)
         [Fact]
         public void Reuse_SameResult_FieldsFollowTheOptions()
         {
-            var r = new MeshRobustRepair(Flat()) { SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400, WrapTargetFactor = 1 };
+            MeshRobustRepair fresh = AtInputCount();
+            var r = new MeshRobustRepair(Flat()) { SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400, WrapTargetFactor = 1, MinVolumeIoU = 0 };
             Assert.True(r.Apply());
-            string h = AlphaWrapManifoldStepTests.Hash(r.Mesh);
-            int reached = r.AlphaWrapTargetReached;
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(fresh.Mesh), AlphaWrapManifoldStepTests.Hash(r.Mesh));
+            Assert.Equal(fresh.AlphaWrapTargetReached, r.AlphaWrapTargetReached);
+            // again with the same options on the same instance
             r.Mesh = Flat();
             Assert.True(r.Apply());
-            Assert.Equal(h, AlphaWrapManifoldStepTests.Hash(r.Mesh));
-            Assert.Equal(reached, r.AlphaWrapTargetReached);
+            Assert.Equal(AlphaWrapManifoldStepTests.Hash(fresh.Mesh), AlphaWrapManifoldStepTests.Hash(r.Mesh));
+            Assert.Equal(fresh.AlphaWrapTargetReached, r.AlphaWrapTargetReached);
             r.WrapTargetFactor = 0; r.Mesh = Flat();
             Assert.True(r.Apply());
             Assert.Equal("FEE932283B9EF9AD", AlphaWrapManifoldStepTests.Hash(r.Mesh));
@@ -291,7 +325,7 @@ namespace geometry3Sharp.Tests
         public void Invariance_AllSimilarities()
         {
             DMesh3 input = Shape("sphere");
-            Run r0 = Reduce(input, 0.8, 0.5, 25);
+            Run r0 = SharedReduce("sphere", 0.8, 0.5, 25);
             foreach (Similarity s in Similarity.All()) {
                 Run r = Reduce(Invariance.Transformed(input, s), 0.8, 0.5, 25);
                 Assert.NotNull(r.Reduced);
@@ -317,7 +351,7 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Cancel_DuringTheTargetReduction()
         {
-            var r = new MeshRobustRepair(Flat()) { SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400, WrapTargetFactor = 1 };
+            var r = new MeshRobustRepair(Flat()) { SolidifyResolution = 16, WrapRelativeAlpha = 40, WrapRelativeOffset = 400, WrapTargetFactor = 1, MinVolumeIoU = 0 };
             r.CancelF = () => r.AlphaWrapTarget > 0;
             Assert.False(r.Apply());
         }

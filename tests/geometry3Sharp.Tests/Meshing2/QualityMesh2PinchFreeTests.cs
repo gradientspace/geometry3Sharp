@@ -36,11 +36,17 @@ namespace geometry3Sharp.Tests
         public void StarFuzz_FormerPinches_NoPinch(int seed)
         {
             var input = StarPolygonFuzz.Make(seed);
-            var o = new QualityMesh2Candidate().Run(input);
-            Assert.Equal(Mesh2Status.Success, o.Status);
-            var r = Judge(input, o);
-            Assert.Equal(0, Pinches(r));
-            Assert.True(r.Ok, r.ToString());
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                var o = new QualityMesh2Candidate().Run(input);
+                Assert.Equal(Mesh2Status.Success, o.Status);
+                var r = Judge(input, o);
+                Assert.Equal(0, Pinches(r));
+                Assert.True(r.Ok, r.ToString());
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         static int StarFuzzConstrainedPinches(IEnumerable<int> seeds)
@@ -77,10 +83,16 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void StarFuzz_ConstrainedQuality_PinchRuleOff_PinchesSeed2858()
         {
-            QualityMesh2.Refiner.KeepPinchFreeForTests = false;
-            try { Assert.True(StarFuzzConstrainedPinches(new[] { 2858 }) > 0); }
-            finally { QualityMesh2.Refiner.KeepPinchFreeForTests = null; }
-            Assert.Equal(0, StarFuzzConstrainedPinches(new[] { 2858 }));
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                QualityMesh2.Refiner.KeepPinchFreeForTests = false;
+                try { Assert.True(StarFuzzConstrainedPinches(new[] { 2858 }) > 0); }
+                finally { QualityMesh2.Refiner.KeepPinchFreeForTests = null; }
+                Assert.Equal(0, StarFuzzConstrainedPinches(new[] { 2858 }));
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         /// <summary>
@@ -96,11 +108,17 @@ namespace geometry3Sharp.Tests
         public void SegmentFuzz_UnsplittableByThePinchRule_Accepted(int seed, double angle)
         {
             var input = Segments(seed, angle);
-            var o = new QualityMesh2Candidate().Run(input);
-            Assert.Equal(Mesh2Status.Success, o.Status);
-            var r = Judge(input, o);
-            Assert.True(r.Ok, r.ToString());
-            Assert.Equal(0, Pinches(r));
+            bool prevVertSrc = QualityMesh2.Refiner.CheckVertexSourcesForTests;
+            QualityMesh2.Refiner.CheckVertexSourcesForTests = true;
+            try {
+                var o = new QualityMesh2Candidate().Run(input);
+                Assert.Equal(Mesh2Status.Success, o.Status);
+                var r = Judge(input, o);
+                Assert.True(r.Ok, r.ToString());
+                Assert.Equal(0, Pinches(r));
+            } finally {
+                QualityMesh2.Refiner.CheckVertexSourcesForTests = prevVertSrc;
+            }
         }
 
         internal static Mesh2Input Segments(int seed, double angle)

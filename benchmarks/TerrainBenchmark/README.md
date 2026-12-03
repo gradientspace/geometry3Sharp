@@ -150,8 +150,8 @@ the wrong side; 15–24 s for 250 x 250 m, 115 s for 500 x 500 m.
 | mode | d | time | too close (along the surface) | distance - d: p01 / p50 |
 |---|---|---|---|---|
 | Horizontal | 5 m | 2.4 s | – (horizontal distance exact to 1e-9 m) | |
-| AlongSurface (heat method) | 5 m | 11 s | 11% of the line points | -0.17 / +0.20 m |
-| AlongSurface | 10 m (500 m crop) | 13 s | 8% | -0.34 / +0.50 m |
+| AlongSurface (heat method) | 5 m | 11 s | 11% of the line points | -0.17 / +0.20 m (to re-measure: #1917 changed the remesh) |
+| AlongSurface | 10 m (500 m crop) | 13 s | 8% | -0.34 / +0.50 m (to re-measure: #1917 changed the remesh) |
 | Guaranteed | 5 m | 66 s | none | +0.01 / +0.11 m |
 | Guaranteed | 10 / 20 m (500 m crop) | 266 / 108 s | none | +0.02 / +0.17, +0.03 / +0.19 m |
 

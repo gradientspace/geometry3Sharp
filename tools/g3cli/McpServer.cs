@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 
 namespace g3cli
 {
@@ -20,10 +21,15 @@ namespace g3cli
 
         readonly TextReader input;
         readonly TextWriter output;
+        readonly int defaultTimeoutMs;
+        /// <summary> the clock of the server's limit and of the per-call timeout_ms; a seam for tests </summary>
+        internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
-        public McpServer(TextReader input, TextWriter output)
+        public McpServer(TextReader input, TextWriter output, int defaultTimeoutMs = 0)
         {
-            this.input = input; this.output = output;
+            if (defaultTimeoutMs < 0)
+                throw new ArgumentOutOfRangeException(nameof(defaultTimeoutMs), "defaultTimeoutMs must be >= 0");
+            this.input = input; this.output = output; this.defaultTimeoutMs = defaultTimeoutMs;
         }
 
         /// <summary> Serves until stdin closes. </summary>
@@ -108,7 +114,11 @@ namespace g3cli
                 ["capabilities"] = new JsonObject() { ["tools"] = new JsonObject() { ["listChanged"] = false } },
                 ["serverInfo"] = new JsonObject() { ["name"] = "g3cli", ["title"] = "geometry3Sharp mesh tools", ["version"] = Commands.Version },
                 ["instructions"] = "Mesh operations on files (paths relative to the server's working directory): measure, repair, boolean, " +
-                    "resolve, remesh, simplify, uv, convert; mesh2d triangulates and quality-meshes 2D domains given as JSON; query2d samples heights and finds triangles of a mesh in XY. Every tool returns a JSON result with status and code; isError is set when code is not 'ok'.",
+                    "solid_boolean, solid_boolean_diagnose, sheet_extend, sheet_extend_diagnose, resolve, remesh, simplify, uv, convert; " +
+                    "mesh2d triangulates and quality-meshes 2D domains given as JSON; query2d samples heights and finds triangles of a mesh in XY. " +
+                    "Prefer solid_boolean_diagnose / sheet_extend_diagnose (readOnlyHint: true) before mutating or retrying refused solid_boolean runs; " +
+                    "solid_boolean defaults to policy='strict_agent' over MCP (failing closed with code='policy_refused' and structured remediations[] on empty_after_rounding, solid_not_clean, thin_components_kept, or inputs_with_winding_outside_zero_one). " +
+                    "Every tool returns a JSON result with status and code; isError is set when code is not 'ok'.",
             };
         }
 
@@ -120,12 +130,13 @@ namespace g3cli
                     ["name"] = c.Name,
                     ["description"] = c.Description,
                     ["inputSchema"] = c.InputSchema(),
+                    ["annotations"] = c.Annotations(),
                 });
             }
             return new JsonObject() { ["tools"] = tools };
         }
 
-        static JsonNode ToolsCall(JsonNode id, JsonElement? prms)
+        JsonNode ToolsCall(JsonNode id, JsonElement? prms)
         {
             if (prms.HasValue == false || prms.Value.ValueKind != JsonValueKind.Object
                 || prms.Value.TryGetProperty("name", out JsonElement nameEl) == false || nameEl.ValueKind != JsonValueKind.String)
@@ -137,9 +148,17 @@ namespace g3cli
             JsonElement? arguments = prms.Value.TryGetProperty("arguments", out JsonElement a) ? a : (JsonElement?)null;
             JsonObject result;
             try {
-                result = Commands.Run(cmd, cmd.ParseJson(arguments));
+                Args args = cmd.ParseJson(arguments);
+                args.IsMcp = true;
+                // The operator's --timeout-ms caps every call: a per-call timeout_ms (validated >= 0 by Commands.Run) is linked
+                // to it, so the shorter one wins, and timeout_ms = 0 adds no extra limit (it cannot switch the server limit off).
+                args.Clock = Clock;
+                using var cts = defaultTimeoutMs > 0 ? new CancellationTokenSource(TimeSpan.FromMilliseconds(defaultTimeoutMs), Clock) : null;
+                if (cts != null)
+                    args.Cancellation = cts.Token;
+                result = Commands.Run(cmd, args);
             } catch (CommandException e) {
-                result = Commands.Error(cmd.Name, e.Code, e.Message);
+                result = Commands.Error(cmd.Name, e);
             }
             bool isError = (string)result["code"] != ResultCodes.Ok;
             return Response(id, new JsonObject() {

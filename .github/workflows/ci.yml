@@ -15,8 +15,9 @@ on:
   push:
     tags: ['**']
   # ready_for_review: marking a draft ready starts the quick stage. A draft gets no CI (the job scope below is the gate); on demand:
-  # workflow_dispatch. labeled: setting `full-ci` starts the full stage, setting `bugfix` re-runs it (new-tests-on-base then
-  # requires a failing test); any other label starts a run in a group of its own whose jobs are all skipped, so it cancels
+  # workflow_dispatch. labeled: setting `full-ci` starts the full stage, setting `bugfix` while `full-ci` is set re-runs it (new-tests-on-base then
+  # requires a failing test; `bugfix` without `full-ci` is like any other label: the later `full-ci` event runs the full stage with it);
+  # any other label starts a run in a group of its own whose jobs are all skipped, so it cancels
   # nothing and posts no status (the gate is the status full-ci, not the job checks). No unlabeled: removing a label starts nothing.
   # The Markdown in the paths is what the tests or the tier rule read (tools/ci_scope.py CI_MARKDOWN, kept equal by its tests).
   pull_request:
@@ -30,7 +31,7 @@ on:
 # keeps the run under way and the newest pending one). A run that the gate of the job scope skips (an event of a draft) has its
 # own group, so it cannot cancel a real run of the PR; so does the run of a label other than full-ci and bugfix (its own run id).
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.pull_request.draft && '-skipped' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.event.label.name != 'bugfix' && format('-label-{0}', github.run_id) || '' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.pull_request.draft && '-skipped' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && !(github.event.label.name == 'bugfix' && contains(github.event.pull_request.labels.*.name, 'full-ci')) && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -51,7 +52,7 @@ jobs:
   # on a scheduled run tools/master_batch.py (skip when master's head, or everything the tests read, was already tested), on tags
   # and workflow_dispatch always. `quick` runs on a PR exactly when the full stage does not (the full stage covers it).
   scope:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'bugfix')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'bugfix' && contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -386,10 +387,18 @@ jobs:
         include:
           - name: netstandard
             shard: a
-            filter: (FullyQualifiedName~Mesh2|FullyQualifiedName~Meshing2|FullyQualifiedName~Terrain|FullyQualifiedName~PointCloudSurfaceTests|FullyQualifiedName~RemesherSelfIntersectionTests|FullyQualifiedName~MeshFidelityMetricsTests|FullyQualifiedName~RoundingExactPairsTests|FullyQualifiedName~MeshRobustRepairTests|FullyQualifiedName~AlphaWrapQualityPassTests|FullyQualifiedName~RemeshSizingTests|FullyQualifiedName~TpmsLatticeTests|FullyQualifiedName~MeshRoundingRepairIncrementalTests)
+            filter: (FullyQualifiedName~Mesh2|FullyQualifiedName~Meshing2|FullyQualifiedName~Terrain|FullyQualifiedName~PointCloudSurfaceTests|FullyQualifiedName~RemesherSelfIntersectionTests|FullyQualifiedName~MeshFidelityMetricsTests|FullyQualifiedName~RoundingExactPairsTests|FullyQualifiedName~MeshRobustRepairTests|FullyQualifiedName~AlphaWrapQualityPassTests|FullyQualifiedName~RemeshSizingTests|FullyQualifiedName~TpmsLatticeTests|FullyQualifiedName~MeshRoundingRepairIncrementalTests|FullyQualifiedName~ScenarioS2BooleanChainTests|FullyQualifiedName~QuadRemeshBooleanScenarioTests|FullyQualifiedName~RoundingDirtyTreeTests|FullyQualifiedName~TetMeshLocalAlphaTests|FullyQualifiedName~TetMeshingMaxDihedralTests|FullyQualifiedName~SafeRoundingDegenerateInputTests|FullyQualifiedName~MeshRoundingRepairTestsJointMove|FullyQualifiedName~DefectFreeReduceTests|FullyQualifiedName~DMesh3PropertyTests|FullyQualifiedName~AlphaWrapTargetTests|FullyQualifiedName~ExactMeshBooleanTestsLocalFilter|FullyQualifiedName~RobustnessSweepTests|FullyQualifiedName~BooleanCertificateTests|FullyQualifiedName~QuadRemesherSurfaceRepairRegressionTests|FullyQualifiedName~TetRefinementWorkBoundTests|FullyQualifiedName~ScenarioS1PrintPrepTests|FullyQualifiedName~ExactBooleanCoverageRound2Tests)
           - name: netstandard-b
             shard: b
-            filter: (FullyQualifiedName!~Mesh2&FullyQualifiedName!~Meshing2&FullyQualifiedName!~Terrain&FullyQualifiedName!~PointCloudSurfaceTests&FullyQualifiedName!~RemesherSelfIntersectionTests&FullyQualifiedName!~MeshFidelityMetricsTests&FullyQualifiedName!~RoundingExactPairsTests&FullyQualifiedName!~MeshRobustRepairTests&FullyQualifiedName!~AlphaWrapQualityPassTests&FullyQualifiedName!~RemeshSizingTests&FullyQualifiedName!~TpmsLatticeTests&FullyQualifiedName!~MeshRoundingRepairIncrementalTests)
+            filter: (FullyQualifiedName!~Mesh2&FullyQualifiedName!~Meshing2&FullyQualifiedName!~Terrain&FullyQualifiedName!~PointCloudSurfaceTests&FullyQualifiedName!~RemesherSelfIntersectionTests&FullyQualifiedName!~MeshFidelityMetricsTests&FullyQualifiedName!~RoundingExactPairsTests&FullyQualifiedName!~MeshRobustRepairTests&FullyQualifiedName!~AlphaWrapQualityPassTests&FullyQualifiedName!~RemeshSizingTests&FullyQualifiedName!~TpmsLatticeTests&FullyQualifiedName!~MeshRoundingRepairIncrementalTests&FullyQualifiedName!~ScenarioS2BooleanChainTests&FullyQualifiedName!~QuadRemeshBooleanScenarioTests&FullyQualifiedName!~RoundingDirtyTreeTests&FullyQualifiedName!~TetMeshLocalAlphaTests&FullyQualifiedName!~TetMeshingMaxDihedralTests&FullyQualifiedName!~SafeRoundingDegenerateInputTests&FullyQualifiedName!~MeshRoundingRepairTestsJointMove&FullyQualifiedName!~DefectFreeReduceTests&FullyQualifiedName!~DMesh3PropertyTests&FullyQualifiedName!~AlphaWrapTargetTests&FullyQualifiedName!~ExactMeshBooleanTestsLocalFilter&FullyQualifiedName!~RobustnessSweepTests&FullyQualifiedName!~BooleanCertificateTests&FullyQualifiedName!~QuadRemesherSurfaceRepairRegressionTests&FullyQualifiedName!~TetRefinementWorkBoundTests&FullyQualifiedName!~ScenarioS1PrintPrepTests&FullyQualifiedName!~ExactBooleanCoverageRound2Tests)
+    # (2026-11-29, summed net48 durations of the scheduled master run 46288027154: a 5023 s (4666 tests), b 10609 s (18888 tests); the test
+    # step took 22 min in a (plus Clipper2, 85 s summed) and 46 min in b, so wall time follows the summed time (0.26 s per summed second in
+    # both). Seventeen classes (about 2776 s) moved from b to a: ScenarioS2BooleanChain, QuadRemeshBooleanScenario, RoundingDirtyTree,
+    # TetMeshLocalAlpha (also matches CoverageGate2DTetMeshLocalAlphaTests), TetMeshingMaxDihedral, SafeRoundingDegenerateInput,
+    # MeshRoundingRepairTestsJointMove, DefectFreeReduce, DMesh3Property, AlphaWrapTarget, ExactMeshBooleanTestsLocalFilter, RobustnessSweep,
+    # BooleanCertificate, QuadRemesherSurfaceRepairRegression, TetRefinementWorkBound, ScenarioS1PrintPrep, ExactBooleanCoverageRound2.
+    # After: a about 7799 s (7884 with Clipper2), b about 7833 s. The benchmark steps of a are not in the trx and not counted.
+    # tools/test_ci_scope.py checks that the two filters stay exact complements.)
     # (2026-11-15, net10.0 summed durations of a full run after the Meshing2 self-check fix: a 1720 s, b 2462 s; the three classes after
     # Terrain moved from b to a to balance the summed time. Shard b is the exact complement of a, so every test runs once. Before the fix
     # a/b were 1912/2668 s; the Windows jobs took 28 and 31 min. The first split measured on net48 (PR #954): the test step took 682 s in

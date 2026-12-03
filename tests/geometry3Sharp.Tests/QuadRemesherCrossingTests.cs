@@ -191,24 +191,36 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // the default path (no PreserveCreases) over the 18 pass counts of each fixture shape (72 configurations, in two halves each: 10 to 26 and 27 to 60
-        // passes, so that each case is within the time of a test): the repair never makes a result worse (dropped faces, boundary vertices, irregular
+        // the default path (no PreserveCreases) over the 18 pass counts of each fixture shape (72 configurations: each shape in two halves, 10 to 26 and 27 to 60
+        // passes, the gear in seven parts of 2 to 4 passes each (halves 0 to 6), so that each case is within the time of a test, #1773): the repair never makes a result worse (dropped faces, boundary vertices, irregular
         // vertices, quad fraction) and changes none that dropped no face; the measured numbers of results it changes (the table of the PR of #1688):
         // box 1, cylinder 1, gear 4, l-profile 6, of which newly closed 1, 1, 1, 4 and with fewer dropped faces 0, 0, 3, 2
+        // Slow: remeshes and repairs a fixture per row: 0.5 to 2 s alone, 6.3 s in the loaded full run (#1928)
+        [Trait("Category", "Slow")]
         [Theory]
         [InlineData("sharp-box", 0, 0, 0, 0)]
         [InlineData("sharp-box", 1, 1, 1, 0)]
         [InlineData("sharp-cylinder", 0, 1, 1, 0)]
         [InlineData("sharp-cylinder", 1, 0, 0, 0)]
-        [InlineData("gear", 0, 2, 0, 2)]
-        [InlineData("gear", 1, 2, 1, 1)]
+        [InlineData("gear", 0, 1, 0, 1)]
+        [InlineData("gear", 1, 1, 0, 1)]
+        [InlineData("gear", 2, 0, 0, 0)]
+        [InlineData("gear", 3, 1, 1, 0)]
+        [InlineData("gear", 4, 0, 0, 0)]
+        [InlineData("gear", 5, 0, 0, 0)]
+        [InlineData("gear", 6, 1, 0, 1)]
         [InlineData("l-profile", 0, 3, 2, 1)]
         [InlineData("l-profile", 1, 3, 2, 1)]
         public void DefaultPath_RepairNeverMakesAResultWorse_AndLeavesTheOthersAlone(string name, int half, int expectChanged, int expectClosed, int expectFewerDrops)
         {
             var worse = new List<string>();
             int changed = 0, newlyClosed = 0, fewerDrops = 0;
-            foreach (int passes in half == 0 ? new[] { 10, 12, 14, 16, 18, 20, 22, 24, 26 } : new[] { 27, 28, 29, 30, 32, 35, 40, 50, 60 }) {
+            // (the gear is in seven parts, cold each of the old halves took about 5 s as two halves of nine pass counts, #1773; the other shapes in two halves)
+            int[] passList = name == "gear"
+                ? (half == 0 ? new[] { 10, 12, 14 } : half == 1 ? new[] { 27, 28, 29, 30 } : half == 2 ? new[] { 20, 22 }
+                   : half == 3 ? new[] { 32, 35, 40 } : half == 4 ? new[] { 16, 18 } : half == 5 ? new[] { 50, 60 } : new[] { 24, 26 })
+                : half == 0 ? new[] { 10, 12, 14, 16, 18, 20, 22, 24, 26 } : new[] { 27, 28, 29, 30, 32, 35, 40, 50, 60 };
+            foreach (int passes in passList) {
                 double s = QuadRemesherClosedOutputTests.TargetOf(name);
                 var before = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s, SkipCrossingRepair = true, ClosedOutputGuard = false };
                 var after = new QuadRemesher(QuadRemesherClosedOutputTests.Shape(name, passes)) { TargetEdgeLength = s, SkipSurfaceRepair = true, ClosedOutputGuard = false };     // the crossing repair alone (#1689 is tested apart)

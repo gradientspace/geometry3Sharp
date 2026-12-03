@@ -50,6 +50,7 @@ namespace geometry3Sharp.Tests
 
         static double Sum(double[] v) => v.Sum();
 
+        // Guide claim: terrain-and-pointclouds#cut-fill
         [Theory]
         [InlineData(1.7, 1.3)]
         [InlineData(5.0, 5.0)]
@@ -166,6 +167,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(c.CutVolume, f.CutVolume);
         }
 
+        // Guide claim: terrain-and-pointclouds#cut-fill
         [Theory]
         [MemberData(nameof(SimilarityNames))]
         public void Invariance_ScaleAndTranslation(string name)
@@ -197,6 +199,7 @@ namespace geometry3Sharp.Tests
 
         public static IEnumerable<object[]> SimilarityNames() => Similarity.Names();
 
+        // Guide claim: terrain-and-pointclouds#cut-fill
         [Fact]
         public void Compute_Twice_AndRepeated_GiveTheSameBits()
         {
@@ -255,6 +258,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: terrain-and-pointclouds#3d-blocks
         [Fact]
         public void TheBandsDoNotChangeThe2DOutputs_Bitwise()
         {
@@ -266,6 +270,7 @@ namespace geometry3Sharp.Tests
             Assert.Null(plain.BlockCutVolume); Assert.Equal(0, plain.BandCount);
         }
 
+        // Guide claim: terrain-and-pointclouds#3d-blocks
         [Fact]
         public void TheSumOverTheBands_IsThe2DCellResult()
         {
@@ -377,6 +382,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ser.BlockCutVolume, par.BlockCutVolume); Assert.Equal(ser.BlockFillVolume, par.BlockFillVolume);
         }
 
+        // Guide claim: terrain-and-pointclouds#3d-blocks
         [Fact]
         public void InvalidBands_ReturnFalse()
         {

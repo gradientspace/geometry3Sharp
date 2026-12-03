@@ -250,6 +250,7 @@ namespace geometry3Sharp.Tests
 
         const string VerticesBlock = "0 0 0\n1 0 0\n0 1 0\n0 0 1\n2 0 0\n3 0 0\n2 1 0\n2 0 1\n";
 
+        // Guide claim: file-formats#specialised
         [Fact]
         public void TwoTets_IsAValidMesh()
         {
@@ -257,6 +258,7 @@ namespace geometry3Sharp.Tests
             Assert.Null(TetMeshQuality.NotValidReason(m));
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void Golden_Medit()
         {
@@ -511,6 +513,7 @@ namespace geometry3Sharp.Tests
             Assert.True(mk.BoundaryDistance.Min() > 0);
         }
 
+        // Guide claim: meshing-2d-and-tet#tet
         [Fact]
         public void Markers_AreTheGroupIds_IfTheInputHasGroups()
         {

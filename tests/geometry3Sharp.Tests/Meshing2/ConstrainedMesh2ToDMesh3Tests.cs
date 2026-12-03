@@ -43,6 +43,7 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Guide claim: meshing-2d-and-tet#quality-meshing
         [Fact]
         public void Heights_BecomeZ_AndLabels_BecomeGroups()
         {

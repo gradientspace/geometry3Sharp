@@ -281,6 +281,7 @@ namespace geometry3Sharp.Tests
             Assert.True(bz.Path.Any(p => p.Distance(new Vector3d(1, 1, 0)) < 1e-9), "bends at the reflex corner");
         }
 
+        // Guide claim: geodesics-and-uv#bezier
         [Fact]
         public void Sphere_PointsAndPathLieOnTheSurface()
         {

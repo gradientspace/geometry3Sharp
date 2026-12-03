@@ -89,6 +89,7 @@ namespace geometry3Sharp.Tests
             yield return ("gear40_1_x1 q0", Gear(40, 0.25, 1), 1.0, 0);
         }
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Trait("Category", "Slow")]
         [Fact]
         public void Primitives_NoSelfIntersections()
@@ -418,6 +419,7 @@ namespace geometry3Sharp.Tests
             Assert.True(pairs > 5000 && hits > 50, $"{pairs} pairs, {hits} intersecting");
         }
 
+        // Guide claim: remeshing-and-deformation#remesher
         [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]

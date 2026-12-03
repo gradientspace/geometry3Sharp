@@ -20,12 +20,66 @@ namespace geometry3Sharp.Tests
                 "static double[] corner_box(", "internal static int plane_side_abs(", "internal static double snap_half(", "internal static bool tree_decides(", "internal static int orient3d_filtered(" },
             ["mesh_ops/MeshRoundingRepair.cs"] = new[] { "public bool Apply(", "Vector3d pos(", "void position_add(", "void rebuild_tree(", "List<int> degenerate_triangles(", "void ghost_add(", "static double segments_distance(", "bool try_zip(", "List<int> strip_around(", "static double ulp(", "void set_vertex(", "int position_search(", "internal void forget_failed_pairs(", "void fix_intersection(" },
             ["mesh_ops/SolidBooleanPipeline.cs"] = new[] { "bool compute(", "internal static void SeparateSelfContactsChecked(", "static bool closed_and_consistent(", "static bool IsFinite(" },
+            ["mesh_ops/MeshMiteredOffset.cs"] = new[] { "bool compute_in_work_frame(", "static void extract_welded_work_mesh(", "static void link_umbrella_tris(", "static void collect_violated_endpoint_planes(", "static bool try_strict_cone_axis(" },
+            ["mesh_ops/ExactMeshPartition.cs"] = new[] { "static int find_mask_id(", "bool run_rounding_pipeline(", "static bool tri_runs(",
+                "static void pair_nonmanifold_shell_edge(", "bool try_coupled_edge_collapse(", "int pick_absorption_target(" },
             ["mesh_ops/PolyhedralEnvelope.cs"] = new[] { "void add(", "static long bit_length(", "public bool ContainsTriangle(" },
             ["mesh_ops/ExactMeshGeodesicDistance.cs"] = new[] { "void Add(" },
+            ["mesh_ops/PolyhedralGeodesicDistance.cs"] = new[] { "double Len(", "int PopMin(", "void MakeChild(", "internal static double OpeningCharge(" },
             ["math/ExactPredicates.cs"] = new[] { "static void negate128(" },
             // (generated: a regeneration that moves the split fails here, then move the span of bisector-1 / -2)
             ["math/Generated/BisectorPredicates.cs"] = new[] { "internal static int DetSitesNormal(ref FixedPoint3 o," },
         };
+
+        // files mutated in narrow spans (not split from start to end): per file, each span's first line and the line after its last
+        // (trimmed starts), in order; a source edit that moves them fails here, then recompute the spans of the configs
+        static readonly Dictionary<string, (string first, string after)[]> NarrowSpans = new Dictionary<string, (string, string)[]>() {
+            ["comp_geom/QualityMesh2.cs"] = new[] {
+                ("if (hasMax && !maxPhase) {", "// On the grid a refusal is not final"),
+                ("if (options.CoarseningRounds > 0 && options.SizeFunction == null", "if (options.SmoothingPasses > 0) SmoothSteiner();"),
+                ("internal static bool IdleRound(", "bool LockedSeg("),
+                ("byte[] coarseDirty;", "/// Post-refinement Steiner-point reduction (spec O14)"),
+                ("void RelocateForMaxAngle()", "/// One optimal-Delaunay-triangulation smoothing pass"),
+                ("int OdtSmooth()", "bool FreeSteiner(int v)"),
+                ("bool BadByMaxAngle(int t)", "/// <summary> t is bad by either angle bound"),
+                ("if (!chosen && tryOffCentre && hasMax", "else if (chosen) c = picked;"),
+                ("bool MaxAngleCandidate(", "/// <summary> visibility walk from t"),
+            },
+        };
+
+        // (the repair of a failed check: resplit.py reads the anchors of NarrowSpans and rewrites the spans of the configs)
+        const string Fix = " (run: python3 tests/mutation/resplit.py apply)";
+
+        [Fact]
+        public void NarrowSpans_StartAndEndAtTheirLines()
+        {
+            string root = RepoRoot();
+            Assert.NotNull(root);
+            var spans = new Dictionary<string, List<(int a, int b)>>();
+            foreach (string cfg in Directory.GetFiles(Path.Combine(root, "tests", "mutation"), "stryker-mesh-*.json"))
+                foreach (Match m in Regex.Matches(File.ReadAllText(cfg), @"""\*\*/([^""{}]+)\{(\d+)\.\.(\d+)\}"""))
+                    if (NarrowSpans.ContainsKey(m.Groups[1].Value))
+                        (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(int, int)>()))
+                            .Add((int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)));
+            Assert.Equal(NarrowSpans.Keys.OrderBy(k => k), spans.Keys.OrderBy(k => k));
+            foreach (var kv in spans) {
+                string text = File.ReadAllText(Path.Combine(root, kv.Key)).Replace("\r\n", "\n");
+                var s = kv.Value.OrderBy(x => x.a).ToList();
+                var want = NarrowSpans[kv.Key];
+                Assert.True(want.Length == s.Count, kv.Key + ": " + s.Count + " spans in the configs, " + want.Length + " in NarrowSpans" + Fix);
+                string LineAt(int off)
+                {
+                    Assert.True(off > 0 && off < text.Length && text[off - 1] == '\n', kv.Key + ": " + off + " is not at a line start" + Fix);
+                    int end = text.IndexOf('\n', off);
+                    return text.Substring(off, end - off).Trim();
+                }
+                for (int i = 0; i < s.Count; ++i) {
+                    Assert.True(i == 0 || s[i - 1].b <= s[i].a, kv.Key + ": spans overlap" + Fix);
+                    Assert.True(LineAt(s[i].a).StartsWith(want[i].first), kv.Key + ": span " + i + " starts at \"" + LineAt(s[i].a) + "\", not at " + want[i].first + Fix);
+                    Assert.True(LineAt(s[i].b).StartsWith(want[i].after), kv.Key + ": span " + i + " ends before \"" + LineAt(s[i].b) + "\", not before " + want[i].after + Fix);
+                }
+            }
+        }
 
         static string RepoRoot()
         {
@@ -43,8 +97,10 @@ namespace geometry3Sharp.Tests
             var spans = new Dictionary<string, List<(long a, long b)>>();
             foreach (string cfg in Directory.GetFiles(Path.Combine(root, "tests", "mutation"), "stryker-mesh-*.json"))
                 foreach (Match m in Regex.Matches(File.ReadAllText(cfg), @"""\*\*/([^""{}]+)\{(\d+)\.\.(\d+)\}"""))
-                    (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(long, long)>()))
-                        .Add((long.Parse(m.Groups[2].Value), long.Parse(m.Groups[3].Value)));
+                    if (!NarrowSpans.ContainsKey(m.Groups[1].Value)) {
+                        (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(long, long)>()))
+                            .Add((long.Parse(m.Groups[2].Value), long.Parse(m.Groups[3].Value)));
+                    }
             Assert.Equal(SplitMethod.Keys.OrderBy(k => k), spans.Keys.OrderBy(k => k));
             foreach (var kv in spans) {
                 // (as Stryker reads it in the mutation workflow, on Linux: the text without a byte order mark, with the
@@ -218,11 +274,15 @@ namespace geometry3Sharp.Tests
                     serialWork + "LargestMagnitudeInsideTheRange", serialWork + "NoPasses_OneBlock",
                     // (IsThinOrTiny, the input test of KeepWhenEmptied, #985)
                     "FullyQualifiedName~SafeRoundingLastComponentTests",
+                    // (DescribeBlocker, the text of RoundingNotClean and the place of a defect, #1805)
+                    "FullyQualifiedName~RoundingNotCleanMessageTests", "FullyQualifiedName~RoundingNotCleanMessageInternalTests",
                     // (RuleLockedEdges and the final stage where they follow a contraction, #1034: the lock tests in parts 1, 10 and 5)
                     sliverStage, stageLimit },
                 ["stryker-mesh-rounding-10"] = new[] { serialWork + "NotFiniteInOneTriangle", serialWork + "Field_SerialEqualsParallel", sliverStage, stageLimit,
                     // (VolumeBefore / VolumeAfter, #1463: Apply's two sums and signed_volume are in this part's span)
                     "FullyQualifiedName~RoundingVolumeReportTests",
+                    // (the place of a remaining defect and of a removed component at the end of Apply, #1805)
+                    "FullyQualifiedName~RoundingNotCleanMessageTests", "FullyQualifiedName~RoundingNotCleanMessageInternalTests",
                     // (the pair budget's growth with the defects, RC4a)
                     "FullyQualifiedName~SafeRoundingBudgetTests" },
                 ["stryker-mesh-rounding-5"] = new[] { sliverStage },
@@ -267,6 +327,8 @@ namespace geometry3Sharp.Tests
                     serialWork + "ConnectedComponents_SameOrder", serialWork + "Field_Clean", serialWork + "NoPasses_TinyDegenerate",
                     // (KeepWhenEmptied in remove_tiny_components, #985)
                     "FullyQualifiedName~SafeRoundingLastComponentTests",
+                    // (the place of a component kept as thin, ScaleDisparity, #1805)
+                    "FullyQualifiedName~RoundingNotCleanMessageTests", "FullyQualifiedName~RoundingNotCleanMessageInternalTests",
                     // (the numerically-zero-volume removal in remove_tiny_components, #1067, and its margin)
                     "FullyQualifiedName~SafeRoundingZeroVolumeSheetTests", "FullyQualifiedName~SafeRoundingZeroVolumeMarginTests" },
             };

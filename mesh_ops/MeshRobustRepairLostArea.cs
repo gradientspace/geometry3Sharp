@@ -36,6 +36,11 @@ namespace gs
             public double InputArea;
             /// <summary> estimated area of the input farther than the tolerance from the result </summary>
             public double LostArea;
+            /// <summary>
+            /// the part of LostArea whose samples lie outside the result's solid (generalized winding number of the result at the sample at most 1/2,
+            /// DMeshAABBTree3.WindingNumber): surface that is gone, not dropped inside the solid (an interior wall, a part inside a part)
+            /// </summary>
+            public double LostOutsideArea;
             /// <summary> input triangles with area and more than half of their samples lost (ids of the input) </summary>
             public List<int> LostTriangles = new List<int>();
             /// <summary> the largest distance of a sample to the result (also of a sample that is not lost); PositiveInfinity for an empty result </summary>
@@ -99,7 +104,8 @@ namespace gs
                 ks[i] = SubdivisionsOf(areas[i], mean, kBase);
             DMeshAABBTree3 tree = result.TriangleCount > 0 ? new DMeshAABBTree3(result, true) : null;
             var options = new BatchOptions() { Parallel = parallel };
-            double lost = 0, maxDist = 0;
+            double lost = 0, lostOutside = 0, maxDist = 0;
+            var lostPoints = new List<Vector3d>();
             int first = 0;
             while (first < n) {
                 // the triangles of one batch: up to ChunkSamples samples (at least one triangle)
@@ -127,36 +133,64 @@ namespace gs
                 }
                 report.Samples += samples;
                 report.PeakBatchSamples = Math.Max(report.PeakBatchSamples, samples);
+                // the lost samples outside the result's solid: one winding number query per lost sample, in parallel into flags by index (the
+                // same flags for any thread count), summed serially below. An empty result has no solid: every lost sample is outside
+                lostPoints.Clear();
+                for (int j = 0; j < samples; ++j)
+                    if (sample_distance(found, points, j) > tolerance)
+                        lostPoints.Add(points[j]);
+                var outside = new bool[lostPoints.Count];
+                if (tree == null) {
+                    for (int j = 0; j < outside.Length; ++j) outside[j] = true;
+                } else if (outside.Length > 0) {
+                    Action<int> wn = (j) => { outside[j] = !(tree.WindingNumber(lostPoints[j]) > 0.5); };
+                    if (parallel)
+                        gParallel.ForEach(Interval1i.Range(outside.Length), wn);
+                    else
+                        for (int j = 0; j < outside.Length; ++j) wn(j);
+                }
+                int nextLost = 0;
                 p = 0;
                 for (int i = first; i < first + count; ++i) {
                     int perTri = ks[i] * ks[i];
                     if (perTri == 0)
                         continue;
-                    int lostSamples = 0;
+                    int lostSamples = 0, outsideSamples = 0;
                     for (int j = 0; j < perTri; ++j) {
-                        // The distance is that of the sample to the nearest point the query returns, not the query's own distance: that one is the square
-                        // root of a quadratic form of the triangle's corners and the point whose terms cancel for a point on the triangle, so it is wrong by
-                        // about sqrt(epsilon) times the triangle's size (4.6e-9 on a unit sphere against itself, at any distance from the origin), where the
-                        // difference of two points near each other is exact to a few units in the last place of the coordinates
-                        double d = double.PositiveInfinity;
-                        if (found != null && found[p + j].Triangle != DMesh3.InvalidID)
-                            d = (points[p + j] - found[p + j].Point).Length;
+                        double d = sample_distance(found, points, p + j);
                         if (d > maxDist)
                             maxDist = d;
-                        if (d > tolerance)
+                        if (d > tolerance) {
                             lostSamples++;
+                            if (outside[nextLost++])
+                                outsideSamples++;
+                        }
                     }
                     p += perTri;
                     if (lostSamples > 0)
                         lost += areas[i] * ((double)lostSamples / perTri);
+                    if (outsideSamples > 0)
+                        lostOutside += areas[i] * ((double)outsideSamples / perTri);
                     if (2 * lostSamples > perTri)
                         report.LostTriangles.Add(ids[i]);
                 }
                 first += count;
             }
             report.LostArea = lost;
+            report.LostOutsideArea = lostOutside;
             report.MaxDistance = maxDist;
             return report;
+        }
+
+        // The distance is that of the sample to the nearest point the query returns, not the query's own distance: that one is the square
+        // root of a quadratic form of the triangle's corners and the point whose terms cancel for a point on the triangle, so it is wrong by
+        // about sqrt(epsilon) times the triangle's size (4.6e-9 on a unit sphere against itself, at any distance from the origin), where the
+        // difference of two points near each other is exact to a few units in the last place of the coordinates. Infinity without a result
+        static double sample_distance(NearestPointResult[] found, Vector3d[] points, int j)
+        {
+            if (found != null && found[j].Triangle != DMesh3.InvalidID)
+                return (points[j] - found[j].Point).Length;
+            return double.PositiveInfinity;
         }
 
         /// <summary> the samples of (a, b, c) for k subdivisions: the centroids of the k*k equal sub-triangles </summary>

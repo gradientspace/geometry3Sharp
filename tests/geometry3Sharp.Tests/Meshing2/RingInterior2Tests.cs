@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using g3;
@@ -53,6 +52,7 @@ namespace geometry3Sharp.Tests
             return ring;
         }
 
+        // Guide claim: meshing-2d-and-tet#delaunay
         [Fact]
         public void F50_ThinObtuseAndStarContours_FindStrictInterior()
         {
@@ -493,63 +493,73 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        [Fact]
-        public void AdversarialCombRings_ScaleSubquadratically_WithinTimeBudget()
+        // the adversarial rings of the complexity test, by size: a comb with interior (many teeth crossing every horizontal scanline), a
+        // genuinely zero-interior comb of 1-ULP-wide teeth (no binary64 point strictly inside any tooth), and a 1-ULP-wide vertical-walled
+        // staircase (every slab [1 + k ulp, 1 + (k + 1) ulp] x [10 k, 10 (k + 1)] has provably no binary64 interior point)
+        static List<Vector2d> CombRing(int teeth)
         {
-            // 1. Comb ring with interior (many teeth crossing every horizontal scanline): n = 500 and n = 2000
-            foreach (int teeth in new[] { 250, 1000 }) {
-                var comb = new List<Vector2d>(2 * teeth + 2);
-                comb.Add(new Vector2d(0, 0));
-                comb.Add(new Vector2d(2 * teeth + 1, 0));
-                for (int i = teeth - 1; i >= 0; --i) {
-                    comb.Add(new Vector2d(2 * i + 2, 10.0));
-                    comb.Add(new Vector2d(2 * i + 1, 1.0));
-                }
-                var sw = Stopwatch.StartNew();
-                Assert.True(ConstrainedDelaunayMesh2.TryGetInteriorPoint(comb, out var pt));
-                sw.Stop();
-                AssertStrictlyInside(comb, pt);
-                Assert.True(sw.ElapsedMilliseconds < 2000, $"Comb (teeth={teeth}) took {sw.ElapsedMilliseconds} ms");
+            var comb = new List<Vector2d>(2 * teeth + 2) { new Vector2d(0, 0), new Vector2d(2 * teeth + 1, 0) };
+            for (int i = teeth - 1; i >= 0; --i) {
+                comb.Add(new Vector2d(2 * i + 2, 10.0));
+                comb.Add(new Vector2d(2 * i + 1, 1.0));
             }
+            return comb;
+        }
 
-            // 2. Genuinely zero-interior comb of 1-ULP-wide right-triangle teeth (no binary64 point strictly inside any tooth)
+        static List<Vector2d> ZeroInteriorComb(int teeth)
+        {
+            double ulp = Math.Pow(2, -52), baseX = 1.0;
+            var zeroComb = new List<Vector2d>(3 * teeth + 2) { new Vector2d(baseX, 0.0), new Vector2d(baseX + (2 * teeth) * ulp, 0.0) };
+            for (int i = teeth - 1; i >= 0; --i) {
+                // each tooth spans x in [baseX + 2 i ulp, baseX + (2 i + 1) ulp] (width 1 ULP: no interior double)
+                zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 0.0));
+                zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 10.0));
+                zeroComb.Add(new Vector2d(baseX + (2 * i) * ulp, 0.0));
+            }
+            return zeroComb;
+        }
+
+        static List<Vector2d> UlpStaircase(int steps)
+        {
             double ulp = Math.Pow(2, -52);
-            foreach (int teeth in new[] { 200, 800 }) {
-                var zeroComb = new List<Vector2d>(3 * teeth + 2);
-                double baseX = 1.0;
-                zeroComb.Add(new Vector2d(baseX, 0.0));
-                zeroComb.Add(new Vector2d(baseX + (2 * teeth) * ulp, 0.0));
-                for (int i = teeth - 1; i >= 0; --i) {
-                    // Each tooth spans x in [baseX + 2*i*ulp, baseX + (2*i + 1)*ulp] (width = 1 ULP: zero interior doubles!)
-                    zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 0.0));
-                    zeroComb.Add(new Vector2d(baseX + (2 * i + 1) * ulp, 10.0));
-                    zeroComb.Add(new Vector2d(baseX + (2 * i) * ulp, 0.0));
-                }
-                var sw = Stopwatch.StartNew();
-                Assert.False(ConstrainedDelaunayMesh2.TryGetInteriorPoint(zeroComb, out _));
-                sw.Stop();
-                Assert.True(sw.ElapsedMilliseconds < 2000, $"Zero-interior comb (teeth={teeth}) took {sw.ElapsedMilliseconds} ms");
+            var stair = new List<Vector2d>(4 * steps);
+            for (int k = 0; k < steps; ++k) {
+                stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
+                stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * (k + 1)));
             }
+            stair.Add(new Vector2d(1.0 + steps * ulp, 10.0 * steps));
+            for (int k = steps - 1; k >= 0; --k) {
+                stair.Add(new Vector2d(1.0 + (k + 1) * ulp, 10.0 * k));
+                if (k > 0) stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
+            }
+            return stair;
+        }
 
-            // 3. Sparse 1-ULP-wide vertical-walled staircase (1000 horizontal slabs, active.Count == 2 per slab,
-            // every slab is [1 + k*ulp, 1 + (k+1)*ulp] x [10*k, 10*(k+1)] with provably 0 binary64 interior points):
-            // must stay O(n log n) via O(1) ExactRat.IsStrictlyBetween without calling O(n) Consider on every slab.
-            {
-                const int steps = 1000;
-                var stair = new List<Vector2d>(4 * steps);
-                for (int k = 0; k < steps; ++k) {
-                    stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
-                    stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * (k + 1)));
-                }
-                stair.Add(new Vector2d(1.0 + steps * ulp, 10.0 * steps));
-                for (int k = steps - 1; k >= 0; --k) {
-                    stair.Add(new Vector2d(1.0 + (k + 1) * ulp, 10.0 * k));
-                    if (k > 0) stair.Add(new Vector2d(1.0 + k * ulp, 10.0 * k));
-                }
-                var sw = Stopwatch.StartNew();
-                Assert.False(ConstrainedDelaunayMesh2.TryGetInteriorPoint(stair, out _));
-                sw.Stop();
-                Assert.True(sw.ElapsedMilliseconds < 2000, $"1-ULP staircase (n={stair.Count}) took {sw.ElapsedMilliseconds} ms");
+        static long EdgeScanWork(List<Vector2d> ring, bool hasInterior)
+        {
+            bool ok = ConstrainedDelaunayMesh2.TryGetInteriorPoint(ring, out var pt);
+            long work = RingInterior2.LastEdgeScanWork;
+            Assert.Equal(hasInterior, ok);
+            if (ok) AssertStrictlyInside(ring, pt);
+            Assert.True(work > 0);
+            return work;
+        }
+
+        // #2128: at 8x the input size, work proportional to n log n grows about 9x and quadratic work about 64x.
+        // Count the scans through the edge lists, including inactive edges, so a full scan per slab fails.
+        [Fact]
+        public void AdversarialCombRings_ScaleSubquadratically()
+        {
+            var cases = new (string name, Func<int, List<Vector2d>> ring, int n, bool interior)[] {
+                ("comb with interior", CombRing, 1000, true),
+                ("zero-interior comb", ZeroInteriorComb, 400, false),
+                ("1-ULP staircase", UlpStaircase, 1000, false),
+            };
+            foreach (var c in cases) {
+                long small = EdgeScanWork(c.ring(c.n), c.interior);
+                long large = EdgeScanWork(c.ring(8 * c.n), c.interior);
+                Assert.True(large < 24 * small,
+                    $"{c.name}: {small} edge scan work at n={c.n}, {large} at n={8 * c.n} (expected growth below 24x)");
             }
         }
 

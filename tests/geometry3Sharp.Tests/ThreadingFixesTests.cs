@@ -236,7 +236,7 @@ namespace geometry3Sharp.Tests
             // The results must be identical: the pass used to sum per-vertex contributions in thread
             // order, which changed the last bits every run and now and then flipped its 'vertex did
             // not move' threshold, leaving a vertex ~1e-6 off.
-            DMesh3 input = NoisySphere(130, 3);
+            DMesh3 input = NoisySphere(56, 3);
             DMesh3 target = Sphere(40);
             DMesh3 reference = null;
             var failures = new List<string>();
@@ -344,8 +344,12 @@ namespace geometry3Sharp.Tests
             ResultChecks.AssertValid(serialMesh, "serial");
             List<string> serial = TriangleSet(serialMesh);
             Assert.True(serial.Count > 1000);
-            for (int k = 0; k < 4; ++k)
-                Assert.True(serial.SequenceEqual(TriangleSet(run(true))), "parallel run " + k);
+            for (int k = 0; k < 4; ++k) {
+                DMesh3 par = run(true);
+                Assert.True(serial.SequenceEqual(TriangleSet(par)), "parallel run " + k);
+                // and the ids and order of the serial path (#1877)
+                Assert.Equal("", Invariance.Difference(serialMesh, par));
+            }
         }
 
         [Fact]

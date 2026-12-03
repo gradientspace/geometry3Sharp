@@ -34,6 +34,9 @@ namespace g3
 
         public IOWriteResult Write(BinaryWriter writer, List<WriteMesh> vMeshes, WriteOptions options)
         {
+            IOWriteResult nonFinite;
+            if (MeshIOUtil.CheckFinite(vMeshes, options, true, false, true, out nonFinite) == false)
+                return nonFinite;      // a coordinate that is not finite: the file would be unusable (#1873)
             string header = "g3sharp_stl ";
             byte[] header_bytes = ASCIIEncoding.ASCII.GetBytes(header);
             byte[] stl_header = new byte[80];
@@ -90,6 +93,9 @@ namespace g3
 
         public IOWriteResult Write(TextWriter writer, List<WriteMesh> vMeshes, WriteOptions options)
         {
+            IOWriteResult nonFinite;
+            if (MeshIOUtil.CheckFinite(vMeshes, options, true, false, false, out nonFinite) == false)
+                return nonFinite;      // a coordinate that is not finite: the file would be unusable (#1873)
             if (options.bCombineMeshes == true)
                 writer.WriteLine("solid \"mesh\"");
 

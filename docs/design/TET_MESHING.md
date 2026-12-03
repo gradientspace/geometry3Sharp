@@ -235,7 +235,9 @@ public class MeshTetrahedralization {                // new, mirrors MeshAlphaWr
     public double MinFeatureFactor = 1;              // the floor
     public int MaxVertices;  public Func<bool> CancelF;
     public bool Compute();  public TetMesh3 Result;
-    public TetStatus Status;                         // Success, WrapFailed, PointLimitReached, Cancelled
+    public TetStatus Status;                         // Success, WrapFailed, PointLimitReached, Cancelled, CavityInput (#2081)
+    public string Error;                             // the reason of a refusal (CavityInput: which component encloses which)
+    public bool FillEnclosedCavities;                // false: an enclosed cavity is refused (CavityInput); true: meshed filled
     public Dictionary<string, long> Counts, PhaseMilliseconds;   // incl. UnrefinedBadTets, unsplittable_facets
 }
 ```
@@ -898,7 +900,7 @@ how many uses it blocks. Numbers: the default (alpha = diagonal / 20) unless a c
 | 4 | **Output and API** | `TetMesh3` (vertices, tets, boundary triangles) only; writers for Medit `.mesh` and Gmsh `.msh` 2.2 exist only in `benchmarks/TetMeshBenchmark/TetFiles.cs`; no VTK; no boundary markers, no region ids, no map from a boundary triangle to the input triangles it stands for; no g3cli command or MCP tool | FEM pre-processing needs a file format a solver reads and boundary tags to put loads and supports on | library writers + markers from `MeshBatchQueries.NearestPointBatch` (exists) + a g3cli `tetmesh` command |
 | 5 | **Size control** | `MaxCircumradius` (uniform, interior only); the boundary's size is the wrap's (alpha); no size function, no grading, no target element count (section 8's `TargetEdgeLength` / `SizeFunction` were not built) | a target edge length and a size field (TetGen `-a` / `-m` size map, fTetWild `-l`, CGAL Mesh_3 size criteria) | interior: a size predicate in the refinement queue (small); boundary: only through the wrap's resolution |
 | 6 | Time | 0.66 s median, 12.6 s max (120628, 2.5M input triangles, the wrap dominates) per mesh, one thread, local; fTetWild 8.48 s median on 4 threads on the runners (section 12); refinement + improvement 69 us per tet median (T5: 25 us) | "in fTetWild's order" (owner target) | met; alpha / 80 is 1.06 s median, 11.3 s max (17.2). T5 per tet is met at alpha / 40 and / 80 (23 / 10 us), because the improver's tail work shrinks |
-| 7 | Determinism, 2^k scale invariance | done: serial result; the wrap's parallel carving gives the same result for every `MaxThreads` (tested on the wrap, `AlphaWrapRoundsTests` and others; no tet test varies `MaxThreads`, P1 adds one); `Similarity_ValidAndPow2ScalesBitForBit`, `ReuseAndRepeatedRuns_GiveTheSameTets` (`TetMeshingStage1Tests`, stage-2 suites) | the library's own rule (CLAUDE.md) | none needed; every new stage keeps these tests |
+| 7 | Determinism, 2^k scale invariance | done: bit-identical across every `MaxThreads` for wrap carving and Stage-1 parallel refinement (`AlphaWrapRoundsTests`, `TetRefinementWorkBoundTests.EveryMaxThreads_GivesTheSameLimitedResult`, `TetRefinerFastPreviewTests.FastPreview_Determinism_EveryMaxThreadsAndRepeatedRunsBitIdentical`); `Similarity_ValidAndPow2ScalesBitForBit`, `ReuseAndRepeatedRuns_GiveTheSameTets` | the library's own rule (CLAUDE.md) | none needed; every new stage keeps these tests |
 | 8 | Validity | 40 of 40 at every alpha of 17.2 and on the procedural corpus, exact; fTetWild 33 of 40 by our definition (section 12) | 100 % | none needed; it is the strongest property and every stage keeps it by construction |
 
 ### 17.2 Measurement: fidelity, quality, time and size against alpha (2026-11-17)
@@ -1380,3 +1382,23 @@ any smoothing of v the quality is at most min(theta_i) / 2 over the ring tets. I
 around vc and may choose the diagonal (a,b), which restores the original ring tets and merges the two wedges at cd (ring of 4, old 19.9360, min theta_i 36.75, now 19.9501). The test is not bit for bit, and no exact bound of the
 edge-removal retriangulations was found. Not built: (b) the wedge test as an opt-in flag (about 31 s on 40011, not bit for bit); (c) a bit-identical cheaper pre-work (at most 7 %) and a cheaper smoothing of the new vertex (at most 10 % for a
 2x faster smooth). Decision of 2026-11-26: not built; the runs at floor 20 / 30 stay above 20 s by default, `StallStopPasses` is the opt-in trade.
+
+**The thin plate and a default stall stop (2026-11-29, procedural, not built).** A 10 x 10 x 0.1 plate (8-vertex box) at floor 30, alpha / 40: the improver takes 99 to 130 s
+(0.8 s at the default floor 10). Per-operation stopwatches (a local patch, not kept), 466,000 visits over 200 passes: split 42 s (40 %), contraction 17 s, boundary moves 15 s
+(86,000 accepted), edge removal 12 s, smoothing 9 s. The worst angle stops rising at pass 61 (22.2 degrees); from there to pass 200 the tets below the floor fall by 6 %, about 70 % of the time.
+Most of the tets left have 3 or 4 boundary vertices: the floor is out of reach on that plate. **Upper bound of an exact memo** of failed visits (keyed by the versions of the tet's 1-ring):
+only 164,000 of the 466,000 visits see an unchanged ring (the boundary moves keep changing it); repeated failures of edge removal, face removal and contraction are 11 % of the time
+(none succeeds on a repeat), with boundary moves and smoothing 20 % (smoothing succeeds on 17 repeats, so it is not exact as is), less the signature (3 s): about 8 % net for the exact
+part, below the stop rule. Not built. **A default stall stop** for floors above 10 was measured (`tieorder <input> 40 600 30 0`, `G3_TIE_STALL`; the drop of 0.5 % with `StallMinDrop` set in a local patch, not kept): tets below the floor / worst angle / seconds.
+
+| input (floor 30) | off | N = 10 | N = 20 | N = 10, drop 0.5 % | N = 20, drop 0.5 % |
+|---|---|---|---|---|---|
+| plate 10 x 10 x 0.1 | 2190 / 21.0110 / 130 s | 2314 / = / 48 s | 2295 / = / 55 s | 2191 / = / 47 s | 2225 / = / 69 s |
+| box 1 x 0.5 x 0.25 | 5 / 29.263644 / 4.0 s | 9 / 29.252730 / 3.7 s | 8 / 29.263643 / 4.3 s | 9 / 29.252730 / 3.7 s | 8 / 29.263643 / 4.3 s |
+| torus thin | 9 / 28.047898 / 2.7 s | 9 / = / 2.1 s | 9 / = / 2.4 s | 9 / = / 2.0 s | 9 / = / 2.4 s |
+| cylinder | 8 / 29.215191 / 2.3 s | 8 / = / 1.8 s | 8 / = / 1.9 s | 8 / = / 1.8 s | 8 / = / 2.3 s |
+| torus | 9 / 28.296114 / 1.8 s | 9 / 28.292000 / 1.8 s | 9 / = / 2.0 s | 9 / 28.292000 / 1.8 s | 9 / = / 1.9 s |
+
+With the Thingi rows of the benchmark README (N = 10: +1 to +36 % tets below the floor), no setting keeps the worst angle and stays within +5 % of the tets below the floor on every input,
+so the default stays off (decision of 2026-11-29): the cost of floors 20 to 30 on thin parts is a documented limit (#1154), and `StallStopPasses` (10, or 20 for less loss) is the opt-in trade.
+The end count is chaotic in the order of the operations: another plate mesh of the same box (one more vertex ordering) gives 2088 off and 2035 at N = 20, against 2190 and 2295 above.

@@ -50,6 +50,7 @@ namespace geometry3Sharp.Tests
             return mesh;
         }
 
+        // Guide claim: remeshing-and-deformation#safeguards
         [Fact]
         public void Cone_ApexPinned_OthersNot()
         {

@@ -96,7 +96,7 @@ namespace Meshing2Acceptance
         /// </summary>
         public static Milestone InferMilestone(Mesh2Input input)
         {
-            if (input.MinAngleDeg != null || input.MaxArea != null || input.SizeConstant != null || input.SizeFunction != null
+            if (input.MinAngleDeg != null || input.MaxAngleDeg != null || input.MaxArea != null || input.SizeConstant != null || input.SizeFunction != null
                 || input.SteinerLimit != null || input.Conforming || input.Regions.Any(r => r.MaxArea != null))
                 return Milestone.M3;
             if (input.Segments.Count > 0 || input.Rings.Count > 0 || input.HoleSeeds.Count > 0 || input.Regions.Count > 0 || !input.ResolveCrossings

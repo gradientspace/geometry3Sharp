@@ -119,6 +119,7 @@ namespace geometry3Sharp.Tests
             Assert.True(n > 100, $"{s.Name}: {n} line points checked");
         }
 
+        // Guide claim: terrain-and-pointclouds#safety-lines
         [Theory]
         [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
         public void AlongSurface_SameResultUnderSimilarity(string name)

@@ -1368,6 +1368,14 @@ namespace g3
         }
 
         /// <summary>
+        /// (tests) the elementary steps resolve_pending_on_boundary has taken on this cache: comparisons of the sorts, one per triangle for the
+        /// rotation, the plane key, the sector and the cover count, one per triangle that takes the rounded sum. A count, not a time: the growth
+        /// with the number of triangles through p (O(n log n) now) does not depend on the load of the machine.
+        /// </summary>
+        internal long OnBoundarySteps;
+        void steps(long n) { System.Threading.Interlocked.Add(ref OnBoundarySteps, n); }
+
+        /// <summary>
         /// The sum of w_T(p_eps) over the collected triangles (p on an edge or at a vertex of each), and clears the list.
         /// The triangles are grouped by plane. Around p each triangle covers a sector of its plane (a half plane for p on an
         /// edge, the corner's wedge at a vertex). Where the sectors of a group cover every direction the same number m of times,
@@ -1393,7 +1401,8 @@ namespace g3
                 rot[j] = rotated_to_smallest(tris[pending[j]]);
                 order[j] = j;
             }
-            Array.Sort(order, (u, v) => compare_rotated(rot[u], rot[v]));
+            Array.Sort(order, (u, v) => { steps(1); return compare_rotated(rot[u], rot[v]); });
+            steps(n);
 
             // groups by plane, in the order of their first triangle
             var groupOf = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1414,8 +1423,10 @@ namespace g3
                 if (g.Count >= 2 && flat_group_value_of(p, rot, g, out exact)) {
                     exactPart += exact;   // a multiple of 0.5 of small size: exact
                 } else {
-                    foreach (int j in g)
+                    foreach (int j in g) {
+                        steps(1);
                         rounded += tri_on_boundary_value(p, rot[j].A, rot[j].B, rot[j].C);
+                    }
                 }
             }
             pending.Clear();
@@ -1560,6 +1571,7 @@ namespace g3
             Vector2d P = project(p, axis);
 
             int m = g1 - g0;
+            steps(3 * m);      // the sectors, the comparison of the sorted rays and the cover count
             Vector2d[] from = new Vector2d[m], to = new Vector2d[m];
             bool[] half = new bool[m];
             int[] orient = new int[m];   // +1: oriented like the first triangle, -1: the other way
@@ -1578,7 +1590,7 @@ namespace g3
             // and the end rays are the same rays with the same multiplicities.
             // Both lists are sorted by the exact angle of the ray (compare_rays) and compared entry by entry.
             Vector2d[] starts = (Vector2d[])from.Clone(), ends = (Vector2d[])to.Clone();
-            Comparison<Vector2d> byAngle = (u, v) => compare_rays(P, u, v);
+            Comparison<Vector2d> byAngle = (u, v) => { steps(1); return compare_rays(P, u, v); };
             Array.Sort(starts, byAngle);
             Array.Sort(ends, byAngle);
             for (int k = 0; k < m; ++k) {

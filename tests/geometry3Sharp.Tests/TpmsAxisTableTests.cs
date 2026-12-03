@@ -48,6 +48,7 @@ namespace geometry3Sharp.Tests
             using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "");
         }
 
+        // Guide claim: contouring-and-offsets#tpms
         [Theory]
         [InlineData(TpmsType.Gyroid)]
         [InlineData(TpmsType.SchwarzP)]

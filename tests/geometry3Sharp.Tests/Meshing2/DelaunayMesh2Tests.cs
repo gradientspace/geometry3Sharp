@@ -41,6 +41,7 @@ namespace geometry3Sharp.Tests
             return p;
         }
 
+        // Guide claim: meshing-2d-and-tet#delaunay
         [Trait("Category", "Slow")]
         [Fact]
         public void Fuzz_EveryResultPassesTheOracle_AndItsOwnCheck()

@@ -9,7 +9,7 @@ using gs;
 // SolidBooleanPipeline on procedural unwelded triangle soups: the triangle counts after the exact boolean and after the
 // reduction to a fraction of the boolean result, the time per stage, the share of clean results (NotCleanReason == ""),
 // the stop reason, and MeshRobustRepair on the same inputs (the prophylactic route) for the cost.
-// Usage: SolidBooleanBenchmark [fractions, eg 0.25,0.1] | plain | repeated | open | limit | pair | auto | verify
+// Usage: SolidBooleanBenchmark [fractions, eg 0.25,0.1] | plain | repeated | open | limit | pair | auto | verify | diagnose
 static class Program
 {
     // ---- procedural inputs (all unwelded: every triangle has its own three vertices, like an STL read) ----
@@ -145,6 +145,7 @@ static class Program
         if (args.Length > 0 && args[0] == "pair") { Pair(); return; }
         if (args.Length > 0 && args[0] == "auto") { Auto(); return; }
         if (args.Length > 0 && args[0] == "verify") { Verify(); return; }
+        if (args.Length > 0 && args[0] == "diagnose") { DiagnoseBench(); return; }
         double[] fractions = args.Length > 0 ? args[0].Split(',').Select(double.Parse).ToArray() : new[] { 0.25, 0.1 };
         Console.WriteLine("| case | in tris | boolean tris | boolean ms | contacts | " + string.Join(" | ", fractions.Select(f => $"{f:P0}: tris, reduce ms, contacts, result, stop")) + " | RobustRepair of the soup: ms, tris, result |");
         Console.WriteLine("|---|---|---|---|---|" + string.Concat(fractions.Select(f => "---|")) + "---|");
@@ -323,6 +324,38 @@ static class Program
             bool ok = p.Compute();
             var r = p.Report;
             Console.WriteLine($"{mode}: {p.Status} {p.Error} | repaired: {string.Join(", ", r.RepairedInputs.Select(x => $"input {x.Index} by {x.Method} {x.TrianglesBefore}->{x.TrianglesAfter} in {x.Milliseconds} ms"))} | tris {r.BooleanTriangles} -> {r.ResultTriangles}, {Short(r.NotCleanReason)}, total {r.TotalMilliseconds} ms");
+        }
+    }
+
+    // SolidBooleanPipeline.Diagnose(): median wall-clock time (ms, 5 runs after warm-up) on welded closed spheres and unwelded triangle soups.
+    static void DiagnoseBench()
+    {
+        Console.WriteLine("| case | triangles | vertices | closed | median ms (5 runs) |");
+        Console.WriteLine("|---|---:|---:|---|---:|");
+        var warm = new SolidBooleanPipeline(new[] { Box(Vector3d.Zero, Vector3d.One) }, ExactMeshBoolean.Operations.Union);
+        warm.Diagnose();
+
+        var benchCases = new List<(string name, DMesh3 mesh)> {
+            ("welded sphere (n=25)", Sphere(Vector3d.Zero, 2.0, 25)),
+            ("welded sphere (n=49)", Sphere(Vector3d.Zero, 2.0, 49)),
+            ("welded sphere (n=93)", Sphere(Vector3d.Zero, 2.0, 93)),
+            ("unwelded soup sphere (n=17)", Soup(Sphere(Vector3d.Zero, 2.0, 17))),
+            ("unwelded soup sphere (n=33)", Soup(Sphere(Vector3d.Zero, 2.0, 33))),
+            ("unwelded soup sphere (n=65)", Soup(Sphere(Vector3d.Zero, 2.0, 65)))
+        };
+        foreach (var (name, mesh) in benchCases) {
+            var p = new SolidBooleanPipeline(new[] { mesh }, ExactMeshBoolean.Operations.Union);
+            p.Diagnose(); // warm-up per shape
+            var times = new double[5];
+            for (int r = 0; r < times.Length; ++r) {
+                var sw = Stopwatch.StartNew();
+                p.Diagnose();
+                sw.Stop();
+                times[r] = sw.Elapsed.TotalMilliseconds;
+            }
+            Array.Sort(times);
+            double med = times[times.Length / 2];
+            Console.WriteLine($"| {name} | {mesh.TriangleCount} | {mesh.VertexCount} | {p.Report.InputDiagnostics[0].Closed} | {med:F2} |");
         }
     }
 }

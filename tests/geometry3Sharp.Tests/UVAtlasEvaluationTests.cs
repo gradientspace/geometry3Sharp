@@ -240,6 +240,9 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // Slow: the one chart covers the whole unit square, so the evaluator's fixed 1024 x 1024 raster of coverage and gaps is full,
+        // 3.2 s alone (#1928)
+        [Trait("Category", "Slow")]
         [Fact]
         public void Seam_is_where_the_atlas_is_cut_even_inside_one_chart()
         {

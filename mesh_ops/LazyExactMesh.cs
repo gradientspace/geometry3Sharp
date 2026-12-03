@@ -178,6 +178,7 @@ namespace g3
         {
             ExactMeshBoolean b = ToBoolean();
             configure?.Invoke(b);
+            b.SkipMeshOutput = false;
             return b.Compute() ? b.Result : null;
         }
 

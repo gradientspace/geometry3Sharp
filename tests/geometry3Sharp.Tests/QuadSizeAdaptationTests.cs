@@ -314,7 +314,9 @@ namespace geometry3Sharp.Tests
             var cf = FieldOf("sphere");
             Assert.Equal(IntegrableFramesStatus.InvalidInput, new IntegrableFrames(null, cf) { TargetEdgeLength = S }.Compute());
             Assert.Equal(IntegrableFramesStatus.InvalidInput, new IntegrableFrames(Shape("sphere"), null) { TargetEdgeLength = S }.Compute());
-            Assert.Equal(IntegrableFramesStatus.NoSolution, new IntegrableFrames(Shape("sphere"), new CrossField(Shape("sphere"))) { TargetEdgeLength = S }.Compute());   // a field that was not computed has no vertex with a field
+            // a field that was not computed is not a successful one (#1786: it reported Success before its Compute(), and failed here
+            // later as NoSolution, no vertex with a field)
+            Assert.Equal(IntegrableFramesStatus.InvalidInput, new IntegrableFrames(Shape("sphere"), new CrossField(Shape("sphere"))) { TargetEdgeLength = S }.Compute());
             foreach (double s in new[] { 0.0, -1.0, double.NaN, double.PositiveInfinity })
                 Assert.Equal(IntegrableFramesStatus.InvalidInput, new IntegrableFrames(Shape("sphere"), cf) { TargetEdgeLength = s }.Compute());
             Assert.Equal(IntegrableFramesStatus.InvalidInput, new IntegrableFrames(Shape("sphere"), cf) { TargetEdgeLength = S, Iterations = 0 }.Compute());

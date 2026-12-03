@@ -130,6 +130,7 @@ namespace geometry3Sharp.Tests
             Assert.NotEqual(a.Mesh.GetVertex(n + 1), b.Mesh.GetVertex(n + 1));
         }
 
+        // Guide claim: remeshing-and-deformation#deform
         [Fact]
         public void SimilarityAll_PreservesSolution()
         {
