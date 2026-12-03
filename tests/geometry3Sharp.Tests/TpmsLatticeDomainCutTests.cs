@@ -104,17 +104,23 @@ namespace geometry3Sharp.Tests
                      && rb.Max.x >= db.Max.x - margin && rb.Max.y >= db.Max.y - margin && rb.Max.z >= db.Max.z - margin, "the result spans the domain");
         }
 
-        // Slow: the torus lattice under all 10 similarities, then serial and parallel: 1.3 to 3.4 s alone, 5.3 s in the loaded full run (#1928)
-        [Trait("Category", "Slow")]
         [Theory]
-        [InlineData("Skeletal")]
-        [InlineData("Sheet")]
-        [InlineData("TwoLevelSheet")]
-        public void InvariantUnderSimilarities_ReusableAndParallelEqualsSerial(string mode)
+        [InlineData("Skeletal", true)]
+        [InlineData("Skeletal", false)]
+        [InlineData("Sheet", true)]
+        [InlineData("Sheet", false)]
+        [InlineData("TwoLevelSheet", true)]
+        [InlineData("TwoLevelSheet", false)]
+        public void InvariantUnderSimilarities(string mode, bool exact)
         {
             Domain dom = MakeDomain("torus"); DMesh3 domain = dom.Mesh;
-            DMesh3 reference = null;
+            TpmsLattice identity = Make(mode, domain);
+            identity.Compute();
+            Assert.Equal(TpmsStatus.Ok, identity.Status);
+            DMesh3 reference = identity.Mesh;
+            Assert.True(Overshoot(reference, dom.Sdf) <= BoundInCubes * Cube, Similarity.Identity.Name);
             foreach (Similarity s in Similarity.All()) {
+                if (s.IsExact != exact || s == Similarity.Identity) continue;
                 TpmsLattice t = Make(mode, Invariance.Transformed(domain, s));
                 t.CellSize = s.Scale;
                 t.Origin = s.Apply(Vector3d.Zero);
@@ -123,10 +129,18 @@ namespace geometry3Sharp.Tests
                 Assert.True(t.Status == TpmsStatus.Ok, s.Name + " " + t.Status + ": " + t.Message);
                 DMesh3 back = Invariance.MappedBack(t.Mesh, s);
                 Assert.True(Overshoot(back, dom.Sdf) <= BoundInCubes * Cube, s.Name);
-                if (reference == null) { reference = back; continue; }
                 Assert.Equal(reference.TriangleCount, back.TriangleCount);
                 if (s.IsExact) Assert.Equal("", Invariance.Difference(reference, back));
             }
+        }
+
+        [Theory]
+        [InlineData("Skeletal")]
+        [InlineData("Sheet")]
+        [InlineData("TwoLevelSheet")]
+        public void ReusableAndParallelEqualsSerial(string mode)
+        {
+            DMesh3 domain = MakeDomain("torus").Mesh;
             TpmsLattice serial = Make(mode, domain); serial.ParallelCompute = false; serial.Compute();
             TpmsLattice par = Make(mode, domain); par.ParallelCompute = true;
             for (int i = 0; i < 3; ++i) {

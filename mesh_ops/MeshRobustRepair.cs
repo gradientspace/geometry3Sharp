@@ -1542,7 +1542,7 @@ namespace gs
                         end_phase("wrap.features");
                         if (!computed || CancelF())
                             return false;
-                        if (features.PlaneMoves + features.CreaseSnaps + features.Splits + features.Flips > 0) {
+                        if (features.TotalChanges > 0) {
                             raw = new DMesh3(features.Mesh, true);
                             AlphaWrapSharpFeaturesApplied = true;
                         }

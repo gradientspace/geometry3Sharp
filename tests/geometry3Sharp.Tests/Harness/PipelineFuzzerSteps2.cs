@@ -40,23 +40,15 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public sealed class ExactBooleanStep : PipelineStep
     {
+        internal Func<DMesh3, DMesh3, ExactMeshBoolean.Operations, ExactBooleanOutcome> ComputeForTests;
         public override string Name => "ExactBoolean";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
             DMesh3 tool = BooleanTool.Make(m, rng);
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
             if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
-            var b = new ExactMeshBoolean(m, tool, op);
-            bool ok = b.Compute();
-            if (!ok) {
-                if (b.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) return FuzzStepResult.Skip();
-                return FuzzStepResult.Fail(op + ": status " + b.Status + " " + b.Error);
-            }
-            if (b.Result == null || b.Result.TriangleCount == 0) return FuzzStepResult.Skip();
-            // (RoundingClean: the rounded result has no intersection, degenerate triangle or false contact; it exempts the contacts where solids
-            // touch, which NotCleanReason counts as self-intersections, and says nothing about the orientation: see its doc)
-            bool solid = b.RoundingClean && b.Contacts == 0 && MeshRobustRepair.NotCleanReason(b.Result, false) != "inside-out components";
-            return new FuzzStepResult { Mesh = b.Result, Keeps = true, Solid = solid };
+            ExactBooleanOutcome o = ComputeForTests != null ? ComputeForTests(m, tool, op) : BooleanStepContract.RunExact(m, tool, op);
+            return BooleanStepContract.EvaluateExact(m, tool, op, o);
         }
     }
 
@@ -69,31 +61,15 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public sealed class SolidBooleanStep : PipelineStep
     {
+        internal Func<DMesh3, DMesh3, ExactMeshBoolean.Operations, SolidBooleanOutcome> ComputeForTests;
         public override string Name => "SolidBoolean";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
             DMesh3 tool = BooleanTool.Make(m, rng);
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
             if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
-            var p = new SolidBooleanPipeline(m, tool, op);
-            if (!p.Compute()) {
-                if (p.Status == SolidBooleanPipeline.PipelineStatus.BooleanFailed && (p.BooleanStatus == ExactMeshBoolean.BooleanStatus.BudgetExceeded
-                    || p.BooleanStatus == ExactMeshBoolean.BooleanStatus.RoundingNotClean)) return FuzzStepResult.Skip();
-                return FuzzStepResult.Fail(op + ": status " + p.Status + " (" + p.BooleanStatus + ") " + p.Error);
-            }
-            switch (p.Report.ResultKind) {
-                case SolidBooleanResultKind.Solid:
-                    return new FuzzStepResult { Mesh = p.Result, Keeps = true, Solid = true };
-                case SolidBooleanResultKind.SolidWithContacts:
-                    return new FuzzStepResult { Mesh = p.Result, Keeps = true };
-                case SolidBooleanResultKind.SolidNotClean when MeshRobustRepair.NotCleanReasons(p.Result) == "inside-out components":
-                    return new FuzzStepResult { Mesh = p.Result, Keeps = true };
-                case SolidBooleanResultKind.EmptyExact:
-                case SolidBooleanResultKind.EmptyAfterRounding:
-                    return FuzzStepResult.Skip();
-                default:
-                    return FuzzStepResult.Fail(op + ": " + p.Report.ResultKind + " (" + p.Report.NotCleanReason + ")");
-            }
+            SolidBooleanOutcome o = ComputeForTests != null ? ComputeForTests(m, tool, op) : BooleanStepContract.RunSolid(m, tool, op);
+            return BooleanStepContract.EvaluateSolid(m, tool, op, o);
         }
     }
 

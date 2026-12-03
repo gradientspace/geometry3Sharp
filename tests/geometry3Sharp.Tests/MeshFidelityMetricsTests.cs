@@ -744,12 +744,20 @@ namespace geometry3Sharp.Tests
             Assert.InRange(f.VolumeIoU, 0.85, 0.88);
         }
 
-        [Trait("Category", "Slow")]
+        static MeshFidelityMetrics RunCurvature(DMesh3 reference, DMesh3 mesh, params double[] thresholds)
+        {
+            // Volume sampling has its own random sequence. These checks use the default curvature sampling.
+            var f = new MeshFidelityMetrics(reference, mesh) { VolumeSamples = 0 };
+            if (thresholds.Length > 0) f.RelativeThresholds = thresholds;
+            Assert.True(f.Compute());
+            return f;
+        }
+
         [Fact]
-        public void Curvature_IdenticalAndRefinedSpheres()
+        public void Curvature_IdenticalAndScaledSpheres()
         {
             DMesh3 sphere = MeshCurvatureTests.Icosphere(1, 3);
-            var same = Run(sphere, new DMesh3(sphere));
+            var same = RunCurvature(sphere, new DMesh3(sphere));
             Assert.True(same.MeanCurvatureError < 1e-9 && same.GaussianCurvatureError < 1e-9, $"{same.MeanCurvatureError} {same.GaussianCurvatureError}");
             // (other samples on the same surface)
             Assert.True(same.MeanCurvatureDistance < 1e-6 && same.GaussianCurvatureDistance < 1e-5, $"{same.MeanCurvatureDistance} {same.GaussianCurvatureDistance}");
@@ -763,45 +771,50 @@ namespace geometry3Sharp.Tests
             Assert.InRange(area / 2, 2 * Math.PI * 0.99, 2 * Math.PI);
             Assert.Equal(area / 2, same.TotalAbsMeanCurvatureReference, 3);
             Assert.Equal(4 * Math.PI, same.TotalAbsGaussianCurvatureReference, 9);
-            // a sphere against its refinement: small differences (the discretization error of both), shrinking with the
-            // refinement by about 4 (second order)
-            var r4 = Run(sphere, MeshCurvatureTests.Icosphere(1, 4));
-            var r45 = Run(MeshCurvatureTests.Icosphere(1, 4), MeshCurvatureTests.Icosphere(1, 5));
-            Assert.True(r4.MeanCurvatureError < 2e-3 && r4.GaussianCurvatureError < 0.05, $"{r4.MeanCurvatureError} {r4.GaussianCurvatureError}");
-            Assert.True(r45.GaussianCurvatureError < r4.GaussianCurvatureError / 3, $"{r45.GaussianCurvatureError} {r4.GaussianCurvatureError}");
-            Assert.True(r45.GaussianCurvatureDistance < r4.GaussianCurvatureDistance / 3, $"{r45.GaussianCurvatureDistance} {r4.GaussianCurvatureDistance}");
-            Assert.True(r45.MeanCurvatureError < r4.MeanCurvatureError / 3, $"{r45.MeanCurvatureError} {r4.MeanCurvatureError}");
             // a larger sphere (radius 1.1): H * Size 2 / 1.1, K * Size^2 4 / 1.21, everywhere (threshold 10 %, so the
             // samples are matched)
             DMesh3 large = MeshCurvatureTests.Icosphere(1.1, 4);
-            var fl = Run(MeshCurvatureTests.Icosphere(1, 4), large, 0.1);
+            var fl = RunCurvature(MeshCurvatureTests.Icosphere(1, 4), large, 0.1);
             double dh = 2 - 2 / 1.1, dk = 4 - 4 / 1.21;
             // (within the discretization error of K at 2562 vertices, 0.15 %)
             Assert.InRange(fl.MeanCurvatureDistance, dh * 0.999, dh * 1.001);
             Assert.InRange(fl.MeanCurvatureError, dh * 0.999, dh * 1.001);
             Assert.InRange(fl.GaussianCurvatureDistance, dk * 0.99, dk * 1.01);
             Assert.InRange(fl.GaussianCurvatureError, dk * 0.99, dk * 1.01);
+        }
+
+        [Fact]
+        public void Curvature_RefinedSpheresConverge()
+        {
+            DMesh3 sphere = MeshCurvatureTests.Icosphere(1, 3);
+            // a sphere against its refinement: small differences (the discretization error of both), shrinking with the
+            // refinement by about 4 (second order)
+            var r4 = RunCurvature(sphere, MeshCurvatureTests.Icosphere(1, 4));
+            var r45 = RunCurvature(MeshCurvatureTests.Icosphere(1, 4), MeshCurvatureTests.Icosphere(1, 5));
+            Assert.True(r4.MeanCurvatureError < 2e-3 && r4.GaussianCurvatureError < 0.05, $"{r4.MeanCurvatureError} {r4.GaussianCurvatureError}");
+            Assert.True(r45.GaussianCurvatureError < r4.GaussianCurvatureError / 3, $"{r45.GaussianCurvatureError} {r4.GaussianCurvatureError}");
+            Assert.True(r45.GaussianCurvatureDistance < r4.GaussianCurvatureDistance / 3, $"{r45.GaussianCurvatureDistance} {r4.GaussianCurvatureDistance}");
+            Assert.True(r45.MeanCurvatureError < r4.MeanCurvatureError / 3, $"{r45.MeanCurvatureError} {r4.MeanCurvatureError}");
             // an ellipsoid (z * 1.3) differs far more than the refinement
             DMesh3 ellipsoid = MeshCurvatureTests.Icosphere(1, 4);
             MeshTransforms.Scale(ellipsoid, new Vector3d(1, 1, 1.3), Vector3d.Zero);
-            var fe = Run(sphere, ellipsoid, 0.2);
+            var fe = RunCurvature(sphere, ellipsoid, 0.2);
             Assert.True(fe.MeanCurvatureError > 50 * r4.MeanCurvatureError, $"{fe.MeanCurvatureError} vs {r4.MeanCurvatureError}");
             Assert.True(fe.GaussianCurvatureDistance > 10 * r4.GaussianCurvatureDistance, $"{fe.GaussianCurvatureDistance} vs {r4.GaussianCurvatureDistance}");
         }
 
-        [Trait("Category", "Slow")]
         [Fact]
         public void Curvature_PlaneAndCylinder_OpenAndDegenerate()
         {
             // a plane remeshed: H = K = 0 on both; only the interior vertices count (boundary not Valid)
-            var plane = Run(Plate(0, 1, 0, 10), Plate(0, 1, 0, 7));
+            var plane = RunCurvature(Plate(0, 1, 0, 10), Plate(0, 1, 0, 7));
             Assert.True(plane.MeanCurvatureError < 1e-9 && plane.GaussianCurvatureError < 1e-9);
             Assert.True(plane.MeanCurvatureDistance < 1e-9 && plane.GaussianCurvatureDistance < 1e-9);
             Assert.True(plane.CurvatureMeshToReference.Samples > 0.9 * plane.SurfaceSamples);
             Assert.Equal(0, plane.TotalAbsGaussianCurvatureReference, 9);
             // a cylinder of radius 1 and height 3 at two resolutions: K = 0, H = 1 / 2 (H * Size = Size / 2)
             DMesh3 c1 = MeshCurvatureTests.Cylinder(1, 3, 64, 32), c2 = MeshCurvatureTests.Cylinder(1, 3, 48, 40);
-            var fc = Run(c1, c2);
+            var fc = RunCurvature(c1, c2);
             Assert.True(fc.GaussianCurvatureError < 1e-6, $"{fc.GaussianCurvatureError}");
             Assert.True(fc.MeanCurvatureError < 2e-3 * fc.CurvatureMeshToReference.MeanAbs, $"{fc.MeanCurvatureError}");
             Assert.Equal(0.5 * fc.Size, fc.CurvatureMeshToReference.MeanAbs, 2);
@@ -813,11 +826,11 @@ namespace geometry3Sharp.Tests
             DMesh3.EdgeSplitInfo info;
             Assert.Equal(MeshResult.Ok, withSliver.SplitEdge(eid, out info));
             withSliver.SetVertex(info.vNew, withSliver.GetVertex(ev.a));
-            var fd = Run(c1, withSliver);
+            var fd = RunCurvature(c1, withSliver);
             Assert.True(MathUtil.IsFinite(fd.MeanCurvatureError) && MathUtil.IsFinite(fd.GaussianCurvatureError)
                 && MathUtil.IsFinite(fd.MeanCurvatureDistance) && MathUtil.IsFinite(fd.GaussianCurvatureDistance));
             // off: NaN
-            var off = new MeshFidelityMetrics(c1, c2) { Curvature = false };
+            var off = new MeshFidelityMetrics(c1, c2) { Curvature = false, VolumeSamples = 0 };
             Assert.True(off.Compute());
             Assert.True(double.IsNaN(off.MeanCurvatureError) && double.IsNaN(off.TotalAbsMeanCurvatureMesh) && off.CurvatureMeshToReference == null);
         }
@@ -1309,48 +1322,52 @@ namespace geometry3Sharp.Tests
             MeshEditor.Append(mesh, s2);
         }
 
-        [Trait("Category", "Slow")]
-        [Fact]
-        public void Invariance_SimilarityAll()
+        static readonly Lazy<(DMesh3 Reference, DMesh3 Mesh, MeshFidelityMetrics Metrics)> invarianceBaseline =
+            new Lazy<(DMesh3, DMesh3, MeshFidelityMetrics)>(() => {
+                Pair(out DMesh3 reference, out DMesh3 mesh);
+                var metrics = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = 20000, EdgeSamples = 5000 };
+                Assert.True(metrics.Compute());
+                Assert.True(metrics.NormalsMeshToReference.ReversedFraction > 0.01);
+                Assert.InRange(metrics.OuterShare, 0.5, 0.95);
+                Assert.InRange(metrics.OuterEdgeShare, 0.5, 0.95);
+                return (reference, mesh, metrics);
+            });
+
+        [Theory]
+        [MemberData(nameof(Similarity.Names), MemberType = typeof(Similarity))]
+        public void Invariance_SimilarityAll(string name)
         {
-            DMesh3 reference, mesh;
-            Pair(out reference, out mesh);
-            var baseF = new MeshFidelityMetrics(reference, mesh) { SurfaceSamples = 20000, EdgeSamples = 5000 };
-            Assert.True(baseF.Compute());
+            var (reference, mesh, baseF) = invarianceBaseline.Value;
             List<double> expected = Values(baseF);
-            Assert.True(baseF.NormalsMeshToReference.ReversedFraction > 0.01);
-            Assert.InRange(baseF.OuterShare, 0.5, 0.95);
-            Assert.InRange(baseF.OuterEdgeShare, 0.5, 0.95);
-            foreach (Similarity s in Similarity.All()) {
-                var f = new MeshFidelityMetrics(Invariance.Transformed(reference, s), Invariance.Transformed(mesh, s)) { SurfaceSamples = 20000, EdgeSamples = 5000 };
-                Assert.True(f.Compute(), s.Name);
-                List<double> got = Values(f);
-                // the size is in mesh units
-                got[0] /= s.Scale;
-                if (s.IsExact) {
-                    AssertBitEqual(expected, got);
-                    continue;
-                }
-                Assert.Equal(expected.Count, got.Count);
-                // the normal agreement block of Values: Samples, MeanAbsCos, MeanAngle, MatchedSamples, ReversedFraction
-                int normals = 11 + 6 * baseF.RelativeThresholds.Length;
-                // OuterFaceRounds (after it: OuterFacesConverged, 2 x 5 curvature agreement values, 8 curvature values): which
-                // faces a round removes depends on means near the round's threshold, so rounding can split or merge rounds;
-                // the faces kept in the end (OuterFaceShare, OuterVolumeIoU) are compared
-                int rounds = expected.Count - 20;
-                for (int i = 0; i < expected.Count; ++i) {
-                    double x = expected[i], y = got[i];
-                    if (i == rounds) continue;
-                    if (double.IsNaN(x) || double.IsInfinity(x)) { Assert.True(x.Equals(y), $"{s}: value {i}: {x} vs {y}"); continue; }
-                    // shares can move by a few samples whose distance is at a threshold; counts by a few elements
-                    double tol = 2e-3 * Math.Max(1, Math.Abs(x));
-                    // the normal at a closest point jumps where a sample is equally close to two faces (here: samples on
-                    // the cube's faces in the planes of the bevelled cube's faces, next to the bevel): about 0.1% of
-                    // the samples get another normal by rounding, up to 90 degrees
-                    if (i == normals + 2 || i == normals + 7) tol = 0.2;
-                    if (i == normals + 1 || i == normals + 6) tol = 4e-3;
-                    Assert.True(Math.Abs(x - y) <= tol, $"{s}: value {i}: {x:R} vs {y:R}");
-                }
+            Similarity s = Similarity.ByName(name);
+            var f = new MeshFidelityMetrics(Invariance.Transformed(reference, s), Invariance.Transformed(mesh, s)) { SurfaceSamples = 20000, EdgeSamples = 5000 };
+            Assert.True(f.Compute(), s.Name);
+            List<double> got = Values(f);
+            // the size is in mesh units
+            got[0] /= s.Scale;
+            if (s.IsExact) {
+                AssertBitEqual(expected, got);
+                return;
+            }
+            Assert.Equal(expected.Count, got.Count);
+            // the normal agreement block of Values: Samples, MeanAbsCos, MeanAngle, MatchedSamples, ReversedFraction
+            int normals = 11 + 6 * baseF.RelativeThresholds.Length;
+            // OuterFaceRounds (after it: OuterFacesConverged, 2 x 5 curvature agreement values, 8 curvature values): which
+            // faces a round removes depends on means near the round's threshold, so rounding can split or merge rounds;
+            // the faces kept in the end (OuterFaceShare, OuterVolumeIoU) are compared
+            int rounds = expected.Count - 20;
+            for (int i = 0; i < expected.Count; ++i) {
+                double x = expected[i], y = got[i];
+                if (i == rounds) continue;
+                if (double.IsNaN(x) || double.IsInfinity(x)) { Assert.True(x.Equals(y), $"{s}: value {i}: {x} vs {y}"); continue; }
+                // shares can move by a few samples whose distance is at a threshold; counts by a few elements
+                double tol = 2e-3 * Math.Max(1, Math.Abs(x));
+                // the normal at a closest point jumps where a sample is equally close to two faces (here: samples on
+                // the cube's faces in the planes of the bevelled cube's faces, next to the bevel): about 0.1% of
+                // the samples get another normal by rounding, up to 90 degrees
+                if (i == normals + 2 || i == normals + 7) tol = 0.2;
+                if (i == normals + 1 || i == normals + 6) tol = 4e-3;
+                Assert.True(Math.Abs(x - y) <= tol, $"{s}: value {i}: {x:R} vs {y:R}");
             }
         }
 
@@ -1384,25 +1401,25 @@ namespace geometry3Sharp.Tests
             Assert.InRange(other.Chamfer, p.Chamfer * 0.95, p.Chamfer * 1.05);
         }
 
-        [Trait("Category", "Slow")]
         [Fact]
         public void Reuse_SecondComputeEqualsFreshInstance()
         {
             DMesh3 reference, mesh;
             Pair(out reference, out mesh);
             DMesh3 other = BevelledCube(0.05);
-            var f = new MeshFidelityMetrics(reference, mesh);
+            var f = Fewer(reference, mesh);
             Assert.True(f.Compute());
             List<double> first = Values(f);
             Assert.True(f.Compute());
             AssertBitEqual(first, Values(f));
             f.Mesh = other;
             Assert.True(f.Compute());
-            var fresh = new MeshFidelityMetrics(reference, other);
+            var fresh = Fewer(reference, other);
             Assert.True(fresh.Compute());
             AssertBitEqual(Values(fresh), Values(f));
             // without the volume IoUs, their outputs (also the rounds) are reset
-            var noVolume = new MeshFidelityMetrics(reference, other) { VolumeSamples = 0 };
+            var noVolume = Fewer(reference, other);
+            noVolume.VolumeSamples = 0;
             Assert.True(f.Compute());
             Assert.True(f.OuterFaceRounds > 0 && f.OuterFacesConverged);
             f.VolumeSamples = 0;

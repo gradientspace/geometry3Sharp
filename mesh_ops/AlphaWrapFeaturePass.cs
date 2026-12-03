@@ -26,10 +26,11 @@ namespace gs
     /// input triangle (exact: no input triangle meets the tetrahedra between the old and the new surface), and keep every moved
     /// vertex at least MinDistance offsets from the input. So the pass keeps the wrap closed, 2-manifold (moves, splits and
     /// flips only), free of self-intersections and strictly enclosing the input; it changes the offset band only by moving
-    /// vertices onto the offset surface's planes and creases. Deterministic: plane snap and crease-line snap run in fixed-order
-    /// independent-set sub-rounds evaluated via WorkerTeam (bit-identical across MaxThreads; RoundWindow = 0 selects the serial
-    /// vertex-id loop), followed by serial splits and flips; relative thresholds only: scaling by 2^k gives the scaled result
-    /// bit for bit. Corners (three planes) are not handled.
+    /// vertices onto the offset surface's planes, creases and corners. Deterministic: plane snap and crease-line snap run in
+    /// fixed-order independent-set sub-rounds evaluated via WorkerTeam (bit-identical across MaxThreads; RoundWindow = 0 selects
+    /// the serial vertex-id loop), followed by serial splits, corner snaps (QEF / 3-plane intersection for 3+ distinct planes
+    /// with 3D-spanning confirmed input creases), flips, and one bounded retry round over refused operations; relative thresholds
+    /// only: scaling by 2^k gives the scaled result bit for bit.
     /// The validity statement and its proof (which checks it uses, and what it assumes of the mesh handed in):
     /// docs/design/ALPHA_WRAP_FEATURE_VALIDITY.md.
     /// </summary>
@@ -52,6 +53,18 @@ namespace gs
         internal double MinDistance = 0.9;
         internal double MinAngleFloorDegrees = 10, MaxAngleCeilingDegrees = 150, MaxNormalTurnDegrees = 100;
         internal bool EnableFlips = true;
+        /// <summary>
+        /// snap vertices whose 1-ring meets three or more distinct planes with confirmed 3D-spanning input creases onto
+        /// the planes' intersection (QEF with rank check, exact move checks). Default true when the pass runs.
+        /// </summary>
+        internal bool Corners = true;
+        /// <summary> maximum move distance of a corner snap, in alphas </summary>
+        internal double CornerRadius = 1.5;
+        /// <summary>
+        /// bounded single retry pass over operations refused earlier (plane moves, crease snaps, splits, corners, flips)
+        /// after neighbours moved. Default true; off together with Corners = false reproduces the prior pass bit for bit.
+        /// </summary>
+        internal bool RetryRefused = true;
         /// <summary>
         /// the input's creases from its unoriented varifold instead of its edges' dihedral angles (an unwelded, duplicated,
         /// flipped or T-junctioned soup has no two-triangle edges, so the dihedral finds none there): at every crease point the
@@ -109,6 +122,14 @@ namespace gs
         /// </summary>
         internal int PlaneMoves, CreaseSnaps, Splits, Flips, Rejected, CrossingEdges, InputCreases;
         internal int PlaneRejected, PlaneSubRounds, CreaseSubRounds;
+        internal int CornerSnaps, CornerRejected;
+        internal int RetryPlaneMoves, RetryCreaseSnaps, RetrySplits, RetryCorners, RetryFlips;
+        internal int RetryPlanesSkippedUnchanged, RetryCreasesSkippedUnchanged;
+        internal int RetrySkippedUnchanged { get { return RetryPlanesSkippedUnchanged + RetryCreasesSkippedUnchanged; } }
+        /// <summary> total accepted geometry/topology modifications across all passes including corners and retries </summary>
+        internal int TotalChanges {
+            get { return PlaneMoves + CreaseSnaps + Splits + Flips + CornerSnaps + RetryPlaneMoves + RetryCreaseSnaps + RetrySplits + RetryCorners + RetryFlips; }
+        }
         /// <summary> (benchmarks) VarifoldCreases: the queries asked (including dirty-neighbor refreshes under RoundWindow > 0), and Stopwatch ticks </summary>
         internal int VarifoldQueries;
         internal long VarifoldBuildTicks, VarifoldQueryTicks, VarifoldPlaneTicks;
@@ -119,6 +140,10 @@ namespace gs
         SegmentGrid miters;
         VarifoldCreaseQuery varifold;
         double cosTurn, cosCrease;
+        List<RefusedVertex> refusedPlanes, refusedCreases;
+        List<int> refusedSplits, refusedFlips;
+        List<CornerCandidate> refusedCorners;
+        CornerSet snappedCorners;
 
         /// <summary> mesh: the raw wrap (changed in place); input: the wrap's input; alpha, offset: the wrap's used values </summary>
         internal AlphaWrapFeaturePass(DMesh3 mesh, DMesh3 input, double alpha, double offset)
@@ -129,15 +154,32 @@ namespace gs
         /// <summary> (optional) a built tree of the input, read only, eg the one the simplification keeps clear of </summary>
         internal DMeshAABBTree3 InputTree { set { inputTree = value; } }
 
-        // plane of a vertex: N . x = D (shifted outward by one offset), Kind 0 none, 1 face, 2 on a crease (also N2, D2)
+        // plane of a vertex: N . x = D (shifted outward by one offset), Kind 0 none, 1 face, 2 on a crease (also N2, D2), 3 on a corner
         struct Label
         {
             public int Kind;
             public Vector3d N, N2;
             public double D, D2;
         }
+        struct PlaneEntry
+        {
+            public Vector3d N;
+            public double D;
+        }
+        struct CornerCandidate
+        {
+            public double Dist;
+            public int Vid;
+            public Vector3d Target;
+        }
+        struct RefusedVertex
+        {
+            public int Vid;
+            public int Stamp;
+        }
         Label[] labels = new Label[0];
         bool[] labelled = new bool[0];
+        int[] vtxEpoch = new int[0];
 
         /// <summary> runs the pass on Mesh; false if cancelled (Mesh is then partly changed, every change checked) </summary>
         internal bool Compute()
@@ -147,7 +189,7 @@ namespace gs
                 if (!prepare_core(ref team))
                     return true;
                 if (RoundWindow <= 0)
-                    return plane_pass() && crease_snap_pass() && split_pass() && (!EnableFlips || flip_pass());
+                    return plane_pass() && crease_snap_pass() && finish_passes();
 
                 ensure_team(ref team);
                 int window = Math.Max(1, RoundWindow);
@@ -162,15 +204,24 @@ namespace gs
             } finally {
                 team?.Dispose();
             }
-            return split_pass() && (!EnableFlips || flip_pass());
+            return finish_passes();
+        }
+
+        bool finish_passes()
+        {
+            if (!split_pass()) return false;
+            if (Corners && !corner_pass()) return false;
+            if (EnableFlips && !flip_pass()) return false;
+            if (RetryRefused && !retry_pass()) return false;
+            return true;
         }
 
         /// <summary>
         /// (tests) Replays a recorded independent-set vertex schedule sequentially (evaluate and commit one vertex at a time
-        /// in the given planeOrder and creaseOrder, then split_pass and flip_pass). Must produce the exact same mesh bits as
-        /// Compute() if and only if every batched sub-round was truly independent and no stale dirty vertex was admitted.
-        /// Keep the plane and crease candidate logic below in sync with plane_pass(), crease_snap_pass(), and
-        /// crease_snap_pass_rounds().
+        /// in the given planeOrder and creaseOrder, then split_pass, corner_pass, flip_pass and retry_pass). Must produce the
+        /// exact same mesh bits as Compute() if and only if every batched sub-round was truly independent and no stale dirty
+        /// vertex was admitted. Keep the plane and crease candidate logic below in sync with plane_pass(), crease_snap_pass(),
+        /// and crease_snap_pass_rounds().
         /// </summary>
         internal bool ComputeReplayOrder(IList<int> planeOrder, IList<int> creaseOrder)
         {
@@ -181,6 +232,7 @@ namespace gs
             for (int vid = 0; vid < maxV; ++vid)
                 if (Mesh.IsVertex(vid)) label(vid);
 
+            var nbrs = new List<int>();
             for (int i = 0; i < planeOrder.Count; ++i) {
                 int vid = planeOrder[i];
                 Label l = label(vid);
@@ -188,10 +240,9 @@ namespace gs
                 Vector3d v = Mesh.GetVertex(vid);
                 double off = l.D - l.N.Dot(v);
                 if (Math.Abs(off) < 0.02 * offset) continue;
-                if (try_move(vid, v + off * l.N)) PlaneMoves++; else { Rejected++; PlaneRejected++; }
+                if (try_move(vid, v + off * l.N)) PlaneMoves++; else { Rejected++; PlaneRejected++; if (RetryRefused) refusedPlanes.Add(new RefusedVertex { Vid = vid, Stamp = get_epoch(vid) }); }
             }
 
-            var nbrs = new List<int>();
             for (int i = 0; i < creaseOrder.Count; ++i) {
                 int vid = creaseOrder[i];
                 Label la = label(vid);
@@ -219,9 +270,9 @@ namespace gs
                 if (try_move(vid, bestX)) {
                     CreaseSnaps++;
                     set_label(vid, new Label { Kind = 2, N = la.N, D = la.D, N2 = bestOther.N, D2 = bestOther.D });
-                } else Rejected++;
+                } else { Rejected++; if (RetryRefused) refusedCreases.Add(new RefusedVertex { Vid = vid, Stamp = get_epoch(vid) }); }
             }
-            return split_pass() && (!EnableFlips || flip_pass());
+            return finish_passes();
         }
 
         void ensure_team(ref WorkerTeam team)
@@ -251,11 +302,20 @@ namespace gs
         {
             PlaneMoves = CreaseSnaps = Splits = Flips = Rejected = CrossingEdges = InputCreases = VarifoldQueries = 0;
             PlaneRejected = PlaneSubRounds = CreaseSubRounds = 0;
+            CornerSnaps = CornerRejected = 0;
+            RetryPlaneMoves = RetryCreaseSnaps = RetrySplits = RetryCorners = RetryFlips = 0;
+            RetryPlanesSkippedUnchanged = RetryCreasesSkippedUnchanged = 0;
             VarifoldBuildTicks = VarifoldQueryTicks = VarifoldPlaneTicks = 0;
             VarifoldPlanesUsed = false;
             VarifoldMedianTilt = VarifoldMedianNoise = 0;
             VarifoldPlaneQueries = VarifoldPlanesFitted = 0;
             varifold = null;
+            refusedPlanes = new List<RefusedVertex>();
+            refusedCreases = new List<RefusedVertex>();
+            refusedSplits = new List<int>();
+            refusedFlips = new List<int>();
+            refusedCorners = new List<CornerCandidate>();
+            snappedCorners = null;
             if (Mesh.TriangleCount == 0 || input.TriangleCount == 0 || !(alpha > 0) || !(offset > 0))
                 return false;
             if (inputTree == null || inputTree.Mesh != input)
@@ -263,8 +323,10 @@ namespace gs
             cosTurn = Math.Cos(MaxNormalTurnDegrees * MathUtil.Deg2Rad);
             cosCrease = Math.Cos(CreaseAngleDegrees * MathUtil.Deg2Rad);
             grid = build_grid(Mesh);
+            snappedCorners = new CornerSet(Mesh.CachedBounds.Min, 0.5 * offset);
             labels = new Label[Mesh.MaxVertexID];
             labelled = new bool[Mesh.MaxVertexID];
+            vtxEpoch = new int[Mesh.MaxVertexID];
             if (VarifoldCreases) {
                 // (InputCreases then counts the crease points the test accepted)
                 miters = null;
@@ -504,6 +566,28 @@ namespace gs
             return a.Kind == 1 && b.Kind == 1 && a.N.Dot(b.N) < cosCrease;
         }
 
+        void bump_epoch(int vid)
+        {
+            if (vid < 0) return;
+            if (vid >= vtxEpoch.Length)
+                Array.Resize(ref vtxEpoch, Math.Max(vid + 1, 2 * vtxEpoch.Length));
+            vtxEpoch[vid]++;
+        }
+
+        void bump_ring_epoch(int vid, List<int> nbrs)
+        {
+            bump_epoch(vid);
+            nbrs.Clear();
+            Mesh.GetVtxNeighborsFast(vid, nbrs);
+            for (int i = 0; i < nbrs.Count; ++i)
+                bump_epoch(nbrs[i]);
+        }
+
+        int get_epoch(int vid)
+        {
+            return vid >= 0 && vid < vtxEpoch.Length ? vtxEpoch[vid] : 0;
+        }
+
         // ---- passes ----
 
         bool plane_pass()
@@ -518,7 +602,7 @@ namespace gs
                 double off = l.D - l.N.Dot(v);
                 if (Math.Abs(off) < 0.02 * offset) continue;
                 if (RecordPlaneOrder != null) RecordPlaneOrder.Add(vid);
-                if (try_move(vid, v + off * l.N)) PlaneMoves++; else { Rejected++; PlaneRejected++; }
+                if (try_move(vid, v + off * l.N)) PlaneMoves++; else { Rejected++; PlaneRejected++; if (RetryRefused) refusedPlanes.Add(new RefusedVertex { Vid = vid, Stamp = get_epoch(vid) }); }
             }
             return true;
         }
@@ -556,7 +640,7 @@ namespace gs
                 if (try_move(vid, bestX)) {
                     CreaseSnaps++;
                     set_label(vid, new Label { Kind = 2, N = la.N, D = la.D, N2 = bestOther.N, D2 = bestOther.D });
-                } else Rejected++;
+                } else { Rejected++; if (RetryRefused) refusedCreases.Add(new RefusedVertex { Vid = vid, Stamp = get_epoch(vid) }); }
             }
             return true;
         }
@@ -618,11 +702,12 @@ namespace gs
             return true;
         }
 
-        void commit_moved_vertex(int vid, Vector3d target, List<int> commitRing)
+        void commit_moved_vertex(int vid, Vector3d target, List<int> commitRing, List<int> nbrBuf)
         {
             commitRing.Clear();
             Mesh.GetVtxTrianglesFast(vid, commitRing);
             Mesh.SetVertex(vid, target);
+            bump_ring_epoch(vid, nbrBuf);
             for (int r = 0; r < commitRing.Count; ++r) {
                 int t = commitRing[r];
                 Index3i tv = Mesh.GetTriangle(t);
@@ -652,6 +737,7 @@ namespace gs
             int window = moveResults.Length;
             var nextActive = new List<int>(active.Count);
             List<int> commitRing = scratches[0].Ring;
+            List<int> nbrBuf = scratches[0].Nbrs;
             Action<int, int> evalBody = (idx, wid) => evaluate_move_slot(scratches[wid], ref moveResults[idx]);
 
             while (active.Count > 0) {
@@ -685,11 +771,12 @@ namespace gs
                     for (int idx = 0; idx < batchCount; ++idx) {
                         ref FeatureMoveResult res = ref moveResults[idx];
                         if (res.Accepted) {
-                            commit_moved_vertex(res.Vid, res.Target, commitRing);
+                            commit_moved_vertex(res.Vid, res.Target, commitRing, nbrBuf);
                             PlaneMoves++;
                         } else {
                             Rejected++;
                             PlaneRejected++;
+                            if (RetryRefused) refusedPlanes.Add(new RefusedVertex { Vid = res.Vid, Stamp = get_epoch(res.Vid) });
                         }
                     }
                 }
@@ -803,15 +890,14 @@ namespace gs
                     for (int idx = 0; idx < batchCount; ++idx) {
                         ref FeatureMoveResult res = ref moveResults[idx];
                         if (res.Accepted) {
-                            commit_moved_vertex(res.Vid, res.Target, commitRing);
+                            commit_moved_vertex(res.Vid, res.Target, commitRing, nbrBuf);
                             labels[res.Vid] = res.NewLabel;
-                            nbrBuf.Clear();
-                            Mesh.GetVtxNeighborsFast(res.Vid, nbrBuf);
                             for (int i = 0; i < nbrBuf.Count; ++i)
                                 dirty[nbrBuf[i]] = true;
                             CreaseSnaps++;
                         } else {
                             Rejected++;
+                            if (RetryRefused) refusedCreases.Add(new RefusedVertex { Vid = res.Vid, Stamp = get_epoch(res.Vid) });
                         }
                     }
                 }
@@ -910,43 +996,50 @@ namespace gs
             int k = 0;
             foreach (int eid in cross) {
                 if ((++k & 1023) == 0 && CancelF()) return false;
-                if (!Mesh.IsEdge(eid) || Mesh.IsBoundaryEdge(eid)) continue;
-                Index2i ev = Mesh.GetEdgeV(eid);
-                Label la = label(ev.a), lb = label(ev.b);
-                if (!crossing(la, lb)) continue;
-                Vector3d a = Mesh.GetVertex(ev.a), b = Mesh.GetVertex(ev.b), m;
-                if (!crease_point(la, lb, 0.5 * (a + b), out m) || !input_crease(la, lb, m)) continue;
-                // (a, b) in the order of triangle et.a = (a, b, c); et.b = (b, a, d)
-                Index2i et = Mesh.GetEdgeT(eid);
-                int va = ev.a, vb = ev.b;
-                if (!traverses(Mesh.GetTriangle(et.a), va, vb)) { int s = va; va = vb; vb = s; Vector3d sp = a; a = b; b = sp; }
-                int vc = opposite(et.a, va, vb), vd = opposite(et.b, va, vb);
-                Vector3d c = Mesh.GetVertex(vc), d = Mesh.GetVertex(vd);
-                const int NewId = int.MaxValue;
-                ids.Clear(); tris.Clear(); removed.Clear();
-                ids.Add(new Index3i(va, NewId, vc)); tris.Add(new Triangle3d(a, m, c));
-                ids.Add(new Index3i(NewId, vb, vc)); tris.Add(new Triangle3d(m, b, c));
-                ids.Add(new Index3i(vb, NewId, vd)); tris.Add(new Triangle3d(b, m, d));
-                ids.Add(new Index3i(NewId, va, vd)); tris.Add(new Triangle3d(m, a, d));
-                removed.Add(et.a); removed.Add(et.b);
-                Triangle3d o0 = new Triangle3d(a, b, c), o1 = new Triangle3d(b, a, d);
-                var olds = new[] { o0, o0, o1, o1 };
-                if (!shapes_ok(tris, olds, o0, o1) || !far_enough(m)
-                    || (CheckSweep && sweeps_input(new[] { new Tet(a, b, c, m), new Tet(b, a, d, m) }))
-                    || !clear(ids, tris, removed)) {
-                    Rejected++;
-                    continue;
-                }
-                DMesh3.EdgeSplitInfo info;
-                if (Mesh.SplitEdge(eid, out info) != MeshResult.Ok) { Rejected++; continue; }
-                Mesh.SetVertex(info.vNew, m);
-                set_label(info.vNew, new Label { Kind = 2, N = la.N, D = la.D, N2 = lb.N, D2 = lb.D });
-                var changed = new List<int>();
-                foreach (int t in Mesh.VtxTrianglesItr(info.vNew)) changed.Add(t);
-                regrid(removed, changed);
-                Splits++;
+                int res = try_split_edge(eid, ids, tris, removed);
+                if (res > 0) Splits++;
+                else if (res < 0) { Rejected++; if (RetryRefused) refusedSplits.Add(eid); }
             }
             return true;
+        }
+
+        // returns +1 if split succeeded, 0 if edge is no longer a valid crossing crease edge, -1 if geometric/exact checks refused it
+        int try_split_edge(int eid, List<Index3i> ids, List<Triangle3d> tris, HashSet<int> removed)
+        {
+            if (!Mesh.IsEdge(eid) || Mesh.IsBoundaryEdge(eid)) return 0;
+            Index2i ev = Mesh.GetEdgeV(eid);
+            Label la = label(ev.a), lb = label(ev.b);
+            if (!crossing(la, lb)) return 0;
+            Vector3d a = Mesh.GetVertex(ev.a), b = Mesh.GetVertex(ev.b), m;
+            if (!crease_point(la, lb, 0.5 * (a + b), out m) || !input_crease(la, lb, m)) return 0;
+            // (a, b) in the order of triangle et.a = (a, b, c); et.b = (b, a, d)
+            Index2i et = Mesh.GetEdgeT(eid);
+            int va = ev.a, vb = ev.b;
+            if (!traverses(Mesh.GetTriangle(et.a), va, vb)) { int s = va; va = vb; vb = s; Vector3d sp = a; a = b; b = sp; }
+            int vc = opposite(et.a, va, vb), vd = opposite(et.b, va, vb);
+            Vector3d c = Mesh.GetVertex(vc), d = Mesh.GetVertex(vd);
+            const int NewId = int.MaxValue;
+            ids.Clear(); tris.Clear(); removed.Clear();
+            ids.Add(new Index3i(va, NewId, vc)); tris.Add(new Triangle3d(a, m, c));
+            ids.Add(new Index3i(NewId, vb, vc)); tris.Add(new Triangle3d(m, b, c));
+            ids.Add(new Index3i(vb, NewId, vd)); tris.Add(new Triangle3d(b, m, d));
+            ids.Add(new Index3i(NewId, va, vd)); tris.Add(new Triangle3d(m, a, d));
+            removed.Add(et.a); removed.Add(et.b);
+            Triangle3d o0 = new Triangle3d(a, b, c), o1 = new Triangle3d(b, a, d);
+            var olds = new[] { o0, o0, o1, o1 };
+            if (!shapes_ok(tris, olds, o0, o1) || !far_enough(m)
+                || (CheckSweep && sweeps_input(new[] { new Tet(a, b, c, m), new Tet(b, a, d, m) }))
+                || !clear(ids, tris, removed))
+                return -1;
+            DMesh3.EdgeSplitInfo info;
+            if (Mesh.SplitEdge(eid, out info) != MeshResult.Ok) return -1;
+            Mesh.SetVertex(info.vNew, m);
+            set_label(info.vNew, new Label { Kind = 2, N = la.N, D = la.D, N2 = lb.N, D2 = lb.D });
+            bump_epoch(va); bump_epoch(vb); bump_epoch(vc); bump_epoch(vd); bump_epoch(info.vNew);
+            var changed = new List<int>();
+            foreach (int t in Mesh.VtxTrianglesItr(info.vNew)) changed.Add(t);
+            regrid(removed, changed);
+            return 1;
         }
 
         // an edge between two non-crease vertices whose opposite vertices are both crease vertices crosses the crease (the
@@ -960,34 +1053,483 @@ namespace gs
             int k = 0;
             foreach (int eid in edges) {
                 if ((++k & 1023) == 0 && CancelF()) return false;
-                if (!Mesh.IsEdge(eid) || Mesh.IsBoundaryEdge(eid)) continue;
-                Index2i ev = Mesh.GetEdgeV(eid);
-                Index2i et = Mesh.GetEdgeT(eid);
-                int va = ev.a, vb = ev.b;
-                if (!traverses(Mesh.GetTriangle(et.a), va, vb)) { int s = va; va = vb; vb = s; }
-                int vc = opposite(et.a, va, vb), vd = opposite(et.b, va, vb);
-                Label la = label(va), lb = label(vb), lc = label(vc), ld = label(vd);
-                if (lc.Kind < 2 || ld.Kind < 2) continue;
-                if (la.Kind >= 2 && lb.Kind >= 2) continue;
-                if (la.Kind == 1 && lb.Kind == 1 && la.N.Dot(lb.N) >= cosCrease) continue;
-                if (Mesh.FindEdge(vc, vd) != DMesh3.InvalidID) continue;
-                Vector3d a = Mesh.GetVertex(va), b = Mesh.GetVertex(vb), c = Mesh.GetVertex(vc), d = Mesh.GetVertex(vd);
-                // (a, b, c), (b, a, d) -> (c, a, d), (d, b, c), the same orientation
-                ids.Clear(); tris.Clear(); removed.Clear();
-                ids.Add(new Index3i(vc, va, vd)); tris.Add(new Triangle3d(c, a, d));
-                ids.Add(new Index3i(vd, vb, vc)); tris.Add(new Triangle3d(d, b, c));
-                removed.Add(et.a); removed.Add(et.b);
-                Triangle3d o0 = new Triangle3d(a, b, c), o1 = new Triangle3d(b, a, d);
-                if (!shapes_ok(tris, null, o0, o1)
-                    || (CheckSweep && sweeps_input(new[] { new Tet(a, b, c, d) }))
-                    || !clear(ids, tris, removed)) {
-                    Rejected++;
+                int res = try_flip_edge(eid, ids, tris, removed);
+                if (res > 0) Flips++;
+                else if (res < 0) { Rejected++; if (RetryRefused) refusedFlips.Add(eid); }
+            }
+            return true;
+        }
+
+        // returns +1 if flip succeeded, 0 if edge is no longer a flip candidate, -1 if geometric/exact checks refused it
+        int try_flip_edge(int eid, List<Index3i> ids, List<Triangle3d> tris, HashSet<int> removed)
+        {
+            if (!Mesh.IsEdge(eid) || Mesh.IsBoundaryEdge(eid)) return 0;
+            Index2i ev = Mesh.GetEdgeV(eid);
+            Index2i et = Mesh.GetEdgeT(eid);
+            int va = ev.a, vb = ev.b;
+            if (!traverses(Mesh.GetTriangle(et.a), va, vb)) { int s = va; va = vb; vb = s; }
+            int vc = opposite(et.a, va, vb), vd = opposite(et.b, va, vb);
+            Label la = label(va), lb = label(vb), lc = label(vc), ld = label(vd);
+            if (lc.Kind < 2 || ld.Kind < 2) return 0;
+            if (la.Kind >= 2 && lb.Kind >= 2) return 0;
+            if (la.Kind == 1 && lb.Kind == 1 && la.N.Dot(lb.N) >= cosCrease) return 0;
+            if (Mesh.FindEdge(vc, vd) != DMesh3.InvalidID) return 0;
+            Vector3d a = Mesh.GetVertex(va), b = Mesh.GetVertex(vb), c = Mesh.GetVertex(vc), d = Mesh.GetVertex(vd);
+            // (a, b, c), (b, a, d) -> (c, a, d), (d, b, c), the same orientation
+            ids.Clear(); tris.Clear(); removed.Clear();
+            ids.Add(new Index3i(vc, va, vd)); tris.Add(new Triangle3d(c, a, d));
+            ids.Add(new Index3i(vd, vb, vc)); tris.Add(new Triangle3d(d, b, c));
+            removed.Add(et.a); removed.Add(et.b);
+            Triangle3d o0 = new Triangle3d(a, b, c), o1 = new Triangle3d(b, a, d);
+            if (!shapes_ok(tris, null, o0, o1)
+                || (CheckSweep && sweeps_input(new[] { new Tet(a, b, c, d) }))
+                || !clear(ids, tris, removed))
+                return -1;
+            DMesh3.EdgeFlipInfo info;
+            if (Mesh.FlipEdge(eid, out info) != MeshResult.Ok) return -1;
+            bump_epoch(va); bump_epoch(vb); bump_epoch(vc); bump_epoch(vd);
+            regrid(removed, new[] { info.t0, info.t1 });
+            return 1;
+        }
+
+        // ---- corners (3+ planes) and bounded retry ----
+
+        static readonly double CosSamePlane = Math.Cos(5.0 * MathUtil.Deg2Rad);
+        static readonly double CosCornerAlign = Math.Cos(15.0 * MathUtil.Deg2Rad);
+        const double CornerMinDet = 0.1;
+        const double CornerEigenTol = 0.01; // singular value cutoff 0.1 (eigenvalue ratio 0.01), admits creases >= 30 deg
+        const double CornerMinCreaseSpan = 0.05;
+        const int MaxCornerRingPlanes = 12;
+
+        static void add_distinct_plane(List<PlaneEntry> planes, Vector3d n, double d)
+        {
+            if (planes.Count >= MaxCornerRingPlanes || n.LengthSquared < 0.5) return;
+            for (int i = 0; i < planes.Count; ++i)
+                if (planes[i].N.Dot(n) >= CosSamePlane) return;
+            planes.Add(new PlaneEntry { N = n, D = d });
+        }
+
+        static bool solve_three_planes(PlaneEntry p0, PlaneEntry p1, PlaneEntry p2, Vector3d v, out Vector3d x)
+        {
+            x = v;
+            Vector3d n0 = p0.N, n1 = p1.N, n2 = p2.N;
+            Vector3d c23 = n1.Cross(n2);
+            Vector3d c31 = n2.Cross(n0);
+            Vector3d c12 = n0.Cross(n1);
+            double det = n0.Dot(c23);
+            if (!(Math.Abs(det) >= CornerMinDet)) return false;
+            double r0 = p0.D - n0.Dot(v);
+            double r1 = p1.D - n1.Dot(v);
+            double r2 = p2.D - n2.Dot(v);
+            double mr = Math.Max(Math.Abs(r0), Math.Max(Math.Abs(r1), Math.Abs(r2)));
+            if (double.IsNaN(mr) || double.IsInfinity(mr)) return false;
+            if (mr == 0) return x.IsFinite;
+            Vector3d dx;
+            if (mr >= FastScaleMin && mr <= FastScaleMax) {
+                dx = (r0 * c23 + r1 * c31 + r2 * c12) / det;
+            } else {
+                int e = Pow2Exp(mr);
+                double s0 = ExactPoint3.ScaleB(r0, -e);
+                double s1 = ExactPoint3.ScaleB(r1, -e);
+                double s2 = ExactPoint3.ScaleB(r2, -e);
+                dx = ScaleVec((s0 * c23 + s1 * c31 + s2 * c12) / det, e);
+            }
+            x = v + dx;
+            return x.IsFinite;
+        }
+
+        static bool solve_qef_planes(List<PlaneEntry> planes, Vector3d v, SymmetricEigenSolver solver, out Vector3d x)
+        {
+            x = v;
+            int m = planes.Count;
+            if (m < 3 || !v.IsFinite) return false;
+            var rs = new double[m];
+            double mr = 0;
+            for (int i = 0; i < m; ++i) {
+                double r = planes[i].D - planes[i].N.Dot(v);
+                double ar = Math.Abs(r);
+                if (double.IsNaN(ar) || double.IsInfinity(ar)) return false;
+                rs[i] = r;
+                if (ar > mr) mr = ar;
+            }
+            int exp = 0;
+            bool scaled = mr > 0 && (mr < FastScaleMin || mr > FastScaleMax);
+            if (scaled) exp = Pow2Exp(mr);
+
+            var A = new double[9];
+            Vector3d b = Vector3d.Zero;
+            for (int i = 0; i < m; ++i) {
+                Vector3d n = planes[i].N;
+                double ri = scaled ? ExactPoint3.ScaleB(rs[i], -exp) : rs[i];
+                A[0] += n.x * n.x; A[1] += n.x * n.y; A[2] += n.x * n.z;
+                A[3] += n.y * n.x; A[4] += n.y * n.y; A[5] += n.y * n.z;
+                A[6] += n.z * n.x; A[7] += n.z * n.y; A[8] += n.z * n.z;
+                b += ri * n;
+            }
+            if (solver.Solve(A, SymmetricEigenSolver.SortType.Decreasing) == SymmetricEigenSolver.NO_CONVERGENCE)
+                return false;
+            double[] evals = solver.GetEigenvalues();
+            if (!(evals[0] > 1e-12) || !(evals[2] >= CornerEigenTol * evals[0]))
+                return false;
+            if (mr == 0) return true;
+            Vector3d dx = Vector3d.Zero;
+            for (int c = 0; c < 3; ++c) {
+                double[] ev = solver.GetEigenvector(c);
+                var e = new Vector3d(ev[0], ev[1], ev[2]);
+                dx += (e.Dot(b) / evals[c]) * e;
+            }
+            if (scaled) dx = ScaleVec(dx, exp);
+            x = v + dx;
+            return x.IsFinite;
+        }
+
+        bool input_corner_crease(PlaneEntry a, PlaneEntry b, Vector3d x, out Vector3d dir)
+        {
+            dir = Vector3d.Zero;
+            if (a.N.Dot(b.N) >= cosCrease) return false;
+            Vector3d c = a.N.Cross(b.N);
+            double len = c.Length;
+            if (!(len > 1e-6)) return false;
+            dir = c / len;
+            if (varifold != null)
+                return input_crease(new Label { Kind = 1, N = a.N, D = a.D }, new Label { Kind = 1, N = b.N, D = b.D }, x);
+            return miters != null && miters.AnyWithinCorner(x, dir, CosCornerAlign, MaxMiterDistance * offset, MaxMiterShift * offset);
+        }
+
+        static bool creases_span_3d(List<Vector3d> dirs)
+        {
+            int n = dirs.Count;
+            if (n < 3) return false;
+            for (int i = 0; i < n; ++i)
+                for (int j = i + 1; j < n; ++j) {
+                    Vector3d cr = dirs[i].Cross(dirs[j]);
+                    for (int k = j + 1; k < n; ++k)
+                        if (Math.Abs(cr.Dot(dirs[k])) >= CornerMinCreaseSpan)
+                            return true;
+                }
+            return false;
+        }
+
+        bool find_corner_target(int vid, List<int> nbrs, List<int> nbrs2, List<PlaneEntry> planes, List<PlaneEntry> inliers, List<Vector3d> creaseDirs, SymmetricEigenSolver qefSolver, double maxMove, out Vector3d target, out double dist)
+        {
+            target = Vector3d.Zero;
+            dist = double.PositiveInfinity;
+            planes.Clear();
+            Label lv = label(vid);
+            if (lv.Kind >= 1) add_distinct_plane(planes, lv.N, lv.D);
+            if (lv.Kind >= 2) add_distinct_plane(planes, lv.N2, lv.D2);
+            nbrs.Clear();
+            Mesh.GetVtxNeighborsFast(vid, nbrs);
+            nbrs.Sort();
+            for (int i = 0; i < nbrs.Count; ++i) {
+                Label ln = label(nbrs[i]);
+                if (ln.Kind >= 1) add_distinct_plane(planes, ln.N, ln.D);
+                if (ln.Kind >= 2) add_distinct_plane(planes, ln.N2, ln.D2);
+            }
+            // At concave corners bridged by the alpha ball, the 3rd plane can sit two hops away from a crease vertex.
+            if (planes.Count == 2 && planes[0].N.Dot(planes[1].N) < cosCrease) {
+                for (int i = 0; i < nbrs.Count && planes.Count < MaxCornerRingPlanes; ++i) {
+                    nbrs2.Clear();
+                    Mesh.GetVtxNeighborsFast(nbrs[i], nbrs2);
+                    nbrs2.Sort();
+                    for (int j = 0; j < nbrs2.Count && planes.Count < MaxCornerRingPlanes; ++j) {
+                        Label ln2 = label(nbrs2[j]);
+                        if (ln2.Kind >= 1) add_distinct_plane(planes, ln2.N, ln2.D);
+                        if (ln2.Kind >= 2) add_distinct_plane(planes, ln2.N2, ln2.D2);
+                    }
+                }
+            }
+            int m = planes.Count;
+            if (m < 3) return false;
+            Vector3d v = Mesh.GetVertex(vid);
+
+            // Exact 3-plane intersection when 3 distinct planes meet
+            if (m == 3) {
+                if (planes[0].N.Dot(planes[1].N) >= cosCrease
+                    || planes[1].N.Dot(planes[2].N) >= cosCrease
+                    || planes[2].N.Dot(planes[0].N) >= cosCrease)
+                    return false;
+                if (!solve_three_planes(planes[0], planes[1], planes[2], v, out Vector3d x))
+                    return false;
+                double d = safe_dist(x, v);
+                if (double.IsInfinity(d) || !(d <= maxMove)) return false;
+                if (!input_corner_crease(planes[0], planes[1], x, out Vector3d d01)
+                    || !input_corner_crease(planes[1], planes[2], x, out Vector3d d12)
+                    || !input_corner_crease(planes[2], planes[0], x, out Vector3d d20))
+                    return false;
+                if (!(Math.Abs(d01.Dot(d12.Cross(d20))) >= CornerMinCreaseSpan))
+                    return false;
+                target = x; dist = d;
+                return true;
+            }
+
+            // 4+ planes: first try rank-3 QEF (handles 4+ face apices such as pyramids where opposite faces do not share an edge)
+            if (solve_qef_planes(planes, v, qefSolver, out Vector3d xq)) {
+                double dq = safe_dist(xq, v);
+                if (!double.IsInfinity(dq) && dq <= maxMove) {
+                    inliers.Clear();
+                    Vector3d dv = xq - v;
+                    for (int i = 0; i < m; ++i) {
+                        double res = planes[i].N.Dot(dv) - (planes[i].D - planes[i].N.Dot(v));
+                        if (Math.Abs(res) <= 0.5 * offset)
+                            inliers.Add(planes[i]);
+                    }
+                    if (inliers.Count >= 3) {
+                        creaseDirs.Clear();
+                        for (int i = 0; i < inliers.Count; ++i)
+                            for (int j = i + 1; j < inliers.Count; ++j)
+                                if (input_corner_crease(inliers[i], inliers[j], xq, out Vector3d dir))
+                                    creaseDirs.Add(dir);
+                        if (creases_span_3d(creaseDirs)) {
+                            target = xq; dist = dq;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // Fallback when an extra nearby face in the 1-ring polluted the full QEF: closest valid 3-plane corner
+            bool found = false;
+            for (int i = 0; i < m; ++i) {
+                for (int j = i + 1; j < m; ++j) {
+                    if (planes[i].N.Dot(planes[j].N) >= cosCrease) continue;
+                    for (int k = j + 1; k < m; ++k) {
+                        if (planes[i].N.Dot(planes[k].N) >= cosCrease || planes[j].N.Dot(planes[k].N) >= cosCrease) continue;
+                        if (!solve_three_planes(planes[i], planes[j], planes[k], v, out Vector3d x)) continue;
+                        double d = safe_dist(x, v);
+                        if (double.IsInfinity(d) || !(d <= maxMove) || (found && d >= dist)) continue;
+                        if (!input_corner_crease(planes[i], planes[j], x, out Vector3d d01)
+                            || !input_corner_crease(planes[j], planes[k], x, out Vector3d d12)
+                            || !input_corner_crease(planes[k], planes[i], x, out Vector3d d20))
+                            continue;
+                        if (!(Math.Abs(d01.Dot(d12.Cross(d20))) >= CornerMinCreaseSpan)) continue;
+                        found = true; target = x; dist = d;
+                    }
+                }
+            }
+            return found;
+        }
+
+        sealed class CornerSet
+        {
+            const int CornerCellLimit = 1 << 28;
+            readonly Dictionary<Vector3i, List<int>> cells = new Dictionary<Vector3i, List<int>>();
+            readonly List<Vector3d> pts = new List<Vector3d>();
+            readonly List<int> wide = new List<int>();
+            readonly Vector3d origin;
+            readonly double tol, cellSize;
+            readonly bool validCell;
+
+            internal CornerSet(Vector3d origin, double tol)
+            {
+                this.origin = origin;
+                this.tol = tol;
+                cellSize = 2.0 * tol;
+                validCell = cellSize > 0 && !double.IsInfinity(cellSize) && origin.IsFinite;
+            }
+
+            bool TryKey(Vector3d p, out Vector3i key)
+            {
+                if (!validCell || !p.IsFinite) { key = default(Vector3i); return false; }
+                double fx = Math.Floor((p.x - origin.x) / cellSize);
+                double fy = Math.Floor((p.y - origin.y) / cellSize);
+                double fz = Math.Floor((p.z - origin.z) / cellSize);
+                if (Math.Abs(fx) <= CornerCellLimit && Math.Abs(fy) <= CornerCellLimit && Math.Abs(fz) <= CornerCellLimit) {
+                    key = new Vector3i((int)fx, (int)fy, (int)fz);
+                    return true;
+                }
+                key = default(Vector3i);
+                return false;
+            }
+
+            internal void Add(Vector3d p)
+            {
+                int id = pts.Count;
+                pts.Add(p);
+                if (TryKey(p, out Vector3i k)) {
+                    List<int> list;
+                    if (!cells.TryGetValue(k, out list)) cells[k] = list = new List<int>(2);
+                    list.Add(id);
+                } else {
+                    wide.Add(id);
+                }
+            }
+
+            internal bool ContainsNear(Vector3d p)
+            {
+                if (!p.IsFinite) return false;
+                for (int i = 0; i < wide.Count; ++i)
+                    if (safe_dist(pts[wide[i]], p) <= tol) return true;
+                if (cells.Count == 0) return false;
+                if (!TryKey(p, out Vector3i k)) {
+                    for (int i = 0; i < pts.Count; ++i)
+                        if (safe_dist(pts[i], p) <= tol) return true;
+                    return false;
+                }
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            List<int> list;
+                            if (!cells.TryGetValue(new Vector3i(k.x + dx, k.y + dy, k.z + dz), out list)) continue;
+                            for (int i = 0; i < list.Count; ++i)
+                                if (safe_dist(pts[list[i]], p) <= tol) return true;
+                        }
+                return false;
+            }
+        }
+
+        bool corner_pass()
+        {
+            double maxMove = CornerRadius * alpha;
+            if (!(maxMove > 0)) return true;
+            var candidates = new List<CornerCandidate>();
+            var nbrs = new List<int>(12);
+            var nbrs2 = new List<int>(12);
+            var planes = new List<PlaneEntry>(MaxCornerRingPlanes);
+            var inliers = new List<PlaneEntry>(MaxCornerRingPlanes);
+            var creaseDirs = new List<Vector3d>(16);
+            var qefSolver = new SymmetricEigenSolver(3, 64);
+
+            int maxV = Mesh.MaxVertexID;
+            for (int vid = 0; vid < maxV; ++vid) {
+                if ((vid & 1023) == 0 && CancelF()) return false;
+                if (!Mesh.IsVertex(vid)) continue;
+                if (label(vid).Kind == 3) continue;
+                if (find_corner_target(vid, nbrs, nbrs2, planes, inliers, creaseDirs, qefSolver, maxMove, out Vector3d target, out double dist))
+                    candidates.Add(new CornerCandidate { Dist = dist, Vid = vid, Target = target });
+            }
+            if (candidates.Count == 0) return true;
+
+            // Nearest vertex to each corner first; ties broken by vertex id (deterministic and exact under 2^k scaling)
+            candidates.Sort((a, b) => {
+                int c = a.Dist.CompareTo(b.Dist);
+                return c != 0 ? c : a.Vid.CompareTo(b.Vid);
+            });
+
+            for (int i = 0; i < candidates.Count; ++i) {
+                if ((i & 255) == 0 && CancelF()) return false;
+                CornerCandidate cand = candidates[i];
+                if (!Mesh.IsVertex(cand.Vid) || label(cand.Vid).Kind == 3) continue;
+                if (snappedCorners.ContainsNear(cand.Target)) continue;
+                if (safe_dist(Mesh.GetVertex(cand.Vid), cand.Target) < 0.02 * offset) {
+                    Label cur = label(cand.Vid); cur.Kind = 3; set_label(cand.Vid, cur);
+                    snappedCorners.Add(cand.Target);
                     continue;
                 }
-                DMesh3.EdgeFlipInfo info;
-                if (Mesh.FlipEdge(eid, out info) != MeshResult.Ok) { Rejected++; continue; }
-                regrid(removed, new[] { info.t0, info.t1 });
-                Flips++;
+                if (try_move(cand.Vid, cand.Target)) {
+                    Label cur = label(cand.Vid); cur.Kind = 3; set_label(cand.Vid, cur);
+                    snappedCorners.Add(cand.Target);
+                    CornerSnaps++;
+                } else {
+                    Rejected++;
+                    CornerRejected++;
+                    if (RetryRefused) refusedCorners.Add(cand);
+                }
+            }
+            return true;
+        }
+
+        // bounded single retry over operations refused earlier after neighbours moved
+        bool retry_pass()
+        {
+            var nbrs = new List<int>(12);
+
+            // 1. Refused plane moves (only vertices still on a single face plane whose 1-ring changed since refusal)
+            for (int i = 0; i < refusedPlanes.Count; ++i) {
+                if ((i & 1023) == 0 && CancelF()) return false;
+                RefusedVertex rv = refusedPlanes[i];
+                int vid = rv.Vid;
+                if (!Mesh.IsVertex(vid)) continue;
+                Label l = label(vid);
+                if (l.Kind != 1) continue;
+                if (get_epoch(vid) == rv.Stamp) { RetryPlanesSkippedUnchanged++; continue; }
+                Vector3d v = Mesh.GetVertex(vid);
+                double off = l.D - l.N.Dot(v);
+                if (Math.Abs(off) < 0.02 * offset) continue;
+                if (try_move(vid, v + off * l.N)) RetryPlaneMoves++;
+            }
+
+            // 2. Refused crease snaps (only vertices still on a single face plane whose 1-ring changed since refusal)
+            for (int i = 0; i < refusedCreases.Count; ++i) {
+                if ((i & 255) == 0 && CancelF()) return false;
+                RefusedVertex rv = refusedCreases[i];
+                int vid = rv.Vid;
+                if (!Mesh.IsVertex(vid)) continue;
+                Label la = label(vid);
+                if (la.Kind != 1) continue;
+                if (get_epoch(vid) == rv.Stamp) { RetryCreasesSkippedUnchanged++; continue; }
+                Vector3d a = Mesh.GetVertex(vid);
+                double bestD = double.PositiveInfinity;
+                bool hasBest = false;
+                Vector3d bestX = a;
+                Label bestOther = default(Label);
+                nbrs.Clear();
+                Mesh.GetVtxNeighborsFast(vid, nbrs);
+                nbrs.Sort();
+                for (int j = 0; j < nbrs.Count; ++j) {
+                    int nb = nbrs[j];
+                    Label lb = label(nb);
+                    if (!crossing(la, lb)) continue;
+                    Vector3d b = Mesh.GetVertex(nb), m, x;
+                    if (!crease_point(la, lb, 0.5 * a + 0.5 * b, out m)) continue;
+                    double t = edge_param(a, b, m);
+                    if (double.IsNaN(t) || t > SnapFraction || !input_crease(la, lb, m)) continue;
+                    if (!crease_point(la, lb, a, out x)) continue;
+                    double d = safe_dist(x, a);
+                    if (!hasBest || d < bestD) { bestD = d; bestX = x; bestOther = lb; hasBest = true; }
+                }
+                if (!hasBest) continue;
+                if (try_move(vid, bestX)) {
+                    set_label(vid, new Label { Kind = 2, N = la.N, D = la.D, N2 = bestOther.N, D2 = bestOther.D });
+                    RetryCreaseSnaps++;
+                }
+            }
+
+            // 3. Refused splits
+            if (refusedSplits.Count > 0) {
+                var ids = new List<Index3i>(4);
+                var tris = new List<Triangle3d>(4);
+                var removed = new HashSet<int>();
+                for (int i = 0; i < refusedSplits.Count; ++i) {
+                    if ((i & 255) == 0 && CancelF()) return false;
+                    if (try_split_edge(refusedSplits[i], ids, tris, removed) > 0)
+                        RetrySplits++;
+                }
+            }
+
+            // 4. Refused corners (only corners not yet occupied)
+            if (Corners && refusedCorners.Count > 0) {
+                double maxMove = CornerRadius * alpha;
+                for (int i = 0; i < refusedCorners.Count; ++i) {
+                    if ((i & 255) == 0 && CancelF()) return false;
+                    CornerCandidate cand = refusedCorners[i];
+                    if (!Mesh.IsVertex(cand.Vid) || label(cand.Vid).Kind == 3) continue;
+                    if (snappedCorners.ContainsNear(cand.Target)) continue;
+                    double d = safe_dist(Mesh.GetVertex(cand.Vid), cand.Target);
+                    if (double.IsInfinity(d) || !(d <= maxMove)) continue;
+                    if (d < 0.02 * offset) {
+                        Label cur = label(cand.Vid); cur.Kind = 3; set_label(cand.Vid, cur);
+                        snappedCorners.Add(cand.Target);
+                        continue;
+                    }
+                    if (try_move(cand.Vid, cand.Target)) {
+                        Label cur = label(cand.Vid); cur.Kind = 3; set_label(cand.Vid, cur);
+                        snappedCorners.Add(cand.Target);
+                        RetryCorners++;
+                    }
+                }
+            }
+
+            // 5. Refused flips
+            if (EnableFlips && refusedFlips.Count > 0) {
+                var ids = new List<Index3i>(2);
+                var tris = new List<Triangle3d>(2);
+                var removed = new HashSet<int>();
+                for (int i = 0; i < refusedFlips.Count; ++i) {
+                    if ((i & 255) == 0 && CancelF()) return false;
+                    if (try_flip_edge(refusedFlips[i], ids, tris, removed) > 0)
+                        RetryFlips++;
+                }
             }
             return true;
         }
@@ -1032,6 +1574,7 @@ namespace gs
         }
 
         readonly List<int> ring = new List<int>();
+        readonly List<int> mNbrs = new List<int>();
         readonly List<Index3i> mIds = new List<Index3i>();
         readonly List<Triangle3d> mTris = new List<Triangle3d>();
         readonly HashSet<int> mRemoved = new HashSet<int>();
@@ -1058,6 +1601,7 @@ namespace gs
             if ((CheckSweep && sweeps_input(tets)) || !clear(mIds, mTris, mRemoved))
                 return false;
             Mesh.SetVertex(vid, x);
+            bump_ring_epoch(vid, mNbrs);
             regrid(ring, ring);
             return true;
         }
@@ -1455,6 +1999,27 @@ namespace gs
                 return ExactPoint3.ScaleB(SafeLength(sqa - proj * sab), eq);
             }
 
+            static bool SegmentCornerMatch(Segment3d seg, Vector3d p, Vector3d dir, double cosAlign, double perpTol, double extTol)
+            {
+                if (!(perpTol >= 0) || !(extTol >= 0) || !p.IsFinite || !dir.IsFinite) return false;
+                if (!seg.Center.IsFinite || !seg.Direction.IsFinite || !(seg.Extent > 0) || double.IsInfinity(seg.Extent)) return false;
+                if (Math.Abs(seg.Direction.Dot(dir)) < cosAlign) return false;
+                Vector3d diff = p - seg.Center;
+                double extent = seg.Extent;
+                if (!diff.IsFinite || diff.MaxAbs > 1e307) {
+                    diff = 0.25 * p - 0.25 * seg.Center;
+                    extent = 0.25 * extent;
+                    perpTol = 0.25 * perpTol;
+                    extTol = 0.25 * extTol;
+                    if (!diff.IsFinite) return false;
+                }
+                double along = diff.Dot(seg.Direction);
+                double over = Math.Abs(along) - extent;
+                if (over > extTol) return false;
+                Vector3d perp = diff - along * seg.Direction;
+                return SafeLength(perp) <= perpTol;
+            }
+
             internal bool AnyWithin(Vector3d p, double r)
             {
                 if (!(r >= 0) || !p.IsFinite) return false;
@@ -1488,6 +2053,47 @@ namespace gs
                             if (!cells.TryGetValue(new Vector3i(x, y, z), out l)) continue;
                             foreach (int i in l)
                                 if (SegmentWithin(segs[i], p, r)) return true;
+                        }
+                return false;
+            }
+
+            // directional miter query for corners: segment direction aligns with dir, perpendicular distance <= perpTol,
+            // and longitudinal extension past segment endpoints <= extTol (a corner miter can lie up to MaxMiterShift offsets
+            // beyond the edge miter segment's endpoint along the edge direction)
+            internal bool AnyWithinCorner(Vector3d p, Vector3d dir, double cosAlign, double perpTol, double extTol)
+            {
+                if (!(perpTol >= 0) || !(extTol >= 0) || !p.IsFinite || !dir.IsFinite) return false;
+                for (int w = 0; w < wideSegs.Count; ++w)
+                    if (SegmentCornerMatch(segs[wideSegs[w]], p, dir, cosAlign, perpTol, extTol)) return true;
+                if (cells.Count == 0 || !(h > 0) || double.IsInfinity(h))
+                    return false;
+                double r = ExactInterval.Up(perpTol + extTol);
+                double pad = ExactInterval.Up(r + ExactInterval.Up(0.25 * h));
+                double fx0 = Math.Floor(ExactInterval.Down(ExactInterval.Down(ExactInterval.Down(p.x - pad) - origin.x) / h));
+                double fx1 = Math.Floor(ExactInterval.Up(ExactInterval.Up(ExactInterval.Up(p.x + pad) - origin.x) / h));
+                double fy0 = Math.Floor(ExactInterval.Down(ExactInterval.Down(ExactInterval.Down(p.y - pad) - origin.y) / h));
+                double fy1 = Math.Floor(ExactInterval.Up(ExactInterval.Up(ExactInterval.Up(p.y + pad) - origin.y) / h));
+                double fz0 = Math.Floor(ExactInterval.Down(ExactInterval.Down(ExactInterval.Down(p.z - pad) - origin.z) / h));
+                double fz1 = Math.Floor(ExactInterval.Up(ExactInterval.Up(ExactInterval.Up(p.z + pad) - origin.z) / h));
+                if (fx1 < -CellLimit || fx0 > CellLimit || fy1 < -CellLimit || fy0 > CellLimit || fz1 < -CellLimit || fz0 > CellLimit
+                    || double.IsNaN(fx0) || double.IsNaN(fx1) || double.IsNaN(fy0) || double.IsNaN(fy1) || double.IsNaN(fz0) || double.IsNaN(fz1))
+                    return false;
+                int x0 = ClampCell(fx0), x1 = ClampCell(fx1);
+                int y0 = ClampCell(fy0), y1 = ClampCell(fy1);
+                int z0 = ClampCell(fz0), z1 = ClampCell(fz1);
+                long nx = (long)x1 - x0 + 1, ny = (long)y1 - y0 + 1, nz = (long)z1 - z0 + 1;
+                if (nx > MaxQueryCells || ny > MaxQueryCells || nz > MaxQueryCells || nx * ny > MaxQueryCells || nx * ny * nz > MaxQueryCells) {
+                    for (int i = 0; i < segs.Count; ++i)
+                        if (SegmentCornerMatch(segs[i], p, dir, cosAlign, perpTol, extTol)) return true;
+                    return false;
+                }
+                for (int z = z0; z <= z1; ++z)
+                    for (int y = y0; y <= y1; ++y)
+                        for (int x = x0; x <= x1; ++x) {
+                            List<int> l;
+                            if (!cells.TryGetValue(new Vector3i(x, y, z), out l)) continue;
+                            foreach (int i in l)
+                                if (SegmentCornerMatch(segs[i], p, dir, cosAlign, perpTol, extTol)) return true;
                         }
                 return false;
             }

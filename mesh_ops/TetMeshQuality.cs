@@ -169,6 +169,60 @@ namespace gs
             return true;
         }
 
+        internal static double TanCapSq(double capDegrees)
+        {
+            if (!(capDegrees > 0) || capDegrees >= 89.0) return double.PositiveInfinity;
+            double t = Math.Tan((capDegrees + 1e-5) * (Math.PI / 180.0));
+            return t * t;
+        }
+
+        static double PairMinDihedral(Vector3d u, Vector3d v, double curMin, ref double tanCapSq)
+        {
+            const double MinNormal = 2.2250738585072014e-308; // 2^-1022
+            double dot = u.Dot(v);
+            if (dot > 0 && curMin < 89.0) return curMin;
+            Vector3d cx = u.Cross(v);
+            double c2 = cx.LengthSquared;
+            if (dot < 0 && curMin < 89.0) {
+                double d2 = dot * dot;
+                if (d2 >= MinNormal && !double.IsInfinity(d2) && !double.IsInfinity(c2) && c2 > tanCapSq * d2)
+                    return curMin;
+            }
+            double angle = Math.Atan2(Math.Sqrt(c2), dot);
+            double dih = 180 - angle * 180 / Math.PI;
+            if (dih < curMin) {
+                curMin = dih;
+                tanCapSq = TanCapSq(curMin);
+            }
+            return curMin;
+        }
+
+        /// <summary>
+        /// Smallest dihedral angle (degrees) of a positively oriented tetrahedron, clamped above at capDegrees: if the true
+        /// minimum is at least capDegrees, returns capDegrees; otherwise returns the exact same double as
+        /// Measure(a, b, c, d, ..., out minDihedral, ...). Sets fpPositive to whether floating-point volume is strictly positive.
+        /// Zero heap allocations.
+        /// </summary>
+        internal static double MinDihedralPositive(Vector3d a, Vector3d b, Vector3d c, Vector3d d, double capDegrees, double tanCapSq, out bool fpPositive)
+        {
+            Vector3d ba = b - a, ca = c - a, da = d - a;
+            fpPositive = ba.Cross(ca).Dot(da) / 6.0 > 0;
+            if (!fpPositive) return 0;
+            Vector3d n0 = (c - b).Cross(d - b);
+            Vector3d n1 = da.Cross(ca);
+            Vector3d n2 = ba.Cross(da);
+            Vector3d n3 = ca.Cross(ba);
+            double mn = capDegrees;
+            double tsq = tanCapSq;
+            mn = PairMinDihedral(n0, n1, mn, ref tsq);
+            mn = PairMinDihedral(n0, n2, mn, ref tsq);
+            mn = PairMinDihedral(n0, n3, mn, ref tsq);
+            mn = PairMinDihedral(n1, n2, mn, ref tsq);
+            mn = PairMinDihedral(n1, n3, mn, ref tsq);
+            mn = PairMinDihedral(n2, n3, mn, ref tsq);
+            return mn;
+        }
+
         /// <summary> checks the targets on the mesh (see TetTargetReport); serial, the same result for every call </summary>
         public static TetTargetReport CheckTargets(TetMesh3 m, double minDihedralDegrees, double maxRadiusEdgeRatio)
         {

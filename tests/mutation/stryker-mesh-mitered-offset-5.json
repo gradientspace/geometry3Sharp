@@ -11,7 +11,7 @@
     "test-case-filter": "FullyQualifiedName~MeshMiteredOffsetTests|FullyQualifiedName~MeshMiteredOffsetConvexInsetTests|FullyQualifiedName~MeshMiteredOffsetCellGraphTests|FullyQualifiedName~MeshMiteredOffsetCreaseVertexTests|FullyQualifiedName~MeshMiteredOffsetThinBladeTests|FullyQualifiedName~MeshMiteredOffsetThinBladeRuleTests|FullyQualifiedName~SolidBooleanPipelineTests.ThickenOpenSheet|FullyQualifiedName~DocExamplesTests.MiteredOffsetExample",
     "coverage-analysis": "perTest",
     "configuration": "Release",
-    "additional-timeout": 10000,
+    "additional-timeout": 30000,
     "reporters": [
       "progress",
       "html",
@@ -19,9 +19,9 @@
       "markdown"
     ],
     "thresholds": {
-      "high": 80,
-      "low": 60,
-      "break": 58
+      "high": 83,
+      "low": 82,
+      "break": 80
     },
     "concurrency": 2
   }

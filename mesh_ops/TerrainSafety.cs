@@ -437,8 +437,12 @@ namespace gs
         /// (9 T (1 + S)^2 for T triangles and S points per edge, and the source seeds) would exceed it. The result then stays uncertified
         /// (CertifyBudgetExhausted; Success, or NotCertified with RequireCertified): at the points reached, or, without a first pass, with every
         /// line point uncertified and MaxExcess +infinity (UsedSteinerPoints 0). Where the certificate mesh ends uncertified and the budget did not
-        /// stop it, the certificate runs again on RefinedTerrain under the same budget (the work of both counts); its result is reported if it
-        /// is certified or better, else the first one stays. Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
+        /// stop it, the certificate runs again on RefinedTerrain under the same budget (the work of both counts). As a heuristic, doubling on
+        /// RefinedTerrain stops early when M's MaxExcess at the same S is finite and RefinedTerrain at S improves neither MaxExcess nor
+        /// UncertifiedSegments over M (when M's MaxExcess at S is +infinity, doubling continues); where that heuristic fires, the result
+        /// remains on the safe side and keeps M's valid bound, though it may differ from a full unstopped fallback run if RefinedTerrain would
+        /// only have overtaken M at a later doubling. Otherwise its result is reported if it is certified or better, else the first one stays.
+        /// Default: no budget (+infinity). Eg 1e8 (about 6 s) stops the
         /// 40 m ramp of slope 30 at 3 points after 4.9 s instead of certifying it at 6 points in 12.9 s (benchmarks/TerrainSafetySlope).
         /// NaN or negative is InvalidInput.
         /// </summary>
@@ -1146,6 +1150,8 @@ namespace gs
             seedBound = source_steps(0.25 * maxLength) + (polyLines != null ? polyLines.Count : 0) + SourcePoints.Count;
             // the passes on one mesh (the budget counts the relaxations of every mesh the certificate ran on)
             // (a second mesh whose first pass the budget does not allow keeps the result of the first mesh)
+            var mMaxByS = new Dictionary<int, double>();
+            var mUncertByS = new Dictionary<int, int>();
             Action<DMesh3, bool> run = (mesh, second) => {
                 Func<int, bool> fitsMesh = (S) => (double)mesh.MaxVertexID + (double)mesh.MaxEdgeID * S <= MaxCertifySteps;
                 // (one tree for every pass and for the count of the triangles a pass can reach: it depends on the mesh only)
@@ -1162,7 +1168,16 @@ namespace gs
                 CertificateMesh = mesh;
                 for (int S = S0; ; S *= 2) {
                     certify(mesh, maxLength, S, RebuildCertifyTreePerPassForTests ? new DMeshAABBTree3(mesh, true) : tree);
+                    if (!second) { mMaxByS[S] = MaxExcess; mUncertByS[S] = UncertifiedSegments; }
                     if (Certified || 2L * S > MaxSteinerPoints || !fitsMesh(2 * S)) break;
+                    // Heuristic (#2101): on steep terrain RefinedTerrain has slivers and is already worse than M at the
+                    // same Steiner density (e.g. slope 30 at S=3: 0.294 vs 0.188); stop doubling the fallback instead of
+                    // spending S=6,12 on a sliver graph whose result will be discarded. Do not stop while M's MaxExcess
+                    // at S is +Infinity (clamped at cutoff): the comparison says nothing there even if R has slightly
+                    // more uncertified segments at S.
+                    if (second && mMaxByS.TryGetValue(S, out double mMaxAtS)
+                        && MathUtil.IsFinite(mMaxAtS)
+                        && !(MaxExcess < mMaxAtS) && UncertifiedSegments >= mUncertByS[S]) break;
                     if (!(CertifyRelaxations + relaxation_bound(2 * S) <= MaxCertifyRelaxations)) { CertifyBudgetExhausted = true; break; }
                 }
             };
@@ -1319,31 +1334,41 @@ namespace gs
         // the surface), so the whole segment is certified.
         void certify(DMesh3 m, double maxLength, int S, DMeshAABBTree3 spatial)
         {
+            const double MinNormal = 2.2250738585072014e-308; // 2^-1022
             // (Certified is set at the end: the allocations below can throw, see S26 in ROBUSTNESS_SWEEP.md)
             bool certified = true;
             Excess.Clear(); MaxExcess = 0; UncertifiedSegments = 0;
             UsedSteinerPoints = S;
             int V = m.MaxVertexID;
-            int N = V + m.MaxEdgeID * S;
+            int E = m.MaxEdgeID;
+            int T = m.MaxTriangleID;
+            int N = V + E * S;
             double cutoff = SafetyDistance + 2 * excessTol + maxLength;
+            double cutoffUp = ExactInterval.Up(cutoff);
             var U = new double[N];
             for (int k = 0; k < N; ++k) U[k] = double.PositiveInfinity;
-            Func<int, Vector3d> pos = (id) => {
-                if (id < V) return m.GetVertex(id);
-                int e = (id - V) / S, k = (id - V) % S;
-                Index2i ev = m.GetEdgeV(e);
-                return Vector3d.Lerp(m.GetVertex(ev.a), m.GetVertex(ev.b), (k + 1.0) / (S + 1));
-            };
-            var triNodes = new List<int>(3 + 3 * S);
-            Action<int> nodes_of = (tid) => {
-                triNodes.Clear();
-                Index3i tv = m.GetTriangle(tid), te = m.GetTriEdges(tid);
-                triNodes.Add(tv.a); triNodes.Add(tv.b); triNodes.Add(tv.c);
-                for (int j = 0; j < 3; ++j)
-                    for (int k = 0; k < S; ++k) triNodes.Add(V + te[j] * S + k);
-            };
-            var pq = new MinHeap();
+
+            // Cache vertex positions and lazily cache each touched edge's S contiguous Steiner positions,
+            // edge-triangle adjacency, and each touched triangle's vertex/edge triples. Uses the exact same
+            // Lerp formula as before so every node position and distance is bit-identical.
+            var vpos = new Vector3d[V];
+            foreach (int vid in m.VertexIndices()) vpos[vid] = m.GetVertex(vid);
+            var fracs = new double[S];
+            for (int k = 0; k < S; ++k) fracs[k] = (k + 1.0) / (S + 1);
+            var edgeOff = new int[E];       // 0 = uncached, otherwise (offset + 1) into edgePos
+            var edgeT = new Index2i[E];
+            var edgeV = new Index2i[E];
+            int edgePosCount = 0;
+            int initCap = (int)Math.Min(Math.Max((long)S * 1024, (long)Math.Min(E, 4096) * S), Math.Max(1L, (long)N - V));
+            var edgePos = new Vector3d[Math.Max(S, initCap)];
+            var triV = new Index3i[T];
+            var triE = new Index3i[T];
+            var triCached = new bool[T];
+
+            var pq = new IndexedMinHeap(N);
             long relaxations = 0;
+            int nodesPerTri = 3 + 3 * S;
+
             // sources: the densified source lines, projected onto the terrain (+ their distance to it)
             var lines = new List<List<Vector3d>>();
             if (polyLines != null) lines.AddRange(polyLines);
@@ -1359,11 +1384,23 @@ namespace gs
                         if (tid < 0) continue;
                         Vector3d sp = MeshQueries.TriangleDistance(m, tid, s).TriangleClosest;
                         double off = s.Distance(sp);
-                        nodes_of(tid);
-                        relaxations += triNodes.Count;
-                        foreach (int q in triNodes) {
-                            double d = off + sp.Distance(pos(q));
-                            if (d < U[q]) { U[q] = d; pq.Enqueue(q, d); }
+                        if (!triCached[tid])
+                            cache_certify_tri(m, tid, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E, triV, triE, triCached);
+                        relaxations += nodesPerTri;
+                        Index3i tv = triV[tid], te = triE[tid];
+                        for (int j = 0; j < 3; ++j) {
+                            int q = tv[j];
+                            double d = off + sp.Distance(vpos[q]);
+                            if (d < U[q] && d <= cutoff) { U[q] = d; pq.EnqueueOrDecrease(q, d); }
+                        }
+                        for (int j = 0; j < 3; ++j) {
+                            int e = te[j];
+                            int qBase = V + e * S, pBase = edgeOff[e] - 1;
+                            for (int r = 0; r < S; ++r) {
+                                int q = qBase + r;
+                                double d = off + sp.Distance(edgePos[pBase + r]);
+                                if (d < U[q] && d <= cutoff) { U[q] = d; pq.EnqueueOrDecrease(q, d); }
+                            }
                         }
                     }
                 }
@@ -1375,22 +1412,40 @@ namespace gs
                 if (done[id] || d > U[id]) continue;
                 done[id] = true;
                 if (d > cutoff) break;
-                incident.Clear();
+                double maxLim = cutoffUp - d;
+                double maxLimUp = maxLim * 1.000000000001;
+                double maxLim2 = maxLimUp * maxLimUp;
                 if (id < V) {
-                    foreach (int t in m.VtxTrianglesItr(id)) incident.Add(t);
+                    Vector3d vp = vpos[id];
+                    double px = vp.x, py = vp.y, pz = vp.z;
+                    foreach (int t in m.VtxTrianglesItr(id)) {
+                        if (!triCached[t])
+                            cache_certify_tri(m, t, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E, triV, triE, triCached);
+                        relaxations += nodesPerTri;
+                        relax_certify_tri(t, V, S, d, px, py, pz, cutoff, maxLim2, MinNormal, U, vpos, edgeOff, edgePos, triV, triE, pq, -1, -1, -1);
+                    }
                 } else {
-                    Index2i et = m.GetEdgeT((id - V) / S);
-                    incident.Add(et.a);
-                    if (et.b >= 0) incident.Add(et.b);
-                }
-                Vector3d p = pos(id);
-                foreach (int t in incident) {
-                    nodes_of(t);
-                    relaxations += triNodes.Count;
-                    foreach (int q in triNodes) {
-                        if (done[q]) continue;
-                        double nd = d + p.Distance(pos(q));
-                        if (nd < U[q]) { U[q] = nd; pq.Enqueue(q, nd); }
+                    int rel = id - V;
+                    int e = rel / S;
+                    int eOff = edgeOff[e] - 1;
+                    if (eOff < 0)
+                        eOff = cache_certify_edge(m, e, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E);
+                    Vector3d ep = edgePos[eOff + (rel - e * S)];
+                    double px = ep.x, py = ep.y, pz = ep.z;
+                    Index2i et = edgeT[e];
+                    int t0 = et.a;
+                    if (!triCached[t0])
+                        cache_certify_tri(m, t0, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E, triV, triE, triCached);
+                    relaxations += nodesPerTri;
+                    relax_certify_tri(t0, V, S, d, px, py, pz, cutoff, maxLim2, MinNormal, U, vpos, edgeOff, edgePos, triV, triE, pq, -1, -1, -1);
+                    int t1 = et.b;
+                    if (t1 >= 0) {
+                        if (!triCached[t1])
+                            cache_certify_tri(m, t1, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E, triV, triE, triCached);
+                        relaxations += nodesPerTri;
+                        // t0 already relaxed edge e and its two endpoint vertices from the exact same (px, py, pz, d)
+                        Index2i ev = edgeV[e];
+                        relax_certify_tri(t1, V, S, d, px, py, pz, cutoff, maxLim2, MinNormal, U, vpos, edgeOff, edgePos, triV, triE, pq, e, ev.a, ev.b);
                     }
                 }
             }
@@ -1404,7 +1459,7 @@ namespace gs
                 // bound here (+infinity, uncertified), not a bound below its distance
                 {
                     Index3i tv = m.GetTriangle(tid);
-                    Vector3d ta = m.GetVertex(tv.a), tb = m.GetVertex(tv.b), tc = m.GetVertex(tv.c);
+                    Vector3d ta = vpos[tv.a], tb = vpos[tv.b], tc = vpos[tv.c];
                     // (64 ulps of the coordinates, or of the triangle's size over the square of the sine of its smallest angle, whichever is larger:
                     // the closest point of a thin triangle is computed with that error, in its plane)
                     double sin2 = min_sine_squared(ta, tb, tc);
@@ -1418,23 +1473,36 @@ namespace gs
                 }
                 incident.Clear();
                 incident.Add(tid);
-                Index3i te = m.GetTriEdges(tid);
+                Index3i te0 = m.GetTriEdges(tid);
                 for (int j = 0; j < 3; ++j) {
-                    Index2i ev = m.GetEdgeV(te[j]);
+                    Index2i ev = m.GetEdgeV(te0[j]);
                     // on the edge up to rounding: 64 ulps of the edge's coordinates (2^-46 of their magnitude). Treating a point as off the
                     // edge is safe (the bound then goes through its own triangle only); treating it as on the edge when it is not lets a chord
                     // cut across the fold, below any path on the surface. The tolerance 1e-18 * (1 + |p|^2) was 5.7 mm at UTM coordinates
                     // and made the upper bound up to 7 mm too low there (#1786)
-                    if (OnEdgeUpToRounding(m.GetVertex(ev.a), m.GetVertex(ev.b), p)) {
-                        Index2i et = m.GetEdgeT(te[j]);
+                    if (OnEdgeUpToRounding(vpos[ev.a], vpos[ev.b], p)) {
+                        Index2i et = m.GetEdgeT(te0[j]);
                         int other = (et.a == tid) ? et.b : et.a;
                         if (other >= 0) incident.Add(other);
                     }
                 }
-                foreach (int t in incident.ToArray()) {
-                    nodes_of(t);
-                    foreach (int q in triNodes)
-                        if (done[q]) best = Math.Min(best, U[q] + p.Distance(pos(q)));
+                for (int ti = 0; ti < incident.Count; ++ti) {
+                    int t = incident[ti];
+                    if (!triCached[t])
+                        cache_certify_tri(m, t, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E, triV, triE, triCached);
+                    Index3i tv = triV[t], te = triE[t];
+                    for (int j = 0; j < 3; ++j) {
+                        int q = tv[j];
+                        if (done[q]) best = Math.Min(best, U[q] + p.Distance(vpos[q]));
+                    }
+                    for (int j = 0; j < 3; ++j) {
+                        int e = te[j];
+                        int qBase = V + e * S, pBase = edgeOff[e] - 1;
+                        for (int r = 0; r < S; ++r) {
+                            int q = qBase + r;
+                            if (done[q]) best = Math.Min(best, U[q] + p.Distance(edgePos[pBase + r]));
+                        }
+                    }
                 }
                 return (best <= cutoff) ? best : double.PositiveInfinity;
             };
@@ -1465,6 +1533,101 @@ namespace gs
             CertifyRelaxations += relaxations;
         }
 
+        static int cache_certify_edge(DMesh3 m, int e, int S, Vector3d[] vpos, double[] fracs,
+            int[] edgeOff, Index2i[] edgeT, Index2i[] edgeV, ref Vector3d[] edgePos, ref int edgePosCount, int E)
+        {
+            int off1 = edgeOff[e];
+            if (off1 != 0) return off1 - 1;
+            int off = edgePosCount;
+            int need = off + S;
+            if (need > edgePos.Length) {
+                long cap = Math.Max((long)need, (long)edgePos.Length * 2);
+                if (cap > (long)E * S) cap = (long)E * S;
+                Array.Resize(ref edgePos, (int)cap);
+            }
+            Index2i ev = m.GetEdgeV(e);
+            edgeV[e] = ev;
+            edgeT[e] = m.GetEdgeT(e);
+            Vector3d ea = vpos[ev.a], eb = vpos[ev.b];
+            for (int k = 0; k < S; ++k)
+                edgePos[off + k] = Vector3d.Lerp(ea, eb, fracs[k]);
+            edgePosCount = need;
+            edgeOff[e] = off + 1;
+            return off;
+        }
+
+        static void cache_certify_tri(DMesh3 m, int tid, int S, Vector3d[] vpos, double[] fracs,
+            int[] edgeOff, Index2i[] edgeT, Index2i[] edgeV, ref Vector3d[] edgePos, ref int edgePosCount, int E,
+            Index3i[] triV, Index3i[] triE, bool[] triCached)
+        {
+            triV[tid] = m.GetTriangle(tid);
+            Index3i te = m.GetTriEdges(tid);
+            triE[tid] = te;
+            if (edgeOff[te.a] == 0) cache_certify_edge(m, te.a, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E);
+            if (edgeOff[te.b] == 0) cache_certify_edge(m, te.b, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E);
+            if (edgeOff[te.c] == 0) cache_certify_edge(m, te.c, S, vpos, fracs, edgeOff, edgeT, edgeV, ref edgePos, ref edgePosCount, E);
+            triCached[tid] = true;
+        }
+
+        // Relax all 3 + 3*S nodes of triangle t from settled node (px, py, pz) at distance d,
+        // skipping skipEdge and its endpoints (skipV0, skipV1) when already relaxed via the twin triangle.
+        // Checking uq <= d subsumes done[q] (every settled node already has U[q] <= d) with one array read.
+        static void relax_certify_tri(int t, int V, int S, double d, double px, double py, double pz,
+            double cutoff, double maxLim2, double minNormal, double[] U, Vector3d[] vpos,
+            int[] edgeOff, Vector3d[] edgePos, Index3i[] triV, Index3i[] triE, IndexedMinHeap pq,
+            int skipEdge, int skipV0, int skipV1)
+        {
+            Index3i tv = triV[t];
+            for (int j = 0; j < 3; ++j) {
+                int q = tv[j];
+                if (q == skipV0 || q == skipV1) continue;
+                double uq = U[q];
+                if (uq <= d) continue;
+                double lim2;
+                if (uq < double.PositiveInfinity) {
+                    double lim = uq - d;
+                    if (!(lim > 0)) continue;
+                    double limUp = lim * 1.000000000001;
+                    lim2 = limUp * limUp;
+                } else {
+                    lim2 = maxLim2;
+                }
+                Vector3d qp = vpos[q];
+                double dx = qp.x - px, dy = qp.y - py, dz = qp.z - pz;
+                double d2 = dx * dx + dy * dy + dz * dz;
+                if (lim2 >= minNormal && d2 > lim2) continue;
+                double nd = d + Math.Sqrt(d2);
+                if (nd < uq && nd <= cutoff) { U[q] = nd; pq.EnqueueOrDecrease(q, nd); }
+            }
+            Index3i te = triE[t];
+            for (int j = 0; j < 3; ++j) {
+                int e = te[j];
+                if (e == skipEdge) continue;
+                int qBase = V + e * S;
+                int pBase = edgeOff[e] - 1;
+                for (int r = 0; r < S; ++r) {
+                    int q = qBase + r;
+                    double uq = U[q];
+                    if (uq <= d) continue;
+                    double lim2;
+                    if (uq < double.PositiveInfinity) {
+                        double lim = uq - d;
+                        if (!(lim > 0)) continue;
+                        double limUp = lim * 1.000000000001;
+                        lim2 = limUp * limUp;
+                    } else {
+                        lim2 = maxLim2;
+                    }
+                    Vector3d qp = edgePos[pBase + r];
+                    double dx = qp.x - px, dy = qp.y - py, dz = qp.z - pz;
+                    double d2 = dx * dx + dy * dy + dz * dz;
+                    if (lim2 >= minNormal && d2 > lim2) continue;
+                    double nd = d + Math.Sqrt(d2);
+                    if (nd < uq && nd <= cutoff) { U[q] = nd; pq.EnqueueOrDecrease(q, nd); }
+                }
+            }
+        }
+
         // the square of the sine of the smallest angle of the triangle abc (0 if degenerate)
         static double min_sine_squared(Vector3d a, Vector3d b, Vector3d c)
         {
@@ -1474,35 +1637,124 @@ namespace gs
             return m > 0 ? cross2 / m : 0;
         }
 
+        // 4-ary indexed min-heap of (key, id) with in-place decrease-key (zero duplicate entries) and deterministic
+        // tie-breaking by smaller id, matching MinHeap's exact dequeue order. Packing (Key, Id) into one 16-byte
+        // struct keeps all four children contiguous in a single 64-byte cache line.
+        class IndexedMinHeap
+        {
+            struct Entry { public double Key; public int Id; }
+            Entry[] entries = new Entry[256];
+            readonly int[] pos;     // 0 = not in heap, otherwise (heap index + 1)
+            int count;
+            public IndexedMinHeap(int maxId) { pos = new int[maxId]; }
+            public int Count { get { return count; } }
+            public void EnqueueOrDecrease(int id, double key)
+            {
+                int i;
+                int p1 = pos[id];
+                if (p1 != 0) {
+                    i = p1 - 1;
+                    if (!(key < entries[i].Key)) return;
+                } else {
+                    if (count == entries.Length) {
+                        long next = Math.Min((long)entries.Length * 2, pos.Length);
+                        Array.Resize(ref entries, (int)next);
+                    }
+                    i = count++;
+                }
+                while (i > 0) {
+                    int p = (i - 1) >> 2;
+                    Entry pe = entries[p];
+                    if (!(key < pe.Key || (key == pe.Key && id < pe.Id))) break;
+                    entries[i] = pe;
+                    pos[pe.Id] = i + 1;
+                    i = p;
+                }
+                entries[i] = new Entry { Key = key, Id = id };
+                pos[id] = i + 1;
+            }
+            public bool TryDequeue(out int id, out double key)
+            {
+                Entry top = entries[0];
+                id = top.Id; key = top.Key;
+                pos[id] = 0;
+                int n = --count;
+                if (n > 0) {
+                    Entry last = entries[n];
+                    double lk = last.Key; int lid = last.Id;
+                    int i = 0;
+                    while (true) {
+                        long c0L = ((long)i << 2) + 1;
+                        if (c0L >= n) break;
+                        int c0 = (int)c0L;
+                        int m = c0;
+                        Entry me = entries[c0];
+                        int cEnd = (int)Math.Min(c0L + 4, n);
+                        for (int c = c0 + 1; c < cEnd; ++c) {
+                            Entry ce = entries[c];
+                            if (ce.Key < me.Key || (ce.Key == me.Key && ce.Id < me.Id)) { m = c; me = ce; }
+                        }
+                        if (!(me.Key < lk || (me.Key == lk && me.Id < lid))) break;
+                        entries[i] = me;
+                        pos[me.Id] = i + 1;
+                        i = m;
+                    }
+                    entries[i] = last;
+                    pos[lid] = i + 1;
+                }
+                return true;
+            }
+        }
+
         // binary min-heap of (key, id) with lazy deletion (netstandard2.0 has no PriorityQueue); equal keys by the smaller id, so the order
         // of the dequeued pairs does not depend on the heap's history (the refinement's order; certify's distances do not depend on it)
         class MinHeap
         {
-            List<KeyValuePair<double, int>> h = new List<KeyValuePair<double, int>>();
-            static bool before(KeyValuePair<double, int> x, KeyValuePair<double, int> y) { return x.Key != y.Key ? x.Key < y.Key : x.Value < y.Value; }
-            public int Count { get { return h.Count; } }
+            double[] keys = new double[64];
+            int[] ids = new int[64];
+            int count;
+            public int Count { get { return count; } }
             public void Enqueue(int id, double key)
             {
-                h.Add(new KeyValuePair<double, int>(key, id));
-                int i = h.Count - 1;
-                while (i > 0) {
-                    int p = (i - 1) / 2;
-                    if (!before(h[i], h[p])) break;
-                    var t = h[p]; h[p] = h[i]; h[i] = t; i = p;
+                if (count == keys.Length) {
+                    long next = Math.Min((long)keys.Length * 2, int.MaxValue);
+                    Array.Resize(ref keys, (int)next);
+                    Array.Resize(ref ids, (int)next);
                 }
+                int i = count++;
+                while (i > 0) {
+                    int p = (i - 1) >> 1;
+                    double pk = keys[p];
+                    if (!(key < pk || (key == pk && id < ids[p]))) break;
+                    keys[i] = pk; ids[i] = ids[p];
+                    i = p;
+                }
+                keys[i] = key; ids[i] = id;
             }
             public bool TryDequeue(out int id, out double key)
             {
-                id = h[0].Value; key = h[0].Key;
-                h[0] = h[h.Count - 1];
-                h.RemoveAt(h.Count - 1);
-                int i = 0;
-                while (true) {
-                    int l = 2 * i + 1, r = l + 1, m = i;
-                    if (l < h.Count && before(h[l], h[m])) m = l;
-                    if (r < h.Count && before(h[r], h[m])) m = r;
-                    if (m == i) break;
-                    var t = h[m]; h[m] = h[i]; h[i] = t; i = m;
+                id = ids[0]; key = keys[0];
+                int n = --count;
+                if (n > 0) {
+                    double lk = keys[n]; int lid = ids[n];
+                    int i = 0;
+                    while (true) {
+                        long lL = ((long)i << 1) + 1;
+                        if (lL >= n) break;
+                        int l = (int)lL;
+                        int m = l;
+                        double mk = keys[l]; int mid = ids[l];
+                        long rL = lL + 1;
+                        if (rL < n) {
+                            int r = (int)rL;
+                            double rk = keys[r]; int rid = ids[r];
+                            if (rk < mk || (rk == mk && rid < mid)) { m = r; mk = rk; mid = rid; }
+                        }
+                        if (!(mk < lk || (mk == lk && mid < lid))) break;
+                        keys[i] = mk; ids[i] = mid;
+                        i = m;
+                    }
+                    keys[i] = lk; ids[i] = lid;
                 }
                 return true;
             }
