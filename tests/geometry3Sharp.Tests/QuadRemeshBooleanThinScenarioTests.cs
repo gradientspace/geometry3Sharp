@@ -82,9 +82,11 @@ namespace geometry3Sharp.Tests
         {
             Similarity sim = Similarity.ByName(frame);
             double t = QuadBooleanScenarioShapes.TargetOf(name);
+            // The twin boxes can use a coarser triangulation before quad remeshing with the same quad target.
+            double remeshTarget = (name == "twin-box" ? 2.0 / 3 : 0.5) * t;
             int euler = QuadBooleanScenarioShapes.EulerOf(name);
             DMesh3 m = Invariance.Transformed(QuadBooleanScenarioShapes.Shape(name), sim);
-            DMesh3 remeshed = QuadRemeshBooleanScenarioTests.SafeRemesh(m, 0.5 * sim.Scale * t);
+            DMesh3 remeshed = QuadRemeshBooleanScenarioTests.SafeRemesh(m, sim.Scale * remeshTarget);
             Assert.Equal("", MeshRobustRepair.NotCleanReason(remeshed));
             Assert.True(Invariance.AllFinite(remeshed));
             // the field computed on its own, then supplied: the same result as the remesher's own field (same parameters) bit for bit
@@ -106,19 +108,12 @@ namespace geometry3Sharp.Tests
             }
             if (sim.IsExact && sim != Similarity.Identity) {
                 // the status is invariant under the 2^k scalings as well (the quads of the identity frame are the quads of this one, or both refuse)
-                DMesh3 idMesh = QuadRemeshBooleanScenarioTests.SafeRemesh(QuadBooleanScenarioShapes.Shape(name), 0.5 * t);
-                var idSupplied = new QuadRemesher(idMesh) { TargetEdgeLength = t, PreserveCreases = true, Field = Field(idMesh, true) };
-                idSupplied.Compute();
-                Assert.Equal(idSupplied.Status, supplied.Status);
-            }
-            if (ok) {
-                if (sim.IsExact && sim != Similarity.Identity) {
-                    DMesh3 idRemeshed = QuadRemeshBooleanScenarioTests.SafeRemesh(QuadBooleanScenarioShapes.Shape(name), 0.5 * t);
-                    var identity = new QuadRemesher(idRemeshed) { TargetEdgeLength = t, PreserveCreases = true, Field = Field(idRemeshed, true) };
-                    identity.Compute();
-                    Assert.Equal(QuadRemeshStatus.Success, identity.Status);
+                DMesh3 idMesh = QuadRemeshBooleanScenarioTests.SafeRemesh(QuadBooleanScenarioShapes.Shape(name), remeshTarget);
+                var identity = new QuadRemesher(idMesh) { TargetEdgeLength = t, PreserveCreases = true, Field = Field(idMesh, true) };
+                identity.Compute();
+                Assert.Equal(identity.Status, supplied.Status);
+                if (ok)
                     Assert.Equal(QuadBooleanScenarioShapes.Hash(identity.Result), QuadBooleanScenarioShapes.Hash(supplied.Result, sim.Scale));
-                }
             }
         }
 

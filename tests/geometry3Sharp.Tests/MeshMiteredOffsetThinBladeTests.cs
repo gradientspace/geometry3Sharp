@@ -258,23 +258,25 @@ namespace geometry3Sharp.Tests
         }
 
 
+        public static IEnumerable<object[]> BentTipCases()
+        {
+            foreach (var mode in new[] { MeshMiteredOffset.OffsetModes.Outward, MeshMiteredOffset.OffsetModes.DoubleSided })
+                foreach (double alpha in new[] { 2e-5, 5e-5, 9e-5 })
+                    foreach (double eps in new[] { 4e-6, 1e-4, 1e-3, 1e-2 })
+                        foreach (int rotation in new[] { 0, 1 })
+                            yield return new object[] { mode, alpha, eps, rotation };
+        }
+
         // a slightly BENT tip (the middle vertex moved by eps along the bisector): the fan faces are merged, the rim vertices of the tip have near-antiparallel non-collinear edges, but the
         // neighbouring wedges cover the dropped corner and the offset is clean (review of #2072): it must not be refused
-        [Theory]
-        [InlineData(MeshMiteredOffset.OffsetModes.Outward)]
-        [InlineData(MeshMiteredOffset.OffsetModes.DoubleSided)]
-        public void BentTip_IsOffsetAsBefore(MeshMiteredOffset.OffsetModes mode)
+        [Theory, MemberData(nameof(BentTipCases))]
+        public void BentTip_IsOffsetAsBefore(MeshMiteredOffset.OffsetModes mode, double alpha, double eps, int rotation)
         {
-            foreach (double alpha in new[] { 2e-5, 5e-5, 9e-5 })
-                foreach (double eps in new[] { 4e-6, 1e-4, 1e-3, 1e-2 })
-                    foreach (int rotation in new[] { 0, 1 })
-                    {
-                        DMesh3 wedge = WedgePrism(alpha, rotation, bend: eps);
-                        Assert.True(wedge.IsClosed());
-                        var op = new MeshMiteredOffset { Mesh = wedge, Mode = mode, Distance = 0.05 };
-                        op.Compute();
-                        AssertCleanOffset(op, wedge, 0.05, $"alpha {alpha} eps {eps} rotation {rotation} {mode}");
-                    }
+            DMesh3 wedge = WedgePrism(alpha, rotation, bend: eps);
+            Assert.True(wedge.IsClosed());
+            var op = new MeshMiteredOffset { Mesh = wedge, Mode = mode, Distance = 0.05 };
+            op.Compute();
+            AssertCleanOffset(op, wedge, 0.05, $"alpha {alpha} eps {eps} rotation {rotation} {mode}");
         }
 
         // a bend that is too large for the neighbouring wedges: where the offset fails, it fails with the documented reason (the lost rim corner), never with the opaque
