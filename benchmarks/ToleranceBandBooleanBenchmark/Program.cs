@@ -109,18 +109,22 @@ namespace ToleranceBandBooleanBenchmark
 
             var times = new double[runs];
             for (int r = 0; r < runs; ++r) {
-                var p = new ExactMeshPartition(nominals) {
-                    Rule = PartitionMaterialRule.Custom,
-                    MaterialOf = materialOf,
-                    StrictRounding = true
-                };
+                int iters = 0;
                 var sw = Stopwatch.StartNew();
-                bool ok = p.Compute();
-                if (!ok)
-                    throw new InvalidOperationException($"Nominal run {r} failed: {p.Status} {p.Error}");
-                p.ExtractMaterial(1);
+                do {
+                    var p = new ExactMeshPartition(nominals) {
+                        Rule = PartitionMaterialRule.Custom,
+                        MaterialOf = materialOf,
+                        StrictRounding = true
+                    };
+                    bool ok = p.Compute();
+                    if (!ok)
+                        throw new InvalidOperationException($"Nominal run {r} failed: {p.Status} {p.Error}");
+                    p.ExtractMaterial(1);
+                    iters++;
+                } while (sw.Elapsed.TotalMilliseconds < 50.0);
                 sw.Stop();
-                times[r] = sw.Elapsed.TotalMilliseconds;
+                times[r] = sw.Elapsed.TotalMilliseconds / iters;
             }
             return Median(times);
         }
@@ -288,7 +292,7 @@ namespace ToleranceBandBooleanBenchmark
             return SignedVolume(d.Result);
         }
 
-        static void RunSuiteA()
+        static int RunSuiteA()
         {
             const double tau = 0.12;
             const int slices = 24;
@@ -321,9 +325,11 @@ namespace ToleranceBandBooleanBenchmark
                 ToleranceSolid.FromNominal(nomC, tau)
             }, expr) { StrictRounding = true }, runs: 3);
 
-            // Suite A is monotone (+A, +B, -C): exact worst-case realizations are (A^- U B^-) \ C^+ and (A^+ U B^+) \ C^-.
-            double analyticMin = EvaluateSuiteAExtreme(envA.Inner, envB.Inner, envC.Outer);
-            double analyticMax = EvaluateSuiteAExtreme(envA.Outer, envB.Outer, envC.Inner);
+            // Suite A is monotone (+A, +B, -C): reference range is evaluated via pairwise exact Booleans on the
+            // extreme explicit envelopes (A^- U B^-) \ C^+ and (A^+ U B^+) \ C^- (1.0000x verifies equivalence
+            // to pairwise exact Booleans on the same envelopes, not an independent closed-form formula).
+            double extremeEnvMin = EvaluateSuiteAExtreme(envA.Inner, envB.Inner, envC.Outer);
+            double extremeEnvMax = EvaluateSuiteAExtreme(envA.Outer, envB.Outer, envC.Inner);
 
             // 200x Pairwise ExactMeshBoolean MC (100 uniform + 100 extreme corners)
             var rng = new Random(42);
@@ -348,10 +354,11 @@ namespace ToleranceBandBooleanBenchmark
             swMc.Stop();
             double mcMs = swMc.Elapsed.TotalMilliseconds;
 
-            PrintRow("SuiteA_(AUB)\\C", nomMs, callerRes, miterRes, mcMs, analyticMin, analyticMax, mcMin, mcMax, violCaller, violMiter);
+            PrintRow("SuiteA_(AUB)\\C", nomMs, callerRes, miterRes, mcMs, extremeEnvMin, extremeEnvMax, "ExtremeEnv", mcMin, mcMax, violCaller, violMiter);
+            return violCaller + violMiter + (callerRes.clean ? 0 : 1) + (miterRes.clean ? 0 : 1);
         }
 
-        static void RunSuiteB()
+        static int RunSuiteB()
         {
             const double tau = 0.15;
             const int mcN = 200;
@@ -418,7 +425,7 @@ namespace ToleranceBandBooleanBenchmark
             swMc.Stop();
             double mcMs = swMc.Elapsed.TotalMilliseconds;
 
-            PrintRow("SuiteB_(A\\B)U(B&C)", nomMs, callerRes, miterRes, mcMs, spMin, spMax, mcMin, mcMax, violCaller, violMiter);
+            PrintRow("SuiteB_(A\\B)U(B&C)", nomMs, callerRes, miterRes, mcMs, spMin, spMax, "Analytic", mcMin, mcMax, violCaller, violMiter);
             double wK3 = k3Check.VolumeInterval.Hi - k3Check.VolumeInterval.Lo;
             double wSV = callerRes.vol.Hi - callerRes.vol.Lo;
             double wSp = spMax - spMin;
@@ -426,9 +433,10 @@ namespace ToleranceBandBooleanBenchmark
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "  SuiteB Analytic Detail: SurfaceProfile=[{0:F4}, {1:F4}] (SV/True={2:F4}x, K3/True={3:F4}x) | 6-FaceBox=[{4:F4}, {5:F4}] (SV/Box={6:F4}x, K3/Box={7:F4}x)",
                 spMin, spMax, wSV / wSp, wK3 / wSp, boxMin, boxMax, wSV / wBox, wK3 / wBox));
+            return violCaller + violMiter + (callerRes.clean ? 0 : 1) + (miterRes.clean ? 0 : 1);
         }
 
-        static void RunSuiteC()
+        static int RunSuiteC()
         {
             const int slices = 32;
             const int mcN = 200;
@@ -495,7 +503,8 @@ namespace ToleranceBandBooleanBenchmark
             swMc.Stop();
             double mcMs = swMc.Elapsed.TotalMilliseconds;
 
-            PrintRow("SuiteC_PegInHole", nomMs, callerRes, miterRes, mcMs, analyticMin, analyticMax, mcMin, mcMax, violCaller, violMiter);
+            PrintRow("SuiteC_PegInHole", nomMs, callerRes, miterRes, mcMs, analyticMin, analyticMax, "Analytic", mcMin, mcMax, violCaller, violMiter);
+            return violCaller + violMiter + (callerRes.clean ? 0 : 1) + (miterRes.clean ? 0 : 1);
         }
 
         static void PrintRow(
@@ -503,14 +512,16 @@ namespace ToleranceBandBooleanBenchmark
             double nomMs,
             (double totalMs, double offsetMs, double partMs, double extMs, long inTris, MaterialVolumeInterval vol, bool clean) caller,
             (double totalMs, double offsetMs, double partMs, double extMs, long inTris, MaterialVolumeInterval vol, bool clean) miter,
-            double mcMs, double analyticMin, double analyticMax, double mcMin, double mcMax, int violCaller, int violMiter)
+            double mcMs, double refMin, double refMax, string refLabel, double mcMin, double mcMax, int violCaller, int violMiter)
         {
             double certWidth = caller.vol.Hi - caller.vol.Lo;
-            double trueWidth = analyticMax - analyticMin;
-            double tightness = trueWidth > 0.0 ? certWidth / trueWidth : 1.0;
+            double miterWidth = miter.vol.Hi - miter.vol.Lo;
+            double trueWidth = refMax - refMin;
+            double tightnessCaller = trueWidth > 0.0 ? certWidth / trueWidth : 1.0;
+            double tightnessMiter = trueWidth > 0.0 ? miterWidth / trueWidth : 1.0;
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "| {0,-18} | {1,6:F1} ms | {2,7:F1} ms ({3,4:F1}x nom, {4,4} tris) | {5,8:F1} ms ({6,5:F1}x nom, off={7:F0}, part={8:F0}, {9,4} tris) | {10,8:F1} ms | {11,6:F1}x / {12,4:F2}x | {13,6:F4}x | {14}/{15} |",
+                "| {0,-18} | {1,6:F1} ms | {2,7:F1} ms ({3,4:F1}x nom, {4,4} tris) | {5,8:F1} ms ({6,5:F1}x nom, off={7:F0}, part={8:F0}, {9,4} tris) | {10,8:F1} ms | {11,6:F1}x / {12,4:F2}x | {13,6:F4}x / {14,6:F4}x | {15}/{16} |",
                 name,
                 nomMs,
                 caller.totalMs, caller.totalMs / nomMs, caller.inTris,
@@ -518,24 +529,31 @@ namespace ToleranceBandBooleanBenchmark
                 mcMs,
                 mcMs / caller.totalMs,
                 mcMs / miter.totalMs,
-                tightness,
+                tightnessCaller,
+                tightnessMiter,
                 violCaller, violMiter));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "  Volumes: Analytic=[{0:F4}, {1:F4}] | Caller=[{2:F4}, {3:F4}] (clean={4}) | Miter=[{5:F4}, {6:F4}] (clean={7}) | 200xMC=[{8:F4}, {9:F4}]",
-                analyticMin, analyticMax,
+                "  Volumes: {0}=[{1:F4}, {2:F4}] | Caller=[{3:F4}, {4:F4}] (clean={5}) | Miter(9/8)=[{6:F4}, {7:F4}] (clean={8}) | 200xMC=[{9:F4}, {10:F4}]",
+                refLabel, refMin, refMax,
                 caller.vol.Lo, caller.vol.Hi, caller.clean,
                 miter.vol.Lo, miter.vol.Hi, miter.clean,
                 mcMin, mcMax));
         }
 
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
-            Console.WriteLine("=== ToleranceBandBoolean Dual Benchmark (Nominal vs Caller-Supplied vs Mitered-Offset vs 200x Exact MC) ===");
-            Console.WriteLine("| Suite              | Nominal   | Caller-Supplied               | End-to-End Mitered (pre-#2080)                         | 200x Exact MC | MC/C  / MC/M   | Tightness | Viol(C/M) |");
-            Console.WriteLine("|--------------------|-----------|-------------------------------|--------------------------------------------------------|---------------|----------------|-----------|-----------|");
-            RunSuiteA();
-            RunSuiteB();
-            RunSuiteC();
+            Console.WriteLine("=== ToleranceBandBoolean Dual Benchmark (Nominal vs Caller-Supplied vs Mitered-Offset(9/8) vs 200x Exact MC) ===");
+            Console.WriteLine("| Suite              | Nominal   | Caller-Supplied               | End-to-End Mitered (pre-#2080)                         | 200x Exact MC | MC/C  / MC/M   | Tightness (C / M) | Viol(C/M) |");
+            Console.WriteLine("|--------------------|-----------|-------------------------------|--------------------------------------------------------|---------------|----------------|-------------------|-----------|");
+            int failures = 0;
+            failures += RunSuiteA();
+            failures += RunSuiteB();
+            failures += RunSuiteC();
+            if (failures > 0) {
+                Console.Error.WriteLine($"FAILED: {failures} violation(s) or unclean rounding detected.");
+                return 1;
+            }
+            return 0;
         }
     }
 }

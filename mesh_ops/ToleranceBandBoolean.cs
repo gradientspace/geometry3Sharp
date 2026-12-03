@@ -211,16 +211,17 @@ namespace g3
 
         /// <summary>
         /// Wraps an arbitrary concrete boolean predicate <c>Func&lt;bool[], bool&gt;</c>.
+        /// All input solids are treated as referenced so omitted indices can never break soundness.
         /// Under <see cref="ToleranceEvaluationMode.Supervaluation"/>, exact pointwise supervaluation is computed over
-        /// uncertain inputs up to <see cref="ToleranceBandBoolean.MaxSupervaluationUncertainInputs"/>; beyond that cap
-        /// (or under <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain referenced input
+        /// uncertain inputs up to <see cref="ToleranceBandBoolean.MaxSupervaluationUncertainInputs"/> and
+        /// <see cref="ToleranceBandBoolean.MaxSupervaluationEvaluations"/>; beyond those caps
+        /// (or under <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain input
         /// conservatively evaluates to <see cref="ToleranceTruthValue.Uncertain"/>.
         /// </summary>
         /// <param name="predicate">Concrete membership predicate mapping input occupancy booleans to result occupancy.</param>
-        /// <param name="referencedInputs">Optional subset of 0-based input indices actually read by <paramref name="predicate"/>; if null, all inputs are treated as referenced.</param>
-        public static ToleranceBooleanExpr Custom(Func<bool[], bool> predicate, int[] referencedInputs = null)
+        public static ToleranceBooleanExpr Custom(Func<bool[], bool> predicate)
         {
-            return new CustomNode(predicate, referencedInputs);
+            return new CustomNode(predicate);
         }
 
         sealed class InputNode : ToleranceBooleanExpr
@@ -329,30 +330,18 @@ namespace g3
         sealed class CustomNode : ToleranceBooleanExpr
         {
             readonly Func<bool[], bool> predicate;
-            readonly int[] referencedInputs;
 
-            public CustomNode(Func<bool[], bool> predicate, int[] referencedInputs)
+            public CustomNode(Func<bool[], bool> predicate)
             {
                 if (predicate == null) throw new ArgumentNullException(nameof(predicate));
                 this.predicate = predicate;
-                if (referencedInputs != null) {
-                    this.referencedInputs = new int[referencedInputs.Length];
-                    Array.Copy(referencedInputs, this.referencedInputs, referencedInputs.Length);
-                }
             }
 
             public override ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states)
             {
-                if (referencedInputs != null) {
-                    for (int i = 0; i < referencedInputs.Length; ++i) {
-                        if (states[referencedInputs[i]] == ToleranceTruthValue.Uncertain)
-                            return ToleranceTruthValue.Uncertain;
-                    }
-                } else {
-                    for (int i = 0; i < states.Length; ++i) {
-                        if (states[i] == ToleranceTruthValue.Uncertain)
-                            return ToleranceTruthValue.Uncertain;
-                    }
+                for (int i = 0; i < states.Length; ++i) {
+                    if (states[i] == ToleranceTruthValue.Uncertain)
+                        return ToleranceTruthValue.Uncertain;
                 }
                 var concrete = new bool[states.Length];
                 for (int i = 0; i < states.Length; ++i)
@@ -367,11 +356,7 @@ namespace g3
 
             internal override bool CollectReferencedInputs(HashSet<int> indices)
             {
-                if (referencedInputs == null)
-                    return true;
-                for (int i = 0; i < referencedInputs.Length; ++i)
-                    indices.Add(referencedInputs[i]);
-                return false;
+                return true;
             }
         }
     }
@@ -460,14 +445,25 @@ namespace g3
         }
 
         /// <summary>
-        /// Creates a tolerance solid whose inward (<c>S^-</c>) and outward (<c>S^+</c>) surface-profile envelopes
-        /// (<c>+/- tolerance</c>) are generated automatically by <see cref="MeshMiteredOffset"/> during
-        /// <see cref="ToleranceBandBoolean.Compute"/>.
-        /// If <paramref name="tolerance"/> is <c>0.0</c>, behaves as <see cref="ExactDatum"/> with zero offset overhead.
+        /// Exact binary64 dyadic safety factor (<c>9 / 8 = 1.125</c>) applied to <c>tolerance</c> in
+        /// <see cref="TryBuildMiteredEnvelopes"/> so that <see cref="MeshMiteredOffset"/>'s verified lower-distance
+        /// bound (<c>0.90 * d_pad = 1.0125 * tau &gt; tau</c>, covering both <c>0.05 * d_pad</c> safe-rounding passes
+        /// and floating-point plane intersection error) strictly encloses the nominal <c>+/- tau</c> surface-profile
+        /// zone while remaining bit-exact under <c>2^k</c> scaling.
+        /// </summary>
+        internal const double ConservativeOffsetPadFactor = 1.125;
+
+        /// <summary>
+        /// Creates a tolerance solid whose conservative inward (<c>S^-</c>) and outward (<c>S^+</c>) surface-profile
+        /// envelopes enclosing <c>+/- tolerance</c> are generated automatically by <see cref="MeshMiteredOffset"/>
+        /// during <see cref="ToleranceBandBoolean.Compute"/> (padded by <c>9/8</c> so verified offset rounding and
+        /// plane-intersection error cannot shrink the envelopes inside the <c>+/- tolerance</c> zone).
+        /// If <paramref name="tolerance"/> is <c>0.0</c>, behaves as <see cref="ExactDatum"/> with zero offset overhead
+        /// (and <paramref name="miterLimit"/> is unused).
         /// </summary>
         /// <param name="nominal">Nominal closed, positively oriented solid mesh (never modified).</param>
         /// <param name="tolerance">Surface-profile half-tolerance <c>tau &gt;= 0</c>.</param>
-        /// <param name="miterLimit">Maximum miter extrusion ratio in <c>[1, 1e4]</c> (default <c>4.0</c>).</param>
+        /// <param name="miterLimit">Maximum miter extrusion ratio in <c>[1, 1e4]</c> (default <c>4.0</c>; ignored when <paramref name="tolerance"/> is <c>0.0</c>).</param>
         public static ToleranceSolid FromNominal(DMesh3 nominal, double tolerance, double miterLimit = 4.0)
         {
             if (tolerance == 0.0)
@@ -476,9 +472,18 @@ namespace g3
         }
 
         /// <summary>
-        /// Materializes conservative mitered surface-profile envelopes (<c>S^-</c>, <c>S^+</c>) from <paramref name="nominal"/>
-        /// using <see cref="MeshMiteredOffset"/> so callers can reuse the prebuilt envelopes across multiple
-        /// <see cref="ToleranceBandBoolean"/> expressions without recomputing offsets.
+        /// Materializes conservative mitered surface-profile envelopes (<c>S^-</c>, <c>S^+</c>) enclosing
+        /// <c>+/- tolerance</c> around <paramref name="nominal"/> using <see cref="MeshMiteredOffset"/> so callers can
+        /// reuse the prebuilt envelopes across multiple <see cref="ToleranceBandBoolean"/> expressions without
+        /// recomputing offsets.
+        /// <para>
+        /// For <paramref name="tolerance"/> &gt; 0, offsets are built at the exact dyadic distance
+        /// <c>(9/8) * tolerance = 1.125 * tolerance</c> so <see cref="MeshMiteredOffset"/>'s verified lower-distance
+        /// bound (<c>0.90 * 1.125 * tolerance = 1.0125 * tolerance &gt; tolerance</c>, when <paramref name="safeRounding"/>
+        /// is true) conservatively contains the <c>+/- tolerance</c> surface-profile zone while preserving exact
+        /// <c>2^k</c> scale bit-identity. Passing <paramref name="safeRounding"/> = <c>false</c> skips
+        /// <see cref="MeshMiteredOffset"/>'s distance verification.
+        /// </para>
         /// </summary>
         public static bool TryBuildMiteredEnvelopes(
             DMesh3 nominal,
@@ -507,11 +512,6 @@ namespace g3
                 error = "tolerance must be finite and non-negative";
                 return false;
             }
-            if (!MathUtil.IsFinite(miterLimit) || miterLimit < 1.0 || miterLimit > 1e4) {
-                status = ToleranceBandStatus.InvalidInput;
-                error = "miterLimit must be finite and in [1, 1e4]";
-                return false;
-            }
             if (maxPieces < 0) {
                 status = ToleranceBandStatus.InvalidInput;
                 error = "maxPieces must not be negative";
@@ -523,11 +523,22 @@ namespace g3
                 error = null;
                 return true;
             }
+            if (!MathUtil.IsFinite(miterLimit) || miterLimit < 1.0 || miterLimit > 1e4) {
+                status = ToleranceBandStatus.InvalidInput;
+                error = "miterLimit must be finite and in [1, 1e4]";
+                return false;
+            }
+            double paddedTolerance = tolerance * ConservativeOffsetPadFactor;
+            if (!MathUtil.IsFinite(paddedTolerance)) {
+                status = ToleranceBandStatus.InvalidInput;
+                error = "padded tolerance overflows finite double range";
+                return false;
+            }
 
             var opOut = new MeshMiteredOffset {
                 Mesh = nominal,
                 Mode = MeshMiteredOffset.OffsetModes.Outward,
-                Distance = tolerance,
+                Distance = paddedTolerance,
                 MiterLimit = miterLimit,
                 SafeRounding = safeRounding,
                 MaxPieces = maxPieces,
@@ -543,7 +554,7 @@ namespace g3
             var opIn = new MeshMiteredOffset {
                 Mesh = nominal,
                 Mode = MeshMiteredOffset.OffsetModes.Inward,
-                Distance = tolerance,
+                Distance = paddedTolerance,
                 MiterLimit = miterLimit,
                 SafeRounding = safeRounding,
                 MaxPieces = maxPieces,
@@ -574,21 +585,26 @@ namespace g3
     ///
     /// <para>
     /// Given <c>N</c> interval solids <c>[S_i^-, S_i^+]</c> and an arbitrary boolean expression <c>F(S_1, ..., S_N)</c>,
-    /// a single exact arrangement partition classifies <c>R^3</c> into three conformal regions:
+    /// a single exact arrangement partition classifies <c>R^3</c> into three conformal regions. The exact 3-valued
+    /// containment (<c>Certain &lt;= F(S) &lt;= Possible</c>) and certified volume enclosures hold for the <b>exact
+    /// unrounded arrangement cells</b>; the extracted meshes (<see cref="CertainMesh"/>, <see cref="UncertainBandMesh"/>,
+    /// <see cref="PossibleMesh"/>) are rounded onto IEEE-754 <c>double</c> coordinates within <see cref="MaxRoundingBound"/>
+    /// (bounded by <see cref="RoundingMaxDisplacement"/> times each component diagonal, default <c>1e-5 * diag</c>) and are
+    /// guaranteed closed, 2-manifold, and defect-free when <see cref="RoundingClean"/> is <c>true</c>:
     /// <list type="bullet">
-    ///   <item><description><see cref="CertainMesh"/> (<c>Mat = 1</c>): guaranteed inside <c>F(S_1, ..., S_N)</c> for every admissible realization <c>S_i^- &lt;= S_i &lt;= S_i^+</c>.</description></item>
-    ///   <item><description><see cref="UncertainBandMesh"/> (<c>Mat = 2</c>): exact 3D tolerance uncertainty shell.</description></item>
-    ///   <item><description><see cref="PossibleMesh"/> (<c>Mat in {1, 2}</c>): guaranteed superset of <c>F(S_1, ..., S_N)</c>, extracted directly from the conformal complex without a second boolean.</description></item>
+    ///   <item><description><see cref="CertainMesh"/> (<c>Mat = 1</c>): rounded boundary of the exact region guaranteed inside <c>F(S_1, ..., S_N)</c> for every admissible realization <c>S_i^- &lt;= S_i &lt;= S_i^+</c>.</description></item>
+    ///   <item><description><see cref="UncertainBandMesh"/> (<c>Mat = 2</c>): rounded boundary of the exact 3D tolerance uncertainty shell.</description></item>
+    ///   <item><description><see cref="PossibleMesh"/> (<c>Mat in {1, 2}</c>): rounded boundary of the exact superset of <c>F(S_1, ..., S_N)</c>, extracted directly from the conformal complex without a second boolean.</description></item>
     /// </list>
     /// </para>
     ///
     /// <para>
     /// <b>Certified Volume Enclosures:</b>
     /// <see cref="CertainVolume"/>, <see cref="UncertainVolume"/>, <see cref="PossibleVolume"/>, and
-    /// <see cref="VolumeInterval"/> (<c>[CertainVolume.Lo, PossibleVolume.Hi]</c>) are outward-rounded exact unrounded
-    /// volume enclosures computed via <see cref="ExactMeshPartition.ExactMaterialVolumes"/> and Rump-style
-    /// <c>ExactInterval.Up</c> / <c>ExactInterval.Down</c> arithmetic (no <c>Math.BitIncrement</c>, <c>net48</c>-safe,
-    /// bit-exact under <c>2^k</c> scaling).
+    /// <see cref="VolumeInterval"/> (<c>[CertainVolume.Lo, PossibleVolume.Hi]</c>) are outward-rounded enclosures of the
+    /// <b>exact unrounded arrangement regions</b> (not the rounded mesh volumes), computed via
+    /// <see cref="ExactMeshPartition.ExactMaterialVolumes"/> and <c>ExactInterval.AddNonNegative</c>
+    /// (zero <c>Math.BitIncrement</c>, <c>net48</c>-safe, bit-exact under <c>2^k</c> scaling).
     /// </para>
     ///
     /// <para>
@@ -598,6 +614,9 @@ namespace g3
     /// stack-up (Davidson–Shah T-Maps / kinematic datum chains). Static envelopes remain 100% sound for rigid shifts
     /// enclosed within the envelope (<c>||delta||_2 &lt;= tau</c>, or <c>||delta||_inf &lt;= tau / sqrt(3)</c> in 3D),
     /// but overestimate volume variance of pure rigid shifts because they relax opposite-face coupling.
+    /// When <see cref="StrictRounding"/> is <c>false</c> (the default), <see cref="Status"/> may be
+    /// <see cref="ToleranceBandStatus.Success"/> even when <see cref="RoundingClean"/> is <c>false</c>; set
+    /// <see cref="StrictRounding"/> = <c>true</c> to fail with <see cref="ToleranceBandStatus.RoundingNotClean"/> instead.
     /// </para>
     /// </summary>
     public sealed class ToleranceBandBoolean
@@ -621,8 +640,8 @@ namespace g3
         public ToleranceEvaluationMode EvaluationMode { get; set; } = ToleranceEvaluationMode.Supervaluation;
 
         /// <summary>
-        /// Deterministic cap on the number of simultaneously uncertain referenced inputs <c>|U|</c> per arrangement cell
-        /// for exact <c>2^|U|</c> truth-table supervaluation (default <c>10</c>, valid range <c>[0, 20]</c>).
+        /// Deterministic cap on the number of simultaneously uncertain referenced inputs <c>|U|</c> per distinct
+        /// 3-valued cell state for exact <c>2^|U|</c> truth-table supervaluation (default <c>10</c>, valid range <c>[0, 20]</c>).
         /// Cells with <c>|U| &gt; MaxSupervaluationUncertainInputs</c> fall back deterministically to conservative
         /// Kleene <c>K_3</c> (or conservative <see cref="ToleranceTruthValue.Uncertain"/> for opaque custom predicates)
         /// and increment <see cref="Counts"/><c>["kleene_fallback_cells"]</c>.
@@ -630,8 +649,18 @@ namespace g3
         public int MaxSupervaluationUncertainInputs { get; set; } = 10;
 
         /// <summary>
+        /// Total evaluation budget across all distinct uncertain cell states during <see cref="ToleranceEvaluationMode.Supervaluation"/>
+        /// (default <c>1,000,000</c>; <c>0</c> = unlimited). Once reached, remaining uncertain states fall back soundly
+        /// to Kleene <c>K_3</c> and increment <see cref="Counts"/><c>["kleene_fallback_cells"]</c>, bounding runtime even on
+        /// adversarial high-arity non-monotone expressions. Must not be negative.
+        /// </summary>
+        public long MaxSupervaluationEvaluations { get; set; } = 1000000;
+
+        /// <summary>
         /// When true (default), fails with <see cref="ToleranceBandStatus.EnvelopeViolation"/> if the exact arrangement
         /// discovers any non-empty 3D cell inside <c>Inner</c> and outside <c>Outer</c> (<c>S_i^- \ S_i^+ != empty</c>).
+        /// When false, any cell where <c>Inner</c> extends outside <c>Outer</c> is conservatively classified as
+        /// <see cref="ToleranceTruthValue.Uncertain"/> (never <see cref="ToleranceTruthValue.True"/>).
         /// </summary>
         public bool VerifyEnvelopeContainment { get; set; } = true;
 
@@ -652,7 +681,11 @@ namespace g3
         /// <summary>When true (default), applies coupled safe rounding in <see cref="ExactMeshPartition"/> and <see cref="MeshMiteredOffset"/>.</summary>
         public bool SafeRounding { get; set; } = true;
 
-        /// <summary>When true, fails with <see cref="ToleranceBandStatus.RoundingNotClean"/> if global exact audit finds remaining defects (default false, matching <see cref="ExactMeshPartition.StrictRounding"/>).</summary>
+        /// <summary>
+        /// When true, fails with <see cref="ToleranceBandStatus.RoundingNotClean"/> if global exact audit finds remaining
+        /// defects (default <c>false</c>, matching <see cref="ExactMeshPartition.StrictRounding"/>: with <c>false</c>,
+        /// <see cref="Status"/> can be <see cref="ToleranceBandStatus.Success"/> while <see cref="RoundingClean"/> is <c>false</c>).
+        /// </summary>
         public bool StrictRounding { get; set; } = false;
 
         /// <summary>
@@ -681,31 +714,49 @@ namespace g3
         /// <summary>True when <see cref="ExactMeshPartition.RoundingClean"/> succeeded with zero remaining rounding defects.</summary>
         public bool RoundingClean { get; private set; }
 
-        /// <summary>Closed, 2-manifold mesh of the guaranteed-inside solid (<c>Mat = 1</c>); empty mesh when the certain core is empty; null on failure.</summary>
+        /// <summary>
+        /// Upper bound on world-space vertex displacement applied by safe rounding when mapping the exact unrounded
+        /// partition cells to IEEE-754 <c>double</c> coordinates (forwarded from <see cref="ExactMeshPartition"/>; <c>0</c> on failure or before computation).
+        /// </summary>
+        public double MaxRoundingBound { get; private set; }
+
+        /// <summary>
+        /// Rounded <c>double</c>-coordinate mesh of the guaranteed-inside region (<c>Mat = 1</c>); closed and 2-manifold
+        /// when <see cref="RoundingClean"/> is <c>true</c>, with vertices within <see cref="MaxRoundingBound"/> of the
+        /// exact unrounded region; empty mesh when the certain core is empty; null on failure.
+        /// </summary>
         public DMesh3 CertainMesh { get; private set; }
 
-        /// <summary>Closed, 2-manifold mesh of the guaranteed-superset possible solid (<c>Mat in {1, 2}</c>); empty mesh when the possible solid is empty; null on failure.</summary>
+        /// <summary>
+        /// Rounded <c>double</c>-coordinate mesh of the guaranteed-superset possible region (<c>Mat in {1, 2}</c>); closed
+        /// and 2-manifold when <see cref="RoundingClean"/> is <c>true</c>, with vertices within <see cref="MaxRoundingBound"/>
+        /// of the exact unrounded region; empty mesh when the possible solid is empty; null on failure.
+        /// </summary>
         public DMesh3 PossibleMesh { get; private set; }
 
-        /// <summary>Closed, 2-manifold mesh of the tolerance uncertainty shell (<c>Mat = 2</c>); empty mesh when there is no uncertainty; null on failure.</summary>
+        /// <summary>
+        /// Rounded <c>double</c>-coordinate mesh of the tolerance uncertainty shell (<c>Mat = 2</c>); closed and 2-manifold
+        /// when <see cref="RoundingClean"/> is <c>true</c>, with vertices within <see cref="MaxRoundingBound"/> of the
+        /// exact unrounded region; empty mesh when there is no uncertainty; null on failure.
+        /// </summary>
         public DMesh3 UncertainBandMesh { get; private set; }
 
         /// <summary>Underlying conformal non-manifold complex from <see cref="ExactMeshPartition"/> (null on failure).</summary>
         public NTMesh3 Complex { get; private set; }
 
-        /// <summary>Certified outward-rounded exact unrounded volume enclosure of <see cref="CertainMesh"/>.</summary>
+        /// <summary>Certified outward-rounded volume enclosure of the exact unrounded <c>Certain</c> region (not the rounded <see cref="CertainMesh"/>).</summary>
         public MaterialVolumeInterval CertainVolume { get; private set; }
 
-        /// <summary>Certified outward-rounded exact unrounded volume enclosure of <see cref="UncertainBandMesh"/>.</summary>
+        /// <summary>Certified outward-rounded volume enclosure of the exact unrounded <c>Uncertain</c> region (not the rounded <see cref="UncertainBandMesh"/>).</summary>
         public MaterialVolumeInterval UncertainVolume { get; private set; }
 
-        /// <summary>Certified outward-rounded exact unrounded volume enclosure of <see cref="PossibleMesh"/> (<c>CertainVolume + UncertainVolume</c> via <c>ExactInterval</c>).</summary>
+        /// <summary>Certified outward-rounded volume enclosure of the exact unrounded <c>Possible</c> region (<c>CertainVolume + UncertainVolume</c> via <c>ExactInterval.AddNonNegative</c>; not the rounded <see cref="PossibleMesh"/>).</summary>
         public MaterialVolumeInterval PossibleVolume { get; private set; }
 
-        /// <summary>Certified outward-rounded volume interval <c>[CertainVolume.Lo, PossibleVolume.Hi]</c> enclosing <c>Vol(F(S_1, ..., S_N))</c> for every admissible realization.</summary>
+        /// <summary>Certified outward-rounded volume interval <c>[CertainVolume.Lo, PossibleVolume.Hi]</c> enclosing the exact unrounded <c>Vol(F(S_1, ..., S_N))</c> for every admissible realization.</summary>
         public MaterialVolumeInterval VolumeInterval { get; private set; }
 
-        /// <summary>Diagnostic counts from the last <see cref="Compute"/> call (including <c>"kleene_fallback_cells"</c>, <c>"envelope_violation_cells"</c>, <c>"max_simultaneous_uncertain"</c>).</summary>
+        /// <summary>Diagnostic counts from the last <see cref="Compute"/> call (including <c>"kleene_fallback_cells"</c>, <c>"envelope_violation_cells"</c>, <c>"max_simultaneous_uncertain"</c>, <c>"material_cache_hits"</c>).</summary>
         public Dictionary<string, long> Counts { get; private set; } = new Dictionary<string, long>();
 
         /// <summary>Phase wall times in milliseconds from the last <see cref="Compute"/> call (<c>"offset_ms"</c>, <c>"partition_ms"</c>, <c>"extract_ms"</c>, <c>"total_ms"</c>).</summary>
@@ -750,6 +801,7 @@ namespace g3
             Status = ToleranceBandStatus.NotComputed;
             Error = null;
             RoundingClean = false;
+            MaxRoundingBound = 0.0;
             CertainMesh = null;
             PossibleMesh = null;
             UncertainBandMesh = null;
@@ -767,6 +819,7 @@ namespace g3
             Status = status;
             Error = message;
             RoundingClean = false;
+            MaxRoundingBound = 0.0;
             CertainMesh = null;
             PossibleMesh = null;
             UncertainBandMesh = null;
@@ -841,6 +894,9 @@ namespace g3
             if (MaxSupervaluationUncertainInputs < 0 || MaxSupervaluationUncertainInputs > 20)
                 return fail(ToleranceBandStatus.InvalidInput, "MaxSupervaluationUncertainInputs must be in [0, 20]", totalSw);
 
+            if (MaxSupervaluationEvaluations < 0)
+                return fail(ToleranceBandStatus.InvalidInput, "MaxSupervaluationEvaluations must not be negative", totalSw);
+
             if (MaxPieces < 0)
                 return fail(ToleranceBandStatus.InvalidInput, "MaxPieces must not be negative", totalSw);
 
@@ -882,6 +938,13 @@ namespace g3
                     totalSw);
             }
 
+            var refIndicesList = new List<int>(nSolids);
+            for (int i = 0; i < nSolids; ++i) {
+                if (isReferenced[i])
+                    refIndicesList.Add(i);
+            }
+            int[] refIndices = refIndicesList.ToArray();
+
             var voidConcrete = new bool[nSolids];
             if (Expression.EvalConcrete(voidConcrete))
                 return fail(ToleranceBandStatus.InvalidInput, "Boolean expression must evaluate to false when all inputs are false (void must remain exterior)", totalSw);
@@ -906,11 +969,6 @@ namespace g3
 
                 ToleranceSolid s = Solids[i];
                 if (s.Mode == ToleranceSolidMode.ExactDatum) {
-                    if (double.IsNaN(s.MiterLimit) || double.IsInfinity(s.MiterLimit) || s.MiterLimit < 1.0 || s.MiterLimit > 1e4) {
-                        PhaseMilliseconds["offset_ms"] = offsetSw.ElapsedMilliseconds;
-                        return fail(ToleranceBandStatus.InvalidInput,
-                            string.Format(CultureInfo.InvariantCulture, "Solids[{0}].MiterLimit must be finite and in [1, 1e4]", i), totalSw);
-                    }
                     DMesh3 m = s.Outer ?? s.Nominal;
                     if (m == null || m.TriangleCount == 0) {
                         PhaseMilliseconds["offset_ms"] = offsetSw.ElapsedMilliseconds;
@@ -980,10 +1038,11 @@ namespace g3
             }
             PhaseMilliseconds["offset_ms"] = offsetSw.ElapsedMilliseconds;
 
-            // Phase 2: Single-pass ExactMeshPartition with 3-valued Supervaluation / Kleene K_3 MaterialOf callback.
+            // Phase 2: Single-pass ExactMeshPartition with memoized 3-valued Supervaluation / Kleene K_3 MaterialOf callback.
             // ExactMeshPartition invokes MaterialOf serially per representative piece-side (front/back), so the
-            // per-call scratch buffers and piece-side evaluation counters below are strictly single-threaded.
+            // per-call scratch buffers, cell-state memoization cache, and counters below are strictly single-threaded.
             long materialEvals = 0;
+            long materialCacheHits = 0;
             long supervalEvals = 0;
             long kleeneFallbackEvals = 0;
             long envelopeViolationEvals = 0;
@@ -997,11 +1056,17 @@ namespace g3
             var bStates = new bool[nSolids];
             var uncList = new int[nSolids];
             int svCap = MaxSupervaluationUncertainInputs;
+            long maxSvEvals = MaxSupervaluationEvaluations;
             ToleranceEvaluationMode evalMode = EvaluationMode;
             ToleranceBooleanExpr expr = Expression;
             bool refuseInsideOut = Orientation == ExactMeshBoolean.OrientationModes.Refuse;
             CancellationToken cancelToken = Cancellation;
             bool voidCheckPending = true;
+
+            bool usePackedCache = refIndices.Length <= 32;
+            Dictionary<ulong, int> packedCache = usePackedCache ? new Dictionary<ulong, int>() : null;
+            Dictionary<byte[], int> wideCache = usePackedCache ? null : new Dictionary<byte[], int>(ByteArrayEqualityComparer.Instance);
+            byte[] wideKeyBuf = usePackedCache ? null : new byte[refIndices.Length];
 
             Func<int[], int> materialOf = (int[] w) => {
                 // ExactMeshPartition calls MaterialOf once on the all-zero vector up front to verify void -> 0.
@@ -1063,40 +1128,106 @@ namespace g3
                 if (uncCount > maxSimultaneousUncertain)
                     maxSimultaneousUncertain = uncCount;
 
+                // Memoize by the 3-valued state vector of referenced inputs: many arrangement piece-sides share
+                // the same cell state vector, avoiding redundant 2^|U| enumerations.
+                ulong packedKey = 0;
+                if (usePackedCache) {
+                    for (int r = 0; r < refIndices.Length; ++r)
+                        packedKey |= ((ulong)(byte)kStates[refIndices[r]]) << (2 * r);
+                    int cached;
+                    if (packedCache.TryGetValue(packedKey, out cached)) {
+                        materialCacheHits++;
+                        return cached;
+                    }
+                } else {
+                    for (int r = 0; r < refIndices.Length; ++r)
+                        wideKeyBuf[r] = (byte)kStates[refIndices[r]];
+                    int cached;
+                    if (wideCache.TryGetValue(wideKeyBuf, out cached)) {
+                        materialCacheHits++;
+                        return cached;
+                    }
+                }
+
                 ToleranceTruthValue res;
                 if (uncCount == 0) {
                     res = expr.EvalConcrete(bStates) ? ToleranceTruthValue.True : ToleranceTruthValue.False;
-                } else if (evalMode == ToleranceEvaluationMode.Kleene3) {
-                    res = expr.EvalKleene(kStates);
-                } else if (uncCount > svCap) {
-                    kleeneFallbackEvals++;
-                    res = expr.EvalKleene(kStates);
                 } else {
-                    bool sawTrue = false, sawFalse = false;
-                    int combos = 1 << uncCount;
-                    for (int mask = 0; mask < combos; ++mask) {
-                        if ((mask & 4095) == 0 && cancelToken.IsCancellationRequested) {
-                            cancelledInCallback = true;
-                            return MaterialDefiniteOut;
+                    // Sound Kleene K_3 pre-check: whenever K_3 is already definite (True or False), every concrete
+                    // assignment in 2^|U| agrees, so full enumeration is unnecessary.
+                    ToleranceTruthValue kRes = expr.EvalKleene(kStates);
+                    if (evalMode == ToleranceEvaluationMode.Kleene3 || kRes != ToleranceTruthValue.Uncertain) {
+                        res = kRes;
+                    } else if (uncCount > svCap || (maxSvEvals > 0 && supervalEvals >= maxSvEvals)) {
+                        kleeneFallbackEvals++;
+                        res = kRes;
+                    } else {
+                        bool sawTrue = false, sawFalse = false;
+                        bool budgetHit = false;
+                        int combos = 1 << uncCount;
+
+                        // Probe the two extreme corners (all-false = 0, all-true = combos - 1) first so any monotone
+                        // expression witnessing both outcomes exits in 2 evaluations instead of 2^|U|.
+                        for (int corner = 0; corner < 2; ++corner) {
+                            int mask = corner == 0 ? 0 : (combos - 1);
+                            if (maxSvEvals > 0 && supervalEvals >= maxSvEvals) {
+                                budgetHit = true;
+                                break;
+                            }
+                            for (int u = 0; u < uncCount; ++u)
+                                bStates[uncList[u]] = ((mask >> u) & 1) != 0;
+                            supervalEvals++;
+                            if (expr.EvalConcrete(bStates))
+                                sawTrue = true;
+                            else
+                                sawFalse = true;
                         }
-                        for (int u = 0; u < uncCount; ++u)
-                            bStates[uncList[u]] = ((mask >> u) & 1) != 0;
-                        supervalEvals++;
-                        if (expr.EvalConcrete(bStates))
-                            sawTrue = true;
-                        else
-                            sawFalse = true;
-                        if (sawTrue && sawFalse)
-                            break;
+
+                        if (!budgetHit && !(sawTrue && sawFalse)) {
+                            for (int mask = 1; mask < combos - 1; ++mask) {
+                                if ((mask & 4095) == 0 && cancelToken.IsCancellationRequested) {
+                                    cancelledInCallback = true;
+                                    return MaterialDefiniteOut;
+                                }
+                                if (maxSvEvals > 0 && supervalEvals >= maxSvEvals) {
+                                    budgetHit = true;
+                                    break;
+                                }
+                                for (int u = 0; u < uncCount; ++u)
+                                    bStates[uncList[u]] = ((mask >> u) & 1) != 0;
+                                supervalEvals++;
+                                if (expr.EvalConcrete(bStates))
+                                    sawTrue = true;
+                                else
+                                    sawFalse = true;
+                                if (sawTrue && sawFalse)
+                                    break;
+                            }
+                        }
+
+                        if (budgetHit) {
+                            kleeneFallbackEvals++;
+                            res = kRes;
+                        } else {
+                            res = (sawTrue && sawFalse)
+                                ? ToleranceTruthValue.Uncertain
+                                : (sawTrue ? ToleranceTruthValue.True : ToleranceTruthValue.False);
+                        }
                     }
-                    res = (sawTrue && sawFalse)
-                        ? ToleranceTruthValue.Uncertain
-                        : (sawTrue ? ToleranceTruthValue.True : ToleranceTruthValue.False);
                 }
 
-                if (res == ToleranceTruthValue.True) return MaterialCertain;
-                if (res == ToleranceTruthValue.Uncertain) return MaterialUncertain;
-                return MaterialDefiniteOut;
+                int mat = (res == ToleranceTruthValue.True)
+                    ? MaterialCertain
+                    : (res == ToleranceTruthValue.Uncertain ? MaterialUncertain : MaterialDefiniteOut);
+
+                if (usePackedCache) {
+                    packedCache[packedKey] = mat;
+                } else {
+                    var keyCopy = new byte[wideKeyBuf.Length];
+                    Array.Copy(wideKeyBuf, keyCopy, wideKeyBuf.Length);
+                    wideCache[keyCopy] = mat;
+                }
+                return mat;
             };
 
             var partSw = Stopwatch.StartNew();
@@ -1126,6 +1257,8 @@ namespace g3
             Counts["input_meshes"] = meshes.Count;
             Counts["input_triangles"] = totalInputTris;
             Counts["material_evals"] = materialEvals;
+            Counts["material_cache_hits"] = materialCacheHits;
+            Counts["material_cache_entries"] = usePackedCache ? packedCache.Count : wideCache.Count;
             Counts["supervaluation_evals"] = supervalEvals;
             Counts["max_simultaneous_uncertain"] = maxSimultaneousUncertain;
             Counts["kleene_fallback_cells"] = kleeneFallbackEvals;
@@ -1158,7 +1291,7 @@ namespace g3
             if (!okPart)
                 return fail(MapPartitionStatus(part.Status), part.Error, totalSw);
 
-            // Phase 3: Compute certified outward-rounded volume enclosures using ExactInterval (zero Math.BitIncrement).
+            // Phase 3: Compute certified outward-rounded volume enclosures via ExactInterval.AddNonNegative.
             MaterialVolumeInterval certVol = new MaterialVolumeInterval(0.0, 0.0);
             MaterialVolumeInterval uncVol = new MaterialVolumeInterval(0.0, 0.0);
             if (part.ExactMaterialVolumes != null) {
@@ -1193,28 +1326,47 @@ namespace g3
             PossibleVolume = possVol;
             VolumeInterval = enclosingVol;
             RoundingClean = part.RoundingClean;
+            MaxRoundingBound = part.MaxRoundingBound;
             Error = part.Error;
             Status = ToleranceBandStatus.Success;
             PhaseMilliseconds["total_ms"] = totalSw.ElapsedMilliseconds;
             return true;
         }
 
+        sealed class ByteArrayEqualityComparer : IEqualityComparer<byte[]>
+        {
+            public static readonly ByteArrayEqualityComparer Instance = new ByteArrayEqualityComparer();
+
+            public bool Equals(byte[] x, byte[] y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (x == null || y == null || x.Length != y.Length) return false;
+                for (int i = 0; i < x.Length; ++i) {
+                    if (x[i] != y[i]) return false;
+                }
+                return true;
+            }
+
+            public int GetHashCode(byte[] obj)
+            {
+                if (obj == null) return 0;
+                unchecked {
+                    int hash = 17;
+                    for (int i = 0; i < obj.Length; ++i)
+                        hash = hash * 31 + obj[i];
+                    return hash;
+                }
+            }
+        }
+
         /// <summary>
-        /// Certified outward-rounded sum of two non-negative volume enclosures using <see cref="ExactInterval"/>
-        /// (<c>ExactInterval.Down</c> / <c>ExactInterval.Up</c>, zero <c>Math.BitIncrement</c>, bit-exact under <c>2^k</c> scaling).
+        /// Certified outward-rounded sum of two non-negative volume enclosures via <see cref="ExactInterval.AddNonNegative"/>
+        /// (zero <c>Math.BitIncrement</c>, bit-exact under <c>2^k</c> scaling).
         /// </summary>
         internal static MaterialVolumeInterval AddVolumeIntervalsOutward(MaterialVolumeInterval a, MaterialVolumeInterval b)
         {
-            if (a.Lo == 0.0 && a.Hi == 0.0)
-                return b;
-            if (b.Lo == 0.0 && b.Hi == 0.0)
-                return a;
-            ExactInterval sum = new ExactInterval(a.Lo, a.Hi) + new ExactInterval(b.Lo, b.Hi);
-            double lo = sum.Lo;
-            if (lo < a.Lo) lo = a.Lo;
-            if (lo < b.Lo) lo = b.Lo;
-            if (lo < 0.0) lo = 0.0;
-            return new MaterialVolumeInterval(lo, sum.Hi);
+            ExactInterval sum = ExactInterval.AddNonNegative(new ExactInterval(a.Lo, a.Hi), new ExactInterval(b.Lo, b.Hi));
+            return new MaterialVolumeInterval(sum.Lo, sum.Hi);
         }
 
         /// <summary>

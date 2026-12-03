@@ -519,9 +519,18 @@ namespace geometry3Sharp.Tests
                 StrictRounding = true
             };
 
+            var opPaddedAnalytic = new ToleranceBandBoolean(
+                MakeBoxSolid(0, 10, 0, 10, 0, 6, tau * ToleranceSolid.ConservativeOffsetPadFactor),
+                MakeBoxSolid(5, 13, 2, 8, -1, 7, tau * ToleranceSolid.ConservativeOffsetPadFactor),
+                ExactMeshBoolean.Operations.Difference) {
+                StrictRounding = true
+            };
+
             Assert.True(opAnalytic.Compute(), $"Analytic failed: {opAnalytic.Status} {opAnalytic.Error}");
+            Assert.True(opPaddedAnalytic.Compute(), $"Padded analytic failed: {opPaddedAnalytic.Status} {opPaddedAnalytic.Error}");
             Assert.True(opMitered.Compute(), $"Mitered failed: {opMitered.Status} {opMitered.Error}");
             Assert.True(opAnalytic.RoundingClean);
+            Assert.True(opPaddedAnalytic.RoundingClean);
             Assert.True(opMitered.RoundingClean);
 
             AssertCleanClosedManifold(opAnalytic.CertainMesh, "Analytic Certain", allowEmpty: false);
@@ -532,10 +541,13 @@ namespace geometry3Sharp.Tests
             AssertCleanClosedManifold(opMitered.PossibleMesh, "Mitered Possible", allowEmpty: false);
             AssertCleanClosedManifold(opMitered.UncertainBandMesh, "Mitered Uncertain", allowEmpty: false);
 
-            // Analytic and mitered envelopes on axis-aligned boxes represent the exact same polyhedra -> volumes match tightly.
-            Assert.InRange(Math.Abs(opAnalytic.CertainVolume.Mid - opMitered.CertainVolume.Mid), 0.0, 1e-6);
-            Assert.InRange(Math.Abs(opAnalytic.PossibleVolume.Mid - opMitered.PossibleVolume.Mid), 0.0, 1e-6);
-            Assert.InRange(Math.Abs(opAnalytic.UncertainVolume.Mid - opMitered.UncertainVolume.Mid), 0.0, 1e-6);
+            // Mitered envelopes use exact dyadic 9/8 padding: volumes match the 9/8-padded analytic boxes tightly
+            // AND strictly enclose the unpadded +-tau analytic volume interval.
+            Assert.InRange(Math.Abs(opPaddedAnalytic.CertainVolume.Mid - opMitered.CertainVolume.Mid), 0.0, 1e-6);
+            Assert.InRange(Math.Abs(opPaddedAnalytic.PossibleVolume.Mid - opMitered.PossibleVolume.Mid), 0.0, 1e-6);
+            Assert.InRange(Math.Abs(opPaddedAnalytic.UncertainVolume.Mid - opMitered.UncertainVolume.Mid), 0.0, 1e-6);
+            Assert.True(opMitered.VolumeInterval.Lo < opAnalytic.VolumeInterval.Lo);
+            Assert.True(opMitered.VolumeInterval.Hi > opAnalytic.VolumeInterval.Hi);
         }
 
         [Fact]
@@ -562,7 +574,7 @@ namespace geometry3Sharp.Tests
             // Exact core is just the post (2*2*5 = 20.0).
             Assert.InRange(opMitered.CertainVolume.Mid, 20.0 - 1e-6, 20.0 + 1e-6);
 
-            // Explicit null inner core behaves identically.
+            // Explicit null inner core at unpadded +-0.6 is strictly enclosed by conservative 9/8-padded mitered envelope.
             var opExplicit = new ToleranceBandBoolean(
                 new ToleranceSolid(null, MakeBox(-0.6, 10.6, -0.6, 10.6, -0.6, 1.6)),
                 ToleranceSolid.ExactDatum(exactPost),
@@ -571,7 +583,7 @@ namespace geometry3Sharp.Tests
             };
             Assert.True(opExplicit.Compute());
             Assert.InRange(opExplicit.CertainVolume.Mid, 20.0 - 1e-6, 20.0 + 1e-6);
-            Assert.InRange(opExplicit.PossibleVolume.Mid, opMitered.PossibleVolume.Lo - 1e-5, opMitered.PossibleVolume.Hi + 1e-5);
+            Assert.True(opMitered.PossibleVolume.Lo > opExplicit.PossibleVolume.Hi);
         }
 
         [Fact]
@@ -771,6 +783,17 @@ namespace geometry3Sharp.Tests
                 Assert.InRange(Math.Abs(op.CertainVolume.Mid * invScale3 - refOp.CertainVolume.Mid) / refOp.CertainVolume.Mid, 0.0, relTol);
                 Assert.InRange(Math.Abs(op.PossibleVolume.Mid * invScale3 - refOp.PossibleVolume.Mid) / refOp.PossibleVolume.Mid, 0.0, relTol);
                 Assert.InRange(Math.Abs(op.UncertainVolume.Mid * invScale3 - refOp.UncertainVolume.Mid) / refOp.UncertainVolume.Mid, 0.0, relTol);
+
+                // Verify the 3D geometric containment chain Certain <= F(Nominal) <= Possible under rotated / UTM / scaled frames.
+                DMesh3 nomA = Invariance.Transformed(MakeBox(0, 8, 0, 8, 0, 6), s);
+                DMesh3 nomB = Invariance.Transformed(MakeBox(4, 12, 2, 10, 1, 7), s);
+                var nomDiff = new ExactMeshBoolean(nomA, nomB, ExactMeshBoolean.Operations.Difference) { StrictRounding = true };
+                Assert.True(nomDiff.Compute(), $"Nominal diff failed under {s.Name}: {nomDiff.Status} {nomDiff.Error}");
+                double nomVol = Invariance.Volume(nomDiff.Result);
+                Assert.True(nomVol >= op.VolumeInterval.Lo * (1.0 - 1e-9) && nomVol <= op.VolumeInterval.Hi * (1.0 + 1e-9),
+                    $"Nominal volume {nomVol} outside [{op.VolumeInterval.Lo}, {op.VolumeInterval.Hi}] under {s.Name}");
+                Assert.Equal(0.0, ExactDifferenceVolume(op.CertainMesh, nomDiff.Result), 12);
+                Assert.Equal(0.0, ExactDifferenceVolume(nomDiff.Result, op.PossibleMesh), 12);
             }
         }
 
@@ -912,15 +935,19 @@ namespace geometry3Sharp.Tests
             DMesh3 boxA = MakeBox(0, 6, 0, 6, 0, 6);
             DMesh3 boxB = MakeBox(3, 9, 0, 6, 0, 6);
 
-            // Invalid miterLimit rejected both by TryBuildMiteredEnvelopes and by FromNominal(..., 0.0, badMiter).
-            Assert.False(ToleranceSolid.TryBuildMiteredEnvelopes(boxA, 0.0, out _, out ToleranceBandStatus stBadMiter, out _, miterLimit: -5.0));
+            // Unused miterLimit is ignored when tolerance == 0.0 (ExactDatum), but validated when tolerance > 0.0.
+            Assert.True(ToleranceSolid.TryBuildMiteredEnvelopes(boxA, 0.0, out ToleranceSolid datumBadMiter, out ToleranceBandStatus stZeroAnyMiter, out _, miterLimit: -5.0));
+            Assert.Equal(ToleranceBandStatus.Success, stZeroAnyMiter);
+            Assert.Equal(ToleranceSolidMode.ExactDatum, datumBadMiter.Mode);
+
+            Assert.False(ToleranceSolid.TryBuildMiteredEnvelopes(boxA, 0.1, out _, out ToleranceBandStatus stBadMiter, out _, miterLimit: -5.0));
             Assert.Equal(ToleranceBandStatus.InvalidInput, stBadMiter);
 
-            var opZeroBadMiter = new ToleranceBandBoolean(
+            var opZeroAnyMiter = new ToleranceBandBoolean(
                 new[] { ToleranceSolid.FromNominal(boxA, 0.0, double.NaN) },
-                ToleranceBooleanExpr.Input(0));
-            Assert.False(opZeroBadMiter.Compute());
-            Assert.Equal(ToleranceBandStatus.InvalidInput, opZeroBadMiter.Status);
+                ToleranceBooleanExpr.Input(0)) { StrictRounding = true };
+            Assert.True(opZeroAnyMiter.Compute(), opZeroAnyMiter.Error);
+            Assert.Equal(0L, opZeroAnyMiter.Counts["offset_solids"]);
 
             // tolerance == 0 produces ExactDatum with zero offset work.
             Assert.True(ToleranceSolid.TryBuildMiteredEnvelopes(boxA, 0.0, out ToleranceSolid datumSolid, out ToleranceBandStatus stZero, out _));
@@ -967,6 +994,11 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ToleranceBandStatus.InvalidInput, op.Status);
 
             op.MaxSupervaluationUncertainInputs = 10;
+            op.MaxSupervaluationEvaluations = -1;
+            Assert.False(op.Compute());
+            Assert.Equal(ToleranceBandStatus.InvalidInput, op.Status);
+
+            op.MaxSupervaluationEvaluations = 1000000;
             op.EvaluationMode = (ToleranceEvaluationMode)99;
             Assert.False(op.Compute());
             Assert.Equal(ToleranceBandStatus.InvalidInput, op.Status);
@@ -999,6 +1031,208 @@ namespace geometry3Sharp.Tests
                 AssertCleanClosedManifold(xfOp.CertainMesh, $"UtmRotCertain({sim.Name})", allowEmpty: false);
                 AssertCleanClosedManifold(xfOp.PossibleMesh, $"UtmRotPossible({sim.Name})", allowEmpty: false);
             }
+        }
+
+        [Fact]
+        public void FromNominal_ConservativePadding_EnclosesPlusMinusTauOnNeedleTetAndStandardShapes()
+        {
+            const double tau = 0.1;
+
+            // Sharp needle tetrahedron where unpadded MeshMiteredOffset plane/rounding error left (centroid + tau*n) outside.
+            var needleTet = new DMesh3();
+            int v0 = needleTet.AppendVertex(new Vector3d(0.0, 0.0, 0.0));
+            int v1 = needleTet.AppendVertex(new Vector3d(1.0, 0.0, 0.0));
+            int v2 = needleTet.AppendVertex(new Vector3d(0.0, 0.05, 0.0));
+            int v3 = needleTet.AppendVertex(new Vector3d(0.5, 0.025, 10.0));
+            needleTet.AppendTriangle(v0, v2, v1);
+            needleTet.AppendTriangle(v0, v1, v3);
+            needleTet.AppendTriangle(v1, v2, v3);
+            needleTet.AppendTriangle(v2, v0, v3);
+            Assert.True(Invariance.Volume(needleTet) > 0.0);
+
+            var shapes = new (string name, DMesh3 mesh)[] {
+                ("NeedleTet", needleTet),
+                ("Box", MakeBox(0, 6, 0, 6, 0, 6)),
+                ("Cylinder16", MakeCylinderZ(0, 0, 0, 6, 2.5, 16))
+            };
+
+            foreach (var (name, shape) in shapes) {
+                Assert.True(
+                    ToleranceSolid.TryBuildMiteredEnvelopes(shape, tau, out ToleranceSolid env, out ToleranceBandStatus st, out string err),
+                    $"{name}: TryBuildMiteredEnvelopes failed: {st} {err}");
+                Assert.Equal(ToleranceBandStatus.Success, st);
+                Assert.NotNull(env.Outer);
+
+                var nomTree = new DMeshAABBTree3(shape, autoBuild: true);
+                var outerTree = new DMeshAABBTree3(env.Outer, autoBuild: true);
+
+                // Every nominal face centroid shifted outward by +tau * n must lie strictly inside Outer (winding == 1).
+                foreach (int tid in shape.TriangleIndices()) {
+                    Vector3d a = Vector3d.Zero, b = Vector3d.Zero, c = Vector3d.Zero;
+                    shape.GetTriVertices(tid, ref a, ref b, ref c);
+                    Vector3d centroid = (a + b + c) / 3.0;
+                    Vector3d n = (b - a).Cross(c - a).Normalized;
+                    Vector3d ptOut = centroid + tau * n;
+                    double wn = outerTree.WindingNumber(ptOut);
+                    Assert.True(wn > 0.9, $"{name} tri {tid}: (centroid + tau*n) outside Outer (winding={wn})");
+                }
+
+                // Every vertex of Outer (and Inner if non-empty) must lie at distance >= tau from the nominal boundary.
+                foreach (int vid in env.Outer.VertexIndices()) {
+                    Vector3d p = env.Outer.GetVertex(vid);
+                    nomTree.FindNearestTriangle(p, out double distSq);
+                    double dist = Math.Sqrt(distSq);
+                    Assert.True(dist >= tau, $"{name} outer vertex {vid}: dist {dist:R} < tau {tau:R}");
+                }
+                if (env.Inner != null) {
+                    foreach (int vid in env.Inner.VertexIndices()) {
+                        Vector3d p = env.Inner.GetVertex(vid);
+                        nomTree.FindNearestTriangle(p, out double distSq);
+                        double dist = Math.Sqrt(distSq);
+                        Assert.True(dist >= tau, $"{name} inner vertex {vid}: dist {dist:R} < tau {tau:R}");
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void Supervaluation_18OverlappingBoxes_MemoizedAndFast()
+        {
+            // 18 nested box envelopes sharing an uncertainty shell where ALL 18 inputs are simultaneously
+            // Uncertain (|U| == 18) with MaxSupervaluationUncertainInputs = 20: without memoization/short-circuiting
+            // this triggers 2^18 enumerations per piece side (tens of seconds); with memoization + Kleene pre-check
+            // + extreme-corner probing it finishes in well under 1 s.
+            const int n = 18;
+            var solids = new ToleranceSolid[n];
+            var terms = new ToleranceBooleanExpr[n];
+            for (int i = 0; i < n; ++i) {
+                double e = i * 0.01;
+                solids[i] = MakeBoxSolid(-e, 10.0 + e, -e, 10.0 + e, -e, 10.0 + e, 0.5);
+                terms[i] = ToleranceBooleanExpr.Input(i);
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var op = new ToleranceBandBoolean(solids, ToleranceBooleanExpr.Intersection(terms)) {
+                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                MaxSupervaluationUncertainInputs = 20,
+                StrictRounding = true
+            };
+            Assert.True(op.Compute(), $"18-box intersection failed: {op.Status} {op.Error}");
+            sw.Stop();
+            Assert.True(op.RoundingClean);
+            Assert.Equal(18L, op.Counts["max_simultaneous_uncertain"]);
+            Assert.True(sw.ElapsedMilliseconds < 2000, $"18-box supervaluation took {sw.ElapsedMilliseconds} ms (limit < 2000 ms)");
+            Assert.True(op.Counts["material_cache_hits"] > 0);
+
+            // Intersection of all 18 Inner boxes = smallest Inner [0.5, 9.5]^3 => 9^3 = 729.
+            // Intersection of all 18 Outer boxes = smallest Outer [-0.5, 10.5]^3 => 11^3 = 1331.
+            Assert.InRange(op.CertainVolume.Mid, 729.0 - 1e-6, 729.0 + 1e-6);
+            Assert.InRange(op.PossibleVolume.Mid, 1331.0 - 1e-6, 1331.0 + 1e-6);
+        }
+
+        [Fact]
+        public void Supervaluation_TotalEvaluationBudget_FallsBackSoundlyToKleene()
+        {
+            // Adversarial non-monotone custom predicate with tight total budget triggers sound Kleene fallback.
+            const int m = 8;
+            var solidsM = new ToleranceSolid[m];
+            for (int i = 0; i < m; ++i) {
+                double e = i * 0.01;
+                solidsM[i] = MakeBoxSolid(-e, 6.0 + e, -e, 6.0 + e, -e, 6.0 + e, 0.5);
+            }
+            // Only true on one interior bit pattern (0x55) -> neither corner (0x00, 0xFF) witnesses true,
+            // forcing scanning past corners until MaxSupervaluationEvaluations stops it cleanly.
+            Func<bool[], bool> rarePred = (bool[] s) => {
+                int mask = 0;
+                for (int i = 0; i < s.Length; ++i)
+                    if (s[i]) mask |= (1 << i);
+                return mask == 0x55;
+            };
+            var opBudget = new ToleranceBandBoolean(solidsM, ToleranceBooleanExpr.Custom(rarePred)) {
+                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                MaxSupervaluationUncertainInputs = 10,
+                MaxSupervaluationEvaluations = 16,
+                StrictRounding = true
+            };
+            Assert.True(opBudget.Compute(), opBudget.Error);
+            Assert.True(opBudget.RoundingClean);
+            Assert.Equal(8L, opBudget.Counts["max_simultaneous_uncertain"]);
+            Assert.True(opBudget.Counts["supervaluation_evals"] <= 16);
+            Assert.True(opBudget.Counts["kleene_fallback_cells"] > 0);
+            // Soundness: CertainVolume == 0 (never falsely claims the rare pattern always holds), PossibleVolume > 0.
+            Assert.Equal(0.0, opBudget.CertainVolume.Hi);
+            Assert.True(opBudget.PossibleVolume.Lo > 0.0);
+        }
+
+        [Fact]
+        public void KleeneXor_SingleUncertainOperand_And_VerifyEnvelopeContainmentFalse_PokeThroughIsUncertain()
+        {
+            // 1. Exhaustive 3x3 truth table for ToleranceKleeneOps.Xor (kills mutant requiring BOTH operands uncertain).
+            var vals = new[] { ToleranceTruthValue.False, ToleranceTruthValue.Uncertain, ToleranceTruthValue.True };
+            foreach (var a in vals) {
+                foreach (var b in vals) {
+                    ToleranceTruthValue got = ToleranceKleeneOps.Xor(a, b);
+                    ToleranceTruthValue expected = (a == ToleranceTruthValue.Uncertain || b == ToleranceTruthValue.Uncertain)
+                        ? ToleranceTruthValue.Uncertain
+                        : (a != b ? ToleranceTruthValue.True : ToleranceTruthValue.False);
+                    Assert.Equal(expected, got);
+                }
+            }
+
+            // End-to-end Kleene3 SymmetricDifference with solid 0 uncertain and solid 1 ExactDatum (definite).
+            var uncBox = MakeBoxSolid(0, 6, 0, 6, 0, 6, 0.25);
+            var exactBox = ToleranceSolid.ExactDatum(MakeBox(3, 9, 0, 6, 0, 6));
+            var xorExpr = ToleranceBooleanExpr.SymmetricDifference(
+                ToleranceBooleanExpr.Input(0),
+                ToleranceBooleanExpr.Input(1));
+            var opXor = new ToleranceBandBoolean(new[] { uncBox, exactBox }, xorExpr) {
+                EvaluationMode = ToleranceEvaluationMode.Kleene3,
+                StrictRounding = true
+            };
+            Assert.True(opXor.Compute(), opXor.Error);
+            Assert.True(opXor.RoundingClean);
+            Assert.True(opXor.UncertainBandMesh.TriangleCount > 0);
+            Assert.True(opXor.UncertainVolume.Lo > 0.0);
+
+            // 2. VerifyEnvelopeContainment = false: inner poke-through [5, 5.5]x[1,5]x[1,5] (vol = 8) must be Uncertain, NOT True!
+            var pokeSolid = new ToleranceSolid(
+                MakeBox(1, 5.5, 1, 5, 1, 5), // vol = 4.5 * 4 * 4 = 72 (64 inside Outer, 8 poking outside Outer)
+                MakeBox(0, 5, 0, 6, 0, 6));  // vol = 5 * 6 * 6 = 180
+            var opNoVerify = new ToleranceBandBoolean(new[] { pokeSolid }, ToleranceBooleanExpr.Input(0)) {
+                VerifyEnvelopeContainment = false,
+                StrictRounding = true
+            };
+            Assert.True(opNoVerify.Compute(), opNoVerify.Error);
+            Assert.True(opNoVerify.RoundingClean);
+            Assert.True(opNoVerify.Counts["envelope_violation_cells"] > 0);
+            // Certain must be ONLY Inner ∩ Outer = [1, 5]^3 (vol = 64), NOT 72!
+            Assert.InRange(opNoVerify.CertainVolume.Mid, 64.0 - 1e-6, 64.0 + 1e-6);
+            // Uncertain must include both Outer \ Inner (180 - 64 = 116) AND poke-through Inner \ Outer (8) => 124.
+            Assert.InRange(opNoVerify.UncertainVolume.Mid, 124.0 - 1e-6, 124.0 + 1e-6);
+        }
+
+        [Fact]
+        public void MaxRoundingBound_PopulatedOnSuccess_AndResetOnFailure()
+        {
+            var sA = new ToleranceSolid(
+                Invariance.Transformed(MakeBox(0.2, 5.8, 0.2, 5.8, 0.2, 5.8), Similarity.Rotated),
+                Invariance.Transformed(MakeBox(-0.2, 6.2, -0.2, 6.2, -0.2, 6.2), Similarity.Rotated));
+            var sB = new ToleranceSolid(
+                Invariance.Transformed(MakeBox(3.2, 8.8, 0.2, 5.8, 0.2, 5.8), Similarity.Rotated),
+                Invariance.Transformed(MakeBox(2.8, 9.2, -0.2, 6.2, -0.2, 6.2), Similarity.Rotated));
+
+            var op = new ToleranceBandBoolean(sA, sB, ExactMeshBoolean.Operations.Union) {
+                StrictRounding = true
+            };
+            Assert.Equal(0.0, op.MaxRoundingBound);
+            Assert.True(op.Compute(), op.Error);
+            Assert.True(op.RoundingClean);
+            Assert.True(op.MaxRoundingBound > 0.0 && MathUtil.IsFinite(op.MaxRoundingBound));
+
+            // Subsequent failed Compute resets MaxRoundingBound back to 0.
+            op.MaxPieces = 1;
+            Assert.False(op.Compute());
+            Assert.Equal(0.0, op.MaxRoundingBound);
         }
     }
 }

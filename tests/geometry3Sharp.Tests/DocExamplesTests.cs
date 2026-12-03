@@ -1480,5 +1480,27 @@ namespace geometry3Sharp.Tests
             Assert.Equal(7, occ.MaterialIds.Length);
             Assert.Equal(7, occ.OccupancyMaskOfMaterial.Count);
         }
+
+        [Fact]
+        public void ToleranceBandBooleanExample_ComputesCleanEnclosuresAndMeshes()
+        {
+            ToleranceBandBoolean explicitOp = ToleranceBandBooleanExample.EvaluateWithExplicitEnvelopes(0.1);
+            Assert.Equal(ToleranceBandStatus.Success, explicitOp.Status);
+            Assert.True(explicitOp.RoundingClean);
+            Assert.True(explicitOp.CertainMesh.IsClosed() && explicitOp.CertainMesh.TriangleCount > 0);
+            Assert.True(explicitOp.PossibleMesh.IsClosed() && explicitOp.PossibleMesh.TriangleCount > 0);
+            Assert.True(explicitOp.UncertainBandMesh.IsClosed() && explicitOp.UncertainBandMesh.TriangleCount > 0);
+            Assert.True(explicitOp.CertainVolume.Hi <= explicitOp.PossibleVolume.Lo);
+            Assert.Equal(explicitOp.CertainVolume.Lo, explicitOp.VolumeInterval.Lo);
+            Assert.Equal(explicitOp.PossibleVolume.Hi, explicitOp.VolumeInterval.Hi);
+
+            ToleranceBandBoolean nomOp = ToleranceBandBooleanExample.EvaluateDifferenceFromNominal(0.1);
+            Assert.Equal(ToleranceBandStatus.Success, nomOp.Status);
+            Assert.True(nomOp.RoundingClean);
+            Assert.True(nomOp.CertainMesh.IsClosed() && nomOp.CertainMesh.TriangleCount > 0);
+            Assert.True(nomOp.PossibleMesh.IsClosed() && nomOp.PossibleMesh.TriangleCount > 0);
+            // Nominal (8*8 - 4*4) * 6 = 288 must lie strictly inside VolumeInterval.
+            Assert.True(nomOp.VolumeInterval.Lo < 288.0 && nomOp.VolumeInterval.Hi > 288.0);
+        }
     }
 }

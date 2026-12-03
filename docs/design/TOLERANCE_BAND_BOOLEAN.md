@@ -1,6 +1,6 @@
 # Tolerance-Band / Interval-Solid Booleans (`ToleranceBandBoolean`)
 
-**Status:** Standalone implementation (`mesh_ops/ToleranceBandBoolean.cs`, zero changes to `ExactMeshPartition.cs`) · **Upstream follow-up for faster automatic mitered envelopes:** `#2080` (`MeshMiteredOffset(Outward)` coplanar triangle simplification).
+**Status:** Standalone implementation (`mesh_ops/ToleranceBandBoolean.cs`, zero changes to `ExactMeshPartition.cs`, outward non-negative interval sum in `math/ExactIntervals.cs`) · **Upstream follow-up for faster automatic mitered envelopes:** `#2080` (`MeshMiteredOffset(Outward)` coplanar triangle simplification).
 
 ---
 
@@ -8,14 +8,18 @@
 
 Given $N$ uncertain solid operands represented as conservative **interval solids** $[S_i^-, S_i^+]$ ($S_i^- \subseteq S_i^+$, allowing $S_i^- = \emptyset$ when tolerance consumes a thin part and $S_i^- = S_i^+$ for an exact datum) and an arbitrary boolean expression $F : \{0, 1\}^N \to \{0, 1\}$ with $F(0, \dots, 0) = 0$, compute in a **single exact 3D arrangement partition**:
 
-1. **`CertainMesh`** ($C \subseteq \mathbb{R}^3$, material `1`): guaranteed inside $F(S_1, \dots, S_N)$ for every admissible realization $S_i^- \subseteq S_i \subseteq S_i^+$.
-2. **`UncertainBandMesh`** ($U \subseteq \mathbb{R}^3$, material `2`): the exact 3D tolerance-uncertainty shell where membership depends on the realization.
-3. **`PossibleMesh`** ($P = C \sqcup U$, materials `{1, 2}`): guaranteed superset of $F(S_1, \dots, S_N)$, extracted directly from the conformal complex without a second boolean.
-4. **Certified Volume Enclosures:** outward-rounded unrounded exact volume intervals `CertainVolume`, `UncertainVolume`, `PossibleVolume`, and `VolumeInterval = [CertainVolume.Lo, PossibleVolume.Hi]` satisfying
+1. **`CertainMesh`** ($C \subseteq \mathbb{R}^3$, material `1`): rounded boundary of the exact unrounded region guaranteed inside $F(S_1, \dots, S_N)$ for every admissible realization $S_i^- \subseteq S_i \subseteq S_i^+$.
+2. **`UncertainBandMesh`** ($U \subseteq \mathbb{R}^3$, material `2`): rounded boundary of the exact 3D tolerance-uncertainty shell where membership depends on the realization.
+3. **`PossibleMesh`** ($P = C \sqcup U$, materials `{1, 2}`): rounded boundary of the exact superset of $F(S_1, \dots, S_N)$, extracted directly from the conformal complex without a second boolean.
+4. **Certified Volume Enclosures:** outward-rounded enclosures of the **exact unrounded arrangement regions** (not the rounded mesh volumes) — `CertainVolume`, `UncertainVolume`, `PossibleVolume`, and `VolumeInterval = [CertainVolume.Lo, PossibleVolume.Hi]` — satisfying
 
 $$\text{CertainVolume.Lo} \le \operatorname{Vol}(C) \le \operatorname{Vol}(F(S_1, \dots, S_N)) \le \operatorname{Vol}(P) \le \text{PossibleVolume.Hi}.$$
 
-(`AbsorbThinCells` defaults to `false` so sub-4-ulp cell absorption never relaxes exact containment or volume bounds; opt-in `AbsorbThinCells = true` reports absorbed cells via `Counts["absorbed_cells"]`.)
+**Exact unrounded cells vs. rounded output meshes:**
+- Exact set containment ($C \subseteq F(S) \subseteq P$) and the volume enclosures hold on the **exact unrounded arrangement cells**.
+- `CertainMesh`, `UncertainBandMesh`, and `PossibleMesh` are rounded onto IEEE-754 `double` coordinates within `MaxRoundingBound` (bounded by `RoundingMaxDisplacement * componentDiag`, default `1e-5 * diag`), and are closed, 2-manifold, and defect-free when `RoundingClean == true`.
+- Matching `ExactMeshPartition`, `StrictRounding` defaults to `false`: `Status` may be `Success` while `RoundingClean == false`; set `StrictRounding = true` to fail with `ToleranceBandStatus.RoundingNotClean` instead.
+- `AbsorbThinCells` defaults to `false` so sub-4-ulp cell absorption never relaxes exact containment or volume bounds; opt-in `AbsorbThinCells = true` reports absorbed cells via `Counts["absorbed_cells"]`.
 
 ### Explicit Scope Boundary: Surface-Profile Tolerances vs. Rigid-Body Stack-Up
 
@@ -55,23 +59,23 @@ Implemented strictly from published papers and conceptual engineering standards 
 
 ## 3. Architecture & Input Modes
 
-`ToleranceBandBoolean` (`mesh_ops/ToleranceBandBoolean.cs`, `namespace g3`) is a **pure standalone consumer** of `ExactMeshPartition` and `gs.MeshMiteredOffset`. It makes **zero modifications** to `ExactMeshPartition.cs` or `math/ExactIntervals.cs`.
+`ToleranceBandBoolean` (`mesh_ops/ToleranceBandBoolean.cs`, `namespace g3`) is a standalone consumer of `ExactMeshPartition` and `gs.MeshMiteredOffset` (using `ExactInterval.AddNonNegative` in `math/ExactIntervals.cs`, and enrolled in `.editorconfig` exact-code rules `RS0030` and `G3E0001–G3E0003`).
 
 ### Two Input Modes (`ToleranceSolid`)
 
 1. **Caller-Supplied Envelopes (`new ToleranceSolid(DMesh3 inner, DMesh3 outer)` & `ToleranceSolid.ExactDatum(DMesh3 solid)`):**
-   - Zero mitered-offset overhead (`PhaseMilliseconds["offset_ms"] == 0`).
+   - Zero mitered-offset overhead (`PhaseMilliseconds["offset_ms"] == 0`, `Counts["offset_solids"] == 0`).
    - Supports analytic envelopes, precomputed/simplified CAD envelopes, empty inner core (`inner == null`), and exact zero-tolerance datums (`ReferenceEquals(inner, outer)`, fed once into the arrangement).
    - Works immediately at full speed regardless of `#2080`.
-2. **Automatic Surface-Profile Envelopes (`ToleranceSolid.FromNominal(DMesh3 nominal, double tolerance, double miterLimit = 4.0)`):**
+2. **Automatic Conservative Surface-Profile Envelopes (`ToleranceSolid.FromNominal(DMesh3 nominal, double tolerance, double miterLimit = 4.0)`):**
    - Calls `MeshMiteredOffset` (`Outward` and `Inward`) cleanly separated in Phase 1 (`PhaseMilliseconds["offset_ms"]`), forwarding `SafeRounding`, `MaxPieces`, and `Cancellation`.
-   - When `Inward` returns `OffsetStatus.Empty` (thin part consumed by tolerance), sets `S^- = empty` seamlessly. When `tolerance == 0.0`, delegates directly to `ExactDatum`.
+   - **Conservative dyadic padding ($9/8 \cdot \tau = 1.125 \cdot \tau$):** `MeshMiteredOffset` constructs offset plane intersections in floating point and applies `SafeRounding` (up to `min(1e-5 * diag, 0.05 * d)` in work and world frames), verifying every output vertex lies at distance $\ge 0.90\,d$ from `nominal`. To ensure the materialized outer and inner meshes genuinely enclose the $\pm\tau$ surface-profile zone despite plane-intersection and rounding error (e.g., on sharp needle tetrahedra), `TryBuildMiteredEnvelopes` requests the exact binary64 dyadic distance $d_{\text{pad}} = (9/8)\tau = 1.125\,\tau$, whose verified lower bound $0.90\,d_{\text{pad}} = 1.0125\,\tau > \tau$ strictly encloses $\pm\tau$ when `SafeRounding = true` while remaining **bit-exact under $2^k$ scaling**.
+   - When `Inward` returns `OffsetStatus.Empty` (thin part consumed by tolerance), sets `S^- = empty` seamlessly. When `tolerance == 0.0`, delegates directly to `ExactDatum` (ignoring unused `miterLimit`).
    - Also provides `ToleranceSolid.TryBuildMiteredEnvelopes(...)` so callers evaluating multiple expressions over the same parts can materialize mitered envelopes once and pass them as explicit envelopes.
-   - Because offset generation is cleanly isolated behind `MeshMiteredOffset`, any improvement from `#2080` drops straight in with zero changes to `ToleranceBandBoolean`.
 
 ---
 
-## 4. Exact 3-Valued Supervaluation & Deterministic Kleene $K_3$ Fallback Cap
+## 4. Exact 3-Valued Supervaluation, Memoization & Deterministic Kleene $K_3$ Fallback
 
 In Phase 2, all active inner/outer meshes are passed to a single `ExactMeshPartition` with `Rule = PartitionMaterialRule.Custom`. For each 3D arrangement cell with exact integer winding vector $w$, solid $i$ has 3-valued state:
 
@@ -81,26 +85,15 @@ In Phase 2, all active inner/outer meshes are passed to a single `ExactMeshParti
 
 ### Exact Envelope Containment Detection
 
-If any 3D arrangement cell has $w[\text{in}_i] > 0$ and $w[\text{out}_i] \le 0$, that cell is an exact volumetric witness that $S_i^- \setminus S_i^+ \neq \emptyset$. With `VerifyEnvelopeContainment = true` (default), `Compute()` refuses the invalid envelopes with `ToleranceBandStatus.EnvelopeViolation` and reports `Counts["envelope_violation_cells"]`.
+If any 3D arrangement cell has $w[\text{in}_i] > 0$ and $w[\text{out}_i] \le 0$, that cell is an exact volumetric witness that $S_i^- \setminus S_i^+ \neq \emptyset$. With `VerifyEnvelopeContainment = true` (default), `Compute()` refuses the invalid envelopes with `ToleranceBandStatus.EnvelopeViolation` and reports `Counts["envelope_violation_cells"]`. When `VerifyEnvelopeContainment = false`, such cells are conservatively classified as `Uncertain` (never `True`).
 
-### Supervaluation vs. Kleene $K_3$
+### Supervaluation, Memoization, Short-Circuiting & Work Budgets
 
-Let $U = \{i \in \text{Referenced}(F) : \sigma_i = \text{Uncertain}\}$ be the set of simultaneously uncertain referenced inputs at a cell.
+Let $U = \{i \in \text{Referenced}(F) : \sigma_i = \text{Uncertain}\}$ be the set of simultaneously uncertain referenced inputs at a cell. (Opaque `ToleranceBooleanExpr.Custom(Func<bool[], bool>)` predicates always treat all $N$ inputs as referenced so omitted indices can never break soundness.)
 
-- **Kleene $K_3$** (`ToleranceEvaluationMode.Kleene3`): evaluates the expression tree in $O(|E|)$ using Kleene strong 3-valued operators (`Not`, `Or`, `And`, `Difference`, `Xor`). It is pointwise exact on read-once and unate expressions, but suffers syntactic interval dependency on mixed-polarity repeated operands (e.g., `A XOR A` yields `Uncertain` across $A$'s entire band, `(A \ B) U (A ∩ B)` loses certainty where $B$ is uncertain, and `(A \ B) U (B ∩ C)` inflates uncertainty volume by `1.3285×`).
-- **Pointwise Supervaluation** (`ToleranceEvaluationMode.Supervaluation`, default): enumerates the $2^{|U|}$ concrete boolean assignments over $U$ (fixing definite inputs), with early exit as soon as both `true` and `false` are observed:
-  - All assignments `true` $\implies$ `MaterialCertain` (`1`),
-  - All assignments `false` $\implies$ `MaterialDefiniteOut` (`0`),
-  - Both observed $\implies$ `MaterialUncertain` (`2`).
-
-Supervaluation is **pointwise exact** for every boolean function $F$ — both expression trees and opaque `Func<bool[], bool>` custom predicates — completely eliminating syntactic dependency (`A XOR A` produces exact zero uncertainty; `(A \ B) U (A ∩ B)` matches `A` identically).
-
-### Deterministic Kleene $K_3$ Fallback Cap & Soundness Proof
-
-To prevent exponential worst-case callback cost when many tolerance bands overlap simultaneously at one point, `MaxSupervaluationUncertainInputs` (default `10`, valid range `[0, 20]`) enforces a deterministic per-cell cap:
-
-- If $|U| \le K$, run exact $2^{|U|}$ supervaluation (at most $2^{10} = 1024$ cheap boolean evaluations per cell, usually early-exiting in 2–4 calls).
-- If $|U| > K$, fall back deterministically to `Expression.EvalKleene(kStates)` (exact $O(|E|)$ Kleene $K_3$ for expression trees, conservative `Uncertain` for opaque `Custom` predicates) and increment `Counts["kleene_fallback_cells"]`.
+- **Cell-state memoization:** Because `ExactMeshPartition` invokes `MaterialOf` per piece side, many evaluations share the same 3-valued state vector over referenced inputs. `Compute()` memoizes results keyed by the packed 3-valued vector (`ulong` for $\le 32$ referenced inputs, structural `byte[]` fallback above 32), eliminating redundant re-evaluations (`Counts["material_cache_hits"]`).
+- **Kleene $K_3$ pre-check & extreme-corner probe:** On a cache miss with $|U| > 0$, `Compute()` first evaluates $k = E_{K_3}(\sigma)$ in $O(|E|)$. Whenever $k \in \{\text{True}, \text{False}\}$, Kleene soundness guarantees every completion agrees and returns immediately. When $k = \text{Uncertain}$ and `EvaluationMode == Supervaluation`, it probes the extreme assignments `mask = 0` (all false) and `mask = 2^{|U|} - 1` (all true) first—so monotone expressions exit in 2 evaluations instead of $2^{|U|}$—before scanning the remaining assignments with early exit as soon as both `true` and `false` occur.
+- **Deterministic per-cell and total budgets:** `MaxSupervaluationUncertainInputs` (default `10`, valid range `[0, 20]`) caps $|U|$ per cell, and `MaxSupervaluationEvaluations` (default `1,000,000`, `0` = unlimited) bounds total concrete evaluations across the entire partition. Exceeding either cap falls back deterministically and soundly to $E_{K_3}(\sigma)$ and increments `Counts["kleene_fallback_cells"]`.
 
 **Theorem (Soundness of Kleene Fallback):** In the information ordering $\text{Uncertain} \sqsubseteq \text{False}$ and $\text{Uncertain} \sqsubseteq \text{True}$, Kleene $K_3$ satisfies $E_{K_3}(\sigma) \sqsubseteq E_{\text{SV}}(\sigma)$ for every formula $E$ and partial assignment $\sigma \in \{0, U, 1\}^N$ (Kleene 1952): whenever $E_{K_3}(\sigma) \in \{0, 1\}$, every total completion $x \sqsupseteq \sigma$ evaluates to the same value. For opaque `Custom` predicates with $|U| > 0$, returning $\text{Uncertain}$ trivially satisfies $\text{Uncertain} \sqsubseteq E_{\text{SV}}(\sigma)$. Therefore, fallback can only promote a cell from `Certain` or `DefiniteOut` into `UncertainBand`; it can **never** violate $C \subseteq F(S_1, \dots, S_N) \subseteq P$.
 
@@ -109,34 +102,22 @@ To prevent exponential worst-case callback cost when many tolerance bands overla
 ## 5. Certified Volume Enclosures & 2-Manifold `PossibleMesh` Extraction
 
 - **Outward-Rounded Volume Enclosures (Zero `Math.BitIncrement`, `net48`-Safe):**
-  `ExactMeshPartition.ExactMaterialVolumes` supplies certified exact unrounded enclosures `CertainVolume` ($[c_{\text{lo}}, c_{\text{hi}}]$) and `UncertainVolume` ($[u_{\text{lo}}, u_{\text{hi}}]$). Because $P = C \sqcup U$ is a disjoint union of exact cells, `PossibleVolume` is computed via internal `ExactInterval` addition:
+  `ExactMeshPartition.ExactMaterialVolumes` supplies certified exact unrounded enclosures `CertainVolume` ($[c_{\text{lo}}, c_{\text{hi}}]$) and `UncertainVolume` ($[u_{\text{lo}}, u_{\text{hi}}]$). Because $P = C \sqcup U$ is a disjoint union of exact cells, `PossibleVolume` is computed via `ExactInterval.AddNonNegative` (`math/ExactIntervals.cs`):
 
-  $$\text{sum} = [c_{\text{lo}}, c_{\text{hi}}] \oplus [u_{\text{lo}}, u_{\text{hi}}] = [\operatorname{Down}(\operatorname{fl}(c_{\text{lo}} + u_{\text{lo}})),\; \operatorname{Up}(\operatorname{fl}(c_{\text{hi}} + u_{\text{hi}}))]$$
+  $$\text{sum} = [c_{\text{lo}}, c_{\text{hi}}] \oplus [u_{\text{lo}}, u_{\text{hi}}] = [\max(c_{\text{lo}}, u_{\text{lo}}, \operatorname{Down}(\operatorname{fl}(c_{\text{lo}} + u_{\text{lo}}))),\; \operatorname{Up}(\operatorname{fl}(c_{\text{hi}} + u_{\text{hi}}))]$$
 
-  using Rump's binary64 `ExactInterval.Down` / `ExactInterval.Up` (`math/ExactIntervals.cs`, keeping `ExactInterval` internal and exposing public `MaterialVolumeInterval`), with lower bound clamped to $\max(0, c_{\text{lo}}, u_{\text{lo}}, \text{sum.Lo})$. Then `VolumeInterval = [CertainVolume.Lo, PossibleVolume.Hi]`. This uses zero `Math.BitIncrement`, compiles cleanly on `netstandard2.0` and `net48`, and is **bit-exact under $2^k$ scaling** (volumes scale by $2^{3k}$ bit-for-bit).
+  using Rump's binary64 `ExactInterval.Down` / `ExactInterval.Up` (preserving exact `[0, 0]` identity without widening), and `VolumeInterval = [CertainVolume.Lo, PossibleVolume.Hi]`. This uses zero `Math.BitIncrement`, compiles cleanly on `netstandard2.0` and `net48`, and is **bit-exact under $2^k$ scaling** (volumes scale by $2^{3k}$ bit-for-bit).
 - **Direct 2-Manifold `PossibleMesh` Extraction:**
-  Every triangle of `ExactMeshPartition.Complex` with `InterfaceMaterials[tid] == (Back, Front)` where `Front == 0` and `Back in {1, 2}` lies on $\partial P$ with outward normal. Self-contact edges (valence $> 2$) are paired radially using exact `ExactPredicates.Orient3d` / `Orient2d` and split at colliding midpoints (mirroring `ExactMeshPartition.ExtractMaterial`), producing a strictly closed, 2-manifold, finite `PossibleMesh` with zero extra boolean.
+  Every triangle of `ExactMeshPartition.Complex` with `InterfaceMaterials[tid] == (Back, Front)` where `Front == 0` and `Back in {1, 2}` lies on $\partial P$ with outward normal. Self-contact edges (valence $> 2$) are paired radially using exact `ExactPredicates.Orient3d` / `Orient2d` and split at colliding midpoints, producing a strictly closed, 2-manifold, finite `PossibleMesh` with zero extra boolean.
 
 ---
 
 ## 6. `#2080` Status & Pre-`#2080` Dual Benchmark Baseline
 
-`#2080` (`MeshMiteredOffset(Outward)` emitting 16×–19× unsimplified coplanar triangles) is tracked separately. Below is the measured pre-`#2080` dual baseline (recorded on the shared 2-vCPU Linux VM) produced by:
+`#2080` (`MeshMiteredOffset(Outward)` emitting 16×–19× unsimplified coplanar triangles) is tracked separately. Full dual-benchmark command and measured results (including the conservative `9/8` `FromNominal` padding) are maintained in [benchmarks/ToleranceBandBooleanBenchmark/README.md](../../benchmarks/ToleranceBandBooleanBenchmark/README.md):
 
 ```bash
 dotnet run --project benchmarks/ToleranceBandBooleanBenchmark -c Release -m:1 -p:BuildInParallel=false --disable-build-servers
 ```
 
-| Suite | Nominal Exact Partition | Caller-Supplied (overhead vs. nom) | End-to-End `FromNominal` pre-`#2080` (overhead vs. nom) | 200× Exact MC | Speedup vs. 200× MC (Caller / Miter) | Analytic Tightness (`Cert / True`) | Violations (C / M) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **`SuiteA_(AUB)\C`** (Box + 24-gon Cyl − Box, $\tau=0.12$) | 89.5 ms | **304.0 ms** (`3.4×` nom, 240 tris) | 4780.0 ms (`53.4×` nom, `off=4283`, `part=563`, 2062 tris) | 8648.0 ms | **28.4×** / 1.81× | **1.0000×** | **0 / 0** |
-| **`SuiteB_(A\B)U(B&C)`** (3 Boxes, mixed polarity, $\tau=0.15$) | 16.0 ms | **43.6 ms** (`2.7×` nom, 72 tris) | 776.0 ms (`48.5×` nom, `off=683`, `part=87`, 720 tris) | 2096.5 ms | **48.1×** / 2.70× | **1.0000×** (`K3=1.3285×`) | **0 / 0** |
-| **`SuiteC_PegInHole`** (`(P ∩ H) \ B`, 32-gon bore/peg) | 44.2 ms | **228.7 ms** (`5.2×` nom, 536 tris) | 14486.0 ms (`328.0×` nom, `off=12765`, `part=1466`, 4688 tris) | 11056.4 ms | **48.3×** / 0.76× | **1.0000×** | **0 / 0** |
-
-Key observations from this baseline:
-- **Overhead over a single nominal exact Boolean:** Caller-supplied envelopes cost only **2.7×–5.2×** a single nominal `ExactMeshPartition` (doubling $N \to 2N$ meshes in one arrangement) while beating 200× MC by **28.4×–48.3×**. By contrast, pre-`#2080` `FromNominal` costs **48.5×–328.0×** a nominal Boolean (slower than 200× MC on `SuiteC` at `0.76×`).
-- **Exact analytic tightness (`1.0000×` on all 3 suites):**
-  - `SuiteA`: Analytic extreme realizations `[360.0975, 488.4818]` == Certified `[360.0975, 488.4818]` (`1.0000×`; 200× MC only reached `[368.7321, 477.5389]`).
-  - `SuiteB`: Analytic `[568.8030, 708.0570]` (identical for both free surface-profile and exact 6-face axis-aligned box extrema) == Supervaluation `[568.8030, 708.0570]` (`1.0000×`), whereas Kleene $K_3$ inflates width to `1.3285×` (`185.0010` vs. `139.2540`) and 200× MC only reached `[587.1000, 686.7000]`.
-  - `SuiteC`: Closed-form regular 32-gon annular prism `[0.0000, 56.9178]` == Certified `[0.0000, 56.9178]` (`1.0000×`).
-- **Pre-`#2080` bottleneck quantified:** `MeshMiteredOffset` accounts for **88.0%–89.6%** of end-to-end `FromNominal` runtime (`4283/4780`, `683/776`, `12765/14486 ms`) and bloats partition input triangles **8.6×–10.0×** (`240 → 2062`, `72 → 720`, `536 → 4688`). Once `#2080` lands, re-running `ToleranceBandBooleanBenchmark` will measure the exact before/after gain on `FromNominal`.
+Note on `SuiteA` tightness: because `SuiteA` is monotone (`+A, +B, -C`), its reference range `[V_min, V_max]` is evaluated by running exact Booleans directly on the extreme explicit envelopes `(A^- U B^-) \ C^+` and `(A^+ U B^+) \ C^-`, so `1.0000×` tightness for the caller-supplied envelopes verifies exact equivalence against pairwise exact Booleans rather than an independent closed-form formula (whereas `SuiteB` and `SuiteC` compare against independent closed-form / slab-grid analytic formulas). For `FromNominal`, the conservative `9/8` offset padding intentionally widens the volume interval by `~1.125×` so every $\pm\tau$ realization is strictly enclosed despite `MeshMiteredOffset`'s rounding and plane-intersection error.
