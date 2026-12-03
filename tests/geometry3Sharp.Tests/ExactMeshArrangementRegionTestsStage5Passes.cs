@@ -684,36 +684,52 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void DisjointSheets1024_SparsePerPlaneStorage_BoundedAllocationAndSelfOverlapFallback()
         {
-            // 1,024 disjoint 4-triangle sheets on distinct planes (nM = 1024, nP = 1024, zero candidate pairs).
-            // Dense [nM, nP] tables alone allocate > 65 MiB (192 MiB at 2048 sheets); sparse per-plane storage stays O(nT).
-            List<DMesh3> sheets = MakeDisjointSheets(1024);
+            // 512 and 1,024 disjoint 4-triangle sheets on distinct planes (zero candidate pairs).
+            // Dense [nM, nP] tables grow quadratically (~4x from 512 to 1024 and > 65 MiB at 1024);
+            // sparse per-plane storage grows linearly (~2x) and stays well below 28 MiB.
+            List<DMesh3> sheets512 = MakeDisjointSheets(512);
+            List<DMesh3> sheets1024 = MakeDisjointSheets(1024);
             bool prevSerial = gParallel.SerialOnThisThread;
             gParallel.SerialOnThisThread = true;
             try {
-                // Warmup JIT on a small instance so measurement reflects arrangement allocations only.
-                var warm = new ExactMeshArrangement(MakeDisjointSheets(8)) {
+                // Warmup JIT on a small instance so measurements reflect arrangement allocations only.
+                var warm = new ExactMeshArrangement(MakeDisjointSheets(16)) {
                     SelfIntersections = true,
                     RegionClipping = true,
                     LinearCoplanarPairs = true
                 };
                 warm.Compute();
 
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                var arr = new ExactMeshArrangement(sheets) {
+                long before512 = GC.GetAllocatedBytesForCurrentThread();
+                var arr512 = new ExactMeshArrangement(sheets512) {
                     SelfIntersections = true,
                     RegionClipping = true,
                     LinearCoplanarPairs = true
                 };
-                arr.Compute();
-                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                arr512.Compute();
+                long alloc512 = GC.GetAllocatedBytesForCurrentThread() - before512;
 
-                Assert.True(arr.UsedLinearCoplanarPairs);
-                Assert.False(arr.HasActiveCoplanarPlanes);
-                Assert.Equal(0, arr.CandidatePairs);
-                Assert.Equal(0, arr.SelfIntersectingPairs);
-                Assert.Equal(1024 * 4, arr.Output.Count);
-                Assert.True(allocated < 28L * 1024 * 1024,
-                    $"Expected sparse per-plane allocation < 28 MiB for 1024 disjoint sheets, got {allocated / (1024.0 * 1024.0):F2} MiB");
+                long before1024 = GC.GetAllocatedBytesForCurrentThread();
+                var arr1024 = new ExactMeshArrangement(sheets1024) {
+                    SelfIntersections = true,
+                    RegionClipping = true,
+                    LinearCoplanarPairs = true
+                };
+                arr1024.Compute();
+                long alloc1024 = GC.GetAllocatedBytesForCurrentThread() - before1024;
+
+                Assert.True(arr512.UsedLinearCoplanarPairs);
+                Assert.True(arr1024.UsedLinearCoplanarPairs);
+                Assert.False(arr1024.HasActiveCoplanarPlanes);
+                Assert.Equal(0, arr1024.CandidatePairs);
+                Assert.Equal(0, arr1024.SelfIntersectingPairs);
+                Assert.Equal(1024 * 4, arr1024.Output.Count);
+                Assert.True(alloc512 > 0);
+                double growth = (double)alloc1024 / alloc512;
+                Assert.True(growth < 2.5,
+                    $"Expected near-linear allocation growth alloc(1024)/alloc(512) < 2.5, got {growth:F2} ({alloc512 / (1024.0 * 1024.0):F2} -> {alloc1024 / (1024.0 * 1024.0):F2} MiB)");
+                Assert.True(alloc1024 < 28L * 1024 * 1024,
+                    $"Expected sparse per-plane allocation < 28 MiB for 1024 disjoint sheets, got {alloc1024 / (1024.0 * 1024.0):F2} MiB");
             } finally {
                 gParallel.SerialOnThisThread = prevSerial;
             }
@@ -782,6 +798,50 @@ namespace geometry3Sharp.Tests
 
             ExactMeshBoolean res = AssertBitIdentical(inputs, Ops.Union, expectActive: true, checkStacks: true, label: "4x4 grid + slab Union");
             Assert.True(res.Result.IsClosed());
+        }
+
+        [Fact]
+        public void NonFiniteGridBox_CertifiedFallbackAndInvalidQueryBox_BitIdentical()
+        {
+            // Case (a): small box near origin with one top vertex nudged to x = double.Epsilon (sets grid unit = 2^-1074
+            // so its own z = 0 pieces have finite grid boxes ~1e223, validBox == true), paired with a larger box on z = 0
+            // whose grid coordinates overflow to +/-Infinity (tris_grid_box returns false -> CertifiedFallback).
+            // Kills skipping CertifiedFallback and treating a non-finite grid box as finite.
+            DMesh3 smallBox = FineBox(0, 0, 0, 1e-100, 1e-100, 1e-100, 3);
+            bool nudged = false;
+            foreach (int vid in smallBox.VertexIndices()) {
+                Vector3d p = smallBox.GetVertex(vid);
+                if (p.x == 0 && p.y == 0 && p.z > 0) {
+                    smallBox.SetVertex(vid, new Vector3d(double.Epsilon, p.y, p.z));
+                    nudged = true;
+                    break;
+                }
+            }
+            Assert.True(nudged);
+            DMesh3 largeBox = FineBox(-1, -1, 0, 1, 1, 1, 3);
+            var inputsA = new List<DMesh3> { smallBox, largeBox };
+            AssertBitIdentical(inputsA, Ops.Union, expectActive: true, checkStacks: true, label: "non-finite case (a) Union");
+            AssertBitIdentical(inputsA, Ops.Difference, expectActive: true, checkStacks: true, label: "non-finite case (a) Difference");
+
+            // Case (b): two unit-scale boxes overlapping on z = 0 plus a disjoint unit-scale tetrahedron with one vertex at
+            // x = double.Epsilon (grid unit = 2^-1074 -> both boxes' grid boxes and piece boxes overflow -> validBox == false).
+            // Kills skipping certified meshes when validBox == false.
+            var tet = new DMesh3();
+            int t0 = tet.AppendVertex(new Vector3d(double.Epsilon, 0, -2));
+            int t1 = tet.AppendVertex(new Vector3d(1, 0, -2));
+            int t2 = tet.AppendVertex(new Vector3d(0, 1, -2));
+            int t3 = tet.AppendVertex(new Vector3d(0, 0, -1));
+            tet.AppendTriangle(t0, t2, t1);
+            tet.AppendTriangle(t0, t1, t3);
+            tet.AppendTriangle(t1, t2, t3);
+            tet.AppendTriangle(t2, t0, t3);
+            Assert.True(tet.IsClosed());
+
+            DMesh3 bigA = FineBox(0, 0, 0, 2, 2, 1, 3);
+            DMesh3 bigB = FineBox(1, 0, 0, 3, 2, 1, 3);
+            var inputsB = new List<DMesh3> { bigA, bigB, tet };
+            AssertBitIdentical(inputsB, Ops.Union, expectActive: true, checkStacks: true, label: "non-finite case (b) Union");
+            AssertBitIdentical(inputsB, Ops.Difference, expectActive: true, checkStacks: true, label: "non-finite case (b) Difference");
         }
     }
 }

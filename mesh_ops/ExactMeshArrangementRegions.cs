@@ -1691,6 +1691,8 @@ namespace g3
             return axis_bounds_finite(x0, x1) && axis_bounds_finite(y0, y1) && axis_bounds_finite(z0, z1);
         }
 
+        // Defensive widening via ExactMeshBoolean.widened matches piece_box/tri_grid_box (input triangle corners
+        // have ApproxError == 0, so an unwidened mutant on these corners is benign).
         bool tris_grid_box(List<int> tris, out AxisAlignedBox3d gbox)
         {
             double x0 = double.PositiveInfinity, y0 = double.PositiveInfinity, z0 = double.PositiveInfinity;

@@ -260,6 +260,22 @@ static class Program
         }
     }
 
+    static bool TryParsePositiveIntList(string raw, out int[] values)
+    {
+        values = null;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        string[] parts = raw.Split(',');
+        var res = new int[parts.Length];
+        for (int i = 0; i < parts.Length; ++i) {
+            if (!int.TryParse(parts[i], out int v) || v < 1)
+                return false;
+            res[i] = v;
+        }
+        values = res;
+        return res.Length > 0;
+    }
+
     static int Main(string[] args)
     {
         int reps = 3;
@@ -279,17 +295,17 @@ static class Program
                 }
                 i++;
             } else if (args[i] == "--rings") {
-                if (i + 1 >= args.Length) {
-                    Console.Error.WriteLine("Error: --rings requires a comma-separated list of integers.");
+                if (i + 1 >= args.Length || !TryParsePositiveIntList(args[i + 1], out rings)) {
+                    Console.Error.WriteLine("Error: --rings requires a comma-separated list of integers >= 1.");
                     return 1;
                 }
-                rings = args[++i].Split(',').Select(int.Parse).ToArray();
+                i++;
             } else if (args[i] == "--grid") {
-                if (i + 1 >= args.Length) {
-                    Console.Error.WriteLine("Error: --grid requires a comma-separated list of integers.");
+                if (i + 1 >= args.Length || !TryParsePositiveIntList(args[i + 1], out grids)) {
+                    Console.Error.WriteLine("Error: --grid requires a comma-separated list of integers >= 1.");
                     return 1;
                 }
-                grids = args[++i].Split(',').Select(int.Parse).ToArray();
+                i++;
             } else if (args[i] == "--sheets") {
                 if (i + 1 >= args.Length || !int.TryParse(args[i + 1], out sheets) || sheets < 1) {
                     Console.Error.WriteLine("Error: --sheets must be an integer >= 1.");
