@@ -6,7 +6,7 @@ using gs;
 
 namespace geometry3Sharp.Tests
 {
-    // the fourth set of steps of the pipeline fuzzer (Brief B items 3 & 4):
+    // the fourth set of steps of the pipeline fuzzer (#1786):
     //   - BooleanVolumeCheck: volume plausibility for all Boolean steps (ExactBoolean, SolidBoolean, NearDegenerate*),
     //   - NearDegenerateTool / NearDegenerateExactBooleanStep / NearDegenerateSolidBooleanStep:
     //       0 = touching at 2^-k (k = 10..40), 1 = coplanar overlapping faces, 2 = copy rotated by a tiny angle,
@@ -16,12 +16,12 @@ namespace geometry3Sharp.Tests
     /// <summary>
     /// Scale-relative volume plausibility checks for Booleans on clean, positively oriented closed solids A and B:
     ///   - Union:        max(vol A, vol B) - tol <= vol(A u B) <= vol A + vol B + tol (never EmptyExact on positive solids)
-    ///   - Intersection: -tol <= vol(A n B) <= min(vol A, vol B) + tol (for A == B, equals vol A within tol; never EmptyExact)
+    ///   - Intersection: -tol <= vol(A n B) <= min(vol A, vol B) + tol (for A == B, equals vol A within tol; never EmptyExact when isSelf or mustIntersect)
     ///   - Difference:   max(0, vol A - vol B) - tol <= vol(A \ B) <= vol A + tol (empty only when vol A <= vol B + emptyTol; for A == B, must be empty)
     /// </summary>
     public static class BooleanVolumeCheck
     {
-        public static double Tolerance(DMesh3 a, DMesh3 b, double volA, double volB)
+        public static double Tolerance(DMesh3 a, DMesh3 b, double volA, double volB, double gridCell = 0)
         {
             AxisAlignedBox3d box = MeshRepairMetrics.TriangleBounds(a);
             box.Contain(MeshRepairMetrics.TriangleBounds(b));
@@ -29,12 +29,14 @@ namespace geometry3Sharp.Tests
             double maxAbs = Math.Max(box.Min.Abs.MaxAbs, box.Max.Abs.MaxAbs);
             double ulp = Math.Max(maxAbs, diag) * MathUtil.Epsilon;
             double areas = Invariance.Area(a) + Invariance.Area(b);
-            return 4.0 * (1e-5 * diag + 64.0 * ulp) * areas + 1e-9 * (Math.Abs(volA) + Math.Abs(volB));
+            double snap = Math.Max(0.0, gridCell);
+            return 4.0 * (1e-5 * diag + 64.0 * ulp + snap) * areas + 1e-9 * (Math.Abs(volA) + Math.Abs(volB));
         }
 
         // Pure floating-point divergence-theorem volume noise (without SafeRounding's 1e-5 * diag displacement term),
         // used when the pipeline reports EmptyExact so a thin sliver cannot be silently dropped as exact-empty.
-        public static double ExactVolumeNoise(DMesh3 a, DMesh3 b, double volA, double volB)
+        // Includes gridCell when SolidBooleanPipeline snapped inputs to a Grid retry before the exact stage.
+        public static double ExactVolumeNoise(DMesh3 a, DMesh3 b, double volA, double volB, double gridCell = 0)
         {
             AxisAlignedBox3d box = MeshRepairMetrics.TriangleBounds(a);
             box.Contain(MeshRepairMetrics.TriangleBounds(b));
@@ -42,23 +44,28 @@ namespace geometry3Sharp.Tests
             double maxAbs = Math.Max(box.Min.Abs.MaxAbs, box.Max.Abs.MaxAbs);
             double ulp = Math.Max(maxAbs, diag) * MathUtil.Epsilon;
             double areas = Invariance.Area(a) + Invariance.Area(b);
-            return 256.0 * ulp * areas + 1e-9 * (Math.Abs(volA) + Math.Abs(volB));
+            double snap = Math.Max(0.0, gridCell);
+            return (256.0 * ulp + 4.0 * snap) * areas + 1e-9 * (Math.Abs(volA) + Math.Abs(volB));
         }
 
         /// <summary>
         /// null when plausible, otherwise an error message describing the violated inequality.
         /// Set allowRoundingCollapse to false when the caller reports EmptyExact (the exact result itself is claimed empty, not collapsed by SafeRounding).
+        /// Pass gridCell when SolidBooleanPipeline used a Grid retry so snap displacement (~gridCell * areas) is included in the bound.
+        /// Set mustIntersect to true when the second operand is guaranteed to share positive 3D volume with the first (eg self or inward coplanar prism).
         /// </summary>
-        public static string Check(DMesh3 a, DMesh3 b, ExactMeshBoolean.Operations op, DMesh3 result, bool isSelf = false, bool allowRoundingCollapse = true)
+        public static string Check(
+            DMesh3 a, DMesh3 b, ExactMeshBoolean.Operations op, DMesh3 result,
+            bool isSelf = false, bool allowRoundingCollapse = true, double gridCell = 0, bool mustIntersect = false)
         {
             double volA = Invariance.Volume(a), volB = Invariance.Volume(b);
             if (!(volA > 0) || !(volB > 0) || double.IsInfinity(volA) || double.IsInfinity(volB))
                 return null;
-            double tol = Tolerance(a, b, volA, volB);
+            double tol = Tolerance(a, b, volA, volB, gridCell);
             bool empty = result == null || result.TriangleCount == 0;
 
             if (empty) {
-                double emptyTol = allowRoundingCollapse ? tol : ExactVolumeNoise(a, b, volA, volB);
+                double emptyTol = allowRoundingCollapse ? tol : ExactVolumeNoise(a, b, volA, volB, gridCell);
                 switch (op) {
                     case ExactMeshBoolean.Operations.Union:
                         if (!allowRoundingCollapse || Math.Max(volA, volB) > emptyTol)
@@ -71,6 +78,8 @@ namespace geometry3Sharp.Tests
                     case ExactMeshBoolean.Operations.Intersection:
                         if (isSelf && (!allowRoundingCollapse || volA > emptyTol))
                             return FormattableString.Invariant($"Self-intersection returned empty (volA={volA:G6}, emptyTol={emptyTol:G3}, allowRoundingCollapse={allowRoundingCollapse})");
+                        if (!isSelf && mustIntersect && !allowRoundingCollapse && gridCell == 0)
+                            return FormattableString.Invariant($"Intersection returned EmptyExact on a penetrating operand (volA={volA:G6}, volB={volB:G6})");
                         return null;
                     default:
                         return null;
@@ -115,8 +124,8 @@ namespace geometry3Sharp.Tests
     }
 
     /// <summary>
-    /// Procedural near-degenerate second operands for Booleans (Brief B item 3), all scale-relative so 2^k invariance holds:
-    ///   0: touching / grazing at 2^-k (k = 10..40) of extent (both +gap and -gap)
+    /// Procedural near-degenerate second operands for Booleans (#1786), all scale-relative so 2^k invariance holds:
+    ///   0: touching / grazing at 2^-k (k = 10..40) of extent (both +gap and -gap; labelled rounded-coplanar when gap falls below coordinate ulp)
     ///   1: coplanar overlapping faces (axis-aligned shared bounding face or exact prism on a triangle of m)
     ///   2: copy of m rotated by a tiny angle (2^-10 .. 2^-29 degrees) about its center
     ///   3: clean closed sliver wedge / thin slab crossing m (thickness 2^-10 .. 2^-22 of extent)
@@ -126,9 +135,13 @@ namespace geometry3Sharp.Tests
     {
         internal const int ModeCount = 5;
 
-        internal static DMesh3 Make(DMesh3 m, Random rng, out bool isSelf, out string kind)
+        internal static DMesh3 Make(DMesh3 m, Random rng, out bool isSelf, out string kind) =>
+            Make(m, rng, out isSelf, out _, out kind);
+
+        internal static DMesh3 Make(DMesh3 m, Random rng, out bool isSelf, out bool mustIntersect, out string kind)
         {
             isSelf = false;
+            mustIntersect = false;
             int mode = rng.Next(ModeCount);
             AxisAlignedBox3d a = MeshRepairMetrics.TriangleBounds(m);
             double e = a.MaxDim;
@@ -151,23 +164,26 @@ namespace geometry3Sharp.Tests
                             hi[c] = a.Center[c] + 0.2 * e;
                         }
                     }
+                    double refFace = hiSide ? a.Max[axis] : a.Min[axis];
+                    double face = hiSide ? refFace + (penetrate ? -gap : gap) : refFace + (penetrate ? gap : -gap);
                     if (hiSide) {
-                        double face = a.Max[axis] + (penetrate ? -gap : gap);
                         lo[axis] = face;
                         hi[axis] = face + depth;
                     } else {
-                        double face = a.Min[axis] + (penetrate ? gap : -gap);
                         hi[axis] = face;
                         lo[axis] = face - depth;
                     }
-                    kind = "touching-2^-" + k + (penetrate ? "-in" : "-out");
+                    kind = face == refFace
+                        ? "touching-2^-" + k + "-rounded-coplanar"
+                        : "touching-2^-" + k + (penetrate ? "-in" : "-out");
                     return BooleanFuzzShapes.Box(lo, hi);
                 }
                 case 1: {
                     bool useTriPrism = rng.Next(2) == 0;
                     if (useTriPrism) {
-                        DMesh3 prism = MakeCoplanarTrianglePrism(m, rng, e);
+                        DMesh3 prism = MakeCoplanarTrianglePrism(m, rng, e, out bool inwardPrism);
                         if (prism != null) {
+                            mustIntersect = inwardPrism;
                             kind = "coplanar-tri-prism";
                             return prism;
                         }
@@ -217,6 +233,7 @@ namespace geometry3Sharp.Tests
                 }
                 default: {
                     isSelf = true;
+                    mustIntersect = true;
                     kind = "self";
                     if (m.TriangleCount > 2000) return null;
                     return new DMesh3(m);
@@ -225,8 +242,9 @@ namespace geometry3Sharp.Tests
         }
 
         // Clean closed triangular prism sharing exact base vertices (p0, p1, p2) with a seeded triangle of m
-        static DMesh3 MakeCoplanarTrianglePrism(DMesh3 m, Random rng, double extent)
+        static DMesh3 MakeCoplanarTrianglePrism(DMesh3 m, Random rng, double extent, out bool inward)
         {
+            inward = false;
             int[] tids = m.TriangleIndices().ToArray();
             if (tids.Length == 0) return null;
             int start = rng.Next(tids.Length);
@@ -262,6 +280,7 @@ namespace geometry3Sharp.Tests
                     prism.AppendTriangle(b1, t2, b2); prism.AppendTriangle(b1, t1, t2);
                     prism.AppendTriangle(b2, t0, b0); prism.AppendTriangle(b2, t2, t0);
                 }
+                inward = !outward;
                 return prism;
             }
             return null;
@@ -295,30 +314,153 @@ namespace geometry3Sharp.Tests
         }
     }
 
+    internal struct ExactBooleanOutcome
+    {
+        public bool Ok;
+        public ExactMeshBoolean.BooleanStatus Status;
+        public string Error;
+        public DMesh3 Result;
+        public bool RoundingClean;
+        public int Contacts;
+    }
+
+    internal struct SolidBooleanOutcome
+    {
+        public bool Ok;
+        public SolidBooleanPipeline.PipelineStatus Status;
+        public ExactMeshBoolean.BooleanStatus BooleanStatus;
+        public string Error;
+        public SolidBooleanResultKind ResultKind;
+        public string NotCleanReason;
+        public double GridCell;
+        public DMesh3 Result;
+    }
+
+    /// <summary>
+    /// Shared contract evaluator for all four Boolean fuzzer steps (ExactBoolean, SolidBoolean, NearDegenerateExactBoolean,
+    /// NearDegenerateSolidBoolean): handles documented refusals, Grid-retry snap tolerance, and BooleanVolumeCheck.
+    /// </summary>
+    internal static class BooleanStepContract
+    {
+        internal static double GridSnapCell(SolidBooleanReport report)
+        {
+            if (report == null || report.Route == null || report.InputSnappedVertices <= 0) return 0;
+            double max = 0;
+            foreach (SolidBooleanRouteStep s in report.Route)
+                if (s.Name == "Grid" && s.Grid > max) max = s.Grid;
+            return max;
+        }
+
+        internal static ExactBooleanOutcome RunExact(DMesh3 m, DMesh3 tool, ExactMeshBoolean.Operations op, int maxPieces = 0)
+        {
+            var b = new ExactMeshBoolean(m, tool, op);
+            if (maxPieces > 0) b.MaxPieces = maxPieces;
+            bool ok = b.Compute();
+            return new ExactBooleanOutcome {
+                Ok = ok,
+                Status = b.Status,
+                Error = b.Error,
+                Result = b.Result,
+                RoundingClean = b.RoundingClean,
+                Contacts = b.Contacts
+            };
+        }
+
+        internal static SolidBooleanOutcome RunSolid(DMesh3 m, DMesh3 tool, ExactMeshBoolean.Operations op, int maxPieces = 0)
+        {
+            var p = new SolidBooleanPipeline(m, tool, op);
+            if (maxPieces > 0) p.ConfigureBoolean = b => b.MaxPieces = maxPieces;
+            bool ok = p.Compute();
+            return new SolidBooleanOutcome {
+                Ok = ok,
+                Status = p.Status,
+                BooleanStatus = p.BooleanStatus,
+                Error = p.Error,
+                ResultKind = p.Report != null ? p.Report.ResultKind : SolidBooleanResultKind.None,
+                NotCleanReason = p.Report != null ? p.Report.NotCleanReason : "",
+                GridCell = GridSnapCell(p.Report),
+                Result = p.Result
+            };
+        }
+
+        internal static FuzzStepResult EvaluateExact(
+            DMesh3 m, DMesh3 tool, ExactMeshBoolean.Operations op, ExactBooleanOutcome o,
+            bool isSelf = false, bool mustIntersect = false, string label = "")
+        {
+            string prefix = string.IsNullOrEmpty(label) ? "" : label + " ";
+            if (!o.Ok) {
+                if (o.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) return FuzzStepResult.Skip();
+                return FuzzStepResult.Fail(prefix + op + ": status " + o.Status + " " + o.Error);
+            }
+            string volErr = BooleanVolumeCheck.Check(m, tool, op, o.Result, isSelf, allowRoundingCollapse: true, gridCell: 0, mustIntersect: mustIntersect);
+            if (volErr != null) return FuzzStepResult.Fail(prefix + volErr);
+            if (o.Result == null || o.Result.TriangleCount == 0) return FuzzStepResult.Skip();
+            // (RoundingClean: the rounded result has no intersection, degenerate triangle or false contact; it exempts the contacts where solids
+            // touch, which NotCleanReason counts as self-intersections, and says nothing about the orientation: see its doc)
+            bool solid = o.RoundingClean && o.Contacts == 0 && MeshRobustRepair.NotCleanReason(o.Result, false) != "inside-out components";
+            return new FuzzStepResult { Mesh = o.Result, Keeps = true, Solid = solid };
+        }
+
+        internal static FuzzStepResult EvaluateSolid(
+            DMesh3 m, DMesh3 tool, ExactMeshBoolean.Operations op, SolidBooleanOutcome o,
+            bool isSelf = false, bool mustIntersect = false, string label = "")
+        {
+            string prefix = string.IsNullOrEmpty(label) ? "" : label + " ";
+            if (!o.Ok) {
+                if (o.Status == SolidBooleanPipeline.PipelineStatus.BooleanFailed
+                    && (o.BooleanStatus == ExactMeshBoolean.BooleanStatus.BudgetExceeded
+                        || o.BooleanStatus == ExactMeshBoolean.BooleanStatus.RoundingNotClean))
+                    return FuzzStepResult.Skip();
+                return FuzzStepResult.Fail(prefix + op + ": status " + o.Status + " (" + o.BooleanStatus + ") " + o.Error);
+            }
+            switch (o.ResultKind) {
+                case SolidBooleanResultKind.Solid: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, o.Result, isSelf, allowRoundingCollapse: true, gridCell: o.GridCell, mustIntersect: mustIntersect);
+                    if (volErr != null) return FuzzStepResult.Fail(prefix + volErr);
+                    return new FuzzStepResult { Mesh = o.Result, Keeps = true, Solid = true };
+                }
+                case SolidBooleanResultKind.SolidWithContacts: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, o.Result, isSelf, allowRoundingCollapse: true, gridCell: o.GridCell, mustIntersect: mustIntersect);
+                    if (volErr != null) return FuzzStepResult.Fail(prefix + volErr);
+                    return new FuzzStepResult { Mesh = o.Result, Keeps = true };
+                }
+                case SolidBooleanResultKind.SolidNotClean when MeshRobustRepair.NotCleanReasons(o.Result) == "inside-out components": {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, o.Result, isSelf, allowRoundingCollapse: true, gridCell: o.GridCell, mustIntersect: mustIntersect);
+                    if (volErr != null) return FuzzStepResult.Fail(prefix + volErr);
+                    return new FuzzStepResult { Mesh = o.Result, Keeps = true };
+                }
+                case SolidBooleanResultKind.EmptyExact: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf, allowRoundingCollapse: false, gridCell: o.GridCell, mustIntersect: mustIntersect);
+                    if (volErr != null) return FuzzStepResult.Fail(prefix + volErr);
+                    return FuzzStepResult.Skip();
+                }
+                case SolidBooleanResultKind.EmptyAfterRounding: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf, allowRoundingCollapse: true, gridCell: o.GridCell, mustIntersect: mustIntersect);
+                    if (volErr != null) return FuzzStepResult.Fail(prefix + volErr);
+                    return FuzzStepResult.Skip();
+                }
+                default:
+                    return FuzzStepResult.Fail(prefix + op + ": " + o.ResultKind + " (" + o.NotCleanReason + ")");
+            }
+        }
+    }
+
     /// <summary>
     /// ExactMeshBoolean against a near-degenerate second operand (NearDegenerateTool: touching at 2^-k, coplanar overlapping faces,
     /// tiny-angle rotated copy, slivers, self-Boolean) with BooleanVolumeCheck. Runs in Similarity.All() frames as well.
     /// </summary>
     public sealed class NearDegenerateExactBooleanStep : PipelineStep
     {
+        internal Func<DMesh3, DMesh3, ExactMeshBoolean.Operations, ExactBooleanOutcome> ComputeForTests;
         public override string Name => "NearDegenerateExactBoolean";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
             if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
-            DMesh3 tool = NearDegenerateTool.Make(m, rng, out bool isSelf, out string kind);
+            DMesh3 tool = NearDegenerateTool.Make(m, rng, out bool isSelf, out bool mustIntersect, out string kind);
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
             if (tool == null || !BooleanTool.Applies(tool)) return FuzzStepResult.Skip();
-            var b = new ExactMeshBoolean(m, tool, op) { MaxPieces = 150000 };
-            bool ok = b.Compute();
-            if (!ok) {
-                if (b.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) return FuzzStepResult.Skip();
-                return FuzzStepResult.Fail(kind + " " + op + ": status " + b.Status + " " + b.Error);
-            }
-            string volErr = BooleanVolumeCheck.Check(m, tool, op, b.Result, isSelf);
-            if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
-            if (b.Result == null || b.Result.TriangleCount == 0) return FuzzStepResult.Skip();
-            bool solid = b.RoundingClean && b.Contacts == 0 && MeshRobustRepair.NotCleanReason(b.Result, false) != "inside-out components";
-            return new FuzzStepResult { Mesh = b.Result, Keeps = true, Solid = solid };
+            ExactBooleanOutcome o = ComputeForTests != null ? ComputeForTests(m, tool, op) : BooleanStepContract.RunExact(m, tool, op, maxPieces: 150000);
+            return BooleanStepContract.EvaluateExact(m, tool, op, o, isSelf, mustIntersect, kind);
         }
     }
 
@@ -328,55 +470,21 @@ namespace geometry3Sharp.Tests
     /// </summary>
     public sealed class NearDegenerateSolidBooleanStep : PipelineStep
     {
+        internal Func<DMesh3, DMesh3, ExactMeshBoolean.Operations, SolidBooleanOutcome> ComputeForTests;
         public override string Name => "NearDegenerateSolidBoolean";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
             if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
-            DMesh3 tool = NearDegenerateTool.Make(m, rng, out bool isSelf, out string kind);
+            DMesh3 tool = NearDegenerateTool.Make(m, rng, out bool isSelf, out bool mustIntersect, out string kind);
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
             if (tool == null || !BooleanTool.Applies(tool)) return FuzzStepResult.Skip();
-            var p = new SolidBooleanPipeline(m, tool, op) { ConfigureBoolean = b => b.MaxPieces = 150000 };
-            if (!p.Compute()) {
-                if (p.Status == SolidBooleanPipeline.PipelineStatus.BooleanFailed
-                    && (p.BooleanStatus == ExactMeshBoolean.BooleanStatus.BudgetExceeded
-                        || p.BooleanStatus == ExactMeshBoolean.BooleanStatus.RoundingNotClean))
-                    return FuzzStepResult.Skip();
-                return FuzzStepResult.Fail(kind + " " + op + ": status " + p.Status + " (" + p.BooleanStatus + ") " + p.Error);
-            }
-            switch (p.Report.ResultKind) {
-                case SolidBooleanResultKind.Solid: {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, p.Result, isSelf);
-                    if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
-                    return new FuzzStepResult { Mesh = p.Result, Keeps = true, Solid = true };
-                }
-                case SolidBooleanResultKind.SolidWithContacts: {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, p.Result, isSelf);
-                    if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
-                    return new FuzzStepResult { Mesh = p.Result, Keeps = true };
-                }
-                case SolidBooleanResultKind.SolidNotClean when MeshRobustRepair.NotCleanReasons(p.Result) == "inside-out components": {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, p.Result, isSelf);
-                    if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
-                    return new FuzzStepResult { Mesh = p.Result, Keeps = true };
-                }
-                case SolidBooleanResultKind.EmptyExact: {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf, allowRoundingCollapse: false);
-                    if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
-                    return FuzzStepResult.Skip();
-                }
-                case SolidBooleanResultKind.EmptyAfterRounding: {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf, allowRoundingCollapse: true);
-                    if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
-                    return FuzzStepResult.Skip();
-                }
-                default:
-                    return FuzzStepResult.Fail(kind + " " + op + ": " + p.Report.ResultKind + " (" + p.Report.NotCleanReason + ")");
-            }
+            SolidBooleanOutcome o = ComputeForTests != null ? ComputeForTests(m, tool, op) : BooleanStepContract.RunSolid(m, tool, op, maxPieces: 150000);
+            return BooleanStepContract.EvaluateSolid(m, tool, op, o, isSelf, mustIntersect, kind);
         }
     }
 
     /// <summary>
-    /// Translates the solid to the UTM far offset (632117.25, 5712043.5, 113.75) (Brief B item 3: far offset 5712043.5) so all subsequent
+    /// Translates the solid to the UTM far offset (632117.25, 5712043.5, 113.75) (#1786) so all subsequent
     /// operations in the chain run at large coordinates. RunsInFrames is false because the step itself sets an absolute coordinate frame.
     /// </summary>
     public sealed class FarOffsetStep : PipelineStep

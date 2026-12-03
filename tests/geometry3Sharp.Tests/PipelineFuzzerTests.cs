@@ -77,12 +77,12 @@ namespace geometry3Sharp.Tests
             }
         }
 
-        // PR-tier smoke set of long chains (10-15 steps over AllSteps, <= 3 s each): together they execute every step of FourthSteps
+        // PR-tier smoke set of long chains (10-15 steps over AllSteps, <= 1 s each): together they execute every step of FourthSteps
         // (NearDegenerateExactBoolean, NearDegenerateSolidBoolean, FarOffset) inside multi-step pipelines
         public static IEnumerable<object[]> LongSmokeSeeds() => new[] {
             new object[] { 400002, "FarOffset,NearDegenerateSolidBoolean" },
-            new object[] { 400014, "FarOffset,NearDegenerateExactBoolean" },
-            new object[] { 400033, "NearDegenerateExactBoolean" }
+            new object[] { 400033, "NearDegenerateExactBoolean" },
+            new object[] { 400503, "FarOffset,NearDegenerateExactBoolean,NearDegenerateSolidBoolean" }
         };
 
         [Theory]
@@ -159,10 +159,10 @@ namespace geometry3Sharp.Tests
             Assert.True(ran >= 500 && ranExtended >= 200, seeds + ": only " + ran + " + " + ranExtended + " chains in " + wall.Elapsed);
         }
 
-        // Nightly long chains (Brief B items 2-4): 10 to 30 steps over AllSteps (including near-degenerate Booleans with volume plausibility checks
+        // Nightly long chains (#1786): 10 to 30 steps over AllSteps (including near-degenerate Booleans with volume plausibility checks
         // and FarOffset 5712043.5). Uses NightlySeeds.LongRange(baseSeed) so every night tests new seeds within a 15-minute cap.
-        // Findings so far: #2134 (PolyhedralGeodesicDistance 217 s before WindowLimit at UTM 5712043.5, seed 1001515);
-        // #2135 (MeshRobustRepair 21.1 s on 514-tri rotated open patch at UTM 5712043.5, seed 1001506).
+        // Open-issue ratchet (PipelineFuzzer.KnownFindings): #2134 (Geodesic >20 s before WindowLimit at UTM, seed 1001515) and
+        // #2135 (RobustRepair >20 s on rotated/UTM open patch, seed 1001506) are logged without failing or shrinking; remove once closed.
         [Fact]
         [Trait("Category", "Nightly")]
         public void Nightly_LongChainsOfTheDay()
@@ -173,16 +173,26 @@ namespace geometry3Sharp.Tests
                 + "; repeat with " + NightlySeeds.OverrideVariable + "=" + baseSeed + ")";
             output.WriteLine(seeds);
             var failures = new List<string>();
+            var knownHits = new List<string>();
             var wall = System.Diagnostics.Stopwatch.StartNew();
             int ran = 0;
             for (int seed = longFirst; seed < longFirst + longCount && wall.Elapsed.TotalMinutes < 15; ++seed, ++ran) {
                 PipelineChain chain = PipelineFuzzer.GenerateLong(seed);
                 var options = new PipelineOptions { InvarianceRate = 0.25 };
                 PipelineFailure f = PipelineFuzzer.Run(chain, options);
-                if (f != null) failures.Add("seed " + seed + ": " + PipelineFuzzer.Report(chain, f, options));
+                if (f != null) {
+                    PipelineKnownFinding known = PipelineFuzzer.MatchKnownFinding(chain, f);
+                    if (known != null) {
+                        string note = "known " + known.Issue + " at seed " + seed + ": " + f;
+                        knownHits.Add(note);
+                        output.WriteLine(note);
+                    } else {
+                        failures.Add("seed " + seed + ": " + PipelineFuzzer.Report(chain, f, options));
+                    }
+                }
             }
-            output.WriteLine(ran + " long chains (10-30 steps) in " + wall.Elapsed);
-            Assert.True(failures.Count == 0, seeds + ": " + failures.Count + " failing long chains of " + ran + ":\n" + string.Join("\n", failures));
+            output.WriteLine(ran + " long chains (10-30 steps) in " + wall.Elapsed + " (" + knownHits.Count + " known ratchet hits)");
+            Assert.True(failures.Count == 0, seeds + ": " + failures.Count + " new failing long chains of " + ran + " (" + knownHits.Count + " known):\n" + string.Join("\n", failures));
             Assert.True(ran >= 30, seeds + ": only " + ran + " long chains in " + wall.Elapsed);
         }
 
@@ -401,9 +411,10 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void SlowSkippedOrFramedStep_FailsTimeBudget()
         {
-            // A refused/skipped step that burns past StepSeconds must still report "time" (eg #2134: Geodesic returning WindowLimit after 217 s)
-            var slowSkip = new FaultStep("SlowSkip", (m, r) => { Thread.Sleep(60); return FuzzStepResult.Skip(); });
-            PipelineOptions o1 = With(slowSkip); o1.StepSeconds = 0.02;
+            // A refused/skipped step that burns past StepSeconds must still report "time" (eg #2134: Geodesic returning WindowLimit after 217 s).
+            // Use generous StepSeconds = 0.3 and 1 s sleep so a GC pause on the fast run never flakes the test.
+            var slowSkip = new FaultStep("SlowSkip", (m, r) => { Thread.Sleep(1000); return FuzzStepResult.Skip(); });
+            PipelineOptions o1 = With(slowSkip); o1.StepSeconds = 0.3;
             PipelineFailure f1 = RunFault(slowSkip, o1);
             Assert.NotNull(f1);
             Assert.Equal("time", f1.Kind);
@@ -412,11 +423,11 @@ namespace geometry3Sharp.Tests
 
             // A step that is fast at the origin but exceeds StepSeconds in a similarity frame must report "time" with that frame (eg #2135)
             var slowInUtm = new FaultStep("SlowInUtm", (m, r) => {
-                if (m.GetBounds().Center.Length > 1000) Thread.Sleep(60);
+                if (m.GetBounds().Center.Length > 1000) Thread.Sleep(1000);
                 return new FuzzStepResult { Mesh = new DMesh3(m), Keeps = true };
             });
             PipelineOptions o2 = With(slowInUtm);
-            o2.StepSeconds = 0.02; o2.Determinism = false;
+            o2.StepSeconds = 0.3; o2.Determinism = false;
             o2.ForcedFrame = Similarity.Utm.Name; o2.ForcedStep = "SlowInUtm";
             PipelineFailure f2 = RunFault(slowInUtm, o2);
             Assert.NotNull(f2);
@@ -526,7 +537,7 @@ namespace geometry3Sharp.Tests
             Assert.Contains("chain torus 8 3 | Smooth 1 | Big 2 | Smooth 3", report);
         }
 
-        // ------------------------------------------------------------------ the third set (Brief B step 1)
+        // ------------------------------------------------------------------ the third set (#1786)
         [Theory]
         [InlineData("box 1 0 | MiteredOffset 1")]
         [InlineData("box 1 0 | MiteredOffset 2")]
@@ -690,7 +701,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal("SimilarityTransform " + shiftSeed + " | FailsWhenShifted 4", string.Join(" | ", small3.Steps.Select(s => s.ToString())));
         }
 
-        // ------------------------------------------------------------------ the fourth set (Brief B items 2-4)
+        // ------------------------------------------------------------------ the fourth set (#1786)
         static string SubModeOf(string kind)
         {
             if (kind.StartsWith("touching-", StringComparison.Ordinal)) return "touching";
@@ -706,7 +717,7 @@ namespace geometry3Sharp.Tests
         [Theory]
         [InlineData("NearDegenerateExactBoolean")]
         [InlineData("NearDegenerateSolidBoolean")]
-        public void FourthSteps_NearDegenerateBooleans_CoverAllFiveOperandModes(string stepName)
+        public void FourthSteps_NearDegenerateBooleans_CoverAllSixOperandSubModes(string stepName)
         {
             // Cover all 6 near-degenerate sub-modes (touching 2^-k, coplanar-tri-prism, coplanar-box, tiny-rot, sliver, self) on box 1 0,
             // requiring a non-skipped run per sub-mode so none passes vacuously via empty Difference/Intersection
@@ -876,6 +887,157 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(f3);
             PipelineChain small3 = PipelineFuzzer.Shrink(chain3, f3, o3);
             Assert.Equal("NearDegenerateExactBoolean " + unionSeed + " | FailsWhenRefined 5", string.Join(" | ", small3.Steps.Select(s => s.ToString())));
+        }
+
+        [Fact]
+        public void BooleanSteps_EnforceVolumeCheck_GridTolerance_AndEmptyExact()
+        {
+            // Step-level mutation check: unhooking BooleanVolumeCheck from any of the four Boolean steps, or swapping
+            // allowRoundingCollapse between EmptyExact and EmptyAfterRounding, must fail this test.
+            DMesh3 box = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(1, 1, 0.6)); // vol = 0.6
+            DMesh3 bogusHuge = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(5, 5, 5)); // vol = 125
+
+            // 1. All four Boolean steps reject a bogus huge-volume result reported as Success / Solid
+            var exactStep = new ExactBooleanStep {
+                ComputeForTests = (m, t, op) => new ExactBooleanOutcome { Ok = true, Status = ExactMeshBoolean.BooleanStatus.Success, Result = bogusHuge, RoundingClean = true }
+            };
+            var solidStep = new SolidBooleanStep {
+                ComputeForTests = (m, t, op) => new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.Solid, Result = bogusHuge }
+            };
+            var nearExactStep = new NearDegenerateExactBooleanStep {
+                ComputeForTests = (m, t, op) => new ExactBooleanOutcome { Ok = true, Status = ExactMeshBoolean.BooleanStatus.Success, Result = bogusHuge, RoundingClean = true }
+            };
+            var nearSolidStep = new NearDegenerateSolidBooleanStep {
+                ComputeForTests = (m, t, op) => new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.Solid, Result = bogusHuge }
+            };
+            foreach (PipelineStep st in new PipelineStep[] { exactStep, solidStep, nearExactStep, nearSolidStep }) {
+                FuzzStepResult r = st.Run(box, new Random(1));
+                Assert.False(r.Skipped, st.Name + " should not skip on box");
+                Assert.True(r.Error != null, st.Name + " accepted a bogus 125x volume without failing");
+            }
+
+            // 2. Both SolidBoolean steps reject EmptyExact on a thin sliver for Union, but accept EmptyAfterRounding on the same sliver
+            DMesh3 sliver = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(1, 1, 1e-6)); // vol = 1e-6 << SafeRounding tol
+            int unionSeedPlain = Enumerable.Range(0, 50).First(sd => {
+                var r = new Random(sd);
+                BooleanTool.Make(sliver, r);
+                return BooleanTool.Operation(r) == ExactMeshBoolean.Operations.Union;
+            });
+            int unionSeedNear = Enumerable.Range(0, 100).First(sd => {
+                var r = new Random(sd);
+                DMesh3 t = NearDegenerateTool.Make(sliver, r, out _, out _);
+                return t != null && BooleanTool.Applies(t) && BooleanTool.Operation(r) == ExactMeshBoolean.Operations.Union;
+            });
+            foreach (var (step, seed) in new (PipelineStep, int)[] {
+                (new SolidBooleanStep {
+                    ComputeForTests = (m, t, op) => new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.EmptyExact }
+                }, unionSeedPlain),
+                (new NearDegenerateSolidBooleanStep {
+                    ComputeForTests = (m, t, op) => new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.EmptyExact }
+                }, unionSeedNear)
+            }) {
+                FuzzStepResult r = step.Run(sliver, new Random(seed));
+                Assert.True(r.Error != null, step.Name + " must reject EmptyExact on positive-volume Union sliver");
+            }
+            int selfUnionSeed = Enumerable.Range(0, 200).First(sd => {
+                var r = new Random(sd);
+                DMesh3 t = NearDegenerateTool.Make(sliver, r, out bool isSelf, out _);
+                return isSelf && t != null && BooleanTool.Applies(t) && BooleanTool.Operation(r) == ExactMeshBoolean.Operations.Union;
+            });
+            var roundedNearStep = new NearDegenerateSolidBooleanStep {
+                ComputeForTests = (m, t, op) => new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.EmptyAfterRounding }
+            };
+            FuzzStepResult rRoundedNear = roundedNearStep.Run(sliver, new Random(selfUnionSeed));
+            Assert.True(rRoundedNear.Skipped && rRoundedNear.Error == null, "NearDegenerateSolidBoolean must allow EmptyAfterRounding on sub-tolerance self-Union sliver: " + rRoundedNear.Error);
+
+            // Direct SolidBooleanStep EmptyAfterRounding vs EmptyExact check via BooleanStepContract.EvaluateSolid
+            DMesh3 sliver2 = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(1, 1, 1e-6));
+            FuzzStepResult exactEmpty = BooleanStepContract.EvaluateSolid(sliver, sliver2, ExactMeshBoolean.Operations.Union,
+                new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.EmptyExact });
+            FuzzStepResult roundedEmpty = BooleanStepContract.EvaluateSolid(sliver, sliver2, ExactMeshBoolean.Operations.Union,
+                new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.EmptyAfterRounding });
+            Assert.NotNull(exactEmpty.Error);
+            Assert.True(roundedEmpty.Skipped && roundedEmpty.Error == null, roundedEmpty.Error);
+
+            // 3. Grid-retry tolerance: scale 1e-3 at UTM 5712043.5 has diag ~ 3.5e-3, while Grid cell is 2^12 ulp ~ 3.8e-6 (~100x larger than 1e-5*diag)
+            DMesh3 smallUtmA = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(2e-3, 2e-3, 2e-3));
+            DMesh3 smallUtmB = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(1e-3, 1e-3, 1e-3));
+            double gridCell = Math.Pow(2.0, -18); // ~3.81e-6 (2^12 * ulp(5.7e6))
+            // Perturb result by +0.5*gridCell on one face: outside plain 1e-5*diag tolerance, inside Grid-retry tolerance
+            DMesh3 snappedResult = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(2e-3, 2e-3, 2e-3 + 2.0 * gridCell));
+            var reportWithGrid = new SolidBooleanReport {
+                InputSnappedVertices = 8,
+                Route = new List<SolidBooleanRouteStep> { new SolidBooleanRouteStep { Name = "Grid", Grid = gridCell } }
+            };
+            Assert.Equal(gridCell, BooleanStepContract.GridSnapCell(reportWithGrid));
+            Assert.NotNull(BooleanVolumeCheck.Check(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference, snappedResult, gridCell: 0));
+            Assert.Null(BooleanVolumeCheck.Check(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference, snappedResult, gridCell: BooleanStepContract.GridSnapCell(reportWithGrid)));
+
+            // 4. Penetrating inward coplanar-tri-prism sets mustIntersect and rejects EmptyExact on Intersection
+            int inwardPrismIntersectSeed = Enumerable.Range(0, 500).First(sd => {
+                var r = new Random(sd);
+                DMesh3 t = NearDegenerateTool.Make(box, r, out bool isSelf, out bool mustIntersect, out string kind);
+                return !isSelf && mustIntersect && kind == "coplanar-tri-prism" && t != null && BooleanTool.Applies(t)
+                    && BooleanTool.Operation(r) == ExactMeshBoolean.Operations.Intersection;
+            });
+            var emptyIntersectStep = new NearDegenerateSolidBooleanStep {
+                ComputeForTests = (m, t, op) => new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.EmptyExact }
+            };
+            FuzzStepResult rPenetrate = emptyIntersectStep.Run(box, new Random(inwardPrismIntersectSeed));
+            Assert.NotNull(rPenetrate.Error);
+        }
+
+        [Fact]
+        public void NearDegenerateTool_LabelsRoundedCoplanarGapAtUtm()
+        {
+            DMesh3 utmBox = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(1, 1, 0.6));
+            // At UTM ~5.7e6, ulp is 2^-30: touching-2^-k with k >= 32 rounds away and must be labelled -rounded-coplanar
+            bool sawRounded = false;
+            for (int seed = 0; seed < 300 && !sawRounded; ++seed) {
+                NearDegenerateTool.Make(utmBox, new Random(seed), out _, out string kind);
+                if (kind.EndsWith("-rounded-coplanar", StringComparison.Ordinal)) sawRounded = true;
+            }
+            Assert.True(sawRounded, "expected a touching-2^-k gap below ulp(5.7e6) to be labelled -rounded-coplanar");
+        }
+
+        [Fact]
+        public void KnownFindingsRatchet_Matches2134And2135_AndRejectsNewFailures()
+        {
+            var utmGeodesicChain = PipelineChain.Parse("box 1 0 | FarOffset 1 | Geodesic 2");
+            var originGeodesicChain = PipelineChain.Parse("box 1 0 | Offset 1 | Geodesic 2");
+            var rotRepairChain = PipelineChain.Parse("patch 6 43 | SimilarityTransform 1 | RobustRepair 2");
+            var originRepairChain = PipelineChain.Parse("patch 6 43 | Remesh 1 | RobustRepair 2");
+
+            // Matches #2134 (Geodesic slow refused at UTM/far) and #2135 (RobustRepair slow on rotated/UTM)
+            Assert.Equal("#2134", PipelineFuzzer.MatchKnownFinding(utmGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "217.1 s on 8644 triangles (budget 20 s) (refused)"
+            })?.Issue);
+            Assert.Equal("#2134", PipelineFuzzer.MatchKnownFinding(originGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Frame = "utm", Detail = "40.0 s on 8644 triangles (budget 20 s) (refused)"
+            })?.Issue);
+            Assert.Equal("#2135", PipelineFuzzer.MatchKnownFinding(rotRepairChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "RobustRepair", Detail = "21.1 s on 514 triangles (budget 20 s)"
+            })?.Issue);
+
+            // Must NOT swallow new findings: origin-only timeouts, non-refused Geodesic timeouts, non-time kinds, or other steps
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(originGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "25.0 s on 8644 triangles (budget 20 s) (refused)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(utmGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "25.0 s on 8644 triangles (budget 20 s)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(utmGeodesicChain, new PipelineFailure {
+                Kind = "status", StepIndex = 1, StepName = "Geodesic", Detail = "distance below straight"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(originRepairChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "RobustRepair", Detail = "25.0 s on 514 triangles (budget 20 s)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(rotRepairChain, new PipelineFailure {
+                Kind = "clean", StepIndex = 1, StepName = "RobustRepair", Detail = "clean:self-intersections"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(utmGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "ExactBoolean", Detail = "25.0 s on 500 triangles (budget 20 s) (refused)"
+            }));
         }
     }
 }

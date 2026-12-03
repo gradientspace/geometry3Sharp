@@ -190,7 +190,7 @@ namespace geometry3Sharp.Tests
             new ExactBooleanStep(), new SolidBooleanStep(), new RobustRepairStep(), new QuadRemeshStep(), new RemeshQualityStep(),
         };
 
-        /// <summary> the third set (Brief B step 1: MeshMiteredOffset, MeshAlphaWrap, CertifiedRemesher, solid-feeding I/O round trip, similarity transform; PipelineFuzzerSteps3) </summary>
+        /// <summary> the third set (#1786: MeshMiteredOffset, MeshAlphaWrap, CertifiedRemesher, solid-feeding I/O round trip, similarity transform; PipelineFuzzerSteps3) </summary>
         public static readonly List<PipelineStep> ThirdSteps = new List<PipelineStep> {
             new MiteredOffsetStep(), new AlphaWrapStep(), new CertifiedRemeshStep(), new SolidIoRoundTripStep(), new SimilarityTransformStep(),
         };
@@ -198,7 +198,7 @@ namespace geometry3Sharp.Tests
         /// <summary> sets 1-3: the chains of GenerateExtended (kept stable so existing GenerateExtended seeds keep their chains) </summary>
         public static readonly List<PipelineStep> ExtendedSteps = Steps.Concat(SecondSteps).Concat(ThirdSteps).ToList();
 
-        /// <summary> the fourth set (Brief B items 3-4: near-degenerate Booleans with volume checks, and UTM far offset 5712043.5; PipelineFuzzerSteps4) </summary>
+        /// <summary> the fourth set (#1786: near-degenerate Booleans with volume checks, and UTM far offset 5712043.5; PipelineFuzzerSteps4) </summary>
         public static readonly List<PipelineStep> FourthSteps = new List<PipelineStep> {
             new NearDegenerateExactBooleanStep(), new NearDegenerateSolidBooleanStep(), new FarOffsetStep(),
         };
@@ -429,6 +429,66 @@ namespace geometry3Sharp.Tests
             PipelineFailure again = Run(small, options) ?? failure;
             return "pipeline fuzzer: " + failure + "\n  chain " + chain + "\n  shrunk " + small + " (" + again + ")\n" + RegressionTest(small, again);
         }
+
+        /// <summary>
+        /// Open-issue ratchet for Nightly_LongChainsOfTheDay (#1786, like alkis_known.json): each entry matches a narrow signature
+        /// (step, failure kind, and coordinate-frame precondition) of an already-filed library issue so the nightly stays focused on new
+        /// findings while those issues are open. Remove an entry as soon as its issue is fixed.
+        /// </summary>
+        public static readonly PipelineKnownFinding[] KnownFindings = {
+            new PipelineKnownFinding {
+                Issue = "#2134",
+                StepName = "Geodesic",
+                Kind = "time",
+                RequiresFarOrRotated = true,
+                RequiresRefusedDetail = true,
+                Description = "PolyhedralGeodesicDistance >20 s before WindowLimit at UTM/far coordinates"
+            },
+            new PipelineKnownFinding {
+                Issue = "#2135",
+                StepName = "RobustRepair",
+                Kind = "time",
+                RequiresFarOrRotated = true,
+                RequiresRefusedDetail = false,
+                Description = "MeshRobustRepair >20 s on rotated/UTM mesh via wrap fallback"
+            },
+        };
+
+        /// <summary> Returns the matching open-issue ratchet entry for a failure, or null if the failure is new. </summary>
+        public static PipelineKnownFinding MatchKnownFinding(PipelineChain chain, PipelineFailure failure)
+        {
+            if (chain == null || failure == null) return null;
+            bool hasFarOrRotated = false;
+            if (failure.Frame != null && (failure.Frame.IndexOf("utm", StringComparison.OrdinalIgnoreCase) >= 0
+                || failure.Frame.IndexOf("rotated", StringComparison.OrdinalIgnoreCase) >= 0))
+                hasFarOrRotated = true;
+            if (!hasFarOrRotated && failure.StepIndex > 0) {
+                int limit = Math.Min(failure.StepIndex, chain.Steps.Count);
+                for (int i = 0; i < limit; ++i) {
+                    string n = chain.Steps[i].Name;
+                    if (n == "FarOffset" || n == "SimilarityTransform") { hasFarOrRotated = true; break; }
+                }
+            }
+            bool isRefused = failure.Detail != null && failure.Detail.IndexOf("(refused)", StringComparison.Ordinal) >= 0;
+            foreach (PipelineKnownFinding k in KnownFindings) {
+                if (k.StepName != failure.StepName || k.Kind != failure.Kind) continue;
+                if (k.RequiresFarOrRotated && !hasFarOrRotated) continue;
+                if (k.RequiresRefusedDetail && !isRefused) continue;
+                return k;
+            }
+            return null;
+        }
+    }
+
+    /// <summary> One entry in the known-findings ratchet (PipelineFuzzer.KnownFindings); remove once its issue is closed. </summary>
+    public sealed class PipelineKnownFinding
+    {
+        public string Issue;
+        public string StepName;
+        public string Kind;
+        public bool RequiresFarOrRotated;
+        public bool RequiresRefusedDetail;
+        public string Description;
     }
 
     /// <summary>
