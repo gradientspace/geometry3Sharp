@@ -6,17 +6,21 @@ Compares `ExactMeshBoolean` with `ArrangementLinearCoplanarPairs = false` (legac
 
 - **Case S (2 ulp shift)** and **Case R (0.25 shift)**: unions of two procedural cylinders with coplanar circular caps (`ring = 61, 121, 241, 481, 961`, where each cap is a radial fan of `ring` triangles).
 - **Crossing spheres (`n = 30, 60, 120`)**: non-coplanar fallback overhead check on curved meshes (`20,184` to `339,864` triangles) with no coplanar regions (`UsedLinearCoplanarPairs = false`, exercising the Step 2 flat-edge scan before falling back to legacy pair search).
+- **Many meshes on one plane (`K × K` touching `FineBox(n = 3)` + 1 slab, `Union`, `K = 4, 16, 22`)**: stresses planes carrying up to `485` certified meshes (`z = 1` plus `2K − 2` touching side planes).
+- **Disjoint sheets (`2,048` 4-triangle planar sheets on distinct planes, serial, `SelfIntersections = true`, 0 candidate pairs)**: stresses per-plane memory scaling (`GC.GetAllocatedBytesForCurrentThread`).
 
-Every pair compares the full 256-bit (64-hex) SHA-256 hash of the resulting `DMesh3` (vertex IDs, coordinates, triangle IDs, and corner indices; 12-hex prefix printed in the table), records `UsedLinearCoplanarPairs` (`linear` column), and reports median `TotalMs`, `ArrClassMs`, `PairsMs` (`intersections.pairs`), `RoundAsmMs`, `CandidatePairs`, and `IntersectingPairs` after 2 warmups each (with `--reps` capped to 1 at `ring >= 961`, logged per row in the `reps` column).
+Every A/B row compares the full 256-bit (64-hex) SHA-256 hash of the resulting `DMesh3` across **all repetitions** of both legacy and Stage 5 (vertex IDs, coordinates, triangle IDs, and corner indices; 12-hex prefix printed in the table), validates `--reps >= 1` up front, records `UsedLinearCoplanarPairs` (`linear` column), and reports median timings after 2 warmups each (with `--reps` capped to 1 at `ring >= 961`, logged per row in the `reps` column).
 
 ## Usage
 
 ```bash
-# Full run (Case S, Case R rings 61..961 with legacy 961 enabled, and crossing spheres)
+# Full run (Case S, Case R rings 61..961 with legacy 961 enabled, crossing spheres, K x K grid, and 2,048 disjoint sheets)
 dotnet run --project benchmarks/Stage5CoplanarBenchmark -c Release -- --rings 61,121,241,481,961 --reps 3 --legacy-961
 
-# Crossing spheres only
+# Individual sections
 dotnet run --project benchmarks/Stage5CoplanarBenchmark -c Release -- --spheres-only --reps 5
+dotnet run --project benchmarks/Stage5CoplanarBenchmark -c Release -- --grid-only --grid 4,16,22 --reps 3
+dotnet run --project benchmarks/Stage5CoplanarBenchmark -c Release -- --sheets-only --sheets 2048
 ```
 
 ## Measured Results — Stage 5 Commit 2
@@ -60,7 +64,7 @@ Because curved spheres have no coplanar components (`linear = no`), Step 2 scans
 
 ## Measured Results — Stage 5 Commit 3
 
-Scope in Commit 3: adds Passes 2A–2C on active coplanar planes (eliminating cross-mesh `O(n²)` coplanar candidate/intersection pairs for certified embedded planes) and active-plane `coplanar_stack` in `ExactMeshBoolean` (still behind opt-in `LinearCoplanarPairs = false` default).
+Scope in Commit 3: adds Passes 2A–2C on active coplanar planes (eliminating cross-mesh `O(n²)` coplanar candidate/intersection pairs for certified embedded planes), active-plane `coplanar_stack` in `ExactMeshBoolean` with conservative grid-box / `TriangleBoxTree` culling, and sparse per-plane storage replacing all dense `[nM, nP]` arrays (still behind opt-in `LinearCoplanarPairs = false` default).
 
 Environment: Linux x64, 2 cores, .NET 10.0 (`Release`), `DOTNET_TieredPGO=0`, command:
 ```bash
@@ -71,29 +75,48 @@ DOTNET_TieredPGO=0 dotnet run --project benchmarks/Stage5CoplanarBenchmark -c Re
 
 | ring | reps | linear | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | sha256 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 61 | 3 | yes | 257 | 142 | x0.55 | - | 78 | 18 -> 19 | 48 | 6128 -> 376 | 2470 -> 374 | OK (77BF5C99573E) |
-| 121 | 3 | yes | 312 | 154 | x0.49 | x1.09 | 108 | 18 -> 19 | 52 | 23048 -> 736 | 8530 -> 734 | OK (B4653D3BB31D) |
-| 241 | 3 | yes | 1091 | 264 | x0.24 | x1.71 | 153 | 71 -> 40 | 112 | 89288 -> 1456 | 31450 -> 1454 | OK (283352E8DD8F) |
-| 481 | 3 | yes | 3734 | 604 | x0.16 | x2.29 | 319 | 290 -> 77 | 301 | 351368 -> 2896 | 120490 -> 2894 | OK (CC1C01BF3502) |
-| 961 | 1 | yes | 13557 | 1515 | x0.11 | x2.51 | 791 | 1196 -> 196 | 782 | 1393928 -> 5776 | 471370 -> 5774 | OK (AEF95B55A3CA) |
+| 61 | 3 | yes | 195 | 126 | x0.65 | - | 75 | 14 -> 15 | 38 | 6128 -> 376 | 2470 -> 374 | OK (77BF5C99573E) |
+| 121 | 3 | yes | 296 | 124 | x0.42 | x0.99 | 76 | 18 -> 12 | 49 | 23048 -> 736 | 8530 -> 734 | OK (B4653D3BB31D) |
+| 241 | 3 | yes | 1007 | 294 | x0.29 | x2.36 | 177 | 64 -> 40 | 110 | 89288 -> 1456 | 31450 -> 1454 | OK (283352E8DD8F) |
+| 481 | 3 | yes | 3675 | 640 | x0.17 | x2.17 | 330 | 299 -> 75 | 315 | 351368 -> 2896 | 120490 -> 2894 | OK (CC1C01BF3502) |
+| 961 | 1 | yes | 14243 | 1527 | x0.11 | x2.39 | 775 | 1151 -> 187 | 807 | 1393928 -> 5776 | 471370 -> 5774 | OK (AEF95B55A3CA) |
 
 ### Case R (shift of 0.25)
 
 | ring | reps | linear | legacy ms | stage5 ms | ratio | stage5 growth | arr+cls ms | pairs (leg -> s5) | rnd+asm ms | cand pairs (leg -> s5) | inter pairs (leg -> s5) | sha256 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 61 | 3 | yes | 44 | 25 | x0.56 | - | 19 | 0 -> 8 | 4 | 5464 -> 352 | 2018 -> 350 | OK (4BD0FD7327D3) |
-| 121 | 3 | yes | 144 | 60 | x0.42 | x2.45 | 50 | 15 -> 10 | 16 | 20376 -> 688 | 6626 -> 686 | OK (8189F8992529) |
-| 241 | 3 | yes | 496 | 140 | x0.28 | x2.34 | 118 | 60 -> 32 | 26 | 77856 -> 1352 | 23614 -> 1350 | OK (E459090016F3) |
-| 481 | 3 | yes | 1756 | 319 | x0.18 | x2.27 | 275 | 268 -> 71 | 69 | 306336 -> 2680 | 88870 -> 2678 | OK (8BA3094ADC3C) |
-| 961 | 1 | yes | 6858 | 820 | x0.12 | x2.57 | 701 | 1047 -> 177 | 212 | 1210632 -> 5344 | 344354 -> 5342 | OK (73BBCE6B5297) |
+| 61 | 3 | yes | 44 | 29 | x0.65 | - | 24 | 4 -> 8 | 5 | 5464 -> 352 | 2018 -> 350 | OK (4BD0FD7327D3) |
+| 121 | 3 | yes | 142 | 58 | x0.41 | x2.02 | 52 | 16 -> 12 | 18 | 20376 -> 688 | 6626 -> 686 | OK (8189F8992529) |
+| 241 | 3 | yes | 488 | 156 | x0.32 | x2.68 | 142 | 64 -> 32 | 20 | 77856 -> 1352 | 23614 -> 1350 | OK (E459090016F3) |
+| 481 | 3 | yes | 1720 | 296 | x0.17 | x1.90 | 253 | 247 -> 60 | 66 | 306336 -> 2680 | 88870 -> 2678 | OK (8BA3094ADC3C) |
+| 961 | 1 | yes | 6687 | 782 | x0.12 | x2.64 | 656 | 1066 -> 155 | 224 | 1210632 -> 5344 | 344354 -> 5342 | OK (73BBCE6B5297) |
 
 ### Crossing spheres (non-coplanar fallback overhead)
 
 | n | triangles | reps | linear | legacy ms | stage5 ms | ratio | arr+cls (leg -> s5) | pairs ms (leg -> s5) | sha256 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 30 | 20184 | 3 | no | 97 | 103 | x1.06 | 49 -> 47 | 13 -> 16 | OK (84BA1A620BBB) |
-| 60 | 83544 | 3 | no | 308 | 334 | x1.09 | 170 -> 171 | 50 -> 65 | OK (71875AD8F93C) |
-| 120 | 339864 | 3 | no | 1237 | 1292 | x1.04 | 621 -> 668 | 211 -> 245 | OK (5ABE71657CFC) |
+| 30 | 20184 | 3 | no | 98 | 89 | x0.91 | 40 -> 48 | 12 -> 16 | OK (84BA1A620BBB) |
+| 60 | 83544 | 3 | no | 305 | 326 | x1.07 | 159 -> 164 | 50 -> 58 | OK (71875AD8F93C) |
+| 120 | 339864 | 3 | no | 1270 | 1237 | x0.97 | 609 -> 630 | 207 -> 238 | OK (5ABE71657CFC) |
 
-At `ring = 961`, candidate pairs drop **241×** on Case S (`1,393,928 -> 5,776`) and **227×** on Case R (`1,210,632 -> 5,344`), cutting total boolean wall time **9.0×** on Case S (`13,557 -> 1,515 ms`) and **8.4×** on Case R (`6,858 -> 820 ms`) with 100 % bit-identical full 256-bit SHA-256 hashes on every row.
+### Many meshes on one plane (`K × K` touching `FineBox(n = 3)` + 1 slab, `Union`)
 
+| K | meshes | reps | linear | legacy ms | stage5 ms | ratio | pairs (leg -> s5) | intersect (leg -> s5) | stacks ms (leg -> s5) | sha256 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 | 17 | 3 | yes | 31 | 81 | x2.60 | 6 -> 39 | 12 -> 25 | 2.4 -> 0.0 | OK (7D182BF26820) |
+| 16 | 257 | 3 | yes | 642 | 1505 | x2.34 | 92 -> 736 | 315 -> 613 | 40.1 -> 48.1 | OK (6A2A7061F725) |
+| 22 | 485 | 3 | yes | 1223 | 2904 | x2.37 | 197 -> 1394 | 615 -> 1199 | 98.8 -> 72.1 | OK (1633F925B85F) |
+
+Before the `#2133` review fixes (`1c778ce4`, single-run `Stage5Diag`, same machine, `DOTNET_TieredPGO=0`), `classification.stacks` scanned all certified meshes on active planes without a box filter (`173 ms` at `K = 16`, `577 ms` at `K = 22`; total `1,776 ms` / `3,583 ms`). Adding `CertifiedGridBoxes` / `CertifiedGridTree` in `QueryActiveCoplanarPartners` and `certInputTree` in Passes 2A/2C drops `stacks` by **3.6× at `K = 16`** (`173 -> 48.1 ms`) and **8.0× at `K = 22`** (`577 -> 72.1 ms`, faster than legacy `98.8 ms`).
+
+The remaining gap on the `K × K` grid is in `intersections.pairs` (`736 ms` at `K = 16`, `1,394 ms` at `K = 22`) and serial `intersections.intersect` (`613 ms` / `1,199 ms`). Measuring `master` (Commit 2 `de8e554c`) on the same input shows `intersections.pairs` was already `1,005 ms` at `K = 16` and `1,467 ms` at `K = 22` — 100 % of the `pairs` cost predates Commit 3 (serial per-`(m, p)` certification/`TryBuild` on all `6 × (K² + 1)` 18-triangle faces plus serial `walkPlanePlane` walks on touching box faces), while Commit 3's `intersections.intersect` runs Passes 2A–2C serially across `2K + 1` active planes vs. legacy's parallel `intersect()`. Addressing many-small-face proxy overhead is tracked before the Commit 4 default flip.
+
+### Disjoint sheets (serial, `SelfIntersections = true`, 0 candidate pairs)
+
+| sheets | linear | legacy MiB | master (Commit 2) MiB | Commit 3 before fix MiB | Commit 3 sparse MiB | legacy ms | stage5 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2048 | yes | 8.08 | 116.65 | 304.69 | **27.72** | 20.4 | 96.8 |
+
+Replacing all four dense `[nM, nP]` arrays (`planeMeshTris`, `planeEmbedded`, `planeIndex`, `planeMeshBox`) with sparse per-plane `PlaneMeshEntry` lists, retaining `ActivePlaneState` only for active planes, and skipping `CoplanarRegionIndex.TryBuild` / proxy BVH construction for isolated single-plane certified meshes cuts 2,048-sheet allocations **11.0× vs. pre-fix `#2133`** (`304.69 -> 27.72 MiB`) and **4.2× vs. `master`** (`116.65 -> 27.72 MiB`).
+
+At `ring = 961`, candidate pairs drop **241×** on Case S (`1,393,928 -> 5,776`) and **227×** on Case R (`1,210,632 -> 5,344`), cutting total boolean wall time **9.3×** on Case S (`14,243 -> 1,527 ms`) and **8.6×** on Case R (`6,687 -> 782 ms`) with 100 % bit-identical full 256-bit SHA-256 hashes across all repetitions on every row.

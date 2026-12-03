@@ -494,6 +494,7 @@ namespace geometry3Sharp.Tests
                 .ToList();
             string identityHash = null;
             int linearFrames = 0;
+            int activeFrames = 0;
             int exactScaledChecked = 0;
             foreach (Similarity s in framesToTest) {
                 DMesh3 a = Invariance.Transformed(a0, s);
@@ -501,8 +502,13 @@ namespace geometry3Sharp.Tests
                 bool mustUseLinear = !s.IsRotated || s == Similarity.RotatedZ || s == Similarity.RotatedZUtmMillimetre;
                 ExactMeshBoolean res = AssertBooleanBitIdentical(new List<DMesh3> { a, b }, ExactMeshBoolean.Operations.Difference,
                     expectLinear: mustUseLinear ? (bool?)true : null, label: s.Name);
+                if (mustUseLinear)
+                    Assert.True(res.Arrangement != null && res.Arrangement.HasActiveCoplanarPlanes,
+                        $"{s.Name}: expected HasActiveCoplanarPlanes == true");
                 if (res.Arrangement != null && res.Arrangement.UsedLinearCoplanarPairs)
                     linearFrames++;
+                if (res.Arrangement != null && res.Arrangement.HasActiveCoplanarPlanes)
+                    activeFrames++;
                 if (s == Similarity.Identity) {
                     identityHash = MeshHash(res.Result);
                 } else if (s.IsExact) {
@@ -514,6 +520,7 @@ namespace geometry3Sharp.Tests
             }
             Assert.NotNull(identityHash);
             Assert.True(linearFrames >= 8, $"expected >= 8 similarity frames to run linear path, got {linearFrames}");
+            Assert.True(activeFrames >= 8, $"expected >= 8 similarity frames to run active coplanar planes, got {activeFrames}");
             Assert.True(exactScaledChecked >= 2, $"expected >= 2 non-identity 2^k scale frames, got {exactScaledChecked}");
 
             // Reuse: two Compute() calls on one ExactMeshBoolean instance produce identical hashes.
@@ -522,9 +529,11 @@ namespace geometry3Sharp.Tests
             };
             Assert.True(eb.Compute());
             Assert.True(eb.Arrangement.UsedLinearCoplanarPairs);
+            Assert.True(eb.Arrangement.HasActiveCoplanarPlanes);
             string h1 = MeshHash(eb.Result);
             Assert.True(eb.Compute());
             Assert.True(eb.Arrangement.UsedLinearCoplanarPairs);
+            Assert.True(eb.Arrangement.HasActiveCoplanarPlanes);
             string h2 = MeshHash(eb.Result);
             Assert.Equal(h1, h2);
 
@@ -537,6 +546,7 @@ namespace geometry3Sharp.Tests
             };
             Assert.True(ebBigPar.Compute());
             Assert.True(ebBigPar.Arrangement.UsedLinearCoplanarPairs);
+            Assert.True(ebBigPar.Arrangement.HasActiveCoplanarPlanes);
             string hBigPar = MeshHash(ebBigPar.Result);
 
             bool prevSerial = gParallel.SerialOnThisThread;
@@ -547,6 +557,7 @@ namespace geometry3Sharp.Tests
                 };
                 Assert.True(ebSerial.Compute());
                 Assert.True(ebSerial.Arrangement.UsedLinearCoplanarPairs);
+                Assert.True(ebSerial.Arrangement.HasActiveCoplanarPlanes);
                 Assert.Equal(h1, MeshHash(ebSerial.Result));
 
                 var ebBigSer = new ExactMeshBoolean(bigA, bigB, ExactMeshBoolean.Operations.Union) {
@@ -554,6 +565,7 @@ namespace geometry3Sharp.Tests
                 };
                 Assert.True(ebBigSer.Compute());
                 Assert.True(ebBigSer.Arrangement.UsedLinearCoplanarPairs);
+                Assert.True(ebBigSer.Arrangement.HasActiveCoplanarPlanes);
                 Assert.Equal(hBigPar, MeshHash(ebBigSer.Result));
             } finally {
                 gParallel.SerialOnThisThread = prevSerial;

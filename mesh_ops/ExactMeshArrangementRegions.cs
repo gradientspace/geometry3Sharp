@@ -526,22 +526,30 @@ namespace g3
             }
         }
 
+        sealed class PlaneMeshEntry
+        {
+            public int Mesh;
+            public List<int> Tris;
+            public bool Embedded;
+            public CoplanarRegionIndex Index;
+            public AxisAlignedBox3d Box;
+        }
+
+        sealed class ActivePlaneState
+        {
+            public int LowestTri;
+            public CoplanarPlaneRef Ref;
+            public PlaneMeshEntry[] Entries;
+            public List<int> Cuts;
+        }
+
         sealed class LinearCoplanarState
         {
-            public int PlaneCount;
-            public int MeshCount;
             public int[] CompParent;
-            public int[] TriPlane;
+            public bool[] TriCertified;
             public int[] LocalIdx;
             public List<AxisAlignedBox3d>[] Boxes;
-            public List<int>[,] PlaneMeshTris;
-            public int[] PlaneLowestTri;
-            public CoplanarPlaneRef[] PlaneRefs;
-            public bool[,] PlaneEmbedded;
-            public CoplanarRegionIndex[,] PlaneIndex;
-            public AxisAlignedBox3d[,] PlaneMeshBox;
-            public bool[] PlaneActive;
-            public List<int>[] ActivePlaneCuts;
+            public ActivePlaneState[] ActivePlanes;
         }
 
         sealed class ActivePlaneLookup
@@ -549,6 +557,10 @@ namespace g3
             public int[] CertifiedMeshes;
             public CoplanarTrapMap[] CertifiedMaps;
             public CoplanarEmbeddingResult[] CertifiedEmbs;
+            public AxisAlignedBox3d[] CertifiedGridBoxes;
+            public int[] CertifiedGridIndices;
+            public TriangleBoxTree CertifiedGridTree;
+            public int[] CertifiedFallback;
             public int[] NonEmbTris;
             public TriangleBoxTree NonEmbGridTree;
             public int[] NonEmbFallback;
@@ -574,6 +586,28 @@ namespace g3
             return d != null && d.TriActivePlane[ti] >= 0;
         }
 
+        void locate_certified_partner(ActivePlaneLookup pl, int ci, int srcMesh, int centroidPointId, List<int> partners)
+        {
+            if (pl.CertifiedMeshes[ci] == srcMesh)
+                return;
+            TrapLocation loc = pl.CertifiedMaps[ci].Locate(this, centroidPointId);
+            switch (loc.Kind) {
+                case TrapLocationKind.Interior:
+                    partners.Add(loc.Triangle);
+                    break;
+                case TrapLocationKind.Edge:
+                    if (loc.TriA >= 0) partners.Add(loc.TriA);
+                    if (loc.TriB >= 0) partners.Add(loc.TriB);
+                    break;
+                case TrapLocationKind.Vertex: {
+                    IReadOnlyList<VertexWedge> fan = pl.CertifiedEmbs[ci].VertexFan(loc.VertexId);
+                    for (int k = 0; k < fan.Count; ++k)
+                        partners.Add(fan[k].TriIndex);
+                    break;
+                }
+            }
+        }
+
         // Thread-safe (read-only on TrapMap + [ThreadStatic] TriangleBoxTree.Query): appends candidate coplanar
         // partner triangle indices from other meshes on sourceTi's active Stage 5 plane (caller deduplicates & confirms).
         internal void QueryActiveCoplanarPartners(
@@ -588,34 +622,49 @@ namespace g3
             ActivePlaneLookup pl = d.Planes[ap];
             int srcMesh = triMesh[sourceTi];
 
+            bool validBox = double.IsNaN(gx0) == false && double.IsInfinity(gx0) == false
+                && double.IsNaN(gy0) == false && double.IsInfinity(gy0) == false
+                && double.IsNaN(gz0) == false && double.IsInfinity(gz0) == false
+                && double.IsNaN(gx1) == false && double.IsInfinity(gx1) == false
+                && double.IsNaN(gy1) == false && double.IsInfinity(gy1) == false
+                && double.IsNaN(gz1) == false && double.IsInfinity(gz1) == false;
+            AxisAlignedBox3d qbox = validBox
+                ? new AxisAlignedBox3d(new Vector3d(gx0, gy0, gz0), new Vector3d(gx1, gy1, gz1))
+                : AxisAlignedBox3d.Empty;
+            List<int> hits = null;
+
             int[] cMeshes = pl.CertifiedMeshes;
-            for (int i = 0; i < cMeshes.Length; ++i) {
-                if (cMeshes[i] == srcMesh)
-                    continue;
-                TrapLocation loc = pl.CertifiedMaps[i].Locate(this, centroidPointId);
-                switch (loc.Kind) {
-                    case TrapLocationKind.Interior:
-                        partners.Add(loc.Triangle);
-                        break;
-                    case TrapLocationKind.Edge:
-                        if (loc.TriA >= 0) partners.Add(loc.TriA);
-                        if (loc.TriB >= 0) partners.Add(loc.TriB);
-                        break;
-                    case TrapLocationKind.Vertex: {
-                        IReadOnlyList<VertexWedge> fan = pl.CertifiedEmbs[i].VertexFan(loc.VertexId);
-                        for (int k = 0; k < fan.Count; ++k)
-                            partners.Add(fan[k].TriIndex);
-                        break;
+            if (cMeshes.Length > 0) {
+                if (validBox) {
+                    if (pl.CertifiedGridTree != null) {
+                        hits = new List<int>();
+                        pl.CertifiedGridTree.Query(qbox, hits);
+                        int[] cIdx = pl.CertifiedGridIndices;
+                        for (int i = 0; i < hits.Count; ++i)
+                            locate_certified_partner(pl, cIdx[hits[i]], srcMesh, centroidPointId, partners);
+                    } else if (pl.CertifiedGridIndices != null) {
+                        int[] cIdx = pl.CertifiedGridIndices;
+                        AxisAlignedBox3d[] cBoxes = pl.CertifiedGridBoxes;
+                        for (int i = 0; i < cIdx.Length; ++i) {
+                            if (boxes_overlap_3d(in cBoxes[i], in qbox))
+                                locate_certified_partner(pl, cIdx[i], srcMesh, centroidPointId, partners);
+                        }
                     }
+                    if (pl.CertifiedFallback != null) {
+                        int[] cFb = pl.CertifiedFallback;
+                        for (int i = 0; i < cFb.Length; ++i)
+                            locate_certified_partner(pl, cFb[i], srcMesh, centroidPointId, partners);
+                    }
+                } else {
+                    for (int i = 0; i < cMeshes.Length; ++i)
+                        locate_certified_partner(pl, i, srcMesh, centroidPointId, partners);
                 }
             }
 
             if (pl.NonEmbGridTree != null) {
-                bool validBox = double.IsNaN(gx0) == false && double.IsNaN(gy0) == false && double.IsNaN(gz0) == false
-                    && double.IsNaN(gx1) == false && double.IsNaN(gy1) == false && double.IsNaN(gz1) == false;
                 if (validBox) {
-                    var qbox = new AxisAlignedBox3d(new Vector3d(gx0, gy0, gz0), new Vector3d(gx1, gy1, gz1));
-                    var hits = new List<int>();
+                    if (hits == null) hits = new List<int>();
+                    else hits.Clear();
                     pl.NonEmbGridTree.Query(qbox, hits);
                     int[] ntris = pl.NonEmbTris;
                     for (int i = 0; i < hits.Count; ++i) {
@@ -798,66 +847,123 @@ namespace g3
                 }
             }
 
+            static PlaneMeshEntry find_plane_mesh(List<PlaneMeshEntry> entries, int mesh)
+            {
+                int lo = 0, hi = entries.Count - 1;
+                while (lo <= hi) {
+                    int mid = lo + ((hi - lo) >> 1);
+                    int cm = entries[mid].Mesh;
+                    if (cm == mesh) return entries[mid];
+                    if (cm < mesh) lo = mid + 1;
+                    else hi = mid - 1;
+                }
+                return null;
+            }
+
             var triPlane = new int[nT];
-            var planeMeshTris = new List<int>[nM, nP];
+            var planeEntries = new List<PlaneMeshEntry>[nP];
             var planeLowestTri = new int[nP];
             for (int p = 0; p < nP; ++p) planeLowestTri[p] = int.MaxValue;
+            var localIdx = new int[nT];
+            var meshActiveTris = new int[nM];
+            var meshBoxes = new List<AxisAlignedBox3d>(nM);
 
-            for (int ti = 0; ti < nT; ++ti) {
-                if (triDegenerate[ti] || Culled[ti]) {
-                    triPlane[ti] = -1;
-                    continue;
+            for (int m = 0; m < nM; ++m) {
+                List<int> mtris = MeshTriangles[m];
+                int activeCnt = 0;
+                for (int k = 0; k < mtris.Count; ++k) {
+                    int ti = mtris[k];
+                    localIdx[ti] = k;
+                    if (triDegenerate[ti] || Culled[ti]) {
+                        triPlane[ti] = -1;
+                        continue;
+                    }
+                    activeCnt++;
+                    int r = compParent[ti];
+                    int p = compPlane[r];
+                    triPlane[ti] = p;
+                    if (p < 0)
+                        continue;
+                    if (ti < planeLowestTri[p])
+                        planeLowestTri[p] = ti;
+                    List<PlaneMeshEntry> entries = planeEntries[p];
+                    if (entries == null)
+                        planeEntries[p] = entries = new List<PlaneMeshEntry>(2);
+                    PlaneMeshEntry entry;
+                    if (entries.Count > 0 && entries[entries.Count - 1].Mesh == m) {
+                        entry = entries[entries.Count - 1];
+                    } else {
+                        entry = new PlaneMeshEntry { Mesh = m, Tris = new List<int>() };
+                        entries.Add(entry);
+                    }
+                    entry.Tris.Add(ti);
                 }
-                int r = compParent[ti];
-                int p = compPlane[r];
-                triPlane[ti] = p;
-                if (p < 0)
-                    continue;
-                if (ti < planeLowestTri[p])
-                    planeLowestTri[p] = ti;
-                int m = triMesh[ti];
-                List<int> list = planeMeshTris[m, p];
-                if (list == null)
-                    planeMeshTris[m, p] = list = new List<int>();
-                list.Add(ti);
+                meshActiveTris[m] = activeCnt;
+                AxisAlignedBox3d mb = AxisAlignedBox3d.Empty;
+                for (int k = 0; k < boxes[m].Count; ++k)
+                    mb.Contain(boxes[m][k]);
+                meshBoxes.Add(mb);
             }
 
             var planeRefs = new CoplanarPlaneRef[nP];
             for (int p = 0; p < nP; ++p)
                 planeRefs[p] = CoplanarPlaneRef.FromTriangle(this, planeLowestTri[p]);
 
-            // Map triangle index -> local index inside MeshTriangles[m] (for O(1) box lookup).
-            var localIdx = new int[nT];
+            var meshTree = new TriangleBoxTree(meshBoxes);
+            var near = new List<int>();
+            var meshHasNeighbor = new bool[nM];
             for (int m = 0; m < nM; ++m) {
-                List<int> mtris = MeshTriangles[m];
-                for (int k = 0; k < mtris.Count; ++k)
-                    localIdx[mtris[k]] = k;
+                if (boxes[m].Count == 0)
+                    continue;
+                near.Clear();
+                meshTree.Query(meshBoxes[m], near);
+                for (int ni = 0; ni < near.Count; ++ni) {
+                    if (near[ni] != m) {
+                        meshHasNeighbor[m] = true;
+                        break;
+                    }
+                }
             }
 
-            // Step 4: Theorem E1 + CoplanarRegionIndex for EVERY (m, p) on a candidate plane (all component sizes >= 1, B2).
+            // Step 4: Theorem E1 + CoplanarRegionIndex for EVERY populated (m, p) on a candidate plane (all component sizes >= 1, B2).
             var isProxied = new bool[nT];
+            var triCertified = new bool[nT];
             var proxyOfTri = new int[nT];
             for (int ti = 0; ti < nT; ++ti) proxyOfTri[ti] = -1;
-            var planeEmbedded = new bool[nM, nP];
-            var planeIndex = new CoplanarRegionIndex[nM, nP];
-            var planeMeshBox = new AxisAlignedBox3d[nM, nP];
+            var meshIsolatedCertified = new bool[nM];
+            bool anyCertified = false;
             var proxies = new List<ProxyComponent>();
             var meshProxies = new List<int>[nM];
-            for (int m = 0; m < nM; ++m) meshProxies[m] = new List<int>();
 
             for (int p = 0; p < nP; ++p) {
-                for (int m = 0; m < nM; ++m) {
-                    List<int> tris = planeMeshTris[m, p];
-                    if (tris == null || tris.Count == 0)
-                        continue;
+                List<PlaneMeshEntry> entries = planeEntries[p];
+                if (entries == null)
+                    continue;
+                for (int ei = 0; ei < entries.Count; ++ei) {
+                    PlaneMeshEntry entry = entries[ei];
+                    int m = entry.Mesh;
+                    List<int> tris = entry.Tris;
                     AxisAlignedBox3d pbox = AxisAlignedBox3d.Empty;
                     for (int i = 0; i < tris.Count; ++i)
                         pbox.Contain(boxes[m][localIdx[tris[i]]]);
-                    planeMeshBox[m, p] = pbox;
+                    entry.Box = pbox;
 
                     CoplanarEmbeddingResult emb = ExactMeshCoplanarPlane.CertifyEmbedding(this, planeRefs[p], tris, PreserveTriangleGroups);
                     if (emb.IsEmbedded == false)
                         continue;
+
+                    // An isolated single-plane mesh alone on plane p with a certified planar embedding has zero
+                    // self-intersections (Theorem E1), zero triangles off plane p, zero overlapping other meshes,
+                    // and plane p can never become active -> no 2D index or proxy needed.
+                    if (entries.Count == 1 && meshHasNeighbor[m] == false && tris.Count == meshActiveTris[m]) {
+                        entry.Embedded = true;
+                        for (int i = 0; i < tris.Count; ++i)
+                            triCertified[tris[i]] = true;
+                        meshIsolatedCertified[m] = true;
+                        anyCertified = true;
+                        continue;
+                    }
+
                     for (int i = 0; i < tris.Count; ++i) {
                         int ti = tris[i];
                         if (compSize[compParent[ti]] >= LinearProxyMinSize)
@@ -869,8 +975,11 @@ namespace g3
                             isProxied[tris[i]] = false;
                         continue;
                     }
-                    planeEmbedded[m, p] = true;
-                    planeIndex[m, p] = idx;
+                    entry.Embedded = true;
+                    entry.Index = idx;
+                    anyCertified = true;
+                    for (int i = 0; i < tris.Count; ++i)
+                        triCertified[tris[i]] = true;
 
                     // Create one ProxyComponent per large component (|R| >= LinearProxyMinSize) in ascending root order.
                     var proxyByRoot = new Dictionary<int, int>();
@@ -888,6 +997,8 @@ namespace g3
                                 Triangles = new List<int>(compSize[r]),
                                 Box = AxisAlignedBox3d.Empty
                             });
+                            if (meshProxies[m] == null)
+                                meshProxies[m] = new List<int>(4);
                             meshProxies[m].Add(pid);
                         }
                         ProxyComponent pc = proxies[pid];
@@ -898,22 +1009,19 @@ namespace g3
                 }
             }
 
-            if (proxies.Count == 0)
+            if (proxies.Count == 0 && anyCertified == false)
                 return false;
 
-            // Step 5: Region-Proxy 3D BVH per mesh (reuses Trees[m] when mesh m has no proxies).
+            // Step 5: Region-Proxy 3D BVH per mesh (reuses Trees[m] when mesh m has no proxies; skips isolated certified sheets).
             var proxyTrees = new TriangleBoxTree[nM];
             var proxyBoxes = new List<AxisAlignedBox3d>[nM];
             var proxyLeafId = new int[nM][]; // >= 0: triangle index ti; < 0: ~proxyId
-            var meshBoxes = new List<AxisAlignedBox3d>(nM);
 
             for (int m = 0; m < nM; ++m) {
-                AxisAlignedBox3d mb = AxisAlignedBox3d.Empty;
-                for (int k = 0; k < boxes[m].Count; ++k)
-                    mb.Contain(boxes[m][k]);
-                meshBoxes.Add(mb);
-
-                if (meshProxies[m].Count == 0) {
+                if (meshIsolatedCertified[m])
+                    continue;
+                List<int> mp = meshProxies[m];
+                if (mp == null || mp.Count == 0) {
                     proxyTrees[m] = trees[m];
                     proxyBoxes[m] = boxes[m];
                     proxyLeafId[m] = null;
@@ -928,7 +1036,6 @@ namespace g3
                         pboxes.Add(boxes[m][k]);
                         pids.Add(ti);
                     }
-                    List<int> mp = meshProxies[m];
                     for (int i = 0; i < mp.Count; ++i) {
                         int pid = mp[i];
                         pboxes.Add(proxies[pid].Box);
@@ -972,12 +1079,6 @@ namespace g3
                 return ids == null ? MeshTriangles[m][idx] : ids[idx];
             }
 
-            bool is_certified_tri(int ti)
-            {
-                int p = triPlane[ti];
-                return p >= 0 && planeEmbedded[triMesh[ti], p];
-            }
-
             void handle_pair(int ma, int idA, int mb, int idB)
             {
                 bool sameMesh = ma == mb;
@@ -987,7 +1088,7 @@ namespace g3
                         return;
                     int pa = triPlane[idA], pb = triPlane[idB];
                     if (sameMesh) {
-                        if (pa >= 0 && pa == pb && planeEmbedded[ma, pa])
+                        if (pa >= 0 && pa == pb && triCertified[idA])
                             return; // Theorem E1 certified: touch_only == true
                         if (touch_only(Triangles[idA], Triangles[idB]))
                             return;
@@ -1057,7 +1158,7 @@ namespace g3
                         return; // same certified (m, Pi): Theorem E1 certified touch_only == true
                     // Commit 3: mark plane active, skip O(n) coplanar pairs, and preserve exact needed[wi] for S_nonemb(Pi).
                     planeActive[pc.PlaneIdx] = true;
-                    if (planeEmbedded[mw, pc.PlaneIdx] == false && neededExtra[wi] == false) {
+                    if (triCertified[wi] == false && neededExtra[wi] == false) {
                         AxisAlignedBox3d boxW = boxes[mw][localIdx[wi]];
                         if (any_in_proxy_needed(mp, pid, wi, in boxW, false, trees[mp], proxyOfTri, tmpHits))
                             neededExtra[wi] = true;
@@ -1066,7 +1167,7 @@ namespace g3
                 }
 
                 // Non-coplanar Proxy vs Leaf: N-B5 exact needed[wi] for non-certified wi, then deduplicate walk per (wi, mp, pc.PlaneIdx).
-                if (is_certified_tri(wi) == false && neededExtra[wi] == false) {
+                if (triCertified[wi] == false && neededExtra[wi] == false) {
                     AxisAlignedBox3d boxW = boxes[mw][localIdx[wi]];
                     if (any_in_proxy_needed(mp, pid, wi, in boxW, sameMesh, trees[mp], proxyOfTri, tmpHits))
                         neededExtra[wi] = true;
@@ -1080,6 +1181,8 @@ namespace g3
             var selfBoxPairs = new List<Index2i>();
             var queryHits = new List<int>();
             for (int m = 0; m < nM; ++m) {
+                if (proxyBoxes[m] == null)
+                    continue;
                 int count = proxyBoxes[m].Count;
                 if (count < 2)
                     continue;
@@ -1110,16 +1213,14 @@ namespace g3
             }
 
             // Cross-mesh proxy pairs (ma < mb)
-            var meshTree = new TriangleBoxTree(meshBoxes);
-            var near = new List<int>();
             for (int ma = 0; ma < nM; ++ma) {
-                if (proxyBoxes[ma].Count == 0)
+                if (proxyBoxes[ma] == null || proxyBoxes[ma].Count == 0)
                     continue;
                 near.Clear();
                 meshTree.Query(meshBoxes[ma], near);
                 for (int ni = 0; ni < near.Count; ++ni) {
                     int mb = near[ni];
-                    if (mb <= ma || proxyBoxes[mb].Count == 0)
+                    if (mb <= ma || proxyBoxes[mb] == null || proxyBoxes[mb].Count == 0)
                         continue;
                     List<AxisAlignedBox3d> boxesA = proxyBoxes[ma];
                     TriangleBoxTree treeB = proxyTrees[mb];
@@ -1154,7 +1255,7 @@ namespace g3
                 List<int> pts = plane_points(W, sW, 4 * pr.RefTriIndex);
                 int pa = pts[0], pb = pts.Count > 1 ? pts[pts.Count - 1] : pa;
                 AxisAlignedBox3d boxW = boxes[W.Mesh][localIdx[wi]];
-                CoplanarWalkResult res = planeIndex[ma, pIdx].WalkSegment(pa, pb, in boxW);
+                CoplanarWalkResult res = find_plane_mesh(planeEntries[pIdx], ma).Index.WalkSegment(pa, pb, in boxW);
 
                 int wPlane = triPlane[wi];
                 bool anyHitOnPlane = false;
@@ -1220,8 +1321,8 @@ namespace g3
                 if (clip_line_to_box(in pA, in pB, in d, in task.QueryBox, out segA, out segB) == false)
                     continue;
 
-                CoplanarWalkResult resA = planeIndex[ma, pAIdx].WalkSegment(segA, segB, in task.QueryBox);
-                CoplanarWalkResult resB = planeIndex[mb, pBIdx].WalkSegment(segA, segB, in task.QueryBox);
+                CoplanarWalkResult resA = find_plane_mesh(planeEntries[pAIdx], ma).Index.WalkSegment(segA, segB, in task.QueryBox);
+                CoplanarWalkResult resB = find_plane_mesh(planeEntries[pBIdx], mb).Index.WalkSegment(segA, segB, in task.QueryBox);
                 if ((resA.Visited.Count == 0 && resA.VertexEvents.Count == 0)
                     || (resB.Visited.Count == 0 && resB.VertexEvents.Count == 0))
                     continue;
@@ -1382,26 +1483,29 @@ namespace g3
                 }
             }
 
-            bool anyActive = false;
+            int activePlaneCount = 0;
             for (int p = 0; p < nP; ++p)
-                if (planeActive[p]) { anyActive = true; break; }
+                if (planeActive[p]) activePlaneCount++;
 
-            if (anyActive) {
+            if (activePlaneCount > 0) {
+                var activePlanes = new ActivePlaneState[activePlaneCount];
+                int ap = 0;
+                for (int p = 0; p < nP; ++p) {
+                    if (planeActive[p] == false)
+                        continue;
+                    activePlanes[ap++] = new ActivePlaneState {
+                        LowestTri = planeLowestTri[p],
+                        Ref = planeRefs[p],
+                        Entries = planeEntries[p].ToArray(),
+                        Cuts = activePlaneCuts[p]
+                    };
+                }
                 state = new LinearCoplanarState {
-                    PlaneCount = nP,
-                    MeshCount = nM,
                     CompParent = compParent,
-                    TriPlane = triPlane,
+                    TriCertified = triCertified,
                     LocalIdx = localIdx,
                     Boxes = boxes,
-                    PlaneMeshTris = planeMeshTris,
-                    PlaneLowestTri = planeLowestTri,
-                    PlaneRefs = planeRefs,
-                    PlaneEmbedded = planeEmbedded,
-                    PlaneIndex = planeIndex,
-                    PlaneMeshBox = planeMeshBox,
-                    PlaneActive = planeActive,
-                    ActivePlaneCuts = activePlaneCuts
+                    ActivePlanes = activePlanes
                 };
             }
 
@@ -1415,14 +1519,13 @@ namespace g3
         // Unify planeRep for every triangle on an active coplanar plane so CanonicalPlane keys match across layers.
         void apply_active_plane_reps(LinearCoplanarState st, int[] rep)
         {
-            for (int p = 0; p < st.PlaneCount; ++p) {
-                if (st.PlaneActive[p] == false)
-                    continue;
-                int lo = st.PlaneLowestTri[p];
-                for (int m = 0; m < st.MeshCount; ++m) {
-                    List<int> tris = st.PlaneMeshTris[m, p];
-                    if (tris == null)
-                        continue;
+            ActivePlaneState[] planes = st.ActivePlanes;
+            for (int ap = 0; ap < planes.Length; ++ap) {
+                ActivePlaneState ps = planes[ap];
+                int lo = ps.LowestTri;
+                PlaneMeshEntry[] entries = ps.Entries;
+                for (int ei = 0; ei < entries.Length; ++ei) {
+                    List<int> tris = entries[ei].Tris;
                     for (int i = 0; i < tris.Count; ++i)
                         rep[tris[i]] = lo;
                 }
@@ -1432,14 +1535,15 @@ namespace g3
         // Populate exact RegionOf, regionClipped = true, and flatMask for every certified (m, p) on an active plane.
         void apply_certified_regions(LinearCoplanarState st)
         {
-            for (int p = 0; p < st.PlaneCount; ++p) {
-                if (st.PlaneActive[p] == false)
-                    continue;
-                for (int m = 0; m < st.MeshCount; ++m) {
-                    if (st.PlaneEmbedded[m, p] == false)
+            ActivePlaneState[] planes = st.ActivePlanes;
+            for (int ap = 0; ap < planes.Length; ++ap) {
+                PlaneMeshEntry[] entries = planes[ap].Entries;
+                for (int ei = 0; ei < entries.Length; ++ei) {
+                    PlaneMeshEntry entry = entries[ei];
+                    if (entry.Embedded == false)
                         continue;
-                    List<int> tris = st.PlaneMeshTris[m, p];
-                    CoplanarEmbeddingResult emb = st.PlaneIndex[m, p].Embedding;
+                    List<int> tris = entry.Tris;
+                    CoplanarEmbeddingResult emb = entry.Index.Embedding;
                     var edgeFlatByKey = new Dictionary<long, bool>(emb.Edges.Count * 2, EdgeKeyComparer.Instance);
                     for (int e = 0; e < emb.Edges.Count; ++e) {
                         CoplanarEdge ce = emb.Edges[e];
@@ -1496,13 +1600,13 @@ namespace g3
                 && a.Min.z <= b.Max.z && b.Min.z <= a.Max.z;
         }
 
-        static void merge_sort_ints_arr(int[] a, int[] buf, int lo, int hi)
+        internal static void MergeSortInts(List<int> a, int[] buf, int lo, int hi)
         {
             if (hi - lo <= 1)
                 return;
             int mid = lo + ((hi - lo) >> 1);
-            merge_sort_ints_arr(a, buf, lo, mid);
-            merge_sort_ints_arr(a, buf, mid, hi);
+            MergeSortInts(a, buf, lo, mid);
+            MergeSortInts(a, buf, mid, hi);
             int i = lo, j = mid, k = lo;
             while (i < mid && j < hi) {
                 if (a[i] <= a[j]) buf[k++] = a[i++];
@@ -1587,42 +1691,77 @@ namespace g3
             return axis_bounds_finite(x0, x1) && axis_bounds_finite(y0, y1) && axis_bounds_finite(z0, z1);
         }
 
+        bool tris_grid_box(List<int> tris, out AxisAlignedBox3d gbox)
+        {
+            double x0 = double.PositiveInfinity, y0 = double.PositiveInfinity, z0 = double.PositiveInfinity;
+            double x1 = double.NegativeInfinity, y1 = double.NegativeInfinity, z1 = double.NegativeInfinity;
+            for (int i = 0; i < tris.Count; ++i) {
+                Index3i c = triCorners[tris[i]];
+                for (int k = 0; k < 3; ++k) {
+                    int id = c[k];
+                    Vector3d v = Approx(id);
+                    double e = ApproxError(id), lo, hi;
+                    ExactMeshBoolean.widened(v.x, e, out lo, out hi); x0 = linear_min_d(x0, lo); x1 = linear_max_d(x1, hi);
+                    ExactMeshBoolean.widened(v.y, e, out lo, out hi); y0 = linear_min_d(y0, lo); y1 = linear_max_d(y1, hi);
+                    ExactMeshBoolean.widened(v.z, e, out lo, out hi); z0 = linear_min_d(z0, lo); z1 = linear_max_d(z1, hi);
+                }
+            }
+            gbox = new AxisAlignedBox3d(new Vector3d(x0, y0, z0), new Vector3d(x1, y1, z1));
+            return axis_bounds_finite(x0, x1) && axis_bounds_finite(y0, y1) && axis_bounds_finite(z0, z1);
+        }
+
         void run_active_coplanar_passes(LinearCoplanarState st)
         {
             int nT = Triangles.Count;
-            int nM = st.MeshCount;
             var triActivePlane = new int[nT];
             for (int ti = 0; ti < nT; ++ti) triActivePlane[ti] = -1;
-            var lookups = new List<ActivePlaneLookup>();
+            ActivePlaneState[] activePlanes = st.ActivePlanes;
+            var lookups = new ActivePlaneLookup[activePlanes.Length];
             var tmpHits = new List<int>();
+            var certHits = new List<int>();
+            int[] certHitsBuf = null;
 
-            for (int p = 0; p < st.PlaneCount; ++p) {
-                if (st.PlaneActive[p] == false)
-                    continue;
-                int apIdx = lookups.Count;
-                CoplanarPlaneRef pr = st.PlaneRefs[p];
+            for (int apIdx = 0; apIdx < activePlanes.Length; ++apIdx) {
+                ActivePlaneState ps = activePlanes[apIdx];
+                CoplanarPlaneRef pr = ps.Ref;
+                PlaneMeshEntry[] entries = ps.Entries;
 
-                // Partition meshes on active plane p into certified vs non-embedded (S_nonemb(p)).
+                // Partition meshes on active plane into certified vs non-embedded (S_nonemb(p)).
+                var certEntries = new List<PlaneMeshEntry>();
                 var certMeshes = new List<int>();
                 var certMaps = new List<CoplanarTrapMap>();
                 var certEmbs = new List<CoplanarEmbeddingResult>();
+                var certInputBoxes = new List<AxisAlignedBox3d>();
+                var certGridBoxes = new List<AxisAlignedBox3d>();
+                var certGridIndices = new List<int>();
+                var certFallback = new List<int>();
                 var nonEmbTris = new List<int>();
                 var nonEmbInputBoxes = new List<AxisAlignedBox3d>();
                 var nonEmbGridTris = new List<int>();
                 var nonEmbGridBoxes = new List<AxisAlignedBox3d>();
                 var nonEmbFallback = new List<int>();
 
-                for (int m = 0; m < nM; ++m) {
-                    List<int> tris = st.PlaneMeshTris[m, p];
-                    if (tris == null || tris.Count == 0)
-                        continue;
+                for (int ei = 0; ei < entries.Length; ++ei) {
+                    PlaneMeshEntry entry = entries[ei];
+                    int m = entry.Mesh;
+                    List<int> tris = entry.Tris;
                     for (int i = 0; i < tris.Count; ++i)
                         triActivePlane[tris[i]] = apIdx;
-                    if (st.PlaneEmbedded[m, p]) {
-                        CoplanarRegionIndex idx = st.PlaneIndex[m, p];
+                    if (entry.Embedded) {
+                        int ci = certEntries.Count;
+                        CoplanarRegionIndex idx = entry.Index;
+                        certEntries.Add(entry);
                         certMeshes.Add(m);
                         certMaps.Add(idx.TrapMap);
                         certEmbs.Add(idx.Embedding);
+                        certInputBoxes.Add(entry.Box);
+                        AxisAlignedBox3d cgbox;
+                        if (tris_grid_box(tris, out cgbox)) {
+                            certGridBoxes.Add(cgbox);
+                            certGridIndices.Add(ci);
+                        } else {
+                            certFallback.Add(ci);
+                        }
                     } else {
                         for (int i = 0; i < tris.Count; ++i) {
                             int ti = tris[i];
@@ -1639,24 +1778,31 @@ namespace g3
                     }
                 }
 
+                TriangleBoxTree certInputTree = certEntries.Count > 8 ? new TriangleBoxTree(certInputBoxes) : null;
+                TriangleBoxTree certGridTree = certGridBoxes.Count > 8 ? new TriangleBoxTree(certGridBoxes) : null;
                 TriangleBoxTree nonEmbInputTree = nonEmbTris.Count > 0 ? new TriangleBoxTree(nonEmbInputBoxes) : null;
                 TriangleBoxTree nonEmbGridTree = nonEmbGridTris.Count > 0 ? new TriangleBoxTree(nonEmbGridBoxes) : null;
-                lookups.Add(new ActivePlaneLookup {
+                lookups[apIdx] = new ActivePlaneLookup {
                     CertifiedMeshes = certMeshes.ToArray(),
                     CertifiedMaps = certMaps.ToArray(),
                     CertifiedEmbs = certEmbs.ToArray(),
+                    CertifiedGridBoxes = certGridBoxes.Count > 0 ? certGridBoxes.ToArray() : null,
+                    CertifiedGridIndices = certGridIndices.Count > 0 ? certGridIndices.ToArray() : null,
+                    CertifiedGridTree = certGridTree,
+                    CertifiedFallback = certFallback.Count > 0 ? certFallback.ToArray() : null,
                     NonEmbTris = nonEmbGridTris.ToArray(),
                     NonEmbGridTree = nonEmbGridTree,
                     NonEmbFallback = nonEmbFallback.Count > 0 ? nonEmbFallback.ToArray() : null
-                });
+                };
 
                 // Build B(p): per-owner-side real segments (non-flat sides of certified E(m,p), real sides of S_nonemb(p),
                 // and deduplicated non-coplanar cuts W ∩ Pi including same-mesh self-cuts).
                 var realSegs = new List<RealCoplanarSeg>();
 
-                for (int ci = 0; ci < certMeshes.Count; ++ci) {
-                    int m = certMeshes[ci];
-                    List<int> tris = st.PlaneMeshTris[m, p];
+                for (int ci = 0; ci < certEntries.Count; ++ci) {
+                    PlaneMeshEntry entry = certEntries[ci];
+                    int m = entry.Mesh;
+                    List<int> tris = entry.Tris;
                     for (int i = 0; i < tris.Count; ++i) {
                         int ti = tris[i];
                         byte fm = flatMask[ti];
@@ -1696,17 +1842,14 @@ namespace g3
                     }
                 }
 
-                List<int> cutList = st.ActivePlaneCuts[p];
+                List<int> cutList = ps.Cuts;
                 if (cutList != null && cutList.Count > 0) {
-                    var cutArr = new int[cutList.Count];
-                    for (int i = 0; i < cutList.Count; ++i)
-                        cutArr[i] = cutList[i];
-                    if (cutArr.Length > 1)
-                        merge_sort_ints_arr(cutArr, new int[cutArr.Length], 0, cutArr.Length);
+                    if (cutList.Count > 1)
+                        MergeSortInts(cutList, new int[cutList.Count], 0, cutList.Count);
                     InputTriangle refT = pr.RefTri;
                     Vector3d r0 = input_vertex(refT, 0), r1 = input_vertex(refT, 1), r2 = input_vertex(refT, 2);
-                    for (int i = 0; i < cutArr.Length; ++i) {
-                        int wi = cutArr[i];
+                    for (int i = 0; i < cutList.Count; ++i) {
+                        int wi = cutList[i];
                         InputTriangle W = Triangles[wi];
                         int[] sW = {
                             ExactPredicates.Orient3d(r0, r1, r2, input_vertex(W, 0)),
@@ -1735,6 +1878,47 @@ namespace g3
                 var splitPts = new List<int>(16);
                 var carriers = new List<SegCarrier>(16);
 
+                void walk_cert_entry(in RealCoplanarSeg seg, int ci)
+                {
+                    PlaneMeshEntry entry = certEntries[ci];
+                    int m = entry.Mesh;
+                    if (seg.IsNonCoplanar == false && m == seg.OwnerMesh)
+                        return;
+                    CoplanarWalkResult res = entry.Index.WalkSegment(seg.P, seg.Q, in seg.Box);
+                    IReadOnlyList<int> vis = res.Visited;
+                    for (int j = 0; j < vis.Count; ++j) {
+                        int ti = vis[j];
+                        InputTriangle T = Triangles[ti];
+                        if (seg.IsNonCoplanar == false) {
+                            if (PreDecideCoplanar && meets_only_at_shared(T, Triangles[seg.OwnerTri]))
+                                continue;
+                            int lo, hi; bool isSeg;
+                            if (clip_segment_to_tri(T, seg.P, seg.Q, seg.Line, false, out lo, out hi, out isSeg) == false)
+                                continue;
+                            splitPts.Add(lo);
+                            if (isSeg) {
+                                splitPts.Add(hi);
+                                T.AddSegment(new Segment(lo, hi, seg.Line));
+                                carriers.Add(new SegCarrier { Tri = ti, P = lo, Q = hi });
+                            } else {
+                                T.AddPoint(lo);
+                            }
+                        } else {
+                            bool sameMesh = m == seg.OwnerMesh;
+                            if (sameMesh && touch_only(T, Triangles[seg.OwnerTri]))
+                                continue;
+                            int lo, hi; bool isSeg;
+                            if (clip_segment_to_tri(T, seg.P, seg.Q, seg.Line, true, out lo, out hi, out isSeg) == false)
+                                continue;
+                            splitPts.Add(lo);
+                            if (isSeg) {
+                                splitPts.Add(hi);
+                                carriers.Add(new SegCarrier { Tri = ti, P = lo, Q = hi });
+                            }
+                        }
+                    }
+                }
+
                 for (int si = 0; si < realSegs.Count; ++si) {
                     RealCoplanarSeg s = realSegs[si];
                     splitPts.Clear();
@@ -1745,47 +1929,20 @@ namespace g3
                         carriers.Add(new SegCarrier { Tri = s.OwnerTri, P = s.P, Q = s.Q });
 
                     // Walk s across every certified E(m, p) whose box meets s.Box (including m == OwnerMesh for non-coplanar cuts, B4).
-                    for (int ci = 0; ci < certMeshes.Count; ++ci) {
-                        int m = certMeshes[ci];
-                        if (s.IsNonCoplanar == false && m == s.OwnerMesh)
-                            continue;
-                        if (boxes_overlap_3d(in st.PlaneMeshBox[m, p], in s.Box) == false)
-                            continue;
-                        CoplanarWalkResult res = st.PlaneIndex[m, p].WalkSegment(s.P, s.Q, in s.Box);
-                        IReadOnlyList<CoplanarWalkVertexEvent> vevs = res.VertexEvents;
-                        for (int j = 0; j < vevs.Count; ++j)
-                            splitPts.Add(vevs[j].Vertex);
-                        IReadOnlyList<int> vis = res.Visited;
-                        for (int j = 0; j < vis.Count; ++j) {
-                            int ti = vis[j];
-                            InputTriangle T = Triangles[ti];
-                            if (s.IsNonCoplanar == false) {
-                                if (PreDecideCoplanar && meets_only_at_shared(T, Triangles[s.OwnerTri]))
-                                    continue;
-                                int lo, hi; bool isSeg;
-                                if (clip_segment_to_tri(T, s.P, s.Q, s.Line, false, out lo, out hi, out isSeg) == false)
-                                    continue;
-                                splitPts.Add(lo);
-                                if (isSeg) {
-                                    splitPts.Add(hi);
-                                    T.AddSegment(new Segment(lo, hi, s.Line));
-                                    carriers.Add(new SegCarrier { Tri = ti, P = lo, Q = hi });
-                                } else {
-                                    T.AddPoint(lo);
-                                }
-                            } else {
-                                bool sameMesh = m == s.OwnerMesh;
-                                if (sameMesh && touch_only(T, Triangles[s.OwnerTri]))
-                                    continue;
-                                int lo, hi; bool isSeg;
-                                if (clip_segment_to_tri(T, s.P, s.Q, s.Line, true, out lo, out hi, out isSeg) == false)
-                                    continue;
-                                splitPts.Add(lo);
-                                if (isSeg) {
-                                    splitPts.Add(hi);
-                                    carriers.Add(new SegCarrier { Tri = ti, P = lo, Q = hi });
-                                }
-                            }
+                    if (certInputTree != null) {
+                        certHits.Clear();
+                        certInputTree.Query(s.Box, certHits);
+                        if (certHits.Count > 1) {
+                            if (certHitsBuf == null || certHitsBuf.Length < certHits.Count)
+                                certHitsBuf = new int[certHits.Count];
+                            MergeSortInts(certHits, certHitsBuf, 0, certHits.Count);
+                        }
+                        for (int h = 0; h < certHits.Count; ++h)
+                            walk_cert_entry(in s, certHits[h]);
+                    } else {
+                        for (int ci = 0; ci < certEntries.Count; ++ci) {
+                            if (boxes_overlap_3d(in certEntries[ci].Box, in s.Box))
+                                walk_cert_entry(in s, ci);
                         }
                     }
 
@@ -1793,7 +1950,7 @@ namespace g3
                     if (nonEmbInputTree != null) {
                         tmpHits.Clear();
                         nonEmbInputTree.Query(s.Box, tmpHits);
-                        bool ownerCertified = s.IsNonCoplanar == false && st.PlaneEmbedded[s.OwnerMesh, p];
+                        bool ownerCertified = s.IsNonCoplanar == false && st.TriCertified[s.OwnerTri];
                         for (int j = 0; j < tmpHits.Count; ++j) {
                             int ui = nonEmbTris[tmpHits[j]];
                             if (ui == s.OwnerTri)
@@ -1895,8 +2052,43 @@ namespace g3
                     return false;
                 }
 
+                void locate_vertex_in_cert(int v, int mB, in AxisAlignedBox3d vBox)
+                {
+                    if (certInputTree != null) {
+                        certHits.Clear();
+                        certInputTree.Query(vBox, certHits);
+                        if (certHits.Count > 1) {
+                            if (certHitsBuf == null || certHitsBuf.Length < certHits.Count)
+                                certHitsBuf = new int[certHits.Count];
+                            MergeSortInts(certHits, certHitsBuf, 0, certHits.Count);
+                        }
+                        for (int h = 0; h < certHits.Count; ++h) {
+                            int ca = certHits[h];
+                            if (certMeshes[ca] == mB)
+                                continue;
+                            TrapLocation loc = certMaps[ca].Locate(this, v);
+                            if (loc.Kind == TrapLocationKind.Edge && loc.TriA >= 0 && loc.TriB >= 0 && is_shared_flat_edge(loc.TriA, loc.TriB)) {
+                                Triangles[loc.TriA].AddPoint(v);
+                                Triangles[loc.TriB].AddPoint(v);
+                            }
+                        }
+                    } else {
+                        for (int ca = 0; ca < certEntries.Count; ++ca) {
+                            if (certMeshes[ca] == mB)
+                                continue;
+                            if (boxes_overlap_3d(in certEntries[ca].Box, in vBox) == false)
+                                continue;
+                            TrapLocation loc = certMaps[ca].Locate(this, v);
+                            if (loc.Kind == TrapLocationKind.Edge && loc.TriA >= 0 && loc.TriB >= 0 && is_shared_flat_edge(loc.TriA, loc.TriB)) {
+                                Triangles[loc.TriA].AddPoint(v);
+                                Triangles[loc.TriB].AddPoint(v);
+                            }
+                        }
+                    }
+                }
+
                 var vertList = new List<int>();
-                for (int ci = 0; ci < certMeshes.Count; ++ci) {
+                for (int ci = 0; ci < certEntries.Count; ++ci) {
                     int mB = certMeshes[ci];
                     CoplanarEmbeddingResult embB = certEmbs[ci];
                     var nonFlatVerts = new HashSet<int>();
@@ -1917,18 +2109,7 @@ namespace g3
                             continue; // boundary/non-flat vertex is already an endpoint of a segment in B(p)
                         Vector3d vp = inputCoords[v];
                         var vBox = new AxisAlignedBox3d(vp, vp);
-                        for (int ca = 0; ca < certMeshes.Count; ++ca) {
-                            int mA = certMeshes[ca];
-                            if (mA == mB)
-                                continue;
-                            if (boxes_overlap_3d(in st.PlaneMeshBox[mA, p], in vBox) == false)
-                                continue;
-                            TrapLocation loc = certMaps[ca].Locate(this, v);
-                            if (loc.Kind == TrapLocationKind.Edge && loc.TriA >= 0 && loc.TriB >= 0 && is_shared_flat_edge(loc.TriA, loc.TriB)) {
-                                Triangles[loc.TriA].AddPoint(v);
-                                Triangles[loc.TriB].AddPoint(v);
-                            }
-                        }
+                        locate_vertex_in_cert(v, mB, in vBox);
                         if (nonEmbInputTree != null) {
                             tmpHits.Clear();
                             nonEmbInputTree.Query(vBox, tmpHits);
@@ -1957,7 +2138,7 @@ namespace g3
                 }
 
                 // Symmetrically, interior vertices of regionClipped == true sub-regions inside S_nonemb(p) against certified TrapMaps.
-                if (nonEmbTris.Count > 0 && certMeshes.Count > 0) {
+                if (nonEmbTris.Count > 0 && certEntries.Count > 0) {
                     var nonEmbMeshes = new HashSet<int>();
                     var nonEmbMeshList = new List<int>();
                     for (int i = 0; i < nonEmbTris.Count; ++i) {
@@ -1992,27 +2173,16 @@ namespace g3
                                 continue;
                             Vector3d vp = inputCoords[v];
                             var vBox = new AxisAlignedBox3d(vp, vp);
-                            for (int ca = 0; ca < certMeshes.Count; ++ca) {
-                                int mA = certMeshes[ca];
-                                if (mA == mB)
-                                    continue;
-                                if (boxes_overlap_3d(in st.PlaneMeshBox[mA, p], in vBox) == false)
-                                    continue;
-                                TrapLocation loc = certMaps[ca].Locate(this, v);
-                                if (loc.Kind == TrapLocationKind.Edge && loc.TriA >= 0 && loc.TriB >= 0 && is_shared_flat_edge(loc.TriA, loc.TriB)) {
-                                    Triangles[loc.TriA].AddPoint(v);
-                                    Triangles[loc.TriB].AddPoint(v);
-                                }
-                            }
+                            locate_vertex_in_cert(v, mB, in vBox);
                         }
                     }
                 }
             }
 
-            if (lookups.Count > 0) {
+            if (lookups.Length > 0) {
                 activeCoplanar = new ActiveCoplanarData {
                     TriActivePlane = triActivePlane,
-                    Planes = lookups.ToArray()
+                    Planes = lookups
                 };
             }
         }

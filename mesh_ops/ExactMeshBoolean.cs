@@ -2639,25 +2639,6 @@ namespace g3
         // piece is output from it (its source is the stack's first triangle); boxes: coplanar_boxes
         // (#1047: a coplanar triangle whose box misses the piece's box cannot contain the piece's centroid, which lies in
         // the piece; the exact test and the centroid only where a box meets it, the same stack in the same order)
-        static void merge_sort_ints(List<int> list, int[] buf, int lo, int hi)
-        {
-            if (hi - lo <= 1)
-                return;
-            int mid = lo + ((hi - lo) >> 1);
-            merge_sort_ints(list, buf, lo, mid);
-            merge_sort_ints(list, buf, mid, hi);
-            int i = lo, j = mid, k = lo;
-            while (i < mid && j < hi) {
-                if (list[i] <= list[j])
-                    buf[k++] = list[i++];
-                else
-                    buf[k++] = list[j++];
-            }
-            while (i < mid) buf[k++] = list[i++];
-            while (j < hi) buf[k++] = list[j++];
-            for (int p = lo; p < hi; ++p) list[p] = buf[p];
-        }
-
         [MethodImpl(JitHints.Optimize)]
         bool coplanar_stack(ExactMeshArrangement.OutputTriangle ot, double[] boxes, out List<int> stack)
         {
@@ -2678,7 +2659,7 @@ namespace g3
                 if (cands.Count == 0)
                     return true;
                 if (cands.Count > 1)
-                    merge_sort_ints(cands, new int[cands.Count], 0, cands.Count);
+                    ExactMeshArrangement.MergeSortInts(cands, new int[cands.Count], 0, cands.Count);
                 bool sRep = true;
                 long sTests = 0;
                 int prev = -1;

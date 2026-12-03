@@ -660,5 +660,128 @@ namespace geometry3Sharp.Tests
                 AssertBitIdentical(inputs, op, expectActive: expectAct, checkClean: clean, checkStacks: true, label: $"{name} {op}");
             }
         }
+
+        static List<DMesh3> MakeDisjointSheets(int count)
+        {
+            var list = new List<DMesh3>(count);
+            for (int i = 0; i < count; ++i) {
+                var m = new DMesh3();
+                double z = i * 2.0;
+                int v0 = m.AppendVertex(new Vector3d(0, 0, z));
+                int v1 = m.AppendVertex(new Vector3d(1, 0, z));
+                int v2 = m.AppendVertex(new Vector3d(1, 1, z));
+                int v3 = m.AppendVertex(new Vector3d(0, 1, z));
+                int vc = m.AppendVertex(new Vector3d(0.5, 0.5, z));
+                m.AppendTriangle(v0, v1, vc);
+                m.AppendTriangle(v1, v2, vc);
+                m.AppendTriangle(v2, v3, vc);
+                m.AppendTriangle(v3, v0, vc);
+                list.Add(m);
+            }
+            return list;
+        }
+
+        [Fact]
+        public void DisjointSheets1024_SparsePerPlaneStorage_BoundedAllocationAndSelfOverlapFallback()
+        {
+            // 1,024 disjoint 4-triangle sheets on distinct planes (nM = 1024, nP = 1024, zero candidate pairs).
+            // Dense [nM, nP] tables alone allocate > 65 MiB (192 MiB at 2048 sheets); sparse per-plane storage stays O(nT).
+            List<DMesh3> sheets = MakeDisjointSheets(1024);
+            bool prevSerial = gParallel.SerialOnThisThread;
+            gParallel.SerialOnThisThread = true;
+            try {
+                // Warmup JIT on a small instance so measurement reflects arrangement allocations only.
+                var warm = new ExactMeshArrangement(MakeDisjointSheets(8)) {
+                    SelfIntersections = true,
+                    RegionClipping = true,
+                    LinearCoplanarPairs = true
+                };
+                warm.Compute();
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var arr = new ExactMeshArrangement(sheets) {
+                    SelfIntersections = true,
+                    RegionClipping = true,
+                    LinearCoplanarPairs = true
+                };
+                arr.Compute();
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+                Assert.True(arr.UsedLinearCoplanarPairs);
+                Assert.False(arr.HasActiveCoplanarPlanes);
+                Assert.Equal(0, arr.CandidatePairs);
+                Assert.Equal(0, arr.SelfIntersectingPairs);
+                Assert.Equal(1024 * 4, arr.Output.Count);
+                Assert.True(allocated < 28L * 1024 * 1024,
+                    $"Expected sparse per-plane allocation < 28 MiB for 1024 disjoint sheets, got {allocated / (1024.0 * 1024.0):F2} MiB");
+            } finally {
+                gParallel.SerialOnThisThread = prevSerial;
+            }
+
+            // Isolated single-plane mesh WITH a planar self-overlap must still detect self-intersections bit-identically.
+            var selfOverlap = new DMesh3();
+            int a0 = selfOverlap.AppendVertex(new Vector3d(0, 0, 0));
+            int a1 = selfOverlap.AppendVertex(new Vector3d(2, 0, 0));
+            int a2 = selfOverlap.AppendVertex(new Vector3d(2, 2, 0));
+            int a3 = selfOverlap.AppendVertex(new Vector3d(0, 2, 0));
+            int ac = selfOverlap.AppendVertex(new Vector3d(1, 1, 0));
+            selfOverlap.AppendTriangle(a0, a1, ac);
+            selfOverlap.AppendTriangle(a1, a2, ac);
+            selfOverlap.AppendTriangle(a2, a3, ac);
+            selfOverlap.AppendTriangle(a3, a0, ac);
+            int o0 = selfOverlap.AppendVertex(new Vector3d(0.25, 0.25, 0));
+            int o1 = selfOverlap.AppendVertex(new Vector3d(1.75, 0.25, 0));
+            int o2 = selfOverlap.AppendVertex(new Vector3d(0.25, 1.75, 0));
+            selfOverlap.AppendTriangle(o0, o1, o2);
+
+            var legSelf = new ExactMeshArrangement(new List<DMesh3> { selfOverlap }) {
+                SelfIntersections = true,
+                RegionClipping = true,
+                LinearCoplanarPairs = false
+            };
+            var linSelf = new ExactMeshArrangement(new List<DMesh3> { selfOverlap }) {
+                SelfIntersections = true,
+                RegionClipping = true,
+                LinearCoplanarPairs = true
+            };
+            legSelf.Compute();
+            linSelf.Compute();
+            Assert.True(legSelf.SelfIntersectingPairs > 0);
+            Assert.Equal(legSelf.SelfIntersectingPairs, linSelf.SelfIntersectingPairs);
+            Assert.Equal(legSelf.Output.Count, linSelf.Output.Count);
+
+            // Far-away disjoint 4-triangle sheet lying on the SAME active plane (z = 0) as two overlapping boxes
+            // must not take the isolated-plane shortcut (entries.Count > 1 -> plane becomes active and needs its Index).
+            DMesh3 boxA = FineBox(0, 0, 0, 2, 2, 1, 3);
+            DMesh3 boxB = FineBox(1, 0, 0, 3, 2, 1, 3);
+            DMesh3 farSheet = new DMesh3();
+            int fs0 = farSheet.AppendVertex(new Vector3d(100, 100, 0));
+            int fs1 = farSheet.AppendVertex(new Vector3d(101, 100, 0));
+            int fs2 = farSheet.AppendVertex(new Vector3d(101, 101, 0));
+            int fs3 = farSheet.AppendVertex(new Vector3d(100, 101, 0));
+            int fsc = farSheet.AppendVertex(new Vector3d(100.5, 100.5, 0));
+            farSheet.AppendTriangle(fs0, fs1, fsc);
+            farSheet.AppendTriangle(fs1, fs2, fsc);
+            farSheet.AppendTriangle(fs2, fs3, fsc);
+            farSheet.AppendTriangle(fs3, fs0, fsc);
+            AssertBitIdentical(new List<DMesh3> { boxA, boxB, farSheet }, Ops.Union,
+                allowOpen: true, expectActive: true, checkStacks: true, label: "far disjoint sheet on active plane");
+        }
+
+        [Fact]
+        public void ManyMeshesOnOnePlane_4x4TouchingFineBoxesPlusSlab_BitIdenticalAndUsesCertifiedGridTree()
+        {
+            // 16 touching FineBoxes (n = 3) plus 1 covering slab = 17 certified meshes on z = 1 (> 8 threshold,
+            // exercising CertifiedGridTree in QueryActiveCoplanarPartners and certInputTree in Passes 2A/2C).
+            const int K = 4;
+            var inputs = new List<DMesh3>(K * K + 1);
+            for (int ix = 0; ix < K; ++ix)
+                for (int iy = 0; iy < K; ++iy)
+                    inputs.Add(FineBox(ix, iy, 0, ix + 1, iy + 1, 1, 3));
+            inputs.Add(FineBox(-0.5, -0.5, 1, K + 0.5, K + 0.5, 2, 3));
+
+            ExactMeshBoolean res = AssertBitIdentical(inputs, Ops.Union, expectActive: true, checkStacks: true, label: "4x4 grid + slab Union");
+            Assert.True(res.Result.IsClosed());
+        }
     }
 }
