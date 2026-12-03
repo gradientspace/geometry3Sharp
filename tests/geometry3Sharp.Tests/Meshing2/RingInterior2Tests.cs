@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using g3;
@@ -536,45 +535,31 @@ namespace geometry3Sharp.Tests
             return stair;
         }
 
-        // the least of three timed calls (milliseconds), each checked; a call above 30 s is a hang, not a slow machine
-        static double LeastMilliseconds(List<Vector2d> ring, bool hasInterior, string what)
+        static long EdgeScanWork(List<Vector2d> ring, bool hasInterior)
         {
-            double least = double.MaxValue;
-            for (int rep = 0; rep < 3; ++rep) {
-                var sw = Stopwatch.StartNew();
-                bool ok = ConstrainedDelaunayMesh2.TryGetInteriorPoint(ring, out var pt);
-                sw.Stop();
-                Assert.Equal(hasInterior, ok);
-                if (ok) AssertStrictlyInside(ring, pt);
-                Assert.True(sw.Elapsed.TotalSeconds < 30, what + " took " + sw.Elapsed.TotalSeconds.ToString("F1") + " s (a hang guard)");
-                least = Math.Min(least, sw.Elapsed.TotalMilliseconds);
-            }
-            return least;
+            bool ok = ConstrainedDelaunayMesh2.TryGetInteriorPoint(ring, out var pt);
+            long work = RingInterior2.LastEdgeScanWork;
+            Assert.Equal(hasInterior, ok);
+            if (ok) AssertStrictlyInside(ring, pt);
+            Assert.True(work > 0);
+            return work;
         }
 
-        // #2087: the complexity is checked by the growth of the time with the size, measured in the same run, not by a wall-clock budget
-        // (4.4 s against 2 s on a loaded net48 runner, where BigInteger is slower). Each ring at n and 8n, the least of three calls after a
-        // warm-up: O(n log n) grows about 9 times (measured 4.0 to 8.6 times on linux net10.0 in three runs: the comb 4.0 to 6.7, the
-        // zero-interior comb 5.7 to 8.6, the staircase 5.1 to 7.1), O(n^2) 64 times. The bound is 24 times, about 2.8 times above the largest
-        // measured growth and below the quadratic one by as much, with a floor of 2 ms on the small time (timer resolution and the fixed cost
-        // of a call). The work budgets of the search (exactBudget, sweepBudget: 64 Consider costs per edge) and the O(1)
-        // ExactRat.IsStrictlyBetween pre-filter each keep it subquadratic; without both, the staircase grows 94 times (154 ms at 1000 steps,
-        // 14.6 s at 8000) and this fails. About 3 s on net10.0
+        // #2128: at 8x the input size, work proportional to n log n grows about 9x and quadratic work about 64x.
+        // Count the scans through the edge lists, including inactive edges, so a full scan per slab fails.
         [Fact]
         public void AdversarialCombRings_ScaleSubquadratically()
         {
-            LeastMilliseconds(CombRing(50), true, "warm-up");
             var cases = new (string name, Func<int, List<Vector2d>> ring, int n, bool interior)[] {
                 ("comb with interior", CombRing, 1000, true),
                 ("zero-interior comb", ZeroInteriorComb, 400, false),
                 ("1-ULP staircase", UlpStaircase, 1000, false),
             };
             foreach (var c in cases) {
-                double small = LeastMilliseconds(c.ring(c.n), c.interior, c.name + " n=" + c.n);
-                double large = LeastMilliseconds(c.ring(8 * c.n), c.interior, c.name + " n=" + 8 * c.n);
-                double growth = large / Math.Max(small, 2.0);
-                Assert.True(growth < 24, c.name + ": " + small.ToString("F1") + " ms at n=" + c.n + ", " + large.ToString("F1") + " ms at n=" + 8 * c.n
-                    + " (" + growth.ToString("F1") + " times; O(n log n) about 9, O(n^2) 64)");
+                long small = EdgeScanWork(c.ring(c.n), c.interior);
+                long large = EdgeScanWork(c.ring(8 * c.n), c.interior);
+                Assert.True(large < 24 * small,
+                    $"{c.name}: {small} edge scan work at n={c.n}, {large} at n={8 * c.n} (expected growth below 24x)");
             }
         }
 
