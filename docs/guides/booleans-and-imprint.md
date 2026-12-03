@@ -809,6 +809,16 @@ Both `ExactMeshBoolean` and `SolidBooleanPipeline` keep triangle groups and face
 
 ---
 
+## Tolerance-Band / Interval-Solid Booleans (`ToleranceBandBoolean`)
+
+- **Namespace & classes:** `g3.ToleranceBandBoolean`, `g3.ToleranceSolid`, `g3.ToleranceBooleanExpr`, `g3.ToleranceEvaluationMode`, `g3.ToleranceBandStatus`
+- **Design & benchmarks:** [TOLERANCE_BAND_BOOLEAN.md](../design/TOLERANCE_BAND_BOOLEAN.md)
+- **What it does:** Evaluates an arbitrary boolean expression over $N$ interval solids $[S_i^-, S_i^+]$ ($S_i^- \subseteq S_i^+$, caller-supplied envelopes, exact datums, or automatic `MeshMiteredOffset` surface-profile envelopes via `ToleranceSolid.FromNominal`) in a single `ExactMeshPartition`, producing closed 2-manifold `CertainMesh` ($C$), `UncertainBandMesh` ($U$), and `PossibleMesh` ($P = C \sqcup U$) alongside certified outward-rounded volume enclosures (`CertainVolume`, `UncertainVolume`, `PossibleVolume`, `VolumeInterval`).
+- **Evaluation modes:** Default `Supervaluation` evaluates $2^{|U|}$ concrete completions over simultaneously uncertain referenced inputs (pointwise exact, eliminating syntactic interval dependency on repeated operands) with a sound deterministic `Kleene3` fallback when $|U| > \text{MaxSupervaluationUncertainInputs}$ (default `10`, max `20`).
+- **Scope & limits:** Exact for independent surface-profile tolerances ($\pm\tau$ normal to the boundary). For rigid-body $L_\infty$ per-axis shifts $|\delta_x|, |\delta_y|, |\delta_z| \le \tau$ on oblique/curved surfaces, inflate envelopes by $\sqrt{3}\,\tau$ in 3D ($\sqrt{2}\,\tau$ in 2D); volume uncertainty is conservatively overestimated for pure rigid shifts. `AbsorbThinCells` defaults to `false` so sub-4-ulp absorption never relaxes containment or volume bounds. Inside-out closed inputs are refused with `InconsistentOrientation` under default `Orientation = Refuse`, and envelope violations ($S_i^- \not\subseteq S_i^+$) fail with `EnvelopeViolation` when `VerifyEnvelopeContainment = true`.
+
+---
+
 ## Exact Surface Imprinting (`ExactMeshImprint`)
 
 - **Namespace & class:** `g3.ExactMeshImprint`
