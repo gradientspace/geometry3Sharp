@@ -49,21 +49,21 @@ namespace geometry3Sharp.Tests
         }
 
         public static IEnumerable<object[]> Scenes() => new[] {
-            new object[] { "clean", 0.0, false, false, 2000 },
-            new object[] { "noise", 0.08, false, false, 1600 },
-            new object[] { "hole", 0.0, true, false, 1800 },
-            new object[] { "non-uniform", 0.0, false, true, 1700 },
-            new object[] { "noise+hole+non-uniform", 0.08, true, true, 1600 },
+            new object[] { "clean", 0.0, false, false },
+            new object[] { "noise", 0.08, false, false },
+            new object[] { "hole", 0.0, true, false },
+            new object[] { "non-uniform", 0.0, false, true },
+            new object[] { "noise+hole+non-uniform", 0.08, true, true },
         };
 
-        // Slow: each scene runs the default reconstruction and compares it with its wrap; further thinning can exceed the winding-work bound.
+        // Slow: a quality gate of 5 scenes on a 2500-point torus: 3.7 to 4.9 s alone per row; 1500 points fail the gate (tried), so the size stays (#1928)
         // Guide claim: terrain-and-pointclouds#point-clouds
         [Trait("Category", "Slow")]
         [Theory]
         [MemberData(nameof(Scenes))]
-        public void Gate_MeanBetterThanTheWrap_MaxWithinOneCube(string name, double sigma, bool hole, bool nonUniform, int pointCount)
+        public void Gate_MeanBetterThanTheWrap_MaxWithinOneCube(string name, double sigma, bool hole, bool nonUniform)
         {
-            var pts = PointClouds.Torus(pointCount, 7, out _, sigma, hole, nonUniform);
+            var pts = PointClouds.Torus(2500, 7, out _, sigma, hole, nonUniform);
             var surface = new PointCloudSurface(pts);
             Assert.True(surface.Compute(), $"{name}: {surface.Status} {surface.Error}");
             Assert.Equal(PointCloudSurface.SurfaceStatus.Success, surface.Status);
