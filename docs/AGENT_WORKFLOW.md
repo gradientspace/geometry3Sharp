@@ -178,7 +178,10 @@ from secret tests, which a public repository cannot keep.
   `full-ci`, which the coordinator sets when the PR is otherwise ready to merge (like `bugfix`). The merge rule: the status
   `full-ci` green on the final head (it covers `tier-rule`, `new-tests-on-base` and `determinism`). Set `bugfix` before `full-ci` when known (setting
   it later re-runs the full matrix; other labels start nothing), push fixes in one
-  push (each push of a `full-ci` PR is a full run). Master CI runs batched every 2 hours (skipped when only Markdown that no
+  push (each push of a `full-ci` PR is a full run). The coordinator sets `full-ci` only after `quick` is green and the
+  review is done (exception: the fix of a blocking flake). Before a merge, the merge tooling compares the master the last
+  `full-ci` run was based on with current master: when master has gained library changes in the same `tools/ci_scope.py`
+  areas since, `full-ci` is run again (label removed and re-added) before the merge (owner 2026-12-03). Master CI runs batched every 2 hours (skipped when only Markdown that no
   test reads changed; tools-only batches skip the library suites); a red batch is narrowed down to one merge with
   `tools/master_bisect.py` (locally, no runner minutes) before anything is reverted.
 - net48 and coverage (owner 2026-12-03, 30-day audit: the net48 jobs were 2,128 of 3,930 `ci.yml` runner hours a month for one
