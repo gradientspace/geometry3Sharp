@@ -56,7 +56,7 @@ not queued late (`created_at` = `run_started_at`; the runner wait was 3 s to 47 
 | Workflow | Dispatch (UTC, by the coordinator's scheduled tasks) | Inputs | Cron line (fallback, GitHub runs it late) |
 |---|---|---|---|
 | `nightly.yml` | 02:30 | none | `23 2 * * *` |
-| `coverage.yml` | 03:45 (after the nightly; no dispatch seen since 2026-11-22; a dispatch task must move to Mondays with the cron, 2.16) | none (a `ref` makes it a custom run) | `41 3 * * 1` (Mondays, weekly since 2026-12-03) |
+| `coverage.yml` | Mondays 03:45 (the coordinator's scheduled task, weekly since 2026-12-03; it skips when the runner queue is busy) | none (a `ref` makes it a custom run) | `41 3 * * 1` (Mondays, weekly since 2026-12-03) |
 | `mutation.yml` | none since 2026-11-16 (the dispatch tasks were disabled when #958 moved the schedule into the cron lines) | `shards=all` (manual dispatches only) | `17 19 * * 1-6` (nightly group: `boolean-*`, `arrangement-*`, `rounding-*`) and `17 19 * * 0` (weekly group: the other shards), see tests/mutation/README.md "3.0 process" |
 
 The dispatch is a `workflow_dispatch` on `master` (`actions_run_trigger run_workflow` with `ref: master` and the inputs above, or
