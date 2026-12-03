@@ -24,11 +24,17 @@ and with --summary <file> a markdown summary of the selection (appended).
 With --platform (the job `windows-net10` of the full stage, owner 2026-11-27) it prints filter=<dotnet test filter>: the --quick
 selection of the changed paths on stdin (none for a run that is not a PR) plus the fixed set PLATFORM_PREFIXES.
 
+With --net48 a|b|pr (the job `netstandard` of the full stage, owner 2026-12-03) it prints filter=<dotnet test filter>: shards a
+and b of the full net48 suite (master, schedule, dispatch, tags; exact complements), or for a pull request (`pr`) the --quick
+selection of the changed paths on stdin plus the fixed set NET48_PLATFORM_PREFIXES.
+
 Usage:
     git diff --name-only HEAD^1 HEAD | python3 tools/ci_scope.py
     python3 tools/ci_scope.py --all        # push to master, manual runs: everything
     git diff --name-only HEAD^1 HEAD | python3 tools/ci_scope.py --quick [--summary <file>]
     git diff --name-only HEAD^1 HEAD | python3 tools/ci_scope.py --platform [--summary <file>]
+    git diff --name-only HEAD^1 HEAD | python3 tools/ci_scope.py --net48 pr [--summary <file>]
+    python3 tools/ci_scope.py --net48 a < /dev/null
 """
 
 import os
@@ -273,6 +279,58 @@ def platform_filter(classes=(), in_global=()):
     return "(" + "|".join(terms) + ")&" + QUICK_FILTER_TAIL
 
 
+# --- the net48 job `netstandard` of ci.yml (owner 2026-12-03, 30-day cost audit; docs/qa/ci-and-gates.md 2.16). On master (batch),
+# schedule, workflow_dispatch and tags it runs the whole net48 suite in two shards with complementary filters (every test exactly
+# once): shard a is the classes below, shard b everything else. On a pull request it runs one job: the net48 build of the test
+# project (the missing APIs of .NET Framework), the classes of the --quick selection (the PR's own and affected tests, where the
+# audit's real catches were) and the fixed set NET48_PLATFORM_PREFIXES.
+# Shard a: substrings of the FullyQualifiedName (2026-11-29 balance: summed net48 durations a about 7799 s, b about 7833 s; history
+# in the comment of the job in ci.yml).
+NET48_SHARD_A = (
+    "Mesh2", "Meshing2", "Terrain", "PointCloudSurfaceTests", "RemesherSelfIntersectionTests", "MeshFidelityMetricsTests",
+    "RoundingExactPairsTests", "MeshRobustRepairTests", "AlphaWrapQualityPassTests", "RemeshSizingTests", "TpmsLatticeTests",
+    "MeshRoundingRepairIncrementalTests", "ScenarioS2BooleanChainTests", "QuadRemeshBooleanScenarioTests", "RoundingDirtyTreeTests",
+    "TetMeshLocalAlphaTests", "TetMeshingMaxDihedralTests", "SafeRoundingDegenerateInputTests", "MeshRoundingRepairTestsJointMove",
+    "DefectFreeReduceTests", "DMesh3PropertyTests", "AlphaWrapTargetTests", "ExactMeshBooleanTestsLocalFilter", "RobustnessSweepTests",
+    "BooleanCertificateTests", "QuadRemesherSurfaceRepairRegressionTests", "TetRefinementWorkBoundTests", "ScenarioS1PrintPrepTests",
+    "ExactBooleanCoverageRound2Tests",
+)
+# The fixed platform set of the PR run: class-name prefixes (`.P` matches every class whose name starts with P). Chosen from what
+# differs between .NET Framework and .NET and from what net48 caught on PRs (the audit: formatting, missing APIs, libm; the
+# missing APIs are the build's): number formatting and parsing under a culture (the writers, the readers' doubles, #1803), the
+# platform libm and the correctly rounded CoreMath that replaces it, the integer casts and bit patterns that must be the same on
+# every runtime (#804, the portable branches of the exact kernel), and the determinism tests (the parallel race #882 was a
+# net48-only catch). The analyzer tests (ExactCodeAnalyzerTests, DeterminismScopeAnalyzerTests, DeterminismStage1ObligationTests)
+# are net10.0 only (Roslyn, the test csproj): the net10.0 jobs run them. Every prefix must name an existing class (test_ci_scope.py).
+NET48_PLATFORM_PREFIXES = (
+    # formatting, locale, parsing
+    "LocaleIndependence", "WriterCulture", "WriterFixedFormat", "WriterNonFinite", "SimpleQuadMeshObjCulture", "TextWriterRoundTrip",
+    "STLReaderDouble",
+    # libm and CoreMath
+    "CoreMath", "QuadPipelineCoreMath", "TerrainSlopePlatformLibm", "SolidAnglePlatformIndependence",
+    "ExactMeshBooleanTestsAntipodalLibmPerturbation",
+    # casts, bit patterns, BitConverter and the portable branches
+    "SaturatingCast", "ExactPoint3ShardBits", "KernelPortableBranch",
+    # determinism across runs and runtimes (DeterminismTests, DeterminismStage1Tests, ...)
+    "Determinism", "ParallelOrderDeterminism", "ExactBooleanDeterminism",
+)
+NET48_FILTER_TAIL = "Category!=Nightly"
+
+
+def net48_filter(shard, classes=(), in_global=()):
+    """the dotnet test filter of a leg of the net48 job: shard `a` and `b` (complementary, the full suite) or `pr` (the platform set
+    plus the classes of the quick selection); without Nightly (ci.yml adds Category!=Slow outside the full tier)"""
+    if shard == "a":
+        terms = "(" + "|".join(f"FullyQualifiedName~{s}" for s in NET48_SHARD_A) + ")"
+    elif shard == "b":
+        terms = "(" + "&".join(f"FullyQualifiedName!~{s}" for s in NET48_SHARD_A) + ")"
+    elif shard == "pr":
+        terms = "(" + "|".join([f"FullyQualifiedName~.{p}" for p in NET48_PLATFORM_PREFIXES] + _class_terms(classes, in_global)) + ")"
+    else:
+        raise ValueError(f"unknown net48 shard {shard!r} (a, b or pr)")
+    return terms + "&" + NET48_FILTER_TAIL
+
+
 def quick_summary(result):
     lines = ["### Quick stage: net10.0 tests of the changed areas", ""]
     if result["broad"]:
@@ -321,6 +379,19 @@ def main(argv):
             with open(argv[argv.index("--summary") + 1], "a", encoding="utf-8") as f:
                 f.write("### Windows net10.0: the platform-sensitive set (" + ", ".join(f"`{p}*`" for p in PLATFORM_PREFIXES) + ") and the changed areas\n\n"
                         + quick_summary(result).split("\n", 2)[2])
+        return 0
+    if "--net48" in argv:
+        shard = argv[argv.index("--net48") + 1]
+        # (shards a and b ignore stdin: the full suite; pr takes the changed paths like --quick)
+        result = quick_tests(sys.stdin.read().split("\n")) if shard == "pr" else None
+        print("filter=" + (net48_filter(shard, result["classes"], result["global"]) if result else net48_filter(shard)))
+        if "--summary" in argv:
+            with open(argv[argv.index("--summary") + 1], "a", encoding="utf-8") as f:
+                if result:
+                    f.write("### net48 (pull request): the build, the platform set (" + ", ".join(f"`{p}*`" for p in NET48_PLATFORM_PREFIXES)
+                            + ") and the changed areas; the full net48 suite runs on master\n\n" + quick_summary(result).split("\n", 2)[2])
+                else:
+                    f.write(f"### net48: shard {shard} of the full suite\n")
         return 0
     if "--quick" in argv:
         result = quick_tests(sys.stdin.read().split("\n"))
