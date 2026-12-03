@@ -119,8 +119,13 @@ namespace g3
             return new Vector2d(p.x == 0 ? 0.0 : p.x, p.y == 0 ? 0.0 : p.y);
         }
 
+        // Search work for complexity tests. Count edge inspections in scanline passes and charge full
+        // containment/clearance scans for candidate points, even when containment can return early.
+        [ThreadStatic] internal static long LastEdgeScanWork;
+
         static bool FindInterior(List<Vector2d> verts, out Vector2d point)
         {
+            LastEdgeScanWork = 0;
             point = default(Vector2d);
             while (verts.Count > 1 && verts[verts.Count - 1] == verts[0])
                 verts.RemoveAt(verts.Count - 1);
@@ -163,7 +168,9 @@ namespace g3
             {
                 if (double.IsNaN(c.x) || double.IsNaN(c.y) || double.IsInfinity(c.x) || double.IsInfinity(c.y)) return false;
                 c = new Vector2d(c.x == 0 ? 0.0 : c.x, c.y == 0 ? 0.0 : c.y);
+                LastEdgeScanWork += edges.Length;
                 if (!IsStrictlyInside(edges, c)) return false;
+                LastEdgeScanWork += edges.Length;
                 double d2 = MinDist2Scaled(edges, c, shift);
                 if (!found || d2 > bestDist2) {
                     found = true;
@@ -326,6 +333,7 @@ namespace g3
             double yMid = Midpoint(y0, y1);
             if (!(yMid > y0 && yMid < y1)) return;
             cross.Clear();
+            LastEdgeScanWork += edges.Count;
             for (int i = 0; i < edges.Count; ++i) {
                 var e = edges[i];
                 if (e.Lo.y < yMid && yMid < e.Hi.y) {
@@ -371,6 +379,7 @@ namespace g3
             double xMid = Midpoint(x0, x1);
             if (!(xMid > x0 && xMid < x1)) return;
             cross.Clear();
+            LastEdgeScanWork += edges.Count;
             for (int i = 0; i < edges.Count; ++i) {
                 var e = edges[i];
                 if (e.Left.x < xMid && xMid < e.Right.x) {
@@ -434,6 +443,7 @@ namespace g3
         {
             foundAny = false;
             int activeCount = 0;
+            LastEdgeScanWork += edges.Count;
             for (int i = 0; i < edges.Count; ++i) {
                 if (edges[i].Lo.y < yLine && yLine < edges[i].Hi.y) ++activeCount;
             }
@@ -442,6 +452,7 @@ namespace g3
             exactBudget -= activeCount;
 
             var xs = new List<ExactRat>(activeCount);
+            LastEdgeScanWork += edges.Count;
             for (int i = 0; i < edges.Count; ++i) {
                 var e = edges[i];
                 if (e.Lo.y < yLine && yLine < e.Hi.y)
@@ -498,6 +509,7 @@ namespace g3
         {
             foundAny = false;
             int activeCount = 0;
+            LastEdgeScanWork += edges.Count;
             for (int i = 0; i < edges.Count; ++i) {
                 if (edges[i].Left.x < xLine && xLine < edges[i].Right.x) ++activeCount;
             }
@@ -506,6 +518,7 @@ namespace g3
             exactBudget -= activeCount;
 
             var ys = new List<ExactRat>(activeCount);
+            LastEdgeScanWork += edges.Count;
             for (int i = 0; i < edges.Count; ++i) {
                 var e = edges[i];
                 if (e.Left.x < xLine && xLine < e.Right.x)
