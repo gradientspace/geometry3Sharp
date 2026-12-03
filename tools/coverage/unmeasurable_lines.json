@@ -147,7 +147,9 @@
       "int i = (start + k) & 3;",
       "for (int k = 0; k < 4; ++k) {",
       "int next = -2;",
-      "int start = (int)(walk & 3);"
+      "int start = (int)(walk & 3);",
+      "walk ^= walk << 13; walk ^= walk >> 17; walk ^= walk << 5;",
+      "for (int step = 0; step < maxSteps; ++step) {"
     ],
     "reason": "an invariant guard of the read-only point location: a point strictly inside the box is inside the triangulation, the visibility walk of an exact Delaunay triangulation ends within 64 + 4 * cells steps, and the located cell contains the point strictly inside its circumsphere unless it is a vertex (tested before); the guard keeps a broken invariant from becoming an endless loop or a wrong cell",
     "approved_in": "#959"

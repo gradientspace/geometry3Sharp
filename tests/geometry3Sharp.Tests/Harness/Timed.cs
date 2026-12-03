@@ -54,36 +54,64 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// true if action keeps making progress: it calls the given beat() after every unit of work, and no more than
-        /// stall passes between two beats (the first one counts from the start). A hang (one unit that does not end) fails,
-        /// a run that is slow because the machine is loaded does not: a total budget cannot tell the two apart (the optional total is only a generous ceiling). An exception
-        /// the action threw is rethrown; a stalled run keeps running in the background.
+        /// True if the worker completes without using stall CPU time between beats. The first interval starts with the
+        /// worker. Call the beat from the worker thread so it can sample its CPU clock directly. A stalled worker
+        /// also has a wall ceiling of 20 times stall, at least two minutes. If CPU time is
+        /// unavailable, stall is measured in wall time. The optional total is a wall ceiling for the whole run.
+        /// Exceptions are rethrown, and a timed-out worker continues in the background.
         /// </summary>
         public static bool MakesProgress(Action<Action> action, TimeSpan stall, TimeSpan? total = null)
         {
             return MakesProgress(action, stall, total, out _);
         }
 
-        /// <summary> as above; tripped says which limit ended a failed run ("stall of N s" or "total of N s"), "" if it finished </summary>
-        public static bool MakesProgress(Action<Action> action, TimeSpan stall, TimeSpan? total, out string tripped)
+        /// <summary> As above. tripped names the limit that ended the run, or is empty on success. </summary>
+        public static bool MakesProgress(Action<Action> action, TimeSpan stall, TimeSpan? total, out string tripped,
+            TimeSpan? wallCeiling = null)
         {
             tripped = "";
-            // (total: an optional generous ceiling for the whole run, so that a run that is uniformly far slower still fails)
             long started = Stopwatch.GetTimestamp();
+            TimeSpan ceiling = wallCeiling ?? TimeSpan.FromSeconds(Math.Max(120, 20 * stall.TotalSeconds));
             Exception error = null;
-            long last = Stopwatch.GetTimestamp();
+            // Publish the worker id and both beat timestamps together. A sample from one beat must never be
+            // compared to the wall timestamp of another.
+            Tuple<int, long, TimeSpan?> last = null;
             var thread = new Thread(() => {
-                try { action(() => Interlocked.Exchange(ref last, Stopwatch.GetTimestamp())); } catch (Exception e) { error = e; }
+                Thread worker = Thread.CurrentThread;
+                int id = ThreadCpu.CurrentOsThreadId();
+                void Beat()
+                {
+                    TimeSpan reading = default;
+                    bool cpuKnown = id > 0 && (Thread.CurrentThread == worker
+                        ? ThreadCpu.TryGetCurrent(id, out reading)
+                        : ThreadCpu.TryGet(id, out reading));
+                    TimeSpan? cpu = cpuKnown ? reading : (TimeSpan?)null;
+                    Volatile.Write(ref last, Tuple.Create(id, Stopwatch.GetTimestamp(), cpu));
+                }
+                try { Beat(); action(Beat); } catch (Exception e) { error = e; }
             }) { IsBackground = true };
             thread.Start();
             while (!thread.Join(100)) {
-                long idle = Stopwatch.GetTimestamp() - Interlocked.Read(ref last);
-                if (idle > stall.TotalSeconds * Stopwatch.Frequency) {
-                    tripped = FormattableString.Invariant($"no progress for {stall.TotalSeconds:G} s");
+                var beat = Volatile.Read(ref last);
+                long now = Stopwatch.GetTimestamp();
+                if (total.HasValue && (now - started) / (double)Stopwatch.Frequency >= total.Value.TotalSeconds) {
+                    tripped = FormattableString.Invariant($"wall total of {total.Value.TotalSeconds:G} s exceeded");
                     return false;
                 }
-                if (total.HasValue && Stopwatch.GetTimestamp() - started > total.Value.TotalSeconds * Stopwatch.Frequency) {
-                    tripped = FormattableString.Invariant($"total of {total.Value.TotalSeconds:G} s exceeded");
+
+                double wallIdle = (now - (beat?.Item2 ?? started)) / (double)Stopwatch.Frequency;
+                TimeSpan cpu = default;
+                bool cpuKnown = beat != null && beat.Item3.HasValue && ThreadCpu.TryGet(beat.Item1, out cpu);
+                if (!ReferenceEquals(beat, Volatile.Read(ref last)) || thread.Join(0))
+                    continue;
+
+                if (wallIdle >= ceiling.TotalSeconds) {
+                    tripped = FormattableString.Invariant($"no progress for {ceiling.TotalSeconds:G} s of wall time (ceiling)");
+                    return false;
+                }
+                if (cpuKnown ? cpu - beat.Item3.Value >= stall : beat != null && wallIdle >= stall.TotalSeconds) {
+                    string clock = cpuKnown ? "CPU" : "wall";
+                    tripped = FormattableString.Invariant($"no progress for {stall.TotalSeconds:G} s of {clock} time");
                     return false;
                 }
             }
@@ -113,6 +141,43 @@ namespace geometry3Sharp.Tests
                 }
             } catch (Exception) { }
             return -1;
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentThread();
+
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetThreadTimes(IntPtr thread, out long creation, out long exit, out long kernel, out long user);
+
+        // Linux's native timespec contains two 64-bit longs on 64-bit platforms.
+        [DllImport("libc")]
+        static extern int clock_gettime(int clockId, out Timespec time);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Timespec
+        {
+            public long Seconds, Nanoseconds;
+        }
+
+        // A replay can beat thousands of times. Read the current thread directly without enumerating all process
+        // threads at each beat. Keep the existing reader as a fallback for other ABIs and unavailable native clocks.
+        public static bool TryGetCurrent(int id, out TimeSpan cpu)
+        {
+            try {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                    && GetThreadTimes(GetCurrentThread(), out _, out _, out long kernel, out long user)) {
+                    cpu = TimeSpan.FromTicks(kernel + user);
+                    return true;
+                }
+                const int ThreadCpuClock = 3; // CLOCK_THREAD_CPUTIME_ID on Linux
+                if (IntPtr.Size == 8 && RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+                    && clock_gettime(ThreadCpuClock, out Timespec time) == 0) {
+                    cpu = TimeSpan.FromTicks(time.Seconds * TimeSpan.TicksPerSecond + time.Nanoseconds / 100);
+                    return true;
+                }
+            } catch (Exception) { }
+            return TryGet(id, out cpu);
         }
 
         public static bool TryGet(int osThreadId, out TimeSpan cpu)

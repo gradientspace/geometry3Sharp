@@ -455,6 +455,45 @@ namespace geometry3Sharp.Tests
             Assert.Equal(5131, full.Mesh.Triangles.Count);
         }
 
+        [Fact]
+        public void LocalSmoothing_TriesFewerVerticesInEachLaterRound()
+        {
+            const double area = 1.0 / 2000;
+            var global = new QualityMesh2 { MinAngle = 20, MaxArea = area };
+            var local = LocalMesher(1, area);
+            long previousGlobal = 0, previousLocal = 0;
+            try {
+                for (int round = 1; round <= 5; ++round) {
+                    var (globalResult, globalTotal) = ComputeThroughRound(global, round);
+                    var (localResult, localTotal) = ComputeThroughRound(local, round);
+                    if (round == 1) {
+                        Assert.True(SameMesh(globalResult.Mesh, localResult.Mesh));
+                    } else {
+                        // Each deterministic run repeats the same prefix. Subtract its work to isolate this round.
+                        long globalTries = globalTotal - previousGlobal;
+                        long localTries = localTotal - previousLocal;
+                        Assert.True(localTries > 0 && 4 * localTries < 3 * globalTries,
+                            $"round {round}: local tried {localTries} vertices, global tried {globalTries}");
+                    }
+                    previousGlobal = globalTotal;
+                    previousLocal = localTotal;
+                }
+            } finally {
+                QualityMesh2.Refiner.CoarseningTriesForTests = 0;
+            }
+
+            static (ConstrainedTriangulation2Result, long) ComputeThroughRound(QualityMesh2 mesher, int round)
+            {
+                mesher.CoarseningRounds = round;
+                QualityMesh2.Refiner.CoarseningTriesForTests = 0;
+                var result = mesher.Compute(AreaSquare(1));
+                Assert.Equal(Triangulation2Status.Success, result.Status);
+                Assert.Empty(result.Mesh.BadTriangles);
+                Assert.Equal(round, QualityMesh2.Refiner.CoarseningRoundsRunForTests);
+                return (result, QualityMesh2.Refiner.CoarseningTriesForTests);
+            }
+        }
+
         static ConstrainedMesh2Input Square16(int seed, int segments, bool locked)
         {
             var input = new ConstrainedMesh2Input();

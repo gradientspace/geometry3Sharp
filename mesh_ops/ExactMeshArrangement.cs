@@ -517,6 +517,10 @@ namespace g3
         internal bool TryExactDouble(int id, out Vector3d d) { return exact_double(id, exact_ref(id), out d); }
         /// <summary> for tests: the exact point is stored in fixed width </summary>
         internal bool IsExactFixed(int id) { return exact_ref(id) > 0; }
+        /// <summary> exact storage reference of id (&gt; 0: 1-based index into FixedPoint, -1: BigInteger exactPoints) </summary>
+        internal int ExactRef(int id) { return exact_ref(id); }
+        /// <summary> fixed-width exact point by positive reference r from ExactRef </summary>
+        internal ref FixedPoint3 FixedPoint(int r) { return ref fixedPoints[r - 1]; }
         internal double ApproxError(int id) { return approxErr[id]; }
         internal Vector3d Approx(int id) { return approx[id]; }
 
@@ -1319,7 +1323,7 @@ namespace g3
             nextPoint = 0;
             canonical = null;
             triangleCount = 0;
-            triMesh = null; triTid = null; triCorners = null; triDegenerate = null; triPlanes = null; triTouch = null; RegionOf = null; flatMask = null; regionClipped = null;
+            triMesh = null; triTid = null; triCorners = null; triDegenerate = null; triPlanes = null; triTouch = null; RegionOf = null; flatMask = null; regionClipped = null; activeCoplanar = null;
             touchedPoints = null;
             planeRep = null;
             Culled = null;
@@ -2200,6 +2204,7 @@ namespace g3
         {
             checkPrefilter = CheckPrefilterOnThisThread;
             UsedLinearCoplanarPairs = false;
+            activeCoplanar = null;
             // boxes of the exact input coordinates
             var boxes = new List<AxisAlignedBox3d>[Meshes.Count];
             var trees = Trees = new TriangleBoxTree[Meshes.Count];
@@ -2217,8 +2222,9 @@ namespace g3
             bool[] extraNeeded = null;
             List<Index2i> extraPoints = null;
             int extraIntersecting = 0;
+            LinearCoplanarState linearState = null;
             bool usedLinear = LinearCoplanarPairs && RegionClipping && SelfIntersections
-                && find_intersections_linear(boxes, trees, pairs, out self, out extraNeeded, out extraPoints, out extraIntersecting);
+                && find_intersections_linear(boxes, trees, pairs, out self, out extraNeeded, out extraPoints, out extraIntersecting, out linearState);
             UsedLinearCoplanarPairs = usedLinear;
             if (usedLinear == false) {
                 // the pairs of meshes to intersect (their boxes overlap; with many meshes most pairs are far apart),
@@ -2314,10 +2320,14 @@ namespace g3
                 else if (reps.Count < MaxPlaneCandidates)
                     reps.Add(ti);
             }
+            if (linearState != null)
+                apply_active_plane_reps(linearState, rep);
             planeRep = rep;
-            if (RegionClipping)
+            if (RegionClipping) {
                 build_regions(needed);
-            else if (BuildRegions)
+                if (linearState != null)
+                    apply_certified_regions(linearState);
+            } else if (BuildRegions)
                 build_regions();
             clock.Lap("intersections.planes");
             // (cancelled: the pairs left are skipped; Compute stops after this phase)
@@ -2331,6 +2341,8 @@ namespace g3
                         Triangles[ep.a].AddPoint(ep.b);
                 if (extraIntersecting != 0)
                     IntersectingPairs += extraIntersecting;
+                if (linearState != null)
+                    run_active_coplanar_passes(linearState);
             }
             clock.Lap("intersections.intersect");
             CandidatePairs = pairs.Count;

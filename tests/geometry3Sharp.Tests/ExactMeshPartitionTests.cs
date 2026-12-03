@@ -2993,5 +2993,694 @@ namespace geometry3Sharp.Tests
                 }
             }
         }
+
+        struct BitVec3 : IComparable<BitVec3>
+        {
+            public long X, Y, Z;
+            public BitVec3(Vector3d p)
+            {
+                X = BitConverter.DoubleToInt64Bits(p.x);
+                Y = BitConverter.DoubleToInt64Bits(p.y);
+                Z = BitConverter.DoubleToInt64Bits(p.z);
+            }
+            public int CompareTo(BitVec3 o)
+            {
+                int c = X.CompareTo(o.X);
+                if (c != 0) return c;
+                c = Y.CompareTo(o.Y);
+                return c != 0 ? c : Z.CompareTo(o.Z);
+            }
+            public override string ToString() => $"(0x{X:X16}, 0x{Y:X16}, 0x{Z:X16})";
+        }
+
+        struct BitTriKey : IComparable<BitTriKey>
+        {
+            public BitVec3 A, B, C;
+            public int BackMat, FrontMat;
+            public int CompareTo(BitTriKey o)
+            {
+                int c = BackMat.CompareTo(o.BackMat);
+                if (c != 0) return c;
+                c = FrontMat.CompareTo(o.FrontMat);
+                if (c != 0) return c;
+                c = A.CompareTo(o.A);
+                if (c != 0) return c;
+                c = B.CompareTo(o.B);
+                return c != 0 ? c : C.CompareTo(o.C);
+            }
+            public override string ToString() => $"[{BackMat},{FrontMat} {A} {B} {C}]";
+        }
+
+        static DMesh3 MakeExactBox2079(Vector3d min, Vector3d max)
+        {
+            var m = new DMesh3();
+            m.AppendVertex(new Vector3d(min.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, min.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, min.z));
+            m.AppendVertex(new Vector3d(min.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, min.y, max.z));
+            m.AppendVertex(new Vector3d(max.x, max.y, max.z));
+            m.AppendVertex(new Vector3d(min.x, max.y, max.z));
+            m.AppendTriangle(0, 3, 2); m.AppendTriangle(0, 2, 1);
+            m.AppendTriangle(4, 5, 6); m.AppendTriangle(4, 6, 7);
+            m.AppendTriangle(0, 1, 5); m.AppendTriangle(0, 5, 4);
+            m.AppendTriangle(3, 7, 6); m.AppendTriangle(3, 6, 2);
+            m.AppendTriangle(0, 4, 7); m.AppendTriangle(0, 7, 3);
+            m.AppendTriangle(1, 2, 6); m.AppendTriangle(1, 6, 5);
+            return m;
+        }
+
+        static List<DMesh3> BuildIssue2079ClusterA()
+        {
+            var gb = new GridBox3Generator { Box = new Box3d(new Vector3d(12.22, -0.14, 0.13), new Vector3d(1.6, 1.6, 1.2)), EdgeVertices = 6 };
+            gb.Generate();
+
+            var s1 = new Sphere3Generator_NormalizedCube { Radius = 1.1, EdgeVertices = 8 };
+            s1.Generate();
+            var m1 = s1.MakeDMesh();
+            MeshTransforms.Translate(m1, new Vector3d(13.1, 0.3, 0.2));
+
+            var s2 = new Sphere3Generator_NormalizedCube { Radius = 1.05, EdgeVertices = 8 };
+            s2.Generate();
+            var m2 = s2.MakeDMesh();
+            MeshTransforms.Translate(m2, new Vector3d(11.0, 0.6, -0.15));
+
+            var cyl = new CappedCylinderGenerator { BaseRadius = 0.9f, TopRadius = 0.9f, Height = 2.2f, Slices = 24 };
+            cyl.Generate();
+            var m3 = cyl.MakeDMesh();
+            MeshTransforms.Translate(m3, new Vector3d(0, -1.1, 0));
+            MeshTransforms.Rotate(m3, Vector3d.Zero, Quaterniond.AxisAngleD(Vector3d.AxisX, 90.0));
+            MeshTransforms.Translate(m3, new Vector3d(12.1, -1.1, 0.0));
+
+            return new List<DMesh3> { gb.MakeDMesh(), m1, m2, m3 };
+        }
+
+        static void ExtractRegionBitSets(
+            ExactMeshPartition part, Func<Vector3d, bool> inRegion,
+            out List<BitVec3> verts, out List<BitTriKey> tris)
+        {
+            verts = new List<BitVec3>();
+            tris = new List<BitTriKey>();
+            NTMesh3 c = part.Complex;
+            for (int vid = 0; vid < c.MaxVertexID; ++vid) {
+                if (!c.IsVertex(vid)) continue;
+                Vector3d p = c.GetVertex(vid);
+                if (inRegion(p))
+                    verts.Add(new BitVec3(p));
+            }
+            verts.Sort();
+
+            for (int tid = 0; tid < c.MaxTriangleID; ++tid) {
+                if (!c.IsTriangle(tid)) continue;
+                Index3i t = c.GetTriangle(tid);
+                Vector3d pa = c.GetVertex(t.a), pb = c.GetVertex(t.b), pc = c.GetVertex(t.c);
+                if (!inRegion(pa) || !inRegion(pb) || !inRegion(pc)) continue;
+                // Canonicalize cyclic rotation of (pa, pb, pc) while preserving orientation.
+                var ba = new BitVec3(pa);
+                var bb = new BitVec3(pb);
+                var bc = new BitVec3(pc);
+                BitVec3 r0 = ba, r1 = bb, r2 = bc;
+                if (bb.CompareTo(r0) < 0) { r0 = bb; r1 = bc; r2 = ba; }
+                if (bc.CompareTo(r0) < 0) { r0 = bc; r1 = ba; r2 = bb; }
+                Index2i mats = part.InterfaceMaterials[tid];
+                tris.Add(new BitTriKey { A = r0, B = r1, C = r2, BackMat = mats.a, FrontMat = mats.b });
+            }
+            tris.Sort();
+        }
+
+        static void AssertRegionBitIdentical(ExactMeshPartition expectedAlone, ExactMeshPartition combined, Func<Vector3d, bool> inRegion)
+        {
+            ExtractRegionBitSets(expectedAlone, _ => true, out List<BitVec3> expV, out List<BitTriKey> expT);
+            ExtractRegionBitSets(combined, inRegion, out List<BitVec3> actV, out List<BitTriKey> actT);
+            Assert.Equal(expV.Count, actV.Count);
+            for (int i = 0; i < expV.Count; ++i)
+                Assert.Equal(expV[i], actV[i]);
+            Assert.Equal(expT.Count, actT.Count);
+            for (int i = 0; i < expT.Count; ++i)
+                Assert.Equal(expT[i], actT[i]);
+        }
+
+        [Fact]
+        public void Issue2079_DistantDisjointComponent_DoesNotChangeClusterBitForBit()
+        {
+            // 1. Exact #2079 reproducer: separate material for far box.
+            var a = new ExactMeshPartition(BuildIssue2079ClusterA()) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(a.Compute(), a.Error);
+            Assert.True(a.RoundingClean);
+
+            var withFar = BuildIssue2079ClusterA();
+            withFar.Add(MakeExactBox2079(new Vector3d(100, 0, 0), new Vector3d(120, 20, 20)));
+            var b = new ExactMeshPartition(withFar) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(b.Compute(), b.Error);
+            Assert.True(b.RoundingClean);
+
+            foreach (int m in b.MaterialIds) {
+                DMesh3 ex = b.ExtractMaterial(m);
+                Assert.True(ex.IsClosed());
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(ex));
+            }
+            AssertRegionBitIdentical(a, b, p => p.x <= 50.0);
+
+            // 2. Same-material far box sharing sheet (1, 0) with Cluster A + provenance enabled:
+            //    verifies Stage 1 per-(sheet, component) splitting isolates components even on the same sheet key.
+            Func<int[], int> sameMatRule = w => {
+                if (w[0] > 0 || (w.Length > 4 && w[4] > 0)) return 1;
+                if (w[1] > 0) return 2;
+                if (w[2] > 0) return 3;
+                if (w[3] > 0) return 4;
+                return 0;
+            };
+            var aSame = new ExactMeshPartition(BuildIssue2079ClusterA()) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = sameMatRule,
+                SafeRounding = true,
+                StrictRounding = true,
+                TrackFaceProvenance = true
+            };
+            Assert.True(aSame.Compute(), aSame.Error);
+            Assert.True(aSame.RoundingClean);
+
+            var withFarSame = BuildIssue2079ClusterA();
+            withFarSame.Add(MakeExactBox2079(new Vector3d(100, 0, 0), new Vector3d(120, 20, 20)));
+            var bSame = new ExactMeshPartition(withFarSame) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = sameMatRule,
+                SafeRounding = true,
+                StrictRounding = true,
+                TrackFaceProvenance = true
+            };
+            Assert.True(bSame.Compute(), bSame.Error);
+            Assert.True(bSame.RoundingClean);
+            Assert.NotNull(bSame.ResultProvenance);
+            foreach (int m in bSame.MaterialIds) {
+                DMesh3 ex = bSame.ExtractMaterial(m);
+                Assert.True(ex.IsClosed());
+                // FindDefects(ex) uses the combined bounding-box diagonal across disjoint components;
+                // per-component degenerate-triangle cleanliness is checked by NotCleanReason(comp) below.
+                Assert.Equal(MeshRobustRepair.Defects.None,
+                    MeshRobustRepair.FindDefects(ex) & ~MeshRobustRepair.Defects.DegenerateTriangles);
+                foreach (DMesh3 comp in MeshConnectedComponents.Separate(ex))
+                    Assert.Equal("", MeshRobustRepair.NotCleanReason(comp));
+            }
+            AssertRegionBitIdentical(aSame, bSame, p => p.x <= 50.0);
+
+            // Verify provenance on both components of the split sheet (1, 0):
+            // (a) every far-box triangle (p.x > 50) maps back to input mesh 4 with matching triangle normal/orientation;
+            // (b) every Cluster A triangle (p.x <= 50) has identical ResultProvenance to aSame.
+            var aProvByTri = new Dictionary<BitTriKey, TriangleProvenance>();
+            for (int tid = 0; tid < aSame.Complex.MaxTriangleID; ++tid) {
+                if (!aSame.Complex.IsTriangle(tid)) continue;
+                Index3i t = aSame.Complex.GetTriangle(tid);
+                BitTriKey key = MakeCanonicalBitTriKey(
+                    aSame.Complex.GetVertex(t.a), aSame.Complex.GetVertex(t.b), aSame.Complex.GetVertex(t.c),
+                    aSame.InterfaceMaterials[tid]);
+                aProvByTri[key] = aSame.ResultProvenance[tid];
+            }
+
+            int farTriCount = 0;
+            int clusterTriCount = 0;
+            DMesh3 farInput = withFarSame[4];
+            for (int tid = 0; tid < bSame.Complex.MaxTriangleID; ++tid) {
+                if (!bSame.Complex.IsTriangle(tid)) continue;
+                Index3i t = bSame.Complex.GetTriangle(tid);
+                Vector3d pa = bSame.Complex.GetVertex(t.a);
+                Vector3d pb = bSame.Complex.GetVertex(t.b);
+                Vector3d pc = bSame.Complex.GetVertex(t.c);
+                TriangleProvenance prov = bSame.ResultProvenance[tid];
+                if (pa.x > 50.0 && pb.x > 50.0 && pc.x > 50.0) {
+                    farTriCount++;
+                    Assert.Equal(4, prov.MeshIndex);
+                    Assert.True(farInput.IsTriangle(prov.SourceTriangle));
+                    Vector3d triN = (pb - pa).Cross(pc - pa);
+                    Vector3d srcN = farInput.GetTriNormal(prov.SourceTriangle);
+                    double dot = triN.Dot(srcN);
+                    Assert.True(prov.Reversed ? dot < 0 : dot > 0,
+                        $"Far-box provenance orientation mismatch on tid={tid}: reversed={prov.Reversed}, dot={dot}");
+                } else {
+                    clusterTriCount++;
+                    BitTriKey key = MakeCanonicalBitTriKey(pa, pb, pc, bSame.InterfaceMaterials[tid]);
+                    Assert.True(aProvByTri.TryGetValue(key, out TriangleProvenance expProv));
+                    Assert.Equal(expProv.MeshIndex, prov.MeshIndex);
+                    Assert.Equal(expProv.SourceTriangle, prov.SourceTriangle);
+                    Assert.Equal(expProv.Reversed, prov.Reversed);
+                }
+            }
+            Assert.Equal(12, farTriCount);
+            Assert.Equal(aProvByTri.Count, clusterTriCount);
+        }
+
+        static BitTriKey MakeCanonicalBitTriKey(Vector3d pa, Vector3d pb, Vector3d pc, Index2i mats)
+        {
+            var ba = new BitVec3(pa);
+            var bb = new BitVec3(pb);
+            var bc = new BitVec3(pc);
+            BitVec3 r0 = ba, r1 = bb, r2 = bc;
+            if (bb.CompareTo(r0) < 0) { r0 = bb; r1 = bc; r2 = ba; }
+            if (bc.CompareTo(r0) < 0) { r0 = bc; r1 = ba; r2 = bb; }
+            return new BitTriKey { A = r0, B = r1, C = r2, BackMat = mats.a, FrontMat = mats.b };
+        }
+
+        [Fact]
+        public void Issue2079_ThinCellAbsorption_PerComponentBoxPad_IsolatedFromHugeDisjointBox()
+        {
+            // B1 regression test: EnsureCellBox in try_absorb_thin_defect_cells must pad each merged cell group
+            // by its own component's D2 bound, NOT a global maxBound inflated by an unrelated huge component.
+            //
+            // Component 1 at x in [1e6, 1e6 + 2]: clean axis-aligned wafer of material 2 with thickness 2*ulp(1e6)
+            // (<= 4*ulp(cellMaxAbs), so absorbable if matched, yet non-degenerate and all-seam so Stage 1 leaves it clean).
+            // Component 2 at x in [1e6 + 10, 1e6 + 12]: shared=3 tetrahedron fixture on the SAME sheets (2,1) and (3,2).
+            // Component 3 at x in [1e6 + 1000, 1e6 + 1000 + 2e6]: huge disjoint box whose D2 ~= 34.6 >> 10.
+            // With a global pad, Component 1's box would expand across the gap of 8 into Component 2's shared=3 hit
+            // and falsely absorb Component 1's clean wafer. With per-component D2 padding, only Component 2 is absorbed.
+            const double x0 = 1000000.0;
+            double ulpX0 = ExactInterval.Up(x0) - x0; // 2^-33
+            double waferH = 2.0 * ulpX0;              // 2^-32: exact at z=1, <= 4*ulp(x0+2), non-degenerate side area
+            double ulp1 = ExactInterval.Up(1.0) - 1.0;
+
+            DMesh3[] BuildTwoComponents()
+            {
+                // Component 1: clean 3-layer stack [x0, x0+2] x [0, 2] x [0, 2]
+                var c1Bot = MakeExactBox2079(new Vector3d(x0, 0, 0), new Vector3d(x0 + 2, 2, 1.0));
+                var c1Mid = MakeExactBox2079(new Vector3d(x0, 0, 1.0), new Vector3d(x0 + 2, 2, 1.0 + waferH));
+                var c1Top = MakeExactBox2079(new Vector3d(x0, 0, 1.0 + waferH), new Vector3d(x0 + 2, 2, 2.0));
+
+                // Component 2: shared=3 collapsing tet wafer translated to x in [x0+10, x0+12]
+                DMesh3[] c2 = MakeShared3TetrahedronFixture(ulp1);
+                var shift = new Vector3d(x0 + 10.0, 0, 0);
+                for (int i = 0; i < c2.Length; ++i)
+                    MeshTransforms.Translate(c2[i], shift);
+
+                return new[] { c1Bot, c1Mid, c1Top, c2[0], c2[1], c2[2] };
+            }
+
+            Func<int[], int> rule = w => {
+                if (w[0] > 0 || w[3] > 0) return 1;
+                if (w[1] > 0 || w[4] > 0) return 2;
+                if (w[2] > 0 || w[5] > 0) return 3;
+                if (w.Length > 6 && w[6] > 0) return 4;
+                return 0;
+            };
+
+            var pWithoutHuge = new ExactMeshPartition(BuildTwoComponents()) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true
+            };
+            Assert.True(pWithoutHuge.Compute(), pWithoutHuge.Error);
+            Assert.True(pWithoutHuge.RoundingClean);
+            Assert.Single(pWithoutHuge.AbsorbedCells);
+            Assert.Contains(2, pWithoutHuge.MaterialIds);
+
+            var withHugeList = new List<DMesh3>(BuildTwoComponents());
+            withHugeList.Add(MakeExactBox2079(
+                new Vector3d(x0 + 1000.0, 0, 0),
+                new Vector3d(x0 + 1000.0 + 2000000.0, 2000000.0, 2000000.0)));
+            var pWithHuge = new ExactMeshPartition(withHugeList) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = true
+            };
+            Assert.True(pWithHuge.Compute(), pWithHuge.Error);
+            Assert.True(pWithHuge.RoundingClean);
+            Assert.Single(pWithHuge.AbsorbedCells);
+            Assert.Contains(2, pWithHuge.MaterialIds);
+            Assert.Equal(
+                BitConverter.DoubleToInt64Bits(pWithoutHuge.ExactMaterialVolumes[2].Lo),
+                BitConverter.DoubleToInt64Bits(pWithHuge.ExactMaterialVolumes[2].Lo));
+            Assert.Equal(
+                BitConverter.DoubleToInt64Bits(pWithoutHuge.ExactMaterialVolumes[2].Hi),
+                BitConverter.DoubleToInt64Bits(pWithHuge.ExactMaterialVolumes[2].Hi));
+            foreach (int m in pWithHuge.MaterialIds) {
+                DMesh3 ex = pWithHuge.ExtractMaterial(m);
+                Assert.True(ex.IsClosed());
+                Assert.Equal("", MeshRobustRepair.NotCleanReason(ex));
+            }
+            AssertRegionBitIdentical(pWithoutHuge, pWithHuge, p => p.x <= x0 + 500.0);
+        }
+
+        [Fact]
+        public void Issue2079_DistantDisjointComponent_MultipleDistancesAndSizes_UnchangedBitForBit()
+        {
+            var a = new ExactMeshPartition(BuildIssue2079ClusterA()) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(a.Compute(), a.Error);
+            Assert.True(a.RoundingClean);
+
+            var farBoxes = new[] {
+                new[] { new Vector3d(60, 0, 0), new Vector3d(70, 10, 10) },
+                new[] { new Vector3d(100, 0, 0), new Vector3d(120, 20, 20) },
+                new[] { new Vector3d(1000, 0, 0), new Vector3d(1500, 500, 500) },
+                new[] { new Vector3d(-500, 200, -300), new Vector3d(-400, 300, -200) }
+            };
+
+            foreach (var fb in farBoxes) {
+                var withFar = BuildIssue2079ClusterA();
+                withFar.Add(MakeExactBox2079(fb[0], fb[1]));
+                var b = new ExactMeshPartition(withFar) {
+                    Rule = PartitionMaterialRule.LowestIndexWins,
+                    SafeRounding = true,
+                    StrictRounding = true
+                };
+                Assert.True(b.Compute(), b.Error);
+                Assert.True(b.RoundingClean);
+                AssertRegionBitIdentical(a, b, p => p.x >= 0.0 && p.x <= 50.0);
+            }
+        }
+
+        [Theory]
+        [MemberData(nameof(SimilarityNames))]
+        public void Issue2079_CombinedScene_SimilarityAll_CleanLocalAndPow2BitIdentical(string similarityName)
+        {
+            Similarity sim = Similarity.ByName(similarityName);
+            var baseCombined = BuildIssue2079ClusterA();
+            baseCombined.Add(MakeExactBox2079(new Vector3d(100, 0, 0), new Vector3d(120, 20, 20)));
+            var xCombined = baseCombined.Select(m => TransformMesh(m, sim)).ToArray();
+
+            var part = new ExactMeshPartition(xCombined) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(part.Compute(), $"{similarityName}: {part.Error}");
+            Assert.True(part.RoundingClean);
+            foreach (int m in part.MaterialIds) {
+                DMesh3 mm = part.ExtractMaterial(m);
+                Assert.True(mm.TriangleCount > 0, $"{similarityName}: material {m} empty");
+                Assert.True(mm.IsClosed(), $"{similarityName}: material {m} not closed");
+            }
+            for (int vid = 0; vid < part.Complex.MaxVertexID; ++vid) {
+                if (!part.Complex.IsVertex(vid)) continue;
+                var v = part.Complex.GetVertex(vid);
+                Assert.True(!double.IsNaN(v.x) && !double.IsInfinity(v.x));
+                Assert.True(!double.IsNaN(v.y) && !double.IsInfinity(v.y));
+                Assert.True(!double.IsNaN(v.z) && !double.IsInfinity(v.z));
+            }
+
+            var xAlone = BuildIssue2079ClusterA().Select(m => TransformMesh(m, sim)).ToArray();
+            var alonePart = new ExactMeshPartition(xAlone) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(alonePart.Compute(), $"{similarityName} alone: {alonePart.Error}");
+            AssertRegionBitIdentical(alonePart, part, p => sim.Inverse(p).x <= 50.0);
+
+            if (sim.IsExact) {
+                var refPart = new ExactMeshPartition(baseCombined) {
+                    Rule = PartitionMaterialRule.LowestIndexWins,
+                    SafeRounding = true,
+                    StrictRounding = true
+                };
+                Assert.True(refPart.Compute(), refPart.Error);
+                AssertBitIdenticalScaled(refPart, part, 1.0 / sim.Scale);
+            }
+        }
+
+        [Fact]
+        public void Issue2079_CombinedScene_Reuse_BitIdenticalToFreshAndClusterAlone()
+        {
+            var alone = new ExactMeshPartition(BuildIssue2079ClusterA()) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(alone.Compute(), alone.Error);
+
+            var combined = BuildIssue2079ClusterA();
+            combined.Add(MakeExactBox2079(new Vector3d(100, 0, 0), new Vector3d(120, 20, 20)));
+            var reused = new ExactMeshPartition(combined) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(reused.Compute(), reused.Error);
+            reused.Rule = PartitionMaterialRule.HighestIndexWins;
+            Assert.True(reused.Compute(), reused.Error);
+            reused.Rule = PartitionMaterialRule.LowestIndexWins;
+            Assert.True(reused.Compute(), reused.Error);
+
+            var fresh = new ExactMeshPartition(combined) {
+                Rule = PartitionMaterialRule.LowestIndexWins,
+                SafeRounding = true,
+                StrictRounding = true
+            };
+            Assert.True(fresh.Compute(), fresh.Error);
+            AssertBitIdenticalPartitions(fresh, reused);
+            AssertRegionBitIdentical(alone, reused, p => p.x <= 50.0);
+        }
+
+        [Fact]
+        public void Issue2079_DrainWorklist_ReEnqueuesRewrittenSliverInSamePass()
+        {
+            // PR #2091 review follow-up + #2079 per-component compDiag isolation:
+            // Component 0 (compDiag = 1.0) has two initial slivers T_s1=(0,2,1) and T_s2=(0,3,2)
+            // plus an initially healthy neighbor T_new=(4,1,2) (area ~2.5e-11 > 1e-12).
+            // Collapsing edge (0,2) via 2->0 eliminates T_s1 and T_s2 and rewrites T_new to (4,1,0)
+            // (area ~5e-22 < 1e-12, still strictly CCW), which must be re-enqueued into workQueue
+            // and collapsed via 1->0 in the SAME try_coupled_edge_collapse pass.
+            // Component 1 (compDiag = 1e6) is a disjoint large triangle whose scale must not
+            // contaminate Component 0's sliver area floor or d2 bound.
+            var pos = new Vector3d[] {
+                new Vector3d(0.5,         1e-13, 0.0),   // 0: R  (keepV)
+                new Vector3d(0.5 - 1e-8,  1e-13, 0.0),   // 1: S1 (dropped in collapse 2)
+                new Vector3d(0.5 + 1e-11, 1e-10, 0.0),   // 2: Q  (dropped in collapse 1)
+                new Vector3d(0.5 + 1e-8,  1e-13, 0.0),   // 3: S2
+                new Vector3d(0.0,         2e-13, 0.0),   // 4: A  (keeps rewritten (4,1,0) strictly CCW)
+                new Vector3d(1.0,         0.5,   0.0),   // 5: B
+                new Vector3d(0.0,         1.0,   0.0),   // 6: TL
+                new Vector3d(1.0,         1.0,   0.0),   // 7: TR
+                new Vector3d(0.5,        -1.0,   0.0),   // 8: BL
+                new Vector3d(1e6,         0.0,   0.0),   // 9:  comp 1
+                new Vector3d(2e6,         0.0,   0.0),   // 10: comp 1
+                new Vector3d(1.5e6,       1e6,   0.0),   // 11: comp 1
+            };
+            var initTris = new Index3i[] {
+                new Index3i(0, 2, 1),   // 0: T_s1  (initial sliver, area ~5e-19)
+                new Index3i(0, 3, 2),   // 1: T_s2  (initial sliver, area ~5e-19)
+                new Index3i(4, 1, 2),   // 2: T_new (initially healthy ~2.5e-11; rewritten to sliver (4,1,0))
+                new Index3i(3, 5, 2),   // 3: T_right
+                new Index3i(4, 2, 6),   // 4: T_topL
+                new Index3i(6, 2, 7),   // 5: T_topM
+                new Index3i(7, 2, 5),   // 6: T_topR
+                new Index3i(4, 8, 1),   // 7: T_botL
+                new Index3i(1, 8, 0),   // 8: T_bot1 (area ~5e-9 > 1e-12; removed in collapse 2)
+                new Index3i(0, 8, 3),   // 9: T_bot2 (area ~5e-9 > 1e-12)
+                new Index3i(3, 8, 5),   // 10: T_botR
+                new Index3i(9, 10, 11), // 11: comp 1 large disjoint triangle
+            };
+            var initSheets = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+            var vComp = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1 };
+            var compMaxAbs = new double[] { 1.0, 2e6 };
+            var compDiag = new double[] { 1.0, 1e6 };
+
+            const System.Reflection.BindingFlags NPInst =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags NPStatic =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+
+            var tPart = typeof(ExactMeshPartition);
+            var miBuildVertTris = tPart.GetMethod("build_vert_tris", NPStatic);
+            var miBuildTree = tPart.GetMethod("build_padded_tri_tree", NPInst);
+            var miIsDegen = tPart.GetMethod("is_degenerate_tri", NPStatic);
+            var miDrain = tPart.GetMethod("try_coupled_edge_collapse", NPInst);
+            Assert.NotNull(miBuildVertTris);
+            Assert.NotNull(miBuildTree);
+            Assert.NotNull(miIsDegen);
+            Assert.NotNull(miDrain);
+
+            // Verify initial degeneracy classification under per-component compDiag:
+            // only T_s1 (0) and T_s2 (1) are degenerate initially; T_new (2) is healthy.
+            for (int ti = 0; ti < initTris.Length; ++ti) {
+                Index3i t = initTris[ti];
+                bool deg = (bool)miIsDegen.Invoke(null, new object[] {
+                    pos[t.a], pos[t.b], pos[t.c], compDiag[vComp[t.a]]
+                });
+                Assert.Equal(ti == 0 || ti == 1, deg);
+            }
+
+            // Run one single try_coupled_edge_collapse drain pass.
+            var part = new ExactMeshPartition(Array.Empty<DMesh3>());
+            var tris = (Index3i[])initTris.Clone();
+            var sheets = (int[])initSheets.Clone();
+            TriangleProvenance[] prov = null;
+            var mergedVerts = new List<int>[pos.Length];
+            var vertTris = (List<int>[])miBuildVertTris.Invoke(null, new object[] { pos.Length, tris });
+            object tree = miBuildTree.Invoke(part, new object[] { pos, pos, vComp, compMaxAbs, compDiag, tris });
+            var degenTris = new List<int> { 0, 1 };
+            var queryBuf = new List<int>(64);
+
+            object[] args = new object[] {
+                pos, pos, vComp, compMaxAbs, compDiag,
+                mergedVerts,
+                tris, sheets, prov,
+                degenTris, vertTris, tree, queryBuf
+            };
+            bool collapsed = (bool)miDrain.Invoke(part, args);
+            Assert.True(collapsed);
+
+            var outTris = (Index3i[])args[6];
+            var outSheets = (int[])args[7];
+
+            // Collapse 1 (2->0) removes T_s1 and T_s2 (12 -> 10 tris) and rewrites T_new=(4,1,2) to sliver (4,1,0).
+            // Re-enqueueing T_new in the same pass triggers Collapse 2 (1->0), removing T_new and T_bot1 (10 -> 8 tris).
+            Assert.Equal(8, outTris.Length);
+            Assert.Equal(8, outSheets.Length);
+
+            int comp1Count = 0;
+            for (int ti = 0; ti < outTris.Length; ++ti) {
+                Index3i t = outTris[ti];
+                Assert.NotEqual(1, t.a); Assert.NotEqual(1, t.b); Assert.NotEqual(1, t.c);
+                Assert.NotEqual(2, t.a); Assert.NotEqual(2, t.b); Assert.NotEqual(2, t.c);
+                bool deg = (bool)miIsDegen.Invoke(null, new object[] {
+                    pos[t.a], pos[t.b], pos[t.c], compDiag[vComp[t.a]]
+                });
+                Assert.False(deg, $"Remaining triangle {ti} ({t.a},{t.b},{t.c}) should not be degenerate");
+                if (outSheets[ti] == 1) {
+                    Assert.Equal(new Index3i(9, 10, 11), t);
+                    comp1Count++;
+                }
+            }
+            Assert.Equal(1, comp1Count);
+            Assert.NotNull(mergedVerts[0]);
+            Assert.Contains(2, mergedVerts[0]);
+            Assert.Contains(1, mergedVerts[0]);
+        }
+
+        [Fact]
+        public void Issue2079_Stage1AndPolicyR2Cap_SmallComponentNotRelaxedByHugeDisjointComponent()
+        {
+            // Component 0 (compDiag = sqrt(3) ~ 1.732): unit cube [0,1]^3 unioned with a small protrusion
+            // [0.25, 0.25 + 1e-3]^2 x [0.5, 1.0 + 1e-10] on the same material (single sheet (0,1), so all
+            // protrusion vertices are non-seam interior vertices). Its 4 vertical side walls have area
+            // 5e-14 < 1e-12 * 3 = 3e-12 (degenerate) and shortest edge length 1e-10.
+            // With RoundingMaxDisplacement = 1e-11:
+            //   - Component 0 cap = max(1e-11 * 1.732, 256 * ulp(1)) ~ 1.732e-11 < 1e-10 (cannot collapse).
+            //   - Huge disjoint Component 1 [1e4, 2e4]^3 cap = 1e-11 * 1.732e4 ~ 1.732e-7 >> 1e-10.
+            // Neither Stage 1 (cDiag = compDiag[compId]) nor Policy R2 (vert_d2_bound) may relax Component 0's
+            // displacement cap to Component 1's scale.
+            Func<int[], int> rule = occ => {
+                if (occ[0] != 0 || occ[1] != 0) return 1;
+                if (occ.Length > 2 && occ[2] != 0) return 2;
+                return 0;
+            };
+
+            List<DMesh3> BuildSmallProtrusion() => new List<DMesh3> {
+                MakeExactBox2079(new Vector3d(0.0, 0.0, 0.0), new Vector3d(1.0, 1.0, 1.0)),
+                MakeExactBox2079(new Vector3d(0.25, 0.25, 0.5), new Vector3d(0.25 + 1e-3, 0.25 + 1e-3, 1.0 + 1e-10))
+            };
+
+            // Positive control: relaxing RoundingMaxDisplacement to 1e-8 (cap ~ 1.732e-8 >> 1e-10) repairs cleanly in Stage 1.
+            var partRelaxed = new ExactMeshPartition(BuildSmallProtrusion()) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = true,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 1e-8
+            };
+            Assert.True(partRelaxed.Compute(), partRelaxed.Error);
+            Assert.True(partRelaxed.RoundingClean);
+            Assert.True(!partRelaxed.Counts.TryGetValue("partition_stage1_unclean_sheets", out long relaxedUnclean) || relaxedUnclean == 0);
+
+            // Component 0 alone under tight cap 1e-11: Stage 1 and Policy R2 both refuse to exceed cap0 (~1.732e-11 < 1e-10).
+            var partAlone = new ExactMeshPartition(BuildSmallProtrusion()) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 1e-11
+            };
+            Assert.True(partAlone.Compute(), partAlone.Error);
+            Assert.False(partAlone.RoundingClean);
+            Assert.True(partAlone.Counts.TryGetValue("partition_stage1_unclean_sheets", out long aloneUnclean) && aloneUnclean >= 1);
+
+            // Combined with huge disjoint Component 1 [1e4, 2e4]^3 (cap1 ~ 1.732e-7 >> 1e-10):
+            // Stage 1 must still leave Component 0 unclean (kills Stage 1 global maxCompDiag mutant),
+            // Policy R2 must still refuse (kills vert_d2_bound global maxCompDiag mutant),
+            // and Component 0 output must stay bit-identical to partAlone.
+            var combined = BuildSmallProtrusion();
+            combined.Add(MakeExactBox2079(new Vector3d(1e4, 1e4, 1e4), new Vector3d(2e4, 2e4, 2e4)));
+            var partCombined = new ExactMeshPartition(combined) {
+                Rule = PartitionMaterialRule.Custom,
+                MaterialOf = rule,
+                SafeRounding = true,
+                StrictRounding = false,
+                AbsorbThinCells = false,
+                RoundingMaxDisplacement = 1e-11
+            };
+            Assert.True(partCombined.Compute(), partCombined.Error);
+            Assert.False(partCombined.RoundingClean);
+            Assert.True(partCombined.Counts.TryGetValue("partition_stage1_unclean_sheets", out long combUnclean) && combUnclean >= 1);
+            AssertRegionBitIdentical(partAlone, partCombined, p => p.x <= 10.0);
+        }
+
+        [Fact]
+        public void Issue2079_VertD2Bound_UsesOwnComponentDiagAndMaxAbs()
+        {
+            const System.Reflection.BindingFlags NPInst =
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags NPStatic =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+
+            var tPart = typeof(ExactMeshPartition);
+            var miBound = tPart.GetMethod("vert_d2_bound", NPInst);
+            var miWithin = tPart.GetMethod("within_orig_bounds", NPInst);
+            var miUlp = tPart.GetMethod("ulp_exact", NPStatic);
+            Assert.NotNull(miBound);
+            Assert.NotNull(miWithin);
+            Assert.NotNull(miUlp);
+
+            var vComp = new int[] { 0, 1 };
+            var compDiag = new double[] { 1.0, 1e6 };
+            var compMaxAbs = new double[] { 1.0, 2e6 };
+            var origPos = new Vector3d[] { new Vector3d(0.5, 0.5, 0.5), new Vector3d(1.5e6, 0.0, 0.0) };
+            var mergedVerts = new List<int>[2];
+
+            // Default RoundingMaxDisplacement = 1e-5: relative term dominates for both components.
+            var part = new ExactMeshPartition(Array.Empty<DMesh3>()) { RoundingMaxDisplacement = 1e-5 };
+            double ulp0 = (double)miUlp.Invoke(null, new object[] { compMaxAbs[0] });
+            double ulp1 = (double)miUlp.Invoke(null, new object[] { compMaxAbs[1] });
+            double expected0 = MathUtil.MaxExact(1e-5 * compDiag[0], 256.0 * ulp0);
+            double expected1 = MathUtil.MaxExact(1e-5 * compDiag[1], 256.0 * ulp1);
+
+            double b0 = (double)miBound.Invoke(part, new object[] { 0, vComp, compMaxAbs, compDiag });
+            double b1 = (double)miBound.Invoke(part, new object[] { 1, vComp, compMaxAbs, compDiag });
+            Assert.Equal(BitConverter.DoubleToInt64Bits(expected0), BitConverter.DoubleToInt64Bits(b0));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(expected1), BitConverter.DoubleToInt64Bits(b1));
+
+            // A 1e-3 move exceeds component 0's 1e-5 bound (must reject) but fits component 1's 10.0 bound (must accept).
+            bool ok0 = (bool)miWithin.Invoke(part, new object[] {
+                0, origPos[0] + new Vector3d(1e-3, 0, 0), origPos, vComp, compMaxAbs, compDiag, mergedVerts
+            });
+            bool ok1 = (bool)miWithin.Invoke(part, new object[] {
+                1, origPos[1] + new Vector3d(1e-3, 0, 0), origPos, vComp, compMaxAbs, compDiag, mergedVerts
+            });
+            Assert.False(ok0);
+            Assert.True(ok1);
+
+            // With RoundingMaxDisplacement = 0: ulp term governs and must use each component's own compMaxAbs.
+            part.RoundingMaxDisplacement = 0.0;
+            double b0Ulp = (double)miBound.Invoke(part, new object[] { 0, vComp, compMaxAbs, compDiag });
+            double b1Ulp = (double)miBound.Invoke(part, new object[] { 1, vComp, compMaxAbs, compDiag });
+            Assert.Equal(BitConverter.DoubleToInt64Bits(256.0 * ulp0), BitConverter.DoubleToInt64Bits(b0Ulp));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(256.0 * ulp1), BitConverter.DoubleToInt64Bits(b1Ulp));
+        }
     }
 }
