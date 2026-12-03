@@ -399,7 +399,7 @@ namespace gs
             if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && closed && HasBoundary(Result))
                 Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up ("
                     + PolyMeshMetrics.Compute(Result).BoundaryVertices + " boundary vertices, DroppedFaces " + DroppedFaces + "); Result is the open mesh");
-            if (closed && Status == QuadRemeshStatus.NoFaces && suppliedFieldOrFrames)
+            if (ClosedOutputGuard && closed && Status == QuadRemeshStatus.NoFaces && suppliedFieldOrFrames)
                 Error += ". The input may be too coarse, and a supplied Field or Frames prevents refinement because it belongs to the input mesh. "
                     + "Use a finer mesh, or set Field and Frames to null so the remesher can refine a copy (#1797).";
             // and an open input whose faces cover less than MinOpenCoverage of its total area (#2063; not per component: a small component, eg

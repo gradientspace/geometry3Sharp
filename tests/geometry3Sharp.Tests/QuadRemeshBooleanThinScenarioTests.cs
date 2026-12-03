@@ -145,6 +145,25 @@ namespace geometry3Sharp.Tests
             Assert.Contains("Use a finer mesh, or set Field and Frames to null", supplied.Error);
         }
 
+        [Fact]
+        public void CoarseTwinBoxes_ClosedOutputGuardOff_OmitsRefinementHint()
+        {
+            const string name = "twin-box";
+            DMesh3 mesh = QuadBooleanScenarioShapes.Shape(name);
+            Assert.True(mesh.IsClosed());
+            CrossField field = Field(mesh, false);
+            Assert.Equal(CrossFieldStatus.Success, field.Status);
+
+            var supplied = new QuadRemesher(mesh) {
+                TargetEdgeLength = QuadBooleanScenarioShapes.TargetOf(name),
+                Field = field,
+                ClosedOutputGuard = false
+            };
+            Assert.Equal(QuadRemeshStatus.NoFaces, supplied.Compute());
+            Assert.Equal(0, supplied.RefinementSplits);
+            Assert.Equal("no face was extracted", supplied.Error);
+        }
+
         [Theory, MemberData(nameof(Cases))]
         public void RawBooleanResult_QuadsAreClosedOrRefused_AndTheFieldSuppliedGivesNoSilentHole(string name, string frame)
         {
