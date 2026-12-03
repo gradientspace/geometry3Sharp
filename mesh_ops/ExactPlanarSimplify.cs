@@ -355,6 +355,8 @@ namespace g3
         [MethodImpl(JitHints.Optimize)]
         public void Run(bool[] keep)
         {
+            ParallelComponents = 0;
+            ParallelConflictFallback = false;
             bool any = false;
             for (int i = 0; i < Tris.Count; ++i) {
                 Index3i f = Tris[i];
@@ -658,6 +660,7 @@ namespace g3
                 }
             }
             if (conflict) {
+                ParallelComponents = 0;
                 ParallelConflictFallback = true;
                 return false;
             }

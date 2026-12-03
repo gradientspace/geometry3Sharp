@@ -449,9 +449,83 @@ namespace geometry3Sharp.Tests
             par.Run(keep);
             List<Index3i> parRes = par.Result();
 
-            Assert.Equal(2, par.ParallelComponents);
+            Assert.Equal(0, par.ParallelComponents);
             Assert.True(par.ParallelConflictFallback, "expected cross-component border-edge conflict fallback");
             AssertBitIdentical(ser, par, serRes, parRes);
+
+            // Re-running on a keep-all mask resets stale diagnostics from the previous run.
+            var keepAll = Enumerable.Repeat(true, keep.Length).ToArray();
+            par.Run(keepAll);
+            Assert.Equal(0, par.ParallelComponents);
+            Assert.False(par.ParallelConflictFallback);
+        }
+
+        [Theory]
+        [InlineData(true)]  // Mesh 1 holds the vertical fin (x, y, (1,0,1))
+        [InlineData(false)] // Mesh 1 holds the back triangle (x, p, y)
+        public void Parallel_ExternalEdgeInOtherComponent_SkipsFlipMatchesSerial(bool useFin)
+        {
+            // Two copies of a flat region at z = 0 (at x offsets 0 and 10), each with a removable interior vertex v
+            // whose removal exposes an edge (x, y) / (x, p) that local_delaunay would flip unless it detects the edge
+            // already exists outside the component (in Mesh 1).
+            var m0 = new DMesh3();
+            var m1 = new DMesh3();
+            for (int copy = 0; copy < 2; ++copy) {
+                double dx = copy * 10.0;
+                int x = m0.AppendVertex(new Vector3d(dx + 0, 0, 0));
+                int y = m0.AppendVertex(new Vector3d(dx + 2, 0, 0));
+                int p = m0.AppendVertex(new Vector3d(dx + 1, 2, 0));
+                int q = m0.AppendVertex(new Vector3d(dx + 1, -0.25, 0));
+                int v = m0.AppendVertex(new Vector3d(dx + 1, 0.5, 0));
+                m0.AppendTriangle(v, x, y);
+                m0.AppendTriangle(v, y, p);
+                m0.AppendTriangle(v, p, x);
+                m0.AppendTriangle(y, x, q);
+
+                if (copy == 0) {
+                    if (useFin) {
+                        int fx = m1.AppendVertex(new Vector3d(dx + 0, 0, 0));
+                        int fy = m1.AppendVertex(new Vector3d(dx + 2, 0, 0));
+                        int fz = m1.AppendVertex(new Vector3d(dx + 1, 0, 1));
+                        m1.AppendTriangle(fx, fy, fz);
+                    } else {
+                        int bx = m1.AppendVertex(new Vector3d(dx + 0, 0, 0));
+                        int bp = m1.AppendVertex(new Vector3d(dx + 1, 2, 0));
+                        int by = m1.AppendVertex(new Vector3d(dx + 2, 0, 0));
+                        m1.AppendTriangle(bx, bp, by);
+                    }
+                }
+            }
+
+            var arr = new ExactMeshArrangement(new List<DMesh3> { m0, m1 });
+            arr.Compute();
+            var tris = new List<Index3i>();
+            var src = new List<int>();
+            var flp = new List<bool>();
+            for (int ti = 0; ti < arr.Triangles.Count; ++ti) {
+                var it = arr.Triangles[ti];
+                tris.Add(it.Corners);
+                src.Add(ti);
+                flp.Add(false);
+            }
+            var keep = new bool[arr.PointCount];
+            for (int pid = 0; pid < arr.PointCount; ++pid) {
+                Vector3d pt = arr.PointToVector(pid);
+                bool isV = Math.Abs(pt.y - 0.5) < 1e-9 && Math.Abs(pt.z) < 1e-9
+                    && (Math.Abs(pt.x - 1.0) < 1e-9 || Math.Abs(pt.x - 11.0) < 1e-9);
+                keep[pid] = !isV;
+            }
+
+            var ser = new ExactPlanarSimplify(arr, tris, src, flp) { Parallel = false };
+            ser.Run(keep);
+            var par = new ExactPlanarSimplify(arr, tris, src, flp) { ParallelFrom = 2, ParallelPlanesFrom = 1 };
+            par.Run(keep);
+
+            Assert.Equal(2, par.ParallelComponents);
+            Assert.False(par.ParallelConflictFallback);
+            Assert.Equal(2, ser.Removed);
+            Assert.Equal(1, ser.Flips);
+            AssertBitIdentical(ser, par, ser.Result(), par.Result());
         }
 
         [Fact]
@@ -515,11 +589,14 @@ namespace geometry3Sharp.Tests
             Assert.True(reuseOp.Compute(), reuseOp.Error);
             Assert.True(reuseOp.RemovedVertices >= ExactPlanarSimplify.DefaultParallelFrom,
                 $"expected >= {ExactPlanarSimplify.DefaultParallelFrom} removed vertices, got {reuseOp.RemovedVertices}");
+            Assert.True(reuseOp.SimplifyParallelComponents > 1,
+                $"expected parallel ExactPlanarSimplify inside ExactMeshBoolean, got {reuseOp.SimplifyParallelComponents}");
             DMesh3 first = new DMesh3(reuseOp.Result);
             ResultChecks.AssertClosed(first);
             Assert.True(Invariance.AllFinite(first));
 
             Assert.True(reuseOp.Compute(), reuseOp.Error);
+            Assert.True(reuseOp.SimplifyParallelComponents > 1);
             Assert.Equal("", Invariance.Difference(first, reuseOp.Result));
 
             // Serial vs parallel full boolean bit-identity.
