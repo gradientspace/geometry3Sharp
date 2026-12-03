@@ -1,0 +1,32 @@
+{
+  "stryker-config": {
+    "project": "geometry3Sharp_netstandard.csproj",
+    "test-projects": [
+      "../geometry3Sharp.Tests/geometry3Sharp.Tests.csproj"
+    ],
+    "target-framework": "net10.0",
+    "mutate": [
+      "**/comp_geom/QualityMesh2.cs{60638..61665}",
+      "**/comp_geom/QualityMesh2.cs{93419..100189}",
+      "**/comp_geom/QualityMesh2.cs{168888..169049}",
+      "**/comp_geom/QualityMesh2.cs{246935..247142}",
+      "**/comp_geom/QualityMesh2.cs{255612..260236}"
+    ],
+    "test-case-filter": "FullyQualifiedName~QualityMesh2MaxAngleTests|FullyQualifiedName~QualityMesh2MaxAngleCandidateTests|FullyQualifiedName~QualityMesh2MaxAngleRelocationTests",
+    "coverage-analysis": "perTest",
+    "configuration": "Release",
+    "additional-timeout": 30000,
+    "reporters": [
+      "progress",
+      "html",
+      "json",
+      "markdown"
+    ],
+    "thresholds": {
+      "high": 85,
+      "low": 84,
+      "break": 82
+    },
+    "concurrency": 2
+  }
+}

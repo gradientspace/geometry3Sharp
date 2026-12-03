@@ -19,7 +19,7 @@ BO = ["boolean-%d" % i for i in range(1, 10)]
 ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3", "arrangement-4", "planar", "fixed", "generated", "envelope-1", "envelope-2", "envelope-3", "envelope-4",
                                                 "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2", "geodesic-polyhedral-1", "geodesic-polyhedral-2", "geodesic-polyhedral-3", "geodesic-polyhedral-4", "geodesic-polyhedral-5",
                                                 "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells", "partition-1", "partition-2", "partition-3", "partition-4", "partition-5", "partition-6", "partition-7", "coplanar-plane",
-                                                "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "ray-triangle-float", "snaprounding", "quality-maxangle", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
+                                                "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "ray-triangle-float", "snaprounding", "quality-maxangle", "quality-relocate", "quality-coarsen", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
                                                 "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5", "mitered-offset-6"}
 
 
