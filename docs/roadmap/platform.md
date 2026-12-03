@@ -363,7 +363,7 @@ Tier: S, M. Parallel: up to 2 sessions
     fixed example test (QA.md 2.4).
   - [ ] Further test tools (owner 2026-11-08; one bounded task each):
     - [x] Changed-line coverage gate (QA.md item 8) with coverlet (MIT): core, Clipper2 and CLI changed executable
-      lines require 100% coverage across the Linux test runs, checked nightly on master and on demand (`coverage.yml`, not on PRs: runner cost), each uncovered line named with its PR; missing evidence fails closed. No global
+      lines require 100% coverage across the Linux test runs, checked weekly on master (since 2026-12-03; nightly before) and on demand (`coverage.yml`, not on PRs: runner cost), each uncovered line named with its PR; missing evidence fails closed. No global
       threshold or extra test campaign. See [QA.md 2.6](../QA.md#26-coverage-in-ci).
     - FPTaylor (MIT, QA.md item 12): new floating-point filter bounds also derived by the tool and compared with
       the hand derivation (complements Z3, which checks logical rules).

@@ -181,6 +181,14 @@ from secret tests, which a public repository cannot keep.
   push (each push of a `full-ci` PR is a full run). Master CI runs batched every 2 hours (skipped when only Markdown that no
   test reads changed; tools-only batches skip the library suites); a red batch is narrowed down to one merge with
   `tools/master_bisect.py` (locally, no runner minutes) before anything is reverted.
+- net48 and coverage (owner 2026-12-03, 30-day audit: the net48 jobs were 2,128 of 3,930 `ci.yml` runner hours a month for one
+  real defect; [qa/ci-and-gates.md](qa/ci-and-gates.md) 2.16): on a PR the full stage runs one net48 job, `netstandard`, with
+  the net48 build, the tests of the changed areas and a fixed platform set (`tools/ci_scope.py --net48 pr`); the full net48
+  suite runs on master (batched), manual runs and tags. A new test that may differ on .NET Framework (number formatting, an API
+  that net48 lacks, libm) runs on net48 on its own PR anyway (a changed test class is in the changed areas); a test of
+  platform behaviour that other PRs can break gets its class into `NET48_PLATFORM_PREFIXES`. A net48-only red batch is bisected
+  like any other. `coverage.yml` runs weekly (Mondays); its
+  uncovered lines are follow-up work for the area's next PR.
 - A new shard's thresholds come from its first milestone run on master (no local Stryker run per PR). A push to a PR with
   the label `mutation` cancels its running mutation run: collect fixes and push once. Hand mutants of generators and rules
   stay (fast and targeted).
