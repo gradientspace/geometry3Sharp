@@ -84,6 +84,57 @@ namespace geometry3Sharp.Tests
             } finally { release.Set(); }
         }
 
+        // #2146: a sample that sees a CPU stall names it, even when the sample itself ran past the total ceiling (a slow read
+        // of the worker's CPU time under load); before, the total was judged first and hid the stall
+        [Fact]
+        public void Verdict_NamesAMeasuredStallBeforeTheTotal()
+        {
+            Assert.Equal("no progress for 0.2 s of CPU time", Timed.Verdict(false, true, 31, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(0.3), TimeSpan.FromSeconds(0.2), 31, TimeSpan.FromSeconds(30)));
+            Assert.Equal("wall total of 30 s exceeded", Timed.Verdict(false, true, 31, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(0.1), TimeSpan.FromSeconds(0.2), 31, TimeSpan.FromSeconds(30)));
+            Assert.Equal("", Timed.Verdict(false, true, 1, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(0.1), TimeSpan.FromSeconds(0.2), 1, TimeSpan.FromSeconds(30)));
+        }
+
+        // a raced sample (a new beat came, or the worker ended) judges no stall, only the total
+        [Fact]
+        public void Verdict_RacedSampleJudgesOnlyTheTotal()
+        {
+            Assert.Equal("", Timed.Verdict(true, true, 200, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(0.2), 5, TimeSpan.FromSeconds(30)));
+            Assert.Equal("wall total of 30 s exceeded", Timed.Verdict(true, true, 200, TimeSpan.FromSeconds(120), true,
+                TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(0.2), 30, TimeSpan.FromSeconds(30)));
+        }
+
+        // the watchdog's reading of another thread and that thread's own reading come from one clock (#2146): read later, it is
+        // not smaller, and it is not far ahead
+        [Fact]
+        public void TryGet_OfAnotherThread_MatchesItsOwnReading()
+        {
+            if (!CpuTimeIsReadable) return;
+            int id = 0;
+            TimeSpan own = default;
+            var published = new ManualResetEventSlim();
+            var stop = new ManualResetEventSlim();
+            var t = new Thread(() => {
+                int me = ThreadCpu.CurrentOsThreadId();
+                Spin(60);
+                Assert.True(ThreadCpu.TryGetCurrent(me, out TimeSpan r));
+                own = r;
+                Volatile.Write(ref id, me);
+                published.Set();
+                stop.Wait();
+            }) { IsBackground = true };
+            t.Start();
+            try {
+                Assert.True(published.Wait(TimeSpan.FromSeconds(30)));
+                Assert.True(ThreadCpu.TryGet(Volatile.Read(ref id), out TimeSpan seen));
+                Assert.True(seen >= own, $"watchdog reading {seen} is behind the thread's own {own}");
+                Assert.True(seen - own < TimeSpan.FromSeconds(1), $"watchdog reading {seen} is far ahead of the thread's own {own}");
+            } finally { stop.Set(); t.Join(); }
+        }
+
         [Fact]
         public void SuccessfulRun_HasNoTrippedLimit()
         {

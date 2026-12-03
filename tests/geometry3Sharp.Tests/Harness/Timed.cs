@@ -94,30 +94,41 @@ namespace geometry3Sharp.Tests
             while (!thread.Join(100)) {
                 var beat = Volatile.Read(ref last);
                 long now = Stopwatch.GetTimestamp();
-                if (total.HasValue && (now - started) / (double)Stopwatch.Frequency >= total.Value.TotalSeconds) {
-                    tripped = FormattableString.Invariant($"wall total of {total.Value.TotalSeconds:G} s exceeded");
-                    return false;
-                }
-
+                double elapsed = (now - started) / (double)Stopwatch.Frequency;
                 double wallIdle = (now - (beat?.Item2 ?? started)) / (double)Stopwatch.Frequency;
                 TimeSpan cpu = default;
                 bool cpuKnown = beat != null && beat.Item3.HasValue && ThreadCpu.TryGet(beat.Item1, out cpu);
-                if (!ReferenceEquals(beat, Volatile.Read(ref last)) || thread.Join(0))
-                    continue;
-
-                if (wallIdle >= ceiling.TotalSeconds) {
-                    tripped = FormattableString.Invariant($"no progress for {ceiling.TotalSeconds:G} s of wall time (ceiling)");
+                bool raced = !ReferenceEquals(beat, Volatile.Read(ref last)) || thread.Join(0);
+                tripped = Verdict(raced, beat != null, wallIdle, ceiling, cpuKnown,
+                    cpuKnown ? cpu - beat.Item3.Value : TimeSpan.Zero, stall, elapsed, total);
+                if (tripped != "")
                     return false;
-                }
-                if (cpuKnown ? cpu - beat.Item3.Value >= stall : beat != null && wallIdle >= stall.TotalSeconds) {
-                    string clock = cpuKnown ? "CPU" : "wall";
-                    tripped = FormattableString.Invariant($"no progress for {stall.TotalSeconds:G} s of {clock} time");
-                    return false;
-                }
             }
             if (error != null)
                 ExceptionDispatchInfo.Capture(error).Throw();
             return true;
+        }
+
+        /// <summary>
+        /// The limit that one watchdog sample of MakesProgress trips, or "". A stall seen in the sample is named before the
+        /// total ceiling: elapsed is taken at the start of the sample, so a slow sample (reading the worker's CPU time under
+        /// load) must not turn a measured stall into "wall total exceeded" (#2146). A raced sample (a new beat, or the worker
+        /// ended) judges only the total.
+        /// </summary>
+        internal static string Verdict(bool raced, bool hasBeat, double wallIdle, TimeSpan ceiling, bool cpuKnown,
+            TimeSpan cpuSinceBeat, TimeSpan stall, double elapsed, TimeSpan? total)
+        {
+            if (!raced) {
+                if (wallIdle >= ceiling.TotalSeconds)
+                    return FormattableString.Invariant($"no progress for {ceiling.TotalSeconds:G} s of wall time (ceiling)");
+                if (cpuKnown ? cpuSinceBeat >= stall : hasBeat && wallIdle >= stall.TotalSeconds) {
+                    string clock = cpuKnown ? "CPU" : "wall";
+                    return FormattableString.Invariant($"no progress for {stall.TotalSeconds:G} s of {clock} time");
+                }
+            }
+            if (total.HasValue && elapsed >= total.Value.TotalSeconds)
+                return FormattableString.Invariant($"wall total of {total.Value.TotalSeconds:G} s exceeded");
+            return "";
         }
     }
 
@@ -180,9 +191,46 @@ namespace geometry3Sharp.Tests
             return TryGet(id, out cpu);
         }
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenThread(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint threadId);
+
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool CloseHandle(IntPtr handle);
+
+        const uint ThreadQueryLimitedInformation = 0x0800;
+
+        /// <summary>
+        /// The CPU time of a thread of this process. On Windows it opens the thread and reads GetThreadTimes, the clock that
+        /// TryGetCurrent reads too, so a beat's reading and the watchdog's are comparable, and it does not enumerate
+        /// Process.Threads (on .NET Framework a query of every process of the machine, slow in a loaded full run; #2146,
+        /// where a spinning worker ran into the 30 s total instead of its 0.2 s CPU stall). On Linux the thread's CPU clock,
+        /// as in TryGetCurrent. Elsewhere Process.Threads.
+        /// </summary>
         public static bool TryGet(int osThreadId, out TimeSpan cpu)
         {
             cpu = TimeSpan.Zero;
+            try {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && osThreadId > 0) {
+                    IntPtr h = OpenThread(ThreadQueryLimitedInformation, false, (uint)osThreadId);
+                    if (h == IntPtr.Zero)
+                        return false;
+                    try {
+                        if (!GetThreadTimes(h, out _, out _, out long kernel, out long user))
+                            return false;
+                        cpu = TimeSpan.FromTicks(kernel + user);
+                        return true;
+                    } finally { CloseHandle(h); }
+                }
+                // Linux: the CPU clock of thread tid is clockid (~tid << 3) | 6 (the kernel's MAKE_THREAD_CPUCLOCK with
+                // CPUCLOCK_SCHED and the per-thread bit), the same clock as CLOCK_THREAD_CPUTIME_ID of that thread in
+                // TryGetCurrent; Process.Threads would give 10 ms ticks, rounded down below the thread's own reading
+                if (IntPtr.Size == 8 && RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && osThreadId > 0
+                    && clock_gettime((~osThreadId << 3) | 6, out Timespec time) == 0) {
+                    cpu = TimeSpan.FromTicks(time.Seconds * TimeSpan.TicksPerSecond + time.Nanoseconds / 100);
+                    return true;
+                }
+            } catch (Exception) { return false; }
             try {
                 using (Process me = Process.GetCurrentProcess()) {
                     foreach (ProcessThread t in me.Threads) {
