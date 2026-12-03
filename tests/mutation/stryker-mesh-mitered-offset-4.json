@@ -20,8 +20,8 @@
     ],
     "thresholds": {
       "high": 80,
-      "low": 63,
-      "break": 61
+      "low": 71,
+      "break": 69
     },
     "concurrency": 2
   }
