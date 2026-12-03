@@ -1100,8 +1100,8 @@ namespace geometry3Sharp.Tests
         {
             // 18 nested box envelopes sharing an uncertainty shell where ALL 18 inputs are simultaneously
             // Uncertain (|U| == 18) with MaxSupervaluationUncertainInputs = 20: without memoization/short-circuiting
-            // this triggers 2^18 enumerations per piece side (tens of seconds); with memoization + Kleene pre-check
-            // + extreme-corner probing it finishes in well under 1 s.
+            // this would evaluate 2^18 combinations per piece side; with memoization + Kleene pre-check +
+            // extreme-corner probing it stays O(distinct cell states) in evaluation count.
             const int n = 18;
             var solids = new ToleranceSolid[n];
             var terms = new ToleranceBooleanExpr[n];
@@ -1111,18 +1111,18 @@ namespace geometry3Sharp.Tests
                 terms[i] = ToleranceBooleanExpr.Input(i);
             }
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
             var op = new ToleranceBandBoolean(solids, ToleranceBooleanExpr.Intersection(terms)) {
                 EvaluationMode = ToleranceEvaluationMode.Supervaluation,
                 MaxSupervaluationUncertainInputs = 20,
                 StrictRounding = true
             };
             Assert.True(op.Compute(), $"18-box intersection failed: {op.Status} {op.Error}");
-            sw.Stop();
             Assert.True(op.RoundingClean);
             Assert.Equal(18L, op.Counts["max_simultaneous_uncertain"]);
-            Assert.True(sw.ElapsedMilliseconds < 2000, $"18-box supervaluation took {sw.ElapsedMilliseconds} ms (limit < 2000 ms)");
             Assert.True(op.Counts["material_cache_hits"] > 0);
+            Assert.True(op.Counts["supervaluation_evals"] <= 2 * op.Counts["material_cache_entries"],
+                $"Expected at most 2 corner evaluations per distinct cell state, got {op.Counts["supervaluation_evals"]} evals for {op.Counts["material_cache_entries"]} entries");
+            Assert.Equal(0L, op.Counts["kleene_fallback_cells"]);
 
             // Intersection of all 18 Inner boxes = smallest Inner [0.5, 9.5]^3 => 9^3 = 729.
             // Intersection of all 18 Outer boxes = smallest Outer [-0.5, 10.5]^3 => 11^3 = 1331.
@@ -1131,9 +1131,13 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Supervaluation_TotalEvaluationBudget_FallsBackSoundlyToKleene()
+        public void Supervaluation_TotalEvaluationBudget_FallsBackSoundlyToKleene_AndKillsMutants()
         {
-            // Adversarial non-monotone custom predicate with tight total budget triggers sound Kleene fallback.
+            // Pin ConservativeOffsetPadFactor against two 0.05 safe-rounding passes (kills M2: 1.0625).
+            Assert.True(ToleranceSolid.ConservativeOffsetPadFactor * (1.0 - 2.0 * 0.05) >= 1.0,
+                $"ConservativeOffsetPadFactor {ToleranceSolid.ConservativeOffsetPadFactor} does not cover two 0.05 rounding passes");
+
+            // 1. Adversarial non-monotone custom predicate with tight total budget triggers sound Kleene fallback.
             const int m = 8;
             var solidsM = new ToleranceSolid[m];
             for (int i = 0; i < m; ++i) {
@@ -1148,20 +1152,108 @@ namespace geometry3Sharp.Tests
                     if (s[i]) mask |= (1 << i);
                 return mask == 0x55;
             };
-            var opBudget = new ToleranceBandBoolean(solidsM, ToleranceBooleanExpr.Custom(rarePred)) {
+            var opBudget16 = new ToleranceBandBoolean(solidsM, ToleranceBooleanExpr.Custom(rarePred)) {
                 EvaluationMode = ToleranceEvaluationMode.Supervaluation,
                 MaxSupervaluationUncertainInputs = 10,
                 MaxSupervaluationEvaluations = 16,
                 StrictRounding = true
             };
-            Assert.True(opBudget.Compute(), opBudget.Error);
-            Assert.True(opBudget.RoundingClean);
-            Assert.Equal(8L, opBudget.Counts["max_simultaneous_uncertain"]);
-            Assert.True(opBudget.Counts["supervaluation_evals"] <= 16);
-            Assert.True(opBudget.Counts["kleene_fallback_cells"] > 0);
-            // Soundness: CertainVolume == 0 (never falsely claims the rare pattern always holds), PossibleVolume > 0.
-            Assert.Equal(0.0, opBudget.CertainVolume.Hi);
-            Assert.True(opBudget.PossibleVolume.Lo > 0.0);
+            Assert.True(opBudget16.Compute(), opBudget16.Error);
+            Assert.True(opBudget16.RoundingClean);
+            Assert.Equal(8L, opBudget16.Counts["max_simultaneous_uncertain"]);
+            Assert.Equal(16L, opBudget16.Counts["supervaluation_evals"]);
+            Assert.True(opBudget16.Counts["kleene_fallback_cells"] > 0);
+            Assert.Equal(0.0, opBudget16.CertainVolume.Hi);
+            // Kills M7 (returning sawTrue/sawFalse instead of Kleene fallback drops PossibleVolume to ~234.54 instead of ~237.49).
+            Assert.InRange(opBudget16.PossibleVolume.Mid, 237.48, 237.50);
+
+            // 2. Budget = 1: exact count == 1 (kills '>=' -> '>' and missing corner-loop budget check) and matches Kleene3 volumes (kills M7).
+            var opBudget1 = new ToleranceBandBoolean(solidsM, ToleranceBooleanExpr.Custom(rarePred)) {
+                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                MaxSupervaluationUncertainInputs = 10,
+                MaxSupervaluationEvaluations = 1,
+                StrictRounding = true
+            };
+            Assert.True(opBudget1.Compute(), opBudget1.Error);
+            Assert.Equal(1L, opBudget1.Counts["supervaluation_evals"]);
+            Assert.True(opBudget1.Counts["kleene_fallback_cells"] > 0);
+
+            var opKleene = new ToleranceBandBoolean(solidsM, ToleranceBooleanExpr.Custom(rarePred)) {
+                EvaluationMode = ToleranceEvaluationMode.Kleene3,
+                StrictRounding = true
+            };
+            Assert.True(opKleene.Compute(), opKleene.Error);
+            Assert.Equal(opKleene.CertainVolume.Lo, opBudget1.CertainVolume.Lo);
+            Assert.Equal(opKleene.CertainVolume.Hi, opBudget1.CertainVolume.Hi);
+            Assert.Equal(opKleene.PossibleVolume.Lo, opBudget1.PossibleVolume.Lo);
+            Assert.Equal(opKleene.PossibleVolume.Hi, opBudget1.PossibleVolume.Hi);
+
+            // 3. Budget = 0 means unlimited (kills M9: budget 0 treated as zero instead of unlimited).
+            var singleBox = MakeBoxSolid(0, 6, 0, 6, 0, 6, 0.5);
+            var xorSelf = ToleranceBooleanExpr.SymmetricDifference(
+                ToleranceBooleanExpr.Input(0), ToleranceBooleanExpr.Input(0));
+            var opUnlimited = new ToleranceBandBoolean(new[] { singleBox }, xorSelf) {
+                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                MaxSupervaluationEvaluations = 0,
+                StrictRounding = true
+            };
+            Assert.True(opUnlimited.Compute(), opUnlimited.Error);
+            Assert.Equal(0L, opUnlimited.Counts["kleene_fallback_cells"]);
+            Assert.Equal(0.0, opUnlimited.PossibleVolume.Hi);
+
+            // 4. Custom predicate mutating its states array must not corrupt supervaluation.
+            Func<bool[], bool> mutatingPred = (bool[] s) => {
+                bool result = s[0] && !s[0]; // always false
+                s[0] = !s[0]; // mutate caller's array
+                return result;
+            };
+            var opMut = new ToleranceBandBoolean(new[] { singleBox }, ToleranceBooleanExpr.Custom(mutatingPred)) {
+                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                StrictRounding = true
+            };
+            Assert.True(opMut.Compute(), opMut.Error);
+            Assert.Equal(0.0, opMut.PossibleVolume.Hi);
+        }
+
+        [Fact]
+        public void Supervaluation_NodeVisitWorkCap_BoundsLargeRepeatedAst_AndRejectsDagBomb()
+        {
+            // 1. Always-false expression over 20 uncertain boxes repeated 200 times (~12,000 AST nodes).
+            // Node-visit cap (50M) bounds effective evaluations to 50M / nodeCount so this finishes quickly.
+            const int n = 20;
+            var solids = new ToleranceSolid[n];
+            var diffTerms = new ToleranceBooleanExpr[n];
+            for (int i = 0; i < n; ++i) {
+                double e = i * 0.01;
+                solids[i] = MakeBoxSolid(-e, 10.0 + e, -e, 10.0 + e, -e, 10.0 + e, 0.5);
+                // Input(i) XOR Input(i) is always false under concrete eval, Uncertain under Kleene3.
+                diffTerms[i] = ToleranceBooleanExpr.SymmetricDifference(
+                    ToleranceBooleanExpr.Input(i), ToleranceBooleanExpr.Input(i));
+            }
+            ToleranceBooleanExpr oneCopy = ToleranceBooleanExpr.Union(diffTerms);
+            var copies = new ToleranceBooleanExpr[200];
+            for (int c = 0; c < copies.Length; ++c)
+                copies[c] = oneCopy;
+            ToleranceBooleanExpr huge = ToleranceBooleanExpr.Union(copies);
+
+            var opHuge = new ToleranceBandBoolean(solids, huge) {
+                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                MaxSupervaluationUncertainInputs = 20
+            };
+            Assert.True(opHuge.Compute(), opHuge.Error);
+            Assert.True(opHuge.Counts["expression_tree_nodes"] > 10000);
+            Assert.True(opHuge.Counts["supervaluation_node_visits"] <= ToleranceBandBoolean.MaxSupervaluationNodeVisits,
+                $"Node visits {opHuge.Counts["supervaluation_node_visits"]} exceeded cap {ToleranceBandBoolean.MaxSupervaluationNodeVisits}");
+            Assert.True(opHuge.Counts["kleene_fallback_cells"] > 0);
+            Assert.Equal(0.0, opHuge.CertainVolume.Hi);
+
+            // 2. Exponential DAG-doubling bomb (2^30 tree walk size) is rejected immediately with InvalidInput.
+            ToleranceBooleanExpr dag = ToleranceBooleanExpr.Input(0);
+            for (int d = 0; d < 30; ++d)
+                dag = ToleranceBooleanExpr.Union(dag, dag);
+            var opDag = new ToleranceBandBoolean(new[] { solids[0] }, dag);
+            Assert.False(opDag.Compute());
+            Assert.Equal(ToleranceBandStatus.InvalidInput, opDag.Status);
         }
 
         [Fact]

@@ -526,6 +526,12 @@ namespace geometry3Sharp.Tests
                 new ExactInterval(tiny.Lo * scale, tiny.Hi * scale));
             Assert.Equal(BitConverter.DoubleToInt64Bits(clampLeft.Lo * scale), BitConverter.DoubleToInt64Bits(scaled.Lo));
             Assert.Equal(BitConverter.DoubleToInt64Bits(clampLeft.Hi * scale), BitConverter.DoubleToInt64Bits(scaled.Hi));
+
+            // Negative operands fall back soundly to outward a + b rather than clamping Lo upward.
+            ExactInterval neg = ExactInterval.AddNonNegative(ExactInterval.Of(1.0), ExactInterval.Of(-0.5));
+            Assert.True(neg.Lo <= 0.5 && neg.Hi >= 0.5, $"Negative operand sum must enclose 0.5, got [{neg.Lo:R}, {neg.Hi:R}]");
+            ExactInterval neg2 = ExactInterval.AddNonNegative(ExactInterval.Of(-0.5), ExactInterval.Of(1.0));
+            Assert.True(neg2.Lo <= 0.5 && neg2.Hi >= 0.5, $"Negative operand sum must enclose 0.5, got [{neg2.Lo:R}, {neg2.Hi:R}]");
         }
     }
 }

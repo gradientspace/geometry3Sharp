@@ -150,11 +150,14 @@ namespace g3
         /// <summary>
         /// Outward-rounded sum of two non-negative intervals <paramref name="a"/> and <paramref name="b"/>
         /// (<c>a.Lo &gt;= 0</c>, <c>b.Lo &gt;= 0</c>). Preserves exact <c>[0, 0]</c> identity without widening,
-        /// and clamps the lower bound below by <c>max(a.Lo, b.Lo)</c> (hence <c>&gt;= 0</c>).
+        /// and clamps the lower bound below by <c>max(a.Lo, b.Lo)</c> (hence <c>&gt;= 0</c>). If either operand
+        /// has a negative or NaN lower bound, falls back soundly to <c>a + b</c>.
         /// </summary>
         [MethodImpl(JitHints.Optimize)]
         public static ExactInterval AddNonNegative(ExactInterval a, ExactInterval b)
         {
+            if (!(a.Lo >= 0.0 && b.Lo >= 0.0))
+                return a + b;
             if (a.Lo == 0.0 && a.Hi == 0.0)
                 return b;
             if (b.Lo == 0.0 && b.Hi == 0.0)

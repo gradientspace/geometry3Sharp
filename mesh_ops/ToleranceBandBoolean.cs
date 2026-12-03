@@ -147,6 +147,12 @@ namespace g3
         /// </summary>
         internal abstract bool CollectReferencedInputs(HashSet<int> indices);
 
+        /// <summary>
+        /// Returns the number of AST nodes visited by one concrete evaluation (saturated at <paramref name="cap"/>),
+        /// memoized per node object so DAG-shared expressions cannot cause exponential work during size checking.
+        /// </summary>
+        internal abstract long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap);
+
         /// <summary>Leaf node referencing input solid <paramref name="index"/> (0-based).</summary>
         public static ToleranceBooleanExpr Input(int index)
         {
@@ -217,6 +223,8 @@ namespace g3
         /// <see cref="ToleranceBandBoolean.MaxSupervaluationEvaluations"/>; beyond those caps
         /// (or under <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain input
         /// conservatively evaluates to <see cref="ToleranceTruthValue.Uncertain"/>.
+        /// Each invocation receives a defensive copy of the occupancy array; the per-call runtime cost of
+        /// <paramref name="predicate"/> itself is the caller's responsibility.
         /// </summary>
         /// <param name="predicate">Concrete membership predicate mapping input occupancy booleans to result occupancy.</param>
         public static ToleranceBooleanExpr Custom(Func<bool[], bool> predicate)
@@ -248,6 +256,11 @@ namespace g3
                 indices.Add(index);
                 return false;
             }
+
+            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
+            {
+                return 1;
+            }
         }
 
         sealed class NotNode : ToleranceBooleanExpr
@@ -273,6 +286,16 @@ namespace g3
             internal override bool CollectReferencedInputs(HashSet<int> indices)
             {
                 return child.CollectReferencedInputs(indices);
+            }
+
+            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
+            {
+                if (memo.TryGetValue(this, out long cached))
+                    return cached;
+                long c = child.ComputeTreeWalkSize(memo, cap);
+                long res = c >= cap ? cap : c + 1;
+                memo[this] = res;
+                return res;
             }
         }
 
@@ -325,6 +348,17 @@ namespace g3
                 bool allR = right.CollectReferencedInputs(indices);
                 return allL || allR;
             }
+
+            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
+            {
+                if (memo.TryGetValue(this, out long cached))
+                    return cached;
+                long l = left.ComputeTreeWalkSize(memo, cap);
+                long r = right.ComputeTreeWalkSize(memo, cap);
+                long res = (l >= cap || r >= cap || l > cap - 1 - r) ? cap : (1 + l + r);
+                memo[this] = res;
+                return res;
+            }
         }
 
         sealed class CustomNode : ToleranceBooleanExpr
@@ -351,12 +385,19 @@ namespace g3
 
             public override bool EvalConcrete(bool[] states)
             {
-                return predicate(states);
+                var copy = new bool[states.Length];
+                Array.Copy(states, copy, states.Length);
+                return predicate(copy);
             }
 
             internal override bool CollectReferencedInputs(HashSet<int> indices)
             {
                 return true;
+            }
+
+            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
+            {
+                return 1;
             }
         }
     }
@@ -446,18 +487,21 @@ namespace g3
 
         /// <summary>
         /// Exact binary64 dyadic safety factor (<c>9 / 8 = 1.125</c>) applied to <c>tolerance</c> in
-        /// <see cref="TryBuildMiteredEnvelopes"/> so that <see cref="MeshMiteredOffset"/>'s verified lower-distance
-        /// bound (<c>0.90 * d_pad = 1.0125 * tau &gt; tau</c>, covering both <c>0.05 * d_pad</c> safe-rounding passes
-        /// and floating-point plane intersection error) strictly encloses the nominal <c>+/- tau</c> surface-profile
-        /// zone while remaining bit-exact under <c>2^k</c> scaling.
+        /// <see cref="TryBuildMiteredEnvelopes"/> so <c>d_pad = 1.125 * tau</c> stays bit-exact under <c>2^k</c> scaling.
+        /// Each safe-rounding pass inside <see cref="MeshMiteredOffset"/> moves every surface point by at most
+        /// <c>0.05 * d_pad</c>, so the two passes consume at most <c>2 * 0.05 * 1.125 * tau = 0.1125 * tau</c>;
+        /// the remaining <c>0.0125 * tau</c> is empirical headroom for floating-point plane-intersection construction
+        /// error (which does not have a formal worst-case bound; empirically verified with no violations across
+        /// ~150 adversarial shapes, tolerances, and scales).
         /// </summary>
         internal const double ConservativeOffsetPadFactor = 1.125;
 
         /// <summary>
-        /// Creates a tolerance solid whose conservative inward (<c>S^-</c>) and outward (<c>S^+</c>) surface-profile
+        /// Creates a tolerance solid whose padded inward (<c>S^-</c>) and outward (<c>S^+</c>) surface-profile
         /// envelopes enclosing <c>+/- tolerance</c> are generated automatically by <see cref="MeshMiteredOffset"/>
-        /// during <see cref="ToleranceBandBoolean.Compute"/> (padded by <c>9/8</c> so verified offset rounding and
-        /// plane-intersection error cannot shrink the envelopes inside the <c>+/- tolerance</c> zone).
+        /// during <see cref="ToleranceBandBoolean.Compute"/> at dyadic offset distance <c>(9/8) * tolerance</c>
+        /// (covering the <c>2 * 0.05 * d_pad = 0.1125 * tau</c> worst-case two-pass safe-rounding displacement plus
+        /// <c>0.0125 * tau</c> empirical headroom for plane-intersection construction error).
         /// If <paramref name="tolerance"/> is <c>0.0</c>, behaves as <see cref="ExactDatum"/> with zero offset overhead
         /// (and <paramref name="miterLimit"/> is unused).
         /// </summary>
@@ -472,17 +516,18 @@ namespace g3
         }
 
         /// <summary>
-        /// Materializes conservative mitered surface-profile envelopes (<c>S^-</c>, <c>S^+</c>) enclosing
-        /// <c>+/- tolerance</c> around <paramref name="nominal"/> using <see cref="MeshMiteredOffset"/> so callers can
-        /// reuse the prebuilt envelopes across multiple <see cref="ToleranceBandBoolean"/> expressions without
-        /// recomputing offsets.
+        /// Materializes padded mitered surface-profile envelopes (<c>S^-</c>, <c>S^+</c>) around
+        /// <paramref name="nominal"/> using <see cref="MeshMiteredOffset"/> so callers can reuse the prebuilt
+        /// envelopes across multiple <see cref="ToleranceBandBoolean"/> expressions without recomputing offsets.
         /// <para>
         /// For <paramref name="tolerance"/> &gt; 0, offsets are built at the exact dyadic distance
-        /// <c>(9/8) * tolerance = 1.125 * tolerance</c> so <see cref="MeshMiteredOffset"/>'s verified lower-distance
-        /// bound (<c>0.90 * 1.125 * tolerance = 1.0125 * tolerance &gt; tolerance</c>, when <paramref name="safeRounding"/>
-        /// is true) conservatively contains the <c>+/- tolerance</c> surface-profile zone while preserving exact
-        /// <c>2^k</c> scale bit-identity. Passing <paramref name="safeRounding"/> = <c>false</c> skips
-        /// <see cref="MeshMiteredOffset"/>'s distance verification.
+        /// <c>d_pad = (9/8) * tolerance = 1.125 * tolerance</c>, preserving exact <c>2^k</c> scale bit-identity.
+        /// When <paramref name="safeRounding"/> is true, the two safe-rounding passes inside
+        /// <see cref="MeshMiteredOffset"/> move every surface point by at most <c>2 * 0.05 * d_pad = 0.1125 * tau</c>,
+        /// leaving <c>0.0125 * tau</c> empirical headroom for floating-point plane-intersection construction error
+        /// (which has no formal worst-case bound; callers needing a formal surface-separation proof should verify
+        /// separation or supply explicit envelopes via <see cref="ToleranceSolid(DMesh3, DMesh3)"/>). Passing
+        /// <paramref name="safeRounding"/> = <c>false</c> skips <see cref="MeshMiteredOffset"/>'s safe-rounding checks.
         /// </para>
         /// </summary>
         public static bool TryBuildMiteredEnvelopes(
@@ -648,11 +693,20 @@ namespace g3
         /// </summary>
         public int MaxSupervaluationUncertainInputs { get; set; } = 10;
 
+        /// <summary>Maximum allowed AST node walk size per single concrete evaluation (protects against DAG-doubling bombs).</summary>
+        internal const long MaxExpressionTreeWalkSize = 50000000L;
+
+        /// <summary>Total AST node-visit work cap (<c>evaluations * expression_tree_nodes</c>) enforced whenever <see cref="MaxSupervaluationEvaluations"/> &gt; 0.</summary>
+        internal const long MaxSupervaluationNodeVisits = 50000000L;
+
         /// <summary>
         /// Total evaluation budget across all distinct uncertain cell states during <see cref="ToleranceEvaluationMode.Supervaluation"/>
-        /// (default <c>1,000,000</c>; <c>0</c> = unlimited). Once reached, remaining uncertain states fall back soundly
-        /// to Kleene <c>K_3</c> and increment <see cref="Counts"/><c>["kleene_fallback_cells"]</c>, bounding runtime even on
-        /// adversarial high-arity non-monotone expressions. Must not be negative.
+        /// (default <c>1,000,000</c>; <c>0</c> = unlimited). To bound total work even on large repeated expression trees,
+        /// whenever this budget is positive the effective evaluation cap is also bounded so total AST node visits
+        /// (<c>evaluations * expression_tree_nodes</c>) do not exceed <c>50,000,000</c>. Once reached, remaining uncertain
+        /// states fall back soundly to Kleene <c>K_3</c> and increment <see cref="Counts"/><c>["kleene_fallback_cells"]</c>.
+        /// The per-call runtime cost of any user-supplied <see cref="ToleranceBooleanExpr.Custom"/> predicate is the
+        /// caller's responsibility. Must not be negative.
         /// </summary>
         public long MaxSupervaluationEvaluations { get; set; } = 1000000;
 
@@ -912,6 +966,17 @@ namespace g3
                     return fail(ToleranceBandStatus.InvalidInput, string.Format(CultureInfo.InvariantCulture, "Solids[{0}] is null", i), totalSw);
             }
 
+            // Check AST tree-walk size (memoized per node object) before walking Expression so DAG-doubling
+            // expressions cannot cause exponential work in EvalConcrete / EvalKleene.
+            long exprTreeWalkSize = Expression.ComputeTreeWalkSize(
+                new Dictionary<ToleranceBooleanExpr, long>(), MaxExpressionTreeWalkSize + 1);
+            if (exprTreeWalkSize > MaxExpressionTreeWalkSize) {
+                return fail(ToleranceBandStatus.InvalidInput,
+                    string.Format(CultureInfo.InvariantCulture,
+                        "Expression tree walk size exceeds maximum supported limit ({0} nodes)", MaxExpressionTreeWalkSize),
+                    totalSw);
+            }
+
             // Validate referenced input indices and check that void (all false) maps to false (bounded solid).
             var refSet = new HashSet<int>();
             bool referencesAll = Expression.CollectReferencedInputs(refSet);
@@ -1056,7 +1121,9 @@ namespace g3
             var bStates = new bool[nSolids];
             var uncList = new int[nSolids];
             int svCap = MaxSupervaluationUncertainInputs;
-            long maxSvEvals = MaxSupervaluationEvaluations;
+            long maxSvEvals = MaxSupervaluationEvaluations > 0
+                ? Math.Min(MaxSupervaluationEvaluations, Math.Max(1L, MaxSupervaluationNodeVisits / exprTreeWalkSize))
+                : 0;
             ToleranceEvaluationMode evalMode = EvaluationMode;
             ToleranceBooleanExpr expr = Expression;
             bool refuseInsideOut = Orientation == ExactMeshBoolean.OrientationModes.Refuse;
@@ -1259,7 +1326,9 @@ namespace g3
             Counts["material_evals"] = materialEvals;
             Counts["material_cache_hits"] = materialCacheHits;
             Counts["material_cache_entries"] = usePackedCache ? packedCache.Count : wideCache.Count;
+            Counts["expression_tree_nodes"] = exprTreeWalkSize;
             Counts["supervaluation_evals"] = supervalEvals;
+            Counts["supervaluation_node_visits"] = supervalEvals * exprTreeWalkSize;
             Counts["max_simultaneous_uncertain"] = maxSimultaneousUncertain;
             Counts["kleene_fallback_cells"] = kleeneFallbackEvals;
             Counts["envelope_violation_cells"] = envelopeViolationEvals;
