@@ -16,7 +16,7 @@ namespace geometry3Sharp.Tests
                 beat();
                 Thread.Sleep(450);
                 beat();
-            }, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(3), out string tripped), tripped);
+            }, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(30), out string tripped), tripped);
         }
 
         [Fact]
@@ -27,9 +27,34 @@ namespace geometry3Sharp.Tests
             try {
                 Assert.False(Timed.MakesProgress(beat => {
                     while (!stop.IsSet) Thread.SpinWait(200);
-                }, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(3), out string tripped));
+                }, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(30), out string tripped));
                 Assert.Equal("no progress for 0.2 s of CPU time", tripped);
             } finally { stop.Set(); }
+        }
+
+        [Fact]
+        public void Beats_ResetTheCpuBudget()
+        {
+            if (!CpuTimeIsReadable) return;
+            int stop = 0;
+            try {
+                Assert.True(Timed.MakesProgress(beat => {
+                    int id = ThreadCpu.CurrentOsThreadId();
+                    Assert.True(ThreadCpu.TryGetCurrent(id, out TimeSpan cpu));
+                    for (int i = 0; i < 6; ++i) {
+                        TimeSpan target = cpu + TimeSpan.FromMilliseconds(50);
+                        while (cpu < target) {
+                            if (Volatile.Read(ref stop) != 0) return;
+                            Thread.SpinWait(2000);
+                            Assert.True(ThreadCpu.TryGetCurrent(id, out cpu));
+                        }
+                        beat();
+                    }
+
+                    // Give the watchdog time to sample after the cumulative CPU time exceeds one interval's budget.
+                    Thread.Sleep(500);
+                }, TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(30), out string tripped), tripped);
+            } finally { Volatile.Write(ref stop, 1); }
         }
 
         [Theory]

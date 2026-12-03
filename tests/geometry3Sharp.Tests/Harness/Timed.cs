@@ -55,7 +55,8 @@ namespace geometry3Sharp.Tests
 
         /// <summary>
         /// True if the worker completes without using stall CPU time between beats. The first interval starts with the
-        /// worker. A stalled worker also has a wall ceiling of 20 times stall, at least two minutes. If CPU time is
+        /// worker. Call the beat from the worker thread so it can sample its CPU clock directly. A stalled worker
+        /// also has a wall ceiling of 20 times stall, at least two minutes. If CPU time is
         /// unavailable, stall is measured in wall time. The optional total is a wall ceiling for the whole run.
         /// Exceptions are rethrown, and a timed-out worker continues in the background.
         /// </summary>
