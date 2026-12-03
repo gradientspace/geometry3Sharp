@@ -3627,6 +3627,27 @@ namespace g3
             return true;
         }
 
+        // tests: same tree topology and leaf order (independent of coordinate scaling)
+        internal bool SameTopologyAndOrder(TriangleBoxTree o)
+        {
+            if (nodeCount != o.nodeCount || order.Length != o.order.Length)
+                return false;
+            for (int i = 0; i < nodeCount; ++i)
+                if (nodeStart[i] != o.nodeStart[i] || nodeSize[i] != o.nodeSize[i] || nodeLeft[i] != o.nodeLeft[i] || nodeRight[i] != o.nodeRight[i])
+                    return false;
+            for (int i = 0; i < order.Length; ++i)
+                if (order[i] != o.order[i])
+                    return false;
+            return true;
+        }
+
+        // tests: inspect node layout and box order
+        internal int[] OrderCopy() { return (int[])order.Clone(); }
+        internal void GetNode(int node, out int start, out int size, out int left, out int right)
+        {
+            start = nodeStart[node]; size = nodeSize[node]; left = nodeLeft[node]; right = nodeRight[node];
+        }
+
         [MethodImpl(JitHints.Optimize)]
         static void put(double[] a, int i, AxisAlignedBox3d b)
         {
@@ -3899,10 +3920,12 @@ namespace g3
 
         // Stryker disable all: an ordering heuristic; any permutation gives the same queries and pairs (performance only,
         // measured in docs/perf/EXACT_BOOLEAN_PERFORMANCE.md; BoxTreeOrderTests check the results under random orders)
-        // sort order by the Morton code of the box centres: their coordinates over the box of all centres, 21 bits per
-        // axis; if that squeezes the boxes into few cells (one far box), the coordinates as ranks instead: per axis the
-        // centres in sorted order (as Array.Sort orders doubles: NaN first; equal values get equal ranks), the rank
-        // scaled to 21 bits, so a far box only takes the last rank. Ties of the code: the box index
+        // sort order by the Morton code of the box centres: their coordinates over the box of all centres using a
+        // uniform isotropic scale (the largest axis span, so thin/planar meshes keep 2D/1D Morton locality), 21 bits per
+        // axis; if that squeezes the boxes into few cells (fewer than n / 4 distinct codes), the coordinates as ranks
+        // instead (Array.Sort order: NaN first, equal values get equal ranks, scaled to 21 bits). Any remaining subrange
+        // whose boxes share one Morton code is split spatially at its exact median along the subrange's longest centre
+        // axis (split_equal_codes). Ties of the code: the box index
         [MethodImpl(JitHints.Optimize)]
         void morton_order(int n)
         {
