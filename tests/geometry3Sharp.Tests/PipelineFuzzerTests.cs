@@ -963,15 +963,34 @@ namespace geometry3Sharp.Tests
             DMesh3 smallUtmA = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(2e-3, 2e-3, 2e-3));
             DMesh3 smallUtmB = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(1e-3, 1e-3, 1e-3));
             double gridCell = Math.Pow(2.0, -18); // ~3.81e-6 (2^12 * ulp(5.7e6))
-            // Perturb result by +0.5*gridCell on one face: outside plain 1e-5*diag tolerance, inside Grid-retry tolerance
-            DMesh3 snappedResult = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(2e-3, 2e-3, 2e-3 + 2.0 * gridCell));
+            // Declined/failed Grid retry leaves a Grid step in Report.Route with InputSnappedVertices == 0 -> GridSnapCell must return 0
+            var declinedGridReport = new SolidBooleanReport {
+                InputSnappedVertices = 0,
+                Route = new List<SolidBooleanRouteStep> { new SolidBooleanRouteStep { Name = "Grid", Grid = gridCell } }
+            };
+            Assert.Equal(0.0, BooleanStepContract.GridSnapCell(declinedGridReport));
             var reportWithGrid = new SolidBooleanReport {
                 InputSnappedVertices = 8,
                 Route = new List<SolidBooleanRouteStep> { new SolidBooleanRouteStep { Name = "Grid", Grid = gridCell } }
             };
-            Assert.Equal(gridCell, BooleanStepContract.GridSnapCell(reportWithGrid));
-            Assert.NotNull(BooleanVolumeCheck.Check(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference, snappedResult, gridCell: 0));
-            Assert.Null(BooleanVolumeCheck.Check(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference, snappedResult, gridCell: BooleanStepContract.GridSnapCell(reportWithGrid)));
+            double snappedCell = BooleanStepContract.GridSnapCell(reportWithGrid);
+            Assert.Equal(gridCell, snappedCell);
+            // Perturb result by +2.0 * gridCell on one face: outside plain 1e-5*diag tolerance, inside Grid-retry tolerance
+            DMesh3 snappedResult = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(2e-3, 2e-3, 2e-3 + 2.0 * gridCell));
+            // Also build a bogus result well outside Tolerance(..., gridCell) so disabling bounds when gridCell > 0 fails
+            double tolWithGrid = BooleanVolumeCheck.Tolerance(smallUtmA, smallUtmB, Invariance.Volume(smallUtmA), Invariance.Volume(smallUtmB), snappedCell);
+            double dzTooBig = (tolWithGrid * 1.5) / (2e-3 * 2e-3);
+            DMesh3 tooBigSnappedResult = BooleanFuzzShapes.Box(FarOffsetStep.UtmOffset, FarOffsetStep.UtmOffset + new Vector3d(2e-3, 2e-3, 2e-3 + dzTooBig));
+            // Exercise EvaluateSolid directly so unhooking gridCell: o.GridCell fails
+            FuzzStepResult rNoGrid = BooleanStepContract.EvaluateSolid(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference,
+                new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.Solid, GridCell = 0, Result = snappedResult });
+            FuzzStepResult rWithGrid = BooleanStepContract.EvaluateSolid(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference,
+                new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.Solid, GridCell = snappedCell, Result = snappedResult });
+            FuzzStepResult rTooBigWithGrid = BooleanStepContract.EvaluateSolid(smallUtmA, smallUtmB, ExactMeshBoolean.Operations.Difference,
+                new SolidBooleanOutcome { Ok = true, Status = SolidBooleanPipeline.PipelineStatus.Success, ResultKind = SolidBooleanResultKind.Solid, GridCell = snappedCell, Result = tooBigSnappedResult });
+            Assert.NotNull(rNoGrid.Error);
+            Assert.Null(rWithGrid.Error);
+            Assert.NotNull(rTooBigWithGrid.Error);
 
             // 4. Penetrating inward coplanar-tri-prism sets mustIntersect and rejects EmptyExact on Intersection
             int inwardPrismIntersectSeed = Enumerable.Range(0, 500).First(sd => {
@@ -1003,14 +1022,36 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void KnownFindingsRatchet_Matches2134And2135_AndRejectsNewFailures()
         {
+            // Find representative SimilarityTransform seeds: pure scale (neither rotates nor far-shifts), pure rotation, and UTM far shift
+            int pureScaleSeed = Enumerable.Range(0, 100).First(sd => {
+                SimilarityTransformStep.ClassifySeed(sd, out bool rot, out bool far);
+                return !rot && !far;
+            });
+            int pureRotSeed = Enumerable.Range(0, 100).First(sd => {
+                SimilarityTransformStep.ClassifySeed(sd, out bool rot, out bool far);
+                return rot && !far;
+            });
+            int farSimSeed = Enumerable.Range(0, 100).First(sd => {
+                SimilarityTransformStep.ClassifySeed(sd, out bool rot, out bool far);
+                return far;
+            });
+
             var utmGeodesicChain = PipelineChain.Parse("box 1 0 | FarOffset 1 | Geodesic 2");
+            var farSimGeodesicChain = PipelineChain.Parse("box 1 0 | SimilarityTransform " + farSimSeed + " | Geodesic 2");
+            var rotOnlyGeodesicChain = PipelineChain.Parse("box 1 0 | SimilarityTransform " + pureRotSeed + " | Geodesic 2");
+            var scaleOnlyGeodesicChain = PipelineChain.Parse("box 1 0 | SimilarityTransform " + pureScaleSeed + " | Geodesic 2");
+            var farAfterGeodesicChain = PipelineChain.Parse("box 1 0 | Geodesic 2 | FarOffset 1");
             var originGeodesicChain = PipelineChain.Parse("box 1 0 | Offset 1 | Geodesic 2");
-            var rotRepairChain = PipelineChain.Parse("patch 6 43 | SimilarityTransform 1 | RobustRepair 2");
+            var rotRepairChain = PipelineChain.Parse("patch 6 43 | SimilarityTransform " + pureRotSeed + " | RobustRepair 2");
+            var scaleOnlyRepairChain = PipelineChain.Parse("patch 6 43 | SimilarityTransform " + pureScaleSeed + " | RobustRepair 2");
             var originRepairChain = PipelineChain.Parse("patch 6 43 | Remesh 1 | RobustRepair 2");
 
             // Matches #2134 (Geodesic slow refused at UTM/far) and #2135 (RobustRepair slow on rotated/UTM)
             Assert.Equal("#2134", PipelineFuzzer.MatchKnownFinding(utmGeodesicChain, new PipelineFailure {
                 Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "217.1 s on 8644 triangles (budget 20 s) (refused)"
+            })?.Issue);
+            Assert.Equal("#2134", PipelineFuzzer.MatchKnownFinding(farSimGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "35.0 s on 8644 triangles (budget 20 s) (refused)"
             })?.Issue);
             Assert.Equal("#2134", PipelineFuzzer.MatchKnownFinding(originGeodesicChain, new PipelineFailure {
                 Kind = "time", StepIndex = 1, StepName = "Geodesic", Frame = "utm", Detail = "40.0 s on 8644 triangles (budget 20 s) (refused)"
@@ -1018,8 +1059,27 @@ namespace geometry3Sharp.Tests
             Assert.Equal("#2135", PipelineFuzzer.MatchKnownFinding(rotRepairChain, new PipelineFailure {
                 Kind = "time", StepIndex = 1, StepName = "RobustRepair", Detail = "21.1 s on 514 triangles (budget 20 s)"
             })?.Issue);
+            Assert.Equal("#2135", PipelineFuzzer.MatchKnownFinding(originRepairChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "RobustRepair", Frame = "rotated", Detail = "21.1 s on 514 triangles (budget 20 s)"
+            })?.Issue);
 
-            // Must NOT swallow new findings: origin-only timeouts, non-refused Geodesic timeouts, non-time kinds, or other steps
+            // Must NOT swallow new findings: FarOffset AFTER failing step, pure-scale SimilarityTransform, pure-rotation Geodesic,
+            // origin-only timeouts, non-refused Geodesic timeouts, non-time kinds, or other steps
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(farAfterGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 0, StepName = "Geodesic", Detail = "25.0 s on 8644 triangles (budget 20 s) (refused)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(rotOnlyGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "25.0 s on 8644 triangles (budget 20 s) (refused)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(originGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Frame = "rotated", Detail = "25.0 s on 8644 triangles (budget 20 s) (refused)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(scaleOnlyGeodesicChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "25.0 s on 8644 triangles (budget 20 s) (refused)"
+            }));
+            Assert.Null(PipelineFuzzer.MatchKnownFinding(scaleOnlyRepairChain, new PipelineFailure {
+                Kind = "time", StepIndex = 1, StepName = "RobustRepair", Detail = "25.0 s on 514 triangles (budget 20 s)"
+            }));
             Assert.Null(PipelineFuzzer.MatchKnownFinding(originGeodesicChain, new PipelineFailure {
                 Kind = "time", StepIndex = 1, StepName = "Geodesic", Detail = "25.0 s on 8644 triangles (budget 20 s) (refused)"
             }));

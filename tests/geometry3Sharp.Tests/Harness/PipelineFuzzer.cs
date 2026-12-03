@@ -440,7 +440,7 @@ namespace geometry3Sharp.Tests
                 Issue = "#2134",
                 StepName = "Geodesic",
                 Kind = "time",
-                RequiresFarOrRotated = true,
+                RequiresFar = true,
                 RequiresRefusedDetail = true,
                 Description = "PolyhedralGeodesicDistance >20 s before WindowLimit at UTM/far coordinates"
             },
@@ -458,21 +458,26 @@ namespace geometry3Sharp.Tests
         public static PipelineKnownFinding MatchKnownFinding(PipelineChain chain, PipelineFailure failure)
         {
             if (chain == null || failure == null) return null;
-            bool hasFarOrRotated = false;
-            if (failure.Frame != null && (failure.Frame.IndexOf("utm", StringComparison.OrdinalIgnoreCase) >= 0
-                || failure.Frame.IndexOf("rotated", StringComparison.OrdinalIgnoreCase) >= 0))
-                hasFarOrRotated = true;
-            if (!hasFarOrRotated && failure.StepIndex > 0) {
+            bool hasFar = failure.Frame != null && failure.Frame.IndexOf("utm", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool hasRotated = failure.Frame != null && failure.Frame.IndexOf("rotated", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (failure.StepIndex > 0) {
                 int limit = Math.Min(failure.StepIndex, chain.Steps.Count);
-                for (int i = 0; i < limit; ++i) {
-                    string n = chain.Steps[i].Name;
-                    if (n == "FarOffset" || n == "SimilarityTransform") { hasFarOrRotated = true; break; }
+                for (int i = 0; i < limit && !(hasFar && hasRotated); ++i) {
+                    PipelineStepSpec sp = chain.Steps[i];
+                    if (sp.Name == "FarOffset") {
+                        hasFar = true;
+                    } else if (sp.Name == "SimilarityTransform") {
+                        SimilarityTransformStep.ClassifySeed(sp.Seed, out bool rot, out bool far);
+                        if (rot) hasRotated = true;
+                        if (far) hasFar = true;
+                    }
                 }
             }
             bool isRefused = failure.Detail != null && failure.Detail.IndexOf("(refused)", StringComparison.Ordinal) >= 0;
             foreach (PipelineKnownFinding k in KnownFindings) {
                 if (k.StepName != failure.StepName || k.Kind != failure.Kind) continue;
-                if (k.RequiresFarOrRotated && !hasFarOrRotated) continue;
+                if (k.RequiresFar && !hasFar) continue;
+                if (k.RequiresFarOrRotated && !(hasFar || hasRotated)) continue;
                 if (k.RequiresRefusedDetail && !isRefused) continue;
                 return k;
             }
@@ -486,6 +491,7 @@ namespace geometry3Sharp.Tests
         public string Issue;
         public string StepName;
         public string Kind;
+        public bool RequiresFar;
         public bool RequiresFarOrRotated;
         public bool RequiresRefusedDetail;
         public string Description;

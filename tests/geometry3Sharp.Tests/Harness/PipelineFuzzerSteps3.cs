@@ -277,7 +277,8 @@ namespace geometry3Sharp.Tests
     {
         public override string Name => "SimilarityTransform";
         public override bool RunsInFrames => false;
-        public override FuzzStepResult Run(DMesh3 m, Random rng)
+
+        static (int mode, double ax, double ay, double az, double angle, int powScaleIdx, int decScaleIdx, bool withRot, bool farShift, double sx, double sy, double sz) DrawParams(Random rng)
         {
             int mode = rng.Next(5);
             double ax = rng.NextDouble() * 2 - 1, ay = rng.NextDouble() * 2 - 1, az = rng.NextDouble() * 2 - 1;
@@ -287,6 +288,20 @@ namespace geometry3Sharp.Tests
             bool withRot = rng.Next(2) == 0;
             bool farShift = rng.Next(2) == 0;
             double sx = rng.NextDouble() * 2 - 1, sy = rng.NextDouble() * 2 - 1, sz = rng.NextDouble() * 2 - 1;
+            return (mode, ax, ay, az, angle, powScaleIdx, decScaleIdx, withRot, farShift, sx, sy, sz);
+        }
+
+        /// <summary> Classifies whether a step seed rotates the mesh and/or applies the UTM far translation (exact match to Run). </summary>
+        internal static void ClassifySeed(int seed, out bool rotates, out bool farTranslation)
+        {
+            var p = DrawParams(new Random(seed));
+            rotates = p.mode == 0 || p.mode == 4 || ((p.mode == 2 || p.mode == 3) && p.withRot);
+            farTranslation = (p.mode == 3 || p.mode == 4) && p.farShift;
+        }
+
+        public override FuzzStepResult Run(DMesh3 m, Random rng)
+        {
+            var (mode, ax, ay, az, angle, powScaleIdx, decScaleIdx, withRot, farShift, sx, sy, sz) = DrawParams(rng);
 
             Vector3d axis = new Vector3d(ax, ay, az);
             if (axis.LengthSquared < 1e-12) axis = Vector3d.AxisZ;
