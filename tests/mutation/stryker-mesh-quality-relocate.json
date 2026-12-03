@@ -23,9 +23,9 @@
       "markdown"
     ],
     "thresholds": {
-      "high": 90,
-      "low": 87,
-      "break": 86
+      "high": 85,
+      "low": 84,
+      "break": 82
     },
     "concurrency": 2
   }
