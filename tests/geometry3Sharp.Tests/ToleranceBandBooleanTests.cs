@@ -1166,6 +1166,11 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0.0, opBudget16.CertainVolume.Hi);
             // Kills M7 (returning sawTrue/sawFalse instead of Kleene fallback drops PossibleVolume to ~234.54 instead of ~237.49).
             Assert.InRange(opBudget16.PossibleVolume.Mid, 237.48, 237.50);
+            double firstPossHi = opBudget16.PossibleVolume.Hi;
+            // Kills N3 (supervalEvals not reset across repeated Compute() calls on the same instance).
+            Assert.True(opBudget16.Compute(), opBudget16.Error);
+            Assert.Equal(16L, opBudget16.Counts["supervaluation_evals"]);
+            Assert.Equal(firstPossHi, opBudget16.PossibleVolume.Hi);
 
             // 2. Budget = 1: exact count == 1 (kills '>=' -> '>' and missing corner-loop budget check) and matches Kleene3 volumes (kills M7).
             var opBudget1 = new ToleranceBandBoolean(solidsM, ToleranceBooleanExpr.Custom(rarePred)) {
@@ -1188,7 +1193,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(opKleene.PossibleVolume.Lo, opBudget1.PossibleVolume.Lo);
             Assert.Equal(opKleene.PossibleVolume.Hi, opBudget1.PossibleVolume.Hi);
 
-            // 3. Budget = 0 means unlimited (kills M9: budget 0 treated as zero instead of unlimited).
+            // 3. Budget = 0 means unlimited evaluation count (kills M9: budget 0 treated as zero instead of unlimited).
             var singleBox = MakeBoxSolid(0, 6, 0, 6, 0, 6, 0.5);
             var xorSelf = ToleranceBooleanExpr.SymmetricDifference(
                 ToleranceBooleanExpr.Input(0), ToleranceBooleanExpr.Input(0));
@@ -1216,10 +1221,10 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void Supervaluation_NodeVisitWorkCap_BoundsLargeRepeatedAst_AndRejectsDagBomb()
+        public void Supervaluation_NodeVisitWorkCap_BoundsLargeRepeatedAst_DeepChains_AndRejectsDagBombs()
         {
-            // 1. Always-false expression over 20 uncertain boxes repeated 200 times (~12,000 AST nodes).
-            // Node-visit cap (50M) bounds effective evaluations to 50M / nodeCount so this finishes quickly.
+            // 1. Always-false expression over 20 uncertain boxes repeated 200 times (~16,000 AST nodes).
+            // Total AST node-visit cap (50M) bounds work both at default MaxSupervaluationEvaluations and at 0 (no eval-count cap).
             const int n = 20;
             var solids = new ToleranceSolid[n];
             var diffTerms = new ToleranceBooleanExpr[n];
@@ -1236,24 +1241,70 @@ namespace geometry3Sharp.Tests
                 copies[c] = oneCopy;
             ToleranceBooleanExpr huge = ToleranceBooleanExpr.Union(copies);
 
-            var opHuge = new ToleranceBandBoolean(solids, huge) {
-                EvaluationMode = ToleranceEvaluationMode.Supervaluation,
-                MaxSupervaluationUncertainInputs = 20
-            };
-            Assert.True(opHuge.Compute(), opHuge.Error);
-            Assert.True(opHuge.Counts["expression_tree_nodes"] > 10000);
-            Assert.True(opHuge.Counts["supervaluation_node_visits"] <= ToleranceBandBoolean.MaxSupervaluationNodeVisits,
-                $"Node visits {opHuge.Counts["supervaluation_node_visits"]} exceeded cap {ToleranceBandBoolean.MaxSupervaluationNodeVisits}");
-            Assert.True(opHuge.Counts["kleene_fallback_cells"] > 0);
-            Assert.Equal(0.0, opHuge.CertainVolume.Hi);
+            foreach (long evalBudget in new long[] { 1000000L, 0L }) {
+                var opHuge = new ToleranceBandBoolean(solids, huge) {
+                    EvaluationMode = ToleranceEvaluationMode.Supervaluation,
+                    MaxSupervaluationUncertainInputs = 20,
+                    MaxSupervaluationEvaluations = evalBudget
+                };
+                Assert.True(opHuge.Compute(), opHuge.Error);
+                Assert.True(opHuge.Counts["expression_tree_nodes"] > 10000);
+                Assert.True(opHuge.Counts["total_expression_node_visits"] <= ToleranceBandBoolean.MaxTotalExpressionNodeVisits,
+                    $"Total node visits {opHuge.Counts["total_expression_node_visits"]} exceeded cap {ToleranceBandBoolean.MaxTotalExpressionNodeVisits}");
+                Assert.True(opHuge.Counts["kleene_fallback_cells"] > 0);
+                Assert.Equal(0.0, opHuge.CertainVolume.Hi);
+            }
 
-            // 2. Exponential DAG-doubling bomb (2^30 tree walk size) is rejected immediately with InvalidInput.
-            ToleranceBooleanExpr dag = ToleranceBooleanExpr.Input(0);
-            for (int d = 0; d < 30; ++d)
-                dag = ToleranceBooleanExpr.Union(dag, dag);
-            var opDag = new ToleranceBandBoolean(new[] { solids[0] }, dag);
-            Assert.False(opDag.Compute());
-            Assert.Equal(ToleranceBandStatus.InvalidInput, opDag.Status);
+            // 2. Exponential DAG-doubling bombs (30, 64, and 70 doublings) are rejected immediately with InvalidInput.
+            //    64 doublings wraps signed 64-bit long to -1 if saturation is removed (kills Mutant N2).
+            foreach (int doublings in new[] { 30, 64, 70 }) {
+                ToleranceBooleanExpr dag = ToleranceBooleanExpr.Input(0);
+                for (int d = 0; d < doublings; ++d)
+                    dag = ToleranceBooleanExpr.Union(dag, dag);
+                var opDag = new ToleranceBandBoolean(new[] { solids[0] }, dag);
+                Assert.False(opDag.Compute());
+                Assert.Equal(ToleranceBandStatus.InvalidInput, opDag.Status);
+            }
+
+            // 3. B1 reproducer: Union of 47 chained boxes doubled 19 times (~49.28M walk size > 1M limit) -> InvalidInput immediately.
+            var chain47 = new ToleranceSolid[47];
+            var terms47 = new ToleranceBooleanExpr[47];
+            for (int i = 0; i < 47; ++i) {
+                chain47[i] = MakeBoxSolid(i * 4.0, i * 4.0 + 2.0, 0, 2, 0, 2, 0.25);
+                terms47[i] = ToleranceBooleanExpr.Input(i);
+            }
+            ToleranceBooleanExpr chainExpr19 = ToleranceBooleanExpr.Union(terms47);
+            for (int d = 0; d < 19; ++d)
+                chainExpr19 = ToleranceBooleanExpr.Intersection(chainExpr19, chainExpr19);
+            var opChain47 = new ToleranceBandBoolean(chain47, chainExpr19);
+            Assert.False(opChain47.Compute());
+            Assert.Equal(ToleranceBandStatus.InvalidInput, opChain47.Status);
+
+            // 4. B1 total definite+Kleene node-visit budget: 47 disjoint boxes with walk size ~770k (< 1M) has > 94 distinct cell
+            //    states -> > 72M node visits -> aborts cleanly with BudgetExceeded once total visits reach 50M.
+            ToleranceBooleanExpr chainExpr13 = ToleranceBooleanExpr.Union(terms47); // 93 nodes
+            for (int d = 0; d < 13; ++d) // 93 * 2^13 + (2^13 - 1) = 770,047 nodes (<= 1,000,000)
+                chainExpr13 = ToleranceBooleanExpr.Intersection(chainExpr13, chainExpr13);
+            var opTotalCap = new ToleranceBandBoolean(chain47, chainExpr13);
+            Assert.False(opTotalCap.Compute());
+            Assert.Equal(ToleranceBandStatus.BudgetExceeded, opTotalCap.Status);
+            Assert.Null(opTotalCap.CertainMesh);
+            Assert.True(opTotalCap.Counts["total_expression_node_visits"] <= ToleranceBandBoolean.MaxTotalExpressionNodeVisits);
+
+            // 5. B2 reproducer: 100,000-deep left-folded AST (walk size 200,001 <= 1M) must not stack-overflow.
+            ToleranceBooleanExpr deep = ToleranceBooleanExpr.Input(0);
+            for (int i = 0; i < 100000; ++i)
+                deep = ToleranceBooleanExpr.Union(deep, ToleranceBooleanExpr.Input(0));
+            Assert.True(deep.EvalConcrete(new[] { true }));
+            Assert.False(deep.EvalConcrete(new[] { false }));
+            Assert.Equal(ToleranceTruthValue.Uncertain, deep.EvalKleene(new[] { ToleranceTruthValue.Uncertain }));
+
+            var boxDeep = MakeBoxSolid(0, 4, 0, 4, 0, 4, 0.5);
+            var opDeep = new ToleranceBandBoolean(new[] { boxDeep }, deep) { StrictRounding = true };
+            Assert.True(opDeep.Compute(), opDeep.Error);
+            Assert.Equal(200001L, opDeep.Counts["expression_tree_nodes"]);
+            Assert.InRange(opDeep.CertainVolume.Mid, 27.0 - 1e-6, 27.0 + 1e-6); // 3^3
+            Assert.InRange(opDeep.PossibleVolume.Mid, 125.0 - 1e-6, 125.0 + 1e-6); // 5^3
         }
 
         [Fact]

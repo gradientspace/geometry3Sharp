@@ -62,7 +62,7 @@ namespace g3
     {
         /// <summary>Tolerance-band boolean completed cleanly (or with non-strict rounding diagnostics when <see cref="ToleranceBandBoolean.StrictRounding"/> is false).</summary>
         Success = 0,
-        /// <summary>Invalid inputs or configuration (null/empty inputs, invalid expression, unbounded void expression, non-finite value, or out-of-range parameters).</summary>
+        /// <summary>Invalid inputs or configuration (null/empty inputs, invalid expression, expression tree walk size exceeding 1,000,000 nodes, unbounded void expression, non-finite value, or out-of-range parameters).</summary>
         InvalidInput = 1,
         /// <summary>One or more input meshes are not closed in the winding-number sense.</summary>
         OpenInput = 2,
@@ -70,7 +70,7 @@ namespace g3
         NotComputed = 3,
         /// <summary><see cref="ToleranceBandBoolean.StrictRounding"/> is true and exact partition rounding audit found remaining defects.</summary>
         RoundingNotClean = 4,
-        /// <summary>Exact arrangement piece count exceeded <see cref="ToleranceBandBoolean.MaxPieces"/> (in offset generation or partition).</summary>
+        /// <summary>Exact arrangement piece count exceeded <see cref="ToleranceBandBoolean.MaxPieces"/> (in offset generation or partition) or total AST node visits during cell classification exceeded 50,000,000.</summary>
         BudgetExceeded = 5,
         /// <summary><see cref="ToleranceBandBoolean.Cancellation"/> was requested during computation.</summary>
         Cancelled = 6,
@@ -134,6 +134,14 @@ namespace g3
     /// </summary>
     public abstract class ToleranceBooleanExpr
     {
+        /// <summary>Explicit stack frame for iterative AST traversal (avoids stack overflow on deep chains).</summary>
+        internal struct EvalFrame
+        {
+            public readonly ToleranceBooleanExpr Node;
+            public readonly byte State;
+            public EvalFrame(ToleranceBooleanExpr node, byte state) { Node = node; State = state; }
+        }
+
         /// <summary>Evaluates the expression under Kleene strong 3-valued logic (<c>K_3</c>).</summary>
         public abstract ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states);
 
@@ -141,17 +149,154 @@ namespace g3
         public abstract bool EvalConcrete(bool[] states);
 
         /// <summary>
-        /// Collects all solid indices referenced by this expression into <paramref name="indices"/>.
+        /// Collects all solid indices referenced by this expression into <paramref name="indices"/> iteratively.
         /// Returns <c>true</c> if the expression references all inputs implicitly (an opaque <see cref="Custom"/>
         /// predicate without an explicit referenced-index list).
         /// </summary>
-        internal abstract bool CollectReferencedInputs(HashSet<int> indices);
+        internal bool CollectReferencedInputs(HashSet<int> indices)
+        {
+            var visited = new HashSet<ToleranceBooleanExpr>();
+            var stack = new Stack<ToleranceBooleanExpr>();
+            stack.Push(this);
+            bool referencesAll = false;
+            while (stack.Count > 0) {
+                ToleranceBooleanExpr cur = stack.Pop();
+                if (!visited.Add(cur))
+                    continue;
+                if (cur is InputNode inp) {
+                    indices.Add(inp.Index);
+                } else if (cur is NotNode not) {
+                    stack.Push(not.Child);
+                } else if (cur is BinaryNode bin) {
+                    stack.Push(bin.Right);
+                    stack.Push(bin.Left);
+                } else if (cur is CustomNode) {
+                    referencesAll = true;
+                } else {
+                    if (cur.CollectReferencedInputsFallback(indices))
+                        referencesAll = true;
+                }
+            }
+            return referencesAll;
+        }
+
+        internal virtual bool CollectReferencedInputsFallback(HashSet<int> indices) => true;
 
         /// <summary>
         /// Returns the number of AST nodes visited by one concrete evaluation (saturated at <paramref name="cap"/>),
-        /// memoized per node object so DAG-shared expressions cannot cause exponential work during size checking.
+        /// computed iteratively and memoized per node object so arbitrarily deep or DAG-shared expressions
+        /// never overflow the stack or incur exponential work during size checking.
         /// </summary>
-        internal abstract long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap);
+        internal long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
+        {
+            var stack = new Stack<EvalFrame>();
+            stack.Push(new EvalFrame(this, 0));
+            while (stack.Count > 0) {
+                EvalFrame f = stack.Pop();
+                ToleranceBooleanExpr node = f.Node;
+                if (f.State == 0) {
+                    if (memo.ContainsKey(node))
+                        continue;
+                    if (node is InputNode || node is CustomNode) {
+                        memo[node] = 1L;
+                    } else if (node is NotNode not) {
+                        stack.Push(new EvalFrame(not, 1));
+                        stack.Push(new EvalFrame(not.Child, 0));
+                    } else if (node is BinaryNode bin) {
+                        stack.Push(new EvalFrame(bin, 1));
+                        stack.Push(new EvalFrame(bin.Right, 0));
+                        stack.Push(new EvalFrame(bin.Left, 0));
+                    } else {
+                        memo[node] = 1L;
+                    }
+                } else {
+                    if (memo.ContainsKey(node))
+                        continue;
+                    if (node is NotNode not) {
+                        long c = memo[not.Child];
+                        memo[not] = c >= cap ? cap : c + 1L;
+                    } else if (node is BinaryNode bin) {
+                        long l = memo[bin.Left];
+                        long r = memo[bin.Right];
+                        memo[bin] = (l >= cap || r >= cap || l > cap - 1L - r) ? cap : (1L + l + r);
+                    }
+                }
+            }
+            return memo[this];
+        }
+
+        internal bool EvalConcreteIterative(bool[] states, Stack<EvalFrame> frames, Stack<bool> vals)
+        {
+            frames.Clear();
+            vals.Clear();
+            frames.Push(new EvalFrame(this, 0));
+            while (frames.Count > 0) {
+                EvalFrame f = frames.Pop();
+                ToleranceBooleanExpr node = f.Node;
+                if (f.State == 0) {
+                    if (node is InputNode inp) {
+                        vals.Push(states[inp.Index]);
+                    } else if (node is NotNode not) {
+                        frames.Push(new EvalFrame(not, 1));
+                        frames.Push(new EvalFrame(not.Child, 0));
+                    } else if (node is BinaryNode bin) {
+                        frames.Push(new EvalFrame(bin, 1));
+                        frames.Push(new EvalFrame(bin.Right, 0));
+                        frames.Push(new EvalFrame(bin.Left, 0));
+                    } else if (node is CustomNode cust) {
+                        vals.Push(cust.EvalConcreteLeaf(states));
+                    } else {
+                        vals.Push(node.EvalConcrete(states));
+                    }
+                } else {
+                    if (node is NotNode) {
+                        vals.Push(!vals.Pop());
+                    } else if (node is BinaryNode bin) {
+                        bool b = vals.Pop();
+                        bool a = vals.Pop();
+                        vals.Push(bin.ApplyConcrete(a, b));
+                    }
+                }
+            }
+            return vals.Pop();
+        }
+
+        internal ToleranceTruthValue EvalKleeneIterative(
+            ToleranceTruthValue[] states, Stack<EvalFrame> frames, Stack<ToleranceTruthValue> vals)
+        {
+            frames.Clear();
+            vals.Clear();
+            frames.Push(new EvalFrame(this, 0));
+            while (frames.Count > 0) {
+                EvalFrame f = frames.Pop();
+                ToleranceBooleanExpr node = f.Node;
+                if (f.State == 0) {
+                    if (node is InputNode inp) {
+                        vals.Push(states[inp.Index]);
+                    } else if (node is NotNode not) {
+                        frames.Push(new EvalFrame(not, 1));
+                        frames.Push(new EvalFrame(not.Child, 0));
+                    } else if (node is BinaryNode bin) {
+                        frames.Push(new EvalFrame(bin, 1));
+                        frames.Push(new EvalFrame(bin.Right, 0));
+                        frames.Push(new EvalFrame(bin.Left, 0));
+                    } else if (node is CustomNode cust) {
+                        vals.Push(cust.EvalKleeneLeaf(states));
+                    } else {
+                        vals.Push(node.EvalKleene(states));
+                    }
+                } else {
+                    if (node is NotNode) {
+                        vals.Push(ToleranceKleeneOps.Not(vals.Pop()));
+                    } else if (node is BinaryNode bin) {
+                        ToleranceTruthValue b = vals.Pop();
+                        ToleranceTruthValue a = vals.Pop();
+                        vals.Push(bin.ApplyKleene(a, b));
+                    }
+                }
+            }
+            return vals.Pop();
+        }
 
         /// <summary>Leaf node referencing input solid <paramref name="index"/> (0-based).</summary>
         public static ToleranceBooleanExpr Input(int index)
@@ -219,10 +364,10 @@ namespace g3
         /// Wraps an arbitrary concrete boolean predicate <c>Func&lt;bool[], bool&gt;</c>.
         /// All input solids are treated as referenced so omitted indices can never break soundness.
         /// Under <see cref="ToleranceEvaluationMode.Supervaluation"/>, exact pointwise supervaluation is computed over
-        /// uncertain inputs up to <see cref="ToleranceBandBoolean.MaxSupervaluationUncertainInputs"/> and
-        /// <see cref="ToleranceBandBoolean.MaxSupervaluationEvaluations"/>; beyond those caps
-        /// (or under <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain input
-        /// conservatively evaluates to <see cref="ToleranceTruthValue.Uncertain"/>.
+        /// uncertain inputs up to <see cref="ToleranceBandBoolean.MaxSupervaluationUncertainInputs"/>,
+        /// <see cref="ToleranceBandBoolean.MaxSupervaluationEvaluations"/>, and the total AST node-visit cap (50,000,000);
+        /// beyond those caps (or under <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain
+        /// input conservatively evaluates to <see cref="ToleranceTruthValue.Uncertain"/>.
         /// Each invocation receives a defensive copy of the occupancy array; the per-call runtime cost of
         /// <paramref name="predicate"/> itself is the caller's responsibility.
         /// </summary>
@@ -234,68 +379,42 @@ namespace g3
 
         sealed class InputNode : ToleranceBooleanExpr
         {
-            readonly int index;
+            internal readonly int Index;
 
             public InputNode(int index)
             {
-                this.index = index;
+                Index = index;
             }
 
             public override ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states)
             {
-                return states[index];
+                return states[Index];
             }
 
             public override bool EvalConcrete(bool[] states)
             {
-                return states[index];
-            }
-
-            internal override bool CollectReferencedInputs(HashSet<int> indices)
-            {
-                indices.Add(index);
-                return false;
-            }
-
-            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
-            {
-                return 1;
+                return states[Index];
             }
         }
 
         sealed class NotNode : ToleranceBooleanExpr
         {
-            readonly ToleranceBooleanExpr child;
+            internal readonly ToleranceBooleanExpr Child;
 
             public NotNode(ToleranceBooleanExpr child)
             {
                 if (child == null) throw new ArgumentNullException(nameof(child));
-                this.child = child;
+                Child = child;
             }
 
             public override ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states)
             {
-                return ToleranceKleeneOps.Not(child.EvalKleene(states));
+                return EvalKleeneIterative(states, new Stack<EvalFrame>(), new Stack<ToleranceTruthValue>());
             }
 
             public override bool EvalConcrete(bool[] states)
             {
-                return !child.EvalConcrete(states);
-            }
-
-            internal override bool CollectReferencedInputs(HashSet<int> indices)
-            {
-                return child.CollectReferencedInputs(indices);
-            }
-
-            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
-            {
-                if (memo.TryGetValue(this, out long cached))
-                    return cached;
-                long c = child.ComputeTreeWalkSize(memo, cap);
-                long res = c >= cap ? cap : c + 1;
-                memo[this] = res;
-                return res;
+                return EvalConcreteIterative(states, new Stack<EvalFrame>(), new Stack<bool>());
             }
         }
 
@@ -309,55 +428,43 @@ namespace g3
 
         sealed class BinaryNode : ToleranceBooleanExpr
         {
-            readonly BinaryOp op;
-            readonly ToleranceBooleanExpr left;
-            readonly ToleranceBooleanExpr right;
+            internal readonly BinaryOp Op;
+            internal readonly ToleranceBooleanExpr Left;
+            internal readonly ToleranceBooleanExpr Right;
 
             public BinaryNode(BinaryOp op, ToleranceBooleanExpr left, ToleranceBooleanExpr right)
             {
                 if (left == null) throw new ArgumentNullException(nameof(left));
                 if (right == null) throw new ArgumentNullException(nameof(right));
-                this.op = op;
-                this.left = left;
-                this.right = right;
+                Op = op;
+                Left = left;
+                Right = right;
+            }
+
+            internal ToleranceTruthValue ApplyKleene(ToleranceTruthValue a, ToleranceTruthValue b)
+            {
+                if (Op == BinaryOp.Union) return ToleranceKleeneOps.Or(a, b);
+                if (Op == BinaryOp.Intersection) return ToleranceKleeneOps.And(a, b);
+                if (Op == BinaryOp.Difference) return ToleranceKleeneOps.Difference(a, b);
+                return ToleranceKleeneOps.Xor(a, b);
+            }
+
+            internal bool ApplyConcrete(bool a, bool b)
+            {
+                if (Op == BinaryOp.Union) return a || b;
+                if (Op == BinaryOp.Intersection) return a && b;
+                if (Op == BinaryOp.Difference) return a && !b;
+                return a ^ b;
             }
 
             public override ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states)
             {
-                ToleranceTruthValue a = left.EvalKleene(states);
-                ToleranceTruthValue b = right.EvalKleene(states);
-                if (op == BinaryOp.Union) return ToleranceKleeneOps.Or(a, b);
-                if (op == BinaryOp.Intersection) return ToleranceKleeneOps.And(a, b);
-                if (op == BinaryOp.Difference) return ToleranceKleeneOps.Difference(a, b);
-                return ToleranceKleeneOps.Xor(a, b);
+                return EvalKleeneIterative(states, new Stack<EvalFrame>(), new Stack<ToleranceTruthValue>());
             }
 
             public override bool EvalConcrete(bool[] states)
             {
-                bool a = left.EvalConcrete(states);
-                bool b = right.EvalConcrete(states);
-                if (op == BinaryOp.Union) return a || b;
-                if (op == BinaryOp.Intersection) return a && b;
-                if (op == BinaryOp.Difference) return a && !b;
-                return a ^ b;
-            }
-
-            internal override bool CollectReferencedInputs(HashSet<int> indices)
-            {
-                bool allL = left.CollectReferencedInputs(indices);
-                bool allR = right.CollectReferencedInputs(indices);
-                return allL || allR;
-            }
-
-            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
-            {
-                if (memo.TryGetValue(this, out long cached))
-                    return cached;
-                long l = left.ComputeTreeWalkSize(memo, cap);
-                long r = right.ComputeTreeWalkSize(memo, cap);
-                long res = (l >= cap || r >= cap || l > cap - 1 - r) ? cap : (1 + l + r);
-                memo[this] = res;
-                return res;
+                return EvalConcreteIterative(states, new Stack<EvalFrame>(), new Stack<bool>());
             }
         }
 
@@ -371,7 +478,7 @@ namespace g3
                 this.predicate = predicate;
             }
 
-            public override ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states)
+            internal ToleranceTruthValue EvalKleeneLeaf(ToleranceTruthValue[] states)
             {
                 for (int i = 0; i < states.Length; ++i) {
                     if (states[i] == ToleranceTruthValue.Uncertain)
@@ -383,22 +490,16 @@ namespace g3
                 return predicate(concrete) ? ToleranceTruthValue.True : ToleranceTruthValue.False;
             }
 
-            public override bool EvalConcrete(bool[] states)
+            internal bool EvalConcreteLeaf(bool[] states)
             {
                 var copy = new bool[states.Length];
                 Array.Copy(states, copy, states.Length);
                 return predicate(copy);
             }
 
-            internal override bool CollectReferencedInputs(HashSet<int> indices)
-            {
-                return true;
-            }
+            public override ToleranceTruthValue EvalKleene(ToleranceTruthValue[] states) => EvalKleeneLeaf(states);
 
-            internal override long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
-            {
-                return 1;
-            }
+            public override bool EvalConcrete(bool[] states) => EvalConcreteLeaf(states);
         }
     }
 
@@ -694,17 +795,20 @@ namespace g3
         public int MaxSupervaluationUncertainInputs { get; set; } = 10;
 
         /// <summary>Maximum allowed AST node walk size per single concrete evaluation (protects against DAG-doubling bombs).</summary>
-        internal const long MaxExpressionTreeWalkSize = 50000000L;
+        internal const long MaxExpressionTreeWalkSize = 1000000L;
 
-        /// <summary>Total AST node-visit work cap (<c>evaluations * expression_tree_nodes</c>) enforced whenever <see cref="MaxSupervaluationEvaluations"/> &gt; 0.</summary>
-        internal const long MaxSupervaluationNodeVisits = 50000000L;
+        /// <summary>Total AST node-visit work cap across all definite, Kleene, and supervaluation evaluations in a single <see cref="Compute"/> call.</summary>
+        internal const long MaxTotalExpressionNodeVisits = 50000000L;
 
         /// <summary>
         /// Total evaluation budget across all distinct uncertain cell states during <see cref="ToleranceEvaluationMode.Supervaluation"/>
-        /// (default <c>1,000,000</c>; <c>0</c> = unlimited). To bound total work even on large repeated expression trees,
-        /// whenever this budget is positive the effective evaluation cap is also bounded so total AST node visits
-        /// (<c>evaluations * expression_tree_nodes</c>) do not exceed <c>50,000,000</c>. Once reached, remaining uncertain
-        /// states fall back soundly to Kleene <c>K_3</c> and increment <see cref="Counts"/><c>["kleene_fallback_cells"]</c>.
+        /// (default <c>1,000,000</c>; <c>0</c> = no evaluation-count cap). Independently of this setting (including when set to <c>0</c>),
+        /// total AST node visits across all definite, Kleene, and supervaluation evaluations in a single <see cref="Compute"/> call are
+        /// capped at <c>50,000,000</c> (with per-evaluation AST walk size capped at <c>1,000,000</c>). Reaching the supervaluation
+        /// evaluation or node-visit cap falls back soundly to Kleene <c>K_3</c> and increments <see cref="Counts"/><c>["kleene_fallback_cells"]</c>;
+        /// this fallback preserves soundness (<c>Certain &lt;= F(S) &lt;= Possible</c>) but can widen the uncertainty band (for example,
+        /// an always-false expression such as <c>x XOR x</c> widens to its Kleene envelope instead of zero volume). Reaching the
+        /// <c>50,000,000</c> node-visit cap during definite or Kleene classification aborts cleanly with <see cref="ToleranceBandStatus.BudgetExceeded"/>.
         /// The per-call runtime cost of any user-supplied <see cref="ToleranceBooleanExpr.Custom"/> predicate is the
         /// caller's responsibility. Must not be negative.
         /// </summary>
@@ -1109,21 +1213,25 @@ namespace g3
             long materialEvals = 0;
             long materialCacheHits = 0;
             long supervalEvals = 0;
+            long totalNodeVisits = 2L * exprTreeWalkSize; // accounts for the two void validation walks above
             long kleeneFallbackEvals = 0;
             long envelopeViolationEvals = 0;
             int firstViolatingSolid = -1;
             int firstInsideOutSolid = -1;
             bool insideOutDetected = false;
             bool cancelledInCallback = false;
+            bool nodeVisitBudgetExceeded = false;
             int maxSimultaneousUncertain = 0;
 
             var kStates = new ToleranceTruthValue[nSolids];
             var bStates = new bool[nSolids];
             var uncList = new int[nSolids];
+            var evalFrames = new Stack<ToleranceBooleanExpr.EvalFrame>();
+            var evalBoolVals = new Stack<bool>();
+            var evalKleeneVals = new Stack<ToleranceTruthValue>();
             int svCap = MaxSupervaluationUncertainInputs;
-            long maxSvEvals = MaxSupervaluationEvaluations > 0
-                ? Math.Min(MaxSupervaluationEvaluations, Math.Max(1L, MaxSupervaluationNodeVisits / exprTreeWalkSize))
-                : 0;
+            long maxSvEvals = MaxSupervaluationEvaluations;
+            long maxTotalNodeVisits = MaxTotalExpressionNodeVisits;
             ToleranceEvaluationMode evalMode = EvaluationMode;
             ToleranceBooleanExpr expr = Expression;
             bool refuseInsideOut = Orientation == ExactMeshBoolean.OrientationModes.Refuse;
@@ -1153,6 +1261,8 @@ namespace g3
                     cancelledInCallback = true;
                     return MaterialDefiniteOut;
                 }
+                if (nodeVisitBudgetExceeded)
+                    return MaterialDefiniteOut;
 
                 materialEvals++;
                 int uncCount = 0;
@@ -1218,14 +1328,28 @@ namespace g3
 
                 ToleranceTruthValue res;
                 if (uncCount == 0) {
-                    res = expr.EvalConcrete(bStates) ? ToleranceTruthValue.True : ToleranceTruthValue.False;
+                    if (totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
+                        nodeVisitBudgetExceeded = true;
+                        return MaterialDefiniteOut;
+                    }
+                    totalNodeVisits += exprTreeWalkSize;
+                    res = expr.EvalConcreteIterative(bStates, evalFrames, evalBoolVals)
+                        ? ToleranceTruthValue.True
+                        : ToleranceTruthValue.False;
                 } else {
+                    if (totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
+                        nodeVisitBudgetExceeded = true;
+                        return MaterialDefiniteOut;
+                    }
+                    totalNodeVisits += exprTreeWalkSize;
                     // Sound Kleene K_3 pre-check: whenever K_3 is already definite (True or False), every concrete
                     // assignment in 2^|U| agrees, so full enumeration is unnecessary.
-                    ToleranceTruthValue kRes = expr.EvalKleene(kStates);
+                    ToleranceTruthValue kRes = expr.EvalKleeneIterative(kStates, evalFrames, evalKleeneVals);
                     if (evalMode == ToleranceEvaluationMode.Kleene3 || kRes != ToleranceTruthValue.Uncertain) {
                         res = kRes;
-                    } else if (uncCount > svCap || (maxSvEvals > 0 && supervalEvals >= maxSvEvals)) {
+                    } else if (uncCount > svCap ||
+                               (maxSvEvals > 0 && supervalEvals >= maxSvEvals) ||
+                               totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
                         kleeneFallbackEvals++;
                         res = kRes;
                     } else {
@@ -1237,14 +1361,16 @@ namespace g3
                         // expression witnessing both outcomes exits in 2 evaluations instead of 2^|U|.
                         for (int corner = 0; corner < 2; ++corner) {
                             int mask = corner == 0 ? 0 : (combos - 1);
-                            if (maxSvEvals > 0 && supervalEvals >= maxSvEvals) {
+                            if ((maxSvEvals > 0 && supervalEvals >= maxSvEvals) ||
+                                totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
                                 budgetHit = true;
                                 break;
                             }
                             for (int u = 0; u < uncCount; ++u)
                                 bStates[uncList[u]] = ((mask >> u) & 1) != 0;
                             supervalEvals++;
-                            if (expr.EvalConcrete(bStates))
+                            totalNodeVisits += exprTreeWalkSize;
+                            if (expr.EvalConcreteIterative(bStates, evalFrames, evalBoolVals))
                                 sawTrue = true;
                             else
                                 sawFalse = true;
@@ -1256,14 +1382,16 @@ namespace g3
                                     cancelledInCallback = true;
                                     return MaterialDefiniteOut;
                                 }
-                                if (maxSvEvals > 0 && supervalEvals >= maxSvEvals) {
+                                if ((maxSvEvals > 0 && supervalEvals >= maxSvEvals) ||
+                                    totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
                                     budgetHit = true;
                                     break;
                                 }
                                 for (int u = 0; u < uncCount; ++u)
                                     bStates[uncList[u]] = ((mask >> u) & 1) != 0;
                                 supervalEvals++;
-                                if (expr.EvalConcrete(bStates))
+                                totalNodeVisits += exprTreeWalkSize;
+                                if (expr.EvalConcreteIterative(bStates, evalFrames, evalBoolVals))
                                     sawTrue = true;
                                 else
                                     sawFalse = true;
@@ -1329,6 +1457,7 @@ namespace g3
             Counts["expression_tree_nodes"] = exprTreeWalkSize;
             Counts["supervaluation_evals"] = supervalEvals;
             Counts["supervaluation_node_visits"] = supervalEvals * exprTreeWalkSize;
+            Counts["total_expression_node_visits"] = totalNodeVisits;
             Counts["max_simultaneous_uncertain"] = maxSimultaneousUncertain;
             Counts["kleene_fallback_cells"] = kleeneFallbackEvals;
             Counts["envelope_violation_cells"] = envelopeViolationEvals;
@@ -1340,6 +1469,13 @@ namespace g3
 
             if (cancelledInCallback || Cancellation.IsCancellationRequested)
                 return fail(ToleranceBandStatus.Cancelled, "cancelled", totalSw);
+
+            if (nodeVisitBudgetExceeded) {
+                return fail(ToleranceBandStatus.BudgetExceeded,
+                    string.Format(CultureInfo.InvariantCulture,
+                        "Total expression AST node visits exceeded maximum budget ({0})", maxTotalNodeVisits),
+                    totalSw);
+            }
 
             if (refuseInsideOut && insideOutDetected) {
                 return fail(ToleranceBandStatus.InconsistentOrientation,
