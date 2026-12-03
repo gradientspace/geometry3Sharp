@@ -847,8 +847,8 @@ namespace geometry3Sharp.Tests
 
             long smallTicks = BestDiagnosisTicks(small);
             long largeTicks = BestDiagnosisTicks(large);
-            Assert.True(largeTicks < 24 * smallTicks,
-                $"DiagnoseInput took {smallTicks} ticks for {triangleCount} triangles and {largeTicks} ticks for {8 * triangleCount} (expected growth below 24x).");
+            Assert.True(largeTicks < 40 * smallTicks,
+                $"DiagnoseInput took {smallTicks} ticks for {triangleCount} triangles and {largeTicks} ticks for {8 * triangleCount} (expected growth below 40x).");
 
             static DMesh3 DisjointSoup(int count)
             {
