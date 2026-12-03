@@ -52,6 +52,8 @@ namespace geometry3Sharp.Tests
                 if (b.Status == ExactMeshBoolean.BooleanStatus.BudgetExceeded) return FuzzStepResult.Skip();
                 return FuzzStepResult.Fail(op + ": status " + b.Status + " " + b.Error);
             }
+            string volErr = BooleanVolumeCheck.Check(m, tool, op, b.Result);
+            if (volErr != null) return FuzzStepResult.Fail(volErr);
             if (b.Result == null || b.Result.TriangleCount == 0) return FuzzStepResult.Skip();
             // (RoundingClean: the rounded result has no intersection, degenerate triangle or false contact; it exempts the contacts where solids
             // touch, which NotCleanReason counts as self-intersections, and says nothing about the orientation: see its doc)
@@ -82,15 +84,27 @@ namespace geometry3Sharp.Tests
                 return FuzzStepResult.Fail(op + ": status " + p.Status + " (" + p.BooleanStatus + ") " + p.Error);
             }
             switch (p.Report.ResultKind) {
-                case SolidBooleanResultKind.Solid:
+                case SolidBooleanResultKind.Solid: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, p.Result);
+                    if (volErr != null) return FuzzStepResult.Fail(volErr);
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true, Solid = true };
-                case SolidBooleanResultKind.SolidWithContacts:
+                }
+                case SolidBooleanResultKind.SolidWithContacts: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, p.Result);
+                    if (volErr != null) return FuzzStepResult.Fail(volErr);
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true };
-                case SolidBooleanResultKind.SolidNotClean when MeshRobustRepair.NotCleanReasons(p.Result) == "inside-out components":
+                }
+                case SolidBooleanResultKind.SolidNotClean when MeshRobustRepair.NotCleanReasons(p.Result) == "inside-out components": {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, p.Result);
+                    if (volErr != null) return FuzzStepResult.Fail(volErr);
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true };
+                }
                 case SolidBooleanResultKind.EmptyExact:
-                case SolidBooleanResultKind.EmptyAfterRounding:
+                case SolidBooleanResultKind.EmptyAfterRounding: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null);
+                    if (volErr != null) return FuzzStepResult.Fail(volErr);
                     return FuzzStepResult.Skip();
+                }
                 default:
                     return FuzzStepResult.Fail(op + ": " + p.Report.ResultKind + " (" + p.Report.NotCleanReason + ")");
             }

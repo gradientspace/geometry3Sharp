@@ -77,6 +77,39 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        // PR-tier smoke set of long chains (10-15 steps over AllSteps, <= 3 s each): together they execute every step of FourthSteps
+        // (NearDegenerateExactBoolean, NearDegenerateSolidBoolean, FarOffset) inside multi-step pipelines
+        public static IEnumerable<object[]> LongSmokeSeeds() => new[] {
+            new object[] { 400002, "FarOffset,NearDegenerateSolidBoolean" },
+            new object[] { 400014, "FarOffset,NearDegenerateExactBoolean" },
+            new object[] { 400033, "NearDegenerateExactBoolean" }
+        };
+
+        [Theory]
+        [MemberData(nameof(LongSmokeSeeds))]
+        public void Smoke_LongChainKeepsTheContract(int seed, string mustRun)
+        {
+            var options = new PipelineOptions();
+            PipelineChain chain = PipelineFuzzer.GenerateLong(seed, 10, 15);
+            AssertHolds(chain, options);
+            Assert.True(options.StepsRun >= 6, "too few steps ran (" + options.StepsRun + "): " + chain);
+            foreach (string name in mustRun.Split(','))
+                Assert.True(options.StepNamesRun.Contains(name), name + " did not run in " + chain + " (ran: " + string.Join(", ", options.StepNamesRun) + ")");
+        }
+
+        [Fact]
+        public void LongSmokeSeeds_RunEveryFourthSetStep()
+        {
+            var ran = new HashSet<string>(LongSmokeSeeds().SelectMany(o => ((string)o[1]).Split(',')));
+            Assert.True(ran.SetEquals(PipelineFuzzer.FourthSteps.Select(s => s.Name)), string.Join(", ", ran));
+            foreach (object[] o in LongSmokeSeeds()) {
+                PipelineChain c = PipelineFuzzer.GenerateLong((int)o[0], 10, 15);
+                Assert.InRange(c.Steps.Count, 10, 15);
+                foreach (string name in ((string)o[1]).Split(','))
+                    Assert.True(c.Steps.Any(s => s.Name == name), name + " is not in " + c);
+            }
+        }
+
         [Fact]
         public void Run_ReportsAnInputThatCannotBeBuilt()
         {
@@ -126,6 +159,33 @@ namespace geometry3Sharp.Tests
             Assert.True(ran >= 500 && ranExtended >= 200, seeds + ": only " + ran + " + " + ranExtended + " chains in " + wall.Elapsed);
         }
 
+        // Nightly long chains (Brief B items 2-4): 10 to 30 steps over AllSteps (including near-degenerate Booleans with volume plausibility checks
+        // and FarOffset 5712043.5). Uses NightlySeeds.LongRange(baseSeed) so every night tests new seeds within a 15-minute cap.
+        // Findings so far: #2134 (PolyhedralGeodesicDistance 217 s before WindowLimit at UTM 5712043.5, seed 1001515);
+        // #2135 (MeshRobustRepair 21.1 s on 514-tri rotated open patch at UTM 5712043.5, seed 1001506).
+        [Fact]
+        [Trait("Category", "Nightly")]
+        public void Nightly_LongChainsOfTheDay()
+        {
+            int baseSeed = NightlySeeds.Resolve(DateTime.UtcNow, Environment.GetEnvironmentVariable(NightlySeeds.OverrideVariable));
+            var (longFirst, longCount) = NightlySeeds.LongRange(baseSeed);
+            string seeds = "nightly long base seed " + baseSeed + " (GenerateLong " + longFirst + ".." + (longFirst + longCount - 1)
+                + "; repeat with " + NightlySeeds.OverrideVariable + "=" + baseSeed + ")";
+            output.WriteLine(seeds);
+            var failures = new List<string>();
+            var wall = System.Diagnostics.Stopwatch.StartNew();
+            int ran = 0;
+            for (int seed = longFirst; seed < longFirst + longCount && wall.Elapsed.TotalMinutes < 15; ++seed, ++ran) {
+                PipelineChain chain = PipelineFuzzer.GenerateLong(seed);
+                var options = new PipelineOptions { InvarianceRate = 0.25 };
+                PipelineFailure f = PipelineFuzzer.Run(chain, options);
+                if (f != null) failures.Add("seed " + seed + ": " + PipelineFuzzer.Report(chain, f, options));
+            }
+            output.WriteLine(ran + " long chains (10-30 steps) in " + wall.Elapsed);
+            Assert.True(failures.Count == 0, seeds + ": " + failures.Count + " failing long chains of " + ran + ":\n" + string.Join("\n", failures));
+            Assert.True(ran >= 30, seeds + ": only " + ran + " long chains in " + wall.Elapsed);
+        }
+
         // the seeds of the nightly run (NightlySeeds): new ones every date, the same on one date, the override first
         [Fact]
         public void NightlySeeds_TwoDatesHaveDisjointRanges_OneDateTheSame()
@@ -133,14 +193,15 @@ namespace geometry3Sharp.Tests
             var d0 = new DateTime(2026, 12, 2, 3, 15, 0, DateTimeKind.Utc);
             Assert.Equal(NightlySeeds.BaseFor(d0), NightlySeeds.BaseFor(new DateTime(2026, 12, 2, 23, 59, 59, DateTimeKind.Utc)));
             Assert.Equal(NightlySeeds.First, NightlySeeds.BaseFor(NightlySeeds.Epoch));
-            int Last(int b) => NightlySeeds.ExtendedRange(b).first + NightlySeeds.ExtendedRange(b).count - 1;
+            int Last(int b) => NightlySeeds.LongRange(b).first + NightlySeeds.LongRange(b).count - 1;
             foreach (int days in new[] { 1, 2, 7, 365, 10000 }) {
                 int a = NightlySeeds.BaseFor(d0), b = NightlySeeds.BaseFor(d0.AddDays(days));
                 Assert.True(Last(a) < b, days + " days: " + a + ".." + Last(a) + " and " + b);
             }
-            // within a base the two parts are disjoint and above the fixed seeds of the other tests
+            // within a base the three parts are disjoint and above the fixed seeds of the other tests
             int x = NightlySeeds.BaseFor(d0);
             Assert.Equal(x + NightlySeeds.GenerateCount, NightlySeeds.ExtendedRange(x).first);
+            Assert.Equal(x + NightlySeeds.GenerateCount + NightlySeeds.ExtendedCount, NightlySeeds.LongRange(x).first);
             Assert.True(NightlySeeds.GenerateRange(x).first >= 1000000);
             Assert.Throws<ArgumentOutOfRangeException>(() => NightlySeeds.BaseFor(NightlySeeds.Epoch.AddDays(-1)));
         }
@@ -187,6 +248,28 @@ namespace geometry3Sharp.Tests
                 foreach (PipelineStepSpec s in c.Steps) names.Add(s.Name);
                 Assert.Equal(c.ToString(), PipelineChain.Parse(c.ToString()).ToString());
             }
+            Assert.True(names.SetEquals(PipelineFuzzer.ExtendedSteps.Select(s => s.Name)), string.Join(", ", names));
+            Assert.True(kinds.SetEquals(PipelineFuzzer.AllInputKinds), string.Join(", ", kinds));
+        }
+
+        [Fact]
+        public void GenerateLong_DrawsEveryStepAndInputKind_AndTenToThirtySteps()
+        {
+            var names = new HashSet<string>();
+            var kinds = new HashSet<string>();
+            int minSeen = int.MaxValue, maxSeen = 0;
+            for (int seed = 0; seed < 200; ++seed) {
+                PipelineChain c = PipelineFuzzer.GenerateLong(seed);
+                Assert.Equal(c.ToString(), PipelineFuzzer.GenerateLong(seed).ToString());
+                Assert.InRange(c.Steps.Count, 10, 30);
+                if (c.Steps.Count < minSeen) minSeen = c.Steps.Count;
+                if (c.Steps.Count > maxSeen) maxSeen = c.Steps.Count;
+                kinds.Add(c.Input);
+                foreach (PipelineStepSpec s in c.Steps) names.Add(s.Name);
+                Assert.Equal(c.ToString(), PipelineChain.Parse(c.ToString()).ToString());
+            }
+            Assert.Equal(10, minSeen);
+            Assert.Equal(30, maxSeen);
             Assert.True(names.SetEquals(PipelineFuzzer.AllSteps.Select(s => s.Name)), string.Join(", ", names));
             Assert.True(kinds.SetEquals(PipelineFuzzer.AllInputKinds), string.Join(", ", kinds));
         }
@@ -313,6 +396,33 @@ namespace geometry3Sharp.Tests
             PipelineOptions o = With(skip);
             Assert.Null(PipelineFuzzer.Run(PipelineChain.Parse("sphere 4 0 | Skips 1 | Smooth 2 | Skips 3"), o));
             Assert.Equal(1, o.StepsRun);
+        }
+
+        [Fact]
+        public void SlowSkippedOrFramedStep_FailsTimeBudget()
+        {
+            // A refused/skipped step that burns past StepSeconds must still report "time" (eg #2134: Geodesic returning WindowLimit after 217 s)
+            var slowSkip = new FaultStep("SlowSkip", (m, r) => { Thread.Sleep(60); return FuzzStepResult.Skip(); });
+            PipelineOptions o1 = With(slowSkip); o1.StepSeconds = 0.02;
+            PipelineFailure f1 = RunFault(slowSkip, o1);
+            Assert.NotNull(f1);
+            Assert.Equal("time", f1.Kind);
+            Assert.Equal("SlowSkip", f1.StepName);
+            Assert.Contains("refused", f1.Detail);
+
+            // A step that is fast at the origin but exceeds StepSeconds in a similarity frame must report "time" with that frame (eg #2135)
+            var slowInUtm = new FaultStep("SlowInUtm", (m, r) => {
+                if (m.GetBounds().Center.Length > 1000) Thread.Sleep(60);
+                return new FuzzStepResult { Mesh = new DMesh3(m), Keeps = true };
+            });
+            PipelineOptions o2 = With(slowInUtm);
+            o2.StepSeconds = 0.02; o2.Determinism = false;
+            o2.ForcedFrame = Similarity.Utm.Name; o2.ForcedStep = "SlowInUtm";
+            PipelineFailure f2 = RunFault(slowInUtm, o2);
+            Assert.NotNull(f2);
+            Assert.Equal("time", f2.Kind);
+            Assert.Equal("SlowInUtm", f2.StepName);
+            Assert.Equal(Similarity.Utm.Name, f2.Frame);
         }
 
         [Fact]
@@ -578,6 +688,144 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(f3);
             PipelineChain small3 = PipelineFuzzer.Shrink(chain3, f3, o3);
             Assert.Equal("SimilarityTransform " + shiftSeed + " | FailsWhenShifted 4", string.Join(" | ", small3.Steps.Select(s => s.ToString())));
+        }
+
+        // ------------------------------------------------------------------ the fourth set (Brief B items 2-4)
+        [Theory]
+        [InlineData("NearDegenerateExactBoolean")]
+        [InlineData("NearDegenerateSolidBoolean")]
+        public void FourthSteps_NearDegenerateBooleans_CoverAllFiveOperandModes(string stepName)
+        {
+            // Cover all 5 near-degenerate modes (0: touching 2^-k, 1: coplanar, 2: tiny rotation, 3: sliver, 4: self) on box 1 0,
+            // requiring a non-skipped run per mode so no mode passes vacuously via empty Difference/Intersection
+            DMesh3 box = PipelineFuzzer.BuildInput(PipelineChain.Parse("box 1 0"));
+            var seenModes = new HashSet<int>();
+            for (int seed = 0; seed < 200 && seenModes.Count < NearDegenerateTool.ModeCount; ++seed) {
+                int mode = new Random(seed).Next(NearDegenerateTool.ModeCount);
+                if (seenModes.Contains(mode)) continue;
+                DMesh3 tool = NearDegenerateTool.Make(box, new Random(seed), out bool isSelf, out string kind);
+                Assert.True(tool != null && BooleanTool.Applies(tool), $"mode {mode} ({kind}): tool not clean: {MeshRobustRepair.NotCleanReason(tool)}");
+                Assert.Equal(mode == 4, isSelf);
+
+                var chain = PipelineChain.Parse("box 1 0 | " + stepName + " " + seed);
+                var opts = new PipelineOptions { InvarianceRate = 0 };
+                PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+                Assert.True(f == null, $"{stepName} mode {mode} ({kind}, seed {seed}): {f}");
+                if (opts.StepNamesRun.Contains(stepName)) seenModes.Add(mode);
+            }
+            Assert.Equal(NearDegenerateTool.ModeCount, seenModes.Count);
+        }
+
+        [Fact]
+        public void FourthSteps_NearDegenerateExactBoolean_IsBitExactAtPowerOfTwoScale()
+        {
+            // Verify every near-degenerate operand mode runs non-skipped and preserves 2^k bit-exact invariance on ExactMeshBoolean
+            var seenModes = new HashSet<int>();
+            for (int seed = 0; seed < 200 && seenModes.Count < NearDegenerateTool.ModeCount; ++seed) {
+                int mode = new Random(seed).Next(NearDegenerateTool.ModeCount);
+                if (seenModes.Contains(mode)) continue;
+                var chain = PipelineChain.Parse("box 1 0 | NearDegenerateExactBoolean " + seed);
+                var opts = new PipelineOptions { ForcedFrame = Similarity.Pow2Large.Name, ForcedStep = "NearDegenerateExactBoolean", Determinism = false };
+                PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+                Assert.True(f == null, $"mode {mode} (seed {seed}): {f}");
+                if (opts.StepNamesRun.Contains("NearDegenerateExactBoolean")) seenModes.Add(mode);
+            }
+            Assert.Equal(NearDegenerateTool.ModeCount, seenModes.Count);
+        }
+
+        [Fact]
+        public void FourthSteps_FarOffset_ParksAtUtm5712043_5_AndFeedsForward()
+        {
+            var checkFar = new FaultStep("CheckFar", (m, r) => {
+                Vector3d c = MeshRepairMetrics.TriangleBounds(m).Center;
+                if (Math.Abs(c.y - 5712043.5) > 5.0 || Math.Abs(c.x - 632117.25) > 5.0)
+                    return FuzzStepResult.Fail("not parked at UTM offset: " + c);
+                return new FuzzStepResult();
+            });
+            var chain = PipelineChain.Parse("box 1 0 | FarOffset 7 | CheckFar 1 | NearDegenerateExactBoolean 2 | ExactBoolean 5");
+            var opts = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { checkFar }).ToList(), InvarianceRate = 0 };
+            PipelineFailure f = PipelineFuzzer.Run(chain, opts);
+            Assert.True(f == null, f?.ToString());
+            Assert.Equal(new[] { "FarOffset", "CheckFar", "NearDegenerateExactBoolean", "ExactBoolean" }, opts.StepNamesRun);
+        }
+
+        [Fact]
+        public void BooleanVolumeCheck_AcceptsPlausible_AndRejectsKnownWrongVolumes()
+        {
+            DMesh3 a = ScenarioParts.Box(Vector3d.Zero, new Vector3d(2, 2, 2)); // vol = 8
+            DMesh3 b = ScenarioParts.Box(new Vector3d(1, 0, 0), new Vector3d(2, 1, 1)); // vol = 1 (inside a)
+            DMesh3 big = ScenarioParts.Box(Vector3d.Zero, new Vector3d(3, 3, 3)); // vol = 27
+            DMesh3 tiny = ScenarioParts.Box(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)); // vol = 0.125
+            DMesh3 inverted = BooleanFuzzShapes.Reversed(tiny); // vol = -0.125
+
+            // Plausible results pass
+            Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Union, a));
+            Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Intersection, b));
+            Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, ScenarioParts.Box(Vector3d.Zero, new Vector3d(2, 2, 1.75)))); // vol = 7
+            Assert.Null(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Union, a, isSelf: true));
+            Assert.Null(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Intersection, a, isSelf: true));
+            Assert.Null(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Difference, null, isSelf: true));
+
+            // Known-wrong results fail
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Union, big));      // 27 > 8 + 1
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Union, tiny));     // 0.125 < max(8, 1)
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Union, null));     // empty union
+            Assert.NotNull(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Union, big, isSelf: true));
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Intersection, a)); // 8 > min(8, 1)
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Intersection, inverted)); // < 0
+            Assert.NotNull(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Intersection, null, isSelf: true));
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, big)); // 27 > 8
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, tiny)); // 0.125 < 8 - 1
+            Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, null)); // empty although volA > volB
+            Assert.NotNull(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Difference, tiny, isSelf: true)); // non-empty A \ A
+        }
+
+        [Fact]
+        public void Shrink_WorksWithLongChainsAndFourthSetSteps()
+        {
+            // 1. A 20-step chain where only the final faulty step fails shrinks to 1 step via fast prefix/chunk reduction
+            var alwaysFails = new FaultStep("AlwaysFails", (m, r) => FuzzStepResult.Fail("boom"));
+            var o1 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { alwaysFails }).ToList(), InvarianceRate = 0, Determinism = false };
+            var steps1 = Enumerable.Range(1, 18).Select(i => new PipelineStepSpec(i % 3 == 0 ? "FarOffset" : "Smooth", i)).ToList();
+            steps1.Add(new PipelineStepSpec("AlwaysFails", 99));
+            steps1.Add(new PipelineStepSpec("Smooth", 100));
+            var chain1 = new PipelineChain("box", 1, 0, steps1);
+            PipelineFailure f1 = PipelineFuzzer.Run(chain1, o1);
+            Assert.NotNull(f1);
+            PipelineChain small1 = PipelineFuzzer.Shrink(chain1, f1, o1);
+            Assert.Equal("AlwaysFails 99", string.Join(" | ", small1.Steps.Select(s => s.ToString())));
+
+            // 2. A 16-step chain where the fault requires FarOffset keeps only FarOffset + Fault
+            var failsAtUtm = new FaultStep("FailsAtUtm", (m, r) =>
+                Math.Abs(MeshRepairMetrics.TriangleBounds(m).Center.y - 5712043.5) < 10.0 ? FuzzStepResult.Fail("at utm") : new FuzzStepResult());
+            var o2 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { failsAtUtm }).ToList(), InvarianceRate = 0, Determinism = false };
+            var steps2 = new List<PipelineStepSpec>();
+            for (int i = 1; i <= 7; ++i) steps2.Add(new PipelineStepSpec("Smooth", i));
+            steps2.Add(new PipelineStepSpec("FarOffset", 42));
+            for (int i = 8; i <= 14; ++i) steps2.Add(new PipelineStepSpec("Smooth", i));
+            steps2.Add(new PipelineStepSpec("FailsAtUtm", 77));
+            var chain2 = new PipelineChain("box", 1, 0, steps2);
+            PipelineFailure f2 = PipelineFuzzer.Run(chain2, o2);
+            Assert.NotNull(f2);
+            PipelineChain small2 = PipelineFuzzer.Shrink(chain2, f2, o2);
+            Assert.Equal("FarOffset 42 | FailsAtUtm 77", string.Join(" | ", small2.Steps.Select(s => s.ToString())));
+
+            // 3. A chain where the fault requires NearDegenerateExactBoolean (increasing triangle count above 12 on box 1 0) keeps only that step + Fault
+            int unionSeed = Enumerable.Range(0, 100).First(sd => {
+                var r = new Random(sd);
+                int mode = r.Next(NearDegenerateTool.ModeCount);
+                if (mode != 1) return false;
+                DMesh3 box = PipelineFuzzer.BuildInput(PipelineChain.Parse("box 1 0"));
+                FuzzStepResult res = new NearDegenerateExactBooleanStep().Run(box, new Random(sd));
+                return !res.Skipped && res.Error == null && res.Mesh != null && res.Mesh.TriangleCount > 12;
+            });
+            var failsWhenRefined = new FaultStep("FailsWhenRefined", (m, r) => m.TriangleCount > 12 ? FuzzStepResult.Fail("refined") : new FuzzStepResult());
+            var o3 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { failsWhenRefined }).ToList(), InvarianceRate = 0, Determinism = false };
+            var chain3 = PipelineChain.Parse("box 1 0 | Smooth 1 | Smooth 2 | NearDegenerateExactBoolean " + unionSeed + " | Smooth 3 | Smooth 4 | FailsWhenRefined 5 | Smooth 6");
+            PipelineFailure f3 = PipelineFuzzer.Run(chain3, o3);
+            Assert.NotNull(f3);
+            PipelineChain small3 = PipelineFuzzer.Shrink(chain3, f3, o3);
+            Assert.Equal("NearDegenerateExactBoolean " + unionSeed + " | FailsWhenRefined 5", string.Join(" | ", small3.Steps.Select(s => s.ToString())));
         }
     }
 }
