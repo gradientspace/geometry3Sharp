@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using g3;
 using gs;
@@ -16,9 +15,9 @@ namespace geometry3Sharp.Tests
 
     /// <summary>
     /// Scale-relative volume plausibility checks for Booleans on clean, positively oriented closed solids A and B:
-    ///   - Union:        max(vol A, vol B) - tol <= vol(A u B) <= vol A + vol B + tol (never empty)
-    ///   - Intersection: -tol <= vol(A n B) <= min(vol A, vol B) + tol (for A == B, equals vol A within tol)
-    ///   - Difference:   max(0, vol A - vol B) - tol <= vol(A \ B) <= vol A + tol (empty only when vol A <= vol B + tol; for A == B, must be empty)
+    ///   - Union:        max(vol A, vol B) - tol <= vol(A u B) <= vol A + vol B + tol (never EmptyExact on positive solids)
+    ///   - Intersection: -tol <= vol(A n B) <= min(vol A, vol B) + tol (for A == B, equals vol A within tol; never EmptyExact)
+    ///   - Difference:   max(0, vol A - vol B) - tol <= vol(A \ B) <= vol A + tol (empty only when vol A <= vol B + emptyTol; for A == B, must be empty)
     /// </summary>
     public static class BooleanVolumeCheck
     {
@@ -33,8 +32,24 @@ namespace geometry3Sharp.Tests
             return 4.0 * (1e-5 * diag + 64.0 * ulp) * areas + 1e-9 * (Math.Abs(volA) + Math.Abs(volB));
         }
 
-        /// <summary> null when plausible, otherwise an error message describing the violated inequality </summary>
-        public static string Check(DMesh3 a, DMesh3 b, ExactMeshBoolean.Operations op, DMesh3 result, bool isSelf = false)
+        // Pure floating-point divergence-theorem volume noise (without SafeRounding's 1e-5 * diag displacement term),
+        // used when the pipeline reports EmptyExact so a thin sliver cannot be silently dropped as exact-empty.
+        public static double ExactVolumeNoise(DMesh3 a, DMesh3 b, double volA, double volB)
+        {
+            AxisAlignedBox3d box = MeshRepairMetrics.TriangleBounds(a);
+            box.Contain(MeshRepairMetrics.TriangleBounds(b));
+            double diag = box.DiagonalLength;
+            double maxAbs = Math.Max(box.Min.Abs.MaxAbs, box.Max.Abs.MaxAbs);
+            double ulp = Math.Max(maxAbs, diag) * MathUtil.Epsilon;
+            double areas = Invariance.Area(a) + Invariance.Area(b);
+            return 256.0 * ulp * areas + 1e-9 * (Math.Abs(volA) + Math.Abs(volB));
+        }
+
+        /// <summary>
+        /// null when plausible, otherwise an error message describing the violated inequality.
+        /// Set allowRoundingCollapse to false when the caller reports EmptyExact (the exact result itself is claimed empty, not collapsed by SafeRounding).
+        /// </summary>
+        public static string Check(DMesh3 a, DMesh3 b, ExactMeshBoolean.Operations op, DMesh3 result, bool isSelf = false, bool allowRoundingCollapse = true)
         {
             double volA = Invariance.Volume(a), volB = Invariance.Volume(b);
             if (!(volA > 0) || !(volB > 0) || double.IsInfinity(volA) || double.IsInfinity(volB))
@@ -43,18 +58,19 @@ namespace geometry3Sharp.Tests
             bool empty = result == null || result.TriangleCount == 0;
 
             if (empty) {
+                double emptyTol = allowRoundingCollapse ? tol : ExactVolumeNoise(a, b, volA, volB);
                 switch (op) {
                     case ExactMeshBoolean.Operations.Union:
-                        if (Math.Max(volA, volB) > tol)
-                            return FormattableString.Invariant($"Union returned empty on positive solids (volA={volA:G6}, volB={volB:G6}, tol={tol:G3})");
+                        if (!allowRoundingCollapse || Math.Max(volA, volB) > emptyTol)
+                            return FormattableString.Invariant($"Union returned empty on positive solids (volA={volA:G6}, volB={volB:G6}, emptyTol={emptyTol:G3}, allowRoundingCollapse={allowRoundingCollapse})");
                         return null;
                     case ExactMeshBoolean.Operations.Difference:
-                        if (!isSelf && volA > volB + tol)
-                            return FormattableString.Invariant($"Difference returned empty although volA={volA:G6} > volB={volB:G6} + tol {tol:G3}");
+                        if (!isSelf && volA > volB + emptyTol)
+                            return FormattableString.Invariant($"Difference returned empty although volA={volA:G6} > volB={volB:G6} + emptyTol {emptyTol:G3} (allowRoundingCollapse={allowRoundingCollapse})");
                         return null;
                     case ExactMeshBoolean.Operations.Intersection:
-                        if (isSelf && volA > tol)
-                            return FormattableString.Invariant($"Self-intersection returned empty (volA={volA:G6}, tol={tol:G3})");
+                        if (isSelf && (!allowRoundingCollapse || volA > emptyTol))
+                            return FormattableString.Invariant($"Self-intersection returned empty (volA={volA:G6}, emptyTol={emptyTol:G3}, allowRoundingCollapse={allowRoundingCollapse})");
                         return null;
                     default:
                         return null;
@@ -84,8 +100,8 @@ namespace geometry3Sharp.Tests
                     return null;
                 }
                 case ExactMeshBoolean.Operations.Difference: {
-                    if (isSelf && volR > tol)
-                        return FormattableString.Invariant($"Self-difference volume {volR:G6} > tol {tol:G3} (volA={volA:G6})");
+                    if (isSelf)
+                        return FormattableString.Invariant($"Self-difference returned non-empty mesh ({result.TriangleCount} triangles, volR={volR:G6}, volA={volA:G6})");
                     double lo = Math.Max(0.0, volA - volB) - tol;
                     double hi = volA + tol;
                     if (volR < lo || volR > hi)
@@ -145,7 +161,7 @@ namespace geometry3Sharp.Tests
                         lo[axis] = face - depth;
                     }
                     kind = "touching-2^-" + k + (penetrate ? "-in" : "-out");
-                    return ScenarioParts.Box(lo, hi);
+                    return BooleanFuzzShapes.Box(lo, hi);
                 }
                 case 1: {
                     bool useTriPrism = rng.Next(2) == 0;
@@ -176,7 +192,7 @@ namespace geometry3Sharp.Tests
                         else { lo[axis] = a.Min[axis] - depth; hi[axis] = a.Min[axis]; }
                     }
                     kind = "coplanar-box";
-                    return ScenarioParts.Box(lo, hi);
+                    return BooleanFuzzShapes.Box(lo, hi);
                 }
                 case 2: {
                     int k = 10 + rng.Next(20); // 2^-10 .. 2^-29 degrees
@@ -288,9 +304,10 @@ namespace geometry3Sharp.Tests
         public override string Name => "NearDegenerateExactBoolean";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
+            if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
             DMesh3 tool = NearDegenerateTool.Make(m, rng, out bool isSelf, out string kind);
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
-            if (!BooleanTool.Applies(m) || tool == null || !BooleanTool.Applies(tool)) return FuzzStepResult.Skip();
+            if (tool == null || !BooleanTool.Applies(tool)) return FuzzStepResult.Skip();
             var b = new ExactMeshBoolean(m, tool, op) { MaxPieces = 150000 };
             bool ok = b.Compute();
             if (!ok) {
@@ -314,9 +331,10 @@ namespace geometry3Sharp.Tests
         public override string Name => "NearDegenerateSolidBoolean";
         public override FuzzStepResult Run(DMesh3 m, Random rng)
         {
+            if (!BooleanTool.Applies(m)) return FuzzStepResult.Skip();
             DMesh3 tool = NearDegenerateTool.Make(m, rng, out bool isSelf, out string kind);
             ExactMeshBoolean.Operations op = BooleanTool.Operation(rng);
-            if (!BooleanTool.Applies(m) || tool == null || !BooleanTool.Applies(tool)) return FuzzStepResult.Skip();
+            if (tool == null || !BooleanTool.Applies(tool)) return FuzzStepResult.Skip();
             var p = new SolidBooleanPipeline(m, tool, op) { ConfigureBoolean = b => b.MaxPieces = 150000 };
             if (!p.Compute()) {
                 if (p.Status == SolidBooleanPipeline.PipelineStatus.BooleanFailed
@@ -341,9 +359,13 @@ namespace geometry3Sharp.Tests
                     if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true };
                 }
-                case SolidBooleanResultKind.EmptyExact:
+                case SolidBooleanResultKind.EmptyExact: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf, allowRoundingCollapse: false);
+                    if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
+                    return FuzzStepResult.Skip();
+                }
                 case SolidBooleanResultKind.EmptyAfterRounding: {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf);
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, isSelf, allowRoundingCollapse: true);
                     if (volErr != null) return FuzzStepResult.Fail(kind + " " + volErr);
                     return FuzzStepResult.Skip();
                 }
@@ -375,8 +397,9 @@ namespace geometry3Sharp.Tests
             Vector3d shift = target - a.Center;
             var moved = new DMesh3(m);
             MeshTransforms.Translate(moved, shift);
-            double newExt = MeshRepairMetrics.TriangleBounds(moved).MaxDim;
-            double newMax = PipelineStepUtil.MaxAbsCoord(moved);
+            AxisAlignedBox3d tb = MeshRepairMetrics.TriangleBounds(moved);
+            double newExt = tb.MaxDim;
+            double newMax = Math.Max(tb.Min.Abs.MaxAbs, tb.Max.Abs.MaxAbs);
             if (newMax > 0 && newExt < newMax * 3e-11) return FuzzStepResult.Skip();
             return new FuzzStepResult { Mesh = moved, Keeps = true };
         }

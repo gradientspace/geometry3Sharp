@@ -691,46 +691,69 @@ namespace geometry3Sharp.Tests
         }
 
         // ------------------------------------------------------------------ the fourth set (Brief B items 2-4)
+        static string SubModeOf(string kind)
+        {
+            if (kind.StartsWith("touching-", StringComparison.Ordinal)) return "touching";
+            if (kind.StartsWith("tiny-rot-", StringComparison.Ordinal)) return "tiny-rot";
+            if (kind.StartsWith("sliver-", StringComparison.Ordinal)) return "sliver";
+            return kind; // coplanar-tri-prism, coplanar-box, self
+        }
+
+        static readonly string[] ExpectedNearDegenerateSubModes = {
+            "touching", "coplanar-tri-prism", "coplanar-box", "tiny-rot", "sliver", "self"
+        };
+
         [Theory]
         [InlineData("NearDegenerateExactBoolean")]
         [InlineData("NearDegenerateSolidBoolean")]
         public void FourthSteps_NearDegenerateBooleans_CoverAllFiveOperandModes(string stepName)
         {
-            // Cover all 5 near-degenerate modes (0: touching 2^-k, 1: coplanar, 2: tiny rotation, 3: sliver, 4: self) on box 1 0,
-            // requiring a non-skipped run per mode so no mode passes vacuously via empty Difference/Intersection
+            // Cover all 6 near-degenerate sub-modes (touching 2^-k, coplanar-tri-prism, coplanar-box, tiny-rot, sliver, self) on box 1 0,
+            // requiring a non-skipped run per sub-mode so none passes vacuously via empty Difference/Intersection
             DMesh3 box = PipelineFuzzer.BuildInput(PipelineChain.Parse("box 1 0"));
-            var seenModes = new HashSet<int>();
-            for (int seed = 0; seed < 200 && seenModes.Count < NearDegenerateTool.ModeCount; ++seed) {
-                int mode = new Random(seed).Next(NearDegenerateTool.ModeCount);
-                if (seenModes.Contains(mode)) continue;
+            AxisAlignedBox3d boxBounds = MeshRepairMetrics.TriangleBounds(box);
+            var seen = new HashSet<string>();
+            for (int seed = 0; seed < 300 && seen.Count < ExpectedNearDegenerateSubModes.Length; ++seed) {
                 DMesh3 tool = NearDegenerateTool.Make(box, new Random(seed), out bool isSelf, out string kind);
-                Assert.True(tool != null && BooleanTool.Applies(tool), $"mode {mode} ({kind}): tool not clean: {MeshRobustRepair.NotCleanReason(tool)}");
-                Assert.Equal(mode == 4, isSelf);
+                string subMode = SubModeOf(kind);
+                if (seen.Contains(subMode)) continue;
+                Assert.True(tool != null && BooleanTool.Applies(tool), $"{subMode} ({kind}): tool not clean: {(tool == null ? "null" : MeshRobustRepair.NotCleanReason(tool))}");
+                Assert.Equal(subMode == "self", isSelf);
+                if (subMode == "coplanar-box") {
+                    // Box3d(Center, Extent) rounds non-dyadic bounds (z = 0.6) by 1 ULP; BooleanFuzzShapes.Box must keep exact coplanarity
+                    AxisAlignedBox3d tb = MeshRepairMetrics.TriangleBounds(tool);
+                    bool exactFace = tb.Min.x == boxBounds.Min.x || tb.Max.x == boxBounds.Max.x || tb.Min.x == boxBounds.Max.x || tb.Max.x == boxBounds.Min.x
+                        || tb.Min.y == boxBounds.Min.y || tb.Max.y == boxBounds.Max.y || tb.Min.y == boxBounds.Max.y || tb.Max.y == boxBounds.Min.y
+                        || tb.Min.z == boxBounds.Min.z || tb.Max.z == boxBounds.Max.z || tb.Min.z == boxBounds.Max.z || tb.Max.z == boxBounds.Min.z;
+                    Assert.True(exactFace, $"coplanar-box (seed {seed}) did not share an exact face coordinate with box 1 0: box={boxBounds}, tool={tb}");
+                }
 
                 var chain = PipelineChain.Parse("box 1 0 | " + stepName + " " + seed);
                 var opts = new PipelineOptions { InvarianceRate = 0 };
                 PipelineFailure f = PipelineFuzzer.Run(chain, opts);
-                Assert.True(f == null, $"{stepName} mode {mode} ({kind}, seed {seed}): {f}");
-                if (opts.StepNamesRun.Contains(stepName)) seenModes.Add(mode);
+                Assert.True(f == null, $"{stepName} {subMode} ({kind}, seed {seed}): {f}");
+                if (opts.StepNamesRun.Contains(stepName)) seen.Add(subMode);
             }
-            Assert.Equal(NearDegenerateTool.ModeCount, seenModes.Count);
+            Assert.True(seen.SetEquals(ExpectedNearDegenerateSubModes), "covered: " + string.Join(", ", seen));
         }
 
         [Fact]
         public void FourthSteps_NearDegenerateExactBoolean_IsBitExactAtPowerOfTwoScale()
         {
-            // Verify every near-degenerate operand mode runs non-skipped and preserves 2^k bit-exact invariance on ExactMeshBoolean
-            var seenModes = new HashSet<int>();
-            for (int seed = 0; seed < 200 && seenModes.Count < NearDegenerateTool.ModeCount; ++seed) {
-                int mode = new Random(seed).Next(NearDegenerateTool.ModeCount);
-                if (seenModes.Contains(mode)) continue;
+            // Verify every near-degenerate sub-mode (including both coplanar-box and coplanar-tri-prism) runs non-skipped and is 2^k bit-exact
+            DMesh3 box = PipelineFuzzer.BuildInput(PipelineChain.Parse("box 1 0"));
+            var seen = new HashSet<string>();
+            for (int seed = 0; seed < 300 && seen.Count < ExpectedNearDegenerateSubModes.Length; ++seed) {
+                NearDegenerateTool.Make(box, new Random(seed), out _, out string kind);
+                string subMode = SubModeOf(kind);
+                if (seen.Contains(subMode)) continue;
                 var chain = PipelineChain.Parse("box 1 0 | NearDegenerateExactBoolean " + seed);
                 var opts = new PipelineOptions { ForcedFrame = Similarity.Pow2Large.Name, ForcedStep = "NearDegenerateExactBoolean", Determinism = false };
                 PipelineFailure f = PipelineFuzzer.Run(chain, opts);
-                Assert.True(f == null, $"mode {mode} (seed {seed}): {f}");
-                if (opts.StepNamesRun.Contains("NearDegenerateExactBoolean")) seenModes.Add(mode);
+                Assert.True(f == null, $"{subMode} ({kind}, seed {seed}): {f}");
+                if (opts.StepNamesRun.Contains("NearDegenerateExactBoolean")) seen.Add(subMode);
             }
-            Assert.Equal(NearDegenerateTool.ModeCount, seenModes.Count);
+            Assert.True(seen.SetEquals(ExpectedNearDegenerateSubModes), "covered: " + string.Join(", ", seen));
         }
 
         [Fact]
@@ -752,16 +775,17 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void BooleanVolumeCheck_AcceptsPlausible_AndRejectsKnownWrongVolumes()
         {
-            DMesh3 a = ScenarioParts.Box(Vector3d.Zero, new Vector3d(2, 2, 2)); // vol = 8
-            DMesh3 b = ScenarioParts.Box(new Vector3d(1, 0, 0), new Vector3d(2, 1, 1)); // vol = 1 (inside a)
-            DMesh3 big = ScenarioParts.Box(Vector3d.Zero, new Vector3d(3, 3, 3)); // vol = 27
-            DMesh3 tiny = ScenarioParts.Box(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)); // vol = 0.125
+            DMesh3 a = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(2, 2, 2)); // vol = 8
+            DMesh3 b = BooleanFuzzShapes.Box(new Vector3d(1, 0, 0), new Vector3d(2, 1, 1)); // vol = 1 (inside a)
+            DMesh3 big = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(3, 3, 3)); // vol = 27
+            DMesh3 tiny = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(0.5, 0.5, 0.5)); // vol = 0.125
+            DMesh3 micro = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(1e-3, 1e-3, 1e-3)); // vol = 1e-9 (below tol)
             DMesh3 inverted = BooleanFuzzShapes.Reversed(tiny); // vol = -0.125
 
             // Plausible results pass
             Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Union, a));
             Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Intersection, b));
-            Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, ScenarioParts.Box(Vector3d.Zero, new Vector3d(2, 2, 1.75)))); // vol = 7
+            Assert.Null(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(2, 2, 1.75)))); // vol = 7
             Assert.Null(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Union, a, isSelf: true));
             Assert.Null(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Intersection, a, isSelf: true));
             Assert.Null(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Difference, null, isSelf: true));
@@ -778,12 +802,37 @@ namespace geometry3Sharp.Tests
             Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, tiny)); // 0.125 < 8 - 1
             Assert.NotNull(BooleanVolumeCheck.Check(a, b, ExactMeshBoolean.Operations.Difference, null)); // empty although volA > volB
             Assert.NotNull(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Difference, tiny, isSelf: true)); // non-empty A \ A
+            Assert.NotNull(BooleanVolumeCheck.Check(a, a, ExactMeshBoolean.Operations.Difference, micro, isSelf: true)); // non-empty A \ A even with volR << tol
+
+            // EmptyExact (allowRoundingCollapse = false) rejects empty on thin slivers where SafeRounding tolerance exceeds sliver volume
+            DMesh3 sliverA = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(1, 1, 2e-6)); // vol = 2e-6 < tol (~1.1e-4)
+            DMesh3 sliverB = BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(1, 1, 1e-6)); // vol = 1e-6
+            Assert.True(Invariance.Volume(sliverA) < BooleanVolumeCheck.Tolerance(sliverA, sliverB, Invariance.Volume(sliverA), Invariance.Volume(sliverB)));
+            Assert.NotNull(BooleanVolumeCheck.Check(sliverA, sliverB, ExactMeshBoolean.Operations.Union, null, allowRoundingCollapse: false));
+            Assert.NotNull(BooleanVolumeCheck.Check(sliverA, sliverA, ExactMeshBoolean.Operations.Intersection, null, isSelf: true, allowRoundingCollapse: false));
+            Assert.NotNull(BooleanVolumeCheck.Check(sliverA, sliverB, ExactMeshBoolean.Operations.Difference, null, allowRoundingCollapse: false));
+            // EmptyAfterRounding (allowRoundingCollapse = true) allows sub-tolerance slivers to collapse
+            Assert.Null(BooleanVolumeCheck.Check(sliverA, sliverB, ExactMeshBoolean.Operations.Union, null, allowRoundingCollapse: true));
+            Assert.Null(BooleanVolumeCheck.Check(sliverA, sliverA, ExactMeshBoolean.Operations.Intersection, null, isSelf: true, allowRoundingCollapse: true));
+
+            // Near-boundary checks around Tolerance at unit scale, 2^10 scale, and UTM 5712043.5
+            foreach (Similarity frame in new[] { Similarity.Identity, Similarity.Pow2Large, Similarity.Utm }) {
+                DMesh3 af = Invariance.Transformed(a, frame);
+                DMesh3 bf = Invariance.Transformed(b, frame);
+                double volA = Invariance.Volume(af), volB = Invariance.Volume(bf);
+                double tol = BooleanVolumeCheck.Tolerance(af, bf, volA, volB);
+                DMesh3 justInside = Invariance.Transformed(BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(2, 2, 2 * ((volA + volB + 0.5 * tol) / volA))), frame);
+                DMesh3 justOutside = Invariance.Transformed(BooleanFuzzShapes.Box(Vector3d.Zero, new Vector3d(2, 2, 2 * ((volA + volB + 1.5 * tol) / volA))), frame);
+                Assert.True(BooleanVolumeCheck.Check(af, bf, ExactMeshBoolean.Operations.Union, justInside) == null, frame.Name + " just inside tol");
+                Assert.True(BooleanVolumeCheck.Check(af, bf, ExactMeshBoolean.Operations.Union, justOutside) != null, frame.Name + " just outside tol");
+            }
         }
 
         [Fact]
         public void Shrink_WorksWithLongChainsAndFourthSetSteps()
         {
-            // 1. A 20-step chain where only the final faulty step fails shrinks to 1 step via fast prefix/chunk reduction
+            // 1. A 20-step chain where only the final faulty step fails shrinks to 1 step within maxRuns=4 via fast lastOnly reduction
+            //    (the 1-by-1 pass alone would require 19 runs and fail to shrink within maxRuns=4)
             var alwaysFails = new FaultStep("AlwaysFails", (m, r) => FuzzStepResult.Fail("boom"));
             var o1 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { alwaysFails }).ToList(), InvarianceRate = 0, Determinism = false };
             var steps1 = Enumerable.Range(1, 18).Select(i => new PipelineStepSpec(i % 3 == 0 ? "FarOffset" : "Smooth", i)).ToList();
@@ -792,10 +841,11 @@ namespace geometry3Sharp.Tests
             var chain1 = new PipelineChain("box", 1, 0, steps1);
             PipelineFailure f1 = PipelineFuzzer.Run(chain1, o1);
             Assert.NotNull(f1);
-            PipelineChain small1 = PipelineFuzzer.Shrink(chain1, f1, o1);
+            PipelineChain small1 = PipelineFuzzer.Shrink(chain1, f1, o1, maxRuns: 4);
             Assert.Equal("AlwaysFails 99", string.Join(" | ", small1.Steps.Select(s => s.ToString())));
 
-            // 2. A 16-step chain where the fault requires FarOffset keeps only FarOffset + Fault
+            // 2. A 16-step chain where the fault requires FarOffset shrinks to 2 steps within maxRuns=11 via chunk reduction
+            //    (the 1-by-1 pass alone would require 15+ runs and fail to shrink to 2 steps within maxRuns=11)
             var failsAtUtm = new FaultStep("FailsAtUtm", (m, r) =>
                 Math.Abs(MeshRepairMetrics.TriangleBounds(m).Center.y - 5712043.5) < 10.0 ? FuzzStepResult.Fail("at utm") : new FuzzStepResult());
             var o2 = new PipelineOptions { Steps = PipelineFuzzer.AllSteps.Concat(new[] { failsAtUtm }).ToList(), InvarianceRate = 0, Determinism = false };
@@ -807,7 +857,7 @@ namespace geometry3Sharp.Tests
             var chain2 = new PipelineChain("box", 1, 0, steps2);
             PipelineFailure f2 = PipelineFuzzer.Run(chain2, o2);
             Assert.NotNull(f2);
-            PipelineChain small2 = PipelineFuzzer.Shrink(chain2, f2, o2);
+            PipelineChain small2 = PipelineFuzzer.Shrink(chain2, f2, o2, maxRuns: 11);
             Assert.Equal("FarOffset 42 | FailsAtUtm 77", string.Join(" | ", small2.Steps.Select(s => s.ToString())));
 
             // 3. A chain where the fault requires NearDegenerateExactBoolean (increasing triangle count above 12 on box 1 0) keeps only that step + Fault

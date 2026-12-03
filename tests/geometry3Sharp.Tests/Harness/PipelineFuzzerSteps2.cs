@@ -99,9 +99,13 @@ namespace geometry3Sharp.Tests
                     if (volErr != null) return FuzzStepResult.Fail(volErr);
                     return new FuzzStepResult { Mesh = p.Result, Keeps = true };
                 }
-                case SolidBooleanResultKind.EmptyExact:
+                case SolidBooleanResultKind.EmptyExact: {
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, allowRoundingCollapse: false);
+                    if (volErr != null) return FuzzStepResult.Fail(volErr);
+                    return FuzzStepResult.Skip();
+                }
                 case SolidBooleanResultKind.EmptyAfterRounding: {
-                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null);
+                    string volErr = BooleanVolumeCheck.Check(m, tool, op, null, allowRoundingCollapse: true);
                     if (volErr != null) return FuzzStepResult.Fail(volErr);
                     return FuzzStepResult.Skip();
                 }

@@ -376,6 +376,7 @@ namespace geometry3Sharp.Tests
                     int len = Math.Min(chunk, best.Steps.Count - 1 - start);
                     if (len < 2) break;
                     var steps = best.Steps.ToList(); steps.RemoveRange(start, len);
+                    if (steps.Count <= 1) continue;
                     var c = new PipelineChain(best.Input, best.Size, best.Variant, steps);
                     if (fails(c)) { best = c; start -= chunk; }
                 }
