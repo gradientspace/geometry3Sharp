@@ -522,6 +522,10 @@ namespace geometry3Sharp.Tests
                 dt.TryPreviewRefinementInsertReadOnly(pt, hint, 0.0, 1, true, 90.0, exactDih, true, dt.RngState, sc, ref noStop, 0, ref noShared));
             Assert.Equal(Delaunay3.PreviewStatus.DihedralBelowAbort,
                 dt.TryPreviewRefinementInsertReadOnly(pt, hint, 0.0, 1, true, 90.0, exactDih, false, dt.RngState, sc, ref noStop, 0, ref noShared));
+            // Cover locate_preview's box-exit branch directly (if (next == -1) return -1;).
+            Assert.Equal(-1, dt.LocatePreview(new Vector3d(10, 10, 10), hint, dt.RngState, out _, out int outSteps, out bool outFallback));
+            Assert.True(outSteps > 0);
+            Assert.False(outFallback);
         }
 
         [Fact]
