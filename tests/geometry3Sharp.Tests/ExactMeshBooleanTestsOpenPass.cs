@@ -156,43 +156,113 @@ namespace geometry3Sharp.Tests
             Assert.Equal(0, fast.TracedMismatches);
             Assert.True(fast.Counts["l2_traced"] + fast.Counts["l2_carried"] > 0);
 
-            // Unmemoized + unfiltered + BigInteger-only arrangement (disables fixed-width fast paths)
-            var noMemoExact = new ExactMeshBoolean(a, b, op) {
+            // Filtered without verify_traced: FixedWidthPoints=true (FromCentroid) vs FixedWidthPoints=false (BigInteger P)
+            // must be bit-identical and agree on l2_exact_centroids (verifying count_exact() in the FromCentroid path)
+            var fastFixed = new ExactMeshBoolean(a, b, op) {
                 AllowOpenMeshes = true,
                 RecordOpenWinding = true,
+                FixedWidthPoints = true,
+                MemoTracedSides = true,
+                DisableFilters = false
+            };
+            Assert.True(fastFixed.Compute(), fastFixed.Error);
+            Assert.Equal("", Invariance.Difference(fast.Result, fastFixed.Result));
+            Assert.Equal(fast.OpenWindingPerPiece, fastFixed.OpenWindingPerPiece);
+
+            var fastBig = new ExactMeshBoolean(a, b, op) {
+                AllowOpenMeshes = true,
+                RecordOpenWinding = true,
+                FixedWidthPoints = false,
+                MemoTracedSides = true,
+                DisableFilters = false
+            };
+            Assert.True(fastBig.Compute(), fastBig.Error);
+            Assert.Equal("", Invariance.Difference(fastBig.Result, fastFixed.Result));
+            Assert.Equal(fastBig.OpenWindingPerPiece, fastFixed.OpenWindingPerPiece);
+            Assert.True(fastFixed.Counts["l2_exact_centroids"] > 0, "expected FromCentroid exact centroid count in filtered run");
+            Assert.Equal(fastBig.Counts["l2_exact_centroids"], fastFixed.Counts["l2_exact_centroids"]);
+
+            // Unmemoized + unfiltered + BigInteger-only arrangement (actually disables fixed-width fast paths)
+            var noMemoBig = new ExactMeshBoolean(a, b, op) {
+                AllowOpenMeshes = true,
+                RecordOpenWinding = true,
+                FixedWidthPoints = false,
                 MemoTracedSides = false,
                 DisableFilters = true
             };
-            Assert.True(noMemoExact.Compute(), noMemoExact.Error);
-            Assert.Equal("", Invariance.Difference(noMemoExact.Result, fast.Result));
-            Assert.Equal(noMemoExact.OpenWindingPerPiece, fast.OpenWindingPerPiece);
+            Assert.True(noMemoBig.Compute(), noMemoBig.Error);
+            Assert.Equal("", Invariance.Difference(noMemoBig.Result, fast.Result));
+            Assert.Equal(noMemoBig.OpenWindingPerPiece, fast.OpenWindingPerPiece);
 
-            // Memoized + unfiltered: bit-identical and strictly fewer exact sides than unmemoized
-            var memoExact = new ExactMeshBoolean(a, b, op) {
+            // Unmemoized + unfiltered + fixed-width arrangement: matches BigInteger bit-identically and preserves centroid count
+            var noMemoFixed = new ExactMeshBoolean(a, b, op) {
                 AllowOpenMeshes = true,
                 RecordOpenWinding = true,
+                FixedWidthPoints = true,
+                MemoTracedSides = false,
+                DisableFilters = true
+            };
+            Assert.True(noMemoFixed.Compute(), noMemoFixed.Error);
+            Assert.Equal("", Invariance.Difference(noMemoBig.Result, noMemoFixed.Result));
+            Assert.Equal(noMemoBig.OpenWindingPerPiece, noMemoFixed.OpenWindingPerPiece);
+            Assert.True(noMemoFixed.Counts["l2_exact_centroids"] > 0);
+            Assert.Equal(noMemoBig.Counts["l2_exact_centroids"], noMemoFixed.Counts["l2_exact_centroids"]);
+
+            // Memoized + unfiltered + fixed-width: bit-identical and strictly fewer exact sides than unmemoized
+            var memoFixed = new ExactMeshBoolean(a, b, op) {
+                AllowOpenMeshes = true,
+                RecordOpenWinding = true,
+                FixedWidthPoints = true,
                 MemoTracedSides = true,
                 DisableFilters = true
             };
-            Assert.True(memoExact.Compute(), memoExact.Error);
-            Assert.Equal("", Invariance.Difference(noMemoExact.Result, memoExact.Result));
-            Assert.Equal(noMemoExact.OpenWindingPerPiece, memoExact.OpenWindingPerPiece);
-            Assert.True(memoExact.Counts["l2_exact_sides"] < noMemoExact.Counts["l2_exact_sides"],
-                $"memo {memoExact.Counts["l2_exact_sides"]} vs no-memo {noMemoExact.Counts["l2_exact_sides"]}");
+            Assert.True(memoFixed.Compute(), memoFixed.Error);
+            Assert.Equal("", Invariance.Difference(noMemoBig.Result, memoFixed.Result));
+            Assert.Equal(noMemoBig.OpenWindingPerPiece, memoFixed.OpenWindingPerPiece);
+            Assert.True(memoFixed.Counts["l2_exact_sides"] < noMemoFixed.Counts["l2_exact_sides"],
+                $"memo {memoFixed.Counts["l2_exact_sides"]} vs no-memo {noMemoFixed.Counts["l2_exact_sides"]}");
+            Assert.Equal(noMemoBig.Counts["l2_exact_centroids"], memoFixed.Counts["l2_exact_centroids"]);
         }
 
-        [Fact]
-        public void OpenPass_ExtremeScale_ExercisesBigIntegerFallback_MatchesUnfiltered()
+        static (int fixedCount, int bigCount) CountRepresentations(ExactMeshArrangement arr)
         {
-            // Far-away tiny feature forces fine grid ScaleExp so large open shell's intersection vertices exceed 255 bits
-            // and fall back to BigInteger ExactPoint3 alongside fixed-width points.
-            double big = 1e28, tiny = 1e-28;
+            int f = 0, big = 0;
+            for (int id = 0; id < arr.PointCount; ++id) {
+                if (arr.IsExactFixed(id)) f++; else big++;
+            }
+            return (f, big);
+        }
+
+        static DMesh3 OpenSphere(Vector3d center, double radius, int edgeVertices)
+        {
+            DMesh3 s = new Sphere3Generator_NormalizedCube { Radius = radius, EdgeVertices = edgeVertices }.Generate().MakeDMesh();
+            MeshTransforms.Translate(s, center);
+            var toRemove = new List<int>();
+            foreach (int tid in s.TriangleIndices()) {
+                if (s.GetTriCentroid(tid).z > center.z + 0.65 * radius)
+                    toRemove.Add(tid);
+            }
+            foreach (int tid in toRemove)
+                s.RemoveTriangle(tid);
+            return new DMesh3(s, true);
+        }
+
+        [Theory]
+        [InlineData(1e25, 1e-25, false)] // mixed fixed input corners (ExactRef > 0) + wide BigInteger intersection corners (ExactRef <= 0)
+        [InlineData(1e40, 1e-40, true)]  // wide input corners (> 2^255, LocalFrame originFixedRef == 0) + tiny fixed box at origin
+        public void OpenPass_ExtremeScale_ExercisesBigIntegerFallback_MatchesUnfiltered(double big, double tiny, bool wideOrigins)
+        {
+            // Symmetric outer OpenBox [-big, big]^3 keeps arrangement Center == 0 while tiny OpenBox at origin sets fine ScaleExp:
+            // - At 1e25 / 1e-25: input corners are ~2^218 (fixed, ExactRef > 0) while tilted OpenSphere intersection points
+            //   exceed 2^255 (BigInteger, ExactRef <= 0), exercising mixed fixed/BigInteger corners in Center.Prepared and LocalFrame.
+            // - At 1e40 / 1e-40: input corners of the large shells (~2^318) exceed 2^255 while the tiny box at origin (~2^52)
+            //   stays fixed, exercising LocalFrame's originFixedRef == 0 branch and Center.Prepared's ExactRef <= 0 fallback.
             DMesh3 a = OpenBox(new Vector3d(-big, -big, -big), new Vector3d(big, big, big), omitFace: 5);
-            MeshEditor.Append(a, OpenBox(
-                new Vector3d(5 * big, 5 * big, 5 * big),
-                new Vector3d(5 * big + tiny, 5 * big + tiny, 5 * big + 2 * tiny),
-                omitFace: 4));
-            DMesh3 b = OpenBox(new Vector3d(-0.4 * big, -0.3 * big, -0.5 * big), new Vector3d(1.3 * big, 1.2 * big, 1.1 * big), omitFace: 3);
+            MeshEditor.Append(a, OpenBox(Vector3d.Zero, new Vector3d(tiny, tiny, 2 * tiny), omitFace: 4));
+            // Shifted OpenSphere intersecting the outer OpenBox's faces while staying inside [-big, big]^3 so Center stays 0
+            DMesh3 b = OpenSphere(new Vector3d(0.45 * big, 0.35 * big, 0.1 * big), 0.54 * big, 4);
+            // Plus a second OpenBox intersecting b near the middle so traced cross-triangle steps run on mixed/wide pieces
+            MeshEditor.Append(a, OpenBox(new Vector3d(-0.1 * big, -0.1 * big, -0.5 * big), new Vector3d(0.8 * big, 0.7 * big, 0.5 * big), omitFace: 3));
 
             var filtered = new ExactMeshBoolean(a, b, Ops.Union) {
                 AllowOpenMeshes = true,
@@ -209,8 +279,30 @@ namespace geometry3Sharp.Tests
                 DisableFilters = true
             };
             Assert.True(exact.Compute(), exact.Error);
+            Assert.True(exact.Counts["l2_exact_centroids"] > 0);
+            var (fCount, bigCount) = CountRepresentations(exact.Arrangement);
+            Assert.True(fCount > 0, "expected fixed-width points in arrangement");
+            Assert.True(bigCount > 0, "expected BigInteger fallback points (ExactRef <= 0) in arrangement");
+            bool hasWideInput = false, hasFixedInput = false;
+            for (int i = 0; i < exact.Arrangement.Triangles.Count; ++i) {
+                int c0 = exact.Arrangement.Triangles[i].Corners[0];
+                if (exact.Arrangement.ExactRef(c0) <= 0) hasWideInput = true;
+                else hasFixedInput = true;
+            }
+            Assert.True(hasFixedInput, "expected fixed-width input triangle origin");
+            Assert.Equal(wideOrigins, hasWideInput);
             Assert.Equal("", Invariance.Difference(exact.Result, filtered.Result));
             Assert.Equal(exact.OpenWindingPerPiece, filtered.OpenWindingPerPiece);
+
+            var bigOnly = new ExactMeshBoolean(a, b, Ops.Union) {
+                AllowOpenMeshes = true,
+                RecordOpenWinding = true,
+                FixedWidthPoints = false,
+                DisableFilters = true
+            };
+            Assert.True(bigOnly.Compute(), bigOnly.Error);
+            Assert.Equal("", Invariance.Difference(bigOnly.Result, filtered.Result));
+            Assert.Equal(bigOnly.OpenWindingPerPiece, filtered.OpenWindingPerPiece);
         }
 
         [Theory]

@@ -765,15 +765,49 @@ namespace geometry3Sharp.Tests
                 check(3, 2, se, $"3/2 scale {se}");
                 check((BigInteger.One << 130) + 1, BigInteger.One << 130, se, $"near 1 scale {se}");
             }
-            // Force nb > 119 with 1-limb denominator (zero and non-zero dropped low bits)
+            // Force nb > 119 with 1-limb denominator (zero and non-zero dropped low bits, including limb 0 only)
             check(BigInteger.One << 180, 3, 0, "1-limb den, nb>119 zero low");
             check((BigInteger.One << 180) + 1, 3, 0, "1-limb den, nb>119 nonzero low");
             check((BigInteger.One << 180) + (BigInteger.One << 61), (1UL << 63) - 1, 0, "1-limb den, large d");
+            // low_bits_zero off-by-one (limb 0 nonzero, higher dropped limbs zero, exact halfway tie otherwise):
+            // 3 * (2^53 + 1) * 2^200 + 1 / 3 must round up to (2^53 + 2) * 2^200 rather than tie-to-even 2^53 * 2^200
+            check(3 * ((BigInteger.One << 53) + 1) * (BigInteger.One << 200) + 1, 3, 0, "low_bits_zero limb-0 sticky");
+            check(3 * ((BigInteger.One << 53) + 1) * (BigInteger.One << 200) + (BigInteger.One << 63), 3, 0, "low_bits_zero limb-0 high bit");
+            // mul_limb carry propagation (dropped carry changes q * den comparison across the rounding boundary)
+            check(
+                BigInteger.Parse("00EC4CB726EDFF200365733793518275D10A1A0E200A748288B085F61362568000000000000", System.Globalization.NumberStyles.HexNumber),
+                BigInteger.Parse("0096891856E5A7319D1CD63D7064ACFB087D5E6CA711B40BD", System.Globalization.NumberStyles.HexNumber),
+                0, "mul_limb carry");
             // Force q_est - 1 adjustment: dTop = 2^63, dLow = 2^s - 1, nTop just divisible by dTop
             BigInteger dAdj = (BigInteger.One << 127) + ((BigInteger.One << 64) - 1);
             BigInteger nAdj = ((BigInteger.One << 55) - 1) * (BigInteger.One << 127);
             check(nAdj, dAdj, 0, "q_est adjustment");
             check(nAdj - 1, dAdj, 0, "q_est adjustment - 1");
+
+            // Near-integer and halfway-tie quotients with multi-limb denominators: (T << sh) * den +- k and q * den +- 1
+            for (int i = 0; i < 600; ++i) {
+                int dBits = 65 + r.Next(190); // 2..4 limbs
+                BigInteger den = RandBig(r, dBits);
+                if (den.IsZero) den = BigInteger.One;
+                // (T << sh) * den +- k around ties (odd T near 2^53..2^55)
+                BigInteger tBase = (BigInteger.One << (53 + (i % 3))) + (2 * (r.Next(1 << 20)) + 1);
+                int sh = (i % 5 == 0) ? 0 : r.Next(1, 180);
+                BigInteger exactProd = (tBase << sh) * den;
+                if (ExactPoint3.BitLength(exactProd) <= 560) {
+                    foreach (int k in new[] { -2, -1, 0, 1, 2 }) {
+                        BigInteger n = exactProd + k;
+                        if (n.Sign > 0) check(n, den, 0, $"near-tie {i} k={k}");
+                    }
+                }
+                // q * den +- 1 with q near 2^54..2^55 (exercises q vs q-1 and mul_limb carries)
+                BigInteger qNear = (BigInteger.One << 54) + ((ulong)r.Next() << 22) + (ulong)r.Next();
+                BigInteger qProd = qNear * den;
+                if (ExactPoint3.BitLength(qProd) <= 560) {
+                    check(qProd - 1, den, 0, $"q*den-1 {i}");
+                    check(qProd, den, 0, $"q*den {i}");
+                    check(qProd + 1, den, 0, $"q*den+1 {i}");
+                }
+            }
 
             // Random multi-limb stress across all limb counts (num 1..9 limbs, den 1..4 limbs)
             for (int i = 0; i < 4000; ++i) {
