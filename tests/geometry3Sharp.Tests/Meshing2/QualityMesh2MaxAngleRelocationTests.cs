@@ -35,6 +35,17 @@ namespace geometry3Sharp.Tests
             Assert.True(report.Ok, "oracle: " + string.Join("\n", report.Violations.Select(v => v.ToString())));
         }
 
+        /// <summary> the oracle's input for a run of <paramref name="m"/> on <paramref name="c"/> (the bounds, the mode, the snap tolerance, the rings and segments) </summary>
+        static Mesh2Input OracleInput(ConstrainedMesh2Input c, QualityMesh2 m)
+        {
+            var input = new Mesh2Input { X = c.Points.Select(p => p.x).ToArray(), Y = c.Points.Select(p => p.y).ToArray(),
+                MinAngleDeg = m.MinAngle, MaxAngleDeg = m.MaxAngle, MaxArea = m.MaxArea, SnapTolerance = m.SnapTolerance, SteinerLimit = m.SteinerLimit };
+            if (m.Conforming) input.Conforming = true; else input.ConstrainedQuality = true;
+            foreach (var r in c.Rings) input.Rings.Add(new RingInput(r.Vertices.ToArray(), r.Hole, r.Marker, r.Locked));
+            foreach (var sg in c.Segments) input.Segments.Add(new SegmentInput(sg.A, sg.B, sg.Marker, sg.Locked));
+            return input;
+        }
+
         static double LargestAngle(ConstrainedMesh2 m)
         {
             double max = 0;
@@ -377,6 +388,7 @@ namespace geometry3Sharp.Tests
             var res = m.Compute(input);
             Assert.Equal(Triangulation2Status.Success, res.Status);
             Assert.False(res.Mesh.SteinerLimitReached);
+            AssertOracleClean(OracleInput(input, m), res);
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
             Assert.Equal(bad, res.Mesh.BadTriangles.Count);
         }
@@ -393,13 +405,9 @@ namespace geometry3Sharp.Tests
         }
 
         /// <summary>
-        /// More pinned rows for the mutation shard quality-relocate (measured 2026-12-01; each count changes under the mutant named):
-        /// (a) on a hull with interior segments the Voronoi edges across a constraint give no candidate (the constraint test
-        /// of the edge loop removed: 8 of 160 probe meshes differ); (b) on the snap grid the refusals of the first
-        /// phase (the subsegments with no split point) are dropped at the phase switch, as at a re-sweep (without
-        /// `unsplittable.Clear()` 9 of 400 seeds differ); (c) the degree cap's comparisons: a cap of 5, 6, 7 and 8 triangles give
-        /// 532, 451, 532 and 558 triangles on the graded cluster (a star of exactly the cap moves; a star one above does not and is
-        /// not cut short)
+        /// A pinned row for the mutation shard quality-relocate (measured 2026-12-01): on a hull with interior segments the Voronoi
+        /// edges across a constraint give no candidate (the constraint test of the edge loop removed: 8 of 160 probe meshes differ,
+        /// these three rows by 1 or 2 triangles). Valid (the oracle), the pinned bad lists
         /// </summary>
         [Theory]
         [InlineData(3, 20.0, 95.0, true, 687, 4)]
@@ -407,13 +415,21 @@ namespace geometry3Sharp.Tests
         [InlineData(25, 20.0, 95.0, false, 84, 0)]
         public void MutationShard_NoRing_Rows(int seed, double degrees, double maxAngle, bool conforming, int triangles, int bad)
         {
-            var res = new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = conforming, SteinerLimit = 30000 }.Compute(Square16NoRing(seed, 3 + seed % 4));
+            var input = Square16NoRing(seed, 3 + seed % 4);
+            var m = new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = conforming, SteinerLimit = 30000 };
+            var res = m.Compute(input);
             Assert.Equal(Triangulation2Status.Success, res.Status);
             Assert.False(res.Mesh.SteinerLimitReached);
+            AssertOracleClean(OracleInput(input, m), res);
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
             Assert.Equal(bad, res.Mesh.BadTriangles.Count);
         }
 
+        /// <summary>
+        /// Pinned rows for the mutation shard quality-relocate (measured 2026-12-01): on the snap grid the refusals of the first phase
+        /// (the subsegments with no split point) are dropped at the phase switch, as at a re-sweep (without `unsplittable.Clear()`
+        /// 9 of 400 seeds differ, and NonBindingMaxAngle_SnapGrid_Unchanged also fails). Valid (the oracle), the pinned bad lists
+        /// </summary>
         [Theory]
         [InlineData(23, 63, 12)]
         [InlineData(58, 81, 28)]
@@ -421,12 +437,20 @@ namespace geometry3Sharp.Tests
         [InlineData(136, 68, 29)]
         public void MutationShard_SnapGrid_Rows(int seed, int triangles, int bad)
         {
-            var res = new QualityMesh2 { MinAngle = 33, MaxAngle = 179.9, SnapTolerance = 1.0, Conforming = true, SteinerLimit = 20000 }.Compute(Square16(seed, 10, false));
+            var input = Square16(seed, 10, false);
+            var m = new QualityMesh2 { MinAngle = 33, MaxAngle = 179.9, SnapTolerance = 1.0, Conforming = true, SteinerLimit = 20000 };
+            var res = m.Compute(input);
             Assert.Equal(Triangulation2Status.Success, res.Status);
+            AssertOracleClean(OracleInput(input, m), res);
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
             Assert.Equal(bad, res.Mesh.BadTriangles.Count);
         }
 
+        /// <summary>
+        /// The degree cap's comparisons, pinned (measured 2026-12-01): a cap of 5, 6, 7 and 8 triangles give 532, 451, 532 and 558
+        /// triangles on the graded cluster (a star of exactly the cap moves; a star one above does not and is not cut short; the
+        /// `>=` of either comparison gives other counts). Valid (the oracle)
+        /// </summary>
         [Theory]
         [InlineData(5, 532, 27)]
         [InlineData(6, 451, 59)]
@@ -437,8 +461,10 @@ namespace geometry3Sharp.Tests
             var input = ClusterInput(20);
             try {
                 QualityMesh2.Refiner.MaxRelocationDegreeForTests = cap; QualityMesh2.Refiner.RelocatedForTests = 0;
-                var res = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true, SteinerLimit = 30000 }.Compute(input);
+                var m = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true, SteinerLimit = 30000 };
+                var res = m.Compute(input);
                 Assert.Equal(Triangulation2Status.Success, res.Status);
+                AssertOracleClean(OracleInput(input, m), res);
                 Assert.Equal(triangles, res.Mesh.Triangles.Count);
                 Assert.Equal(relocated, QualityMesh2.Refiner.RelocatedForTests);
             } finally { QualityMesh2.Refiner.MaxRelocationDegreeForTests = null; }

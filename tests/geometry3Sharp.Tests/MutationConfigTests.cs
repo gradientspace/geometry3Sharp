@@ -47,6 +47,9 @@ namespace geometry3Sharp.Tests
             },
         };
 
+        // (the repair of a failed check: resplit.py reads the anchors of NarrowSpans and rewrites the spans of the configs)
+        const string Fix = " (run: python3 tests/mutation/resplit.py apply)";
+
         [Fact]
         public void NarrowSpans_StartAndEndAtTheirLines()
         {
@@ -63,17 +66,17 @@ namespace geometry3Sharp.Tests
                 string text = File.ReadAllText(Path.Combine(root, kv.Key)).Replace("\r\n", "\n");
                 var s = kv.Value.OrderBy(x => x.a).ToList();
                 var want = NarrowSpans[kv.Key];
-                Assert.Equal(want.Length, s.Count);
+                Assert.True(want.Length == s.Count, kv.Key + ": " + s.Count + " spans in the configs, " + want.Length + " in NarrowSpans" + Fix);
                 string LineAt(int off)
                 {
-                    Assert.True(off > 0 && off < text.Length && text[off - 1] == '\n', kv.Key + ": " + off + " is not at a line start");
+                    Assert.True(off > 0 && off < text.Length && text[off - 1] == '\n', kv.Key + ": " + off + " is not at a line start" + Fix);
                     int end = text.IndexOf('\n', off);
                     return text.Substring(off, end - off).Trim();
                 }
                 for (int i = 0; i < s.Count; ++i) {
-                    Assert.True(i == 0 || s[i - 1].b <= s[i].a, kv.Key + ": spans overlap");
-                    Assert.True(LineAt(s[i].a).StartsWith(want[i].first), kv.Key + ": span " + i + " starts at \"" + LineAt(s[i].a) + "\", not at " + want[i].first);
-                    Assert.True(LineAt(s[i].b).StartsWith(want[i].after), kv.Key + ": span " + i + " ends before \"" + LineAt(s[i].b) + "\", not before " + want[i].after);
+                    Assert.True(i == 0 || s[i - 1].b <= s[i].a, kv.Key + ": spans overlap" + Fix);
+                    Assert.True(LineAt(s[i].a).StartsWith(want[i].first), kv.Key + ": span " + i + " starts at \"" + LineAt(s[i].a) + "\", not at " + want[i].first + Fix);
+                    Assert.True(LineAt(s[i].b).StartsWith(want[i].after), kv.Key + ": span " + i + " ends before \"" + LineAt(s[i].b) + "\", not before " + want[i].after + Fix);
                 }
             }
         }
@@ -94,9 +97,10 @@ namespace geometry3Sharp.Tests
             var spans = new Dictionary<string, List<(long a, long b)>>();
             foreach (string cfg in Directory.GetFiles(Path.Combine(root, "tests", "mutation"), "stryker-mesh-*.json"))
                 foreach (Match m in Regex.Matches(File.ReadAllText(cfg), @"""\*\*/([^""{}]+)\{(\d+)\.\.(\d+)\}"""))
-                    if (!NarrowSpans.ContainsKey(m.Groups[1].Value))
-                    (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(long, long)>()))
-                        .Add((long.Parse(m.Groups[2].Value), long.Parse(m.Groups[3].Value)));
+                    if (!NarrowSpans.ContainsKey(m.Groups[1].Value)) {
+                        (spans.TryGetValue(m.Groups[1].Value, out var l) ? l : (spans[m.Groups[1].Value] = new List<(long, long)>()))
+                            .Add((long.Parse(m.Groups[2].Value), long.Parse(m.Groups[3].Value)));
+                    }
             Assert.Equal(SplitMethod.Keys.OrderBy(k => k), spans.Keys.OrderBy(k => k));
             foreach (var kv in spans) {
                 // (as Stryker reads it in the mutation workflow, on Linux: the text without a byte order mark, with the
