@@ -63,11 +63,11 @@ namespace geometry3Sharp.Tests
             string tripped = Under("de-DE", () => {
                 var release = new ManualResetEventSlim();
                 try {
-                    Assert.False(Timed.MakesProgress(beat => { beat(); release.Wait(); }, TimeSpan.FromSeconds(0.3), null, out string t));
+                    Assert.False(Timed.MakesProgress(beat => { beat(); release.Wait(); }, TimeSpan.FromSeconds(1), null, out string t, wallCeiling: TimeSpan.FromSeconds(0.3)));
                     return t;
                 } finally { release.Set(); }
             });
-            Assert.Equal("no progress for 0.3 s", tripped);
+            Assert.Equal("no progress for 0.3 s of wall time (ceiling)", tripped);
         }
     }
 }
