@@ -797,18 +797,22 @@ namespace g3
         /// <summary>Maximum allowed AST node walk size per single concrete evaluation (protects against DAG-doubling bombs).</summary>
         internal const long MaxExpressionTreeWalkSize = 1000000L;
 
+        /// <summary>Maximum AST node visits spent on supervaluation evaluations before falling back soundly to Kleene <c>K_3</c>.</summary>
+        internal const long MaxSupervaluationNodeVisits = 25000000L;
+
         /// <summary>Total AST node-visit work cap across all definite, Kleene, and supervaluation evaluations in a single <see cref="Compute"/> call.</summary>
         internal const long MaxTotalExpressionNodeVisits = 50000000L;
 
         /// <summary>
         /// Total evaluation budget across all distinct uncertain cell states during <see cref="ToleranceEvaluationMode.Supervaluation"/>
         /// (default <c>1,000,000</c>; <c>0</c> = no evaluation-count cap). Independently of this setting (including when set to <c>0</c>),
-        /// total AST node visits across all definite, Kleene, and supervaluation evaluations in a single <see cref="Compute"/> call are
-        /// capped at <c>50,000,000</c> (with per-evaluation AST walk size capped at <c>1,000,000</c>). Reaching the supervaluation
-        /// evaluation or node-visit cap falls back soundly to Kleene <c>K_3</c> and increments <see cref="Counts"/><c>["kleene_fallback_cells"]</c>;
-        /// this fallback preserves soundness (<c>Certain &lt;= F(S) &lt;= Possible</c>) but can widen the uncertainty band (for example,
-        /// an always-false expression such as <c>x XOR x</c> widens to its Kleene envelope instead of zero volume). Reaching the
-        /// <c>50,000,000</c> node-visit cap during definite or Kleene classification aborts cleanly with <see cref="ToleranceBandStatus.BudgetExceeded"/>.
+        /// supervaluation node visits are capped at <c>25,000,000</c> and total AST node visits across all definite, Kleene, and
+        /// supervaluation evaluations in a single <see cref="Compute"/> call are capped at <c>50,000,000</c> (with per-evaluation AST
+        /// walk size capped at <c>1,000,000</c>). Reaching the supervaluation evaluation or node-visit cap falls back soundly to Kleene <c>K_3</c>
+        /// and increments <see cref="Counts"/><c>["kleene_fallback_cells"]</c>; this fallback preserves soundness (<c>Certain &lt;= F(S) &lt;= Possible</c>)
+        /// but can widen the uncertainty band (for example, an always-false expression such as <c>x XOR x</c> widens to its Kleene envelope
+        /// instead of zero volume). Reaching the <c>50,000,000</c> total node-visit cap during definite or Kleene classification aborts
+        /// cleanly with <see cref="ToleranceBandStatus.BudgetExceeded"/>.
         /// The per-call runtime cost of any user-supplied <see cref="ToleranceBooleanExpr.Custom"/> predicate is the
         /// caller's responsibility. Must not be negative.
         /// </summary>
@@ -1213,6 +1217,7 @@ namespace g3
             long materialEvals = 0;
             long materialCacheHits = 0;
             long supervalEvals = 0;
+            long supervalNodeVisits = 0;
             long totalNodeVisits = 2L * exprTreeWalkSize; // accounts for the two void validation walks above
             long kleeneFallbackEvals = 0;
             long envelopeViolationEvals = 0;
@@ -1231,6 +1236,7 @@ namespace g3
             var evalKleeneVals = new Stack<ToleranceTruthValue>();
             int svCap = MaxSupervaluationUncertainInputs;
             long maxSvEvals = MaxSupervaluationEvaluations;
+            long maxSvNodeVisits = MaxSupervaluationNodeVisits;
             long maxTotalNodeVisits = MaxTotalExpressionNodeVisits;
             ToleranceEvaluationMode evalMode = EvaluationMode;
             ToleranceBooleanExpr expr = Expression;
@@ -1349,6 +1355,7 @@ namespace g3
                         res = kRes;
                     } else if (uncCount > svCap ||
                                (maxSvEvals > 0 && supervalEvals >= maxSvEvals) ||
+                               supervalNodeVisits > maxSvNodeVisits - exprTreeWalkSize ||
                                totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
                         kleeneFallbackEvals++;
                         res = kRes;
@@ -1362,6 +1369,7 @@ namespace g3
                         for (int corner = 0; corner < 2; ++corner) {
                             int mask = corner == 0 ? 0 : (combos - 1);
                             if ((maxSvEvals > 0 && supervalEvals >= maxSvEvals) ||
+                                supervalNodeVisits > maxSvNodeVisits - exprTreeWalkSize ||
                                 totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
                                 budgetHit = true;
                                 break;
@@ -1369,6 +1377,7 @@ namespace g3
                             for (int u = 0; u < uncCount; ++u)
                                 bStates[uncList[u]] = ((mask >> u) & 1) != 0;
                             supervalEvals++;
+                            supervalNodeVisits += exprTreeWalkSize;
                             totalNodeVisits += exprTreeWalkSize;
                             if (expr.EvalConcreteIterative(bStates, evalFrames, evalBoolVals))
                                 sawTrue = true;
@@ -1383,6 +1392,7 @@ namespace g3
                                     return MaterialDefiniteOut;
                                 }
                                 if ((maxSvEvals > 0 && supervalEvals >= maxSvEvals) ||
+                                    supervalNodeVisits > maxSvNodeVisits - exprTreeWalkSize ||
                                     totalNodeVisits > maxTotalNodeVisits - exprTreeWalkSize) {
                                     budgetHit = true;
                                     break;
@@ -1390,6 +1400,7 @@ namespace g3
                                 for (int u = 0; u < uncCount; ++u)
                                     bStates[uncList[u]] = ((mask >> u) & 1) != 0;
                                 supervalEvals++;
+                                supervalNodeVisits += exprTreeWalkSize;
                                 totalNodeVisits += exprTreeWalkSize;
                                 if (expr.EvalConcreteIterative(bStates, evalFrames, evalBoolVals))
                                     sawTrue = true;
