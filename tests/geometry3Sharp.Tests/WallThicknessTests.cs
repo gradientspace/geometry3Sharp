@@ -403,21 +403,19 @@ namespace geometry3Sharp.Tests
             Assert.Equal(2 * ca / (1 + ca), ins.ThicknessAt(new Vector3d(0, 0, 1), Vector3d.AxisZ), 9);
         }
 
-        [Trait("Category", "Slow")]
-        [Fact]
-        public void InscribedSphere_SolidBallAndRod_AreAboutTheDiameter()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void InscribedSphere_SolidBallAndRod_AreAboutTheDiameter(bool ball)
         {
-            // the facets next to p fold into the ball, but only within SeparationAngle of p: they must not
-            // shrink it (with the angle test the wrong way round the median was 1.33 for both)
-            DMesh3 ball = Sphere(1, 20, Vector3d.Zero);
-            var wb = new MeshWallThickness(ball) { Method = MeshWallThickness.Methods.InscribedSphere, ComputeVertices = false };
-            Assert.True(wb.Compute());
-            Assert.InRange(wb.Statistics.Median, 1.8, 2 + 1e-9);
-
-            DMesh3 rod = new CappedCylinderGenerator() { BaseRadius = 1, TopRadius = 1, Height = 10, Slices = 64 }.Generate().MakeDMesh();
-            var wr = new MeshWallThickness(rod) { Method = MeshWallThickness.Methods.InscribedSphere, ComputeVertices = false };
-            Assert.True(wr.Compute());
-            Assert.InRange(wr.Statistics.Median, 1.8, 2 + 1e-9);
+            // Facets next to the sample fold into the ball within SeparationAngle.
+            // Reversing the angle test shrinks the median below the expected diameter range.
+            DMesh3 mesh = ball
+                ? Sphere(1, 16, Vector3d.Zero)
+                : new CappedCylinderGenerator { BaseRadius = 1, TopRadius = 1, Height = 10, Slices = 64 }.Generate().MakeDMesh();
+            var thickness = new MeshWallThickness(mesh) { Method = MeshWallThickness.Methods.InscribedSphere, ComputeVertices = false };
+            Assert.True(thickness.Compute());
+            Assert.InRange(thickness.Statistics.Median, 1.8, 2 + 1e-9);
         }
 
         [Fact]
