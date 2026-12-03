@@ -125,6 +125,9 @@ namespace g3
         /// <summary>Internal toggle matching <see cref="ExactMeshBoolean.RegionClipping"/>.</summary>
         internal bool RegionClipping { get; set; } = true;
 
+        /// <summary>Internal toggle matching <see cref="ExactMeshBoolean.ArrangementLinearCoplanarPairs"/>.</summary>
+        internal bool ArrangementLinearCoplanarPairs { get; set; } = false;
+
         /// <summary>
         /// When true (default), applies Sheet-Decomposed Coupled Rounding (Policy R2) to eliminate rounding degeneracies and crossings.
         /// Stage 1 (<see cref="MeshRoundingRepair"/>) supports coordinates in <c>[2^-200, 2^200]</c>; outside this range Stage 1
@@ -530,6 +533,7 @@ namespace g3
                 AllowOpenMeshes = false,
                 MaxPieces = MaxPieces,
                 RegionClipping = RegionClipping,
+                ArrangementLinearCoplanarPairs = ArrangementLinearCoplanarPairs,
                 RetainClassification = true,
                 SkipMeshOutput = true,
                 RecordCertificate = true,

@@ -2644,6 +2644,42 @@ namespace g3
         {
             stack = null;
             var src = arr.Triangles[ot.Source];
+            if (arr.IsOnActiveCoplanarPlane(ot.Source)) {
+                double sx0, sy0, sz0, sx1, sy1, sz1;
+                piece_box(ot, out sx0, out sy0, out sz0, out sx1, out sy1, out sz1);
+                int sc = centroid(ot);
+                var cands = new List<int>(8);
+                arr.QueryActiveCoplanarPartners(ot.Source, sc, sx0, sy0, sz0, sx1, sy1, sz1, cands);
+                bool sFilter = CoplanarBoxFilter && boxes != null;
+                foreach (int ui in src.Coplanar) {
+                    if (sFilter && boxes_meet(boxes, ui, sx0, sy0, sz0, sx1, sy1, sz1) == false)
+                        continue;
+                    cands.Add(ui);
+                }
+                if (cands.Count == 0)
+                    return true;
+                if (cands.Count > 1)
+                    ExactMeshArrangement.MergeSortInts(cands, new int[cands.Count], 0, cands.Count);
+                bool sRep = true;
+                long sTests = 0;
+                int prev = -1;
+                for (int i = 0; i < cands.Count; ++i) {
+                    int ui = cands[i];
+                    if (ui == prev || ui == ot.Source)
+                        continue;
+                    prev = ui;
+                    ++sTests;
+                    if (inside_coplanar(src, arr.Triangles[ui], sc)) {
+                        if (stack == null)
+                            stack = new List<int>() { ot.Source };
+                        stack.Add(ui);
+                        if (ui < ot.Source)
+                            sRep = false;
+                    }
+                }
+                System.Threading.Interlocked.Add(ref coplanarTests, sTests);
+                return sRep;
+            }
             if (src.Coplanar.Count == 0)
                 return true;
             double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
