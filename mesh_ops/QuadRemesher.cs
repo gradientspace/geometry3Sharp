@@ -72,10 +72,12 @@ namespace gs
     /// mesh), neighbours with lattice points one step apart become an edge of the polygon graph, and the faces are traced in the
     /// tangent planes. See Cleanup for the repairs that follow.
     ///
-    /// Coarse input (#1797): the extraction needs mesh edges well below TargetEdgeLength. A closed input whose run gives no face or a result
-    /// with a boundary (eg the long triangles of a cap fan or of a Boolean result) is run once more on a copy refined by midpoint splits to
-    /// edges of at most half the target; a closed input whose result still has a boundary reports NoFaces. So Success on a closed input means a
-    /// closed result. An open input (#2063) whose run gives no face, or faces that cover less than 0.9 of a component of it, is run once more
+    /// Coarse input (#1797): the extraction needs mesh edges well below TargetEdgeLength. When Field and Frames are both null, a closed input
+    /// whose run gives no face or a result with a boundary (eg the long triangles of a cap fan or of a Boolean result) is run once more on a copy
+    /// refined by midpoint splits to edges of at most half the target. A supplied Field or Frames belongs to the input mesh and prevents the retry.
+    /// If that run reports NoFaces on a closed input, use a finer mesh or leave both Field and Frames null to allow the retry. A closed input
+    /// whose result still has a boundary reports NoFaces. So Success on a closed input means a closed result.
+    /// An open input (#2063) whose run gives no face, or faces that cover less than 0.9 of a component of it, is run once more
     /// the same way (the run that covers more is kept); if the faces cover less than MinOpenCoverage of its total area, the status is NoFaces.
     /// So Success on an open input means faces over at least half of it (a small component may stay uncovered). An
     /// input whose first run is closed, and an open input whose first run covers it, are not refined (the same result bit for bit as before).
@@ -101,7 +103,7 @@ namespace gs
         /// <summary>
         /// optional: a computed cross field of Mesh or of a copy of it. One that was not computed successfully is FieldFailed; one whose mesh
         /// has other vertex ids or other triangles (ids and vertex indices), or no mesh, is InvalidInput. The positions are not compared: a
-        /// copy with moved vertices carries the field
+        /// copy with moved vertices carries the field. A supplied field disables the refined-copy retry for coarse inputs (#1797).
         /// </summary>
         public CrossField Field;
         /// <summary> the edge length of the quads </summary>
@@ -166,7 +168,7 @@ namespace gs
         /// <summary>
         /// optional: an IntegrableFrames for its solver settings (Iterations, Damping, BoundarySpacingWeight, SizeWeight, ...); the remesher sets
         /// its Mesh, Field, TargetEdgeLength, UseRotation (from SizeAdaptation) and SizeFunction and computes it, so after Compute() it holds
-        /// the spacing, the rotation and the curl
+        /// the spacing, the rotation and the curl. A supplied Frames instance disables the refined-copy retry for coarse inputs (#1797).
         /// </summary>
         public IntegrableFrames Frames;
         /// <summary> the size field is applied only if the curl (IntegrableFrames.CurlAfter) is at most (1 - this) times CurlBefore </summary>
@@ -347,7 +349,8 @@ namespace gs
             bool closed = caller.IsClosed();
             ComputeStages();
             // (#2063: an open input whose faces do not cover it, the same cause, is run once more the same way)
-            bool guarded = ClosedOutputGuard && Field == null && Frames == null;
+            bool suppliedFieldOrFrames = Field != null || Frames != null;
+            bool guarded = ClosedOutputGuard && !suppliedFieldOrFrames;
             // (the first run's coverage: the least over the components, the retry's trigger, and the total, the status's)
             double firstLeast = 0, firstTotal = 0;
             if (guarded && !closed && Status == QuadRemeshStatus.Success) firstLeast = Coverage(Result, caller, out firstTotal);
@@ -394,8 +397,11 @@ namespace gs
             }
             // the backstop: a closed input whose result has a boundary (a dropped face or another hole) is not a success
             if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && closed && HasBoundary(Result))
-                return Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up ("
+                Fail(QuadRemeshStatus.NoFaces, "the input is closed but the extracted faces do not close up ("
                     + PolyMeshMetrics.Compute(Result).BoundaryVertices + " boundary vertices, DroppedFaces " + DroppedFaces + "); Result is the open mesh");
+            if (ClosedOutputGuard && closed && Status == QuadRemeshStatus.NoFaces && suppliedFieldOrFrames)
+                Error += ". The input may be too coarse, and a supplied Field or Frames prevents refinement because it belongs to the input mesh. "
+                    + "Use a finer mesh, or set Field and Frames to null so the remesher can refine a copy (#1797).";
             // and an open input whose faces cover less than MinOpenCoverage of its total area (#2063; not per component: a small component, eg
             // a scan's debris island or a narrow strip below the lattice size, may stay uncovered while the rest is remeshed)
             if (ClosedOutputGuard && Status == QuadRemeshStatus.Success && !closed) {

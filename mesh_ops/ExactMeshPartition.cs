@@ -144,8 +144,16 @@ namespace g3
         /// <summary>When true (default), absorbs sub-resolution defect cells (<c>shared = 3</c>, inverted shells, or when <see cref="SafeRounding"/> is true, remaining degenerate/crossing sheets) with certified exact thickness <c>&lt;= 4 * ulp(cellMaxAbs)</c>.</summary>
         public bool AbsorbThinCells { get; set; } = true;
 
-        /// <summary>Maximum allowed rounding displacement as a fraction of the largest connected component's diagonal (default <c>1e-5</c>).</summary>
+        /// <summary>Maximum allowed rounding displacement as a fraction of each connected component's diagonal (default <c>1e-5</c>).</summary>
         public double RoundingMaxDisplacement { get; set; } = 1e-5;
+
+        /// <summary>
+        /// Optional deterministic counted work cap on Policy R2 candidate vertex evaluations per defect vertex per pass
+        /// (<c>0</c> = unlimited, default; must be <c>&gt;= 0</c>). Never wall-clock timed; cap hits are reported in
+        /// <see cref="Counts"/> under <c>"partition_r2_work_cap_hits"</c>, and total evaluated candidates under
+        /// <c>"partition_r2_candidates"</c>.
+        /// </summary>
+        public int MaxRoundingCandidatesPerVertex { get; set; } = 0;
 
         /// <summary>When true, populates <see cref="ResultProvenance"/> aligned with <see cref="Complex"/> triangle IDs.</summary>
         public bool TrackFaceProvenance { get; set; } = false;
@@ -205,6 +213,7 @@ namespace g3
         string lastStage1FailureReason;
         List<int> lastInvertedMaterials;
         List<AxisAlignedBox3d> lastInvertedShellBoxes;
+        Dictionary<int, double> lastExactPtBound;
         List<DefectSheetBox> lastDefectSheetBoxes;
 
         /// <summary>Creates a partition over a list of closed solid meshes.</summary>
@@ -448,6 +457,7 @@ namespace g3
             lastStage1FailureReason = null;
             lastInvertedMaterials = null;
             lastInvertedShellBoxes = null;
+            lastExactPtBound = null;
             lastDefectSheetBoxes = null;
         }
 
@@ -469,6 +479,8 @@ namespace g3
                 return fail(PartitionStatus.InvalidInput, "MaxPieces must be >= 0");
             if (!is_finite(RoundingMaxDisplacement) || RoundingMaxDisplacement < 0)
                 return fail(PartitionStatus.InvalidInput, "RoundingMaxDisplacement must be finite and >= 0");
+            if (MaxRoundingCandidatesPerVertex < 0)
+                return fail(PartitionStatus.InvalidInput, "MaxRoundingCandidatesPerVertex must be >= 0");
             if (Rule != PartitionMaterialRule.LowestIndexWins && Rule != PartitionMaterialRule.HighestIndexWins
                 && Rule != PartitionMaterialRule.ExactOccupancyMask && Rule != PartitionMaterialRule.Custom)
                 return fail(PartitionStatus.InvalidInput, "Rule is not a defined PartitionMaterialRule value");
@@ -661,6 +673,14 @@ namespace g3
             ExactMaterialVolumes = compute_exact_material_volumes(arr, keptPieces);
 
             // 5. Outer loop: per-sheet simplify -> Stage 1 -> Global audit -> Stage 2 Policy R2 -> optional shared=3 thin-cell absorption.
+            PhaseMilliseconds["stage1"] = 0;
+            PhaseMilliseconds["audit"] = 0;
+            PhaseMilliseconds["policy_r2"] = 0;
+            PhaseMilliseconds["absorption"] = 0;
+            Counts["partition_r2_candidates"] = 0;
+            Counts["partition_r2_work_cap_hits"] = 0;
+            var lapMs = new Dictionary<string, long>();
+            var lapBytes = new Dictionary<string, long>();
             var absorbedList = new List<int>();
             ExactMeshCells unroundedCells = null;
             int[] unroundedCellMat = null;
@@ -718,6 +738,7 @@ namespace g3
                 bool hasDefectSheets = lastDefectSheetBoxes != null && lastDefectSheetBoxes.Count > 0;
                 bool absorbedAny = false;
                 if (AbsorbThinCells && (lastStage1FailureReason is null) && (sharedThreeHits.Count > 0 || hasInverted || hasDefectSheets) && absorbIter < maxAbsorbIter) {
+                    var absorbClock = new PhaseClock(lapMs, lapBytes);
                     if (unroundedCells == null) {
                         // Build persistent cell topology once from the initial unrounded partition so AbsorbedCells IDs stay unique and stable.
                         var cellTris = new List<Index3i>(keptPieces.Count);
@@ -736,7 +757,7 @@ namespace g3
                     }
 
                     absorbedAny = try_absorb_thin_defect_cells(
-                        arr, keptPieces, unroundedCells, unroundedCellMat, finalPos, maxBound,
+                        arr, keptPieces, unroundedCells, unroundedCellMat, finalPos,
                         sharedThreeHits, lastInvertedMaterials, lastInvertedShellBoxes, lastDefectSheetBoxes,
                         absorbedList, out List<KeptPiece> nextKept);
 
@@ -756,8 +777,12 @@ namespace g3
                             unroundedFront[kp.OrigPieceIdx] = kp.FrontMat;
                             unroundedFlip[kp.OrigPieceIdx] = kp.Flipped;
                         }
+                        absorbClock.Lap("absorption");
+                        add_phase_ms("absorption", lapMs["absorption"]);
                         continue;
                     }
+                    absorbClock.Lap("absorption");
+                    add_phase_ms("absorption", lapMs["absorption"]);
                 }
 
                 // Unresolvable defects remain: build self-contained 3D SharedThreeWitnesses deterministically.
@@ -1184,6 +1209,7 @@ namespace g3
             lastStage1FailureReason = null;
             lastInvertedMaterials = new List<int>();
             lastInvertedShellBoxes = new List<AxisAlignedBox3d>();
+            lastExactPtBound = null;
             lastDefectSheetBoxes = new List<DefectSheetBox>();
 
             // Group kept pieces by sorted (BackMat, FrontMat) sheet keys.
@@ -1309,7 +1335,7 @@ namespace g3
                 sheetGlobalTris[s] = gTris;
             }
 
-            // Compute connected components of the whole complex for unified maxCompDiag and compMaxAbs (§3.3 reqs 2 & 4).
+            // Compute connected components of the whole complex for per-component compDiag and compMaxAbs (§3.3 reqs 2 & 4).
             var compParent = new int[nGlobal];
             for (int g = 0; g < nGlobal; ++g) compParent[g] = g;
             for (int s = 0; s < numSheets; ++s) {
@@ -1340,15 +1366,20 @@ namespace g3
                 double ma = MathUtil.MaxExact(Math.Abs(p.x), MathUtil.MaxExact(Math.Abs(p.y), Math.Abs(p.z)));
                 if (ma > compMaxAbs[c]) compMaxAbs[c] = ma;
             }
-            double maxCompDiag = 0;
+            // Compute per-component bounding boxes, compMaxAbs, compDiag, and per-point D2 bounds (§3.3 reqs 2 & 4).
+            var compDiag = new double[numComps];
+            var compD2 = new double[numComps];
             for (int c = 0; c < numComps; ++c) {
                 double d = box_diag(compBox[c]);
-                if (d > maxCompDiag) maxCompDiag = d;
-            }
-            for (int c = 0; c < numComps; ++c) {
-                double d2 = MathUtil.MaxExact(RoundingMaxDisplacement * maxCompDiag, 256.0 * ulp_exact(compMaxAbs[c]));
+                compDiag[c] = d;
+                double rel = is_finite(d) ? RoundingMaxDisplacement * d : 0.0;
+                double d2 = MathUtil.MaxExact(rel, 256.0 * ulp_exact(compMaxAbs[c]));
+                compD2[c] = d2;
                 if (d2 > maxBound) maxBound = d2;
             }
+            lastExactPtBound = new Dictionary<int, double>(nGlobal);
+            for (int g = 0; g < nGlobal; ++g)
+                lastExactPtBound[usedPts[g]] = compD2[vertComp[g]];
 
             // Build flat global triangle / vertex arrays (with Stage 1 per-sheet repair when SafeRounding == true).
             var workPosList = new List<Vector3d>(nGlobal);
@@ -1365,6 +1396,10 @@ namespace g3
             var allSheets = new List<int>();
             var allProv = TrackFaceProvenance ? new List<TriangleProvenance>() : null;
 
+            var phaseLapMs = new Dictionary<string, long>();
+            var phaseLapBytes = new Dictionary<string, long>();
+            var stageClock = new PhaseClock(phaseLapMs, phaseLapBytes);
+
             if (!SafeRounding) {
                 for (int s = 0; s < numSheets; ++s) {
                     var gTris = sheetGlobalTris[s];
@@ -1376,7 +1411,10 @@ namespace g3
                     }
                 }
             } else {
-                // Stage 1: Per-sheet manifold decomposition + MeshRoundingRepair with FixedHard = true (§3.3 req 2).
+                // Stage 1: Per-(sheet, component) manifold decomposition + MeshRoundingRepair with FixedHard = true (§3.3 req 2).
+                var sheetComps = new List<int>();
+                var compSlot = new int[numComps];
+                for (int c = 0; c < numComps; ++c) compSlot[c] = -1;
                 for (int s = 0; s < numSheets; ++s) {
                     if (Cancellation.IsCancellationRequested)
                         return cancelled();
@@ -1385,116 +1423,159 @@ namespace g3
                     if (gTris.Count == 0)
                         continue;
 
-                    DMesh3 sheetMesh = build_manifold_sheet_mesh(
-                        arr, sheetExactTris[s], gTris, origPos, isSeam,
-                        out List<int> localToGlobal, out bool[] localFixed, out int[] localTriToInputIdx);
-
-                    // Compute sheet's largest connected component diagonal for Stage 1 relative-term alignment.
-                    double sheetDiag = largest_component_diag(sheetMesh);
-
-                    Index3i[] beforeTris = null;
-                    TriangleProvenance[] beforeProv = null;
-                    int maxSheetT = sheetMesh.MaxTriangleID;
-                    if (TrackFaceProvenance) {
-                        beforeTris = new Index3i[maxSheetT];
-                        beforeProv = new TriangleProvenance[maxSheetT];
-                        for (int tid = 0; tid < maxSheetT; ++tid) {
-                            beforeTris[tid] = new Index3i(-1, -1, -1);
-                            beforeProv[tid] = TriangleProvenance.None;
-                        }
-                        for (int tid = 0; tid < maxSheetT; ++tid) {
-                            if (!sheetMesh.IsTriangle(tid)) continue;
-                            beforeTris[tid] = sheetMesh.GetTriangle(tid);
-                            int srcIdx = localTriToInputIdx[tid];
-                            beforeProv[tid] = provenance_of(arr, sheetSources[s][srcIdx], sheetFlipped[s][srcIdx]);
+                    sheetComps.Clear();
+                    for (int i = 0; i < gTris.Count; ++i) {
+                        int c = vertComp[gTris[i].a];
+                        if (compSlot[c] < 0) {
+                            compSlot[c] = sheetComps.Count;
+                            sheetComps.Add(c);
                         }
                     }
-
-                    bool[] fixedArr = localFixed;
-                    var repair = new MeshRoundingRepair(sheetMesh) {
-                        SharedPositionsTouch = true,
-                        FixedHard = true,
-                        FixedVertexF = (lv) => lv >= 0 && lv < fixedArr.Length && fixedArr[lv],
-                        UlpFactor = 256
-                    };
-                    if (RoundingMaxDisplacement == 0 || maxCompDiag == 0) {
-                        repair.MaxDisplacement = 0;
-                        repair.AbsoluteTolerance = 0;
-                    } else if (sheetDiag > 0 && is_finite(maxCompDiag)) {
-                        double scaledDisp = RoundingMaxDisplacement * (maxCompDiag / sheetDiag);
-                        if (is_finite(scaledDisp)) {
-                            repair.MaxDisplacement = scaledDisp;
-                            repair.AbsoluteTolerance = 0;
-                        } else {
-                            repair.MaxDisplacement = 0;
-                            repair.AbsoluteTolerance = RoundingMaxDisplacement * maxCompDiag;
+                    bool splitByComp = sheetComps.Count > 1;
+                    List<Index3i>[] bucketExact = null;
+                    List<Index3i>[] bucketGlobal = null;
+                    List<int>[] bucketSrc = null;
+                    if (splitByComp) {
+                        int kComps = sheetComps.Count;
+                        bucketExact = new List<Index3i>[kComps];
+                        bucketGlobal = new List<Index3i>[kComps];
+                        bucketSrc = new List<int>[kComps];
+                        for (int ci = 0; ci < kComps; ++ci) {
+                            bucketExact[ci] = new List<Index3i>();
+                            bucketGlobal[ci] = new List<Index3i>();
+                            bucketSrc[ci] = new List<int>();
                         }
-                    } else {
-                        repair.MaxDisplacement = 0;
-                        repair.AbsoluteTolerance = is_finite(maxCompDiag) ? RoundingMaxDisplacement * maxCompDiag : 0;
+                        var fullExact = sheetExactTris[s];
+                        for (int i = 0; i < gTris.Count; ++i) {
+                            int slot = compSlot[vertComp[gTris[i].a]];
+                            bucketExact[slot].Add(fullExact[i]);
+                            bucketGlobal[slot].Add(gTris[i]);
+                            bucketSrc[slot].Add(i);
+                        }
                     }
-                    bool repairOk = repair.Apply();
-                    if (Cancellation.IsCancellationRequested)
-                        return cancelled();
-                    if (repair.OutsideRange) {
-                        lastStage1FailureReason = "Stage 1 MeshRoundingRepair did not run: coordinates outside supported range [2^-200, 2^200]";
-                        Counts["partition_outside_range"] = 1;
-                    } else if (repair.ScaleNotFinite) {
-                        lastStage1FailureReason = "Stage 1 MeshRoundingRepair did not run: non-finite component scale";
-                        Counts["partition_scale_not_finite"] = 1;
-                    } else if (!repairOk && !repair.IsClean && (lastStage1FailureReason is null)) {
-                        Counts["partition_stage1_unclean_sheets"] = Counts.TryGetValue("partition_stage1_unclean_sheets", out long curUnclean) ? curUnclean + 1 : 1;
-                    }
+                    for (int ci = 0; ci < sheetComps.Count; ++ci)
+                        compSlot[sheetComps[ci]] = -1;
 
-                    TriangleProvenance[] sheetProv = null;
-                    if (TrackFaceProvenance)
-                        sheetProv = ExactMeshBoolean.RederiveProvenance(sheetMesh, Inputs, beforeTris, beforeProv, repair.MaxLength);
+                    bool sheetHadUnclean = false;
+                    for (int ci = 0; ci < sheetComps.Count; ++ci) {
+                        int compId = sheetComps[ci];
+                        List<Index3i> subExactTris = splitByComp ? bucketExact[ci] : sheetExactTris[s];
+                        List<Index3i> subGlobalTris = splitByComp ? bucketGlobal[ci] : gTris;
+                        List<int> subSrcIdx = splitByComp ? bucketSrc[ci] : null;
 
-                    // Map repaired local vertices back to global vertex IDs (seam vertices keep exact shared globalVid;
-                    // interior vertices update workPosList or append newly created vertices from Stage 1 splits).
-                    var localToFinal = new int[sheetMesh.MaxVertexID];
-                    for (int lv = 0; lv < localToFinal.Length; ++lv)
-                        localToFinal[lv] = -1;
+                        DMesh3 sheetMesh = build_manifold_sheet_mesh(
+                            arr, subExactTris, subGlobalTris, origPos, isSeam,
+                            out List<int> localToGlobal, out bool[] localFixed, out int[] localTriToInputIdx);
 
-                    int afterMaxT = sheetMesh.MaxTriangleID;
-                    for (int tid = 0; tid < afterMaxT; ++tid) {
-                        if (!sheetMesh.IsTriangle(tid)) continue;
-                        Index3i t = sheetMesh.GetTriangle(tid);
-                        for (int k = 0; k < 3; ++k) {
-                            int lv = k == 0 ? t.a : (k == 1 ? t.b : t.c);
-                            if (localToFinal[lv] >= 0) continue;
-                            Vector3d pos = sheetMesh.GetVertex(lv);
-                            if (lv < localToGlobal.Count && localToGlobal[lv] >= 0) {
-                                int gv = localToGlobal[lv];
-                                if (lv < fixedArr.Length && fixedArr[lv]) {
-                                    // Fixed seam vertex: stays shared across all incident sheets.
-                                    localToFinal[lv] = gv;
-                                } else {
-                                    // Strictly interior vertex of sheet s: update its position in place.
-                                    workPosList[gv] = pos;
-                                    localToFinal[lv] = gv;
-                                }
-                            } else {
-                                // New interior vertex inserted by MeshRoundingRepair inside sheet s.
-                                int ngv = workPosList.Count;
-                                int compId = vertCompList[gTris[0].a];
-                                if (t.a < localToGlobal.Count && localToGlobal[t.a] >= 0) compId = vertCompList[localToGlobal[t.a]];
-                                else if (t.b < localToGlobal.Count && localToGlobal[t.b] >= 0) compId = vertCompList[localToGlobal[t.b]];
-                                else if (t.c < localToGlobal.Count && localToGlobal[t.c] >= 0) compId = vertCompList[localToGlobal[t.c]];
-                                workPosList.Add(pos);
-                                origPosList.Add(pos);
-                                vertCompList.Add(compId);
-                                isSeamList.Add(false);
-                                localToFinal[lv] = ngv;
+                        // Compute sub-sheet's largest connected component diagonal for Stage 1 relative-term alignment.
+                        double sheetDiag = largest_component_diag(sheetMesh);
+                        double cDiag = compDiag[compId];
+
+                        Index3i[] beforeTris = null;
+                        TriangleProvenance[] beforeProv = null;
+                        int maxSheetT = sheetMesh.MaxTriangleID;
+                        if (TrackFaceProvenance) {
+                            beforeTris = new Index3i[maxSheetT];
+                            beforeProv = new TriangleProvenance[maxSheetT];
+                            for (int tid = 0; tid < maxSheetT; ++tid) {
+                                beforeTris[tid] = new Index3i(-1, -1, -1);
+                                beforeProv[tid] = TriangleProvenance.None;
+                            }
+                            for (int tid = 0; tid < maxSheetT; ++tid) {
+                                if (!sheetMesh.IsTriangle(tid)) continue;
+                                beforeTris[tid] = sheetMesh.GetTriangle(tid);
+                                int localIdx = localTriToInputIdx[tid];
+                                int srcIdx = splitByComp ? subSrcIdx[localIdx] : localIdx;
+                                beforeProv[tid] = provenance_of(arr, sheetSources[s][srcIdx], sheetFlipped[s][srcIdx]);
                             }
                         }
-                        allTris.Add(new Index3i(localToFinal[t.a], localToFinal[t.b], localToFinal[t.c]));
-                        allSheets.Add(s);
+
+                        bool[] fixedArr = localFixed;
+                        var repair = new MeshRoundingRepair(sheetMesh) {
+                            SharedPositionsTouch = true,
+                            FixedHard = true,
+                            FixedVertexF = (lv) => lv >= 0 && lv < fixedArr.Length && fixedArr[lv],
+                            UlpFactor = 256
+                        };
+                        if (RoundingMaxDisplacement == 0 || cDiag == 0) {
+                            repair.MaxDisplacement = 0;
+                            repair.AbsoluteTolerance = 0;
+                        } else if (sheetDiag > 0 && is_finite(cDiag)) {
+                            double scaledDisp = RoundingMaxDisplacement * (cDiag / sheetDiag);
+                            if (is_finite(scaledDisp)) {
+                                repair.MaxDisplacement = scaledDisp;
+                                repair.AbsoluteTolerance = 0;
+                            } else {
+                                repair.MaxDisplacement = 0;
+                                repair.AbsoluteTolerance = RoundingMaxDisplacement * cDiag;
+                            }
+                        } else {
+                            repair.MaxDisplacement = 0;
+                            repair.AbsoluteTolerance = is_finite(cDiag) ? RoundingMaxDisplacement * cDiag : 0;
+                        }
+                        bool repairOk = repair.Apply();
+                        if (Cancellation.IsCancellationRequested)
+                            return cancelled();
+                        if (repair.OutsideRange) {
+                            lastStage1FailureReason = "Stage 1 MeshRoundingRepair did not run: coordinates outside supported range [2^-200, 2^200]";
+                            Counts["partition_outside_range"] = 1;
+                        } else if (repair.ScaleNotFinite) {
+                            lastStage1FailureReason = "Stage 1 MeshRoundingRepair did not run: non-finite component scale";
+                            Counts["partition_scale_not_finite"] = 1;
+                        } else if (!repairOk && !repair.IsClean) {
+                            sheetHadUnclean = true;
+                        }
+
+                        TriangleProvenance[] sheetProv = null;
                         if (TrackFaceProvenance)
-                            allProv.Add(sheetProv[tid]);
+                            sheetProv = ExactMeshBoolean.RederiveProvenance(sheetMesh, Inputs, beforeTris, beforeProv, repair.MaxLength);
+
+                        // Map repaired local vertices back to global vertex IDs (seam vertices keep exact shared globalVid;
+                        // interior vertices update workPosList or append newly created vertices from Stage 1 splits).
+                        var localToFinal = new int[sheetMesh.MaxVertexID];
+                        for (int lv = 0; lv < localToFinal.Length; ++lv)
+                            localToFinal[lv] = -1;
+
+                        int afterMaxT = sheetMesh.MaxTriangleID;
+                        for (int tid = 0; tid < afterMaxT; ++tid) {
+                            if (!sheetMesh.IsTriangle(tid)) continue;
+                            Index3i t = sheetMesh.GetTriangle(tid);
+                            for (int k = 0; k < 3; ++k) {
+                                int lv = k == 0 ? t.a : (k == 1 ? t.b : t.c);
+                                if (localToFinal[lv] >= 0) continue;
+                                Vector3d pos = sheetMesh.GetVertex(lv);
+                                if (lv < localToGlobal.Count && localToGlobal[lv] >= 0) {
+                                    int gv = localToGlobal[lv];
+                                    if (lv < fixedArr.Length && fixedArr[lv]) {
+                                        // Fixed seam vertex: stays shared across all incident sheets.
+                                        localToFinal[lv] = gv;
+                                    } else {
+                                        // Strictly interior vertex of sheet s: update its position in place.
+                                        workPosList[gv] = pos;
+                                        localToFinal[lv] = gv;
+                                    }
+                                } else {
+                                    // New interior vertex inserted by MeshRoundingRepair inside (sheet s, compId).
+                                    int ngv = workPosList.Count;
+                                    workPosList.Add(pos);
+                                    origPosList.Add(pos);
+                                    vertCompList.Add(compId);
+                                    isSeamList.Add(false);
+                                    localToFinal[lv] = ngv;
+                                }
+                            }
+                            allTris.Add(new Index3i(localToFinal[t.a], localToFinal[t.b], localToFinal[t.c]));
+                            allSheets.Add(s);
+                            if (TrackFaceProvenance)
+                                allProv.Add(sheetProv[tid]);
+                        }
                     }
+                    if (sheetHadUnclean && (lastStage1FailureReason is null))
+                        Counts["partition_stage1_unclean_sheets"] = Counts.TryGetValue("partition_stage1_unclean_sheets", out long curUnclean) ? curUnclean + 1 : 1;
                 }
             }
+            stageClock.Lap("stage1");
+            add_phase_ms("stage1", phaseLapMs["stage1"]);
 
             Vector3d[] workPos = workPosList.ToArray();
             Vector3d[] baseOrigPos = origPosList.ToArray();
@@ -1506,7 +1587,9 @@ namespace g3
             // Global Exact Audit (§3.3 req 3).
             List<int> degenTris;
             List<Index2i> crossingPairs;
-            audit_global(workPos, trisArr, sheetsArr, sheetKeys, maxCompDiag, out degenTris, out crossingPairs, out sharedThreeHits);
+            audit_global(workPos, trisArr, sheetsArr, sheetKeys, vComp, compDiag, out degenTris, out crossingPairs, out sharedThreeHits);
+            stageClock.Lap("audit");
+            add_phase_ms("audit", phaseLapMs["audit"]);
 
             // If Stage 1 could not run (OutsideRange / ScaleNotFinite), never report clean or run Policy R2 on out-of-range coordinates.
             if (!(lastStage1FailureReason is null)) {
@@ -1520,15 +1603,19 @@ namespace g3
 
             // Stage 2: Policy R2 coupled seam-vertex moves + coupled junction-edge collapse (§3.3 req 4).
             if (SafeRounding && (degenTris.Count > 0 || crossingPairs.Count > 0)) {
-                run_policy_r2(workPos, baseOrigPos, vComp, compMaxAbs, maxCompDiag,
+                run_policy_r2(workPos, baseOrigPos, vComp, compMaxAbs, compDiag,
                     ref trisArr, ref sheetsArr, ref provArr, sheetKeys,
                     ref degenTris, ref crossingPairs, ref sharedThreeHits);
+                stageClock.Lap("policy_r2");
+                add_phase_ms("policy_r2", phaseLapMs["policy_r2"]);
                 if (Cancellation.IsCancellationRequested)
                     return cancelled();
             }
 
             // Exact post-rounding orientation audit (B1) on the final rounded coordinates.
             audit_rounded_orientations(workPos, trisArr, sheetsArr, sheetKeys, out lastInvertedMaterials, out lastInvertedShellBoxes);
+            stageClock.Lap("audit");
+            add_phase_ms("audit", phaseLapMs["audit"]);
 
             // Collect sheet keys + bounding boxes for remaining degenerate triangles and crossing pairs (#2077).
             // Guarded by SafeRounding so SafeRounding=false never triggers Step 3 defect-sheet absorption even if
@@ -1558,6 +1645,20 @@ namespace g3
             box.Contain(pos[t.b]);
             box.Contain(pos[t.c]);
             list.Add(new DefectSheetBox { Sheet = sheetKeys[sheets[ti]], Box = box });
+        }
+
+        void add_phase_ms(string name, long deltaMs)
+        {
+            long cur;
+            PhaseMilliseconds.TryGetValue(name, out cur);
+            PhaseMilliseconds[name] = cur + deltaMs;
+        }
+
+        void inc_count(string name, long delta = 1)
+        {
+            long cur;
+            Counts.TryGetValue(name, out cur);
+            Counts[name] = cur + delta;
         }
 
         static void mark_vert_sheet(int[] firstSheet, bool[] isSeam, int gv, int s)
@@ -1763,7 +1864,7 @@ namespace g3
 
         // Builds a TriangleBoxTree where each triangle's box around origPos (and current workPos) is padded by the
         // maximum Policy R2 displacement bound D2 of its three vertices so vertex moves within D2 need zero tree rebuilds.
-        TriangleBoxTree build_padded_tri_tree(Vector3d[] workPos, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double maxCompDiag, Index3i[] tris)
+        TriangleBoxTree build_padded_tri_tree(Vector3d[] workPos, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double[] compDiag, Index3i[] tris)
         {
             var boxes = new List<AxisAlignedBox3d>(tris.Length);
             for (int i = 0; i < tris.Length; ++i) {
@@ -1774,9 +1875,9 @@ namespace g3
                 b.Contain(workPos[t.a]);
                 b.Contain(workPos[t.b]);
                 b.Contain(workPos[t.c]);
-                double dA = vert_d2_bound(t.a, vComp, compMaxAbs, maxCompDiag);
-                double dB = vert_d2_bound(t.b, vComp, compMaxAbs, maxCompDiag);
-                double dC = vert_d2_bound(t.c, vComp, compMaxAbs, maxCompDiag);
+                double dA = vert_d2_bound(t.a, vComp, compMaxAbs, compDiag);
+                double dB = vert_d2_bound(t.b, vComp, compMaxAbs, compDiag);
+                double dC = vert_d2_bound(t.c, vComp, compMaxAbs, compDiag);
                 double pad = MathUtil.MaxExact(dA, MathUtil.MaxExact(dB, dC));
                 if (pad > 0 && is_finite(pad))
                     b = expand_box(b, pad);
@@ -1806,12 +1907,14 @@ namespace g3
                 && p.z >= b.Min.z && p.z <= b.Max.z;
         }
 
-        double vert_d2_bound(int v, int[] vComp, double[] compMaxAbs, double maxCompDiag)
+        double vert_d2_bound(int v, int[] vComp, double[] compMaxAbs, double[] compDiag)
         {
-            double rel = (RoundingMaxDisplacement > 0 && maxCompDiag > 0 && is_finite(maxCompDiag))
-                ? RoundingMaxDisplacement * maxCompDiag
+            int c = vComp[v];
+            double d = compDiag[c];
+            double rel = (RoundingMaxDisplacement > 0 && d > 0 && is_finite(d))
+                ? RoundingMaxDisplacement * d
                 : 0.0;
-            return MathUtil.MaxExact(rel, 256.0 * ulp_exact(compMaxAbs[vComp[v]]));
+            return MathUtil.MaxExact(rel, 256.0 * ulp_exact(compMaxAbs[c]));
         }
 
         // Certified hard cap ||cand - orig||_exact <= cap via outward-rounded ExactInterval (power-of-two rescaled on extreme scales).
@@ -1855,15 +1958,15 @@ namespace g3
             return sdist2.Hi <= scap2.Lo;
         }
 
-        bool within_orig_bounds(int v, Vector3d cand, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double maxCompDiag, List<int>[] mergedVerts)
+        bool within_orig_bounds(int v, Vector3d cand, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double[] compDiag, List<int>[] mergedVerts)
         {
-            if (!within_hard_cap(cand, origPos[v], vert_d2_bound(v, vComp, compMaxAbs, maxCompDiag)))
+            if (!within_hard_cap(cand, origPos[v], vert_d2_bound(v, vComp, compMaxAbs, compDiag)))
                 return false;
             List<int> extras = mergedVerts[v];
             if (extras != null) {
                 for (int i = 0; i < extras.Count; ++i) {
                     int u = extras[i];
-                    if (!within_hard_cap(cand, origPos[u], vert_d2_bound(u, vComp, compMaxAbs, maxCompDiag)))
+                    if (!within_hard_cap(cand, origPos[u], vert_d2_bound(u, vComp, compMaxAbs, compDiag)))
                         return false;
                 }
             }
@@ -1878,24 +1981,16 @@ namespace g3
             s0 = a; s1 = b; s2 = c;
         }
 
-        static bool is_degenerate_tri(Vector3d a, Vector3d b, Vector3d c, double maxCompDiag)
+        static bool is_degenerate_tri(Vector3d a, Vector3d b, Vector3d c, double compDiag)
         {
             var tri = new Triangle3d(a, b, c);
             if (ExactTriangleIntersection.IsDegenerate(ref tri))
                 return true;
-            if (maxCompDiag > 0 && is_finite(maxCompDiag)) {
-                int shift = -ExactMeshBoolean.ilogb_pos(maxCompDiag);
-                Vector3d ab = scale_vec_pow2(b - a, shift);
-                Vector3d ac = scale_vec_pow2(c - a, shift);
-                double sDiag = ExactMeshBoolean.ldexp_exact(maxCompDiag, shift);
-                if (0.5 * ab.Cross(ac).Length < 1e-12 * sDiag * sDiag)
-                    return true;
-            }
-            return false;
+            return is_area_degenerate_tri(a, b, c, compDiag);
         }
 
         static void audit_global(
-            Vector3d[] pos, Index3i[] tris, int[] sheets, List<Index2i> sheetKeys, double maxCompDiag,
+            Vector3d[] pos, Index3i[] tris, int[] sheets, List<Index2i> sheetKeys, int[] vComp, double[] compDiag,
             out List<int> degenTris, out List<Index2i> crossingPairs, out List<SharedThreeHit> sharedThreeHits)
         {
             int nT = tris.Length;
@@ -1911,7 +2006,7 @@ namespace g3
                 var tri = new Triangle3d(pos[t.a], pos[t.b], pos[t.c]);
                 bool exactDeg = t.a == t.b || t.b == t.c || t.c == t.a || ExactTriangleIntersection.IsDegenerate(ref tri);
                 isExactDegen[i] = exactDeg;
-                if (exactDeg || is_degenerate_tri(pos[t.a], pos[t.b], pos[t.c], maxCompDiag))
+                if (exactDeg || is_degenerate_tri(pos[t.a], pos[t.b], pos[t.c], compDiag[vComp[t.a]]))
                     degenTris.Add(i);
                 int s0, s1, s2;
                 sort3(t.a, t.b, t.c, out s0, out s1, out s2);
@@ -1961,7 +2056,7 @@ namespace g3
                     // Skip shared=3 pairs (already recorded in sharedThreeHits).
                     if (shares_all_three(ti, tj)) continue;
                     var triB = new Triangle3d(pos[tj.a], pos[tj.b], pos[tj.c]);
-                    if (ExactTriangleIntersection.IntersectsBeyondShared(ti, ref triA, tj, ref triB))
+                    if (TriangleTriangleFilter.IntersectsBeyondShared(ti, ref triA, tj, ref triB))
                         crossingPairs.Add(new Index2i(i, j));
                 }
             }
@@ -2272,7 +2367,7 @@ namespace g3
 
         // Stage 2: Policy R2 coupled seam-vertex moves + coupled short junction-edge collapse (§3.3 req 4).
         void run_policy_r2(
-            Vector3d[] workPos, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double maxCompDiag,
+            Vector3d[] workPos, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double[] compDiag,
             ref Index3i[] tris, ref int[] sheets, ref TriangleProvenance[] prov, List<Index2i> sheetKeys,
             ref List<int> degenTris, ref List<Index2i> crossingPairs, ref List<SharedThreeHit> sharedThreeHits)
         {
@@ -2280,10 +2375,17 @@ namespace g3
             List<int>[] vertTris = build_vert_tris(nV, tris);
             var mergedVerts = new List<int>[nV];
             // Single O(F log F) padded tree covers all vertex moves within D2(v) with zero per-vertex rebuilds (§3.3 req 3).
-            TriangleBoxTree tree = build_padded_tri_tree(workPos, origPos, vComp, compMaxAbs, maxCompDiag, tris);
+            TriangleBoxTree tree = build_padded_tri_tree(workPos, origPos, vComp, compMaxAbs, compDiag, tris);
             var queryBuf = new List<int>(64);
             var defectVerts = new List<int>();
             var defectVertSet = new bool[nV];
+
+            var nearbyIdxBuf = new List<Index3i>(64);
+            var nearbyTriBuf = new List<Triangle3d>(64);
+            var nearbyBoxBuf = new List<AxisAlignedBox3d>(64);
+            var incTriBuf = new List<Triangle3d>(16);
+            var incBoxBuf = new List<AxisAlignedBox3d>(16);
+            var incExactDegBuf = new List<bool>(16);
 
             for (int pass = 0; pass < 4; ++pass) {
                 if (Cancellation.IsCancellationRequested)
@@ -2317,17 +2419,58 @@ namespace g3
                     if (incident == null || incident.Count == 0)
                         continue;
 
-                    int curDef = count_local_defects(v, incident, workPos, tris, tree, queryBuf, maxCompDiag, int.MaxValue);
-                    if (curDef == 0)
-                        continue;
-
-                    double d2 = vert_d2_bound(v, vComp, compMaxAbs, maxCompDiag);
+                    double cDiag = compDiag[vComp[v]];
+                    double d2 = vert_d2_bound(v, vComp, compMaxAbs, compDiag);
                     Vector3d oPos = origPos[v];
                     Vector3d curPos = workPos[v];
+
+                    // Query the padded tree once for the full D2-expanded 1-ring box of v and precompute fixed
+                    // non-incident triangle boxes/degeneracies (100% invariant while only v moves).
+                    var maxRingBox = new AxisAlignedBox3d(curPos);
+                    if (d2 > 0 && is_finite(d2)) {
+                        AxisAlignedBox3d d2Box = expand_box(new AxisAlignedBox3d(oPos), d2);
+                        maxRingBox.Contain(d2Box.Min);
+                        maxRingBox.Contain(d2Box.Max);
+                    }
+                    for (int k = 0; k < incident.Count; ++k) {
+                        Index3i t = tris[incident[k]];
+                        maxRingBox.Contain(workPos[t.a]);
+                        maxRingBox.Contain(workPos[t.b]);
+                        maxRingBox.Contain(workPos[t.c]);
+                    }
+                    queryBuf.Clear();
+                    tree.Query(maxRingBox, queryBuf);
+                    nearbyIdxBuf.Clear();
+                    nearbyTriBuf.Clear();
+                    nearbyBoxBuf.Clear();
+                    for (int q = 0; q < queryBuf.Count; ++q) {
+                        Index3i tB = tris[queryBuf[q]];
+                        if (tB.a == v || tB.b == v || tB.c == v)
+                            continue;
+                        var triB = new Triangle3d(workPos[tB.a], workPos[tB.b], workPos[tB.c]);
+                        if (ExactTriangleIntersection.IsDegenerate(ref triB))
+                            continue;
+                        var boxB = new AxisAlignedBox3d(triB.V0);
+                        boxB.Contain(triB.V1);
+                        boxB.Contain(triB.V2);
+                        nearbyIdxBuf.Add(tB);
+                        nearbyTriBuf.Add(triB);
+                        nearbyBoxBuf.Add(boxB);
+                    }
+
+                    // Exact lower bound on local defects at v: shared=3 face groups and duplicate-index triangles
+                    // depend only on vertex IDs and cannot be eliminated by any move of v in R^3.
+                    int defectFloor = compute_incident_defect_floor(incident, tris);
+
+                    int curDef = count_local_defects(incident, workPos, tris, nearbyIdxBuf, nearbyTriBuf, nearbyBoxBuf,
+                        incTriBuf, incBoxBuf, incExactDegBuf, cDiag, int.MaxValue);
+                    if (curDef <= defectFloor)
+                        continue;
+
                     double maxAbsCoord = MathUtil.MaxExact(Math.Abs(oPos.x), MathUtil.MaxExact(Math.Abs(oPos.y), Math.Abs(oPos.z)));
                     double baseStep = ulp_exact(maxAbsCoord);
-                    if (maxCompDiag > 0 && is_finite(maxCompDiag)) {
-                        double diagStep = ExactMeshBoolean.ldexp_exact(1.0, ExactMeshBoolean.ilogb_pos(maxCompDiag) - 52);
+                    if (cDiag > 0 && is_finite(cDiag)) {
+                        double diagStep = ExactMeshBoolean.ldexp_exact(1.0, ExactMeshBoolean.ilogb_pos(cDiag) - 52);
                         if (diagStep > baseStep) baseStep = diagStep;
                     }
                     if (!(baseStep > 0) || !is_finite(baseStep))
@@ -2335,30 +2478,40 @@ namespace g3
 
                     int bestDef = curDef;
                     Vector3d bestPos = curPos;
+                    int vertCandCount = 0;
+                    int candCap = MaxRoundingCandidatesPerVertex;
 
                     // Power-of-two scale-invariant step ladder up to d2.
                     double step = baseStep;
                     for (int sIdx = 0; sIdx < 48 && step <= d2; ++sIdx) {
-                        bool cleared = false;
+                        bool done = false;
                         for (int di = 0; di < Directions26.Length; ++di) {
                             Vector3d dir = Directions26[di];
                             Vector3d cand = new Vector3d(curPos.x + dir.x * step, curPos.y + dir.y * step, curPos.z + dir.z * step);
                             if (cand.x == curPos.x && cand.y == curPos.y && cand.z == curPos.z)
                                 continue;
-                            if (!is_finite_vec(cand) || !within_orig_bounds(v, cand, origPos, vComp, compMaxAbs, maxCompDiag, mergedVerts))
+                            if (!is_finite_vec(cand) || !within_orig_bounds(v, cand, origPos, vComp, compMaxAbs, compDiag, mergedVerts))
                                 continue;
+                            if (candCap > 0 && vertCandCount >= candCap) {
+                                inc_count("partition_r2_work_cap_hits");
+                                done = true;
+                                break;
+                            }
+                            vertCandCount++;
+                            inc_count("partition_r2_candidates");
                             workPos[v] = cand;
-                            int cDef = count_local_defects(v, incident, workPos, tris, tree, queryBuf, maxCompDiag, bestDef);
+                            int cDef = count_local_defects(incident, workPos, tris, nearbyIdxBuf, nearbyTriBuf, nearbyBoxBuf,
+                                incTriBuf, incBoxBuf, incExactDegBuf, cDiag, bestDef);
                             if (cDef < bestDef) {
                                 bestDef = cDef;
                                 bestPos = cand;
-                                if (bestDef == 0) {
-                                    cleared = true;
+                                if (bestDef <= defectFloor) {
+                                    done = true;
                                     break;
                                 }
                             }
                         }
-                        if (cleared) break;
+                        if (done) break;
                         double nextStep = ExactMeshBoolean.ldexp_exact(step, 1);
                         if (nextStep <= step || !is_finite(nextStep)) break;
                         step = nextStep;
@@ -2372,18 +2525,52 @@ namespace g3
                 // If degenerate slivers still remain on short junction edges (<= d2), drain valid coupled junction-edge
                 // collapses across all incident sheets via an in-place local worklist (strict per-sheet manifold link
                 // condition + global exact non-intersection; O(deg) per collapse, single array/tree compaction at end).
-                if (degenTris.Count > 0 && maxCompDiag > 0 && is_finite(maxCompDiag)) {
-                    if (try_coupled_edge_collapse(workPos, origPos, vComp, compMaxAbs, maxCompDiag,
+                if (degenTris.Count > 0) {
+                    if (try_coupled_edge_collapse(workPos, origPos, vComp, compMaxAbs, compDiag,
                         mergedVerts, ref tris, ref sheets, ref prov, degenTris, ref vertTris, ref tree, queryBuf))
                         anyMoved = true;
                 }
 
-                audit_global(workPos, tris, sheets, sheetKeys, maxCompDiag, out degenTris, out crossingPairs, out sharedThreeHits);
+                audit_global(workPos, tris, sheets, sheetKeys, vComp, compDiag, out degenTris, out crossingPairs, out sharedThreeHits);
                 if (degenTris.Count == 0 && crossingPairs.Count == 0)
                     return;
                 if (!anyMoved)
                     return;
             }
+        }
+
+        internal static int compute_incident_defect_floor(List<int> incident, Index3i[] tris)
+        {
+            int n = incident.Count;
+            int floor = 0;
+            var counted = new bool[n];
+            for (int k = 0; k < n; ++k) {
+                if (counted[k]) continue;
+                Index3i tA = tris[incident[k]];
+                if (tA.a == tA.b || tA.b == tA.c || tA.c == tA.a) {
+                    counted[k] = true;
+                    floor++;
+                    continue;
+                }
+                int groupSize = 1;
+                for (int k2 = k + 1; k2 < n; ++k2) {
+                    if (counted[k2]) continue;
+                    Index3i tB = tris[incident[k2]];
+                    if (tB.a == tB.b || tB.b == tB.c || tB.c == tB.a) continue;
+                    if (shares_all_three(tA, tB)) {
+                        counted[k2] = true;
+                        groupSize++;
+                    }
+                }
+                if (groupSize >= 2) {
+                    // For a group of m >= 2 incident triangles sharing the same 3 vertex IDs:
+                    // if non-exact-degenerate they contribute >= m*(m-1)/2 shared=3 defects;
+                    // if exact-degenerate they contribute m degenerate defects.
+                    // min(m, m*(m-1)/2) == (m == 2 ? 1 : m) for all m >= 2.
+                    floor += groupSize == 2 ? 1 : groupSize;
+                }
+            }
+            return floor;
         }
 
         static List<int>[] build_vert_tris(int nV, Index3i[] tris)
@@ -2401,49 +2588,87 @@ namespace g3
             return vt;
         }
 
-        static int count_local_defects(int v, List<int> incident, Vector3d[] pos, Index3i[] tris, TriangleBoxTree tree, List<int> queryBuf, double maxCompDiag, int abortAt)
+        static int count_local_defects(
+            List<int> incident, Vector3d[] pos, Index3i[] tris,
+            List<Index3i> nearbyIdx, List<Triangle3d> nearbyTri, List<AxisAlignedBox3d> nearbyBox,
+            List<Triangle3d> incTriBuf, List<AxisAlignedBox3d> incBoxBuf, List<bool> incExactDegBuf,
+            double compDiag, int abortAt)
         {
+            int incCount = incident.Count;
+            incTriBuf.Clear();
+            incBoxBuf.Clear();
+            incExactDegBuf.Clear();
+
             int defects = 0;
-            var ringBox = AxisAlignedBox3d.Empty;
-            for (int k = 0; k < incident.Count; ++k) {
-                int ti = incident[k];
-                Index3i t = tris[ti];
-                ringBox.Contain(pos[t.a]); ringBox.Contain(pos[t.b]); ringBox.Contain(pos[t.c]);
-                if (t.a == t.b || t.b == t.c || t.c == t.a || is_degenerate_tri(pos[t.a], pos[t.b], pos[t.c], maxCompDiag)) {
+            for (int k = 0; k < incCount; ++k) {
+                Index3i t = tris[incident[k]];
+                Vector3d pa = pos[t.a], pb = pos[t.b], pc = pos[t.c];
+                var triA = new Triangle3d(pa, pb, pc);
+                bool dupIdx = t.a == t.b || t.b == t.c || t.c == t.a;
+                bool exactDeg = dupIdx || ExactTriangleIntersection.IsDegenerate(ref triA);
+                if (exactDeg || is_area_degenerate_tri(pa, pb, pc, compDiag)) {
                     defects++;
                     if (defects >= abortAt) return defects;
                 }
+                var boxA = new AxisAlignedBox3d(pa);
+                boxA.Contain(pb);
+                boxA.Contain(pc);
+                incTriBuf.Add(triA);
+                incBoxBuf.Add(boxA);
+                incExactDegBuf.Add(exactDeg);
             }
-            queryBuf.Clear();
-            tree.Query(ringBox, queryBuf);
-            for (int k = 0; k < incident.Count; ++k) {
-                int ti = incident[k];
-                Index3i tA = tris[ti];
-                var triA = new Triangle3d(pos[tA.a], pos[tA.b], pos[tA.c]);
-                if (ExactTriangleIntersection.IsDegenerate(ref triA))
-                    continue;
-                for (int q = 0; q < queryBuf.Count; ++q) {
-                    int tj = queryBuf[q];
-                    if (tj == ti) continue;
-                    Index3i tB = tris[tj];
-                    // Avoid double-counting pairs where both triangles are incident to v.
-                    if ((tB.a == v || tB.b == v || tB.c == v) && tj < ti)
-                        continue;
+
+            // 1. Incident-vs-incident pairs (each unordered pair counted once; all shared=3 pairs live here).
+            for (int k = 0; k < incCount; ++k) {
+                if (incExactDegBuf[k]) continue;
+                Index3i tA = tris[incident[k]];
+                Triangle3d triA = incTriBuf[k];
+                for (int k2 = k + 1; k2 < incCount; ++k2) {
+                    Index3i tB = tris[incident[k2]];
                     if (shares_all_three(tA, tB)) {
                         defects++;
                         if (defects >= abortAt) return defects;
                         continue;
                     }
-                    var triB = new Triangle3d(pos[tB.a], pos[tB.b], pos[tB.c]);
-                    if (ExactTriangleIntersection.IsDegenerate(ref triB))
-                        continue;
-                    if (ExactTriangleIntersection.IntersectsBeyondShared(tA, ref triA, tB, ref triB)) {
+                    if (incExactDegBuf[k2]) continue;
+                    Triangle3d triB = incTriBuf[k2];
+                    if (TriangleTriangleFilter.IntersectsBeyondShared(tA, ref triA, tB, ref triB)) {
+                        defects++;
+                        if (defects >= abortAt) return defects;
+                    }
+                }
+            }
+
+            // 2. Incident-vs-nearby non-incident pairs (precomputed boxes, exact-degenerate nearby triangles already skipped).
+            int nearbyCount = nearbyIdx.Count;
+            for (int k = 0; k < incCount; ++k) {
+                if (incExactDegBuf[k]) continue;
+                Index3i tA = tris[incident[k]];
+                Triangle3d triA = incTriBuf[k];
+                AxisAlignedBox3d boxA = incBoxBuf[k];
+                for (int q = 0; q < nearbyCount; ++q) {
+                    if (!boxes_intersect(boxA, nearbyBox[q])) continue;
+                    Triangle3d triB = nearbyTri[q];
+                    if (TriangleTriangleFilter.IntersectsBeyondShared(tA, ref triA, nearbyIdx[q], ref triB)) {
                         defects++;
                         if (defects >= abortAt) return defects;
                     }
                 }
             }
             return defects;
+        }
+
+        static bool is_area_degenerate_tri(Vector3d a, Vector3d b, Vector3d c, double compDiag)
+        {
+            if (compDiag > 0 && is_finite(compDiag)) {
+                int shift = -ExactMeshBoolean.ilogb_pos(compDiag);
+                Vector3d ab = scale_vec_pow2(b - a, shift);
+                Vector3d ac = scale_vec_pow2(c - a, shift);
+                double sDiag = ExactMeshBoolean.ldexp_exact(compDiag, shift);
+                if (0.5 * ab.Cross(ac).Length < 1e-12 * sDiag * sDiag)
+                    return true;
+            }
+            return false;
         }
 
         // Checks the strict per-sheet manifold link condition for collapsing dropV -> keepV across every sheet
@@ -2526,7 +2751,7 @@ namespace g3
         // Drains all valid collapses in one pass via an in-place worklist (O(deg) per collapse, keeping the
         // D2-padded tree valid via within_orig_bounds) and compacts arrays/vertTris/tree once at the end.
         bool try_coupled_edge_collapse(
-            Vector3d[] workPos, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double maxCompDiag,
+            Vector3d[] workPos, Vector3d[] origPos, int[] vComp, double[] compMaxAbs, double[] compDiag,
             List<int>[] mergedVerts,
             ref Index3i[] tris, ref int[] sheets, ref TriangleProvenance[] prov,
             List<int> degenTris, ref List<int>[] vertTris, ref TriangleBoxTree tree, List<int> queryBuf)
@@ -2545,7 +2770,12 @@ namespace g3
                 int dtIdx = workQueue[qi];
                 inQueue[dtIdx] = false;
                 Index3i dt = tris[dtIdx];
-                if (dt.a < 0 || !is_degenerate_tri(workPos[dt.a], workPos[dt.b], workPos[dt.c], maxCompDiag))
+                if (dt.a < 0)
+                    continue;
+                double cDiag = compDiag[vComp[dt.a]];
+                if (!(cDiag > 0) || !is_finite(cDiag))
+                    continue;
+                if (!is_degenerate_tri(workPos[dt.a], workPos[dt.b], workPos[dt.c], cDiag))
                     continue;
 
                 // Order all 3 edges of dt by ascending current length.
@@ -2573,7 +2803,7 @@ namespace g3
                         int keepV = dirTry == 0 ? lo : hi;
                         int dropV = dirTry == 0 ? hi : lo;
                         // Enforce cumulative original-position drift bound for dropV and any vertices previously merged into dropV.
-                        if (!within_orig_bounds(dropV, workPos[keepV], origPos, vComp, compMaxAbs, maxCompDiag, mergedVerts))
+                        if (!within_orig_bounds(dropV, workPos[keepV], origPos, vComp, compMaxAbs, compDiag, mergedVerts))
                             continue;
 
                         List<int> incK = vertTris[keepV];
@@ -2596,7 +2826,7 @@ namespace g3
                         int beforeDeg = 0;
                         for (int k = 0; k < combined.Count; ++k) {
                             Index3i t = tris[combined[k]];
-                            if (t.a == t.b || t.b == t.c || t.c == t.a || is_degenerate_tri(workPos[t.a], workPos[t.b], workPos[t.c], maxCompDiag))
+                            if (t.a == t.b || t.b == t.c || t.c == t.a || is_degenerate_tri(workPos[t.a], workPos[t.b], workPos[t.c], cDiag))
                                 beforeDeg++;
                         }
 
@@ -2624,7 +2854,7 @@ namespace g3
                                 linkOk = false;
                                 break;
                             }
-                            if (is_degenerate_tri(workPos[nt.a], workPos[nt.b], workPos[nt.c], maxCompDiag))
+                            if (is_degenerate_tri(workPos[nt.a], workPos[nt.b], workPos[nt.c], cDiag))
                                 afterDeg++;
                             for (int q = p + 1; q < newTris.Count; ++q) {
                                 if (shares_all_three(nt, newTris[q])) {
@@ -2646,10 +2876,12 @@ namespace g3
                         for (int p = 0; p < newTris.Count && linkOk; ++p) {
                             Index3i tA = newTris[p];
                             var triA = new Triangle3d(workPos[tA.a], workPos[tA.b], workPos[tA.c]);
+                            var boxA = new AxisAlignedBox3d(triA.V0);
+                            boxA.Contain(triA.V1); boxA.Contain(triA.V2);
                             for (int q = p + 1; q < newTris.Count; ++q) {
                                 Index3i tB = newTris[q];
                                 var triB = new Triangle3d(workPos[tB.a], workPos[tB.b], workPos[tB.c]);
-                                if (ExactTriangleIntersection.IntersectsBeyondShared(tA, ref triA, tB, ref triB)) {
+                                if (TriangleTriangleFilter.IntersectsBeyondShared(tA, ref triA, tB, ref triB)) {
                                     linkOk = false; break;
                                 }
                             }
@@ -2660,8 +2892,11 @@ namespace g3
                                 if (tB.a < 0) continue;
                                 if (shares_all_three(tA, tB)) { linkOk = false; break; }
                                 var triB = new Triangle3d(workPos[tB.a], workPos[tB.b], workPos[tB.c]);
+                                var boxB = new AxisAlignedBox3d(triB.V0);
+                                boxB.Contain(triB.V1); boxB.Contain(triB.V2);
+                                if (!boxes_intersect(boxA, boxB)) continue;
                                 if (ExactTriangleIntersection.IsDegenerate(ref triB)) continue;
-                                if (ExactTriangleIntersection.IntersectsBeyondShared(tA, ref triA, tB, ref triB)) {
+                                if (TriangleTriangleFilter.IntersectsBeyondShared(tA, ref triA, tB, ref triB)) {
                                     linkOk = false; break;
                                 }
                             }
@@ -2692,7 +2927,7 @@ namespace g3
                             } else if (t.a == dropV || t.b == dropV || t.c == dropV) {
                                 tris[ti] = new Index3i(a, b, c);
                                 incK.Add(ti);
-                                if (!inQueue[ti] && is_degenerate_tri(workPos[a], workPos[b], workPos[c], maxCompDiag)) {
+                                if (!inQueue[ti] && is_degenerate_tri(workPos[a], workPos[b], workPos[c], cDiag)) {
                                     inQueue[ti] = true;
                                     workQueue.Add(ti);
                                 }
@@ -2723,7 +2958,7 @@ namespace g3
             sheets = keptSheets.ToArray();
             if (keptProv != null) prov = keptProv.ToArray();
             vertTris = build_vert_tris(workPos.Length, tris);
-            tree = build_padded_tri_tree(workPos, origPos, vComp, compMaxAbs, maxCompDiag, tris);
+            tree = build_padded_tri_tree(workPos, origPos, vComp, compMaxAbs, compDiag, tris);
             return true;
         }
 
@@ -2750,7 +2985,6 @@ namespace g3
             ExactMeshCells cells,
             int[] cellMat,
             Vector3d[] roundedPos,
-            double maxBound,
             List<SharedThreeHit> hits,
             List<int> invertedMaterials,
             List<AxisAlignedBox3d> invertedShellBoxes,
@@ -2819,12 +3053,11 @@ namespace g3
                 add_sorted_unique(mgF, gf);
             }
 
-            // Precompute rounded bounding boxes of merged cell groups on demand (padded by maxBound) so only groups
-            // spatially incident to an actual colliding shared=3 face, inverted shell, or defect sheet are evaluated.
+            // Precompute rounded bounding boxes of merged cell groups on demand (padded by each cell's own component D2)
+            // so only groups spatially incident to an actual colliding shared=3 face, inverted shell, or defect sheet are evaluated.
             var cellHasBox = new bool[numCells];
             var cellBoxes = new AxisAlignedBox3d[numCells];
             var cellMaxAbsCache = new double[numCells];
-            double boxPad = (maxBound > 0 && is_finite(maxBound)) ? maxBound : 0.0;
 
             void EnsureCellBox(int g)
             {
@@ -2842,14 +3075,18 @@ namespace g3
                 Vector3d[] rPts = arr.PointsToVectors(cellPts);
                 var box = AxisAlignedBox3d.Empty;
                 double maxA = 0;
+                double cellPad = 0;
                 for (int k = 0; k < rPts.Length; ++k) {
                     Vector3d p = rPts[k];
                     box.Contain(p);
                     double ma = MathUtil.MaxExact(Math.Abs(p.x), MathUtil.MaxExact(Math.Abs(p.y), Math.Abs(p.z)));
                     if (ma > maxA) maxA = ma;
+                    double pb;
+                    if (lastExactPtBound.TryGetValue(cellPts[k], out pb) && is_finite(pb) && pb > cellPad)
+                        cellPad = pb;
                 }
-                if (boxPad > 0 && box.Min.x <= box.Max.x)
-                    box = expand_box(box, boxPad);
+                if (cellPad > 0 && is_finite(cellPad) && box.Min.x <= box.Max.x)
+                    box = expand_box(box, cellPad);
                 cellBoxes[g] = box;
                 cellMaxAbsCache[g] = maxA;
             }

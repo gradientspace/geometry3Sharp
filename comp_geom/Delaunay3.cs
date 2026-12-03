@@ -1,7 +1,9 @@
 // Distributed under the Boost Software License, Version 1.0. http://www.boost.org/LICENSE_1_0.txt
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 
 namespace g3
 {
@@ -78,6 +80,12 @@ namespace g3
 
         /// <summary> cells visited by the last point location (for diagnostics) </summary>
         public int LastWalkSteps;
+        internal int LastCavitySize;
+        internal int LastBoundarySize;
+        internal int LastStarGrows;
+        internal int LastInSphereCalls;
+        internal bool LastLocateFallback;
+        internal uint RngState { get { return rng; } set { rng = value; } }
 
         public Delaunay3(AxisAlignedBox3d box)
         {
@@ -526,6 +534,7 @@ namespace g3
         /// </summary>
         public int Locate(Vector3d p, int hint = -1)
         {
+            LastLocateFallback = false;
             int c = IsCell(hint) ? hint : lastCell;
             if (!IsCell(c)) {
                 for (c = 0; c < maxCell && !alive[c]; ++c) { }
@@ -556,6 +565,7 @@ namespace g3
                 c = next;
             }
             // (the walk does not cycle on Delaunay triangulations; this is a safety net)
+            LastLocateFallback = true;
             for (c = 0; c < maxCell; ++c) {
                 if (alive[c] && contains(c, p))
                     return c;
@@ -625,6 +635,7 @@ namespace g3
             vertex = -1;
             undoValid = false;
             insertRng = rng;
+            LastWalkSteps = 0; LastCavitySize = 0; LastBoundarySize = 0; LastStarGrows = 0; LastInSphereCalls = 0; LastLocateFallback = false;
             if (!(p.x > Box.Min.x && p.x < Box.Max.x && p.y > Box.Min.y && p.y < Box.Max.y && p.z > Box.Min.z && p.z < Box.Max.z))
                 return InsertResult.Outside;
             int c0 = Locate(p, hint);
@@ -633,6 +644,7 @@ namespace g3
             for (int i = 0; i < 4; ++i)
                 if (vertices[cv[4 * c0 + i]] == p) return InsertResult.TooClose;
             // p in the closed cell and not a vertex: strictly inside its circumsphere
+            LastInSphereCalls = 1;
             if (InCircumsphere(c0, p, vertices.Count) <= 0)
                 return InsertResult.TooClose;
 
@@ -680,6 +692,14 @@ namespace g3
                     break;
             }
             // every vertex of the cavity must stay (on its boundary)
+            LastCavitySize = cavity.Count;
+            LastBoundarySize = boundary.Count;
+            int inSph = cavity.Count;
+            for (int k = 0; k < boundary.Count; ++k) {
+                var bf = boundary[k];
+                if (cn[4 * bf.cell + bf.facet] >= 0) inSph++;
+            }
+            LastInSphereCalls = inSph;
             if (vmark.Length < vertices.Count + 1)
                 Array.Resize(ref vmark, Math.Max(vertices.Count + 1, 2 * vmark.Length));
             if (++vmarkValue == int.MaxValue) {
@@ -745,6 +765,420 @@ namespace g3
             lastCell = newCells[0];
             if (support) undoValid = true;
             return InsertResult.Inserted;
+        }
+
+        internal enum PreviewStatus
+        {
+            Outside,
+            TooClose,
+            Failed,
+            SurfaceEncroached,
+            DihedralBelowAbort,
+            Ready,
+            Aborted
+        }
+
+        /// <summary> per-worker reusable scratch for TryPreviewRefinementInsertReadOnly </summary>
+        internal sealed class PreviewScratch
+        {
+            internal int[] Mark = new int[0];
+            internal int MarkValue;
+            internal int[] VMark = new int[0];
+            internal int VMarkValue;
+            internal readonly List<(int cell, int nextI)> DfsStack = new List<(int, int)>(128);
+            internal readonly List<int> Cavity = new List<int>(128);
+            internal readonly List<(int cell, int facet)> Boundary = new List<(int, int)>(128);
+            internal readonly List<int> BoundaryVerts = new List<int>(128);
+            internal PreviewStatus Status;
+            internal double MinDihedral;
+            internal int C0;
+            internal uint RngAfter;
+            internal int WalkSteps, CavitySize, BoundarySize, StarGrows, InSphereCalls;
+            internal bool LocateFallback;
+        }
+
+        // Read-only Locate matching Locate(p, hint) step for step (same starting cell and walk RNG sequence).
+        int locate_preview(Vector3d p, int hint, ref uint walk, out int walkSteps, out bool fallback)
+        {
+            walkSteps = 0;
+            fallback = false;
+            int c = IsCell(hint) ? hint : lastCell;
+            if (!IsCell(c)) {
+                for (c = 0; c < maxCell && !alive[c]; ++c) { }
+            }
+            int prev = -1;
+            int maxSteps = 64 + 4 * cellCount;
+            for (int step = 0; step < maxSteps; ++step) {
+                walkSteps = step + 1;
+                walk ^= walk << 13; walk ^= walk >> 17; walk ^= walk << 5;
+                int start = (int)(walk & 3);
+                int next = -2;
+                for (int k = 0; k < 4; ++k) {
+                    int i = (start + k) & 3;
+                    int n = cn[4 * c + i];
+                    if (n == prev && n >= 0)
+                        continue;
+                    Vector3d a = vertices[cv[4 * c + FacetIndices[i, 0]]], b = vertices[cv[4 * c + FacetIndices[i, 1]]],
+                        d = vertices[cv[4 * c + FacetIndices[i, 2]]];
+                    if (ExactPredicates.Orient3d(a, b, d, p) > 0) {
+                        next = n;
+                        break;
+                    }
+                }
+                if (next == -2)
+                    return c;
+                if (next == -1)
+                    return -1;
+                prev = c;
+                c = next;
+            }
+            fallback = true;
+            for (c = 0; c < maxCell; ++c) {
+                if (alive[c] && contains(c, p))
+                    return c;
+            }
+            return -1;
+        }
+
+        internal int LocatePreview(Vector3d p, int hint, uint walkSeed, out uint rngAfter, out int walkSteps, out bool fallback)
+        {
+            uint walk = walkSeed;
+            int c0 = locate_preview(p, hint, ref walk, out walkSteps, out fallback);
+            rngAfter = walk;
+            return c0;
+        }
+
+        /// <summary>
+        /// Thread-safe read-only cavity evaluation for Stage-1 Delaunay refinement (MeshTetrahedralization.Refiner): computes
+        /// the Bowyer-Watson cavity and boundary of p without mutating any field of Delaunay3, using true 1-neighbor-at-a-time
+        /// DFS (reaching boundary facets in O(cavity^(1/3)) InSphere calls), checking cell labels and minimum dihedral angles
+        /// inline, and (when allowEarlyAbort is true, i.e. the caller has proven no vertex lies within minSeparation of p)
+        /// aborting immediately upon touching an outside cell or a permanent boundary facet violating abortDihedral.
+        /// Stops early with PreviewStatus.Aborted if another worker lowers stopAt below myIdx.
+        /// On PreviewStatus.Ready, CommitPreviewFromCavity reconstructs the exact BFS cavity/boundary order with zero
+        /// predicate calls so the committed state matches Insert bit for bit.
+        /// </summary>
+        internal PreviewStatus TryPreviewRefinementInsertReadOnly(
+            Vector3d p, int hint, double minSeparation, int requiredLabel,
+            bool allowEarlyAbort, double sliverTarget, double abortDihedral, bool abortStrictLess,
+            uint walkSeed, PreviewScratch scratch, ref int stopAt, int myIdx, ref long sharedMinDihBits)
+        {
+            if (perturbed)
+                throw new InvalidOperationException("Delaunay3.TryPreviewRefinementInsertReadOnly: does not support SymbolicPerturbation");
+            scratch.MinDihedral = 180.0;
+            scratch.C0 = -1;
+            scratch.RngAfter = walkSeed;
+            scratch.WalkSteps = 0;
+            scratch.CavitySize = 0;
+            scratch.BoundarySize = 0;
+            scratch.StarGrows = 0;
+            scratch.InSphereCalls = 0;
+            scratch.LocateFallback = false;
+            if (myIdx > Volatile.Read(ref stopAt))
+                return scratch.Status = PreviewStatus.Aborted;
+            if (!(p.x > Box.Min.x && p.x < Box.Max.x && p.y > Box.Min.y && p.y < Box.Max.y && p.z > Box.Min.z && p.z < Box.Max.z))
+                return scratch.Status = PreviewStatus.Outside;
+            uint walk = walkSeed;
+            int c0 = locate_preview(p, hint, ref walk, out int walkSteps, out bool locateFallback);
+            scratch.WalkSteps = walkSteps;
+            scratch.LocateFallback = locateFallback;
+            scratch.RngAfter = walk;
+            scratch.C0 = c0;
+            if (c0 < 0)
+                return scratch.Status = PreviewStatus.Outside;
+            for (int i = 0; i < 4; ++i)
+                if (vertices[cv[4 * c0 + i]] == p) return scratch.Status = PreviewStatus.TooClose;
+            int vertCount = vertices.Count;
+            scratch.InSphereCalls = 1;
+            if (InCircumsphere(c0, p, vertCount) <= 0)
+                return scratch.Status = PreviewStatus.TooClose;
+            bool hasOutsideLabel = label[c0] != requiredLabel;
+            if (hasOutsideLabel && allowEarlyAbort) {
+                scratch.RngAfter = walkSeed;
+                scratch.CavitySize = 1;
+                return scratch.Status = PreviewStatus.SurfaceEncroached;
+            }
+
+            if (scratch.Mark.Length < maxCell)
+                Array.Resize(ref scratch.Mark, Math.Max(maxCell, Math.Max(64, 2 * scratch.Mark.Length)));
+            if (scratch.MarkValue >= int.MaxValue - 3) {
+                Array.Clear(scratch.Mark, 0, scratch.Mark.Length);
+                scratch.MarkValue = 0;
+            }
+            int[] smark = scratch.Mark;
+            int markOut = ++scratch.MarkValue;
+            int markIn = ++scratch.MarkValue;
+
+            var cav = scratch.Cavity;
+            var bnd = scratch.Boundary;
+            var stack = scratch.DfsStack;
+            cav.Clear();
+            bnd.Clear();
+            stack.Clear();
+            cav.Add(c0);
+            stack.Add((c0, 0));
+            smark[c0] = markIn;
+
+            bool checkDih = sliverTarget > 0;
+            double dihCap = checkDih ? Math.Min(sliverTarget, 180.0) : 180.0;
+            double bestMinDih = dihCap;
+            double tanCapSq = checkDih ? gs.TetMeshQuality.TanCapSq(bestMinDih) : double.PositiveInfinity;
+            bool needStarRepair = false;
+            int iter = 0;
+
+            while (stack.Count > 0) {
+                if ((++iter & 15) == 0) {
+                    if (myIdx > Volatile.Read(ref stopAt))
+                        return scratch.Status = PreviewStatus.Aborted;
+                    if (checkDih && allowEarlyAbort && abortStrictLess) {
+                        double sb = BitConverter.Int64BitsToDouble(Volatile.Read(ref sharedMinDihBits));
+                        if (sb > abortDihedral) {
+                            abortDihedral = sb;
+                            if (bestMinDih < abortDihedral) {
+                                scratch.RngAfter = walkSeed;
+                                scratch.MinDihedral = bestMinDih;
+                                scratch.CavitySize = cav.Count;
+                                scratch.BoundarySize = bnd.Count;
+                                return scratch.Status = PreviewStatus.DihedralBelowAbort;
+                            }
+                        }
+                    }
+                }
+                int topIdx = stack.Count - 1;
+                var (c, i) = stack[topIdx];
+                if (i == 4) { stack.RemoveAt(topIdx); continue; }
+                stack[topIdx] = (c, i + 1);
+                int c4 = 4 * c;
+                int n = cn[c4 + i];
+                if (n >= 0) {
+                    int mn = smark[n];
+                    if (mn == markIn) continue;
+                    if (mn != markOut) {
+                        scratch.InSphereCalls++;
+                        if (InCircumsphere(n, p, vertCount) > 0) {
+                            if (label[n] != requiredLabel) {
+                                if (allowEarlyAbort) {
+                                    scratch.RngAfter = walkSeed;
+                                    scratch.CavitySize = cav.Count + 1;
+                                    scratch.BoundarySize = bnd.Count;
+                                    return scratch.Status = PreviewStatus.SurfaceEncroached;
+                                }
+                                hasOutsideLabel = true;
+                            }
+                            smark[n] = markIn;
+                            cav.Add(n);
+                            stack.Add((n, 0));
+                            continue;
+                        }
+                        smark[n] = markOut;
+                    }
+                }
+                // (c, i) has n < 0 or smark[n] == markOut: in an unperturbed exact Delaunay triangulation,
+                // Orient3d(fa, fb, fd, p) < 0 holds automatically (lemma_exact_delaunay_cavity_always_star_shaped in
+                // tools/Z3Pilot/delaunay3_cospherical.py), so ExactPredicates.Orient3d is only checked defensively
+                // when floating-point volume <= 0.
+                Vector3d fa = vertices[cv[c4 + FacetIndices[i, 0]]], fb = vertices[cv[c4 + FacetIndices[i, 1]]],
+                    fd = vertices[cv[c4 + FacetIndices[i, 2]]];
+                if (checkDih && !needStarRepair) {
+                    double dih = gs.TetMeshQuality.MinDihedralPositive(fa, fd, fb, p, bestMinDih, tanCapSq, out bool fpPos);
+                    if (!fpPos && ExactPredicates.Orient3d(fa, fb, fd, p) >= 0) {
+                        if (n < 0) {
+                            scratch.CavitySize = cav.Count;
+                            return scratch.Status = PreviewStatus.Outside;
+                        }
+                        needStarRepair = true;
+                        continue;
+                    }
+                    bnd.Add((c, i));
+                    if (dih < bestMinDih) {
+                        bestMinDih = dih;
+                        if (allowEarlyAbort && (abortStrictLess ? bestMinDih < abortDihedral : bestMinDih <= abortDihedral)) {
+                            scratch.RngAfter = walkSeed;
+                            scratch.MinDihedral = bestMinDih;
+                            scratch.CavitySize = cav.Count;
+                            scratch.BoundarySize = bnd.Count;
+                            return scratch.Status = PreviewStatus.DihedralBelowAbort;
+                        }
+                        tanCapSq = gs.TetMeshQuality.TanCapSq(bestMinDih);
+                    }
+                } else {
+                    if (!(((fd - fa).Cross(fb - fa)).Dot(p - fa) > 0) && ExactPredicates.Orient3d(fa, fb, fd, p) >= 0) {
+                        if (n < 0) {
+                            scratch.CavitySize = cav.Count;
+                            return scratch.Status = PreviewStatus.Outside;
+                        }
+                        needStarRepair = true;
+                        continue;
+                    }
+                    bnd.Add((c, i));
+                }
+            }
+
+            if (needStarRepair) {
+                while (true) {
+                    scratch.StarGrows++;
+                    bnd.Clear();
+                    bool grown = false;
+                    for (int k = 0; k < cav.Count; ++k) {
+                        int c = cav[k];
+                        for (int i = 0; i < 4; ++i) {
+                            int n = cn[4 * c + i];
+                            if (n >= 0 && smark[n] == markIn)
+                                continue;
+                            Vector3d fa = vertices[cv[4 * c + FacetIndices[i, 0]]], fb = vertices[cv[4 * c + FacetIndices[i, 1]]],
+                                fd = vertices[cv[4 * c + FacetIndices[i, 2]]];
+                            if (ExactPredicates.Orient3d(fa, fb, fd, p) >= 0) {
+                                if (n < 0) {
+                                    scratch.CavitySize = cav.Count;
+                                    return scratch.Status = PreviewStatus.Outside;
+                                }
+                                if (label[n] != requiredLabel) hasOutsideLabel = true;
+                                smark[n] = markIn;
+                                cav.Add(n);
+                                grown = true;
+                            } else
+                                bnd.Add((c, i));
+                        }
+                    }
+                    if (!grown) break;
+                }
+                if (checkDih && !hasOutsideLabel) {
+                    bestMinDih = dihCap;
+                    tanCapSq = gs.TetMeshQuality.TanCapSq(bestMinDih);
+                    for (int k = 0; k < bnd.Count; ++k) {
+                        var (bc, bi) = bnd[k];
+                        int b4 = 4 * bc;
+                        Vector3d fa = vertices[cv[b4 + FacetIndices[bi, 0]]], fb = vertices[cv[b4 + FacetIndices[bi, 1]]],
+                            fd = vertices[cv[b4 + FacetIndices[bi, 2]]];
+                        double dih = gs.TetMeshQuality.MinDihedralPositive(fa, fd, fb, p, bestMinDih, tanCapSq, out _);
+                        if (dih < bestMinDih) {
+                            bestMinDih = dih;
+                            tanCapSq = gs.TetMeshQuality.TanCapSq(bestMinDih);
+                        }
+                    }
+                }
+            }
+
+            scratch.CavitySize = cav.Count;
+            scratch.BoundarySize = bnd.Count;
+            if (scratch.VMark.Length < vertCount + 1)
+                Array.Resize(ref scratch.VMark, Math.Max(vertCount + 1, Math.Max(64, 2 * scratch.VMark.Length)));
+            if (++scratch.VMarkValue == int.MaxValue) {
+                Array.Clear(scratch.VMark, 0, scratch.VMark.Length);
+                scratch.VMarkValue = 1;
+            }
+            int[] svmark = scratch.VMark;
+            int svmv = scratch.VMarkValue;
+            var bverts = scratch.BoundaryVerts;
+            bverts.Clear();
+            for (int k = 0; k < bnd.Count; ++k) {
+                var (bc, bf) = bnd[k];
+                int b4 = 4 * bc;
+                for (int j = 0; j < 3; ++j) {
+                    int v = cv[b4 + FacetIndices[bf, j]];
+                    if (svmark[v] != svmv) { svmark[v] = svmv; bverts.Add(v); }
+                }
+            }
+            for (int k = 0; k < cav.Count; ++k) {
+                int c4 = 4 * cav[k];
+                for (int i = 0; i < 4; ++i)
+                    if (svmark[cv[c4 + i]] != svmv)
+                        return scratch.Status = PreviewStatus.Failed;
+            }
+            if (!allowEarlyAbort) {
+                for (int k = 0; k < bverts.Count; ++k)
+                    if (WithinSeparation(vertices[bverts[k]], p, minSeparation))
+                        return scratch.Status = PreviewStatus.TooClose;
+            }
+            if (hasOutsideLabel) {
+                scratch.RngAfter = walkSeed;
+                return scratch.Status = PreviewStatus.SurfaceEncroached;
+            }
+            if (checkDih && (abortStrictLess ? bestMinDih < abortDihedral : bestMinDih <= abortDihedral)) {
+                scratch.RngAfter = walkSeed;
+                scratch.MinDihedral = bestMinDih;
+                return scratch.Status = PreviewStatus.DihedralBelowAbort;
+            }
+            scratch.MinDihedral = bestMinDih;
+            return scratch.Status = PreviewStatus.Ready;
+        }
+
+        internal void CommitPreviewFromCavity(
+            Vector3d p, int c0, List<int> cavityCells, uint rngAfter,
+            out int vertex, List<int> removed = null, List<int> added = null)
+        {
+            undoValid = false;
+            if (support) undoFreePopped.Clear();
+            rng = rngAfter;
+
+            // Mark the cavity cells and reconstruct exact BFS cavity and boundary order with zero predicate calls
+            // so new cell ids, freeCells and neighbour links match Insert bit for bit.
+            if (markValue >= int.MaxValue - 3) {
+                Array.Clear(mark, 0, mark.Length);
+                markValue = 0;
+            }
+            int markIn = ++markValue;
+            int markBfs = ++markValue;
+            for (int k = 0; k < cavityCells.Count; ++k)
+                mark[cavityCells[k]] = markIn;
+            Debug.Assert(mark[c0] == markIn, "c0 must be in cavityCells");
+
+            cavity.Clear();
+            boundary.Clear();
+            cavity.Add(c0);
+            mark[c0] = markBfs;
+            for (int k = 0; k < cavity.Count; ++k) {
+                int c = cavity[k];
+                int c4 = 4 * c;
+                for (int i = 0; i < 4; ++i) {
+                    int n = cn[c4 + i];
+                    if (n >= 0 && (mark[n] == markIn || mark[n] == markBfs)) {
+                        if (mark[n] == markIn) {
+                            mark[n] = markBfs;
+                            cavity.Add(n);
+                        }
+                    } else {
+                        boundary.Add((c, i));
+                    }
+                }
+            }
+
+            vertex = vertices.Count;
+            vertices.Add(p);
+            int nb = boundary.Count;
+            newCells.Clear();
+            for (int k = 0; k < nb; ++k) {
+                var (c, i) = boundary[k];
+                int a = cv[4 * c + FacetIndices[i, 0]], b = cv[4 * c + FacetIndices[i, 1]], d = cv[4 * c + FacetIndices[i, 2]];
+                int nc = new_cell(a, d, b, vertex);
+                newCells.Add(nc);
+                if (support) label[nc] = label[c];
+                int n = cn[4 * c + i];
+                cn[4 * nc + 3] = n;
+                if (n >= 0)
+                    cn[4 * n + FacetTo(n, c)] = nc;
+            }
+            edgeLinks.Clear();
+            foreach (int nc in newCells) {
+                for (int j = 0; j < 3; ++j) {
+                    int u = cv[4 * nc + (j + 1) % 3], w = cv[4 * nc + (j + 2) % 3];
+                    long key = u < w ? ((long)u << 32) | (uint)w : ((long)w << 32) | (uint)u;
+                    if (edgeLinks.TryGetValue(key, out int other)) {
+                        int oc = other >> 2, oj = other & 3;
+                        cn[4 * nc + j] = oc;
+                        cn[4 * oc + oj] = nc;
+                        edgeLinks.Remove(key);
+                    } else
+                        edgeLinks[key] = (nc << 2) | j;
+                }
+            }
+            foreach (int c in cavity) {
+                free_cell(c);
+                removed?.Add(c);
+            }
+            if (added != null)
+                added.AddRange(newCells);
+            lastCell = newCells[0];
         }
 
 

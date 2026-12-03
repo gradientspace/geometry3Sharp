@@ -17,6 +17,7 @@ For cross-cutting performance analyses and profiling write-ups, see [docs/perf/R
 | Benchmark | Focus |
 |---|---|
 | [BooleanCellGraph](BooleanCellGraph/README.md) | `ExactMeshBoolean` Stage 3A (`4A-1` patch cell-graph DFS, chain dedup, filtered degree-4 `Orient3d`) vs. per-patch ray casting across `dense104` `12..192` balls with bit-exact hash checks |
+| [PartitionPolicyR2Benchmark](PartitionPolicyR2Benchmark/README.md) | `ExactMeshPartition` Stage 2 Policy R2 (#2078): rounding phase breakdown (`stage1`, `audit`, `policy_r2`, `absorption`), candidate count, single-query + `TriangleTriangleFilter` + exact `shared=3` floor, and `MaxRoundingCandidatesPerVertex` cap |
 | [MeshMiteredOffsetCellGraph](MeshMiteredOffsetCellGraph/README.md) | `MeshMiteredOffset` (#2040): the exact boolean's patch cell-graph classification on from 2 meshes, off vs. on on a box and the cube sphere (8 to 16 edge vertices), bit-identical results |
 | [BooleanComparison](BooleanComparison/README.md) | `ExactMeshBoolean` vs. external boolean engines (CGAL, Geogram, Manifold) across Thingi10K & ABC pairs |
 | [BooleanInputOrder](BooleanInputOrder/README.md) | `ExactMeshBoolean` and `SolidBooleanPipeline` under reorderings of the input triangles and vertex ids, stage by stage, on procedural near-coincident plates |
@@ -33,6 +34,7 @@ For cross-cutting performance analyses and profiling write-ups, see [docs/perf/R
 | [PredicateComparison](PredicateComparison/README.md) | Accuracy and speed of `orient2d`, `incircle`, and `orient3d` implementations vs. exact reference |
 | [SelfIntersectionBenchmark](SelfIntersectionBenchmark/README.md) | Cost of exact self-intersection checks and `Reducer.PreventSelfIntersections` |
 | [CoplanarRegionClipping](CoplanarRegionClipping/README.md) | The doubling series of two coplanar fans (#1630): the old rule against `RegionClipping`, pieces and time |
+| [Stage5CoplanarBenchmark](Stage5CoplanarBenchmark/README.md) | Stage 5 (4B-1) order-balanced A/B of `ArrangementLinearCoplanarPairs` (#1630): Case S, Case R (rings 61–961), and crossing spheres (`n = 30, 60, 120`) |
 | [SelfIntersectionUntangle](SelfIntersectionUntangle/README.md) | Spike: a connectivity-preserving untangling prototype against `MeshRobustRepair`, the exact resolve, the solidify and the alpha wrap on procedural self-intersecting solids |
 | [SnapRoundingExperiment](SnapRoundingExperiment/README.md) | Snap-rounding prototypes and quality measurements for `SAFE_ROUNDING.md` |
 | [SolidBooleanAudit](SolidBooleanAudit/README.md) | Adversarial procedural corpus and an independent oracle (ray crossings, volumes) for an end-to-end audit of `SolidBooleanPipeline` |

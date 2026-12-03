@@ -339,6 +339,17 @@ about coplanar fans; the numbers of sections 1 to 3 are this library's.
   `SelfIntersectingPairs` (which drives `ExactMeshBoolean.Embedded`) stays exact and public `ExactMeshBoolean.IntersectingPairs` stays
   non-negative. As proved in section 10.5 (P1–P2), bit-identical mesh output **does not force O(n^2) work**, even with 3+ coplanar layers,
   small embedded regions, self-intersection cuts, and single-point flat-edge contacts.
+- **Commit 2 scope clarification (coordinator + owner, 2026-12-01; wins where the text of 10.2 / 10.6 is ambiguous):**
+  1. Commit 2 keeps **every legacy triangle-level coplanar pair and `intersect_coplanar` untouched**: no coplanar pair is skipped, and
+     "mark `Pi` active" (Step 6) is recorded but **not consumed** until Commit 3 (Passes 2A/2B/2C, `coplanar_stack` bypass). Proxies and
+     walks replace only the quadratic **non-coplanar** pair discovery (`needed[W]`, the `(W, ma, Pi)` / `(ma, Pi_A, mb, Pi_B)` walks, N-S1
+     counts).
+  2. Therefore, with `LinearCoplanarPairs = true`, **both** `SelfIntersectingPairs` **and** `arr.IntersectingPairs` must equal the legacy
+     values exactly, in addition to the SHA-256 of `ExactMeshBoolean.Result`. `CandidatePairs` / `CandidatePairList` may differ and are
+     **not** part of the Commit 2 contract. `LinearCoplanarPairs` defaults to `false` until Commit 2 is verified.
+  3. Commit 2 is built in two reviewable steps: **2a** = standalone internal helpers only (`CoplanarBoundaryTree`, `CoplanarRegionIndex`
+     with the closed-set segment walk, the vertex-shortcut walk and the line walk; no wiring; spec in the 10.4 addendum); **2b** =
+     `LinearCoplanarPairs` plumbing, closed-world entries, flag-on/off T6 hash test, proxy BVH wiring and differential tests.
 
 ### 10.1 Fresh Phase 0 profile (`master` `a9f483d5`) and the quadratic terms
 
@@ -676,6 +687,55 @@ Given a real segment `s = [a, b]` (or single point `{a}`) on `Pi`:
   - Add `(N_A(x) * N_B(x)) - N_touch(x) - alreadyCountedAt(x)` to both `SelfIntersectingPairs` and `arr.IntersectingPairs`, where
     `alreadyCountedAt(x)` is the number of non-`touch_only` pairs among those triangles already paired along entering/exiting intervals at `x`
     (**fixing N-S1** for two-plane pairs too).
+
+#### Commit 2a addendum: algorithm-level spec of `CoplanarBoundaryTree` and `CoplanarRegionIndex` (2026-12-01)
+
+Derived from the closed-set walk text above; it fixes what 2a builds (`mesh_ops/ExactMeshCoplanarPlane.cs`, internal, no wiring).
+
+- **Inputs.** A certified `CoplanarEmbeddingResult` of one `(m, Pi)` (all its triangles), its `CoplanarTrapMap`, and an optional predicate
+  `IsProxied(T)`. A *set* `S` on `Pi` is a segment `[a, b]`, a single point (`a == b` by position), or the whole line through `a != b`;
+  `a`, `b` are arbitrary exact point ids (input or implicit), and **`a`/`b` must lie on `Pi`**.
+- **`bdTree(m, Pi)` box layout.** `CoplanarBoundaryTree` wraps `TriangleBoxTree` over the geometric boundary edges
+  (`CoplanarEdge.IsBoundary`): one leaf box per boundary edge, built from the 3D AABB of its two exact double input vertices (read from an
+  incident triangle; no rounding because input points are doubles). Build is deterministic (pure function of the edge set, no hash
+  iteration, no randomness). `Query(box)` queries `TriangleBoxTree`, maps hit leaf indices to `CoplanarEmbeddingResult.Edges` indices, and
+  returns them sorted in ascending edge index. **The caller passes a box that contains `S ∩ E` (for a cut `W ∩ Pi` the box of `W`; for a
+  line the box of the other side's region)**: the tree never builds boxes of implicit points.
+- **Edge-vs-set classification (exact, only `CanonicalOrient` and `LexCompare`).** For an edge `e = (P, Q)` and `S`: `POn` / `QOn` = the
+  endpoint lies on `S`; `Open` = `S ∩ e` is a single point in the open interior of `e`; `Overlap` = `S ∩ e` has positive length
+  (collinear). Non-collinear case: `S ∩ e != ∅` iff no strict same-sign pair among `(o(a,b,P), o(a,b,Q))` and `(o(P,Q,a), o(P,Q,b))`
+  (line: only the first pair); then `POn` iff `o(a,b,P) == 0`, `QOn` iff `o(a,b,Q) == 0`, else `Open`. Collinear case: intervals under
+  `<_lex` (monotone along any line).
+- **Visit set `V(S)`** = all triangles `T` of `E` with `T ∩ S != ∅` **and** `T ∩ S` not the single point of a corner of `T`
+  (corner-only touches are *not* visited, B3 / N-S1). **Vertex events** = every vertex `v` of `E` lying on `S`.
+- **Walk.** A single-point query (`a == b` by position in `WalkSegment`) takes a direct `O(log n)` path (`walk_point`) using only
+  `TrapMap.Locate(a)` (`Interior(T)` -> visit `T`; `Edge` -> visit both incident triangles; `Vertex(v)` -> single vertex event `v`, with no
+  `bdTree` query). Segments (`a != b`) and lines (`WalkLine`) use work lists of triangles and vertices, each processed once (hash sets, so
+  the order of discovery never reaches the output):
+  1. *Seeds.* `Locate(a)` and `Locate(b)` in the `TrapMap` (`Interior(T)` -> visit `T`; `Edge` -> visit **both** incident triangles, B3;
+     `Vertex(v)` -> vertex event). Every boundary edge from `bdTree.Query(box)` is classified: `POn` / `QOn` -> vertex event; `Open` or
+     `Overlap` -> visit its only triangle. (A line has no endpoints; every line that meets `E` crosses a boundary edge, so the boundary
+     seeds are complete. A segment that meets `E` has an endpoint in `E` or crosses a boundary edge.)
+  2. *Triangle step.* For each of the 3 edges of a visited triangle (classified per visited triangle, so a shared interior edge may be
+     classified up to twice): `POn` / `QOn` -> vertex event; `Open` or `Overlap` on a 2-triangle edge (flat **or** an interior
+     `IsFlat == false` seam) -> visit the other triangle in O(1).
+  3. *Vertex step* (the vertex shortcut, O(log deg(v)) per ray, no scan of the fan): for a vertex event `v` on `S` locate in the sorted
+     angular fan the rays along `S` leaving `v` (segment: toward `a` if `v != a` and toward `b` if `v != b`, both targets are point ids;
+     line: the two directions `+(b - a)` and `-(b - a)`, compared with exact orientations against the line, which `v` lies on); visit the
+     returned triangle (`Interior`) or both triangles (`Edge`). Triangles at `v` that no ray enters stay unvisited (corner-only).
+  Completeness: along each connected piece of `S ∩ E` consecutive triangles share an edge point (step 2) or only a vertex (step 3), and
+  each piece starts at a located endpoint or a boundary crossing (step 1); a piece that is a single vertex is found as a boundary or
+  endpoint vertex event.
+- **Output.** `Visited` ascending triangle index; `VertexEvents` ascending vertex id, each with `Degree` (all incident triangles),
+  `DegreeProxied`, `Visited` (distinct visited incident triangles) and `VisitedProxied`. **Order along `S` is not materialized in 2a**
+  (ordering needs implicit crossing points, which 2b/3 construct anyway; they sort `splitPoints` with `compare_along`).
+- **`alreadyCountedAt(x)` (used in 2b, defined here).** At a vertex event `v` of side A (proxied degree `N_A`, visited proxied
+  `vis_A`): the bulk term of the N-S1 formula is `N_A * N_B - vis_A * vis_B` pairs with at least one corner-only side, minus
+  `N_touch` (same mesh only; all pairs when `v_A == v_B` is a shared welded vertex, else 0), where the `vis_A * vis_B` pairs are
+  handled individually by `touch_only` + `intersect` on the visited sets. For a non-coplanar `W` against one side the formula is
+  `VertexDegreeProxied(v) - VisitedProxied(v)` as in the walk text above.
+- **Complexity.** Seeds: `O(log n)` per located endpoint plus `O(log b + h_box)` boundary candidates; each visited triangle `O(1)` exact
+  predicates (3 edges); each vertex event `O(log deg)` per ray.
 
 #### The three passes on an active coplanar plane `Pi` (fixes B2, B3, B4, S4, S5, N-S3, N-S7)
 

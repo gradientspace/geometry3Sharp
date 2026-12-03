@@ -838,31 +838,53 @@ namespace geometry3Sharp.Tests
         [Fact]
         public void Diagnose_DisjointTriangleSoup_StaysLinearAndAccurate()
         {
-            // 21,845 disjoint triangles => 65,535 unique boundary edges (previously approached 99.998% load on 65,536 slots)
-            const int triCount = 21845;
-            var soup = new DMesh3();
-            for (int i = 0; i < triCount; ++i) {
-                double x = i * 2.0;
-                int v0 = soup.AppendVertex(new Vector3d(x, 0, 0));
-                int v1 = soup.AppendVertex(new Vector3d(x + 1.0, 0, 0));
-                int v2 = soup.AppendVertex(new Vector3d(x, 1.0, 0));
-                soup.AppendTriangle(v0, v1, v2);
-            }
+            // 21,845 disjoint triangles yield 65,535 unique edges, one short of the old table capacity.
+            const int triangleCount = 21845;
+            DMesh3 small = DisjointSoup(triangleCount);
+            DMesh3 large = DisjointSoup(8 * triangleCount);
 
-            // Warm up JIT
             SolidBooleanPipeline.DiagnoseInput(RemFlatSheet(0, 0, 1), 0);
 
-            var sw = Stopwatch.StartNew();
-            SolidBooleanInputDiagnosis d = SolidBooleanPipeline.DiagnoseInput(soup, 0);
-            sw.Stop();
+            long smallTicks = BestDiagnosisTicks(small);
+            long largeTicks = BestDiagnosisTicks(large);
+            Assert.True(largeTicks < 40 * smallTicks,
+                $"DiagnoseInput took {smallTicks} ticks for {triangleCount} triangles and {largeTicks} ticks for {8 * triangleCount} (expected growth below 40x).");
 
-            Assert.True(d.Finite);
-            Assert.False(d.Closed);
-            Assert.False(d.ClosedIgnoringOrientation);
-            Assert.Equal(3 * triCount, d.BoundaryEdgeCount);
-            Assert.Equal(triCount, d.BoundaryLoopCount);
-            Assert.True(d.HasWitnessPoint);
-            Assert.True(sw.Elapsed.TotalMilliseconds < 250.0, $"Disjoint soup DiagnoseInput took {sw.Elapsed.TotalMilliseconds:F1} ms (expected O(T))");
+            static DMesh3 DisjointSoup(int count)
+            {
+                var soup = new DMesh3();
+                for (int i = 0; i < count; ++i) {
+                    double x = i * 2.0;
+                    int v0 = soup.AppendVertex(new Vector3d(x, 0, 0));
+                    int v1 = soup.AppendVertex(new Vector3d(x + 1.0, 0, 0));
+                    int v2 = soup.AppendVertex(new Vector3d(x, 1.0, 0));
+                    soup.AppendTriangle(v0, v1, v2);
+                }
+                return soup;
+            }
+
+            static long BestDiagnosisTicks(DMesh3 soup)
+            {
+                long best = long.MaxValue;
+                for (int i = 0; i < 3; ++i) {
+                    long start = Stopwatch.GetTimestamp();
+                    SolidBooleanInputDiagnosis d = SolidBooleanPipeline.DiagnoseInput(soup, 0);
+                    best = Math.Min(best, Stopwatch.GetTimestamp() - start);
+
+                    Assert.True(d.Finite);
+                    Assert.False(d.Closed);
+                    Assert.False(d.ClosedIgnoringOrientation);
+                    Assert.Equal(3 * soup.TriangleCount, d.BoundaryEdgeCount);
+                    Assert.Equal(soup.TriangleCount, d.BoundaryLoopCount);
+                    Assert.True(d.HasWitnessPoint);
+
+                    // Both sizes are near a power-of-two edge count. A near-full table can
+                    // slow down both runs, so also bound the counted work per triangle.
+                    Assert.True(d.WorkSteps < 64L * soup.TriangleCount,
+                        $"DiagnoseInput counted {d.WorkSteps} steps for {soup.TriangleCount} triangles (expected fewer than 64 per triangle).");
+                }
+                return best;
+            }
         }
 
         [Fact]

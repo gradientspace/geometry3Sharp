@@ -72,6 +72,97 @@ class Resplit(unittest.TestCase):
         t = resplit.split_methods(TABLE)
         self.assertEqual({"mesh_ops/C.cs": ["public static int Second(", "void Third() {"], "mesh_ops/D.cs": ["void X("]}, t)
 
+    NARROW_SOURCE = """class N
+{
+    void A()
+    {
+        x = 1;
+    }
+
+    // Part two
+    void B()
+    {
+        y = 2;
+    }
+
+    void C()
+    {
+        z = 3;
+    }
+
+    void D() { w = 4; }
+}
+"""
+
+    NARROW_TABLE = """    static readonly Dictionary<string, (string first, string after)[]> NarrowSpans = new Dictionary<string, (string, string)[]>() {
+        ["mesh_ops/N.cs"] = new[] {
+            ("void A()", "// Part two"),
+            ("void B()", "void D() {"),
+            ("void D() {", "}"),
+        },
+    };
+"""
+
+    def narrow_setup(self, source=None):
+        with open(os.path.join(self.root, "mesh_ops", "N.cs"), "w", newline="") as f:
+            f.write(source or self.NARROW_SOURCE)
+
+    def write_narrow(self, name, spans):
+        with open(os.path.join(self.cfg, name), "w", newline="") as f:
+            json.dump({"stryker-config": {"mutate": ["**/mesh_ops/N.cs{%d..%d}" % x for x in spans]}}, f)
+
+    def test_the_narrow_table_is_read_and_a_missing_block_gives_nothing(self):
+        t = resplit.narrow_spans(self.NARROW_TABLE)
+        self.assertEqual(["mesh_ops/N.cs"], list(t))
+        self.assertEqual([("void A()", "// Part two"), ("void B()", "void D() {"), ("void D() {", "}")], t["mesh_ops/N.cs"])
+        self.assertEqual({"mesh_ops/N.cs"}, resplit.narrow_span_files(self.NARROW_TABLE))
+        self.assertEqual({}, resplit.narrow_spans(TABLE))
+        self.assertEqual(set(), resplit.narrow_span_files(TABLE))
+        self.assertEqual(set(), resplit.narrow_span_files(""))
+
+    def test_the_spans_of_a_narrow_file_are_computed_from_the_lines_and_a_shift_is_fixed(self):
+        self.narrow_setup()
+        # (the first two spans in one config, the third in another: the order over all configs is by start offset)
+        src = self.NARROW_SOURCE
+        a1 = src.index("    void A()"); b1 = src.index("    // Part two")
+        a2 = src.index("    void B()"); b2 = src.index("    void D() {")
+        a3 = src.index("    void D() {"); b3 = src.rindex("}\n")
+        self.write_narrow("stryker-mesh-n-1.json", [(a1, b1), (a2, b2)])
+        self.write_narrow("stryker-mesh-n-2.json", [(a3, b3)])
+        rows = resplit.narrow_plan(self.NARROW_TABLE, self.root, self.cfg)
+        self.assertEqual([True, True, True], [r[6] for r in rows])
+        self.assertEqual([], resplit.apply_narrow(rows))
+        # one line more above everything: every span moves by the line's length
+        shifted = "// a new line\n" + src
+        self.narrow_setup(shifted)
+        d = len("// a new line\n")
+        rows = resplit.narrow_plan(self.NARROW_TABLE, self.root, self.cfg)
+        self.assertEqual([False, False, False], [r[6] for r in rows])
+        self.assertEqual([(a1 + d, b1 + d), (a2 + d, b2 + d), (a3 + d, b3 + d)], [(r[2], r[3]) for r in rows])
+        self.assertEqual(["stryker-mesh-n-1.json", "stryker-mesh-n-2.json"], resplit.apply_narrow(rows))
+        with open(os.path.join(self.cfg, "stryker-mesh-n-1.json")) as f:
+            self.assertEqual(["**/mesh_ops/N.cs{%d..%d}" % (a1 + d, b1 + d), "**/mesh_ops/N.cs{%d..%d}" % (a2 + d, b2 + d)],
+                             json.load(f)["stryker-config"]["mutate"])
+        rows = resplit.narrow_plan(self.NARROW_TABLE, self.root, self.cfg)
+        self.assertTrue(all(r[6] for r in rows))
+        self.assertEqual([], resplit.apply_narrow(rows))
+
+    def test_a_narrow_table_that_does_not_fit_the_configs_or_the_file_is_an_error(self):
+        self.narrow_setup()
+        self.write_narrow("stryker-mesh-n-1.json", [(0, 10)])           # (one span, three lines in the table)
+        with self.assertRaises(ValueError):
+            resplit.narrow_plan(self.NARROW_TABLE, self.root, self.cfg)
+        self.write_narrow("stryker-mesh-n-1.json", [(0, 10), (20, 30), (40, 50)])
+        self.narrow_setup("class N { }\n")                               # (no line starts with the text)
+        with self.assertRaises(ValueError):
+            resplit.narrow_plan(self.NARROW_TABLE, self.root, self.cfg)
+
+    def test_the_real_narrow_spans_agree(self):
+        with open(resplit.TABLE, encoding="utf-8-sig") as f:
+            rows = resplit.narrow_plan(f.read())
+        self.assertGreaterEqual(len(rows), 9)
+        self.assertEqual([], [r for r in rows if not r[6]])
+
     def test_the_real_table_and_configs_agree(self):
         with open(resplit.TABLE, encoding="utf-8-sig") as f:
             rows = resplit.plan(f.read())

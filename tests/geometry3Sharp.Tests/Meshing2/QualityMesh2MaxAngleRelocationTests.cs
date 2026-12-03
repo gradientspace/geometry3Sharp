@@ -35,6 +35,17 @@ namespace geometry3Sharp.Tests
             Assert.True(report.Ok, "oracle: " + string.Join("\n", report.Violations.Select(v => v.ToString())));
         }
 
+        /// <summary> the oracle's input for a run of <paramref name="m"/> on <paramref name="c"/> (the bounds, the mode, the snap tolerance, the rings and segments) </summary>
+        static Mesh2Input OracleInput(ConstrainedMesh2Input c, QualityMesh2 m)
+        {
+            var input = new Mesh2Input { X = c.Points.Select(p => p.x).ToArray(), Y = c.Points.Select(p => p.y).ToArray(),
+                MinAngleDeg = m.MinAngle, MaxAngleDeg = m.MaxAngle, MaxArea = m.MaxArea, SnapTolerance = m.SnapTolerance, SteinerLimit = m.SteinerLimit };
+            if (m.Conforming) input.Conforming = true; else input.ConstrainedQuality = true;
+            foreach (var r in c.Rings) input.Rings.Add(new RingInput(r.Vertices.ToArray(), r.Hole, r.Marker, r.Locked));
+            foreach (var sg in c.Segments) input.Segments.Add(new SegmentInput(sg.A, sg.B, sg.Marker, sg.Locked));
+            return input;
+        }
+
         static double LargestAngle(ConstrainedMesh2 m)
         {
             double max = 0;
@@ -70,9 +81,11 @@ namespace geometry3Sharp.Tests
             var input = Cluster(degrees, Math.Pow(2, -20));
             input.MaxAngleDeg = maxAngle;
             if (constrained) input.ConstrainedQuality = true; else input.Conforming = true;
-            QualityMesh2.Refiner.RelocatedForTests = 0;
+            QualityMesh2.Refiner.RelocatedForTests = 0; QualityMesh2.Refiner.RelocationEvaluationsForTests = 0;
             var res = Run(input, new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = !constrained });
             Assert.True(QualityMesh2.Refiner.RelocatedForTests > 0, "no vertex was relocated");
+            // (every move is one of the evaluated candidates)
+            Assert.True(QualityMesh2.Refiner.RelocationEvaluationsForTests >= QualityMesh2.Refiner.RelocatedForTests, "evaluations " + QualityMesh2.Refiner.RelocationEvaluationsForTests);
             Assert.Empty(res.Mesh.BadTriangles);
             Assert.False(res.Mesh.SteinerLimitReached);
             Assert.True(LargestAngle(res.Mesh) <= maxAngle + 1e-9);
@@ -332,6 +345,147 @@ namespace geometry3Sharp.Tests
             Assert.Empty(res.Mesh.BadTriangles);
             Assert.True(LargestAngle(res.Mesh) <= 95 + 1e-9);
             Assert.Equal(triangles, res.Mesh.Triangles.Count);
+        }
+
+        /// <summary> the unit square with three points 2^-e apart at its centre (as ConstrainedMesh2Input) </summary>
+        static ConstrainedMesh2Input ClusterInput(int e)
+        {
+            double d = Math.Pow(2, -e);
+            var input = new ConstrainedMesh2Input();
+            foreach (var p in new[] { new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(1, 1), new Vector2d(0, 1), new Vector2d(0.5, 0.5), new Vector2d(0.5 + d, 0.5), new Vector2d(0.5, 0.5 + d) })
+                input.Points.Add(p);
+            input.Rings.Add(new Mesh2Ring(new[] { 0, 1, 2, 3 }, false));
+            return input;
+        }
+
+        /// <summary>
+        /// Pinned rows for the mutation shard quality-relocate (tests/mutation/README.md; measured 2026-12-01): each row's count
+        /// changes under the mutant named, which no other test kills: (a) a star of exactly 3 triangles taken as too small (500 ->
+        /// 492); (b) the Voronoi walk crossing a constrained edge (126 -> 122); (c) the circumcentres of the walk not limited to
+        /// 4 r^2 (247 -> 249); (d) the Voronoi candidate on the snap grid (373 -> 175); (e) the candidate also for triangles below
+        /// MinAngle (250 -> 247); (f) the relocation's smallest-angle bookkeeping of the old star (the maximum instead of the
+        /// minimum, or no count of the triangles below the bound: 5056 -> 5006). Valid results with the pinned bad lists
+        /// </summary>
+        [Theory]
+        [InlineData("a", 500, 48)]
+        [InlineData("b", 126, 10)]
+        [InlineData("c", 247, 0)]
+        [InlineData("d", 373, 14)]
+        [InlineData("e", 250, 0)]
+        [InlineData("f", 5056, 50)]
+        public void MutationShard_PinnedRows(string row, int triangles, int bad)
+        {
+            ConstrainedMesh2Input input; QualityMesh2 m;
+            switch (row) {
+                case "a": input = Square16(3, 4, true); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, MaxArea = 2 }; break;
+                case "b": input = Square16(5, 4, false); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 100 }; break;
+                case "c": input = ClusterInput(8); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 95 }; break;
+                case "d": input = Square16(0, 4, false); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, SnapTolerance = 0.25 }; break;
+                case "e": input = ClusterInput(8); m = new QualityMesh2 { MinAngle = 25, MaxAngle = 95, Conforming = true }; break;
+                default: input = Square16(11, 4, true); m = new QualityMesh2 { MinAngle = 20, MaxAngle = 100 }; break;
+            }
+            m.SteinerLimit = 30000;
+            var res = m.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            AssertOracleClean(OracleInput(input, m), res);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+            Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
+        /// <summary> Square16 without the ring: the hull is the domain, the first source is an input segment </summary>
+        static ConstrainedMesh2Input Square16NoRing(int seed, int segments)
+        {
+            var input = new ConstrainedMesh2Input();
+            foreach (var (x, y) in new[] { (0.0, 0.0), (16.0, 0.0), (16.0, 16.0), (0.0, 16.0) }) input.Points.Add(new Vector2d(x, y));
+            var rnd = new Random(seed);
+            for (int i = 0; i < 12; ++i) input.Points.Add(new Vector2d(1 + rnd.NextDouble() * 14, 1 + rnd.NextDouble() * 14));
+            for (int i = 0; i < segments; ++i) { int a = 4 + rnd.Next(12), b = 4 + rnd.Next(12); if (a != b) input.Segments.Add(new Mesh2Segment(a, b)); }
+            return input;
+        }
+
+        /// <summary>
+        /// A pinned row for the mutation shard quality-relocate (measured 2026-12-01): on a hull with interior segments the Voronoi
+        /// edges across a constraint give no candidate (the constraint test of the edge loop removed: 8 of 160 probe meshes differ,
+        /// these three rows by 1 or 2 triangles). Valid (the oracle), the pinned bad lists
+        /// </summary>
+        [Theory]
+        [InlineData(3, 20.0, 95.0, true, 687, 4)]
+        [InlineData(15, 20.0, 95.0, false, 159, 0)]
+        [InlineData(25, 20.0, 95.0, false, 84, 0)]
+        public void MutationShard_NoRing_Rows(int seed, double degrees, double maxAngle, bool conforming, int triangles, int bad)
+        {
+            var input = Square16NoRing(seed, 3 + seed % 4);
+            var m = new QualityMesh2 { MinAngle = degrees, MaxAngle = maxAngle, Conforming = conforming, SteinerLimit = 30000 };
+            var res = m.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            Assert.False(res.Mesh.SteinerLimitReached);
+            AssertOracleClean(OracleInput(input, m), res);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+            Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
+        /// <summary>
+        /// Pinned rows for the mutation shard quality-relocate (measured 2026-12-01): on the snap grid the refusals of the first phase
+        /// (the subsegments with no split point) are dropped at the phase switch, as at a re-sweep (without `unsplittable.Clear()`
+        /// 9 of 400 seeds differ, and NonBindingMaxAngle_SnapGrid_Unchanged also fails). Valid (the oracle), the pinned bad lists
+        /// </summary>
+        [Theory]
+        [InlineData(23, 63, 12)]
+        [InlineData(58, 81, 28)]
+        [InlineData(109, 75, 17)]
+        [InlineData(136, 68, 29)]
+        public void MutationShard_SnapGrid_Rows(int seed, int triangles, int bad)
+        {
+            var input = Square16(seed, 10, false);
+            var m = new QualityMesh2 { MinAngle = 33, MaxAngle = 179.9, SnapTolerance = 1.0, Conforming = true, SteinerLimit = 20000 };
+            var res = m.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, res.Status);
+            AssertOracleClean(OracleInput(input, m), res);
+            Assert.Equal(triangles, res.Mesh.Triangles.Count);
+            Assert.Equal(bad, res.Mesh.BadTriangles.Count);
+        }
+
+        /// <summary>
+        /// The degree cap's comparisons, pinned (measured 2026-12-01): a cap of 5, 6, 7 and 8 triangles give 532, 451, 532 and 558
+        /// triangles on the graded cluster (a star of exactly the cap moves; a star one above does not and is not cut short; the
+        /// `>=` of either comparison gives other counts). Valid (the oracle)
+        /// </summary>
+        [Theory]
+        [InlineData(5, 532, 27)]
+        [InlineData(6, 451, 59)]
+        [InlineData(7, 532, 66)]
+        [InlineData(8, 558, 70)]
+        public void DegreeCap_FiveToEight_Pinned(int cap, int triangles, int relocated)
+        {
+            var input = ClusterInput(20);
+            try {
+                QualityMesh2.Refiner.MaxRelocationDegreeForTests = cap; QualityMesh2.Refiner.RelocatedForTests = 0;
+                var m = new QualityMesh2 { MinAngle = 20, MaxAngle = 100, Conforming = true, SteinerLimit = 30000 };
+                var res = m.Compute(input);
+                Assert.Equal(Triangulation2Status.Success, res.Status);
+                AssertOracleClean(OracleInput(input, m), res);
+                Assert.Equal(triangles, res.Mesh.Triangles.Count);
+                Assert.Equal(relocated, QualityMesh2.Refiner.RelocatedForTests);
+            } finally { QualityMesh2.Refiner.MaxRelocationDegreeForTests = null; }
+        }
+
+        /// <summary>
+        /// Cancellation between the passes: the token is cancelled from the size function during the first candidate evaluation of the
+        /// relocation (the size function is asked by every move check). The run is two dozen triangles (the cluster 2^-3 apart), so the
+        /// refinement's own check (every 256 dequeues) cannot see the cancellation before the run ends: only the check at the start of
+        /// the next pass throws (the removed check returns a mesh of 23 triangles)
+        /// </summary>
+        [Fact]
+        public void Relocation_CancelledDuringTheFirstPass_ThrowsAtTheNextPass()
+        {
+            using (var cts = new System.Threading.CancellationTokenSource()) {
+                QualityMesh2.Refiner.RelocationEvaluationsForTests = 0;
+                var mesher = new QualityMesh2 { MinAngle = 20, MaxAngle = 95, SteinerLimit = 30000,
+                    SizeFunction = (x, y) => { if (QualityMesh2.Refiner.RelocationEvaluationsForTests > 0) cts.Cancel(); return 1e9; } };
+                Assert.Throws<OperationCanceledException>(() => mesher.Compute(ClusterInput(3), cts.Token));
+                Assert.True(QualityMesh2.Refiner.RelocationEvaluationsForTests > 0);
+            }
         }
 
         /// <summary> the degree cap: with a cap below every star no vertex moves, and the result is that of no relocation </summary>
