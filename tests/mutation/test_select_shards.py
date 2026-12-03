@@ -101,7 +101,7 @@ class SelectShards(unittest.TestCase):
         # GitHub starts the workflow only for these paths: one missing would skip its shard without a word
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        block = workflow[workflow.index("paths:"):workflow.index("schedule:")]
+        block = workflow[workflow.index("paths:"):workflow.index("workflow_dispatch:")]
         patterns = re.findall(r"- '([^']+)'", block)
         for name, (config, sources, tests) in CONFIGS.items():
             for path in {config} | sources:
@@ -543,9 +543,13 @@ class SelectShards(unittest.TestCase):
         # 3.0 process (README): scheduled full runs on master in two groups, no full run on a PR, runs on master never cancel
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             wf = f.read()
-        self.assertEqual(2, wf.count("cron:"))
-        self.assertIn("cron: '17 19 * * 1-6'", wf)                  # nightly group, Monday to Saturday
-        self.assertIn("cron: '17 19 * * 0'", wf)                    # weekly group, Sunday
+        # (owner 2026-12-03: milestone runs on master by dispatch only; no scheduled run, no PR run without the label `mutation`)
+        self.assertEqual(0, wf.count("cron:"))
+        self.assertNotIn("\n  schedule:\n", wf)
+        self.assertIn("id: prgate", wf)
+        self.assertIn("grep -qx mutation", wf)
+        self.assertIn("if: steps.prgate.outputs.run == 'true'", wf)
+        self.assertIn('if [ "$PRGATE" = false ]; then', wf)
         self.assertIn('if [ "$SCHEDULE" = "17 19 * * 0" ]; then SHARDS=weekly; else SHARDS=nightly; fi', wf)
         # a group per kind of run on master (a pending dispatch must not be replaced by a scheduled run), cancel only for PRs
         self.assertIn("group: mutation-${{ github.event_name == 'pull_request' && github.ref || github.event_name }}", wf)
@@ -611,7 +615,7 @@ class SelectShards(unittest.TestCase):
         self.assertRegex(on, r"types: \[[^\]]*\bconverted_to_draft\b")
         self.assertNotIn("branches:", on)                       # no branch filter: every PR is checked
         self.assertNotIn("paths-ignore", on)
-        self.assertIn("schedule:", on)
+        self.assertNotIn("schedule:", on)                       # (owner 2026-12-03: milestone runs by dispatch only)
         self.assertIn("workflow_dispatch:", on)
         # (a scheduled or dispatched run is never cancelled by another one: the late cron would cancel the dispatched full run)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", wf)
@@ -667,7 +671,7 @@ class SelectShards(unittest.TestCase):
         # removing the tooling from the trigger paths is a harmless edit for the selection, so it must be caught here (review of #278)
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        block = workflow[workflow.index("paths:"):workflow.index("schedule:")]
+        block = workflow[workflow.index("paths:"):workflow.index("workflow_dispatch:")]
         patterns = re.findall(r"- '([^']+)'", block)
         for path in ALWAYS | {"tests/mutation/select_shards.py"}:
             self.assertTrue(any(fnmatch.fnmatch(path, p) for p in patterns), path)
@@ -970,7 +974,7 @@ class PullRequestSelection(unittest.TestCase):
         # (so a PR that changes an exact file without a shard still starts the `changes` job and gets the notice)
         with open(os.path.join(ROOT, ".github/workflows/mutation.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        block = workflow[workflow.index("paths:"):workflow.index("schedule:")]
+        block = workflow[workflow.index("paths:"):workflow.index("workflow_dispatch:")]
         patterns = re.findall(r"- '([^']+)'", block)
         from select_shards import exact_globs
         for g in exact_globs():

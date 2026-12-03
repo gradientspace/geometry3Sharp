@@ -1,5 +1,10 @@
 name: Mutation tests
 
+# Milestone process (owner 2026-12-03, docs/qa/mutation-and-coverage.md 2.2): Stryker runs in full on master only when it is
+# dispatched at a milestone (a release candidate, the end of a feature or speed track, a new exact file: workflow_dispatch). There
+# is no scheduled run any more, and a pull request runs nothing unless it has the label `mutation` (read live in the `changes` job):
+# the review of an exact-code PR lists hand-applied mutants with the input that kills each (CLAUDE.md). The rules below describe the
+# PR runs under that label.
 # Stryker.NET (Apache-2.0), tests/mutation, docs/QA.md 2.2 (docs/qa/mutation-and-coverage.md): too slow for every PR, so the
 # shards run in full on master (scheduled nightly / weekly groups, and workflow_dispatch), and a ready PR (not a draft) runs only
 # what gates its merge (owner 2026-11-23, runner load; tests/mutation/select_shards.py --pr). Two jobs:
@@ -100,16 +105,6 @@ on:
       - 'tests/mutation/local-results/**'
       - '.config/dotnet-tools.json'
       - '.github/workflows/mutation.yml'
-  schedule:
-    # master, in the evening (UTC; Exact Boolean 3.0, tests/mutation/README.md "3.0 process"): the big shards of the exact boolean
-    # pipeline (boolean-*, arrangement-*, rounding-*: 28 of the 59 configs) Monday to Saturday, everything else (envelope, imprint,
-    # geodesic, hausdorff, terrain, planar, fixed, generated, solid-pipeline-1..5, mitered-offset-1..6, exact-winding, separating-axes, arithmetic) on Sunday (select_shards.py --only nightly / weekly).
-    # Estimate, not measured: a shard takes 1 to 6 hours (README) and 6 run at a time (max-parallel), so the 28 nightly shards need
-    # about 12 to 16 hours, ending between 07:00 and 11:00 UTC. The baselines of the incremental PR runs come from these runs.
-    # These cron lines are the fallback of the daily dispatch (docs/QA.md 2.12): the schedule guard skips them on a day that a
-    # plain dispatch (`shards=all`) already ran.
-    - cron: '17 19 * * 1-6'     # Monday to Saturday 19:17 UTC: nightly group
-    - cron: '17 19 * * 0'       # Sunday 19:17 UTC: weekly group
   workflow_dispatch:
     inputs:
       shards:
@@ -157,7 +152,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: PR gate (label `mutation`)
+        # (owner 2026-12-03: no mutation run on a PR without the label `mutation`; read live, so a re-run after setting it sees it)
+        id: prgate
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then echo 'run=true' >> "$GITHUB_OUTPUT"; exit 0; fi
+          labels="$(gh api "repos/$REPO/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name')"
+          if printf '%s\n' "$labels" | grep -qx mutation; then echo 'run=true' >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo 'run=false' >> "$GITHUB_OUTPUT"
+          echo 'No mutation run on this PR: it has no label `mutation` (owner 2026-12-03, milestone runs on master).' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Test the selection and the baseline tooling
+        if: steps.prgate.outputs.run == 'true'
         working-directory: tests/mutation
         run: |
           python3 test_select_shards.py
@@ -175,7 +185,7 @@ jobs:
         # (3.0 process, tests/mutation/README.md "Local runs": a full run of a shard by the owner, committed under
         # tests/mutation/local-results/<sha>/; valid for the commit being gated, counts as the shard passing for the
         # completion gate. Only the files this PR adds: results of earlier PRs stay in the tree for their own commits)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.prgate.outputs.run == 'true'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -202,6 +212,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           GUARD: ${{ steps.guard.outputs.run }}
+          PRGATE: ${{ steps.prgate.outputs.run }}
           SHARDS: ${{ github.event.inputs.shards }}
           SCHEDULE: ${{ github.event.schedule }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -212,7 +223,11 @@ jobs:
         run: |
           # a failed git diff must fail this step: empty input would select nothing and skip the runs in green
           set -o pipefail
-          if [ "$GUARD" = false ]; then
+          if [ "$PRGATE" = false ]; then
+            # a PR without the label `mutation`: nothing to run (owner 2026-12-03)
+            echo 'arithmetic=none' | tee -a "$GITHUB_OUTPUT"
+            echo 'mesh=[]' | tee -a "$GITHUB_OUTPUT"
+          elif [ "$GUARD" = false ]; then
             # skipped by the schedule guard: nothing to run (the Stryker jobs wait for a non-empty selection)
             echo 'arithmetic=none' | tee -a "$GITHUB_OUTPUT"
             echo 'mesh=[]' | tee -a "$GITHUB_OUTPUT"

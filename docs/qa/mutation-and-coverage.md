@@ -6,6 +6,19 @@ Back to [QA Hub](README.md) · [docs/QA.md](../QA.md)
 
 ## 2.2 Mutation testing in CI for the exact parts
 
+**Milestone process (owner 2026-12-03).** Stryker runs in full on master only at milestones: a release candidate, the end
+of a feature or speed track, or a new exact file (`workflow_dispatch` of `mutation.yml`, `shards=all` or a list). There is no
+scheduled run, and a PR runs nothing unless the coordinator sets the label `mutation` (the `changes` job reads it live). The
+review of a PR that touches exact arithmetic, `mesh_ops/ExactMesh*` or an error bound lists the mutants it applied by hand,
+each with the input that kills it. Before a milestone run, `tests/mutation/resplit.py apply` brings the shard offsets up to
+date; a shard below its threshold gets a follow-up PR with tests.
+
+Why: a 30-day analysis (2026-11-03 to 12-03) of 1,429 runs counted 3,313 runner hours (35 % in cancelled jobs) and 153
+failed jobs. 1 was a weak real defect (in code its own PR had added), 40 were test gaps (18 in exact code), 16 thresholds
+or annotations, and 93 infrastructure, 57 of them stale shard offsets. None of a random sample of 40 bug issues of the same
+period was found by a mutation run; the reviews' hand-applied mutants found the same test gaps faster. The rules below
+describe the runs under the label and at milestones.
+
 The exact arithmetic is the base of everything else, and a wrong error bound in it fails only on rare
 inputs. Stryker.NET (Apache-2.0) mutates `math/ExactPredicates.cs`, `math/ExactPoint3.cs` and
 `math/AdaptivePredicates.cs`, and runs the predicate tests against each mutant.
