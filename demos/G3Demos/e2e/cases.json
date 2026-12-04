@@ -2670,5 +2670,57 @@
    "Motion": "twist",
    "Amount": 0.45
   }
+ },
+ {
+  "name": "remesh/corrugated-torus/complex-example",
+  "demo": "remesh",
+  "p": {
+   "Shape": "corrugated-torus",
+   "Passes": 1
+  },
+  "expectedInputHash": "172ddef7be5e61ff"
+ },
+ {
+  "name": "remesh/twisted-gear/complex-example",
+  "demo": "remesh",
+  "p": {
+   "Shape": "twisted-gear",
+   "Passes": 1
+  },
+  "expectedInputHash": "0ac74505edd79222"
+ },
+ {
+  "name": "analysis/corrugated-torus/complex-example",
+  "demo": "analysis",
+  "p": {
+   "Shape": "corrugated-torus",
+   "Mode": "curvature-mean"
+  },
+  "expectedInputHash": "172ddef7be5e61ff"
+ },
+ {
+  "name": "analysis/twisted-gear/complex-example",
+  "demo": "analysis",
+  "p": {
+   "Shape": "twisted-gear",
+   "Mode": "curvature-mean"
+  },
+  "expectedInputHash": "0ac74505edd79222"
+ },
+ {
+  "name": "uv/corrugated-torus/complex-example",
+  "demo": "uv",
+  "p": {
+   "Shape": "corrugated-torus"
+  },
+  "expectedInputHash": "172ddef7be5e61ff"
+ },
+ {
+  "name": "uv/twisted-gear/complex-example",
+  "demo": "uv",
+  "p": {
+   "Shape": "twisted-gear"
+  },
+  "expectedInputHash": "0ac74505edd79222"
  }
 ]

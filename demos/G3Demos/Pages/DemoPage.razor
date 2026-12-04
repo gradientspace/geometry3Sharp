@@ -164,6 +164,8 @@
                         <option value="sphere">sphere</option>
                         <option value="torus">coarse torus</option>
                         <option value="flange">bored flange</option>
+                        <option value="corrugated-torus">corrugated torus (varying thickness)</option>
+                        <option value="twisted-gear">twisted gear (16 teeth and bore)</option>
                         <option value="gear">spur gear</option>
                         <option value="l-bracket">L-bracket</option>
                         <option value="genus2">genus-2 double torus</option>
@@ -427,6 +429,8 @@
                     <select @bind="ap.Shape" @bind:after="Changed">
                         <option value="rib">thin-rib housing</option>
                         <option value="flange">bored flange</option>
+                        <option value="corrugated-torus">corrugated torus (varying thickness)</option>
+                        <option value="twisted-gear">twisted gear (16 teeth and bore)</option>
                         <option value="torus">torus</option>
                         <option value="gear">spur gear</option>
                         <option value="l-bracket">L-bracket</option>
@@ -463,6 +467,8 @@
                         <option value="l-bracket">L-bracket</option>
                         <option value="genus2">genus-2 double torus</option>
                         <option value="flange">bored flange</option>
+                        <option value="corrugated-torus">corrugated torus (varying thickness)</option>
+                        <option value="twisted-gear">twisted gear (16 teeth and bore)</option>
                         @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
                     </select></label>
                 <label>Method

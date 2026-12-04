@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { createRequire } from 'node:module';
+import { probeFailed } from './probe-result.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -101,6 +102,10 @@ if (casesFile) {
     const lines = [];
     for (const c of cases) {
         const line = await page.evaluate(([d, j]) => DotNet.invokeMethod('G3Demos', 'RunCase', d, j), [c.demo, JSON.stringify(c.p)]);
+        if (c.expectedInputHash && !line.includes(`input=${c.expectedInputHash}`))
+            problems.push(`${c.name}: unexpected input mesh: ${line}`);
+        if (c.expectedInputHash && probeFailed(line))
+            problems.push(`${c.name}: demo reported failure: ${line}`);
         lines.push(`${c.name} ${line}`);
         console.log(`${c.name} ${line.slice(0, 160)}`);
     }
