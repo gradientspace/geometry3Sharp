@@ -1,9 +1,9 @@
 # Plan: .NET 11 migration (CI leg + optional target evaluation)
 
-- **Board row:** OPEN_TOPICS.md §4 "Parked or on hold by owner decision", row "Platform/QA/CI: .NET 11 migration"
-- **Kind:** parked ("later", owner 2026-11-12; trigger: owner schedules it once .NET 11 SDK + Stryker/Coverlet support are stable on GitHub-hosted runners)
+- **Board row:** OPEN_TOPICS.md §2 "Waiting for an owner decision", row "Platform/QA/CI: .NET 11 migration"
+- **Kind:** investigation started by owner; compatibility policy under review
 - **Tier:** M (build/CI/tooling + determinism & exact-code JIT verification; touches gate files -> `gate-change` label)
-- **Plan status:** draft, 2026-11-20 (Berlin). Plan only.
+- **Plan status:** draft; [initial probe](../research/DOTNET11_COMPATIBILITY_2026-12.md) recorded 2026-12-04. Migration is not implemented.
 
 ## Current state
 
@@ -19,8 +19,7 @@
 
 ## Trigger / decision needed
 
-Owner schedules the .NET 11 check (typically once GitHub Actions `setup-dotnet` supports .NET 11 GA and Stryker.NET +
-Coverlet + Roslyn analyzers run cleanly on it).
+The owner initiated the check in December. The probe found a documented rounding change and a fixed-width plane conversion that no longer agrees bit for bit with BigInteger conversion. The owner initially prefers retaining the improved .NET 11 rounding rather than forcing older behavior solely for identical runtime results. Review the observable determinism contract and filter error bounds before implementation; the existing acceptance criteria below remain in force until explicitly revised. Verify Stryker.NET and Coverlet support as part of the migration.
 
 ## Goal
 

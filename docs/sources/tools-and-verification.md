@@ -253,3 +253,7 @@ papers and documentation only; no external implementation code was read or run.
 |---|---|
 | [Van Oosterom and Strackee, 1983](https://doi.org/10.1109/TBME.1983.325207) | Solid angle of a plane triangle for occupancy samples. |
 | [ABC, Koch et al., CVPR 2019](https://doi.org/10.1109/CVPR.2019.00983), [per-file STEP mirror](https://concept-collection.github.io/abc-step-1000/) | Six STEP solids fetched on GitHub-hosted runners. The model copyright remains with the original creators. Only scalar/result rows leave the job. CadQuery and Open Cascade are external numerical references. |
+
+## .NET 11 compatibility
+
+- Microsoft, [.NET 11 Decimal and BigInteger floating-point conversion changes](https://learn.microsoft.com/en-us/dotnet/core/compatibility/core-libraries/11/decimal-biginteger-floating-point-conversions) and [.NET 11 Math.Round with digits changes](https://learn.microsoft.com/en-us/dotnet/core/compatibility/core-libraries/11/math-round-digits): runtime behavior investigated in `docs/research/DOTNET11_COMPATIBILITY_2026-12.md`.

@@ -110,13 +110,13 @@ Part of the [roadmap](../ROADMAP.md).
 - **`narrow_tests.py` duration lookup misses theory rows (#1517, issue).** The estimated saving of a narrowed filter is too
   optimistic; the lookup of durations has to include the theory rows.
 
-- **.NET 11 (owner 2026-11-12: released, migrate later, not scheduled).** Today the library targets net10.0 (LTS) plus
+- **.NET 11 (investigated 2026-12-04; compatibility policy under review).** Today the library targets net10.0 (LTS) plus
   netstandard2.0, and the tests target net10.0 plus net48. .NET 11 is a standard-term release. Proposed scope when it is
   scheduled: build and test on the .NET 11 SDK in CI (a test matrix leg); add a net11.0 library target only if it brings
   measurable gains (eg new intrinsics or runtime improvements, backed by a benchmark); keep net10.0 and netstandard2.0, and
   keep API compatibility with 1.0.324 (`dotnet pack` validation). Check the analyzers (BannedSymbols, G3E0001-3), the
   Stryker and coverage tooling, and the bit-identical results of the exact code and the 2^k invariance tests on the new
-  runtime (JIT changes must not change results: FMA contraction stays banned there).
+  runtime (JIT changes must not change results: FMA contraction stays banned there). The [2026-12-04 probe](../research/DOTNET11_COMPATIBILITY_2026-12.md) found that .NET 11 correctly rounds BigInteger conversions and changes intermediate approximation bits. The owner initially prefers retaining the improved rounding; the cross-runtime contract and plane-path error bounds need review before migration. Existing checks remain in force.
 - **PR mutation gate narrowed (owner 2026-11-13):** PR mutation shards no longer block a merge, except for PRs that
   touch exact arithmetic (`math/Exact*`, `math/AdaptivePredicates.cs`, implicit points) or add or change an error bound,
   where the incremental run stays mandatory. Other PRs merge on green CI and review; their shards run nightly on master
@@ -485,4 +485,4 @@ Done and removed from this list: #824 (closed 2026-11-16), #858 (closed 2026-11-
 7. net48 vs net10 comparison #929 (open): the owner's local run (2026-11-15/16). Thread scaling #858 is closed (2026-11-17).
 8. Clipper2: #955 (remaining failures after #949) is closed with #1059 (merged 2026-11-17): 73 grid-rounding losses (oracle allowance), 1 resolution-dependent engine error, 8 zero-area rings at the 40-bit default; all 82 reproduced and pinned. No engine port or frame change.
 9. Thingi10K full corpus: the draft PR #385 was closed unmerged on 2026-11-16 (its final results, 10 000 models per mode, are in its description).
-10. .NET 11 migration (not scheduled; [plan #1271](../plans/platform-dotnet-11-migration.md)).
+10. .NET 11 migration (investigated; compatibility policy under review; [plan #1271](../plans/platform-dotnet-11-migration.md)).
