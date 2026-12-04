@@ -477,3 +477,7 @@ Papers read as abstracts only, no code read.
 |---|---|
 | Spectral relaxation of synchronization (the leading eigenvector of the normalized signed adjacency) | A. Singer, *Angular synchronization by eigenvectors and semidefinite programming*, ACHA 30(1), 2011; M. Cucuringu, *Synchronization over Z2 and community detection in signed multiplex networks with constraints*, arXiv 1504.04061, 2015 |
 | Prior art compared (not used): global flips per patch from winding numbers, patches and visibility, solidity labels | K. Takayama, A. Jacobson, L. Kavan, O. Sorkine-Hornung, *Consistently orienting facets in polygon meshes by minimizing the Dirichlet energy of generalized winding numbers*, arXiv 1406.5431, 2014 (a negative result by its abstract); F. Borodin, G. Zachmann, R. Klein, *Consistent normal orientation for polygonal meshes*, CGI 2004 (from memory); T. M. Murali, T. A. Funkhouser, *Consistent solid and boundary representations from arbitrary polygonal data*, I3D 1997 (from memory) |
+
+## Blazor 2D meshing data
+
+- [Natural Earth 1:10m land polygons, version 5.1.1](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/), [public-domain terms](https://www.naturalearthdata.com/about/terms-of-use/). The Blazor demo downloads and verifies the versioned shapefile, then extracts one northern Norwegian island outline, rounds it to nine decimal places, and projects it to local demo coordinates; see `demos/G3Demos/Demos/NorwayCoast.cs` for the URL and checksum.
