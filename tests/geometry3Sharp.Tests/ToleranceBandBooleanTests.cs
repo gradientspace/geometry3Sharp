@@ -1268,16 +1268,6 @@ namespace geometry3Sharp.Tests
                 Assert.Equal(ToleranceBandStatus.InvalidInput, opDag.Status);
             }
 
-            // 2b. Complement nested 1,000,000 times over Input(0) (walk = 1,000,001 > 1,000,000) -> InvalidInput (kills Mutant M).
-            {
-                ToleranceBooleanExpr notChain = ToleranceBooleanExpr.Input(0);
-                for (int i = 0; i < 1000000; ++i)
-                    notChain = ToleranceBooleanExpr.Complement(notChain);
-                var opNot = new ToleranceBandBoolean(new[] { solids[0] }, notChain);
-                Assert.False(opNot.Compute());
-                Assert.Equal(ToleranceBandStatus.InvalidInput, opNot.Status);
-            }
-
             // 3. B1 reproducer: Union of 47 chained boxes doubled 19 times (~49.28M walk size > 1M limit) -> InvalidInput immediately.
             var chain47 = new ToleranceSolid[47];
             var terms47 = new ToleranceBooleanExpr[47];
@@ -1293,8 +1283,7 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ToleranceBandStatus.InvalidInput, opChain47.Status);
 
             // 4. B1 total definite+Kleene node-visit budget: 47 disjoint boxes with walk size ~770k (< 1M) has > 94 distinct cell
-            //    states -> > 72M node visits -> aborts cleanly with BudgetExceeded once total visits reach 50M; raising
-            //    MaxTotalExpressionNodeVisits allows it to succeed cleanly.
+            //    states -> > 72M node visits -> aborts cleanly with BudgetExceeded once total visits reach default 50M.
             ToleranceBooleanExpr chainExpr13 = ToleranceBooleanExpr.Union(terms47); // 93 nodes
             for (int d = 0; d < 13; ++d) // 93 * 2^13 + (2^13 - 1) = 770,047 nodes (<= 1,000,000)
                 chainExpr13 = ToleranceBooleanExpr.Intersection(chainExpr13, chainExpr13);
@@ -1304,20 +1293,6 @@ namespace geometry3Sharp.Tests
             Assert.Equal(ToleranceBandStatus.BudgetExceeded, opTotalCap.Status);
             Assert.Null(opTotalCap.CertainMesh);
             Assert.True(opTotalCap.Counts["total_expression_node_visits"] <= opTotalCap.MaxTotalExpressionNodeVisits);
-
-            // Validation: MaxTotalExpressionNodeVisits < 1 -> InvalidInput (finite bound, no 0 = unlimited).
-            var opBadCap = new ToleranceBandBoolean(new[] { solids[0] }, ToleranceBooleanExpr.Input(0)) {
-                MaxTotalExpressionNodeVisits = 0
-            };
-            Assert.False(opBadCap.Compute());
-            Assert.Equal(ToleranceBandStatus.InvalidInput, opBadCap.Status);
-
-            // Raising MaxTotalExpressionNodeVisits lets a capped input succeed cleanly.
-            var opRaisedCap = new ToleranceBandBoolean(chain47, chainExpr13) {
-                MaxTotalExpressionNodeVisits = 200000000L
-            };
-            Assert.True(opRaisedCap.Compute(), opRaisedCap.Error);
-            Assert.True(opRaisedCap.Counts["total_expression_node_visits"] > 50000000L);
 
             // 5. B2 reproducer: 100,000-deep left-folded AST (walk size 200,001 <= 1M) must not stack-overflow.
             ToleranceBooleanExpr deep = ToleranceBooleanExpr.Input(0);
@@ -1336,8 +1311,28 @@ namespace geometry3Sharp.Tests
         }
 
         [Fact]
-        public void TotalNodeVisitBudget_AllDefiniteAndAllUncertainCells_KillMutantsBCD()
+        public void ComplementWalkSize_PublicNodeVisitCap_AndAllDefiniteOrUncertainCells_KillMutantsBCDM()
         {
+            var singleSolid = MakeBoxSolid(0, 2, 0, 2, 0, 2, 0.25);
+
+            // 1. Complement nested 1,000,000 times over Input(0) (walk = 1,000,001 > 1,000,000) -> InvalidInput (kills Mutant M).
+            ToleranceBooleanExpr notChain = ToleranceBooleanExpr.Input(0);
+            for (int i = 0; i < 1000000; ++i)
+                notChain = ToleranceBooleanExpr.Complement(notChain);
+            var opNot = new ToleranceBandBoolean(new[] { singleSolid }, notChain);
+            Assert.False(opNot.Compute());
+            Assert.Equal(ToleranceBandStatus.InvalidInput, opNot.Status);
+
+            // 2. Public MaxTotalExpressionNodeVisits validation: < 1 -> InvalidInput (finite bound, no 0 = unlimited).
+            var opBadCap = new ToleranceBandBoolean(new[] { singleSolid }, ToleranceBooleanExpr.Input(0)) {
+                MaxTotalExpressionNodeVisits = 0
+            };
+            Assert.False(opBadCap.Compute());
+            Assert.Equal(ToleranceBandStatus.InvalidInput, opBadCap.Status);
+
+            // 3. 60 disjoint boxes with 10,000-deep Union chain (walk = 20,001): 60 cells -> ~1.2M visits.
+            //    At MaxTotalExpressionNodeVisits = 500,000 both all-definite and all-uncertain runs hit BudgetExceeded fast,
+            //    and raising MaxTotalExpressionNodeVisits to 5,000,000 lets them succeed cleanly.
             const int count = 60;
             var exactSolids = new ToleranceSolid[count];
             var uncertainOnlySolids = new ToleranceSolid[count];
@@ -1347,21 +1342,30 @@ namespace geometry3Sharp.Tests
                 uncertainOnlySolids[i] = new ToleranceSolid(null, box);
             }
 
-            // Walk size = 2 * 499,999 + 1 = 999,999 <= 1,000,000; 60 distinct cells -> ~60M visits > 50M cap.
             ToleranceBooleanExpr chain = ToleranceBooleanExpr.Input(0);
-            for (int i = 1; i <= 499999; ++i)
+            for (int i = 1; i <= 10000; ++i)
                 chain = ToleranceBooleanExpr.Union(chain, ToleranceBooleanExpr.Input(i % count));
 
-            // 1. All cells definite (uncCount == 0 for every cell): kills Mutant B (definite visits not counted).
-            var opDefinite = new ToleranceBandBoolean(exactSolids, chain);
+            // All cells definite (uncCount == 0 for every cell): kills Mutant B (definite visits not counted).
+            var opDefinite = new ToleranceBandBoolean(exactSolids, chain) {
+                MaxTotalExpressionNodeVisits = 500000L
+            };
             Assert.False(opDefinite.Compute());
             Assert.Equal(ToleranceBandStatus.BudgetExceeded, opDefinite.Status);
             Assert.Null(opDefinite.CertainMesh);
             Assert.True(opDefinite.Counts["total_expression_node_visits"] <= opDefinite.MaxTotalExpressionNodeVisits);
 
-            // 2. All cells uncertain (no inner core) under Kleene3: kills Mutants C and D (Kleene check / count removed).
+            // Raising MaxTotalExpressionNodeVisits lets the same capped input succeed cleanly.
+            var opDefiniteRaised = new ToleranceBandBoolean(exactSolids, chain) {
+                MaxTotalExpressionNodeVisits = 5000000L
+            };
+            Assert.True(opDefiniteRaised.Compute(), opDefiniteRaised.Error);
+            Assert.True(opDefiniteRaised.Counts["total_expression_node_visits"] > 500000L);
+
+            // All cells uncertain (no inner core) under Kleene3: kills Mutants C and D (Kleene check / count removed).
             var opUncertain = new ToleranceBandBoolean(uncertainOnlySolids, chain) {
-                EvaluationMode = ToleranceEvaluationMode.Kleene3
+                EvaluationMode = ToleranceEvaluationMode.Kleene3,
+                MaxTotalExpressionNodeVisits = 500000L
             };
             Assert.False(opUncertain.Compute());
             Assert.Equal(ToleranceBandStatus.BudgetExceeded, opUncertain.Status);
