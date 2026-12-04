@@ -26,6 +26,24 @@ Part of the [roadmap](../ROADMAP.md).
 
 ### Open
 
+#### Ideas from the reviews of 2026-12-03 (#2153)
+
+Collected from the reviews and reworks of #2133, #2138, #2139 and #2148; sources are papers only. The full list with the
+reasons is in #2153.
+
+- **Inside open PRs:** an incremental exact shell volume, O(deg v) per probe, plus a global work cap (#2148, blocker B1);
+  a deduplicated expression graph evaluated once per unique node in a deterministic order (#2138).
+- **Ready:** an audit of the `ExactRational` / `BigInteger` accumulation loops for balanced pairwise sums (after #2139; its own
+  PR with benchmark numbers); a review-checklist class for search loops without a global work budget; nightly fuzzing of
+  `ToleranceBandBoolean`, the cut-cell mesher and the coupled escalation once they are merged; an exact-kernel cost table
+  (benchmark) as the upper bound for speed ideas.
+- **With #2080 (B) and #2114:** a seam-preserving coplanar merge (edges shared by more than two faces stay locked) as a shared
+  post-pass, reused for the coplanar output of `MeshMiteredOffset`.
+- **Parked:** rigid patch translation (after #2148, measured on the scenes that still fail; the swept check covers every
+  triangle of the patch); chaining Booleans in exact coordinates (owner: a new public exact-mesh form, literature check
+  first); small-cell agglomeration in `PolyhedralMesh3` (no caller yet); Steiner-free multi-material tet export (owner:
+  tet P4(c)).
+
 #### Coplanar fans: the pair stage is still quadratic (#1630, E' stages 0 to 3, 2026-11-27)
 
 E' ([design/COPLANAR_REGION_CLIPPING.md](../design/COPLANAR_REGION_CLIPPING.md), internal switch `ExactMeshBoolean.RegionClipping`, off by default) made the pieces of two
