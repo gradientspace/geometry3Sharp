@@ -293,7 +293,7 @@ A 30-day audit of the runner hours (owner 2026-12-03, after the mutation decisio
 name `netstandard`. It builds the net48 test project (the missing APIs fail there) and runs `tools/ci_scope.py --net48 pr`:
 
 - the net48 tests of the changed areas, the same `--quick` selection as the job `quick` (one scope logic);
-- a fixed platform set, `NET48_PLATFORM_PREFIXES` (class-name prefixes, about 190 test methods): formatting and locale
+- a fixed platform set, `NET48_PLATFORM_PREFIXES` (class-name prefixes, about 270 test methods; a prefix also matches test methods of that name in other classes, eg `Determinism_*`): formatting and locale
   (`LocaleIndependence*`, `WriterCulture*`, `WriterFixedFormat*`, `WriterNonFinite*`, `SimpleQuadMeshObjCulture*`,
   `TextWriterRoundTrip*`, `STLReaderDouble*`), libm and CoreMath (`CoreMath*`, `QuadPipelineCoreMath*`,
   `TerrainSlopePlatformLibm*`, `SolidAnglePlatformIndependence*`, `ExactMeshBooleanTestsAntipodalLibmPerturbation*`), casts and
@@ -304,7 +304,8 @@ name `netstandard`. It builds the net48 test project (the missing APIs fail ther
 
 The analyzer tests (`ExactCodeAnalyzerTests`, `DeterminismScopeAnalyzerTests`, `DeterminismStage1ObligationTests`) are net10.0
 only (the test csproj), so `linux` runs them. One job, not two: the selection is minutes of tests, and a second Windows job would
-pay its setup and build again. `test_ci_scope.py` checks that every prefix names a class that net48 compiles.
+pay its setup and build again. `test_ci_scope.py` checks that every prefix names a class that net48 compiles. A filter longer than `MAX_WINDOWS_FILTER_CHARS` (30,000; the Windows command line holds 32,767) replaces the changed classes
+with the smoke set, in this job and in `windows-net10`; the full suites on master cover the rest.
 
 **On master** (the batched runs), `workflow_dispatch` and tags: the full net48 suite as before, in the shards `netstandard` (a)
 and `netstandard-b` (b), which `tools/master_batch.py` requires of a tested master run. The shard filters moved from the matrix of

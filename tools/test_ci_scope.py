@@ -200,6 +200,21 @@ class Net48Legs(unittest.TestCase):
         quick_terms = c.quick_filter(q["classes"], q["global"])[1:].split(")&")[0]
         self.assertIn(quick_terms, c.net48_filter("pr", q["classes"], q["global"]))
 
+    def test_windows_filters_fall_back_to_the_smoke_set_when_too_long(self):
+        many = [f"Class{i:04d}Tests" for i in range(800)]
+        for f in (c.net48_filter("pr", many), c.platform_filter(many)):
+            self.assertLessEqual(len(f), c.MAX_WINDOWS_FILTER_CHARS)
+            self.assertNotIn("Class0000Tests", f)
+            for s in c.SMOKE:
+                self.assertIn(f".{s}.", f)
+        self.assertIn("ATests", c.net48_filter("pr", ["ATests"]))
+        self.assertIn("ATests", c.platform_filter(["ATests"]))
+
+    def test_the_net48_job_stops_on_an_empty_filter(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            ci = f.read()
+        self.assertIn('[ -s filter.txt ] || { echo "::error::tools/ci_scope.py --net48 gave no filter"; exit 1; }', ci)
+
     def test_the_platform_prefixes_name_classes_that_net48_compiles(self):
         # a renamed class would drop out of the set silently; a class that net48 does not compile (the analyzer tests) runs nowhere
         with open(os.path.join(ROOT, c.TEST_DIR, "geometry3Sharp.Tests.csproj"), encoding="utf-8") as f:

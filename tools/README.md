@@ -35,7 +35,7 @@ Each script has matching unit tests (`tools/test_*.py`) run in CI.
 | `review_triggers.py` | Matches a git diff against fault-class triggers in [docs/REVIEW_CHECKLIST.md](../docs/REVIEW_CHECKLIST.md) |
 | `new_tests_on_base.py` | Runs newly added test methods against the base branch library to verify regression/bugfix coverage |
 | `trx_durations.py` | Inspects `.trx` test logs to enforce the 5 s / 10 s test-time rules and `SLOW_BACKLOG.txt` |
-| `changed_line_coverage.py` | Checks coverlet reports for changed executable C# lines in the nightly coverage workflow |
+| `changed_line_coverage.py` | Checks coverlet reports for changed executable C# lines in the weekly coverage workflow |
 | `blame_summary.py` | Summarizes in-flight tests when a blamed `dotnet test` run hangs or crashes |
 | `runtime_watch.py` | Times known extreme boolean/wrap cases per `master` commit to detect runtime regressions |
 | `schedule_guard.py` | Prevents duplicate/stale daily runs across scheduled workflows (`nightly`, `coverage`, `mutation`) |

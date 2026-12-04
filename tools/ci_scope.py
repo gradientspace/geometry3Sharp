@@ -273,9 +273,23 @@ PLATFORM_PREFIXES = ("Quad", "CrossField", "PureQuad", "QuadFixtureInput", "Core
 # (PositionField and IntegrableFrames have no test class of their own: their tests are in the Quad* classes and PureQuadTests)
 
 
+# the Windows command line holds at most 32,767 characters; a filter of the Windows legs above this many characters (several
+# hundred changed classes, eg a long-lived branch) would make `dotnet test` fail to start, so the changed classes are replaced by
+# the smoke set (the full suites run on master)
+MAX_WINDOWS_FILTER_CHARS = 30000
+
+
+def _windows_terms(fixed, classes, in_global, tail):
+    """the fixed terms plus the class terms, or plus the smoke set when that filter would be too long for a Windows command line"""
+    terms = fixed + _class_terms(classes, in_global)
+    if len("(" + "|".join(terms) + ")&" + tail) > MAX_WINDOWS_FILTER_CHARS:
+        terms = fixed + _class_terms(SMOKE)
+    return terms
+
+
 def platform_filter(classes=(), in_global=()):
     """the filter of the Windows net10.0 leg: the fixed platform-sensitive set, plus the classes of the quick selection; never empty"""
-    terms = [f"FullyQualifiedName~.{p}" for p in PLATFORM_PREFIXES] + _class_terms(classes, in_global)
+    terms = _windows_terms([f"FullyQualifiedName~.{p}" for p in PLATFORM_PREFIXES], classes, in_global, QUICK_FILTER_TAIL)
     return "(" + "|".join(terms) + ")&" + QUICK_FILTER_TAIL
 
 
@@ -295,7 +309,8 @@ NET48_SHARD_A = (
     "BooleanCertificateTests", "QuadRemesherSurfaceRepairRegressionTests", "TetRefinementWorkBoundTests", "ScenarioS1PrintPrepTests",
     "ExactBooleanCoverageRound2Tests",
 )
-# The fixed platform set of the PR run: class-name prefixes (`.P` matches every class whose name starts with P). Chosen from what
+# The fixed platform set of the PR run: class-name prefixes (`.P` matches every class whose name starts with P, and so also test
+# methods named P*, eg the `Determinism_*` methods of other classes). Chosen from what
 # differs between .NET Framework and .NET and from what net48 caught on PRs (the audit: formatting, missing APIs, libm; the
 # missing APIs are the build's): number formatting and parsing under a culture (the writers, the readers' doubles, #1803), the
 # platform libm and the correctly rounded CoreMath that replaces it, the integer casts and bit patterns that must be the same on
@@ -325,7 +340,8 @@ def net48_filter(shard, classes=(), in_global=()):
     elif shard == "b":
         terms = "(" + "&".join(f"FullyQualifiedName!~{s}" for s in NET48_SHARD_A) + ")"
     elif shard == "pr":
-        terms = "(" + "|".join([f"FullyQualifiedName~.{p}" for p in NET48_PLATFORM_PREFIXES] + _class_terms(classes, in_global)) + ")"
+        terms = "(" + "|".join(_windows_terms([f"FullyQualifiedName~.{p}" for p in NET48_PLATFORM_PREFIXES], classes, in_global,
+                                              NET48_FILTER_TAIL)) + ")"
     else:
         raise ValueError(f"unknown net48 shard {shard!r} (a, b or pr)")
     return terms + "&" + NET48_FILTER_TAIL

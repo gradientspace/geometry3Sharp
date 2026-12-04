@@ -284,11 +284,6 @@ jobs:
             artifacts/
             test-results/
 
-  # net48 test run, which uses the netstandard2.0 build of the library. It runs in two shards with complementary
-  # filters (every test exactly once): the net48 run took 40-60 min in one job and hit timeout-minutes; the 2D mesher
-  # and envelope tests are about half of its time (net10.0 timings, 2026-11-04). The first shard keeps the check name
-  # `netstandard` and runs the Clipper2 and benchmark steps too. The envelope tests moved to shard b on 2026-11-04
-  # (shard a had grown to 40 min with the mesher tests, shard b was at 20-26 min).
   # The time rule of CLAUDE.md ("Test time") is judged on the time of a test alone: in a full run the test classes and the
   # library's parallel loops compete for the cores, so a test takes several times its time alone (docs/QA.md, "Judged
   # alone"). This job runs the tests that can be above the rule, the tests tagged Slow and the methods of SLOW_BACKLOG.txt, one
