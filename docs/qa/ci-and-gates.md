@@ -51,12 +51,12 @@ GitHub's `schedule` event is unreliable here. Diagnosis from the Actions run lis
 not queued late (`created_at` = `run_started_at`; the runner wait was 3 s to 47 min): `nightly.yml` (cron 02:23 UTC) created
 09:36 and 09:57 (+7 h 13 / +7 h 34), `coverage.yml` (03:41) created 11:48 (+8 h 07) and none at all for 2026-11-11,
 `mutation.yml` (Monday 03:23) created 11:25 and 11:48 (+8 h). Runner priorities or other cron times do not help against that. So
-`nightly.yml` and `coverage.yml` have two starters and run once a day (`mutation.yml` has the cron lines only since 2026-11-16, see below):
+`nightly.yml` and `coverage.yml` have two starters and run once on their day (`coverage.yml` weekly since 2026-12-03, section 2.16; `mutation.yml` has the cron lines only since 2026-11-16, see below):
 
 | Workflow | Dispatch (UTC, by the coordinator's scheduled tasks) | Inputs | Cron line (fallback, GitHub runs it late) |
 |---|---|---|---|
 | `nightly.yml` | 02:30 | none | `23 2 * * *` |
-| `coverage.yml` | 03:45 (after the nightly) | none (a `ref` makes it a custom run) | `41 3 * * *` |
+| `coverage.yml` | Mondays 03:45 (the coordinator's scheduled task, weekly since 2026-12-03; it skips when the runner queue is busy) | none (a `ref` makes it a custom run) | `41 3 * * 1` (Mondays, weekly since 2026-12-03) |
 | `mutation.yml` | none since 2026-11-16 (the dispatch tasks were disabled when #958 moved the schedule into the cron lines) | `shards=all` (manual dispatches only) | `17 19 * * 1-6` (nightly group: `boolean-*`, `arrangement-*`, `rounding-*`) and `17 19 * * 0` (weekly group: the other shards), see tests/mutation/README.md "3.0 process" |
 
 The dispatch is a `workflow_dispatch` on `master` (`actions_run_trigger run_workflow` with `ref: master` and the inputs above, or
@@ -189,7 +189,8 @@ Tools, benchmarks and docs the tests do not read build only; the add-on and the 
 The quick stage is a signal; it can miss a test, the full stage cannot.
 
 **Full stage**: `linux` (all net10.0 tests, the CLI and Clipper2 suites, pack, smoke tests, the benchmark and tool steps),
-`netstandard` / `netstandard-b` (net48 against netstandard2.0), `isolated`, `time-rule`, `tier-rule` (a job of `ci.yml` on every
+`netstandard` (net48 against netstandard2.0; on a PR one leg with the build, the changed areas and a platform set, on master the
+full suite as `netstandard` / `netstandard-b`, section 2.16), `windows-net10` (2.15), `isolated`, `time-rule`, `tier-rule` (a job of `ci.yml` on every
 full run; `tier-rule.yml` stays for a manual run), `new-tests-on-base` and `determinism` (reusable workflows that `ci.yml` calls
 in the PR's context: `new-tests-on-base.yml` always, `determinism.yml` when the PR changes what it runs, `tools/ci_scope.py`
 `DETERMINISM_PATHS`; neither has a `pull_request` trigger of its own any more). On a PR it runs only while the PR has the label
@@ -275,6 +276,53 @@ over the whole net10.0 suite on Windows: about 30-40 min wall time, 60-80 billed
   have no test class of their own: the Quad* classes and PureQuadTests test them.
 - `full-ci-status` needs it: the merge gate `full-ci` is green only with `windows-net10` passed.
 - Budget: 5-8 min wall time, 10-16 billed minutes (Windows minutes count twice). The measured run is in the PR that added the job.
+
+## 2.16 Cost audit: net48 on pull requests, weekly coverage (owner 2026-12-03)
+
+A 30-day audit of the runner hours (owner 2026-12-03, after the mutation decision of the same day,
+[mutation-and-coverage.md](mutation-and-coverage.md) 2.2):
+
+- The Windows net48 jobs (`netstandard` and `netstandard-b`, the whole net48 suite on every full-stage PR run) cost 2,128 of
+  3,930 runner hours a month, 54 % of `ci.yml`.
+- They had 187 failed jobs and found one real library defect, a parallel race (#882).
+- Their real catches were mostly platform differences in a PR's own new tests (net48 number formatting, APIs missing on .NET
+  Framework, libm), plus flaky timing tests.
+- `coverage.yml` was red on every scheduled day: it lists the uncovered lines of merged PRs, which nobody cleared.
+
+**net48 on a pull request** (job `netstandard` of `ci.yml`, full stage, label `full-ci`): one leg instead of the a/b pair, check
+name `netstandard`. It builds the net48 test project (the missing APIs fail there) and runs `tools/ci_scope.py --net48 pr`:
+
+- the net48 tests of the changed areas, the same `--quick` selection as the job `quick` (one scope logic);
+- a fixed platform set, `NET48_PLATFORM_PREFIXES` (class-name prefixes, about 270 test methods; a prefix also matches test methods of that name in other classes, eg `Determinism_*`): formatting and locale
+  (`LocaleIndependence*`, `WriterCulture*`, `WriterFixedFormat*`, `WriterNonFinite*`, `SimpleQuadMeshObjCulture*`,
+  `TextWriterRoundTrip*`, `STLReaderDouble*`), libm and CoreMath (`CoreMath*`, `QuadPipelineCoreMath*`,
+  `TerrainSlopePlatformLibm*`, `SolidAnglePlatformIndependence*`, `ExactMeshBooleanTestsAntipodalLibmPerturbation*`), casts and
+  bit patterns (`SaturatingCast*`, `ExactPoint3ShardBits*`, `KernelPortableBranch*`), and determinism (`Determinism*`,
+  `ParallelOrderDeterminism*`, `ExactBooleanDeterminism*`);
+- without `Nightly` (Slow included, as in the rest of the full tier); then the Clipper2 net48 suite and the benchmark steps of
+  the former shard a.
+
+The analyzer tests (`ExactCodeAnalyzerTests`, `DeterminismScopeAnalyzerTests`, `DeterminismStage1ObligationTests`) are net10.0
+only (the test csproj), so `linux` runs them. One job, not two: the selection is minutes of tests, and a second Windows job would
+pay its setup and build again. `test_ci_scope.py` checks that every prefix names a class that net48 compiles. A filter longer than `MAX_WINDOWS_FILTER_CHARS` (30,000; the Windows command line holds 32,767) replaces the changed classes
+with the smoke set, in this job and in `windows-net10`; the full suites on master cover the rest.
+
+**On master** (the batched runs), `workflow_dispatch` and tags: the full net48 suite as before, in the shards `netstandard` (a)
+and `netstandard-b` (b), which `tools/master_batch.py` requires of a tested master run. The shard filters moved from the matrix of
+`ci.yml` to `tools/ci_scope.py` (`NET48_SHARD_A`, `--net48 a|b`), unchanged; b is generated as the complement of a, and
+`test_ci_scope.py` still checks it. A net48-only failure (another PR's tests, a hidden platform difference) now shows first in a
+master batch: narrow it down as in 2.14 ("A red batch").
+
+**Expected saving.** A full-stage PR run took a median of 29 min (`netstandard`) plus 37 min (`netstandard-b`) of Windows job
+time (20 sampled runs, 2026-11-24 to 12-03); `windows-net10`, a build plus a filtered set of the same kind, takes a median of
+4 min. The PR leg is estimated at 6-10 min, so about 55-60 of 66 minutes per full PR run, roughly 85 % of the PR share of the
+2,128 hours. The master share (about two batches a day) is unchanged. To be confirmed on the first PRs.
+
+**`coverage.yml` weekly**: the cron is `41 3 * * 1` (Mondays 03:41 UTC, 04:41 Berlin in winter, 05:41 in summer; not on the
+hour). The gate is unchanged (report and fail on the uncovered changed lines) over a week of changes: the base is the last
+evaluated master run (its `gate-result`, kept 90 days, found among the last 60 master runs), else the master of 7 days ago (it
+was 24 hours, which assumed the daily run). [mutation-and-coverage.md](mutation-and-coverage.md) 2.6. A coordinator task that
+dispatches `coverage.yml` daily (2.12) must move to Mondays as well; the schedule guard keeps one run per day, not per week.
 
 ## 3.1 Micro benchmarks with regression detection
 

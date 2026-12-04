@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gate changed executable C# lines using the Linux coverlet reports of the coverage workflow.
 
-Run from the checkout used to collect coverage (.github/workflows/coverage.yml, nightly on master and on demand). The
+Run from the checkout used to collect coverage (.github/workflows/coverage.yml, weekly on master since 2026-12-03 and on demand). The
 changed lines are those between the merge base of --base and the committed HEAD (never the tip of a moving branch).
 Exit 0: every changed executable line has a hit; 1: uncovered lines or a stale entry of the reviewed list of unmeasurable
 lines (tools/coverage/unmeasurable_lines.json; with --attribute, each is named with the pull

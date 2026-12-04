@@ -363,7 +363,7 @@ Tier: S, M. Parallel: up to 2 sessions
     fixed example test (QA.md 2.4).
   - [ ] Further test tools (owner 2026-11-08; one bounded task each):
     - [x] Changed-line coverage gate (QA.md item 8) with coverlet (MIT): core, Clipper2 and CLI changed executable
-      lines require 100% coverage across the Linux test runs, checked nightly on master and on demand (`coverage.yml`, not on PRs: runner cost), each uncovered line named with its PR; missing evidence fails closed. No global
+      lines require 100% coverage across the Linux test runs, checked weekly on master (since 2026-12-03; nightly before) and on demand (`coverage.yml`, not on PRs: runner cost), each uncovered line named with its PR; missing evidence fails closed. No global
       threshold or extra test campaign. See [QA.md 2.6](../QA.md#26-coverage-in-ci).
     - FPTaylor (MIT, QA.md item 12): new floating-point filter bounds also derived by the tool and compared with
       the hand derivation (complements Z3, which checks logical rules).
@@ -394,7 +394,7 @@ and the test tiers and time limit (#447, the backlog program).
     a replay corpus;
   - every floating-point filter has a tool-checked bound (FPTaylor) and every filter or termination rule a Z3 lemma;
   - every robustness-critical module has a property campaign and a mutation shard;
-  - the changed-line coverage gate runs nightly and its findings are worked off.
+  - the changed-line coverage gate runs weekly (owner 2026-12-03) and its findings are worked off.
 - **First results (mesh-ops fuzz pilot, Boolean session, 2026-11-09, 45 min, 3 workers):** two real defects, each
   in a bugfix PR: #451 (`DMeshAABBTree3` top-down build: stack overflow / IndexOutOfRange when extreme centroids are
   adjacent doubles, and every triangle dropped above ~1e154 by an overflowing `LengthSquared`), #452

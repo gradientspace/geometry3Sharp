@@ -61,8 +61,9 @@ inputs. Stryker.NET (Apache-2.0) mutates `math/ExactPredicates.cs`, `math/ExactP
 - coverlet.collector (MIT, pinned 6.0.4) collects Cobertura coverage in its own workflow, `.github/workflows/coverage.yml`,
   **not on pull requests**: coverlet makes the suites about 3x slower (a first version in the PR jobs took 59 min for
   the core fast tier alone, and eight parallel shards were limited by the runner quota), so the gate runs cyclically
-  (owner decision 2026-11-10): every night on master (dispatched at 03:45 UTC, the `schedule` cron is the fallback, see
-  section 2.12) and on demand (`workflow_dispatch`, optional `ref`
+  (owner decision 2026-11-10): once a week on master since 2026-12-03 (it was nightly; cron `41 3 * * 1`, Mondays 03:41 UTC,
+  04:41 Berlin in winter; a daily run was red every day on lines nobody cleared, owner 2026-12-03,
+  [ci-and-gates.md](ci-and-gates.md) 2.16; the dispatch path and guard are in ci-and-gates.md 2.12) and on demand (`workflow_dispatch`, optional `ref`
   input: a branch is then checked against the last evaluated master run) and once on a pull request that changes the workflow or the gate (that run reports but never fails: its findings belong to other pull requests). The existing Microsoft.NET.Test.Sdk 17.8.0
   supplies the integration; Windows/net48 runs do not collect coverage.
 - The `core` jobs run the core suite in four shards by test class (`tools/coverage/shard_filter.py`), **including the
@@ -75,10 +76,11 @@ inputs. Stryker.NET (Apache-2.0) mutates `math/ExactPredicates.cs`, `math/ExactP
   `addons/geometry3Sharp.Clipper2` and `tools/g3cli` to have at least one hit across those runs. Existing unmodified gaps do
   not fail it. There is no whole-library or branch-coverage threshold.
 - The comparison base is the HEAD of the last run that evaluated its lines (its `gate-result` artifact, uploaded for exit
-  code 0 and 1, not after incomplete evidence), else the master of 24 hours ago. With `--attribute` the report names, per
+  code 0 and 1, not after incomplete evidence; artifacts are kept 90 days and the last 60 master runs are searched, ample for a
+  weekly cadence), else the master of 7 days ago (24 hours before the weekly cadence). So one run checks a week of changes. With `--attribute` the report names, per
   file, the pull request that introduced each uncovered line (git blame, then the first-parent merge that brought the
   commit in, else the `(#N)` of a squash subject, else the short hash). The job summary lists them and the scheduled run
-  fails when there are any. A nightly report blocks no pull request: uncovered lines become follow-up work (a test) for the owning session. There
+  fails when there are any. A weekly report blocks no pull request: uncovered lines become follow-up work (a test) for the owning session. There
   is no exemption marker in the code; the only exception is the reviewed list below.
 - **Unmeasurable lines** (`tools/coverage/unmeasurable_lines.json`, owner decision 2026-11-11): the one place where an
   uncovered changed line is excused, for a line that no coverage run (net10.0) can hit: a branch that runs on .NET

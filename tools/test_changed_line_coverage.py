@@ -463,5 +463,41 @@ class Summary(unittest.TestCase):
         self.assertIn("Incomplete evidence", c.summary_markdown({"error": "boom"}))
 
 
+class Workflow(unittest.TestCase):
+    """coverage.yml runs weekly (owner 2026-12-03, docs/qa/mutation-and-coverage.md 2.6): the gate keeps its semantics over a week of
+    changes, and its base fits the cadence."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parent.parent
+        cls.text = (root / ".github" / "workflows" / "coverage.yml").read_text(encoding="utf-8")
+
+    def test_the_schedule_is_weekly_and_not_on_the_hour(self):
+        import re
+        crons = re.findall(r"\n    - cron: '([^']*)'", self.text)
+        self.assertEqual(1, len(crons), crons)
+        minute, hour, dom, month, dow = crons[0].split()
+        self.assertEqual(("*", "*"), (dom, month))
+        self.assertRegex(dow, r"^[1-5]$", "one weekday")
+        self.assertNotIn(minute, ("0", "00", "30"), "not on the hour or half hour (GitHub's busy minutes)")
+        self.assertLess(int(hour), 9, "early morning UTC")
+
+    def test_the_base_falls_back_to_a_week_of_master(self):
+        base = self.text.split("- name: Base of the comparison")[1].split("- name: Changed-line coverage")[0]
+        # the last evaluated run first (a run with gate-result, an ancestor of master), so a week of changes is checked once
+        self.assertIn("gh run download \"$id\" -n gate-result", base)
+        self.assertIn("git merge-base --is-ancestor \"$BASE\" origin/master", base)
+        # else the master of 7 days ago, not of 24 hours ago (that assumed the daily run and would skip six days of changes)
+        self.assertIn("git rev-list -1 --before='7 days ago' origin/master", base)
+        self.assertNotIn("24 hours", base)
+
+    def test_the_gate_still_fails_on_uncovered_lines_and_keeps_its_evidence(self):
+        gate = self.text.split("- name: Changed-line coverage")[1]
+        self.assertIn("--base \"${{ steps.base.outputs.sha }}\"", gate)
+        self.assertIn("exit $code", gate)
+        self.assertIn("if: always() && (steps.gate.outputs.code == '0' || steps.gate.outputs.code == '1')", gate)
+        self.assertIn("name: gate-result", gate)
+
+
 if __name__ == "__main__":
     unittest.main()

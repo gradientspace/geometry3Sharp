@@ -93,19 +93,20 @@ class CiWorkflow(unittest.TestCase):
         header = self.job("netstandard").split("steps:")[0]
         self.assertIn("runs-on: windows-latest", header)
         self.assertRegex(header, r"\n    if: needs\.scope\.outputs\.full == 'true' && \(" + re.escape(condition) + r"\)\n")
-        # its two shards (netstandard, netstandard-b) are the matrix of that one job
-        self.assertIn("name: netstandard-b", header)
+        # its legs (netstandard, and on master netstandard-b) are the matrix of that one job
+        self.assertIn('"name":"netstandard-b"', header)
 
 
 class NetstandardShards(unittest.TestCase):
-    """The two net48 shards of the netstandard job: b is the exact complement of a (every test runs once)."""
+    """The two net48 shards of the full suite (master, schedule, dispatch, tags): b is the exact complement of a (every test runs
+    once). Since 2026-12-03 the filters are tools/ci_scope.py NET48_SHARD_A (ci.yml takes them from ci_scope.py --net48)."""
 
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
-            text = f.read()
-        cls.a = re.search(r"shard: a\r?\n\s+filter: (.*?)\r?\n", text).group(1)
-        cls.b = re.search(r"shard: b\r?\n\s+filter: (.*?)\r?\n", text).group(1)
+        tail = "&" + c.NET48_FILTER_TAIL
+        cls.a, cls.b = c.net48_filter("a"), c.net48_filter("b")
+        assert cls.a.endswith(tail) and cls.b.endswith(tail)
+        cls.a, cls.b = cls.a[:-len(tail)], cls.b[:-len(tail)]
 
     def test_b_is_the_complement_of_a(self):
         self.assertRegex(self.a, r"^\(FullyQualifiedName~\w+(\|FullyQualifiedName~\w+)*\)$")
@@ -114,14 +115,133 @@ class NetstandardShards(unittest.TestCase):
         in_b = re.findall(r"FullyQualifiedName!~(\w+)", self.b)
         self.assertEqual(in_a, in_b)
         self.assertEqual(len(in_a), len(set(in_a)), "a substring is listed twice")
+        self.assertGreaterEqual(len(in_a), 20)       # (the 2026-11-29 balance: 29 entries; not emptied by accident)
 
     def test_every_test_name_is_in_exactly_one_shard(self):
         subs_a = re.findall(r"FullyQualifiedName~(\w+)", self.a)
         subs_b = re.findall(r"FullyQualifiedName!~(\w+)", self.b)
-        for name in ("g3.Tests.QualityMesh2Tests.A", "g3.Tests.ScenarioS2BooleanChainTests.A", "g3.Tests.OtherTests.A"):
+        for name in ("g3.Tests.QualityMesh2Tests.A", "g3.Tests.ScenarioS2BooleanChainTests.A", "g3.Tests.OtherTests.A",
+                     "g3.Tests.LocaleIndependenceTests.A", "g3.Tests.DeterminismTests.A"):
             in_a = any(s in name for s in subs_a)
             in_b = all(s not in name for s in subs_b)
             self.assertNotEqual(in_a, in_b, name)
+
+    def test_the_shards_exclude_only_nightly(self):
+        # (the full suite on master: Slow included; ci.yml adds Category!=Slow outside the full tier only)
+        for shard in ("a", "b"):
+            self.assertTrue(c.net48_filter(shard).endswith(")&Category!=Nightly"), shard)
+            self.assertNotIn("Slow", c.net48_filter(shard))
+        with self.assertRaises(ValueError):
+            c.net48_filter("c")
+
+
+class Net48Legs(unittest.TestCase):
+    """Owner 2026-12-03 (30-day cost audit, docs/qa/ci-and-gates.md 2.16): on a pull request the job netstandard is one leg that
+    builds the net48 test project and runs the platform set plus the --quick selection; master, schedule, dispatch and tags keep
+    the full net48 suite in the shards a and b."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            cls.text = f.read()
+        cls.body = re.search(r"\n  netstandard:\n(.*?)(?=\n  [a-z0-9-]+:\n|\Z)", cls.text, re.S).group(1)
+        cls.header = cls.body.split("    steps:\n")[0]
+
+    def legs(self, event_name):
+        """the matrix of the job for an event, by evaluating its fromJSON expression"""
+        import json
+        expr = re.search(r"\n        include: \$\{\{ fromJSON\((.*)\) \}\}\n", self.header).group(1)
+        m = re.fullmatch(r"github\.event_name == 'pull_request' && '(.*?)' \|\| '(.*?)'", expr)
+        self.assertIsNotNone(m, expr)
+        return json.loads(m.group(1) if event_name == "pull_request" else m.group(2))
+
+    def test_a_pull_request_runs_one_leg_named_netstandard(self):
+        self.assertEqual([{"name": "netstandard", "shard": "pr"}], self.legs("pull_request"))
+
+    def test_master_and_the_other_events_run_the_full_suite_in_two_shards(self):
+        # (the check names that tools/master_batch.py requires of a tested master run)
+        import master_batch
+        for ev in ("schedule", "workflow_dispatch", "push"):
+            legs = self.legs(ev)
+            self.assertEqual([("netstandard", "a"), ("netstandard-b", "b")], [(x["name"], x["shard"]) for x in legs], ev)
+            self.assertTrue(set(master_batch.REQUIRED) - {"linux"} <= {x["name"] for x in legs})
+        self.assertIn("name: ${{ matrix.name }}", self.header)
+
+    def test_the_filter_of_every_leg_comes_from_ci_scope(self):
+        # (fails on the ci.yml before 2026-12-03: the matrix carried static filters and every PR ran the whole suite)
+        self.assertNotIn("filter:", self.header)
+        steps = self.body.split("    steps:\n")[1]
+        which = steps.split("- name: Which tests")[1].split("\n      - ")[0]
+        self.assertIn('if [ "${{ matrix.shard }}" = pr ]; then git diff --name-only --no-renames HEAD^1 HEAD > changed.txt; else : > changed.txt; fi', which)
+        self.assertIn('python tools/ci_scope.py --net48 "${{ matrix.shard }}"', which)
+        self.assertIn("< changed.txt", which)
+        test = steps.split("- name: Test (net48 / netstandard2.0)")[1].split("\n      - ")[0]
+        self.assertIn("dotnet test tests/geometry3Sharp.Tests -c Release -f net48", test)    # builds the net48 test project
+        self.assertIn('--filter "$(cat filter.txt)', test)
+        self.assertIn("shell: bash", test)
+        self.assertLess(steps.index("- name: Which tests"), steps.index("- name: Test (net48 / netstandard2.0)"))
+        # the merge commit's first parent is the base: the checkout needs two commits
+        self.assertIn("fetch-depth: 2", steps.split("- uses: actions/setup-dotnet")[0])
+
+    def test_the_pr_leg_keeps_the_clipper2_and_benchmark_steps(self):
+        self.assertNotIn("matrix.shard == 'a'", self.body)
+        for name in ("Test the Clipper2 package (net48 / netstandard2.0)", "Benchmark reporting regression (MeshRepairBenchmark)",
+                     "net48 benchmark build and smoke run (Windows PowerShell)", "net48 benchmark smoke run (PowerShell 7)"):
+            step = self.body.split("- name: " + name)[1].split("\n      - ")[0]
+            self.assertIn("matrix.shard != 'b'", step, name)
+
+    def test_the_pr_filter_is_the_platform_set_and_the_quick_selection(self):
+        fixed = "|".join("FullyQualifiedName~." + p for p in c.NET48_PLATFORM_PREFIXES)
+        self.assertEqual("(" + fixed + ")&Category!=Nightly", c.net48_filter("pr"))
+        self.assertEqual("(" + fixed + "|FullyQualifiedName~.ATests.|FullyQualifiedName~+ATests.)&Category!=Nightly", c.net48_filter("pr", ["ATests"]))
+        self.assertEqual("(" + fixed + "|FullyQualifiedName~GTests.)&Category!=Nightly", c.net48_filter("pr", ["GTests"], ["GTests"]))
+        # the same class terms as the filter of the job quick (one scope logic)
+        q = c.quick_tests(["mesh_ops/MeshRoundingRepair.cs"])
+        quick_terms = c.quick_filter(q["classes"], q["global"])[1:].split(")&")[0]
+        self.assertIn(quick_terms, c.net48_filter("pr", q["classes"], q["global"]))
+
+    def test_windows_filters_fall_back_to_the_smoke_set_when_too_long(self):
+        many = [f"Class{i:04d}Tests" for i in range(800)]
+        for f in (c.net48_filter("pr", many), c.platform_filter(many)):
+            self.assertLessEqual(len(f), c.MAX_WINDOWS_FILTER_CHARS)
+            self.assertNotIn("Class0000Tests", f)
+            for s in c.SMOKE:
+                self.assertIn(f".{s}.", f)
+        self.assertIn("ATests", c.net48_filter("pr", ["ATests"]))
+        self.assertIn("ATests", c.platform_filter(["ATests"]))
+
+    def test_the_net48_job_stops_on_an_empty_filter(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            ci = f.read()
+        self.assertIn('[ -s filter.txt ] || { echo "::error::tools/ci_scope.py --net48 gave no filter"; exit 1; }', ci)
+
+    def test_the_platform_prefixes_name_classes_that_net48_compiles(self):
+        # a renamed class would drop out of the set silently; a class that net48 does not compile (the analyzer tests) runs nowhere
+        with open(os.path.join(ROOT, c.TEST_DIR, "geometry3Sharp.Tests.csproj"), encoding="utf-8") as f:
+            csproj = f.read()
+        not_net48 = set()
+        for cond, group in re.findall(r"<ItemGroup Condition=\"([^\"]*)\">(.*?)</ItemGroup>", csproj, re.S):
+            if "'$(TargetFramework)' != 'net10.0'" in cond or "'$(TargetFramework)' == 'net48'" in cond:
+                not_net48 |= {os.path.basename(x.replace("\\", "/")) for x in re.findall(r'<Compile Remove="([^"*]+)"', group)}
+        self.assertIn("ExactCodeAnalyzerTests.cs", not_net48)
+        on_net48 = {t for f in c.test_files(ROOT) if os.path.basename(f) not in not_net48 for t in c.test_classes_of(c._read(ROOT, f))}
+        self.assertEqual(len(c.NET48_PLATFORM_PREFIXES), len(set(c.NET48_PLATFORM_PREFIXES)))
+        for p in c.NET48_PLATFORM_PREFIXES:
+            self.assertTrue(any(n.startswith(p) for n in on_net48), p)
+        for cls in ("LocaleIndependenceTests", "DeterminismStage1Tests", "DeterminismTests", "CoreMathTests", "WriterCultureTests"):
+            self.assertTrue(any(cls.startswith(p) for p in c.NET48_PLATFORM_PREFIXES), cls)
+
+    def test_cli(self):
+        import subprocess
+        tool = os.path.join(ROOT, "tools", "ci_scope.py")
+        run = lambda *a, inp="": subprocess.run([sys.executable, tool, *a], input=inp, capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(["filter=" + c.net48_filter("a")], run("--net48", "a", inp="mesh_ops/MeshRoundingRepair.cs\n"))
+        self.assertEqual(["filter=" + c.net48_filter("b")], run("--net48", "b"))
+        # a tools-only PR: the platform set alone (the job skips its test steps then anyway: library=false)
+        self.assertEqual(["filter=" + c.net48_filter("pr")], run("--net48", "pr", inp="tools/a.py\n"))
+        out = run("--net48", "pr", inp=c.TEST_DIR + "LocaleIndependenceTests.cs\n")[0]
+        self.assertIn("FullyQualifiedName~.LocaleIndependenceTests.", out)
+        self.assertIn("FullyQualifiedName~.DMesh3PropertyTests.", out)      # the smoke set of the quick selection
 
 
 class TwoStageWorkflow(unittest.TestCase):
