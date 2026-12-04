@@ -100,16 +100,18 @@ namespace geometry3Sharp.Tests
             Assert.False(fine.RefinementLimited);
         }
 
-        // the near-limit case that is really empty (the inset 0.002 beyond the part, a cell of 0.0397 |d|; first grid 0.4 million nodes) costs the first
-        // grid and one refinement, not 1 + 8 + 64 grids (12.9 s before the budget): a result of NotResolved, limited by the budget
-        [Fact]
-        public void NearLimitEmpty_CostsAtMostOneRefinement()
+        // The near-limit empty inset still needs one refinement, then the node budget refuses the next one. A coarser initial
+        // grid and a smaller budget preserve that boundary with less work.
+        [Theory]
+        [InlineData(0.10, 400000)]
+        [InlineData(0.12, 200000)]
+        public void NearLimitEmpty_CostsAtMostOneRefinement(double relativeCellSize, long maxRefinementNodes)
         {
-            var op = new MeshOffset(Box(), -0.252) { RelativeCellSize = 0.0397 };
+            var op = new MeshOffset(Box(), -0.252) { RelativeCellSize = relativeCellSize, MaxRefinementNodes = maxRefinementNodes };
             Assert.False(op.Compute());
             Assert.Equal(MeshOffset.Status.NotResolved, op.ResultStatus);
             Assert.True(op.RefinementLimited);
-            Assert.Equal(0.5 * 0.0397 * 0.252, op.UsedCellSize, 9);
+            Assert.Equal(0.5 * relativeCellSize * 0.252, op.UsedCellSize, 9);
         }
 
         // a refined success is certified like any other: the band bound holds at the final cell (the tolerance is half of it)

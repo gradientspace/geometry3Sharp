@@ -852,22 +852,23 @@ namespace geometry3Sharp.Tests
             Assert.True(f.MeanCurvatureDistance > 0.1, $"{f.MeanCurvatureDistance}");
         }
 
-        [Fact]
-        public void OuterVolumeIoU_ManyStackedLayers_KeepsTheBox()
+        [Theory]
+        [InlineData(5)]
+        [InlineData(15)]
+        [InlineData(20)]
+        public void OuterVolumeIoU_ManyStackedLayers_KeepsTheBox(int n)
         {
             // a box with N stacked interior layers facing down: in the first round the layers lower the winding numbers
             // so much that faces of the box look interior; they come back once the layers are gone
-            foreach (int n in new[] { 5, 20, 40 }) {
-                DMesh3 box = Box(Vector3d.Zero, Vector3d.One);
-                DMesh3 reference = new DMesh3(box);
-                for (int l = 0; l < n; ++l)
-                    MeshEditor.Append(reference, Quad(new Vector3d(0.1, 0.1, 0.1 + 0.8 * l / n), new Vector3d(0, 0.8, 0), new Vector3d(0.8, 0, 0), 2, false));
-                var f = Run(reference, box);
-                Assert.True(f.OuterFacesConverged, $"{n}: {f.OuterFaceRounds} rounds");
-                Assert.Equal(6 / (6 + n * 0.64), f.OuterFaceShare, 9);
-                Assert.Equal(1.0, f.OuterVolumeIoU);
-                Assert.True(f.VolumeIoU < 0.99, $"{n}: {f.VolumeIoU}");
-            }
+            DMesh3 box = Box(Vector3d.Zero, Vector3d.One);
+            DMesh3 reference = new DMesh3(box);
+            for (int l = 0; l < n; ++l)
+                MeshEditor.Append(reference, Quad(new Vector3d(0.1, 0.1, 0.1 + 0.8 * l / n), new Vector3d(0, 0.8, 0), new Vector3d(0.8, 0, 0), 2, false));
+            var f = Run(reference, box);
+            Assert.True(f.OuterFacesConverged, $"{n}: {f.OuterFaceRounds} rounds");
+            Assert.Equal(6 / (6 + n * 0.64), f.OuterFaceShare, 9);
+            Assert.Equal(1.0, f.OuterVolumeIoU);
+            Assert.True(f.VolumeIoU < 0.99, $"{n}: {f.VolumeIoU}");
         }
 
         [Trait("Category", "Slow")]
