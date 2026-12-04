@@ -77,3 +77,12 @@ using System.Diagnostics.CodeAnalysis;
 // summed serially in chunk order (diagnostic counts: border faces and edges are counted twice, so they depend on the
 // chunking; the reasons do not). Parallel equals serial bit for bit (ContouringTopologyCertificateTests, WindingContouringCertificateTests)
 [assembly: SuppressMessage("Reliability", "G3E0002", Scope = "member", Target = "~M:g3.ContouringTopologyCertificate.Cells(System.Collections.Generic.IList{System.Collections.Generic.KeyValuePair{g3.Vector3i,System.Int32}},System.Collections.Generic.IList{System.Boolean},System.Boolean,System.Int32)~g3.ContouringCertificateReason[]", Justification = "reviewed: per-chunk workers, per-index writes, no floating-point reduction")]
+
+// ExactPlanarSimplify: (1) pre_normalize_sources normalizes distinct input-triangle BigInteger planes into per-index
+// slots (pure exact integer gcd/sign, registered serially afterwards); (2) try_run_parallel runs independent
+// connected components of active planar patches (each with disjoint triangles, disjoint candidates in ComparePoints
+// order, local incidence and local Lawson flips) into per-component slots, checks cross-component border-edge
+// conflicts serially (falling back to serial if any), and merges in exact original and global candidate order.
+// No shared mutable state and no floating-point reduction across threads; bit-identical to serial (ExactPlanarSimplifyTests).
+[assembly: SuppressMessage("Reliability", "G3E0002", Scope = "member", Target = "~M:g3.ExactPlanarSimplify.pre_normalize_sources(System.Collections.Generic.List{System.Int32},System.Collections.Generic.List{System.Int32})", Justification = "reviewed: per-index BigInteger plane normalization into own slot, registered serially afterwards; no floating-point reduction")]
+[assembly: SuppressMessage("Reliability", "G3E0002", Scope = "member", Target = "~M:g3.ExactPlanarSimplify.try_run_parallel(System.Collections.Generic.List{System.Int32})~System.Boolean", Justification = "reviewed: one independent connected component of active planar patches per slot with read-only shared initial arrays, cross-component border-edge conflict check, and deterministic serial merge in original and candidate order; no floating-point reduction")]

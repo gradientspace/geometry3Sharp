@@ -6824,6 +6824,7 @@ namespace g3
             order_pieces(tris, source, flipped);
             steps.LapMicroseconds("assembly.order");
             List<int> triGroups = null;
+            SimplifyParallelComponents = 0;
             if (SimplifyFlatRegions) {
                 // new points inside flat regions and on straight edges between them are not needed
                 var clock = new PhaseClock(PhaseMilliseconds, PhaseAllocatedBytes);
@@ -6833,6 +6834,7 @@ namespace g3
                     simplify.Run(inputPoints);
                     tris = simplify.Result(out source, out flipped);
                     RemovedVertices = simplify.Removed;
+                    SimplifyParallelComponents = simplify.ParallelComponents;
                 } else if (PreserveTriangleGroups) {
                     var triGroupKeys = new int[arr.Triangles.Count];
                     for (int ti = 0; ti < arr.Triangles.Count; ++ti) {
@@ -6844,11 +6846,13 @@ namespace g3
                     simplify.Run(inputPoints);
                     tris = simplify.Result(out triGroups);
                     RemovedVertices = simplify.Removed;
+                    SimplifyParallelComponents = simplify.ParallelComponents;
                 } else {
                     var simplify = new ExactPlanarSimplify(arr, tris, source, flipped);
                     simplify.Run(inputPoints);
                     tris = simplify.Result();
                     RemovedVertices = simplify.Removed;
+                    SimplifyParallelComponents = simplify.ParallelComponents;
                 }
                 clock.Lap("simplify");
                 steps.LapMicroseconds("assembly.simplify");
@@ -8872,5 +8876,8 @@ namespace g3
             });
             return anchorWinding;
         }
+
+        /// <summary> internal diagnostic: parallel components merged by ExactPlanarSimplify in the last Compute </summary>
+        internal int SimplifyParallelComponents;
     }
 }
