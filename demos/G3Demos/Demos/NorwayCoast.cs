@@ -15,10 +15,14 @@ namespace G3Demos.Demos
         {
             if (cached != null) return;
             using var client = new HttpClient();
-            byte[] data = await client.GetByteArrayAsync(Url);
+            byte[] data;
+            try { data = await client.GetByteArrayAsync(Url); }
+            catch (HttpRequestException e) {
+                throw new HttpRequestException($"Could not download Natural Earth 5.1.1 land data from {Url}: {e.Message}", e);
+            }
             string hash = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
             if (hash != Sha256)
-                throw new InvalidDataException("Natural Earth land data checksum does not match version 5.1.1.");
+                throw new InvalidDataException($"Natural Earth land data checksum does not match version 5.1.1 (expected {Sha256}, got {hash}).");
             cached = ExtractOutline(data);
         }
 

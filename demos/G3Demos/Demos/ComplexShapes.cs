@@ -9,6 +9,43 @@ namespace G3Demos.Demos
     /// </summary>
     public static class ComplexShapes
     {
+        /// <summary>A closed torus with five changes in tube thickness around its major circle.</summary>
+        public static DMesh3 CorrugatedTorus(int nu = 48, int nv = 10)
+        {
+            var mesh = new DMesh3();
+            for (int i = 0; i < nu; ++i) {
+                Vector2d axis = Shapes.Circle((double)i / nu);
+                double tube = 0.18 * (1 + 0.3 * Shapes.Circle(5.0 * i / nu).x);
+                for (int j = 0; j < nv; ++j) {
+                    Vector2d section = Shapes.Circle((double)j / nv);
+                    double radius = 0.55 + tube * section.x;
+                    mesh.AppendVertex(new Vector3d(radius * axis.x, tube * section.y, radius * axis.y));
+                }
+            }
+            for (int i = 0; i < nu; ++i)
+                for (int j = 0; j < nv; ++j) {
+                    int a = i * nv + j, b = ((i + 1) % nu) * nv + j;
+                    int c = ((i + 1) % nu) * nv + (j + 1) % nv, d = i * nv + (j + 1) % nv;
+                    mesh.AppendTriangle(a, c, b);
+                    mesh.AppendTriangle(a, d, c);
+                }
+            if (Shapes.Volume(mesh) < 0) mesh.ReverseOrientation();
+            return mesh;
+        }
+
+        /// <summary>A bored gear whose teeth twist between its two ends.</summary>
+        public static DMesh3 TwistedGear()
+        {
+            const double height = 0.32;
+            DMesh3 mesh = SpurGear(16, height: height);
+            Shapes.Transform(mesh, v => {
+                Vector2d rotation = Shapes.Circle((v.z / height) / 16);
+                return new Vector3d(v.x * rotation.x - v.y * rotation.y,
+                    v.x * rotation.y + v.y * rotation.x, v.z);
+            });
+            return mesh;
+        }
+
         /// <summary> closed prism along Z from z0 to z1 with n-gon cross section of radius r centered at (cx, cy) </summary>
         public static DMesh3 PrismZ(double cx, double cy, double r, int n, double z0, double z1)
         {

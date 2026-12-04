@@ -27,6 +27,8 @@ namespace G3Demos.Demos
                 case "torus": return Shapes.Torus(0.55, 0.22, 32, 16);
                 case "gear": return ComplexShapes.SpurGear(12);
                 case "l-bracket": return ComplexShapes.LBracket(16);
+                case "corrugated-torus": return ComplexShapes.CorrugatedTorus();
+                case "twisted-gear": return ComplexShapes.TwistedGear();
                 case "sphere": return Shapes.Sphere(Vector3d.Zero, 0.5, 10);
                 case "uploaded" when uploaded != null && uploaded.IsValid && !uploaded.IsPointCloud:
                     return uploaded.CloneMesh();

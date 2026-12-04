@@ -22,6 +22,8 @@ namespace G3Demos.Demos
         static DMesh3 MakeInput(UvParams p, UploadedMesh uploaded)
         {
             switch (p.Shape) {
+                case "corrugated-torus": return ComplexShapes.CorrugatedTorus();
+                case "twisted-gear": return ComplexShapes.TwistedGear();
                 case "sphere": return Shapes.Sphere(Vector3d.Zero, 0.5, 8);
                 case "l-bracket": return ComplexShapes.LBracket(14);
                 case "genus2": return ComplexShapes.Genus2(20, 10);

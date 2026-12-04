@@ -29,6 +29,12 @@ namespace G3Demos.Demos
         {
             DMesh3 m;
             switch (p.Shape) {
+                case "corrugated-torus":
+                    m = ComplexShapes.CorrugatedTorus();
+                    break;
+                case "twisted-gear":
+                    m = ComplexShapes.TwistedGear();
+                    break;
                 case "sphere":
                     m = Shapes.Sphere(Vector3d.Zero, 0.5, 6);
                     break;
