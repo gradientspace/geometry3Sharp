@@ -149,8 +149,8 @@ The review of a PR that touches exact arithmetic (`math/Exact*`, `math/AdaptiveP
 gets a test in the same PR. Stryker runs in full on master only at milestones (a release candidate, the end of a feature or
 speed track, a new exact file: `workflow_dispatch` of `mutation.yml`); there is no scheduled run, and a PR runs it only under
 the label `mutation`, which the coordinator sets when a review asks for it. A shard below its threshold in a milestone run
-gets a follow-up PR with tests, a revert only for a real defect. Shard offsets (`resplit.py apply`) are brought up to date
-before a milestone run, not in every PR.
+gets a follow-up PR with tests, a revert only for a real defect. A PR that edits a split file runs `resplit.py apply` when
+`resplit.py check` (or `MutationConfigTests`) asks for it; re-balancing the splits waits for a milestone run.
 
 Performance or quality claims are backed by a benchmark (`benchmarks/`), with before/after numbers in the
 benchmark README or the PR.
