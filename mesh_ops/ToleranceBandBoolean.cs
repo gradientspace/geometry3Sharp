@@ -70,7 +70,7 @@ namespace g3
         NotComputed = 3,
         /// <summary><see cref="ToleranceBandBoolean.StrictRounding"/> is true and exact partition rounding audit found remaining defects.</summary>
         RoundingNotClean = 4,
-        /// <summary>Exact arrangement piece count exceeded <see cref="ToleranceBandBoolean.MaxPieces"/> (in offset generation or partition) or total AST node visits during cell classification exceeded 50,000,000.</summary>
+        /// <summary>Exact arrangement piece count exceeded <see cref="ToleranceBandBoolean.MaxPieces"/> (in offset generation or partition) or total AST node visits during cell classification exceeded <see cref="ToleranceBandBoolean.MaxTotalExpressionNodeVisits"/>.</summary>
         BudgetExceeded = 5,
         /// <summary><see cref="ToleranceBandBoolean.Cancellation"/> was requested during computation.</summary>
         Cancelled = 6,
@@ -134,6 +134,8 @@ namespace g3
     /// </summary>
     public abstract class ToleranceBooleanExpr
     {
+        internal ToleranceBooleanExpr() { }
+
         /// <summary>Explicit stack frame for iterative AST traversal (avoids stack overflow on deep chains).</summary>
         internal struct EvalFrame
         {
@@ -184,7 +186,7 @@ namespace g3
 
         /// <summary>
         /// Returns the number of AST nodes visited by one concrete evaluation (saturated at <paramref name="cap"/>),
-        /// computed iteratively and memoized per node object so arbitrarily deep or DAG-shared expressions
+        /// computed iteratively and memoized per node object so deep or DAG-shared expressions
         /// never overflow the stack or incur exponential work during size checking.
         /// </summary>
         internal long ComputeTreeWalkSize(Dictionary<ToleranceBooleanExpr, long> memo, long cap)
@@ -365,11 +367,14 @@ namespace g3
         /// All input solids are treated as referenced so omitted indices can never break soundness.
         /// Under <see cref="ToleranceEvaluationMode.Supervaluation"/>, exact pointwise supervaluation is computed over
         /// uncertain inputs up to <see cref="ToleranceBandBoolean.MaxSupervaluationUncertainInputs"/>,
-        /// <see cref="ToleranceBandBoolean.MaxSupervaluationEvaluations"/>, and the total AST node-visit cap (50,000,000);
-        /// beyond those caps (or under <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain
-        /// input conservatively evaluates to <see cref="ToleranceTruthValue.Uncertain"/>.
-        /// Each invocation receives a defensive copy of the occupancy array; the per-call runtime cost of
-        /// <paramref name="predicate"/> itself is the caller's responsibility.
+        /// <see cref="ToleranceBandBoolean.MaxSupervaluationEvaluations"/>, and the supervaluation node-visit share
+        /// (<c>MaxTotalExpressionNodeVisits / 2</c>); beyond those supervaluation caps (or under
+        /// <see cref="ToleranceEvaluationMode.Kleene3"/>), any cell with at least one uncertain input conservatively
+        /// evaluates to <see cref="ToleranceTruthValue.Uncertain"/>. If total definite and Kleene AST node visits reach
+        /// <see cref="ToleranceBandBoolean.MaxTotalExpressionNodeVisits"/>, <see cref="ToleranceBandBoolean.Compute"/>
+        /// aborts cleanly with <see cref="ToleranceBandStatus.BudgetExceeded"/>.
+        /// Each invocation receives a defensive copy of all <c>Solids.Count</c> input states, so both the copy cost and
+        /// the per-call runtime cost of <paramref name="predicate"/> scale with the input count and are the caller's responsibility.
         /// </summary>
         /// <param name="predicate">Concrete membership predicate mapping input occupancy booleans to result occupancy.</param>
         public static ToleranceBooleanExpr Custom(Func<bool[], bool> predicate)
@@ -797,21 +802,27 @@ namespace g3
         /// <summary>Maximum allowed AST node walk size per single concrete evaluation (protects against DAG-doubling bombs).</summary>
         internal const long MaxExpressionTreeWalkSize = 1000000L;
 
-        /// <summary>Maximum AST node visits spent on supervaluation evaluations before falling back soundly to Kleene <c>K_3</c>.</summary>
-        internal const long MaxSupervaluationNodeVisits = 25000000L;
-
-        /// <summary>Total AST node-visit work cap across all definite, Kleene, and supervaluation evaluations in a single <see cref="Compute"/> call.</summary>
-        internal const long MaxTotalExpressionNodeVisits = 50000000L;
+        /// <summary>
+        /// Finite total AST node-visit work cap across all void, definite, Kleene, and supervaluation evaluations in a single
+        /// <see cref="Compute"/> call (default <c>50,000,000</c>; must be <c>&gt;= 1</c>).
+        /// Half of this budget (<c>MaxTotalExpressionNodeVisits / 2</c>) is reserved as the supervaluation node-visit share
+        /// before falling back soundly to Kleene <c>K_3</c>; reaching the full budget during definite or Kleene classification
+        /// aborts cleanly with <see cref="ToleranceBandStatus.BudgetExceeded"/>.
+        /// Plain unions of <c>N</c> disjoint toleranced inputs cost roughly <c>8 * N^2</c> visits, so the default <c>50,000,000</c>
+        /// covers up to roughly <c>2,500</c> toleranced inputs and can be raised here for larger unions.
+        /// </summary>
+        public long MaxTotalExpressionNodeVisits { get; set; } = 50000000L;
 
         /// <summary>
         /// Total evaluation budget across all distinct uncertain cell states during <see cref="ToleranceEvaluationMode.Supervaluation"/>
         /// (default <c>1,000,000</c>; <c>0</c> = no evaluation-count cap). Independently of this setting (including when set to <c>0</c>),
-        /// supervaluation node visits are capped at <c>25,000,000</c> and total AST node visits across all definite, Kleene, and
-        /// supervaluation evaluations in a single <see cref="Compute"/> call are capped at <c>50,000,000</c> (with per-evaluation AST
-        /// walk size capped at <c>1,000,000</c>). Reaching the supervaluation evaluation or node-visit cap falls back soundly to Kleene <c>K_3</c>
-        /// and increments <see cref="Counts"/><c>["kleene_fallback_cells"]</c>; this fallback preserves soundness (<c>Certain &lt;= F(S) &lt;= Possible</c>)
+        /// supervaluation node visits are capped at <c>MaxTotalExpressionNodeVisits / 2</c> and total AST node visits across all
+        /// definite, Kleene, and supervaluation evaluations in a single <see cref="Compute"/> call are capped at
+        /// <see cref="MaxTotalExpressionNodeVisits"/> (with per-evaluation AST walk size capped at <c>1,000,000</c>). Reaching the
+        /// supervaluation evaluation or node-visit cap falls back soundly to Kleene <c>K_3</c> and increments
+        /// <see cref="Counts"/><c>["kleene_fallback_cells"]</c>; this fallback preserves soundness (<c>Certain &lt;= F(S) &lt;= Possible</c>)
         /// but can widen the uncertainty band (for example, an always-false expression such as <c>x XOR x</c> widens to its Kleene envelope
-        /// instead of zero volume). Reaching the <c>50,000,000</c> total node-visit cap during definite or Kleene classification aborts
+        /// instead of zero volume). Reaching <see cref="MaxTotalExpressionNodeVisits"/> during definite or Kleene classification aborts
         /// cleanly with <see cref="ToleranceBandStatus.BudgetExceeded"/>.
         /// The per-call runtime cost of any user-supplied <see cref="ToleranceBooleanExpr.Custom"/> predicate is the
         /// caller's responsibility. Must not be negative.
@@ -1059,6 +1070,9 @@ namespace g3
             if (MaxSupervaluationEvaluations < 0)
                 return fail(ToleranceBandStatus.InvalidInput, "MaxSupervaluationEvaluations must not be negative", totalSw);
 
+            if (MaxTotalExpressionNodeVisits < 1)
+                return fail(ToleranceBandStatus.InvalidInput, "MaxTotalExpressionNodeVisits must be at least 1", totalSw);
+
             if (MaxPieces < 0)
                 return fail(ToleranceBandStatus.InvalidInput, "MaxPieces must not be negative", totalSw);
 
@@ -1236,8 +1250,8 @@ namespace g3
             var evalKleeneVals = new Stack<ToleranceTruthValue>();
             int svCap = MaxSupervaluationUncertainInputs;
             long maxSvEvals = MaxSupervaluationEvaluations;
-            long maxSvNodeVisits = MaxSupervaluationNodeVisits;
             long maxTotalNodeVisits = MaxTotalExpressionNodeVisits;
+            long maxSvNodeVisits = Math.Max(1L, maxTotalNodeVisits / 2L);
             ToleranceEvaluationMode evalMode = EvaluationMode;
             ToleranceBooleanExpr expr = Expression;
             bool refuseInsideOut = Orientation == ExactMeshBoolean.OrientationModes.Refuse;
