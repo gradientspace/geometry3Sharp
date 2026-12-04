@@ -26,14 +26,15 @@ findings are in [docs/research/DOGFOODING_DEMOS_2026-11.md](../../docs/research/
 The **2D Meshing → Norway island coastline** example meshes a northern Norwegian island outline from the
 [Natural Earth 1:10m land polygons, version 5.1.1](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/).
 Natural Earth places its vector data in the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
-The sample contains 360 outline points and no mesh; it drops the repeated closing coordinate from the source ring,
-rounds to nine decimal places, then applies an approximate equirectangular projection centered at 68.6° N and scales the coordinates to demo units.
-It is intended for demonstration, not navigation or surveying. The source archive SHA-256 and coordinates are in
-`Demos/NorwayCoast.cs`. The demo meshes locally and does not download the data at runtime.
+The demo downloads the versioned shapefile on selection from Natural Earth's CORS-enabled repository, checks its
+SHA-256, and extracts the 360-point island outline in memory. It drops the repeated closing coordinate, rounds to nine
+decimal places, and applies an approximate equirectangular projection centered at 68.6° N, scaled to demo units.
+A network connection is required the first time the scenario is selected in a browser session. The source URL and checksum
+are in `Demos/NorwayCoast.cs`. This example is for demonstration, not navigation or surveying.
 
 ### Client-side local upload & export (zero license issues)
 
-Built-in inputs are procedural C# under the repository's Boost Software License 1.0, except for the public-domain Norway coastline polygon described below. No external mesh files are committed.
+Built-in inputs are procedural C# under the repository's Boost Software License 1.0. The optional Norway coastline example fetches public-domain data as described above; no external mesh files are committed.
 In addition, the **Local mesh (in-browser)** uploader parses `.obj`, `.stl`, `.off`, `.ply`, `.3mf`, `.glb`, `.gltf`, `.xyz`, and `.g3mesh`
 files purely in WebAssembly memory via `StandardMeshReader`'s `Stream` overload (with a 25 MB limit, optional recentering for UTM/large
 coordinates, and automatic pausing of `run on change` above 25k triangles). Nothing is uploaded to a server or stored in the repository.

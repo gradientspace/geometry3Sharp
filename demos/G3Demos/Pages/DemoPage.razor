@@ -876,6 +876,7 @@
         try {
             do {
                 pending = false;
+                if (tab == "mesh2d" && m2p.Mode == "quality-norway") await NorwayCoast.LoadAsync();
                 result = tab switch {
                     "repair" => RepairDemo.Compute(rp, uploadedA),
                     "remesh" => RemeshDemo.Compute(mp, uploadedA),

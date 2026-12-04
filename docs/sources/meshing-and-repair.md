@@ -480,4 +480,4 @@ Papers read as abstracts only, no code read.
 
 ## Blazor 2D meshing data
 
-- [Natural Earth 1:10m land polygons, version 5.1.1](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/), [public-domain terms](https://www.naturalearthdata.com/about/terms-of-use/). The Blazor demo uses one northern Norwegian island outline, rounded to nine decimal places and projected to local demo coordinates; see `demos/G3Demos/Demos/NorwayCoast.cs` for the source archive checksum.
+- [Natural Earth 1:10m land polygons, version 5.1.1](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/), [public-domain terms](https://www.naturalearthdata.com/about/terms-of-use/). The Blazor demo downloads and verifies the versioned shapefile, then extracts one northern Norwegian island outline, rounds it to nine decimal places, and projects it to local demo coordinates; see `demos/G3Demos/Demos/NorwayCoast.cs` for the URL and checksum.
