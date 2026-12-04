@@ -3631,6 +3631,27 @@ namespace g3
             return true;
         }
 
+        // tests: same tree topology and leaf order (independent of coordinate scaling)
+        internal bool SameTopologyAndOrder(TriangleBoxTree o)
+        {
+            if (nodeCount != o.nodeCount || order.Length != o.order.Length)
+                return false;
+            for (int i = 0; i < nodeCount; ++i)
+                if (nodeStart[i] != o.nodeStart[i] || nodeSize[i] != o.nodeSize[i] || nodeLeft[i] != o.nodeLeft[i] || nodeRight[i] != o.nodeRight[i])
+                    return false;
+            for (int i = 0; i < order.Length; ++i)
+                if (order[i] != o.order[i])
+                    return false;
+            return true;
+        }
+
+        // tests: inspect node layout and box order
+        internal int[] OrderCopy() { return (int[])order.Clone(); }
+        internal void GetNode(int node, out int start, out int size, out int left, out int right)
+        {
+            start = nodeStart[node]; size = nodeSize[node]; left = nodeLeft[node]; right = nodeRight[node];
+        }
+
         [MethodImpl(JitHints.Optimize)]
         static void put(double[] a, int i, AxisAlignedBox3d b)
         {
@@ -3642,30 +3663,46 @@ namespace g3
         [MethodImpl(JitHints.Optimize)]
         int build(Nodes nd, int start, int count)
         {
-            AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
-            for (int i = start; i < start + count; ++i)
-                box.Contain(boxes[order[i]]);
             int node = nd.Count++;
-            put(nd.Box, node, box);
             nd.Start[node] = start; nd.Size[node] = count; nd.Left[node] = -1; nd.Right[node] = -1;
-            if (count <= LeafSize)
+            if (count <= LeafSize) {
+                AxisAlignedBox3d leaf = AxisAlignedBox3d.Empty;
+                for (int i = start; i < start + count; ++i)
+                    leaf.Contain(boxes[order[i]]);
+                put(nd.Box, node, leaf);
                 return node;
+            }
             int half = count / 2;
             // Stryker disable all: the split only decides which boxes share a node (performance, not results)
             if (median) {
+                AxisAlignedBox3d box = AxisAlignedBox3d.Empty;
+                for (int i = start; i < start + count; ++i)
+                    box.Contain(boxes[order[i]]);
+                put(nd.Box, node, box);
                 Vector3d d = box.Diagonal;
                 int axis = (d.x >= d.y && d.x >= d.z) ? 0 : (d.y >= d.z) ? 1 : 2;
                 for (int i = start; i < start + count; ++i)
                     keys[i] = boxes[order[i]].Min[axis] + boxes[order[i]].Max[axis];
                 select(start, start + count - 1, start + half);
+                int leftM = build(nd, start, half);
+                int rightM = build(nd, start + half, count - half);
+                nd.Left[node] = leftM;
+                nd.Right[node] = rightM;
+                return node;
             }
-            else
-                half = split(start, count);
+            half = split(start, count);
             // Stryker restore all
             int left = build(nd, start, half);
             int right = build(nd, start + half, count - half);
             nd.Left[node] = left;
             nd.Right[node] = right;
+            AxisAlignedBox3d merged = AxisAlignedBox3d.Empty;
+            for (int c = 0; c < 2; ++c) {
+                int ch = c == 0 ? left : right;
+                merged.Contain(new AxisAlignedBox3d(nd.Box[6 * ch], nd.Box[6 * ch + 1], nd.Box[6 * ch + 2],
+                    nd.Box[6 * ch + 3], nd.Box[6 * ch + 4], nd.Box[6 * ch + 5]));
+            }
+            put(nd.Box, node, merged);
             return node;
         }
 
@@ -3675,32 +3712,80 @@ namespace g3
             int half = count / 2;
             // Stryker disable all: the split only decides which boxes share a node (performance, not results)
             // the boxes are in Morton order: split where the highest bit in which the range's codes differ changes,
-            // so that the halves are octree cells and not the two ends of a jump of the curve; equal codes, or a
-            // split that leaves too little on a side: the middle
+            // so that the halves are octree cells and not the two ends of a jump of the curve; equal codes fall back
+            // to a spatial longest-axis median split over [start, start + count) so collapsed clusters do not split
+            // in input-index order (#2125); a split that leaves too little on a side falls back to the middle
             long a = sortedCodes[start], b = sortedCodes[start + count - 1];
-            if (a != b) {
-                long bit = highest_bit(a ^ b);
-                int lo = start, hi = start + count - 1;
-                // (the codes ascend and share the bits above: the first one with the bit set)
-                while (lo < hi) {
-                    int mid = (lo + hi) >> 1;
-                    if ((sortedCodes[mid] & bit) != 0) hi = mid; else lo = mid + 1;
-                }
-                // Stryker restore all
-                // (not performance only, the safety of the arrays: each side at least LeafSize / 2, so the leaves hold
-                // 4 or more and the nodes fit the capacity, at most n / 2 - 1; without it a crafted input peels single
-                // boxes off and overflows it, BoxTreeMortonTests. And an eighth, so the depth stays below
-                // log(n / 4) / log(8 / 7) + 1, 110 for 1e7 boxes, within the query stack of 256; the depth is also
-                // bounded without it, by the 63 bits of the codes (one highest-bit split each per path) plus the
-                // middle splits of equal codes, so the eighth is balance, and the tests do not see it)
-                int h = lo - start, least = Math.Max(count / 8, LeafSize / 2);
-                if (h >= least && count - h >= least)
-                    half = h;
-                // Stryker disable all
+            if (a == b) {
+                split_equal_codes(start, count, half);
+                return half;
+            }
+            long bit = highest_bit(a ^ b);
+            int lo = start, hi = start + count - 1;
+            // (the codes ascend and share the bits above: the first one with the bit set)
+            while (lo < hi) {
+                int mid = (lo + hi) >> 1;
+                if ((sortedCodes[mid] & bit) != 0) hi = mid; else lo = mid + 1;
             }
             // Stryker restore all
+            // (not performance only, the safety of the arrays: each side at least LeafSize / 2, so the leaves hold
+            // 4 or more and the nodes fit the capacity, at most n / 2 - 1; without it a crafted input peels single
+            // boxes off and overflows it, BoxTreeMortonTests. And an eighth, so the depth stays below
+            // log(n / 4) / log(8 / 7) + 1, 110 for 1e7 boxes, within the query stack of 256; the depth is also
+            // bounded without it, by the 63 bits of the codes (one highest-bit split each per path) plus the
+            // middle splits of equal codes, so the eighth is balance, and the tests do not see it)
+            int h = lo - start, least = Math.Max(count / 8, LeafSize / 2);
+            if (h >= least && count - h >= least)
+                half = h;
             return half;
         }
+
+        // Stryker disable all: ordering fallback for collapsed equal-code ranges (performance only, #2125)
+        void split_equal_codes(int start, int count, int half)
+        {
+            double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+            double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+            double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
+            int end = start + count;
+            for (int i = start; i < end; ++i) {
+                AxisAlignedBox3d b = boxes[order[i]];
+                double cx = 0.5 * b.Min.x + 0.5 * b.Max.x;
+                double cy = 0.5 * b.Min.y + 0.5 * b.Max.y;
+                double cz = 0.5 * b.Min.z + 0.5 * b.Max.z;
+                if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+                if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+            }
+            double dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+            int axis = (dx >= dy && dx >= dz) ? 0 : (dy >= dz) ? 1 : 2;
+            double span = axis == 0 ? dx : (axis == 1 ? dy : dz);
+            if (!(span > 0))
+                return;
+            var k = new double[count];
+            for (int i = 0; i < count; ++i) {
+                AxisAlignedBox3d b = boxes[order[start + i]];
+                double v = 0.5 * b.Min[axis] + 0.5 * b.Max[axis];
+                k[i] = double.IsNaN(v) ? double.NegativeInfinity : v;
+            }
+            int lo = 0, hi = count - 1;
+            while (lo < hi) {
+                double pivot = k[(lo + hi) >> 1];
+                int i = lo, j = hi;
+                while (i <= j) {
+                    while (k[i] < pivot) i++;
+                    while (k[j] > pivot) j--;
+                    if (i <= j) {
+                        double tk = k[i]; k[i] = k[j]; k[j] = tk;
+                        int to = order[start + i]; order[start + i] = order[start + j]; order[start + j] = to;
+                        i++; j--;
+                    }
+                }
+                if (half <= j) hi = j;
+                else if (half >= i) lo = i;
+                else return;
+            }
+        }
+        // Stryker restore all
 
         // tests: the nodes, their capacity, and the depth of the tree (the root at depth 1)
         internal int NodeCount { get { return nodeCount; } }
@@ -3839,10 +3924,12 @@ namespace g3
 
         // Stryker disable all: an ordering heuristic; any permutation gives the same queries and pairs (performance only,
         // measured in docs/perf/EXACT_BOOLEAN_PERFORMANCE.md; BoxTreeOrderTests check the results under random orders)
-        // sort order by the Morton code of the box centres: their coordinates over the box of all centres, 21 bits per
-        // axis; if that squeezes the boxes into few cells (one far box), the coordinates as ranks instead: per axis the
-        // centres in sorted order (as Array.Sort orders doubles: NaN first; equal values get equal ranks), the rank
-        // scaled to 21 bits, so a far box only takes the last rank. Ties of the code: the box index
+        // sort order by the Morton code of the box centres: their coordinates over the box of all centres using a
+        // uniform isotropic scale (the largest axis span, so thin/planar meshes keep 2D/1D Morton locality), 21 bits per
+        // axis; if that squeezes the boxes into few cells (fewer than n / 4 distinct codes), the coordinates as ranks
+        // instead (Array.Sort order: NaN first, equal values get equal ranks, scaled to 21 bits). Any remaining subrange
+        // whose boxes share one Morton code is split spatially at its exact median along the subrange's longest centre
+        // axis (split_equal_codes). Ties of the code: the box index
         [MethodImpl(JitHints.Optimize)]
         void morton_order(int n)
         {
@@ -3854,11 +3941,13 @@ namespace g3
                 all.Contain(boxes[i].Center);
             Vector3d lo = all.Min, ext = all.Max - all.Min;
             const double cells = 2097151;   // 2^21 - 1
-            double sx = ext.x > 0 ? cells / ext.x : 0, sy = ext.y > 0 ? cells / ext.y : 0, sz = ext.z > 0 ? cells / ext.z : 0;
+            // Isotropic scale from the longest extent so thin or noisy-planar axes are not stretched across all 21 bits (#2125).
+            double emax = MathUtil.MaxExact(ext.x, MathUtil.MaxExact(ext.y, ext.z));
+            double s = emax > 0 ? cells / emax : 0;
             Action<int, int> encode = (from, to) => {
                 for (int i = from; i < to; ++i) {
                     Vector3d c = boxes[i].Center;
-                    codes[i] = spread(quantize((c.x - lo.x) * sx)) << 2 | spread(quantize((c.y - lo.y) * sy)) << 1 | spread(quantize((c.z - lo.z) * sz));
+                    codes[i] = spread(quantize((c.x - lo.x) * s)) << 2 | spread(quantize((c.y - lo.y) * s)) << 1 | spread(quantize((c.z - lo.z) * s));
                 }
             };
             if (n >= ParallelBuildFrom)
