@@ -1,7 +1,6 @@
 using System;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 using g3;
 using gs;
 using Xunit;
@@ -56,19 +55,18 @@ namespace geometry3Sharp.Tests
         // a Distance below 2^-40 of the largest coordinate is refused at once. Before, on a flat terrain at height 1000 (the distance
         // of a point above it is exact) a Distance of 1.2 ulp(1000) stalled every sample: the first step lands 1 ulp above (distance
         // <= Distance), and a step of 0.3 ulp leaves z unchanged, so each sample ran its full step count, which grows with the relief
-        // over Distance (a 1e-6 bump at one corner: 16 s; 6e-5: about 16 minutes). Guarded by a timeout, so the old code fails
-        // in 5 s instead of running on.
+        // over Distance (a 1e-6 bump at one corner: 16 s; 6e-5: about 16 minutes). The cancellation callback detects entry into
+        // contouring and stops the old code before sampling.
         [Fact]
         public void DistanceBelowThePrecisionOfTheHeights_IsRefusedQuickly()
         {
             DMesh3 terrain = Grid(0, 0, 1, 1, 5, (x, y) => x == 1 && y == 1 ? 1000 + 1e-6 : 1000);
-            bool cancel = false;
-            var off = new TerrainOffset(terrain, 1.2 * Math.Pow(2, -43)) { GridResolution = 2, CancelF = () => Volatile.Read(ref cancel) };
-            Task<bool> run = Task.Run(() => off.Compute());
-            bool ended = run.Wait(TimeSpan.FromSeconds(5));
-            if (!ended) Volatile.Write(ref cancel, true);
-            Assert.True(ended, "TerrainOffset with Distance 1.2 ulp(1000) did not end within 5 s");
-            Assert.False(run.Result);
+            int contouringChecks = 0;
+            var off = new TerrainOffset(terrain, 1.2 * Math.Pow(2, -43)) {
+                GridResolution = 2, CancelF = () => { Interlocked.Increment(ref contouringChecks); return true; }
+            };
+            Assert.False(off.Compute());
+            Assert.Equal(0, contouringChecks);
             Assert.Null(off.Result);
 
             // the bound for coordinates in [512, 1024): 2^9 * 2^-40 = 2^-31
