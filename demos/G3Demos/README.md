@@ -24,7 +24,7 @@ findings are in [docs/research/DOGFOODING_DEMOS_2026-11.md](../../docs/research/
 ### Client-side local upload & export (zero license issues)
 
 All built-in inputs are procedural C# under the repository's Boost Software License 1.0 (no external mesh files are committed).
-For real-world examples, the [Smithsonian Open Access 3D collection](https://3d.si.edu/collections/openaccesshighlights) includes detailed scans marked CC0. Check the rights statement on the individual model, download a supported mesh format, and select it with the local uploader. Smithsonian describes its CC0 release in its [Open Access FAQ](https://www.si.edu/openaccess/faq). For future 2D meshing examples, [Natural Earth 1:10m land polygons](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/) include Norway and are [public-domain data](https://www.naturalearthdata.com/about/terms-of-use/). The 2D demo currently uses procedural polygons and does not import these files; a coastal extract would need conversion to valid closed rings and a suitable local planar projection.
+For real-world examples, the [Smithsonian Open Access 3D collection](https://3d.si.edu/collections/openaccesshighlights) includes detailed scans marked CC0. Check the rights statement on the individual model, download a supported mesh format, and select it with the local uploader. Smithsonian describes its CC0 release in its [Open Access FAQ](https://www.si.edu/openaccess/faq).
 In addition, the **Local mesh (in-browser)** uploader parses `.obj`, `.stl`, `.off`, `.ply`, `.3mf`, `.glb`, `.gltf`, `.xyz`, and `.g3mesh`
 files purely in WebAssembly memory via `StandardMeshReader`'s `Stream` overload (with a 25 MB limit, optional recentering for UTM/large
 coordinates, and automatic pausing of `run on change` above 25k triangles). Nothing is uploaded to a server or stored in the repository.
@@ -69,6 +69,12 @@ import map are answered from a local copy of the same three.js version, so it ne
 ```
 npm pack three@0.170.0 && tar xzf three-0.170.0.tgz          # in a scratch folder, never committed
 NODE_PATH=$(npm root -g) node demos/G3Demos/e2e/smoke.mjs <dir>/wwwroot <scratch>/package <screenshot dir>
+```
+
+The result-line parser of the smoke check has its own unit test (node 22, no browser):
+
+```
+node --test demos/G3Demos/e2e/probe-result.test.mjs
 ```
 
 With three more arguments it also runs cases of `e2e/cases.json` in WebAssembly (JS interop into `Probe.RunCase`, the
