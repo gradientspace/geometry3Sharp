@@ -262,3 +262,14 @@ Implemented from published papers and the project's own design specification; no
 | Single-arrangement winding-vector cell classification and material-rule extraction (`LowestIndexWins`, `HighestIndexWins`, `ExactOccupancyMask`, `Custom`) | Q. Zhou, E. Grinspun, D. Zorin, A. Jacobson, *Mesh Arrangements for Solid Geometry*, ACM TOG (SIGGRAPH 2016) (paper only; no code read) |
 | Coupled multi-sheet junction invariants & Sheet-Decomposed Coupled Rounding (Policy R2) with certified 4-ulp `shared = 3` thin-cell absorption | F. Da, C. Batty, E. Grinspun, *Multimaterial Mesh-Based Surface Tracking*, ACM TOG 2014 (multi-material junction concept only); own derivation for Policy R2 coupled seam moves, exact `BigInteger` rational thin-cell thickness certification, and `shared = 3` witnesses (verified against `ExactMeshBoolean` independent oracle and Z3 proof `shared3_3d_no_strict_separator`) |
 | Exact non-manifold self-contact radial pairing on rounded coordinates (`ExactPredicates.Orient3d` / `Orient2d`) | J. R. Shewchuk, *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates*, DCG 18(3), 305–363, 1997 (existing predicates in `math/ExactPredicates.cs`) |
+
+## Tolerance-band / interval-solid booleans (`mesh_ops/ToleranceBandBoolean.cs`, [TOLERANCE_BAND_BOOLEAN.md](../design/TOLERANCE_BAND_BOOLEAN.md))
+
+Implemented from published papers and public standards as a standalone consumer of `ExactMeshPartition` and `MeshMiteredOffset`; zero third-party code read or ported.
+
+| Part | Source |
+|---|---|
+| Offset tolerance zones $S^- \subseteq S \subseteq S^+$ and surface-profile variational classes | A. A. G. Requicha, *Toward a Theory of Geometric Tolerancing*, Int. J. Robotics Research 2(4), 1983; ISO 1101 / ASME Y14.5 |
+| Set intervals $[X^-, X^+]$, $\epsilon$-solidity, and interval solid modeling | J. Qi, V. Shapiro, *Geometric Interoperability With Epsilon Solidity*, ASME JCISE 6(3), 2006; C.-Y. Hu, N. M. Patrikalakis, X. Ye, *Robust Interval Solid Modeling Parts I & II*, CAD 28(10), 1996 |
+| Strong 3-valued logic $K_3$ and pointwise supervaluation (eliminating interval dependency) | S. C. Kleene, *Introduction to Metamathematics*, 1952; B. C. van Fraassen, *Singular Terms, Truth-Value Gaps, and Free Logic*, J. Philosophy 63(17), 1966; R. E. Moore, *Interval Analysis*, 1966 |
+| Kinematic / datum-frame tolerance models (cited strictly to contrast out-of-scope rigid-body stack-up) | J. K. Davidson, A. Mujezinović, J. J. Shah, *A New Mathematical Model for Geometric Tolerances as Applied to Round Faces (T-Maps)*, ASME JMD 2002; A. Desrochers et al., *Unified Jacobian–Torsor Model*, 2003; E. Sacks, L. Joskowicz, *Parametric Kinematic Tolerance Analysis*, CAD 1998 |

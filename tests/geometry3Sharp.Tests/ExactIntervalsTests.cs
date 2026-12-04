@@ -468,5 +468,70 @@ namespace geometry3Sharp.Tests
             Assert.Equal(BitConverter.DoubleToInt64Bits(quot.Lo), BitConverter.DoubleToInt64Bits(squot.Lo));
             Assert.Equal(BitConverter.DoubleToInt64Bits(quot.Hi), BitConverter.DoubleToInt64Bits(squot.Hi));
         }
+
+        [Fact]
+        public void AddNonNegative_EnclosesExactSum_PreservesZero_AndClampsLowerBound()
+        {
+            var zero = new ExactInterval(0.0, 0.0);
+            var one = new ExactInterval(1.0, 1.0);
+            var tiny = new ExactInterval(1e-20, 1e-20);
+            var zeroLoPosHi = new ExactInterval(0.0, 1.0);
+
+            // Exact zero identity on either side does not widen.
+            ExactInterval zLeft = ExactInterval.AddNonNegative(zero, one);
+            Assert.Equal(1.0, zLeft.Lo);
+            Assert.Equal(1.0, zLeft.Hi);
+            ExactInterval zRight = ExactInterval.AddNonNegative(one, zero);
+            Assert.Equal(1.0, zRight.Lo);
+            Assert.Equal(1.0, zRight.Hi);
+
+            // [0, 1] is not [0, 0]: must not short-circuit and must stay >= 0 on the lower bound.
+            ExactInterval zpLeft = ExactInterval.AddNonNegative(zeroLoPosHi, zeroLoPosHi);
+            Assert.Equal(0.0, zpLeft.Lo);
+            Assert.True(zpLeft.Hi > 2.0);
+            ExactInterval zpRight = ExactInterval.AddNonNegative(one, zeroLoPosHi);
+            Assert.Equal(1.0, zpRight.Lo);
+            Assert.True(zpRight.Hi > 2.0);
+
+            // Lower bound clamps at max(a.Lo, b.Lo) when (a.Lo + b.Lo) widens below the larger operand.
+            ExactInterval clampLeft = ExactInterval.AddNonNegative(one, tiny);
+            Assert.Equal(1.0, clampLeft.Lo);
+            Assert.True(clampLeft.Hi > 1.0);
+            ExactInterval clampRight = ExactInterval.AddNonNegative(tiny, one);
+            Assert.Equal(1.0, clampRight.Lo);
+            Assert.True(clampRight.Hi > 1.0);
+
+            // General sum when (a.Lo + b.Lo) strictly exceeds max(a.Lo, b.Lo).
+            ExactInterval both = ExactInterval.AddNonNegative(new ExactInterval(1.0, 1.5), new ExactInterval(2.0, 2.5));
+            Assert.Equal(ExactInterval.Down(3.0), both.Lo);
+            Assert.Equal(ExactInterval.Up(4.0), both.Hi);
+
+            // Exact dyadic enclosure on random non-negative pairs + 2^k bit-identity.
+            var rnd = new Random(19);
+            for (int i = 0; i < 2000; ++i) {
+                double aLo = Math.Abs(Rand(rnd)), aHi = aLo + Math.Abs(Rand(rnd));
+                double bLo = Math.Abs(Rand(rnd)), bHi = bLo + Math.Abs(Rand(rnd));
+                if (double.IsInfinity(aHi) || double.IsInfinity(bHi)) continue;
+                var ia = new ExactInterval(aLo, aHi);
+                var ib = new ExactInterval(bLo, bHi);
+                ExactInterval s = ExactInterval.AddNonNegative(ia, ib);
+                Assert.True(s.Lo >= 0.0 && s.Lo <= s.Hi);
+                Assert.True(Encloses(s, ExactDyadic.Of(aLo) + ExactDyadic.Of(bLo)));
+                Assert.True(Encloses(s, ExactDyadic.Of(aHi) + ExactDyadic.Of(bHi)));
+            }
+
+            double scale = 1024.0;
+            ExactInterval scaled = ExactInterval.AddNonNegative(
+                new ExactInterval(one.Lo * scale, one.Hi * scale),
+                new ExactInterval(tiny.Lo * scale, tiny.Hi * scale));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(clampLeft.Lo * scale), BitConverter.DoubleToInt64Bits(scaled.Lo));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(clampLeft.Hi * scale), BitConverter.DoubleToInt64Bits(scaled.Hi));
+
+            // Negative operands fall back soundly to outward a + b rather than clamping Lo upward.
+            ExactInterval neg = ExactInterval.AddNonNegative(ExactInterval.Of(1.0), ExactInterval.Of(-0.5));
+            Assert.True(neg.Lo <= 0.5 && neg.Hi >= 0.5, $"Negative operand sum must enclose 0.5, got [{neg.Lo:R}, {neg.Hi:R}]");
+            ExactInterval neg2 = ExactInterval.AddNonNegative(ExactInterval.Of(-0.5), ExactInterval.Of(1.0));
+            Assert.True(neg2.Lo <= 0.5 && neg2.Hi >= 0.5, $"Negative operand sum must enclose 0.5, got [{neg2.Lo:R}, {neg2.Hi:R}]");
+        }
     }
 }

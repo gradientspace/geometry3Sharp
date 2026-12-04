@@ -18,7 +18,7 @@ RO = sorted("rounding-%d" % i for i in range(1, 16))  # (in the order of the con
 BO = ["boolean-%d" % i for i in range(1, 10)]
 ALL_MESH = set(RO) | set(BO) | {"arrangement-1", "arrangement-2", "arrangement-3", "arrangement-4", "planar", "fixed", "generated", "envelope-1", "envelope-2", "envelope-3", "envelope-4",
                                                 "imprint", "terrain-arith", "terrain-kernel", "terrain-overlay", "hausdorff", "geodesic-1", "geodesic-2", "geodesic-polyhedral-1", "geodesic-polyhedral-2", "geodesic-polyhedral-3", "geodesic-polyhedral-4", "geodesic-polyhedral-5",
-                                                "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells", "partition-1", "partition-2", "partition-3", "partition-4", "partition-5", "partition-6", "partition-7", "coplanar-plane",
+                                                "uv-atlas", "uv-charts", "uv-pack", "uv-cones", "uv-slim", "uv-foldover", "uv-core", "solid-pipeline-1", "solid-pipeline-2", "solid-pipeline-3", "solid-pipeline-4", "solid-pipeline-5", "exact-winding", "cells", "partition-1", "partition-2", "partition-3", "partition-4", "partition-5", "partition-6", "partition-7", "coplanar-plane", "tolerance-band",
                                                 "predicates-1", "predicates-2", "adaptive", "box3", "ray-triangle", "ray-triangle-float", "snaprounding", "quality-maxangle", "quality-relocate", "quality-coarsen", "separating-axes", "bisector-1", "bisector-2", "rdr-1", "rdr-2",
                                                 "mitered-offset-1", "mitered-offset-2", "mitered-offset-3", "mitered-offset-4", "mitered-offset-5", "mitered-offset-6"}
 
@@ -81,6 +81,7 @@ class SelectShards(unittest.TestCase):
         self.assertTrue(eligible(configs["mesh-arrangement-2"], ["mesh_ops/ExactMeshArrangement.cs"]))
         self.assertTrue(eligible(configs["mesh-partition-1"], ["mesh_ops/ExactMeshPartition.cs"]))
         self.assertTrue(eligible(configs["mesh-coplanar-plane"], ["mesh_ops/ExactMeshCoplanarPlane.cs"]))
+        self.assertTrue(eligible(configs["mesh-tolerance-band"], ["mesh_ops/ToleranceBandBoolean.cs"]))
         self.assertFalse(eligible(configs["mesh-boolean-1"], ["mesh_ops/ExactMeshArrangement.cs"]))   # (not mutated by this shard)
         self.assertTrue(eligible(configs["mesh-envelope-1"], ["mesh_ops/PolyhedralEnvelope.cs"]))   # (exact in .editorconfig)
         # non-exact code: only with the label `mutation` (an error bound outside the exact files, set by the coordinator)
@@ -124,6 +125,8 @@ class SelectShards(unittest.TestCase):
         self.assertEqual(("none", {"partition-%d" % i: "tests" for i in range(1, 8)}), run(TESTS + "ExactMeshPartitionTests.cs"))
         self.assertEqual(("none", {"coplanar-plane": "source"}), run("mesh_ops/ExactMeshCoplanarPlane.cs"))
         self.assertEqual(("none", {"coplanar-plane": "tests"}), run(TESTS + "ExactMeshCoplanarPlaneTests.cs"))
+        self.assertEqual(("none", {"tolerance-band": "source"}), run("mesh_ops/ToleranceBandBoolean.cs"))
+        self.assertEqual(("none", {"tolerance-band": "tests"}), run(TESTS + "ToleranceBandBooleanTests.cs"))
         self.assertEqual(("source", {"predicates-1": "source", "predicates-2": "source", "adaptive": "source"}),
                          run("math/ExactPoint3.cs", "math/ExactPredicates.cs", "math/AdaptivePredicates.cs"))
 
