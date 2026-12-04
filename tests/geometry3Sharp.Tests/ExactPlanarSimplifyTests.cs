@@ -574,6 +574,19 @@ namespace geometry3Sharp.Tests
             below.Run(keep1);
             Assert.Equal(0, below.ParallelComponents);
             AssertBitIdentical(ser1, below, ser1.Result(), below.Result());
+
+            // 5. Reuse after a parallel run with a non-parallel run resets ParallelComponents to 0 (kills N1).
+            Func<Vector3d, bool> twoFacesInterior = (p) =>
+                !((p.z == 2 || p.z == 0) && p.x > 0 && p.x < 2 && p.y > 0 && p.y < 2);
+            BuildSimplifyInput(box, twoFacesInterior, out var arr2, out var tris2, out var src2, out var flp2, out var keep2);
+            var reuseSimp = new ExactPlanarSimplify(arr2, tris2, src2, flp2) { ParallelFrom = 2 };
+            reuseSimp.Run(keep2);
+            Assert.True(reuseSimp.ParallelComponents > 1,
+                $"expected parallel run before reuse, got {reuseSimp.ParallelComponents}");
+            var keepAll2 = new bool[keep2.Length];
+            for (int k = 0; k < keepAll2.Length; ++k) keepAll2[k] = true;
+            reuseSimp.Run(keepAll2);
+            Assert.Equal(0, reuseSimp.ParallelComponents);
         }
 
         [Fact]
@@ -598,6 +611,12 @@ namespace geometry3Sharp.Tests
             Assert.True(reuseOp.Compute(), reuseOp.Error);
             Assert.True(reuseOp.SimplifyParallelComponents > 1);
             Assert.Equal("", Invariance.Difference(first, reuseOp.Result));
+
+            // Re-computing the same ExactMeshBoolean instance with SimplifyFlatRegions disabled resets
+            // SimplifyParallelComponents to 0 (kills N5).
+            reuseOp.SimplifyFlatRegions = false;
+            Assert.True(reuseOp.Compute(), reuseOp.Error);
+            Assert.Equal(0, reuseOp.SimplifyParallelComponents);
 
             // Serial vs parallel full boolean bit-identity.
             gParallel.SerialOnThisThread = true;

@@ -856,6 +856,11 @@ namespace g3
                 int lvb = local_vert(b);
                 if (lvBorder[lvb] == false)
                     return false;
+                // Defensive read-set record: on a valid arrangement, an absent border chord (a, b) cannot be created
+                // by another component unless the open segment lies inside both components' regions (in which case the
+                // arrangement already contains edges along it), and concurrent creation by two components already collides
+                // in changed-border sets.
+                // Stryker disable once Statement: defensive read-set guard (equivalent on arrangement inputs)
                 record_queried_border(ExactMeshArrangement.EdgeKey(a, b));
                 return has_external_edge(a, b);
             }
@@ -1044,6 +1049,11 @@ namespace g3
                         continue;
                     bool xyBorder = lvBorder[lvx] && is_border(y);
                     if (xyBorder) {
+                        // Defensive read-set record: if has_external_edge(x, y) is true, another component also holds
+                        // border edge (x, y) and cannot remove it (neither border endpoint can be removed, and
+                        // local_delaunay skips any edge with an external copy). If it is false and this component
+                        // flips (x, y), record_changed_border below already records the write.
+                        // Stryker disable once Statement: defensive read-set guard (equivalent on arrangement inputs)
                         record_queried_border(ExactMeshArrangement.EdgeKey(x, y));
                         if (has_external_edge(x, y))
                             continue;
