@@ -1237,6 +1237,8 @@ namespace g3
             // Execute deduplicated non-coplanar walks: (W, ma, planeIdx)
             var extraPts = new List<Index2i>();
             int extraInter = 0;
+            var walkScratchA = new CoplanarWalkScratch();
+            var walkScratchB = new CoplanarWalkScratch();
             for (int i = 0; i < walkTriPlane.Count; ++i) {
                 TriPlaneKey k = walkTriPlane[i];
                 int wi = k.Tri, ma = k.Mesh, pIdx = k.Plane;
@@ -1255,11 +1257,11 @@ namespace g3
                 List<int> pts = plane_points(W, sW, 4 * pr.RefTriIndex);
                 int pa = pts[0], pb = pts.Count > 1 ? pts[pts.Count - 1] : pa;
                 AxisAlignedBox3d boxW = boxes[W.Mesh][localIdx[wi]];
-                CoplanarWalkResult res = find_plane_mesh(planeEntries[pIdx], ma).Index.WalkSegment(pa, pb, in boxW);
+                find_plane_mesh(planeEntries[pIdx], ma).Index.WalkSegmentInto(pa, pb, in boxW, walkScratchA, needVertexEvents: true);
 
                 int wPlane = triPlane[wi];
                 bool anyHitOnPlane = false;
-                IReadOnlyList<int> vis = res.Visited;
+                List<int> vis = walkScratchA.VisitedList;
                 for (int j = 0; j < vis.Count; ++j) {
                     int ti = vis[j];
                     if (isProxied[ti] == false)
@@ -1281,7 +1283,7 @@ namespace g3
                 if (anyHitOnPlane)
                     record_cut(pIdx, wi);
 
-                IReadOnlyList<CoplanarWalkVertexEvent> vevs = res.VertexEvents;
+                List<CoplanarWalkVertexEvent> vevs = walkScratchA.Events;
                 for (int j = 0; j < vevs.Count; ++j) {
                     CoplanarWalkVertexEvent ev = vevs[j];
                     int nCornerOnly = ev.DegreeProxied - ev.VisitedProxied;
@@ -1321,19 +1323,21 @@ namespace g3
                 if (clip_line_to_box(in pA, in pB, in d, in task.QueryBox, out segA, out segB) == false)
                     continue;
 
-                CoplanarWalkResult resA = find_plane_mesh(planeEntries[pAIdx], ma).Index.WalkSegment(segA, segB, in task.QueryBox);
-                CoplanarWalkResult resB = find_plane_mesh(planeEntries[pBIdx], mb).Index.WalkSegment(segA, segB, in task.QueryBox);
-                if ((resA.Visited.Count == 0 && resA.VertexEvents.Count == 0)
-                    || (resB.Visited.Count == 0 && resB.VertexEvents.Count == 0))
+                find_plane_mesh(planeEntries[pAIdx], ma).Index.WalkSegmentInto(segA, segB, in task.QueryBox, walkScratchA, needVertexEvents: true);
+                find_plane_mesh(planeEntries[pBIdx], mb).Index.WalkSegmentInto(segA, segB, in task.QueryBox, walkScratchB, needVertexEvents: true);
+                List<int> visA = walkScratchA.VisitedList, visB = walkScratchB.VisitedList;
+                List<CoplanarWalkVertexEvent> evA = walkScratchA.Events, evB = walkScratchB.Events;
+                if ((visA.Count == 0 && evA.Count == 0)
+                    || (visB.Count == 0 && evB.Count == 0))
                     continue;
 
-                var evList = new List<LineSweepEvent>(resA.Visited.Count * 2 + resB.Visited.Count * 2 + resA.VertexEvents.Count + resB.VertexEvents.Count);
+                var evList = new List<LineSweepEvent>(visA.Count * 2 + visB.Count * 2 + evA.Count + evB.Count);
                 InputTriangle refA = prA.RefTri, refB = prB.RefTri;
                 Vector3d a0 = input_vertex(refA, 0), a1 = input_vertex(refA, 1), a2 = input_vertex(refA, 2);
                 Vector3d b0 = input_vertex(refB, 0), b1 = input_vertex(refB, 1), b2 = input_vertex(refB, 2);
 
-                for (int j = 0; j < resA.Visited.Count; ++j) {
-                    int ti = resA.Visited[j];
+                for (int j = 0; j < visA.Count; ++j) {
+                    int ti = visA[j];
                     if (isProxied[ti] == false)
                         continue;
                     InputTriangle T = Triangles[ti];
@@ -1348,8 +1352,8 @@ namespace g3
                     evList.Add(new LineSweepEvent { PointId = lo, Kind = 0, Index = ti });
                     evList.Add(new LineSweepEvent { PointId = hi, Kind = 4, Index = ti });
                 }
-                for (int j = 0; j < resB.Visited.Count; ++j) {
-                    int ui = resB.Visited[j];
+                for (int j = 0; j < visB.Count; ++j) {
+                    int ui = visB[j];
                     if (isProxied[ui] == false)
                         continue;
                     InputTriangle U = Triangles[ui];
@@ -1364,14 +1368,14 @@ namespace g3
                     evList.Add(new LineSweepEvent { PointId = lo, Kind = 1, Index = ui });
                     evList.Add(new LineSweepEvent { PointId = hi, Kind = 5, Index = ui });
                 }
-                for (int j = 0; j < resA.VertexEvents.Count; ++j) {
-                    CoplanarWalkVertexEvent ev = resA.VertexEvents[j];
+                for (int j = 0; j < evA.Count; ++j) {
+                    CoplanarWalkVertexEvent ev = evA[j];
                     int cA = ev.DegreeProxied - ev.VisitedProxied;
                     if (cA > 0)
                         evList.Add(new LineSweepEvent { PointId = ev.Vertex, Kind = 2, Index = cA });
                 }
-                for (int j = 0; j < resB.VertexEvents.Count; ++j) {
-                    CoplanarWalkVertexEvent ev = resB.VertexEvents[j];
+                for (int j = 0; j < evB.Count; ++j) {
+                    CoplanarWalkVertexEvent ev = evB[j];
                     int cB = ev.DegreeProxied - ev.VisitedProxied;
                     if (cB > 0)
                         evList.Add(new LineSweepEvent { PointId = ev.Vertex, Kind = 3, Index = cB });
@@ -1879,6 +1883,7 @@ namespace g3
                 // Pass 2A + Pass 2B: walk each s in B(p), clip into other layers, collect splitPoints[s], distribute to all carriers.
                 var splitPts = new List<int>(16);
                 var carriers = new List<SegCarrier>(16);
+                var passWalkScratch = new CoplanarWalkScratch();
 
                 void walk_cert_entry(in RealCoplanarSeg seg, int ci)
                 {
@@ -1886,8 +1891,8 @@ namespace g3
                     int m = entry.Mesh;
                     if (seg.IsNonCoplanar == false && m == seg.OwnerMesh)
                         return;
-                    CoplanarWalkResult res = entry.Index.WalkSegment(seg.P, seg.Q, in seg.Box);
-                    IReadOnlyList<int> vis = res.Visited;
+                    entry.Index.WalkSegmentInto(seg.P, seg.Q, in seg.Box, passWalkScratch, needVertexEvents: false);
+                    List<int> vis = passWalkScratch.VisitedList;
                     for (int j = 0; j < vis.Count; ++j) {
                         int ti = vis[j];
                         InputTriangle T = Triangles[ti];

@@ -628,5 +628,94 @@ namespace geometry3Sharp.Tests
                 Assert.True(e.Visited <= e.Degree);
             }
         }
+
+        [Fact]
+        public void Walks_ScratchReuse_NeedVertexEventsFalse_AndStampWraparound_MatchWalkSegment()
+        {
+            DMesh3 mesh = RandomCells(6, 6, 80, 91, Frames[1]);
+            Fixture f = MakeFixture(mesh, 7, t => t % 3 != 0, 30);
+            var scratch = new CoplanarWalkScratch();
+            var rng = new Random(13);
+            var pairs = new List<(int i, int j)>();
+            for (int k = 0; k < 120; ++k)
+                pairs.Add((rng.Next(f.Pool.Count), k % 10 == 0 ? rng.Next(f.Pool.Count) : rng.Next(f.Pool.Count)));
+            // Include explicit point walks (i == j) so walk_point is covered for both needVertexEvents modes
+            for (int k = 0; k < Math.Min(12, f.Pool.Count); ++k)
+                pairs.Add((k, k));
+
+            var expected = new string[pairs.Count];
+            for (int k = 0; k < pairs.Count; ++k) {
+                var (i, j) = pairs[k];
+                AxisAlignedBox3d box = BoxOf(f, i, j);
+                CoplanarWalkResult refRes = f.Index.WalkSegment(f.Pool[i], f.Pool[j], box);
+                expected[k] = Describe(refRes);
+
+                f.Index.WalkSegmentInto(f.Pool[i], f.Pool[j], box, scratch, needVertexEvents: true);
+                Assert.Equal(refRes.Visited, scratch.VisitedList);
+                Assert.Equal(refRes.VertexEvents, scratch.Events);
+
+                f.Index.WalkSegmentInto(f.Pool[i], f.Pool[j], box, scratch, needVertexEvents: false);
+                Assert.Equal(refRes.Visited, scratch.VisitedList);
+                Assert.Empty(scratch.Events);
+            }
+
+            // Exercise generation-stamp wraparound at int.MaxValue: run one non-empty walk at stamp 1,
+            // then immediately force wraparound to stamp 1 on the same walk so skipping Array.Clear collides.
+            int nonEmptyIdx = -1;
+            for (int k = 0; k < pairs.Count; ++k) {
+                f.Index.WalkSegmentInto(f.Pool[pairs[k].i], f.Pool[pairs[k].j], BoxOf(f, pairs[k].i, pairs[k].j), scratch, needVertexEvents: true);
+                if (scratch.VisitedList.Count > 0) { nonEmptyIdx = k; break; }
+            }
+            Assert.True(nonEmptyIdx >= 0);
+            var wrapScratch = new CoplanarWalkScratch();
+            var wp = pairs[nonEmptyIdx];
+            AxisAlignedBox3d wBox = BoxOf(f, wp.i, wp.j);
+            f.Index.WalkSegmentInto(f.Pool[wp.i], f.Pool[wp.j], wBox, wrapScratch, needVertexEvents: true);
+            Assert.Equal(1, wrapScratch.Stamp);
+            Assert.Equal(expected[nonEmptyIdx], Describe(new CoplanarWalkResult(wrapScratch.VisitedList.ToArray(), wrapScratch.Events.ToArray())));
+            wrapScratch.Stamp = int.MaxValue;
+            f.Index.WalkSegmentInto(f.Pool[wp.i], f.Pool[wp.j], wBox, wrapScratch, needVertexEvents: true);
+            Assert.Equal(1, wrapScratch.Stamp);
+            Assert.Equal(expected[nonEmptyIdx], Describe(new CoplanarWalkResult(wrapScratch.VisitedList.ToArray(), wrapScratch.Events.ToArray())));
+
+            scratch.Stamp = int.MaxValue - 2;
+            for (int k = 0; k < 8; ++k) {
+                var (i, j) = pairs[k];
+                AxisAlignedBox3d box = BoxOf(f, i, j);
+                f.Index.WalkSegmentInto(f.Pool[i], f.Pool[j], box, scratch, needVertexEvents: true);
+                Assert.Equal(expected[k], Describe(new CoplanarWalkResult(scratch.VisitedList.ToArray(), scratch.Events.ToArray())));
+            }
+            Assert.True(scratch.Stamp > 0 && scratch.Stamp < 100, "stamp wrapped cleanly: " + scratch.Stamp);
+
+            // Concurrent walks with per-thread CoplanarWalkScratch give identical results to serial
+            var par = new string[pairs.Count];
+            Parallel.For(0, pairs.Count, new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                () => new CoplanarWalkScratch(),
+                (k, _, localScratch) => {
+                    var (i, j) = pairs[k];
+                    f.Index.WalkSegmentInto(f.Pool[i], f.Pool[j], BoxOf(f, i, j), localScratch, needVertexEvents: true);
+                    par[k] = Describe(new CoplanarWalkResult(localScratch.VisitedList.ToArray(), localScratch.Events.ToArray()));
+                    return localScratch;
+                },
+                _ => { });
+            Assert.Equal(expected, par);
+        }
+
+        [Fact]
+        public void BoundaryTree_QueryIntoEmptyAndNonEmptyHits_Matches()
+        {
+            DMesh3 mesh = RandomCells(6, 6, 75, 404, Frames[0]);
+            Fixture f = MakeFixture(mesh, 3, null, 0);
+            CoplanarBoundaryTree bd = f.Index.BoundaryTree;
+            var emptyHits = new List<int>();
+            bd.Query(f.MeshBox, emptyHits);
+            Assert.Equal(f.Emb.BoundaryEdgeIndices.OrderBy(e => e).ToList(), emptyHits);
+
+            var nonEmptyHits = new List<int> { -7, 999999 };
+            bd.Query(f.MeshBox, nonEmptyHits);
+            Assert.Equal(-7, nonEmptyHits[0]);
+            Assert.Equal(999999, nonEmptyHits[1]);
+            Assert.Equal(emptyHits, nonEmptyHits.Skip(2).ToList());
+        }
     }
 }
