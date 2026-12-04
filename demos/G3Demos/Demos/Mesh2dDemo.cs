@@ -10,7 +10,7 @@ namespace G3Demos.Demos
     /// </summary>
     public sealed class Mesh2dParams
     {
-        public string Mode = "quality-holes";   // quality-holes | quality-gear | quality-channel | clipper-ops
+        public string Mode = "quality-holes";   // quality-holes | quality-gear | quality-channel | quality-norway | clipper-ops
         public double MinAngle = 25;            // QualityMesh2 min angle (degrees)
         public double MaxArea = 0.25;           // QualityMesh2 max triangle area
         public double OffsetDistance = 0.12;    // clipper-ops: polygon offset setback
@@ -130,6 +130,18 @@ namespace G3Demos.Demos
         {
             var inp = new ConstrainedMesh2Input();
             segs = new List<(Vector3d, Vector3d)>();
+            if (mode == "quality-norway") {
+                desc = "Natural Earth northern Norway island coastline";
+                Vector2d[] coast = NorwayCoast.Outline();
+                var ring = new List<int>(coast.Length);
+                foreach (Vector2d point in coast) {
+                    ring.Add(inp.Points.Count);
+                    inp.Points.Add(point);
+                }
+                inp.Rings.Add(new Mesh2Ring(ring.ToArray()));
+                AddRingSegments(inp.Points, ring, segs);
+                return inp;
+            }
             if (mode == "quality-gear") {
                 desc = "10-tooth gear profile with bore";
                 int teeth = 10;

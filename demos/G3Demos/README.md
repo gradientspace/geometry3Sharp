@@ -17,13 +17,23 @@ findings are in [docs/research/DOGFOODING_DEMOS_2026-11.md](../../docs/research/
 | Tet mesh | `MeshTetrahedralization`, `TetMeshMarkers`, `TetMeshWriter` | box, sphere, flange, L-bracket, torus, or **uploaded mesh**; `RelativeAlpha`, `TargetEdgeLength`, `GradingFactor`, `CreaseAngleDegrees`, interactive cutaway slice | `TetMeshQuality.NotValidReason` (exact validity), degenerate tet count (0), min/max dihedral angle, tets below 10 deg, total volume, `.msh` (Gmsh 4.1) export |
 | Analysis | `MeshWallThickness`, `MeshCurvature`, `MeshDeviation`, `PrimitiveFit3` | thin-rib housing, flange, torus, gear, L-bracket, sphere, or **uploaded mesh**; wall thickness (Ray / SDF / InscribedSphere), Mean & Gaussian curvature, signed deviation + certified Hausdorff, RANSAC primitive fit | thickness min/median/p5/p95, Gauss-Bonnet Euler check, certified Hausdorff `[lower, upper]`, RANSAC inlier share & RMS error, per-vertex heatmaps |
 | UV Atlas | `UVAtlasGenerator`, `MeshDiscCut`, `BoundaryFirstFlattening`, `ConeFlattening` | torus, sphere, L-bracket, genus-2, flange, or **uploaded mesh**; Auto / Charts / Cones / SingleChart, distortion limits, 3D checkerboard + red seams or 2D packed chart layout | exact overlap & inversion count (0), chart/cone count, packing coverage, seam length, mean area & conformal distortion |
-| 2D & Clipper2 | `QualityMesh2`, `ConstrainedDelaunayMesh2`, `Clipper2Polygons` | plate with 3 holes + divider, 10-tooth gear profile + bore, L-plate with narrow slot, Clipper2 parcel/footprint union + setback offset + difference | min triangle angle vs target, Steiner point count, constraint recovery, Clipper2 polygon/hole counts and free area |
+| 2D & Clipper2 | `QualityMesh2`, `ConstrainedDelaunayMesh2`, `Clipper2Polygons` | plate with 3 holes + divider, 10-tooth gear profile + bore, L-plate with narrow slot, Norway island coastline, Clipper2 parcel/footprint union + setback offset + difference | min triangle angle vs target, Steiner point count, constraint recovery, Clipper2 polygon/hole counts and free area |
 | Terrain & CSF | `TerrainSlopeDesign`, `TerrainGridTin`, `ClothSimulationFilter` | procedural hilly terrain with cut/fill pad (and UTM `LocalFrame` toggle), error-certified DGM-to-TIN with breakline, synthetic LiDAR point cloud with building/canopy outliers | cut/fill/net volumes, catch lines, `UsedMinFeatureSize`, TIN surface error <= `Epsilon`, CSF ground classification accuracy |
 | Deformation | `ArapMeshDeformer`, `BiharmonicMeshDeformer` | subdivided bar, remeshed cylinder, torus, or **uploaded mesh**; bend, twist, and stretch handle motions | solver convergence/iterations/energy, mesh cleanliness, volume preservation ratio |
 
+### Norway coastline quality mesh
+
+The **2D Meshing → Norway island coastline** example meshes a northern Norwegian island outline from the
+[Natural Earth 1:10m land polygons, version 5.1.1](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/).
+Natural Earth places its vector data in the [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
+The sample contains 360 outline points and no mesh; it drops the repeated closing coordinate from the source ring,
+rounds to nine decimal places, then applies an approximate equirectangular projection centered at 68.6° N and scales the coordinates to demo units.
+It is intended for demonstration, not navigation or surveying. The source archive SHA-256 and coordinates are in
+`Demos/NorwayCoast.cs`. The demo meshes locally and does not download the data at runtime.
+
 ### Client-side local upload & export (zero license issues)
 
-All built-in inputs are procedural C# under the repository's Boost Software License 1.0 (no external mesh files are committed).
+Built-in inputs are procedural C# under the repository's Boost Software License 1.0, except for the public-domain Norway coastline polygon described below. No external mesh files are committed.
 In addition, the **Local mesh (in-browser)** uploader parses `.obj`, `.stl`, `.off`, `.ply`, `.3mf`, `.glb`, `.gltf`, `.xyz`, and `.g3mesh`
 files purely in WebAssembly memory via `StandardMeshReader`'s `Stream` overload (with a 25 MB limit, optional recentering for UTM/large
 coordinates, and automatic pausing of `run on change` above 25k triangles). Nothing is uploaded to a server or stored in the repository.

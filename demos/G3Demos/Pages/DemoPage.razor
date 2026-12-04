@@ -487,8 +487,12 @@
                         <option value="quality-holes">QualityMesh2: plate with 3 holes + divider</option>
                         <option value="quality-gear">QualityMesh2: 10-tooth gear profile + bore</option>
                         <option value="quality-channel">QualityMesh2: L-plate with narrow slot</option>
+                        <option value="quality-norway">QualityMesh2: Norway island coastline (Natural Earth)</option>
                         <option value="clipper-ops">Clipper2Polygons: union, setback &amp; parcel diff</option>
                     </select></label>
+                @if (m2p.Mode == "quality-norway") {
+                    <p class="small">Outline: <a href="https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-land/" target="_blank" rel="noopener noreferrer">Natural Earth 1:10m land</a> (public domain); projected for demonstration.</p>
+                }
                 @if (m2p.Mode == "clipper-ops") {
                     <label>Setback offset distance: @m2p.OffsetDistance.ToString("F2", CultureInfo.InvariantCulture)
                         <input type="range" min="0.02" max="0.35" step="0.01" @bind="m2p.OffsetDistance" @bind:event="onchange" @bind:after="Changed" /></label>
