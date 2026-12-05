@@ -24,6 +24,7 @@ here in the same PR; history, numbers and reasons stay in [roadmap/](roadmap/) a
 
 | Topic | State | Next step / waiting on | Link |
 |---|---|---|---|
+| Platform/QA/CI: .NET 11 migration | Investigated; improved conversions change intermediate bits and expose a plane-path assumption | Review determinism scope and error bounds; owner initially prefers retaining the improved rounding | [probe](research/DOTNET11_COMPATIBILITY_2026-12.md), [plan](plans/platform-dotnet-11-migration.md) (was #1271) |
 | Exact Boolean: sheet extension, pipeline option (C) `SolidBooleanPipeline.SheetExtension` (the helper `MeshSheetExtension` is PR #1550) | Built (opt-in, default Off; decisions in `docs/design/SHEET_EXTENSION.md` section 9; names approved by the owner) | Follow-up: the mutation run of the shard for the new test classes (`SolidBooleanPipelineSheetExtension*Tests`) on master | #1550, [design](design/SHEET_EXTENSION.md) |
 | Tet: P4(c), input-conforming CDT for clean inputs | Open; P4(a) merged, P4(b) built (#1196) | Parked (owner 2026-11-22): starts only on the owner's go | [tet](design/TET_MESHING.md), [plan](plans/tet-p4c-input-conforming-cdt.md) (was #1250) |
 | Platform/QA/CI: delete merged / superseded branches | Decided; branches still exist | Owner deletes them (sessions cannot) | [index](ROADMAP.md#open-decisions-owner), [plan](plans/platform-delete-merged-branches.md) (was #1252) |
@@ -68,7 +69,6 @@ here in the same PR; history, numbers and reasons stay in [roadmap/](roadmap/) a
 | Terrain: slope envelope, berms, ramps beyond R1, GeoTIFF reader, showcase | Later, owner 2026-11-17 | A terrain use case | [terrain](roadmap/terrain.md#open-for-the-future-2026-11-15), [plan](plans/terrain-slope-blocks-berms-geotiff-showcase.md) (was #1267) |
 | Terrain: sector polygons E1, S1, R2 | Parked, owner 2026-11-16 | Terrain resumes | [sectors](design/TERRAIN_SECTORS.md), [plan](plans/terrain-sector-polygons.md) (was #1268) |
 | Terrain: §11 performance follow-ups, RoundToGrid, internal quadtree uses | Parked until a real case or terrain resumes | Upper bound first | [terrain](roadmap/terrain.md#open-for-the-future-2026-11-15), [plan](plans/terrain-perf-roundtogrid-quadtree-uses.md) (was #1269) |
-| Platform/QA/CI: .NET 11 migration | Later, owner 2026-11-12 | Owner schedules it | [platform](roadmap/platform.md#open), [plan](plans/platform-dotnet-11-migration.md) (was #1271) |
 | Platform/QA/CI: a third net48 test shard | Only if shard b stays the critical path | Queue wait measurement | [platform](roadmap/platform.md#open-for-the-future-2026-11-15), [plan](plans/platform-third-net48-shard.md) (was #1272) |
 | Other: Remesher `RejectInvertingPasses` cheaper snapshot | Parked as owner options, 2026-11-17 | Owner picks labels + undo log or buffers | [note](design/INVERSION_GUARD_SNAPSHOT.md), plan #1273 (closed 2026-11-24, archive) |
 | Other: TPMS transitions keeping wall thickness (Ren 2021, Gao 2022) | Later; papers must be provided | Owner provides the papers | [research](roadmap/research.md), [plan](plans/tpms-transitions-wall-thickness.md) (was #1274) |
