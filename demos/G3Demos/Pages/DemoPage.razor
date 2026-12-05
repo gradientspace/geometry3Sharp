@@ -75,7 +75,7 @@
                         <option value="ridge">ridge with a valley</option>
                         <option value="terraces">terraced slope</option>
                         <option value="pit">bowl with a pit</option>
-                        <option value="rough">rough (seeded noise)</option>
+                        <option value="rough">rough (sum of sines)</option>
                         @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
                     </select></label>
                 <label>Distance (negative = below): @top.Distance.ToString("F2", CultureInfo.InvariantCulture)

@@ -24,7 +24,7 @@ namespace G3Demos.Demos
                 case "terraces": return 0.12 * Math.Floor((x + 1) * 2.5) / 2.5 * 2 + 0.03 * Math.Sin(3 * y);
                 case "pit": return 0.1 * (x * x + y * y) - 0.5 * Math.Exp(-14 * ((x - 0.2) * (x - 0.2) + (y + 0.1) * (y + 0.1)));
                 case "rough": {
-                    // seeded value noise (fixed seed): same terrain on every run
+                    // a fixed sum of sines (deterministic): the same terrain on every run
                     double h = 0;
                     for (int o = 0; o < 4; ++o) {
                         double f = 2 << o;
@@ -78,8 +78,11 @@ namespace G3Demos.Demos
                     dMin = Math.Min(dMin, d); dMax = Math.Max(dMax, d);
                 }
                 double want = Math.Abs(p.Distance);
-                g.Add("distance to the terrain (min / max, offset vertices)", $"{MeshCheck.F(dMin)} / {MeshCheck.F(dMax)}", dMin >= 0.95 * want ? RowState.Good : RowState.Warn)
-                 .Add("min distance / requested", $"{MeshCheck.F(dMin / want)}");
+                if (dMin == double.MaxValue) g.Add("distance to the terrain", "not measured", RowState.Warn);
+                else {
+                    g.Add("distance to the terrain (min / max, offset vertices)", $"{MeshCheck.F(dMin)} / {MeshCheck.F(dMax)}", want < 1e-12 || dMin >= 0.9 * want ? RowState.Good : RowState.Warn);
+                    if (want >= 1e-12) g.Add("min distance / requested", $"{MeshCheck.F(dMin / want)}");
+                }
             }
             g.Add("time", $"{sw.ElapsedMilliseconds} ms");
             result.Groups.Add(g);

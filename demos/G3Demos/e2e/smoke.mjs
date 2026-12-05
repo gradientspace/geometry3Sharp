@@ -126,6 +126,11 @@ for (const tab of ['tolerance-band', 'terrain-offset', 'certified-remesh']) {
         await waitDone(`${tab} scene ${v}`);
         const cls = (await page.getAttribute('#headline', 'class')) || '';
         if (cls.includes('bad')) problems.push(`${tab} scene ${v}: bad result: ${(await page.textContent('#headline'))?.trim()}`);
+        if (tab === 'certified-remesh') {
+            // the wedge is the deliberate limit case (not certified: warn); every other scene must be certified (good)
+            if (v === 'wedge' && !cls.includes('warn')) problems.push(`${tab} scene wedge: expected the not-certified warning, got: ${cls}`);
+            if (v !== 'wedge' && !cls.includes('good')) problems.push(`${tab} scene ${v}: expected a certified result, got: ${cls}`);
+        }
         if (Date.now() - t0 > 5000) problems.push(`${tab} scene ${v}: took ${Date.now() - t0} ms (limit 5000 ms)`);
     }
     await page.setInputFiles('#mesh-upload', { name: 'cube.obj', mimeType: 'text/plain', buffer: cubeObj });
@@ -135,7 +140,9 @@ for (const tab of ['tolerance-band', 'terrain-offset', 'certified-remesh']) {
     else {
         await scene.selectOption('uploaded');
         await page.waitForTimeout(100);
+        const tu = Date.now();
         await waitDone(`${tab} uploaded cube`);
+        if (Date.now() - tu > 5000) problems.push(`${tab} uploaded cube: took ${Date.now() - tu} ms (limit 5000 ms)`);
         const cls = (await page.getAttribute('#headline', 'class')) || '';
         if (cls.includes('bad')) problems.push(`${tab} uploaded cube: bad result: ${(await page.textContent('#headline'))?.trim()}`);
     }
