@@ -18,7 +18,7 @@
     <div class="body">
         <aside class="params">
             @* Shared client-side upload card (files stay purely in browser memory — zero server/repo storage) *@
-            @if (tab is not ("mesh2d" or "terrain" or "tolerance-band" or "terrain-offset" or "certified-remesh")) {
+            @if (tab is not ("mesh2d" or "terrain")) {
                 <div class="upload-box">
                     <div class="upload-head">
                         <strong>Local mesh (in-browser)</strong>
@@ -48,21 +48,58 @@
 
             @if (tab == "tolerance-band") {
                 <h2>Tolerance-band Boolean</h2>
-                <p>Two overlapping boxes with explicit inner and outer bounds. The union shows what is certain and what is possible.</p>
-                <label>Tolerance: @tbp.Tolerance.ToString("F2", CultureInfo.InvariantCulture)
-                    <input id="tolerance-band-value" type="range" min="0.01" max="0.2" step="0.01" @bind="tbp.Tolerance" @bind:event="onchange" @bind:after="Changed" /></label>
+                <p class="muted">For parts made with a +/- surface tolerance: what is <b>certain</b> for every part inside its tolerance, what is only <b>possible</b>, and the interval of the volume. With Intersection it is a fit check (certainly clear / certainly collides / undecided). Independent surface tolerances, not assembly stack-up. An uploaded mesh must be closed and polyhedral; it is paired with a box at its +X corner.</p>
+                <label>Scene
+                    <select @bind="tbp.Scene" @bind:after="Changed">
+                        <option value="pin">pin in a hole (clearance 0.06)</option>
+                        <option value="bolt">bolt in a bracket bore (clearance 0.03)</option>
+                        <option value="stack">stacked blocks (gap 0.02)</option>
+                        <option value="cross">bars crossing at a shallow angle</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Operation
+                    <select @bind="tbp.Operation" @bind:after="Changed">
+                        <option value="intersection">Intersection (fit / interference)</option>
+                        <option value="union">Union</option>
+                        <option value="difference">Difference (A minus B)</option>
+                    </select></label>
+                <label>Tolerance +/-: @tbp.Tolerance.ToString("F3", CultureInfo.InvariantCulture)
+                    <input id="tolerance-band-value" type="range" min="0.005" max="0.1" step="0.005" @bind="tbp.Tolerance" @bind:event="onchange" @bind:after="Changed" /></label>
             }
             @if (tab == "terrain-offset") {
                 <h2>Terrain offset</h2>
-                <p>A procedural hill and its perpendicular offset surface.</p>
-                <label>Distance: @top.Distance.ToString("F2", CultureInfo.InvariantCulture)
-                    <input id="terrain-offset-value" type="range" min="0.05" max="0.4" step="0.01" @bind="top.Distance" @bind:event="onchange" @bind:after="Changed" /></label>
+                <p class="muted">A surface at a constant distance <b>above</b> a terrain (clearance, keep-out, minimum cover for flight or cable paths) or <b>below</b> it (excavation depth, trench), with the exact normal and few triangles. It covers the terrain's XY footprint only. An uploaded mesh is used as a height field (z over XY).</p>
+                <label>Terrain
+                    <select @bind="top.Scene" @bind:after="Changed">
+                        <option value="hill">hill</option>
+                        <option value="ridge">ridge with a valley</option>
+                        <option value="terraces">terraced slope</option>
+                        <option value="pit">bowl with a pit</option>
+                        <option value="rough">rough (seeded noise)</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
+                <label>Distance (negative = below): @top.Distance.ToString("F2", CultureInfo.InvariantCulture)
+                    <input id="terrain-offset-value" type="range" min="-0.4" max="0.4" step="0.05" @bind="top.Distance" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>Grid resolution: @top.GridResolution
+                    <input type="range" min="8" max="48" step="4" @bind="top.GridResolution" @bind:event="onchange" @bind:after="Changed" /></label>
             }
             @if (tab == "certified-remesh") {
                 <h2>Certified remeshing</h2>
-                <p>Remesh a closed sphere and inspect the certificate and remaining violations.</p>
+                <p class="muted">Resamples a closed surface and either <b>certifies</b> the result (a valid closed surface, the certificate clauses hold) or says why not: <b>Uncertified</b> (sharp creases below about 45 degrees), <b>LimitReached</b> (sample budget) or refused input. The wedge shows the limit on purpose. An uploaded mesh must be closed.</p>
+                <label>Shape
+                    <select @bind="crp.Shape" @bind:after="Changed">
+                        <option value="sphere">sphere</option>
+                        <option value="torus">torus</option>
+                        <option value="ellipsoid">ellipsoid</option>
+                        <option value="roundbox">rounded box (smooth)</option>
+                        <option value="cube">cube (90 degree creases: certified)</option>
+                        <option value="wedge">knife-edge wedge (25 degree crease: not certifiable)</option>
+                        @if (HasUploadedMesh(uploadedA)) { <option value="uploaded">uploaded: @uploadedA.FileName</option> }
+                    </select></label>
                 <label>Maximum ball radius: @crp.MaxBallRadius.ToString("F2", CultureInfo.InvariantCulture)
                     <input id="certified-remesh-value" type="range" min="0.12" max="0.35" step="0.01" @bind="crp.MaxBallRadius" @bind:event="onchange" @bind:after="Changed" /></label>
+                <label>MaxSamples: @crp.MaxSamples
+                    <input type="range" min="1000" max="20000" step="1000" @bind="crp.MaxSamples" @bind:event="onchange" @bind:after="Changed" /></label>
             }
 
             @if (tab == "boolean") {
@@ -921,9 +958,9 @@
                     "mesh2d" => Mesh2dDemo.Compute(m2p),
                     "terrain" => TerrainDemo.Compute(terp),
                     "deform" => DeformDemo.Compute(dp, uploadedA),
-                    "tolerance-band" => ToleranceBandDemo.Compute(tbp),
-                    "terrain-offset" => TerrainOffsetDemo.Compute(top),
-                    "certified-remesh" => CertifiedRemeshDemo.Compute(crp),
+                    "tolerance-band" => ToleranceBandDemo.Compute(tbp, uploadedA),
+                    "terrain-offset" => TerrainOffsetDemo.Compute(top, uploadedA),
+                    "certified-remesh" => CertifiedRemeshDemo.Compute(crp, uploadedA),
                     _ => BooleanDemo.Compute(bp, uploadedA, uploadedB)
                 };
                 results[tab] = result;
