@@ -58,18 +58,26 @@ async function waitDone(label) {
     }
 }
 
-const allTabs = ['boolean', 'repair', 'remesh', 'wrap', 'contour', 'quad', 'geodesic', 'tet', 'analysis', 'uv', 'mesh2d', 'terrain', 'deform'];
+const allTabs = ['boolean', 'repair', 'remesh', 'wrap', 'contour', 'quad', 'geodesic', 'tet', 'analysis', 'uv', 'mesh2d', 'terrain', 'deform', 'tolerance-band', 'terrain-offset', 'certified-remesh'];
 
 await page.goto(`http://localhost:${port}/`);
 await waitDone('boolean (initial)');
 for (const tab of allTabs) {
+    if (await page.locator(`#tab-${tab}`).count() !== 1) {
+        problems.push(`missing demo tab: ${tab}`);
+        continue;
+    }
     if (tab !== 'boolean') {
         await page.click(`#tab-${tab}`);
         await waitDone(tab);
     }
+    const started = Date.now();
     await page.click('#run');
     await page.waitForTimeout(100);
     await waitDone(tab + ' (run)');
+    const elapsed = Date.now() - started;
+    if (['tolerance-band', 'terrain-offset', 'certified-remesh'].includes(tab) && elapsed > 5000)
+        problems.push(`${tab}: operation took ${elapsed} ms (limit 5000 ms)`);
     await page.waitForTimeout(300);
     const headline = await page.textContent('#headline');
     const cls = await page.getAttribute('#headline', 'class');
@@ -77,6 +85,27 @@ for (const tab of allTabs) {
     if (cls && cls.includes('bad'))
         problems.push(`${tab} headline bad: ${headline.trim()}`);
     await page.screenshot({ path: join(shotDir, `${tab}.png`) });
+}
+
+// Exercise each new slider and check that its value reached the operation's status output.
+for (const [tab, input, value] of [
+    ['tolerance-band', 'tolerance-band-value', '0.13'],
+    ['terrain-offset', 'terrain-offset-value', '0.25'],
+    ['certified-remesh', 'certified-remesh-value', '0.25']
+]) {
+    if (await page.locator(`#tab-${tab}`).count() !== 1) continue;
+    await page.click(`#tab-${tab}`);
+    await waitDone(tab + ' (slider prep)');
+    await page.locator(`#${input}`).fill(value);
+    await page.locator(`#${input}`).dispatchEvent('change');
+    try {
+        await page.waitForFunction(v => document.querySelector('#headline')?.dataset.state === 'done'
+            && document.querySelector('#status')?.textContent.includes(v), value, { timeout: 5000 });
+        if ((await page.getAttribute('#headline', 'class'))?.includes('bad'))
+            problems.push(`${tab}: changed value ${value} produced a bad result`);
+    } catch {
+        problems.push(`${tab}: changed value ${value} did not reach the status within 5 s`);
+    }
 }
 
 // Verify client-side mesh upload with a tiny synthetic OBJ tetrahedron on the Analysis tab

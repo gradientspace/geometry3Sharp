@@ -18,7 +18,7 @@
     <div class="body">
         <aside class="params">
             @* Shared client-side upload card (files stay purely in browser memory — zero server/repo storage) *@
-            @if (tab is not ("mesh2d" or "terrain")) {
+            @if (tab is not ("mesh2d" or "terrain" or "tolerance-band" or "terrain-offset" or "certified-remesh")) {
                 <div class="upload-box">
                     <div class="upload-head">
                         <strong>Local mesh (in-browser)</strong>
@@ -44,6 +44,25 @@
                         </div>
                     }
                 </div>
+            }
+
+            @if (tab == "tolerance-band") {
+                <h2>Tolerance-band Boolean</h2>
+                <p>Two overlapping boxes with explicit inner and outer bounds. The union shows what is certain and what is possible.</p>
+                <label>Tolerance: @tbp.Tolerance.ToString("F2", CultureInfo.InvariantCulture)
+                    <input id="tolerance-band-value" type="range" min="0.01" max="0.2" step="0.01" @bind="tbp.Tolerance" @bind:event="onchange" @bind:after="Changed" /></label>
+            }
+            @if (tab == "terrain-offset") {
+                <h2>Terrain offset</h2>
+                <p>A procedural hill and its perpendicular offset surface.</p>
+                <label>Distance: @top.Distance.ToString("F2", CultureInfo.InvariantCulture)
+                    <input id="terrain-offset-value" type="range" min="0.05" max="0.4" step="0.01" @bind="top.Distance" @bind:event="onchange" @bind:after="Changed" /></label>
+            }
+            @if (tab == "certified-remesh") {
+                <h2>Certified remeshing</h2>
+                <p>Remesh a closed sphere and inspect the certificate and remaining violations.</p>
+                <label>Maximum ball radius: @crp.MaxBallRadius.ToString("F2", CultureInfo.InvariantCulture)
+                    <input id="certified-remesh-value" type="range" min="0.12" max="0.35" step="0.01" @bind="crp.MaxBallRadius" @bind:event="onchange" @bind:after="Changed" /></label>
             }
 
             @if (tab == "boolean") {
@@ -666,7 +685,10 @@
         ("uv", "UV Atlas"),
         ("mesh2d", "2D & Clipper2"),
         ("terrain", "Terrain & CSF"),
-        ("deform", "Deformation")
+        ("deform", "Deformation"),
+        ("tolerance-band", "Tolerance bands"),
+        ("terrain-offset", "Terrain offset"),
+        ("certified-remesh", "Certified remesh")
     };
     string tab = "boolean";
     BooleanParams bp = new BooleanParams();
@@ -682,6 +704,9 @@
     Mesh2dParams m2p = new Mesh2dParams();
     TerrainParams terp = new TerrainParams();
     DeformParams dp = new DeformParams();
+    ToleranceBandParams tbp = new ToleranceBandParams();
+    TerrainOffsetParams top = new TerrainOffsetParams();
+    CertifiedRemeshParams crp = new CertifiedRemeshParams();
 
     UploadedMesh uploadedA, uploadedB;
     bool recenterUpload = true;
@@ -896,6 +921,9 @@
                     "mesh2d" => Mesh2dDemo.Compute(m2p),
                     "terrain" => TerrainDemo.Compute(terp),
                     "deform" => DeformDemo.Compute(dp, uploadedA),
+                    "tolerance-band" => ToleranceBandDemo.Compute(tbp),
+                    "terrain-offset" => TerrainOffsetDemo.Compute(top),
+                    "certified-remesh" => CertifiedRemeshDemo.Compute(crp),
                     _ => BooleanDemo.Compute(bp, uploadedA, uploadedB)
                 };
                 results[tab] = result;

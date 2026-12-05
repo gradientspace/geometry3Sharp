@@ -19,6 +19,9 @@ findings are in [docs/research/DOGFOODING_DEMOS_2026-11.md](../../docs/research/
 | UV Atlas | `UVAtlasGenerator`, `MeshDiscCut`, `BoundaryFirstFlattening`, `ConeFlattening` | torus, sphere, L-bracket, genus-2, flange, corrugated torus, twisted gear, or **uploaded mesh**; Auto / Charts / Cones / SingleChart, distortion limits, 3D checkerboard + red seams or 2D packed chart layout | exact overlap & inversion count (0), chart/cone count, packing coverage, seam length, mean area & conformal distortion |
 | 2D & Clipper2 | `QualityMesh2`, `ConstrainedDelaunayMesh2`, `Clipper2Polygons` | plate with 3 holes + divider, 10-tooth gear profile + bore, L-plate with narrow slot, Norway island coastline, Clipper2 parcel/footprint union + setback offset + difference | min triangle angle vs target, Steiner point count, constraint recovery, Clipper2 polygon/hole counts and free area |
 | Terrain & CSF | `TerrainSlopeDesign`, `TerrainGridTin`, `ClothSimulationFilter` | procedural hilly terrain with cut/fill pad (and UTM `LocalFrame` toggle), error-certified DGM-to-TIN with breakline, synthetic LiDAR point cloud with building/canopy outliers | cut/fill/net volumes, catch lines, `UsedMinFeatureSize`, TIN surface error <= `Epsilon`, CSF ground classification accuracy |
+| Tolerance bands | `ToleranceBandBoolean` | two procedural overlapping boxes, explicit inner and outer bounds, tolerance | status, certain and possible regions, volume interval, time |
+| Terrain offset | `TerrainOffset` | procedural hill, perpendicular offset distance | success or error, triangle count, time |
+| Certified remesh | `CertifiedRemesher` | procedural sphere, maximum ball radius | certificate status, violations, triangle count, time |
 | Deformation | `ArapMeshDeformer`, `BiharmonicMeshDeformer` | subdivided bar, remeshed cylinder, torus, or **uploaded mesh**; bend, twist, and stretch handle motions | solver convergence/iterations/energy, mesh cleanliness, volume preservation ratio |
 
 ### Norway coastline quality mesh
@@ -93,7 +96,7 @@ code path of the UI) and writes one line per case: `... <cases.json> <name regex
 
 ## Layout
 
-- `Demos/`: the demo logic in plain C# (no UI): `Core.cs`, `ComplexShapes.cs`, `MeshUpload.cs`, `Probe.cs`, and the 13 `*Demo.cs` modules.
+- `Demos/`: the demo logic in plain C# (no UI): `Core.cs`, `ComplexShapes.cs`, `MeshUpload.cs`, `Probe.cs`, and the 16 `*Demo.cs` modules.
 - `Pages/DemoPage.razor`: the parameter panel, local upload/export, viewer clip plane, canvas, and status panel.
 - `wwwroot/js/viewer.js`: the thin three.js layer (meshes, vertex colors, UV checkerboard, clipping plane, point clouds, file download).
 - `e2e/`: the browser check and the case list.
