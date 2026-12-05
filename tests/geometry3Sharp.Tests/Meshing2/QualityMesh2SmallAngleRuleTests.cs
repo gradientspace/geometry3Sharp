@@ -60,6 +60,17 @@ namespace geometry3Sharp.Tests
             }
         }
 
+        [Fact]
+        public void HullWedge_ReportsInputAngleExemptedTriangles()
+        {
+            var input = ConstrainedDelaunayMesh2Candidate.Convert(HullWedge(30, 2.6));
+            var result = new QualityMesh2 { MinAngle = 30, Conforming = false }.Compute(input);
+            Assert.Equal(Triangulation2Status.Success, result.Status);
+            Assert.False(result.Mesh.SteinerLimitReached);
+            Assert.NotEmpty(result.Mesh.InputAngleExemptedTriangles);
+            Assert.All(result.Mesh.InputAngleExemptedTriangles, t => Assert.Contains(t, result.Mesh.BadTriangles));
+        }
+
         /// <summary> the wedge on a snap grid (a pixel of 2^-8), where its chains share pixels near the apex: valid (no pinch, no
         /// off-grid vertex), and still no cascade (master: 57 and 178 triangles) </summary>
         [Theory]

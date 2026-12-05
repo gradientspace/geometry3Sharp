@@ -1,0 +1,21 @@
+Commands:
+dotnet run --project benchmarks\Meshing2Benchmark -c Release -f net10.0 --no-restore -- angles --no-oracle --cases all --angles 20,25,30,33 --repeats 1 --seconds 120
+dotnet run --project benchmarks\Meshing2Benchmark -c Release -f net10.0 --no-restore -- angles --no-oracle --cases all --angles 20,25,30,33 --repeats 1 --seconds 120 --coarsen 10
+
+Checkout:
+579128dc8
+
+Summary across 252 comparable rows:
+default triangles: 1077184
+coarsened triangles: 944088
+triangle ratio: 0.87644
+default mesher milliseconds: 5487
+coarsened mesher milliseconds: 12374
+time ratio: 2.25515
+coarsened rows worse by triangles: 0
+coarsened rows unchanged by triangles: 97
+coarsened rows lower by triangles: 155
+
+Decision:
+Do not change CoarseningRounds from its default 0. The 12.4 % triangle reduction costs 2.255x mesher time across the complete
+non-slow catalogue sample, which violates the 10 % performance stop rule. The feature remains opt-in.

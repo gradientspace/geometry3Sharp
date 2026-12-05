@@ -1,0 +1,17 @@
+Command:
+dotnet run --project benchmarks\Meshing2Benchmark -c Release -f net10.0 --no-restore -- angles --no-oracle --repeats 1 --seconds 300 --angles 20,30,33 --cases p/area-130000 --coarsen 100
+
+Checkout:
+579128dc8
+
+Result:
+| case | angle | T | V | ref T / V | T / ref | min ∠ | median min ∠ | max ∠ | % <20 | % <30 | % >90 | % >120 | % >150 | V / octave | ms | verdict |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| p/area-130000 | 20 | 163886 | 82480 |  |  | 20.0 | 49.8 | 120.1 | 0.0 | 0.1 | 1.5 | 0.0 | 0.0 |  | 7518 |  |
+| p/area-130000 | 30 | 168361 | 84745 |  |  | 30.0 | 50.6 | 113.8 | 0.0 | 0.0 | 1.2 | 0.0 | 0.0 |  | 7669 |  |
+| p/area-130000 | 33 | 169157 | 85158 |  |  | 33.0 | 50.8 | 109.7 | 0.0 | 0.0 | 1.1 | 0.0 | 0.0 |  | 7408 |  |
+
+Comparison:
+The pinned output is unchanged from angles-coarsen-2026-11-30-net10.txt.
+The original #1990 before the idle rule took 29.5 s at 30 degrees; the 20 / 30 / 33 degree runs were 37 / 39 / 71 s in the
+earlier full set. The recheck is 7.5 / 7.7 / 7.4 s, below the repository's 20 s operation rule.

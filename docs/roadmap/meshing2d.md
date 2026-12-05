@@ -96,6 +96,8 @@ Research or not scheduled (not built without a new decision):
   MaxAngle (Q3): two phases with relocation (#2014); the wide relocation rule when the bound binds, globally or within k rings, was
   measured and not adopted (2026-12-01, [Q3_MAX_ANGLE.md](../design/Q3_MAX_ANGLE.md) 4.3: up to −44 % triangles at 95°, but rows up to
   +205 %). Coarsening: the idle rule (#2019); the opt-in `CoarseningLocalSmoothing` with a frontier across rounds (#1990): about 30-40 % less time on 200k for 0.7-0.8 % more triangles.
+  The original #1990 29.5 s regression no longer reproduces on current master: the 200k/100-round command takes
+  7.4-7.7 s at 20/30/33° with the global path unchanged. The remaining local-by-default decision is separate optional work.
 - **<= 2x the fork's mesher-only time: closed (owner 2026-11-16)**, like the boolean's 2x target (80 % rule): after #384
   about 2.7-2.8x on cq 373600 q30 and about 3.4x on q20; the SplitTriangle breakdown (#909, 2026-11-15) shows only 6-9 %
   left without changing the output, and more needs output changes. Fewer triangles stay the route if a use case asks.
@@ -463,7 +465,8 @@ Status 2026-11-17 (the heading keeps its date: ROADMAP.md links to it).
 Done and removed from this list: #870 (the last dump `d6710852`, the O11 excuse from the mesher's provenance, #936), #986 (a
 documented limit, #1028, 2026-11-17),
 the `SplitTriangle` breakdown (measured; the mesher speed item is dropped, #909); closed by the owner 2026-11-16: the
-<= 2x fork speed target, judging the fork's huge Herne q20 outputs and the 72 run-A oracle timeouts.
+<= 2x fork speed target, judging the fork's huge Herne q20 outputs and the 72 run-A oracle timeouts; #1990 (the 200k
+coarsening regression fixed by the idle rule #2019 and local frontier #2059/#2132, rechecked 2026-12-05).
 
 Decision rule (owner 2026-11-16, as for the boolean): build only what is measured, low risk and gives >= 10 %; everything
 else waits for a concrete use case or is closed with its measurement.

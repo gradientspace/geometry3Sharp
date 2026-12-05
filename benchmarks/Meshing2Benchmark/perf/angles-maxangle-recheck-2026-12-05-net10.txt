@@ -1,0 +1,17 @@
+Command:
+dotnet run --project benchmarks\Meshing2Benchmark -c Release -f net10.0 --no-restore -- angles --no-oracle --repeats 1 --seconds 30 --angles 0,20,30,33 --cases f-11/a,f-11/b,f-40/angle-33.75,f-23/angle-20,f-34,p/random-64,p/comb-8,p/slit-16 --max-angle 95
+
+Checkout:
+579128dc8
+
+Summary:
+completed rows: 32
+triangles: 130041
+mesher milliseconds: 1777
+largest reported maximum angle: 95.0
+rows above 95 degrees: 0
+rows at the Steiner limit: 0
+
+Decision:
+The 95 degree path remains the measured, terminating best-effort mode. No change is warranted to the documented 90 degree
+limit with tight minimum-angle bounds; that remains a termination limit and must continue to report SteinerLimitReached.

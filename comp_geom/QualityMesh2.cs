@@ -135,8 +135,9 @@ namespace g3
         /// <see cref="SmoothingPasses"/> (a move need only keep the smallest angle above <see cref="MinAngle"/>), so the result meets
         /// every bound refinement met, with fewer triangles. The rounds stop when one neither removes nor moves a vertex, or after two
         /// idle rounds in a row (fewer removals than one in a thousand of the live Steiner vertices, at least one). Disabled like
-        /// <see cref="ReduceSteiner"/>, with a diagnostic; serial and deterministic. Each round visits every vertex: about 8 to 10 s
-        /// for 200k triangles with 100 rounds (docs/design/MESHING2D_GRADED_SEEDING.md).
+        /// <see cref="ReduceSteiner"/>, with a diagnostic; serial and deterministic. The global path visits every vertex in a round;
+        /// the opt-in <see cref="CoarseningLocalSmoothing"/> keeps a frontier between rounds. On the 200k-triangle benchmark the
+        /// idle rule keeps 100 requested rounds below 10 s on net10.0 (docs/design/MESHING2D_GRADED_SEEDING.md).
         /// </summary>
         public int CoarseningRounds;
 
@@ -348,6 +349,7 @@ namespace g3
                 var refiner = new Refiner(this, builder, snap, areaMap);
                 builder.refine = refiner.Run;
                 builder.IsBad = refiner.BelowAngle;
+                builder.IsInputAngleExempted = refiner.InputAngleExempted;
                 return builder.Run();
             }, decimalPlaces);
 
@@ -463,6 +465,7 @@ namespace g3
                 var refiner = new Refiner(this, builder, snap, triangleAreas);
                 builder.refine = refiner.Run;
                 builder.IsBad = refiner.BelowAngle;
+                builder.IsInputAngleExempted = refiner.InputAngleExempted;
                 return builder.Run();
             }, decimalPlaces);
         }
@@ -953,7 +956,8 @@ namespace g3
                     // (stops when a round changes nothing, or after two idle rounds in a row: the smoothing alone keeps drifting by small
                     // steps that free nothing, measured 2026-11-30. A round is idle when it removes fewer than ceil(S / IdleRemovalRatio) of
                     // the S live Steiner vertices, at least one: the rounds stop on small relative progress (#1990: on 200 000 triangles
-                    // the rounds 10 to 30 removed 220 triangles in 18 s). Integers only: the same rounds at every 2^k scale)
+                    // the old rounds 10 to 30 removed 220 triangles in 18 s; the idle rule brought 100 requested rounds below 10 s).
+                    // Integers only: the same rounds at every 2^k scale)
                     if ((options.CoarseningLocalSmoothing || FrontierOnlyForTests) && grid == null) {
                         coarseDirty = new byte[k.VertexCount + 16];
                         for (int v = 0; v < coarseDirty.Length; ++v) coarseDirty[v] = DirtyAll;
@@ -2491,6 +2495,7 @@ namespace g3
 
             /// <summary> for the output's list of bad triangles: below the minimum angle </summary>
             internal bool BelowAngle(int t) => options.MinAngle > 0 && MinSin2(t) < sin2Min || hasMax && AboveMaxReport(t);
+            internal bool InputAngleExempted(int t) => options.MinAngle > 0 && MinSin2(t) < sin2Min && !BadByAngle(t);
 
             bool AboveMaxReport(int t) => maxReport.AnyCornerAbove(k.Point(k.V[3 * t]), k.Point(k.V[3 * t + 1]), k.Point(k.V[3 * t + 2]));
 

@@ -35,6 +35,10 @@ decimal places, and applies an approximate equirectangular projection centered a
 A network connection is required the first time the scenario is selected in a browser session. The source URL and checksum
 are in `Demos/NorwayCoast.cs`. This example is for demonstration, not navigation or surveying.
 
+At the default 25° target the outline produces 957 triangles and 675 vertices. Its smallest triangle is 21.87°, but the
+single below-target triangle is `InputAngleExemptedTriangles`: it spans the 49.90° input corner at point 92, not a Steiner-limit
+failure. The same classification holds at 30° and 33°; the demo shows the raw minimum and the exempted count separately.
+
 ### Client-side local upload & export (zero license issues)
 
 Built-in inputs are procedural C# under the repository's Boost Software License 1.0. The optional Norway coastline example fetches public-domain data as described above; no external mesh files are committed.

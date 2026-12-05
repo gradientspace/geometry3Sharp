@@ -3,6 +3,12 @@
 Status: implemented (`QualityMesh2.MaxAngle`, [`comp_geom/QualityMesh2AnglePredicates.cs`](../../comp_geom/QualityMesh2AnglePredicates.cs)), opened by the owner on
 2026-11-29 for the catalogue rows F-28, F-29, F-30/b, F-31/b and F-41/b. Arbitrary user predicates stay out of scope (D9, the size function).
 
+Rechecked 2026-12-05 on current master: the 8-case by 4-angle `angles` matrix at `MaxAngle = 95°` completed all 32 runs without
+the Steiner limit; its largest reported angle was 95.0°. The run took 1,777 ms and produced 130,041 triangles with the documented
+best-effort algorithm. Raw output and the command are in
+`benchmarks/Meshing2Benchmark/perf/angles-maxangle-recheck-2026-12-05-net10.txt`. The 90°/tight-min-angle limit in section 4.2 is
+unchanged and remains a documented termination limit, not a correctness failure.
+
 **Clean room.** No Triangle or Triangle.NET code or documentation was read, opened or used (Triangle.NET also offers a maximum-angle option; this design does not
 come from it). Everything here follows the repository's own specification, existing code and the papers listed in [SOURCES.md](../SOURCES.md) (Ruppert 1995,
 Shewchuk 2002, Üngör 2004, Edelsbrunner and Guoy 2002, Chew 1993).

@@ -292,6 +292,8 @@ namespace g3
             /// <summary> filled by the refinement for the output </summary>
             internal bool SteinerLimitReached;
             internal Func<int, bool> IsBad;
+            /// <summary> filled by quality refinement for triangles below MinAngle because input constraints force the angle </summary>
+            internal Func<int, bool> IsInputAngleExempted;
             /// <summary> Optional preloaded sources and per-segment source-id lists for <see cref="QualityMesh2.Refine(ConstrainedMesh2, IReadOnlyList{double?}, CancellationToken)"/>,
             /// preserving original input segment endpoints across chained refinements (O12, O17). </summary>
             internal Source[] PreloadedSources;
@@ -1642,9 +1644,15 @@ namespace g3
                 var fullH = new int[3 * slots]; Array.Copy(k.H, fullH, fullH.Length);
                 var mesh = new ConstrainedMesh2(vertices, n, mapping, triangles, neighbours, labels, subsegments.ToArray(), outHeights, fullV, fullH, id, fullP, k.Infinite);
                 var bad = new List<int>();
+                var angleExempted = new List<int>();
                 if (IsBad != null)
-                    for (int t = 0; t < slots; ++t) if (id[t] >= 0 && IsBad(t)) bad.Add(id[t]);
+                    for (int t = 0; t < slots; ++t) {
+                        if (id[t] < 0 || !IsBad(t)) continue;
+                        bad.Add(id[t]);
+                        if (IsInputAngleExempted != null && IsInputAngleExempted(t)) angleExempted.Add(id[t]);
+                    }
                 mesh.BadTriangles = bad.AsReadOnly();
+                mesh.InputAngleExemptedTriangles = angleExempted.AsReadOnly();
                 mesh.SteinerLimitReached = SteinerLimitReached;
                 mesh.DroppedInputPoints = DroppedInputPoints; mesh.DroppedInputSegments = DroppedInputSegments;
                 mesh.SubsegmentSources = subsegmentSources.ToArray();

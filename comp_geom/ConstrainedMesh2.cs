@@ -35,6 +35,12 @@ namespace g3
         public IReadOnlyList<Mesh2Subsegment> Subsegments { get; }
         /// <summary> Triangles below the minimum angle of a quality mesh (spec Q11); empty without one. When <see cref="QualityMesh2.MaxAngle"/> is set this is the union with the triangles above the maximum angle. </summary>
         public IReadOnlyList<int> BadTriangles { get; internal set; } = new int[0];
+        /// <summary>
+        /// The subset of <see cref="BadTriangles"/> below the minimum angle that is allowed by an input constraint: either the
+        /// smallest angle is between two constrained edges, or its short edge spans a small input-angle pair. These triangles are
+        /// valid residuals of the input geometry, not evidence that refinement stopped or failed.
+        /// </summary>
+        public IReadOnlyList<int> InputAngleExemptedTriangles { get; internal set; } = new int[0];
         /// <summary> Refinement stopped at the Steiner limit: the mesh is valid, its quality is not guaranteed (spec O7, Q11). </summary>
         public bool SteinerLimitReached { get; internal set; }
         /// <summary> input points and segments (indices) that quality refinement left in no triangle: parts of the domain narrower than the
@@ -136,7 +142,7 @@ namespace g3
             if (count == vertices.Length) {
                 var same = new ConstrainedMesh2(vertices, inputCount, map, triangles, neighbours, TriangleLabels.ToArray(), Subsegments.ToArray(),
                     Heights?.ToArray(), fullV, fullH, slotId, fullP, infinite) {
-                    BadTriangles = BadTriangles, SteinerLimitReached = SteinerLimitReached,
+                    BadTriangles = BadTriangles, InputAngleExemptedTriangles = InputAngleExemptedTriangles, SteinerLimitReached = SteinerLimitReached,
                     DroppedInputPoints = DroppedInputPoints, DroppedInputSegments = DroppedInputSegments
                 };
                 // (which vertices existed before refinement is kept also when the sources are not: the wedge collapse (O13) and its oracle need it on snap-rounded meshes)
@@ -158,7 +164,7 @@ namespace g3
             for (int i = 0; i < subs.Length; ++i) { subs[i].A = newId[subs[i].A]; subs[i].B = newId[subs[i].B]; }
             var compacted = new ConstrainedMesh2(kept, inputCount, map, tris, neighbours, TriangleLabels.ToArray(), subs,
                 keptHeights, fullV, fullH, slotId, fullP, infinite) {
-                BadTriangles = BadTriangles, SteinerLimitReached = SteinerLimitReached,
+                BadTriangles = BadTriangles, InputAngleExemptedTriangles = InputAngleExemptedTriangles, SteinerLimitReached = SteinerLimitReached,
                 DroppedInputPoints = DroppedInputPoints, DroppedInputSegments = DroppedInputSegments
             };
             if (ExistedBeforeRefinement != null) {
